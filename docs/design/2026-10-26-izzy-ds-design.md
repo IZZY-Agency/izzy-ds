@@ -122,6 +122,13 @@ Consequence: `/impeccable document` may edit only the DESIGN.md prose. The manag
 2. **Semantic**: meaning (`color.text.default`, `color.surface.raised`, `color.action.primary`, `space.inline.md`, `radius.control`). The layer brands and appearances override.
 3. **Component**: optional, only when a component needs its own knob (`button.primary.background` → `{color.action.primary}`).
 
+**Standard semantic vocabulary.** The kit ships a standard list of semantic names. Twelve are required:
+- colour: `color.text.default`, `color.text.on-action`, `color.surface.page`, `color.action.primary`, `color.border.control`, `color.focus.ring`, `color.status.error`
+- typography and shape: `typography.body`, `radius.control`
+- tap targets: `size.target.web`, `size.target.ios`, `size.target.android`, each required only for its own platform
+
+The rest of the list (muted text, raised surfaces, the type ramp, spacing groups, motion) is optional. Templates scaffold these names, `adopt` suggests them, and `doctor` reports missing required ones. Platform conventions build on them; for example, Android's Material 3 roles map from them automatically. Projects may add their own names. The list is a shared vocabulary, not a limit.
+
 **The token set is closed.** The build writes a registry (`dist/registry.json`): every semantic and component token, its platform names (CSS variable, Swift symbol, Kotlin property) and its type. `check` enforces:
 
 - In a constrained property (colour, spacing, size, radius, typography, shadow, motion), UI code may use only a registry name or a generated project alias (section 5.4) that points at one.
@@ -366,6 +373,16 @@ Verified 2026-10-26 (Xcode 27.0).
 | Visual matrix | pointfreeco/swift-snapshot-testing 1.19.7: each component state at `\.dynamicTypeSize` `.large` and `.accessibility5`, `\.colorScheme` light and dark, `\.layoutDirection` LTR and RTL; recorded and compared on one pinned simulator | Xcode has no built-in snapshot comparison |
 | Token output | **izzy-ds custom Style Dictionary format and action** (section 5.4): the action writes one Asset Catalog `.colorset` per semantic colour with light, dark and high-contrast appearances; the format writes Swift that references each asset by name (`Color("color/text/default", bundle: .module)`), exposed as `Color.ds.*`, plus spacing, radius and Dynamic Type text-style constants. A generated test resolves every public colour in light and dark and compares it with the token values | Built-in `ios-swift` groups emit UIKit `UIColor`, and `color/ColorSwiftUI` emits literal values that don't switch with appearance, so neither is used |
 
+**Corrections verified while planning (2026-10-26, Xcode 27.0 / iOS 27.0 SDK).** These override the table above where they differ:
+
+- **Accessibility strings:** a literal `accessibilityLabel` or `accessibilityHint` in SwiftUI resolves to the `LocalizedStringKey` overload, so it doesn't bypass the catalog. The Swift checker flags what does bypass it: non-literal strings, `Text(verbatim:)`, and UIKit `accessibilityLabel = "…"`.
+- **String Catalog gate, step 4:** auto-extracted keys in the source locale count as translated, since the key is its own value. Keys with `shouldTranslate: false` are exempt.
+- **SwiftLint suppressions:** SwiftLint always honours `swiftlint:disable` and has no flag to ignore it. The Swift checker reports every such comment as a suppression instead. SwiftLint also needs `DEVELOPER_DIR` pointing at a full Xcode.
+- **Xcode integration:** still one `project.pbxproj` edit, shown for approval. It adds the test kit, the generated `DSTokens` package and the SwiftLint build-tool plugin, plus a two-line app-entry change (an import and a modifier).
+- **High contrast:** a `high-contrast` appearance doesn't cover dark mode with Increase Contrast on. The resolver may define `dark-high-contrast`; without it, dark is used.
+- **Brands:** an iOS app target ships one brand, `platforms.ios.options.brand` (default: the resolver's default brand). A multi-brand iOS product configures one target per brand, and the nightly matrix covers each configured target's brand.
+- **44 pt check:** stock system controls whose hit area the system manages (`Toggle`, `Stepper`, segmented `Picker`, `Slider`) are exempt. Their visible frames are smaller than their hit regions, and a frame check would flag Apple's own controls. Buttons, links and registered custom controls are checked.
+
 ### 7.4 Android (Compose)
 
 Verified 2026-10-26.
@@ -383,6 +400,17 @@ Verified 2026-10-26.
 | Visual matrix | Roborazzi 1.77 (`generateComposePreviewRobolectricTests` honours `@Preview` `fontScale`, `locale`, `uiMode`) | Not Paparazzi (no stable release in ~2 years) or Google's alpha screenshot plugin (moving to AGP test suites). `@Preview` has no layout-direction parameter; RTL comes from the locale |
 | Token output | Style Dictionary `compose/object` + **izzy-ds custom transforms and formats**: px→dp and DTCG `dimension` font sizes→sp with correct units, Material 3 `ColorScheme` (light/dark) and `Typography` | Built-in `size/compose/remToDp`/`remToSp` ignore units and multiply by 16, and `remToSp` only matches the non-DTCG `fontSize` type |
 
+**Corrections verified while planning (2026-10-26).** These override the table above where they differ:
+
+- **compose-rules:** 0.6.8 needs detekt 2.0 alpha. The last compose-rules release for detekt 1.23.8 is **0.4.28**.
+- **No detekt Gradle plugin:** detekt 1.23.8's Gradle plugin doesn't work with AGP 9's built-in Kotlin, and Compose 1.12 requires AGP 9. So `check` always runs **detekt-cli**, and `detektPlugins` is wired only into projects that already apply the detekt plugin.
+- **detekt-cli delivery:** the JAR (~70 MB) is fetched into a per-user cache by an approved plan step (`izzy-ds tools fetch android`), with its SHA-256 pinned in the izzy-ds package. `check` never downloads it.
+- **JDK:** detekt 1.23.8 crashes on JDK 25, so the adapter pins a JDK both detekt engines support and reports it in `toolVersions`.
+- **New Kotlin syntax:** detekt 1.23.8 parses with Kotlin 2.0.21. The izzy-ds rules live in a detekt-agnostic core, with a detekt 1.23.8 wrapper and a detekt 2.0 (alpha, pinned) wrapper. A file v1 can't parse goes to v2. Only a file neither can parse becomes a `not-run` unit: a visible coverage gap that `doctor` lists, never an `error`.
+- **JVM accessibility:** `roborazzi-accessibility-check` can't return its results (it prints and throws), so izzy-ds calls ATF's validator directly. Roborazzi's preview generator defaults to SDK 33, below ATF's 34, so the kit sets SDK 35.
+- **Lint:** the standalone `lint` CLI refuses Gradle projects, and Lint's `xmlReport`/`xmlOutput` settings are deprecated since AGP 9.3. Android Lint therefore runs through Gradle in the PR tier only. Neither detekt nor Lint can ignore inline suppressions, so izzy-ds reports them itself.
+- **Brands:** like iOS, the matrix covers the brands in `platforms.android.options.brands` (default: every brand). Nightly includes high contrast (and `dark-high-contrast` when defined).
+
 ### 7.5 Baseline
 
 **One authority.** Adapters run every tool with its own baselines and suppressions off, and hand `check` the complete, unsuppressed report. `.izzy-ds/baseline.json` is the only place a finding can be accepted. `adopt` records every current finding there; existing tool baselines are imported.
@@ -397,7 +425,7 @@ Verified 2026-10-26.
 - CI fails on any `fail` not in the baseline (at the `baseline` and `strict` levels).
 - The baseline only shrinks. `check --update-baseline` removes entries that were fixed, and **only for scopes that ran successfully in that run**. A partial or `--changed` run never prunes what it didn't check.
 - Adding an entry requires `--accept <finding> --reason "<who decided: why>"`. It's recorded in the file and shows up in review.
-- **Inline suppressions** (`swiftlint:disable`, `@Suppress`, `eslint-disable`, `stylelint-disable`, `impeccable-disable`) are reported as suppressions. A new one without a reason comment fails.
+- **Inline suppressions** (`swiftlint:disable`, `@Suppress`, `eslint-disable`, `stylelint-disable`, `impeccable-disable`) are reported as suppressions. A new one without a reason comment fails. The reason uses the tool's own syntax where it has one (stylelint/ESLint ` -- <reason>`, impeccable `: <reason>`). Otherwise it's a comment `// izzy-ds: <reason>` on the same line or the line directly above (Kotlin `@Suppress`, SwiftLint).
 - `error` outcomes are never baselineable.
 - When the baseline is empty and every platform is `strict`, the project is fully strict.
 
@@ -411,11 +439,12 @@ A component or screen is done when:
    - the component's spec
    - the foundations specs
    - `PRODUCT.md` and `DESIGN.md`
-   - its implementation files and their import closure
+   - its implementation files and their import closure (on iOS and Android in v1, only the component's own file, since import closures aren't resolved there yet)
    - its gallery and fixture files
    - the resolved values of the tokens it references
-   - the translation files it uses
    - the attestations of its `built-from` children
+
+   Translation files are deliberately left out. Copy changes are covered by the mechanical i18n checks (the pseudo-locale pass, the String Catalog gate, renders in every real locale) and by human PR review. Including them would make every review stale on each copy edit. Draft specs need no attestation.
    - Any later change to that context makes the attestation stale.
    - An attestation is a claim by the agent, not proof the review ran. The accountable step is human. izzy-ds keeps a kit-managed block in `CODEOWNERS`, regenerated by `build` (home) and `sync` (consumer). It covers:
      - `tokens/`, `specs/` and `.izzy-ds/reviews/`
@@ -486,7 +515,7 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 | Class | Examples | Who changes it |
 |---|---|---|
 | Project-owned | `tokens/**`, `specs/**` in a home, `PRODUCT.md`, DESIGN.md prose, `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, app source | The team (and its agents). The kit changes these only through an approved plan, and only for the reasons in the table below. |
-| Generated | `dist/**`, `dist/registry.json`, DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, and in consumers `.izzy-ds/home/**` | Only `izzy-ds build` (home) or `izzy-ds sync` (consumer). Never edited by hand; CI fails if stale or if digests don't match. |
+| Generated | `dist/**`, `dist/registry.json`, DESIGN.md frontmatter, the `.impeccable/design.json` header and `extensions`, `specs/index.md`, and in consumers `.izzy-ds/home/**` | Only `izzy-ds build` (home) or `izzy-ds sync` (consumer). Never edited by hand; CI fails if stale or if digests don't match. The sidecar's `components` and `narrative` are project-owned: impeccable's `document` writes them, `build` preserves them, and freshness ignores them, the same split as DESIGN.md's frontmatter and prose. |
 | Kit-managed | lint rule packs, the detekt rules JAR, Swift test-kit package, CI workflow, hook config, skill, the AGENTS.md / CLAUDE.md block, galleries' kit files | `izzy-ds update`. Tracked with checksums in `.izzy-ds/manifest.json`; a locally modified file is shown as a conflict, never overwritten. |
 
 **Integration edits** are the small changes the kit makes inside project-owned files to wire itself in: an Xcode package reference, a Gradle `includeBuild`, the gallery's entry line, `devDependencies`, an i18n config entry for the pseudo-locale. Each one is recorded in `.izzy-ds/journal.json` with its exact before/after, so `remove` can undo it.
@@ -508,7 +537,7 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 
 Decided: v1 supports both one repo for every platform and separate repos per platform. IZZY's own projects already do both (one repo with an Astro site and an iOS app; separate iOS-only repos).
 
-- A **home** holds `tokens/`, `specs/`, `PRODUCT.md` and `DESIGN.md`, and builds the outputs. Each release is a git tag (`izzy-ds-home@<semver>`) whose tree contains a **home artifact** under `dist/`:
+- A **home** holds `tokens/`, `specs/`, `PRODUCT.md` and `DESIGN.md`, and builds the token outputs for every platform in its config's `outputs` list: its own platforms plus those its consumers need. It checks only the platforms it builds itself. Each release is a git tag (`izzy-ds-home@<semver>`) whose tree contains a **home artifact** under `dist/`:
   - the canonical token inputs (DTCG files and resolver)
   - the registry and the built outputs for every platform
   - `specs/` and `specs/index.md`
@@ -558,7 +587,7 @@ The kit writes code and config into other people's repos and runs commands autom
   - the repo path
   - a digest of the izzy-ds config and lint configs
   - the integrity hash of the installed `izzy-ds` package
-  - the digests of every executable the hook will run: the Swift checker binary and the detekt rules JAR
+  - the digests of every executable the hook will run: the SwiftLint binary, the Swift checker binary, detekt-cli and the detekt rules JAR
 
   The approved digests for those executables come from the published `izzy-ds` package's own manifest, which npm provenance ties to izzy-ds's release workflow. They never come from a file in the user's repo.
   - Before each run the hook re-checks every digest. Any change, including a pull request swapping a JAR or bumping the `izzy-ds` version, suspends the hook until the developer runs `izzy-ds trust` again.
@@ -588,9 +617,21 @@ Source: the IZZY Agency website (Astro, `izzy.agency`), which today has a `token
 
 The example shows:
 
-- `examples/izzy/tokens` — IZZY's brand in DTCG, with the existing dark appearance and a light appearance to be designed and approved with IZZY.
+- `examples/izzy/tokens`: IZZY's brand in DTCG, with two appearances.
+  - **Dark** is the site's existing palette, plus one fix. The site's field border `#2e3148` is 1.54:1 against the page, below WCAG 1.4.11's 3:1, so a control-border token `#626a8a` (3.52:1) is added. `#2e3148` stays the divider colour.
+  - **Light** is option "B · Daylight terminal", chosen by IZZY on 2026-10-26:
+    - page `#eceef5`, card `#ffffff`, divider `#cfd3e3`
+    - text `#101219`, body `#2e3148`, muted `#555c76`, link `#7d5800`
+    - primary action `#101219` with an amber `#f5c542` label
+    - control border `#7d84a0`, focus `#2e3148`, success `#1d6b3a`, error `#a8261f`
+    - Every listed pair passes AA. The light palette exists for the native apps: Apple's HIG asks apps to look good in both appearances and reserves dark-only for rare cases. The izzy.agency website stays dark-only unless IZZY decides otherwise.
 - `examples/izzy/web` (**Astro**, matching IZZY's real web stack), `examples/izzy/ios` (SwiftUI) and `examples/izzy/android` (Compose) — the same small set of components (Button, Text field, Card, Navigation, Empty state) and one real screen on each platform, all passing `izzy-ds check`. The kit's own test fixtures cover React/TSX separately, so the web adapter is proven on both.
-- The real screen is the **services list** from the site's EN/FR content: IZZY's own words, with no client names. Case studies are not used, because they name third-party clients and their figures. The builder confirms the chosen copy names no third parties.
+- The real screen is the **services list** from the site's EN/FR content: IZZY's own words, with no client names. Case studies are not used, because they name third-party clients and their figures.
+- **Pending IZZY's confirmation.** IZZY was away when asked on 2026-10-26, so Claude made these four calls; any can be reversed:
+  - All 16 services are shown, including those naming tools IZZY works with (n8n, Google, ChatGPT). The restriction is on client names.
+  - "Book a Scoping Call" opens the contact page (`/en/contact/`, `/fr/contactez-nous/`), not the booking calendar.
+  - One reasoned exception records Space Grotesk as the brand typeface where impeccable flags it as overused.
+  - The iOS app uses typography option B: Space Grotesk titles, JetBrains Mono section labels, San Francisco body, rows and buttons. Android keeps the brand fonts through the Material 3 type scale.
 - RTL and text expansion are proven with platform pseudo-locales and `dir="rtl"`, since IZZY has no right-to-left content. No fake translations.
 
 Licensing: example **code** is MIT. The IZZY name, logo, brand assets **and the example's copy** are © IZZY Agency, excluded from the MIT grant, and stated as such in the README and in `examples/izzy/BRAND-LICENSE.md`.
@@ -644,7 +685,7 @@ Decided: every stream is built in parallel, and releases land in this order. No 
 | 0.3 | Android adapter, passing on the Compose example (includes the pseudo-locale-under-Robolectric spike) |
 | 1.0 | All three examples pass; the format versions are frozen at `@1` |
 
-The repo stays private until 0.1 and is made public at that release, with IZZY's confirmation (Claude's call).
+Decided by IZZY: the repo stays private until IZZY has reviewed everything. Only IZZY switches it to public.
 
 ## 13. Licensing and credits
 
