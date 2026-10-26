@@ -100,7 +100,7 @@ AGENTS.md / CLAUDE.md       ← managed block telling any agent the workflow (se
 
 | Area | impeccable (installed, not copied) | izzy-ds |
 |---|---|---|
-| Product context | `PRODUCT.md` via `init`: users, platform (`web`/`ios`/`android`/`adaptive`), accessibility section | Requires the accessibility level and the locales list (including whether any locale is right-to-left) |
+| Product context | `PRODUCT.md` via `init`: users, platform (`web`/`ios`/`android`/`adaptive`), accessibility section | Requires the accessibility level and the locales list (including whether any locale is right-to-left). The machine-readable copy lives in `.izzy-ds/config.json` (`locales`, `a11yLevel`), which `check` reads; `PRODUCT.md` states the same for people and agents, and `doctor` reports any mismatch |
 | Visual system | `DESIGN.md` (Google Labs format) + `.impeccable/design.json` sidecar | Generates the frontmatter and sidecar from DTCG; impeccable writes only the prose |
 | Quality floor | `craft-floor.md` loaded before every UI edit (contrast, states, focus, banned habits) | Nothing; used as is |
 | Platform rules | `ios.md` (HIG: 44pt, Dynamic Type, semantic colours, dark mode, Reduce Motion), `android.md` (Material 3: 48dp, sp, colour roles, predictive Back) | Turns the mechanical parts into checks |
@@ -127,6 +127,14 @@ Consequence: `/impeccable document` may edit only the DESIGN.md prose. The manag
 - In a constrained property (colour, spacing, size, radius, typography, shadow, motion), UI code may use only a registry name or a generated project alias (section 5.4) that points at one.
 - A custom property, constant or variable declared outside the generated files that holds a raw value and feeds a constrained property fails. So `--local-gap: 13px; padding: var(--local-gap)` fails, and so does `let gap: CGFloat = 13` used in `.padding(gap)`.
 - Primitive tokens are not in the UI registry, so referencing one fails.
+- **Only generated files are exempt.** There's no exemption for a hand-written "theme module": theme code that maps tokens onto platform APIs is ordinary code and may reference only registry symbols.
+
+Every platform enforces this the same way, with two rules that work on the syntax tree, not text patterns:
+
+- **Use rule:** an argument to a constrained property or modifier must be a registry symbol, or a local value initialised from one.
+- **Declaration rule:** a variable, constant or custom property declared outside the generated files may not hold a raw constrained value. This blocks indirection across files at the declaration site.
+
+Sections 7.2–7.4 name each platform's implementation.
 
 ### 5.3 Themes and brands
 
@@ -169,7 +177,7 @@ DESIGN.md's schema is narrower than the token source, so the generated file is a
   - `radius.*` → `rounded`
   - `space.*` → `spacing`
   - component tokens → `components`, only the 8 props the schema allows
-  - Names map deterministically: dots become hyphens, so `color.text.default` → `text-default`.
+  - Names map deterministically: the group prefix is dropped and dots become hyphens, so `color.text.default` → `text-default`. The full map is written to the sidecar's `extensions.nameMap`. If two tokens would map to the same name (`color.text.default` and `color.text-default`), the build fails before writing anything and names both tokens.
 - **Checks:** `@google/design.md lint` runs on the generated file. The round trip exports DESIGN.md → DTCG with Google's CLI and compares the result against the projection only. The full token source is validated separately (section 5.3).
 
 ## 6. Specs
@@ -197,7 +205,10 @@ name: Button
 status: stable            # draft | stable | deprecated
 platforms: [web, ios, android]
 built-from: [Icon, Spinner]
-tokens: [color.action.primary, color.text.on-action, radius.control, space.inline.md]
+tokens:                   # allowlist per platform
+  web: [color.action.primary, color.text.on-action, radius.control, space.inline.md]
+  ios: [color.action.primary, color.text.on-action, radius.control, space.inline.md]
+  android: [color.action.primary, color.text.on-action, radius.control, space.inline.md]
 states: [default, hover, focus, pressed, disabled, loading]
 a11y:
   role: button
@@ -230,7 +241,7 @@ Pattern specs use the same frontmatter minus `a11y.role`, and must list the comp
 **Fixtures never invent content.**
 
 - `pseudo-long` and `pseudo-rtl` come from platform pseudo-locales, generated mechanically from the project's *real* source strings: Xcode's double-length and right-to-left pseudo-languages, Android's en-XA and ar-XB, and on web an izzy-ds pseudo-locale file derived from the source locale and rendered with `dir="rtl"`.
-- `real-locales` renders every locale listed in `PRODUCT.md`, using the project's own translations.
+- `real-locales` renders every locale in the config's `locales` list, using the project's own translations.
 - `edge-inputs` (very long names, emoji, scripts the project doesn't ship) live **only in test code**, labelled as test input. They are never rendered in shipped UI or in the example's screens.
 
 **State galleries.** Rendered checks need something that opens each component in each state. Each platform uses its native mechanism:
@@ -248,11 +259,11 @@ Pattern specs use the same frontmatter minus `a11y.role`, and must list the comp
 - Every `states:` entry has a rendered fixture on each listed platform.
 - `built-from` references existing specs (no cycles).
 - `index.md` is up to date.
-- `tokens:` is the component's **allowlist across all platforms** (the union):
-  - Each platform implementation may reference only tokens in the list. Aliases count as the token they point at.
-  - Platforms may use different subsets of the list.
-  - Every token in the list must be used by at least one implementation, so stale entries fail.
+- `tokens:` is an **allowlist per platform**, so every repo can validate its own platform locally, including consumers that hold only one platform:
+  - A platform's implementation may reference only the tokens in its list. Aliases count as the token they point at.
+  - Every token in a platform's list must be used by that platform's implementation, so stale entries fail.
   - Tokens used inside a `built-from` child count toward the child's spec, not the parent's.
+  - The union across platforms is derived for `index.md` and the docs. Nothing validates usage across repos.
   - This is how "the spec changed with the code" is enforced, without a noisy git-diff rule that would fire on every bug fix.
 
 ## 7. Enforcement
@@ -295,16 +306,26 @@ Moving a platform to a lower level is a config change with a recorded reason, so
 | PR (CI) | Stages 1–4 | Rendered checks for **affected** components on: default brand × light and dark × LTR and pseudo-RTL × default and largest text, plus `pseudo-long` | Set from measurements on the example during the build and enforced with job timeouts |
 | Main / nightly (CI) | Stages 1–4 | The full matrix: every brand, every real locale, high contrast | Same |
 
-**Affected components.**
+**One dependency graph** decides both which checks run and which cached results are reused. Its nodes:
 
-- A change to tokens, the resolver, themes, global styles, translation files, izzy-ds config or `compat.json` affects **every** component on the platforms it touches.
-- A change to a component's implementation affects that component and every spec that lists it in `built-from`, transitively, plus the patterns that compose it.
-- `--changed` is available for local speed but never decides CI's scope. CI always expands changes through these dependencies.
+- global inputs: tokens and the resolver, the registry, global style files (globs in config), translation files, izzy-ds config, `compat.json`, foundations specs
+- per component: its spec, its gallery and fixture files, its implementation files and their import closure, and its `built-from` children
+- per rendered unit: the render configuration
+
+**Change rules.**
+
+- A change to a global input affects **every** component on the platforms it touches.
+- A change to a component's spec, gallery, fixtures or implementation closure affects that component and every spec that lists it in `built-from`, transitively, plus the patterns that compose it.
+- **Import closure, v1:**
+  - Web resolves the module graph.
+  - Swift and Kotlin don't yet, so any change in a platform's UI source set marks every component on that platform as affected.
+  - Wherever dependencies can't be resolved, everything on that platform runs and no cached result is reused.
+- `--changed` is available for local speed but never decides CI's scope. CI always expands changes through the graph.
 
 **Batching and caching.**
 
 - One simulator or emulator boot per job, with all states in one test run.
-- Results are cached by a digest of their inputs: resolved tokens, component files, translations, tool versions.
+- A cached result is reused only when the digest of every graph input reachable from its unit, plus its render configuration and tool versions, is unchanged.
 
 ### 7.1a Coverage limits (v1)
 
@@ -334,15 +355,16 @@ Verified 2026-10-26 (Xcode 27.0).
 
 | Concern | Tool and rule | Notes |
 |---|---|---|
-| Raw values instead of tokens (`Color(red:`, `Color(hex:`, `.font(.system(size:`, `.padding(13)`, `.cornerRadius(11)`) | SwiftLint ≥ 0.65.1 `custom_rules` (regex, `severity: error`), excluding the generated token files and the theme module; run as `swiftlint lint --strict` in CI and through `SwiftLintBuildToolPlugin` (SimplyDanny/SwiftLintPlugins) in Xcode | Regex only, no type information, so rules stay narrow and literal. 0.65.0 wrote absolute paths into baselines; 0.65.1 fixed it |
+| Closed token set (section 5.2) | **izzy-ds Swift checker** built on apple/swift-syntax: implements the use rule (arguments to `.padding`, `.frame`, `.font`, `.foregroundStyle`, `.background`, `.cornerRadius`/`.clipShape`, `.shadow` and the other constrained modifiers listed in the rule config must be `Color.ds.*` / `DS.*` registry symbols or locals initialised from them) and the declaration rule (no `Color`, `CGFloat`, `Font` or `EdgeInsets` constants with raw values outside generated files) | Prebuilt as a macOS binary in izzy-ds's own CI, shipped in the npm package with its digest; never compiled in the user's repo |
+| Fast first pass on raw values (`Color(red:`, `Color(hex:`, `.font(.system(size:`, `.padding(13)`) | SwiftLint ≥ 0.65.1 `custom_rules` (regex, `severity: error`), excluding generated files only; `swiftlint lint --strict` in CI and through `SwiftLintBuildToolPlugin` (SimplyDanny/SwiftLintPlugins) in Xcode for in-editor feedback | Regex can't see indirection, so the Swift checker is the authority; SwiftLint gives instant feedback in Xcode |
 | Baseline | None at the tool level. izzy-ds runs SwiftLint without `baseline:`, so every finding reaches the one izzy-ds baseline (section 7.5) | A tool baseline would hide findings before izzy-ds sees them |
-| Hard-coded / unlocalised strings | SwiftLint rule flags `Text(verbatim: "…")` and `Text(<String variable>)` in UI code; plus an **izzy-ds String Catalog gate** (below) | SwiftUI `Text("literal")` is already a `LocalizedStringKey`, so a literal is only "hard-coded" when it's missing from the catalog. Xcode itself never fails on untranslated strings |
-| String Catalog gate | 1. Copy the committed catalogs to a temp folder. 2. Build every scheme and platform listed in config with "Use Compiler to Extract Swift Strings" on, and sync the temp copies against the emitted `.stringsdata` (`xcrun xcstringstool sync`). 3. Any difference between the temp copy and the committed catalog fails ("catalog out of date — sync in Xcode and commit"). 4. On the committed catalog, every locale in `PRODUCT.md` needs a `translated` unit for every key, including each plural and device variation. 5. `stale` keys fail. Keys marked `extractionState: manual` are exempt from staleness but still need translations | Comparing a temp copy means the gate can't pass by repairing the catalog itself. Needs a build, so it runs in the PR tier, never in the edit tier |
+| Hard-coded / unlocalised strings | The Swift checker flags `Text(verbatim: "…")` and `Text(<non-literal String>)` that isn't wrapped in `String(localized:)` or a `LocalizedStringKey`. It also flags literal `accessibilityLabel` / `accessibilityHint` strings that bypass the catalog. Plus an **izzy-ds String Catalog gate** (below) | SwiftUI `Text("literal")` is already a `LocalizedStringKey`, so a literal is only "hard-coded" when it's missing from the catalog. Xcode itself never fails on untranslated strings |
+| String Catalog gate | 1. Copy the committed catalogs to a temp folder. 2. Build every scheme and platform listed in config with "Use Compiler to Extract Swift Strings" on, and sync the temp copies against the emitted `.stringsdata` (`xcrun xcstringstool sync`). 3. Any difference between the temp copy and the committed catalog fails ("catalog out of date — sync in Xcode and commit"). 4. On the committed catalog, every locale in the config's `locales` list needs a `translated` unit for every key, including each plural and device variation. 5. `stale` keys fail. Keys marked `extractionState: manual` are exempt from staleness but still need translations | Comparing a temp copy means the gate can't pass by repairing the catalog itself. Needs a build, so it runs in the PR tier, never in the edit tier |
 | Accessibility (rendered) | `XCUIApplication().performAccessibilityAudit(for: .all)` (Xcode 15+/iOS 17+) in a UI test that opens every component state: contrast, Dynamic Type, element detection, hit region, element description, clipped text, traits. The izzy-ds issue handler **records every issue** to a JSON report and lets the test pass; `check` then applies the one izzy-ds baseline | Nothing is suppressed inside the test, so "fixed" and "hidden" never look alike |
 | 44 × 44 pt targets | **izzy-ds UI-test helper**: for actionable elements only, check that the frame is at least 44 × 44 pt. Actionable means buttons, links, switches, sliders, steppers, segmented controls, text fields and pickers, elements with the button trait, and custom controls registered by an accessibility identifier prefix (`ds.control.`) | `isHittable` only means XCTest can tap a point, so checking every hittable element would flag static content. Apple doesn't document the `.hitRegion` audit's threshold, so it isn't relied on for 44 pt |
 | Pseudo-languages | UI tests launched with `-NSDoubleLocalizedStrings YES` (expansion), `-NSForceRightToLeftWritingDirection YES` and `-AppleTextDirection YES` (RTL), `-NSShowNonLocalizedStrings YES` (unlocalised strings shout), via `XCUIApplication.launchArguments`; real locales via `-AppleLanguages "(fr)"` | `xcodebuild -testLanguage` doesn't accept pseudo-languages |
 | Visual matrix | pointfreeco/swift-snapshot-testing 1.19.7: each component state at `\.dynamicTypeSize` `.large` and `.accessibility5`, `\.colorScheme` light and dark, `\.layoutDirection` LTR and RTL; recorded and compared on one pinned simulator | Xcode has no built-in snapshot comparison |
-| Token output | Style Dictionary `ios-swift/any.swift` with the `color/ColorSwiftUI` transform and `import: 'SwiftUI'`, plus an **izzy-ds custom action** that writes Asset Catalog `.colorset`s with light/dark (and high-contrast) appearances | Built-in `ios-swift` groups emit UIKit `UIColor`; there's no built-in dark-mode output |
+| Token output | **izzy-ds custom Style Dictionary format and action** (section 5.4): the action writes one Asset Catalog `.colorset` per semantic colour with light, dark and high-contrast appearances; the format writes Swift that references each asset by name (`Color("color/text/default", bundle: .module)`), exposed as `Color.ds.*`, plus spacing, radius and Dynamic Type text-style constants. A generated test resolves every public colour in light and dark and compares it with the token values | Built-in `ios-swift` groups emit UIKit `UIColor`, and `color/ColorSwiftUI` emits literal values that don't switch with appearance, so neither is used |
 
 ### 7.4 Android (Compose)
 
@@ -350,7 +372,7 @@ Verified 2026-10-26.
 
 | Concern | Tool and rule | Notes |
 |---|---|---|
-| Raw values instead of tokens (`Color(0x…)`, `13.dp`, `15.sp`) | **izzy-ds custom detekt rule set** (syntax-tree only, no type resolution needed), allowed only in the generated token files and the theme module | Nothing existing catches these: Android Lint's `HardcodedText` covers XML only; slackhq/compose-lints 1.6 and mrmans0n/compose-rules 0.6.8 have no hard-coded-value rules; detekt's `ForbiddenImport`/`MagicNumber` are too blunt |
+| Closed token set (section 5.2) | **izzy-ds custom detekt rule set** (syntax tree, no type resolution needed): the use rule (arguments to `Modifier.padding`, `size`, `height`, `width`, `background`, `border`, `clip`, `shadow`, and `color`/`fontSize`/`style` parameters of text and surface composables must be `Ds*` registry properties or locals initialised from them) and the declaration rule (no `Color(0x…)`, `.dp`, `.sp` or `TextStyle` values with raw numbers outside generated files) | Nothing existing catches these: Android Lint's `HardcodedText` covers XML only; slackhq/compose-lints 1.6 and mrmans0n/compose-rules 0.6.8 have no hard-coded-value rules; detekt's `ForbiddenImport`/`MagicNumber` are too blunt. Only generated files are exempt; the generated Material 3 theme counts as generated |
 | Hard-coded UI strings (`Text("…")`) | Same custom detekt rule set: string literals passed to text-bearing composables fail unless they come from `stringResource`/`pluralStringResource` | XML layouts keep Android Lint's `HardcodedText` |
 | Compose correctness | slackhq `compose-lint-checks` 1.6.1 (e.g. `ComposeM2Api` bans Material 2) and mrmans0n `compose-rules` for detekt | Optional packs, enabled by `adopt` when Compose is detected |
 | Baseline | None at the tool level. izzy-ds runs Android Lint and detekt without their `baseline` files, and collects every ATF result into the izzy-ds report, so every finding reaches the one izzy-ds baseline (section 7.5) | Teams that already have Lint or detekt baselines get them imported into the izzy-ds baseline during `adopt`. How ATF results are captured without failing the test early (a result handler, or catching and recording the exception) is confirmed during the Android build; either way nothing is dropped |
@@ -385,9 +407,22 @@ A component or screen is done when:
 
 1. `izzy-ds check` passes (no new findings). *Enforced in CI.*
 2. Its spec exists and matches (section 6.4), including the tokens the code actually uses. *Enforced in CI.*
-3. impeccable `harden` has run (i18n and edge cases), then `audit` (web) or `audit.native` (iOS/Android) with no P0 or P1 findings, then `polish`, then one last `audit` after polish's edits. These are LLM reviews, so CI can't run them. The skill writes a **review attestation** to `.izzy-ds/reviews/<spec>.json`. It records the commands run, the date, the impeccable version, the P0/P1 counts, and a digest of the reviewed context: implementation files, the resolved values of the tokens they reference, the translation files they use, and the attestations of their `built-from` children.
+3. impeccable `harden` has run (i18n and edge cases), then `audit` (web) or `audit.native` (iOS/Android) with no P0 or P1 findings, then `polish`, then one last `audit` after polish's edits. These are LLM reviews, so CI can't run them. The skill writes a **review attestation** to `.izzy-ds/reviews/<spec>.json`. It records the commands run, the date, the impeccable version, the P0/P1 counts, and a digest of the reviewed context:
+   - the component's spec
+   - the foundations specs
+   - `PRODUCT.md` and `DESIGN.md`
+   - its implementation files and their import closure
+   - its gallery and fixture files
+   - the resolved values of the tokens it references
+   - the translation files it uses
+   - the attestations of its `built-from` children
    - Any later change to that context makes the attestation stale.
-   - An attestation is a claim by the agent, not proof the review ran. The accountable step is human: the install plan proposes a `CODEOWNERS` entry for `specs/` and `tokens/`, and tells the team to turn on "Require review from Code Owners" in branch protection. Without that setting, CODEOWNERS only requests a reviewer; it doesn't require one.
+   - An attestation is a claim by the agent, not proof the review ran. The accountable step is human. izzy-ds keeps a kit-managed block in `CODEOWNERS`, regenerated by `build` (home) and `sync` (consumer). It covers:
+     - `tokens/`, `specs/` and `.izzy-ds/reviews/`
+     - `.izzy-ds/baseline.json` and `.izzy-ds/config.json`
+     - every implementation path listed in the specs for the platforms that repo builds
+
+     So an implementation change and its attestation need a named reviewer, in homes and consumers alike. The plan tells the team to turn on "Require review from Code Owners" in branch protection; without it, CODEOWNERS only requests a reviewer.
    - *CI requires a fresh attestation for shared components (those with a spec) whose context changed; for screens it's workflow-only.*
 4. Screenshots exist for light and dark × LTR and RTL × default and largest text size. *Enforced in CI.*
 
@@ -463,8 +498,8 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 | `build` | — | writes | — |
 | `check` | — (`--update-baseline` prunes the baseline only) | reads | reads |
 | `init`, `adopt` | creates or integrates, via plan | writes | creates, via plan |
-| `sync` | the `home.ref` in config, via plan | writes `.izzy-ds/home/**` | — |
-| `update` | — | — | updates, via plan |
+| `sync` | the whole `home` pin `{ref, commit, digest}`, updated atomically with the verified artifact, via plan | writes `.izzy-ds/home/**` | the CODEOWNERS block |
+| `update` | dependency manifests and lockfiles (devDependencies, Gradle version catalog entries), to the versions in the new `compat.json`, journaled, via plan | — | updates, via plan |
 | `migrate` | upgrades schema-bearing files (specs, config) to a new format version, via plan | rebuilds | — |
 | `remove` | undoes journaled integration edits, via plan | detaches (section 9.5) | removes, via plan |
 | `doctor` | — | — | — (read-only, always) |
@@ -519,9 +554,17 @@ The kit writes code and config into other people's repos and runs commands autom
 **Running commands**
 
 - `check` never installs anything or downloads tools. Tools come from the project's lockfile and pinned dev dependencies, and a missing or mismatched tool is an `error` outcome.
-- **Hooks** run only in repos trusted with `izzy-ds trust`. Trust records the repo path and a digest of the izzy-ds config and lint configs in a per-user file outside the repo, and asks again when either changes.
-  - Hooks run the edit tier only: SwiftLint with the kit's YAML rules, and detekt-cli with the kit's prebuilt rules JAR (section 12).
+- **Hooks** run only in repos trusted with `izzy-ds trust`. Trust is stored in a per-user file outside the repo and records:
+  - the repo path
+  - a digest of the izzy-ds config and lint configs
+  - the integrity hash of the installed `izzy-ds` package
+  - the digests of every executable the hook will run: the Swift checker binary and the detekt rules JAR
+
+  The approved digests for those executables come from the published `izzy-ds` package's own manifest, which npm provenance ties to izzy-ds's release workflow. They never come from a file in the user's repo.
+  - Before each run the hook re-checks every digest. Any change, including a pull request swapping a JAR or bumping the `izzy-ds` version, suspends the hook until the developer runs `izzy-ds trust` again.
+  - Hooks run the edit tier only: SwiftLint with the kit's YAML rules, the Swift checker, and detekt-cli with the rules JAR. Each binary is loaded from the installed `izzy-ds` package, not from the repo's copy.
   - They never start Gradle, Xcode builds, build plugins or package scripts. A malicious pull request therefore can't get code executed on a developer's machine just because an agent edited a file.
+  - CI verifies the repo's kit-managed copies against the same published digests.
 - impeccable's own hooks are listed in the install plan with their exact commands, so the team approves them knowingly.
 
 **CI workflows the kit generates for user repos**
@@ -556,21 +599,26 @@ After 0.1, as separate work, `izzy-ds adopt` runs on the real izzy.agency site r
 
 ## 11. Repository layout (izzy-ds itself)
 
+One published npm package (`izzy-ds`), with module boundaries as folders, so there's one trusted publisher and one version to pin:
+
 ```
 izzy-ds/
-  packages/
+  src/
     cli/                 npx izzy-ds (TypeScript, Node ≥ 22.20)
-    tokens-build/        DTCG + resolver → Style Dictionary runs, DESIGN.md + sidecar generator
-    check/               orchestrator, finding format, baseline
-    adapter-web/         stylelint/ESLint/axe/screenshot wiring + impeccable detect promotion
-    adapter-ios/         SwiftLint rules, test helpers, snapshot matrix
-    adapter-android/     lint/detekt rules, test helpers, screenshot matrix
+    core/                shared types, config, safe file writing, escaping, outcomes, compat
+    tokens/              DTCG + resolver → Style Dictionary runs, registry, DESIGN.md projection
     spec/                spec schema, validator, index generator
+    check/               orchestrator, dependency graph, cache, baseline
+    lifecycle/           plan/apply/journal, init, adopt, sync, update, migrate, doctor, remove, trust, home artifact
+    adapters/web|ios|android/   the TypeScript side of each platform adapter
+  native/
+    ios/                 Swift checker (swift-syntax) + IzzyDSTestKit Swift package
+    android/             detekt rules (built to a JAR) + Compose test kit
   skills/izzy-ds/        SKILL.md + playbooks (init, adopt, component, token change, wave)
   templates/             AGENTS.md block, CI workflows, spec templates, foundations
   examples/izzy/         section 10
   docs/                  this design, guides
-  LICENSE (MIT) · CREDITS.md · NOTICE (if any Apache-2.0 text is ever included)
+  compat.json · LICENSE (MIT) · CREDITS.md · NOTICE (if any Apache-2.0 text is ever included)
 ```
 
 ## 12. Distribution and release
@@ -579,7 +627,7 @@ izzy-ds/
 - **Skill**: `skills/izzy-ds/SKILL.md` (frontmatter `name`, `description`) ships inside the npm package, and `init` installs that copy, so the skill always matches the CLI version. The same folder is also found by `npx skills add IZZY-Agency/izzy-ds` (vercel-labs/skills, Node ≥ 22.20) for Claude Code, Codex, Cursor and the other agents it supports. That route is documented as a convenience: it tracks the repo, not a pinned release.
 - **Claude Code plugin**: optional extra route. The repo hosts `.claude-plugin/marketplace.json`; the `izzy-ds` plugin bundles the skill and the native per-edit hook, and declares impeccable's own plugin as a dependency (`{ "name": "impeccable", "marketplace": "impeccable" }`, with `allowCrossMarketplaceDependenciesOn: ["impeccable"]` in our marketplace), so impeccable is installed from its source, never copied. `claude plugin validate --strict` runs in CI.
 - **Native adapters**: delivered by the CLI as kit-managed files, tracked by checksum, so v1 needs no Swift Package Index, Maven Central namespace or signing pipeline:
-  - iOS: SwiftLint config with the custom rules, and the test helpers (44 pt check, audit issue recorder, snapshot matrix, gallery) as a local Swift package under `.izzy-ds/ios/`.
+  - iOS: the Swift checker as a **prebuilt macOS binary** (arm64 and x86_64), built and digested in izzy-ds's own CI and run from the installed npm package; SwiftLint config with the custom rules; and the test helpers (44 pt check, audit issue recorder, snapshot matrix, gallery) as a local Swift package under `.izzy-ds/ios/`.
   - Android: the detekt rule set as a **prebuilt JAR**, built and checksummed in izzy-ds's own CI and shipped inside the npm package. The edit-tier hook uses it with detekt-cli, and Gradle loads the same file as a `detektPlugins` dependency, so the edit tier never compiles anything. The Compose test helpers ship as a Gradle included build under `.izzy-ds/android/`, used only by CI and local test runs.
   - Publishing them as packages is a later step if teams ask for it.
 - **Compatibility manifest**: each izzy-ds release ships `compat.json` with the exact tested versions of impeccable, Style Dictionary, `@google/design.md`, stylelint and its plugins, ESLint plugins, SwiftLint, detekt and Roborazzi. `init` and `update` install those versions, and `check` and `doctor` report any mismatch as an `error`. Upgrading anything is an explicit, reviewable `update` plan. The Claude Code plugin pins impeccable where the plugin system allows; otherwise `doctor` reports the mismatch.
@@ -660,6 +708,18 @@ Calls made after the Codex review (2026-10-26):
 - Consumers sync a data-only home artifact pinned by commit and digest.
 - `compat.json` pins every tool; install prompts use exact versions.
 - The security contract in section 9.6, including trusted-repo hooks that never run project build code, and a prebuilt detekt rules JAR.
+
+Calls made after the second Codex review (2026-10-26):
+
+- Hook trust covers the executables too (CLI package integrity, Swift checker binary, detekt JAR). The approved digests come from the published package, and the hook re-checks them before every run.
+- The closed token set is enforced on native by syntax-tree rules: an izzy-ds Swift checker (swift-syntax, prebuilt) and custom detekt rules. Use and declaration rules, generated files exempt only, no theme-module exemption.
+- A kit-managed CODEOWNERS block covers reviews, baseline, config and every spec'd implementation path.
+- One dependency graph drives both check selection and caching. Swift and Kotlin treat any UI change as affecting the whole platform until import closures are resolved.
+- Spec `tokens:` is a per-platform allowlist, validated locally in each repo.
+- `update` may change dependency manifests and lockfiles via a journaled plan; `sync` updates the whole home pin atomically.
+- Review attestations also cover the spec, foundations, `PRODUCT.md`, `DESIGN.md` and the galleries.
+- DESIGN.md name collisions fail the build, and the name map goes to the sidecar.
+- One npm package with folder modules instead of several packages (section 11).
 
 ## 15. Left to the builder
 
