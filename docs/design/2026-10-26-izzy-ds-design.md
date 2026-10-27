@@ -497,7 +497,7 @@ An agent is always part of the install, so the CLI takes flags and prints next s
 ### 9.1 New project — `izzy-ds init`
 
 1. Detect platforms (`package.json`, Xcode project / `Package.swift`, Gradle) and installed agents. Read-only.
-2. Plan: impeccable at the version pinned in `compat.json` (`npx impeccable@<x.y.z> install --project`), the `izzy-ds` skill from the CLI's own package (so the skill and CLI versions always match), the managed AGENTS.md / CLAUDE.md block, and `izzy-ds` as a pinned dev dependency. Apply after approval.
+2. Plan: impeccable at the version pinned in `compat.json` (`npx impeccable@<x.y.z> install -y --providers=<agents> --scope=project`, the flags verified against impeccable 4.7.0), the `izzy-ds` skill from the CLI's own package (so the skill and CLI versions always match), the managed AGENTS.md / CLAUDE.md block, and `izzy-ds` as a pinned dev dependency. Apply after approval.
 3. The skill runs impeccable `init` → `PRODUCT.md` (platforms, locales, accessibility level), then sets up the brand: designed with impeccable's new-work flow, or imported from an existing brand file.
 4. Plan and apply: `tokens/`, built outputs and DESIGN.md, `specs/foundations/`, lint configs, state galleries, the CI workflow and the CODEOWNERS entry. Every platform starts at `strict`.
 5. One component (Button) goes through the full loop on every detected platform to prove the checks run.

@@ -13,7 +13,9 @@
 ## Global Constraints
 
 - Every Plan 0 Global Constraint applies: writes go through `safe-fs`, stored paths are repo-relative POSIX, exit codes are 0/1/2, and outcome, level and tier names are exact. No invented data.
-- Plan 0 names and types are consumed and never redefined, including the per-platform `components`, `galleries` and `translations` globs, `tokenResolvers`, and `homeLayout`/`HOME_DIR` (`src/core/layout.ts`). No Plan 0 file is modified.
+- Plan 0 names and types are consumed and never redefined, including the per-platform `components`, `galleries` and `translations` globs, `tokenResolvers`, `homeLayout`/`HOME_DIR`/`HomeLayout` with its `sidecar` field (`src/core/layout.ts`), and `isRepoPath(p)` and `toRepoPath(root, abs, pathImpl = path)`, which throws `UnsafePathError` for a path outside `root` (`src/core/safe-fs.ts`).
+- No Plan 0 file is modified except the designated append points. A plan registers by editing the array literal in the registry file (`src/build/generators.ts`, `src/check/core-checks.ts`, `src/adapters/index.ts`, `src/core/token-resolvers.ts`, `src/core/trust-executables.ts`), and the registry file imports the plan's exported item. Importing a plan module never registers anything. Those registry files and `src/cli/program.ts` (one `register` call per command) are the only Plan 0 files other plans modify. Plan 2 edits `generators.ts` (Task 3), `core-checks.ts` (Tasks 6 and 14) and `program.ts` (Tasks 12 and 13).
+- Every path Plan 2 stores (baseline identities, attestation contexts, the last report) passes Plan 0 `isRepoPath`.
 - `RunCheckOptions.platforms` (CLI `--platform <p...>`, or `--core-only` for `[]`) narrows every per-platform step: adapter preparation, compat, per-platform spec units, the source and rendered stages and the active policy scopes. An unselected platform gets no unit, no adapter call and no synthetic `<p>:none`. The one exception is attestations (Task 14): they're core units whose context spans every built platform, so their graph may ask an unselected adapter for its read-only `dependencies()`.
 - An adapter whose `hosts` doesn't include `process.platform` is off-host. Its options are still validated, but none of its methods is called and its tools are never compared. Every unit it would produce (source, rendered and spec-stage token usage) is `not-run` with `requires: 'ci-environment'` and detail `runs on <hosts>`.
 - Spec format identifiers are exactly `izzy-ds/component@1` and `izzy-ds/pattern@1`.
@@ -24,9 +26,9 @@
 - `check` writes only under `.izzy-ds/cache/`, plus `.izzy-ds/baseline.json` with `--update-baseline` or `--accept`. `attest` writes only `.izzy-ds/reviews/<kebab>.json`.
 - `error` outcomes are never baselineable. The baseline grows only through `--accept <id> --reason "<who decided>: <why>"`, and `--update-baseline` only removes.
 - `--update-baseline` prunes only scopes that ran successfully in that run. The edit tier never prunes.
-- CI scope always comes from the graph. `--changed` exits 2 when the `CI` environment variable is set, and `--base <ref>` is the form CI uses.
+- CI scope always comes from the graph. `--changed` exits 2 when `isCI(io.env)` is true (Plan 0; `CI=false` and `CI=0` are not CI), and `--base <ref>` is the form CI uses.
 - A failure while computing changed files exits 2. It is never treated as "nothing changed".
-- `check` never installs or downloads anything and spawns only `git`. Spec and config data never become commands, and every path read from a spec or a glob must resolve inside the repo.
+- `check` never installs or downloads anything. The code in `src/check` and `src/spec` spawns only `git`; adapters spawn only their pinned tools. Spec and config data never become commands, and every path read from a spec or a glob must resolve inside the repo.
 - A cached rendered result is reused only when the digest of every reachable graph input, the tier, the tool versions and `compat.json` are all unchanged. It is never reused on a platform whose `dependencies()` returned `null`.
 - Every non-`draft` spec that lists a platform this repo builds needs a fresh review attestation.
 - Usage errors on `check` and `attest` (bad flag, bad value, flag conflict) exit 2.
@@ -37,14 +39,18 @@
 2. **Spec or glob data pointing outside the repo** (`implementations.web: ../../x`, `/etc/x`, a symlinked spec or component file that resolves outside). This should be a problem naming the field or file, and the target should never be read. Tests: Tasks 1, 2, 5, 6.
 3. **Changes that aren't file edits:** a tool version bump, a `compat.json` change, a different tier, or a file deleted from an import closure. The cache should not be reused. Tests: Tasks 5, 11.
 4. **`built-from` cycles (`A → B → A`, `A → A`) and dangling children.** Every traversal (graph expansion, allowlist attribution, attestation children) should terminate, and each cycle should be reported once. Tests: Tasks 5, 6, 7, 13.
-5. **Git trouble:** git missing, not a repo, a shallow clone without the base ref, or a ref starting with `-`. The command should exit 2 with git's first error line and never fall back to an empty change set. Tests: Task 12.
+5. **Git trouble:** git missing, not a repo, a shallow clone without the base ref or without a merge base, or a ref starting with `-`. The command should exit 2 with git's first error line (or a fixed message when git prints none) and never fall back to an empty change set. Tests: Task 12.
 
 ## Task Order
 
-- Start Tasks 1 and 4 in parallel. Task 4 owns the shared test support and `CommandIO`.
-- Then Stream A, 2 → 3 (Task 2 needs 1 and 4), runs alongside Tasks 8 and 9 (each needs only 4).
-- Task 5 needs Tasks 2 and 4. After it, three parallel streams: 6 → 7, then 10 → 11 → 12 (Task 12 also needs 8 and 9), then 13 → 14 (Task 14 also needs 8).
-- Shared files: `src/check/core-checks.ts` (Tasks 6 and 14), `src/cli/program.ts` (12 and 13), `src/spec/integrity.ts` (6 and 7). Each conflict is a one-line rebase.
+- Task 1, then Task 4. This is serialized on purpose: Task 4 imports `SPEC_NAME` from Task 1, and they share nothing else. Task 4 owns the shared test support and `CommandIO`.
+- After Task 4, in parallel: Task 2 (needs 1 and 4), Task 5 (needs 4 only), Task 8 and Task 9 (each needs 4 only).
+- Task 3 needs Task 2.
+- Then three parallel streams:
+  - 6 → 7. Task 6 needs Tasks 2, 3 and 5.
+  - 10 → 11 → 12. Task 10 needs Tasks 2, 5 and 8. Task 11 also needs Task 9.
+  - 13 → 14. Task 13 needs Tasks 2 and 5. Task 14 also needs Task 8.
+- Shared files: `src/check/core-checks.ts` (Tasks 6 and 14), `src/cli/program.ts` (12 and 13), `src/spec/integrity.ts` (6 and 7), `src/check/run.ts` (10 and 11, same stream). Each cross-stream conflict is a one-line rebase.
 
 ---
 
@@ -56,7 +62,7 @@
 - Test: `test/spec/parse.test.ts`
 
 **Interfaces:**
-- Consumes: `Spec`, `Platform` (Plan 0 `seams.ts`, `types.ts`), `isValidTokenName` (Plan 0 `names.ts`).
+- Consumes: `Spec`, `Platform` (Plan 0 `seams.ts`, `types.ts`), `isValidTokenName` (Plan 0 `names.ts`), `isRepoPath` (Plan 0 `safe-fs.ts`).
 - Produces (`src/spec/parse.ts`):
 
 ```ts
@@ -64,8 +70,11 @@ export const SPEC_FORMATS = { component: 'izzy-ds/component@1', pattern: 'izzy-d
 export const REQUIRED_SECTIONS = ['Purpose', 'Anatomy', 'Variants and states', 'Accessibility',
   'Internationalisation', 'Platform mapping', "Do's and don'ts"] as const;
 export const FIXTURE_KINDS = ['pseudo-long', 'pseudo-rtl', 'real-locales', 'largest-text', 'dark', 'edge-inputs'] as const;
-export const SPEC_NAME = /^[A-Z][A-Za-z0-9]*$/;
-export class SpecError extends Error { readonly file: string; readonly field: string; readonly line?: number }
+export const SPEC_NAME = /^[A-Z][A-Za-z0-9]*$/;   // Task 4 imports it
+export class SpecError extends Error {            // new SpecError(file, field, message, line?)
+  constructor(file: string, field: string, message: string, line?: number);
+  readonly file: string; readonly field: string; readonly line?: number;
+}
 export function kebabName(name: string): string;              // 'TextField' → 'text-field'
 export function parseSpec(text: string, file: string): Spec;   // file is repo-relative POSIX; throws SpecError
 ```
@@ -83,14 +92,14 @@ Frontmatter rules (§15 leaves schema detail to the builder; these are the decis
 | `states` | Non-empty, unique, `^[a-z][a-z0-9-]*$` |
 | `a11y` | Components require a non-empty `role`. Patterns may not have `role`. `min-target` → `minTarget`: keys ⊆ `platforms`, value `^\d+(\.\d+)?(px\|pt\|dp)$` with `px` for web, `pt` for ios, `dp` for android |
 | `i18n` | Required for both kinds: `expansion` `^\d{1,3}%$` and a non-empty `rtl` |
-| `implementations` | Every listed platform has an entry. Each path: no leading `/`, no `\`, no NUL, and no empty, `.` or `..` segment |
+| `implementations` | Every listed platform has an entry. Each path passes Plan 0 `isRepoPath` and also has no NUL and no empty or `.` segment |
 | `fixtures` | Unique subset of `FIXTURE_KINDS`, default `[]` |
 
-Body rules:
-- The seven `REQUIRED_SECTIONS` are level-2 ATX headings, each exactly once and in order. Other `##` sections may appear anywhere. A heading matches when its trimmed text equals the section name case-insensitively, with `’` read as `'`.
-- Every required section has non-blank text once HTML comments are stripped.
-- `Variants and states` names every `states` entry as a whole word (case-insensitive). `Anatomy` names every `built-from` entry.
-- A body error uses field `sections`. The message lists every problem found by the first failing rule, with the prefixes `missing: `, `out of order: `, `empty: `, `doesn't mention: `.
+Body rules. They run in this order, and a body error reports only the first rule that fails:
+- **Rule 1, structure.** The seven `REQUIRED_SECTIONS` are level-2 ATX headings, each exactly once and in order. Other `##` sections may appear anywhere. A heading matches when its trimmed text equals the section name case-insensitively, with `’` read as `'`. Problems: `missing: <section>`; `duplicate: <section>` for each extra occurrence; `out of order: <section>` for a present section whose first occurrence comes after that of a section later in the list (walk the first occurrences in document order and flag any whose index is below the highest index seen so far).
+- **Rule 2, content.** Every required section has non-blank text once HTML comments are stripped. Problem: `empty: <section>`.
+- **Rule 3, mentions.** `Variants and states` names every `states` entry as a whole word (case-insensitive). `Anatomy` names every `built-from` entry. Problem: `doesn't mention: <word>`.
+- A body error uses field `sections`. Its message holds every problem of the first failing rule, in document or list order, joined with `; `.
 
 Templates: each lists every frontmatter key with a YAML comment and uses the placeholders `__NAME__`, `__ROLE__` (component only), `__COMPONENT__` (pattern only: one composed component), `__WEB_IMPLEMENTATION__`, `__IOS_IMPLEMENTATION__` and `__ANDROID_IMPLEMENTATION__`. Each has `states: [default]` and `[]` token lists. Under each of the seven headings there's only an HTML comment repeating §6.2's description of that section. Templates hold no example content.
 
@@ -102,9 +111,10 @@ The fixtures copy §6.2's frontmatter. Each starts with the YAML comment `# test
 - `parses the FormRow pattern fixture`: `kind: 'pattern'`, `builtFrom: ['TextField']`, `a11y` undefined.
 - `CRLF and a leading BOM parse identically to LF` (Review Focus 1).
 - `--- and ## Purpose inside ``` and ~~~ fences are ignored` (Review Focus 1).
+- `a ~~~ line inside a ``` fence does not close it, and a ``` fence closes only on a ``` line at least as long`: a `## Purpose` heading between them is still ignored (Review Focus 1).
 - Errors, asserting `field` (and `line` where given):
   - `spec: izzy-ds/component@2` → `spec`, and the message contains `izzy-ds migrate`.
-  - Unknown key `built_from` → `built_from`.
+  - Unknown key `built_from` → `built_from`. Unknown nested key `a11y.label` → `a11y.label`.
   - Duplicate `status` on YAML line 4 → `(frontmatter)`, `line === 5`.
   - A YAML alias → `(frontmatter)`, and the message contains `aliases`.
   - `tokens.web: [Color.x]` → `tokens.web.0`.
@@ -114,11 +124,12 @@ The fixtures copy §6.2's frontmatter. Each starts with the YAML comment `# test
   - A component without a role → `a11y.role`. A pattern with a role → `a11y.role`. A pattern with `built-from: []` → `built-from`.
   - `name: button` → `name`. A file `specs/components/btn.md` with `name: Button` → `name`, and the message contains `button.md`.
   - A body missing Accessibility, with Anatomy after Variants and states → `sections`, and the message contains `missing: Accessibility` and `out of order: Anatomy`.
+  - A body with Purpose twice → message contains `duplicate: Purpose`.
   - Purpose holding only `<!-- … -->` → message contains `empty: Purpose`.
   - Variants and states without the word `loading` → message contains `doesn't mention: loading`.
   - Anatomy without `Icon` → message contains `doesn't mention: Icon`.
 - `kebabName`: `Button` → `button`, `TextField` → `text-field`, `IconButton2` → `icon-button2`, `EmptyState` → `empty-state`.
-- `templates`: replace the placeholders with test inputs and parse. Expect a `SpecError` with field `sections` whose message lists all seven sections after `empty: `. This proves the frontmatter is valid and that guidance-only bodies never pass.
+- `templates`: replace the placeholders with test inputs and parse. Expect a `SpecError` with field `sections` whose message is exactly the seven `empty: <section>` problems joined with `; `. This proves the frontmatter is valid and that guidance-only bodies never pass.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -129,8 +140,8 @@ Expected: FAIL, cannot resolve `src/spec/parse.js`.
 
 - Strip a leading `﻿` and turn `\r\n` into `\n`. Line 1 must be `---`, and the frontmatter ends at the next line that is exactly `---`.
 - Parse with yaml 2.9.1: `parse(fm, { maxAliasCount: 0, uniqueKeys: true, prettyErrors: true })`. On a `YAMLParseError`, set `line = linePos[0].line + 1`. The `ReferenceError` "Alias resolution is disabled" maps to the aliases message.
-- Validate with zod 4.6.7 (`z.strictObject`, `z.partialRecord(z.enum(['web','ios','android']), …)`, and `.superRefine` for cross-field rules). The field is the first issue's `path.join('.')`, using the kebab key names.
-- Scan the body line by line, toggling fence state on lines that start with ```` ``` ```` or `~~~`.
+- Validate with zod 4.6.7 (`z.strictObject`, `z.partialRecord(z.enum(['web','ios','android']), …)`, and `.superRefine` for cross-field rules). The field comes from the first issue, using the kebab key names, by the same rule as Plan 0 Task 4: for an `unrecognized_keys` issue it is `[...path, keys[0]].join('.')`, otherwise `path.join('.')`, and an empty field becomes `(root)`. (zod 4 reports an unknown key with the parent's `path` and the name in `keys`.)
+- Scan the body line by line. A line with at most three leading spaces followed by three or more `` ` `` or `~` opens a fence; record that character and run length. While open, only a line of the same character, at least as long, with nothing after it but spaces, closes it.
 - `kebabName` is `name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()`.
 
 - [ ] **Step 4: Run them to verify they pass**
@@ -152,7 +163,7 @@ git commit -m "feat(spec): parse and validate component and pattern specs"
 - Test: `test/spec/load.test.ts`
 
 **Interfaces:**
-- Consumes: `parseSpec`, `SpecError` (Task 1); `makeRepo`, `removeRepo` (Task 4); `readTextSafe`, `resolveInside`, `toRepoPath` (Plan 0). The home/consumer layout is Plan 0's `homeLayout` (`src/core/layout.ts`); callers pass its `specs` path as `specsDir`.
+- Consumes: `parseSpec`, `SpecError` (Task 1); `makeRepo`, `removeRepo` (Task 4); `readTextSafe`, `resolveInside`, `toRepoPath`, `UnsafePathError` (Plan 0; `toRepoPath` throws `UnsafePathError` outside root). The home/consumer layout is Plan 0's `homeLayout` (`src/core/layout.ts`); callers pass its `specs` path as `specsDir`.
 - Produces:
 
 ```ts
@@ -167,9 +178,9 @@ export function loadSpecs(root: string, specsDir?: string): Promise<SpecLoadResu
 - `loadSpecs reads specs/components/*.md and specs/patterns/*.md sorted by name, and ignores specs/index.md and specs/foundations/`.
 - `a malformed spec becomes a problem with file, field and line, and the other specs still load`.
 - `a pattern-format file under components/ is a problem with field 'spec'`.
-- `two files with the same name → both dropped, one problem with field 'name' naming both files`.
+- `two files with the same name (a component FormRow under components/ and a pattern FormRow under patterns/) → both dropped, one problem with field 'name' naming both files`.
 - `a missing specs dir gives { specs: [], problems: [] }`.
-- `a spec file that is a symlink resolving outside the repo is a problem 'outside the repo' and is never read` (Review Focus 2).
+- `a spec file that is a symlink resolving outside the repo is a problem with field '(file)' and message 'resolves outside the repo', and is never read` (Review Focus 2).
 - `loadSpecs(root, '.izzy-ds/home/specs') returns Spec.file values that start with '.izzy-ds/home/specs/'`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -179,7 +190,10 @@ Expected: FAIL, cannot resolve `src/spec/load.js`.
 
 - [ ] **Step 3: Implement `loadSpecs`**
 
-`loadSpecs` lists each subdirectory with `fs.readdir` (non-recursive, `.md` only), reads every file through `readTextSafe` and turns each `SpecError` into a `SpecProblem`.
+- List `<specsDir>/components` and `<specsDir>/patterns` with `fs.readdir` (non-recursive, `.md` only). `Spec.file` is `posix.join(specsDir, sub, entry)`. Read every file through `readTextSafe`, and turn each `SpecError` into a `SpecProblem`.
+- An `UnsafePathError` becomes a problem with field `(file)` and the message `resolves outside the repo`. The text is Plan 2's own, since Plan 0 doesn't fix that error's message.
+- After parsing, a spec whose `kind` doesn't match its directory (`component` under `components/`, `pattern` under `patterns/`) is a problem with field `spec`, and the spec is dropped.
+- Two or more specs with the same `name` are all dropped, with one problem with field `name` whose message names every file. Its `file` is the first of them in sorted order.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -207,15 +221,16 @@ git commit -m "feat(spec): load and validate the specs directory"
 ```ts
 export const INDEX_HEADER = '<!-- Generated by izzy-ds from specs/. Do not edit; run izzy-ds build. -->';
 export function renderSpecIndex(specs: Spec[], specsDir: string): string;
-export const specIndexGenerator: Generator;   // name 'spec-index', checkedElsewhere: true (its staleness is a spec-stage finding here); appended to `generators`
+export const specIndexGenerator: Generator;   // name 'spec-index', checkedElsewhere: true (its staleness is a spec-stage finding here), roles left at the default ['home']
 ```
 
 - Rows: components first, then patterns, each sorted by name. Platforms appear in `web, ios, android` order. Tokens are the sorted union of every platform's allowlist (§6.4), or `—` when empty. Cell text goes through `markdownInline`. The file ends with exactly one newline.
-- Generator: role `consumer` → `[]`. Otherwise `loadSpecs(root, layout.specs)` and render only the valid specs (`check` reports problems; `build` never fails on them). Return `[{ path: 'specs/index.md', contents }]`.
+- Generator: no role guard. `roles` stays at Plan 0's default `['home']`, so `build` never runs it in a consumer. It runs `loadSpecs(root, layout.specs)` and renders only the valid specs (`check` reports problems; `build` never fails on them). Return `[{ path: 'specs/index.md', contents }]`.
+- Registration: `src/build/generators.ts` imports `specIndexGenerator` from `src/spec/index-md.ts` and adds it to the `generators` array literal.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `renders the exact index`. Use the Task 1 fixtures, with FormRow's `status` set to `draft` and `tokens.web: [space.inline.md]`, and expect exactly:
+- `renders the exact index`. Parse the Task 1 fixtures, override FormRow's `status` to `draft` and `tokens` to `{ web: ['space.inline.md'] }` on the parsed `Spec`, and expect exactly:
 
 ```
 <!-- Generated by izzy-ds from specs/. Do not edit; run izzy-ds build. -->
@@ -228,7 +243,7 @@ export const specIndexGenerator: Generator;   // name 'spec-index', checkedElsew
 ```
 
 - `no specs renders the header and the table head only`.
-- `generator returns [] for role consumer`.
+- `specIndexGenerator.roles is undefined` (so `build` runs it only in a home).
 - `generator skips a malformed spec`.
 - `generators contains an entry named 'spec-index'`.
 
@@ -237,12 +252,12 @@ export const specIndexGenerator: Generator;   // name 'spec-index', checkedElsew
 Run: `npx vitest run test/spec/index-md.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `renderSpecIndex` and `specIndexGenerator`, and append it to `generators` in `src/build/generators.ts`**
+- [ ] **Step 3: Implement `renderSpecIndex` and `specIndexGenerator`, and add it to the `generators` array literal in `src/build/generators.ts`**
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/spec/index-md.test.ts`
-Expected: PASS.
+Run: `npx vitest run test/spec/index-md.test.ts && npx tsc --noEmit`
+Expected: PASS, no type errors.
 
 - [ ] **Step 5: Commit**
 
@@ -258,15 +273,19 @@ git commit -m "feat(spec): generate specs/index.md"
 - Test: `test/check/units.test.ts`, `test/check/prepare.test.ts`
 
 **Interfaces:**
-- Consumes: Plan 0 `Adapter` (including `hosts`), `AdapterContext`, `CheckScope`, `CoreCheckContext`, `Registry`, `RenderConfig`, `CheckUnitResult`, `Config`, `parseConfig`, `defineAdapter`, `platformNames`. It uses the spec-name pattern `^[A-Z][A-Za-z0-9]*$` as a local constant, so it doesn't wait for Task 1.
+- Consumes: `SPEC_NAME` (Task 1 `src/spec/parse.ts`); commander's `CommanderError`; Plan 0 `Adapter` (including `hosts`), `AdapterContext`, `CheckScope` (`src/core/seams.ts`), `CoreCheckContext`, `Registry`, `RenderConfig`, `CheckUnitResult`, `Config`, `parseConfig`, `defineAdapter`, `platformNames`, `DtcgType`.
 - Produces:
 
 ```ts
-// src/check/units.ts — the rendered unit id grammar Plans 4–6 are asked to emit
+// src/check/units.ts — the rendered unit id grammar Plans 4–6 are asked to emit; the one parser for it
 export function renderedUnitId(platform: Platform, component: string, state: string, config: RenderConfig, check?: string): string;   // appends '#<check>' when given
-export function parseRenderedUnitId(unit: string): { platform: Platform; component: string; state: string; configKey: string; check?: string } | null;
-export interface ParsedRenderedUnit { platform: Platform; component: string; state: string; configText: string; config: RenderConfig | null }
-export function parseRenderedUnit(unit: string): ParsedRenderedUnit | null;
+export interface ParsedRenderedUnit {
+  platform: Platform; component: string; state: string;   // component and state decoded
+  configKey: string;              // the raw (still encoded) text after '@', up to '#'
+  config: RenderConfig | null;    // decoded when configKey is the five-part form; otherwise null
+  check?: string;                 // decoded text after '#'
+}
+export function parseRenderedUnitId(unit: string): ParsedRenderedUnit | null;
 
 // src/check/prepare.ts
 export const PLATFORM_ORDER: readonly Platform[];                 // ['web', 'ios', 'android']
@@ -284,9 +303,10 @@ export function prepareAdapters(input: {
 }): { ready: PreparedAdapter[]; errors: CheckUnitResult[] };
 export function offHostUnit(p: PreparedAdapter, unit: string, stage: Stage): CheckUnitResult;   // not-run, requires 'ci-environment', detail 'runs on <hosts joined by ", ">'
 
-// src/cli/command-io.ts — shared by `check` (Task 12) and `attest` (Task 13)
+// src/cli/command-io.ts — shared by `check` (Task 12), `attest` (Task 13) and Plan 3's commands
 export interface CommandIO { root: string; out(s: string): void; err(s: string): void; env: NodeJS.ProcessEnv; today(): string }   // today: UTC YYYY-MM-DD
 export function processIO(): CommandIO;   // cwd, stdout, stderr, process.env
+export function exitCodeTwo(err: CommanderError): never;   // the .exitOverride callback: process.exit(err.exitCode === 0 ? 0 : 2), so usage errors exit 2 and --help exits 0
 
 // test/support (test-only; every value in them is a labelled test input)
 export function makeRepo(files: Record<string, string>): Promise<string>;   // temp dir under os.tmpdir()
@@ -303,20 +323,25 @@ export interface StubInit {
 export interface StubAdapter extends Adapter { calls: { method: string; stage?: string; scope?: CheckScope; files?: string[] }[] }   // one entry per method call
 export function stubAdapter(platform: Platform, init?: StubInit): StubAdapter;   // optionsSchema and outputOptionsSchema: z.strictObject({})
 export function testConfig(over?: Record<string, unknown>): Config;   // role 'both', prefix 'izzy', sourceLocale 'en', locales ['en','fr'], core strict
-export function testRegistry(names: string[], aliases?: Record<string, string[]>): Registry;   // tier 'semantic', names from platformNames(name, …, 'izzy')
+export function testRegistry(names: string[], aliases?: Record<string, string[]>): Registry;   // tier 'semantic'; type 'color' for color.*, 'dimension' for every other name; names from platformNames(name, type, 'izzy')
 export function testSpec(over: Partial<Spec> & { name: string }): Spec;
 ```
 
-- Grammar: `<platform>:rendered:<component>/<state>@<brand>,<appearance>,<direction>,<textSize>,<locale>`, with every part `encodeURIComponent`-encoded.
-- `parseRenderedUnit` accepts any text after `@`, so Plan 0's own example `ios:rendered:Button/disabled@dark-rtl-largest` parses with `config: null`. Caching and state coverage need only the component and state. Exact rendered-baseline pruning (Task 12) needs the five-part form.
-- It returns `null` unless the decoded component matches `SPEC_NAME`. Route units such as `web:rendered:route:/services@…` are therefore not component units.
+- Stub defaults. A given `tokenUsage` or `dependencies` record is returned restricted to the requested files, a given `null` is returned as is, and a given `Error` is thrown. When a field is omitted:
+  - `tokenUsage` returns `{}`, so no file uses any token.
+  - `dependencies` returns `{}`, so every file resolves with no imports.
+  - `toolVersions` returns `{}`.
+  - `run` returns `[]`.
+- Grammar: `<platform>:rendered:<component>/<state>@<brand>,<appearance>,<direction>,<textSize>,<locale>[#<check>]`, with every part `encodeURIComponent`-encoded.
+- `parseRenderedUnitId` is the only parser. It matches `^(web|ios|android):rendered:([^/@#]+)/([^@#]+)@([^#]+)(?:#(.+))?$`, so it accepts any text after `@`. A non-five-part config text such as `ios:rendered:Button/disabled@dark-rtl-largest` (test input) parses with `configKey: 'dark-rtl-largest'` and `config: null`. Caching, state coverage and coverage counts use `component`, `state` and `configKey`. `config` is non-null only when `configKey` splits on `,` into exactly five parts whose decoded `direction` is `ltr|rtl` and `textSize` is `default|largest`.
+- It returns `null` when the decoded component doesn't match `SPEC_NAME` or a part fails to decode. Route units such as `web:rendered:route:/services@…` are therefore not component units.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `renderedUnitId('web','Button','disabled',{ brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'en' })` returns `'web:rendered:Button/disabled@izzy,dark,rtl,largest,en'`, and with `check 'snapshot'` returns the same id + `'#snapshot'`. `parseRenderedUnitId` round-trips both forms and returns `null` for `web:rendered:route:…` and other shapes.
-- `parts containing , / @ are encoded and round-trip`. Test inputs: appearance `high-contrast`, locale `ar-XB`, brand `a,b`.
-- `parses Plan 0's example to { component: 'Button', state: 'disabled', configText: 'dark-rtl-largest', config: null }`.
-- `'web:source:src/a.css' and 'web:rendered:route:/services@x' parse to null`.
+- `renderedUnitId('web','Button','disabled',{ brand: 'izzy', appearance: 'dark', direction: 'rtl', textSize: 'largest', locale: 'en' })` returns `'web:rendered:Button/disabled@izzy,dark,rtl,largest,en'`, and with `check 'snapshot'` returns the same id + `'#snapshot'`. `parseRenderedUnitId` round-trips both forms: `configKey` `'izzy,dark,rtl,largest,en'`, `config` deep-equal to the input, and `check` `'snapshot'` or undefined.
+- `parts containing , / @ # are encoded and round-trip`. Test inputs: appearance `high-contrast`, locale `ar-XB`, brand `a,b/c@d#e`.
+- `a non-five-part config text parses with config null`: the test input `ios:rendered:Button/disabled@dark-rtl-largest` → `{ platform: 'ios', component: 'Button', state: 'disabled', configKey: 'dark-rtl-largest', config: null }`, with `check` undefined.
+- `'web:source:src/a.css', 'web:rendered:route:/services@x' and 'web:rendered:Button/disabled' (no '@') parse to null`.
 - `prepareAdapters`:
   - `ready only for platforms in config.platforms that have an adapter`.
   - `ios configured without an adapter → error unit 'ios:adapter'`.
@@ -327,6 +352,7 @@ export function testSpec(over: Partial<Spec> & { name: string }): Spec;
   - `host 'linux' with an ios stub whose hosts is ['darwin'] → ios ready with onHost false; host 'darwin' → onHost true; a stub without hosts is onHost on any host`.
 - `offHostUnit(ios, 'ios:source', 'source')` deep-equals `{ unit: 'ios:source', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail: 'runs on darwin', requires: 'ci-environment' }`.
 - `selectedPlatforms(config, ['ios','web'])` on a web+ios+android config returns `['web','ios']`; omitted returns all three; `[]` returns `[]`. `selectionOf` returns `ctx.selection` when present, else every built platform with `process.platform`.
+- `stubAdapter('web') with no init: tokenUsage → {}, dependencies → {}, toolVersions → {}, run → []`. `testRegistry(['color.action.primary', 'space.inline.md'])` gives the types `color` and `dimension`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -383,17 +409,17 @@ export interface DependencyGraph {
 export function getGraph(input: { root: string; config: Config; specs: Spec[]; prepared: PreparedAdapter[] }): Promise<DependencyGraph>;
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>>;
 export function reachableInputs(g: DependencyGraph, platform: Platform, component: string): string[];
-export interface DigestExtras { tier: Tier; tools: Record<string, string>; compat: string }
+export interface DigestExtras { tier: Tier; tools: Record<string, string | null>; compat: string }   // tools = the adapter's toolVersions result
 export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string>;
 export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string>;
 ```
 
 Graph rules (§7.1):
-- **`expandGlobs`** uses `fs.promises.glob(globs, { cwd: root, withFileTypes: true, exclude })`. It keeps `isFile()` entries, always excludes `**/node_modules/**` and `.git/**`, drops anything that `resolveInside` rejects, and returns sorted `toRepoPath` values.
+- **`expandGlobs`** uses `fs.promises.glob(globs, { cwd: root, withFileTypes: true, exclude })`. It keeps `isFile()` entries, always excludes `**/node_modules/**` and `.git/**`, drops anything that `resolveInside` rejects or for which `toRepoPath` throws `UnsafePathError`, and returns sorted `toRepoPath` values.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch:**
-  - Every file under `layout.tokens` (and everything under `HOME_DIR` in a consumer), `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform.
+  - Every file under `layout.tokens`, `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform. In a consumer, so does everything else under `HOME_DIR` except `<layout.specs>/components/**` and `<layout.specs>/patterns/**`, which are spec files and follow the spec rule below.
   - `config.globalStyles` matches touch the platforms whose `source` globs match the file, or all platforms when none match.
   - Each platform's `translations` matches and shared gallery files touch only that platform.
 - **`sourceFiles[p]`** is `expandGlobs(source, generated)`.
@@ -431,18 +457,19 @@ Graph rules (§7.1):
 `graph.test.ts` setup:
 - A temp repo with web and ios built.
 - The web stub's `dependencies` is `{ 'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/styles/button.css'] }`. The ios stub's is `null`.
-- Specs: Icon, Button (`builtFrom: ['Icon']`), FormRow (a pattern with `builtFrom: ['Button']`) and Card.
+- Specs: Icon, Button (`builtFrom: ['Icon']`) and Card list web and ios. FormRow (a pattern with `builtFrom: ['Button']`) lists web only.
 - `galleries: ['src/components/<component>.stories.tsx', 'src/gallery/index.ts']`, `translations: ['src/locales/*.json']`.
 - All test inputs.
 
 `graph.test.ts` cases:
-- `tokens/color.tokens.json → every component on web and ios`.
+- `tokens/color.tokens.json → { web: ['Button','Card','FormRow','Icon'], ios: ['Button','Card','Icon'] }`.
 - `src/locales/fr.json → every web component, no ios`.
 - `a globalStyles file matching web source globs → web only`.
 - `src/components/Icon.tsx → web: ['Button','FormRow','Icon']` (transitive `usedBy`).
-- `specs/components/button.md → Button and FormRow on every built platform they list`.
+- `specs/components/button.md → { web: ['Button','FormRow'], ios: ['Button'] }` (FormRow doesn't list ios).
 - `src/components/Button.stories.tsx → web: ['Button','FormRow']`. `src/gallery/index.ts → every web component`.
 - `any ios source file → every ios component; unresolved contains 'ios'`.
+- `consumer layout: .izzy-ds/home/specs/components/button.md → { web: ['Button','FormRow'], ios: ['Button'] }, while .izzy-ds/home/tokens/color.tokens.json and .izzy-ds/home/specs/foundations/color.md → every component on both platforms`.
 - `src/styles/button.css (in Button's closure) → Button and FormRow`.
 - `README.md → {}`.
 - `a deleted file that matches ios source globs still affects ios`.
@@ -488,10 +515,11 @@ git commit -m "feat(check): dependency graph, change expansion and input digests
 ```ts
 export interface SpecCheckDeps { adapters: () => readonly Adapter[] }
 export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck;   // name 'spec-integrity', stage 'spec'
+export const specIntegrityCheck: CoreCheck;                                // createSpecIntegrityCheck({ adapters: () => adapters }); the registered item
 export function findCycles(specs: Spec[]): string[][];                     // each cycle rotated to start at its smallest name, deduplicated
 ```
 
-- `src/check/core-checks.ts`: the `coreChecks` array gets the element `createSpecIntegrityCheck({ adapters: () => adapters })`.
+- Registration: `src/check/core-checks.ts` imports `specIntegrityCheck` from `src/spec/integrity.ts` and adds it to the `coreChecks` array literal. `integrity.ts` reads `adapters` (Plan 0 `src/adapters/index.ts`) only inside the `() => adapters` closure.
 
 Units and rules. Every finding has `stage: 'spec'`, and `file` is the spec file unless stated otherwise.
 
@@ -512,7 +540,12 @@ Units and rules. Every finding has `stage: 'spec'`, and `file` is the spec file 
 
 - [ ] **Step 1: Write the failing tests**
 
-All tests run against a temp repo with the web stub adapter and `testRegistry(['color.action.primary', 'color.text.on-action', 'radius.control', 'space.inline.md'])`.
+All tests run against a temp repo with the web stub adapter and `testRegistry(['color.action.primary', 'color.text.on-action', 'radius.control', 'space.inline.md'])`. The valid repo (test inputs), which each test changes as it states:
+- Web only, with `components: ['src/components/*.tsx']`, `galleries: ['src/components/<component>.stories.tsx']` and `generated: ['src/generated/**']`.
+- Specs: Button (`builtFrom: ['Icon']`, platforms `[web]`, `tokens.web` the four §6.2 tokens) and Icon (platforms `[web]`, `tokens.web: []`).
+- Files `src/components/Button.tsx`, `src/components/Icon.tsx`, `src/components/Button.stories.tsx`, and `specs/index.md` equal to `renderSpecIndex` of the two specs.
+- The web stub's `dependencies` is omitted (`{}`), and its `tokenUsage` returns exactly each file's allowlist: `Button.tsx` → the four tokens, `Icon.tsx` → `[]`. Task 6 never calls `tokenUsage`; this setting is what keeps the test green once Task 7 does.
+
 - `a valid repo → every unit passes`. The units are exactly `core:spec:Button`, `core:spec:Icon`, `core:spec:cycles`, `core:spec:index`, `web:spec:Button`, `web:spec:Icon`, `web:spec:coverage`.
 - `tokens.web: [color.amber.400] → core/spec-token-unknown with snippet 'color.amber.400' and symbol 'tokens.web'`.
 - `registry null → error unit core:spec:registry, and web:spec:coverage still runs`.
@@ -526,7 +559,7 @@ All tests run against a temp repo with the web stub adapter and `testRegistry(['
 - `findCycles` returns `[['Button','Icon']]` for that cycle regardless of spec order.
 - `stale or missing specs/index.md → core/spec-index-stale`. `role consumer → no core:spec:index unit`.
 - `selection { platforms: ['ios'] } on a web+ios repo (ios stub added) → ios:spec:* units and no web:spec:* unit; the web stub records no call`. `selection { platforms: [] } → only core:spec:* units, and no stub records a call`.
-- `coreChecks contains 'spec-integrity'`.
+- `coreChecks contains specIntegrityCheck, named 'spec-integrity'`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -566,8 +599,8 @@ export interface AllowlistResult { notAllowed: { token: string; file: string }[]
 export function checkAllowlist(allowlist: string[], owned: string[], usage: Record<string, string[]>, registry: Registry): AllowlistResult;
 ```
 
-- **`ownedFiles(p, S)`:** `S`'s implementation set on `p`, minus the whole implementation set on `p` of every other spec `C` whose implementation file is in that set. Tokens inside a `built-from` child count for the child (§6.4). On an unresolved platform it's just `[impl]`. A file is subtracted once, so cycles terminate.
-- **Usage:** one `adapter.tokenUsage(ctx, files)` per ready, on-host platform (ready already means selected), where `files` is the union of every spec's owned files on that platform. Returned names are canonicalised through `indexRegistry(registry)`, so an alias counts as its token. Names not in the registry are left to the adapter's source rules.
+- **`ownedFiles(p, S)`:** `S`'s implementation set on `p`, minus the whole implementation set on `p` of every other spec `C` whose implementation file is in that set, except that `S`'s own implementation file is never subtracted. Tokens inside a `built-from` child count for the child (§6.4). On an unresolved platform it's just `[impl]`. Each subtraction is a single pass over the specs, so cycles terminate, and in a mutual import each spec still owns its own file.
+- **Usage:** one `adapter.tokenUsage(ctx, files)` per ready, on-host platform (ready already means selected), where `files` is the union of every spec's owned files on that platform. A file absent from the result uses no tokens. Each returned name is canonicalised: `indexRegistry(registry).get(name)?.name`; else `name` itself when some `registry.tokens[i].name === name` (a dotted name); else left unchanged. So an alias or a platform name counts as its token. Names not in the registry are left to the adapter's source rules.
 - **Findings on `<p>:spec:<Name>`:**
   - `<p>/spec-token-not-allowed`: `file` is the first sorted owned file that uses the token, `snippet` is the token, `symbol` is `Name`.
   - `<p>/spec-token-stale`: `file` is the spec, `snippet` is the token, `symbol` is `tokens.<p>`.
@@ -580,9 +613,10 @@ export function checkAllowlist(allowlist: string[], owned: string[], usage: Reco
 - `tokens.web lists space.inline.md and nothing uses it → web/spec-token-stale with file 'specs/components/button.md'`.
 - `color.text.on-action used only in Icon.tsx (Button is built from Icon): required in Icon's list, stale in Button's`.
 - `tokenUsage returning the alias '--izzy-legacy-gap' counts as its token`. The test registry gives `space.inline.md` that alias.
+- `tokenUsage returning the dotted name 'radius.control' and the CSS variable '--izzy-radius-control' both count as radius.control`.
 - `ios with dependencies null: only Button.swift is read for Button`.
 - `a helper imported only by Button counts for Button`.
-- `cycle Button ↔ Icon: ownedFiles terminates` (Review Focus 4).
+- `cycle Button ↔ Icon (each imports the other): ownedFiles(Button) is ['src/components/Button.tsx'] and ownedFiles(Icon) is ['src/components/Icon.tsx']` (Review Focus 4).
 - `tokenUsage throwing → error unit 'web:spec:token-usage' and no allowlist findings for web`.
 - `selection host 'linux' with an ios stub whose hosts is ['darwin'] → not-run 'ios:spec:token-usage' with requires 'ci-environment' and detail 'runs on darwin'; ios tokenUsage is never called; with Button.swift absent, ios:spec:Button still reports ios/spec-implementation-missing`.
 
@@ -596,7 +630,7 @@ Expected: FAIL.
 - [ ] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run test/spec && npx tsc --noEmit`
-Expected: PASS.
+Expected: PASS, including Task 6's `a valid repo → every unit passes`, whose stub already reports each file's allowlist.
 
 - [ ] **Step 5: Commit**
 
@@ -612,12 +646,12 @@ git commit -m "feat(spec): per-platform token allowlists with built-from attribu
 - Test: `test/check/baseline.test.ts`
 
 **Interfaces:**
-- Consumes: Plan 0 `Finding`, `CheckUnitResult`, `RenderConfig`, `Scope`, `Stage`, `sha256`, `readTextSafe`, `writeFileSafe`; `makeRepo` (Task 4, tests only).
+- Consumes: Plan 0 `Finding`, `CheckUnitResult`, `RenderConfig`, `Scope`, `Stage`, `sha256`, `readTextSafe`, `writeFileSafe`, `isRepoPath`; `makeRepo` (Task 4, tests only).
 - Produces:
 
 ```ts
 export const BASELINE_PATH = '.izzy-ds/baseline.json';
-export const REASON = /^[^:\n]*[^:\s][^:\n]*:\s*\S[^\n]*$/;     // '<who decided>: <why>', one line
+export const REASON = /^[^:\n]*[^:\s][^:\n]*:[ \t]*\S[^\n]*$/;  // '<who decided>: <why>', one line (no newline after the colon either)
 export type FindingIdentity =
   | { kind: 'source'; rule: string; file: string; symbol: string; snippetHash: string; occurrence: number }
   | { kind: 'rendered'; rule: string; platform: Platform; component: string; state: string; config: RenderConfig; element: string };
@@ -631,16 +665,16 @@ export interface BaselineEntry {
 }
 export interface Baseline { version: 1; entries: BaselineEntry[] }
 export interface FingerprintedFinding extends Finding { id: string; identity: FindingIdentity; baselined: boolean }
-export class BaselineError extends Error { readonly field: string }
+export class BaselineError extends Error { constructor(field: string, message: string); readonly field: string }
 export function normaliseSnippet(s: string): string;
 export function fingerprintAll(findings: readonly Finding[]): Map<Finding, { id: string; identity: FindingIdentity }>;
-export function splitSuppressions(results: CheckUnitResult[]): { results: CheckUnitResult[]; suppressed: Finding[] };
+export function splitSuppressions(results: CheckUnitResult[]): { results: CheckUnitResult[]; suppressed: Finding[] };   // keeps the same Finding objects
 export function parseBaseline(json: string): Baseline;
 export function loadBaseline(root: string): Promise<Baseline>;        // a missing file gives { version: 1, entries: [] }
 export function serializeBaseline(b: Baseline): string;
 export function withAccepted(b: Baseline, findings: readonly FingerprintedFinding[], reason: string, date: string): Baseline;
 export function pruned(b: Baseline, seen: ReadonlySet<string>, ranSuccessfully: (e: BaselineEntry) => boolean): { baseline: Baseline; removed: BaselineEntry[] };
-export function saveBaseline(root: string, b: Baseline): Promise<void>;
+export function saveBaseline(root: string, b: Baseline): Promise<void>;   // writes serializeBaseline(b) only after parseBaseline accepts it
 ```
 
 Identity (§7.5):
@@ -652,11 +686,11 @@ Identity (§7.5):
 Rules:
 - **Suppressions:**
   - A finding whose `suppression.reason?.trim()` is non-empty moves to `suppressed`. A unit left with no findings becomes `pass`.
-  - A suppression without a reason stays a failing finding, with its message prefixed `suppressed without a reason: `.
-  - Adapters fill `suppression.reason` from the tool's own reason syntax where it has one (stylelint/ESLint ` -- <reason>`, impeccable `: <reason>` or ` -- <reason>`). Where it has none (Kotlin `@Suppress`, SwiftLint `swiftlint:disable`), the reason is a comment `// izzy-ds: <reason>` on the same line or the line directly above. This is the one standard across platforms.
+  - A suppression without a reason stays a failing finding. `splitSuppressions` returns the same `Finding` object, unchanged; `runCheck` adds the `suppressed without a reason: ` message prefix later, on the report's copy (Task 10), so fingerprint lookups by object still hit.
+  - Adapters fill `suppression.reason` from the tool's own reason syntax where it has one (stylelint/ESLint ` -- <reason>`, impeccable `: <reason>`). Where it has none (Kotlin `@Suppress`, SwiftLint `swiftlint:disable`), the reason is a comment `// izzy-ds: <reason>` on the same line or the line directly above. This is the one standard across platforms.
 - **`parseBaseline`:**
-  - zod strict validation. Every `reason` matches `REASON`, `added` is `YYYY-MM-DD`, and ids are unique and equal to the recomputed id of their `identity` (this catches hand edits).
-  - Errors throw `BaselineError` with the field path, e.g. `entries.3.reason`.
+  - zod strict validation. Every `reason` matches `REASON`, `added` is `YYYY-MM-DD`, a source identity's `file` is `''` or passes `isRepoPath`, and ids are unique and equal to the recomputed id of their `identity` (this catches hand edits).
+  - Errors throw `BaselineError` with the field path, e.g. `entries.3.reason`, by the same zod field rule as Task 1 (`unrecognized_keys` → `[...path, keys[0]]`, empty → `(root)`).
 - **`serializeBaseline`:** entries sorted by `id`, then `JSON.stringify(b, null, 2) + '\n'`.
 - **`withAccepted`:** a reason that fails `REASON` throws with field `reason`. Ids already present are skipped. Nothing is removed.
 - **`pruned`:** removes the entries whose `id` is not in `seen` and for which `ranSuccessfully(entry)` is true. It never adds.
@@ -667,13 +701,14 @@ Rules:
 - `two identical violations in one selector get occurrences 0 and 1 and distinct ids, and shuffling the input changes neither`.
 - `snippets differing only in whitespace or CRLF get the same id`.
 - `a rendered id changes when any RenderConfig field or the element changes`.
-- `parseBaseline rejects, naming the field: no reason, reason 'because', duplicate ids, an id that doesn't match its identity, an unknown key, added '26/10/2026'`.
+- `parseBaseline rejects, naming the field: no reason, reason 'because', reason 'Jane:\nreason' and 'Jane: a\nb' (test inputs), duplicate ids, an id that doesn't match its identity, an unknown key (field 'entries.0.extra'), added '26/10/2026', identity.file '/abs/a.css' (field 'entries.0.identity.file')`.
 - `loadBaseline on a repo without the file returns { version: 1, entries: [] }`.
 - `serializeBaseline sorts by id, ends with one newline, and parse(serialize(b)) deep-equals b`.
+- `saveBaseline writes serializeBaseline(b) to .izzy-ds/baseline.json, and throws BaselineError and writes nothing for an entry whose identity.file is '/abs/a.css'`.
 - `withAccepted adds an entry with the reason 'Jane Doe: legacy colour, wave 3' and date '2026-10-26', and skips ids already present`.
 - `withAccepted with reason 'because' throws BaselineError with field 'reason'`.
 - `pruned removes unseen entries when ranSuccessfully is true, keeps them when false, and never adds`.
-- `splitSuppressions moves a reasoned suppression out and passes its unit; a reasonless one stays failing with the prefixed message`.
+- `splitSuppressions moves a reasoned suppression out and passes its unit; a reasonless one stays failing as the same object with its message unchanged`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -711,7 +746,7 @@ export function readCache(root: string, key: string, digest: string): Promise<Ch
 export function writeCache(root: string, key: string, digest: string, results: CheckUnitResult[]): Promise<boolean>;
 ```
 
-- The file is `.izzy-ds/cache/rendered/<first 32 hex chars of sha256(key)>.json`, holding `{ version: 1, key, digest, results }`.
+- The file is `.izzy-ds/cache/rendered/<h>.json`, where `<h>` is the first 32 hex digits after the `sha256:` prefix of `sha256(key)`. It holds `{ version: 1, key, digest, results }`.
 - `readCache` returns `null` when the file is absent, isn't valid JSON, fails the zod schema, or its `key` or `digest` differ.
 - `writeCache` returns `false` and writes nothing when any result is `error` or `not-run`. Only `pass` and `fail` results are ever cached (v1 caches the rendered stage only; source rules always run).
 
@@ -721,7 +756,7 @@ export function writeCache(root: string, key: string, digest: string, results: C
 - `a different digest misses`.
 - `bad JSON, a wrong key and version 2 all miss`.
 - `results containing an error or a not-run are not written (returns false, no file)`.
-- `the file lands under .izzy-ds/cache/rendered/`.
+- `the file lands at .izzy-ds/cache/rendered/<32 hex>.json`, and its name contains no `:`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -732,8 +767,8 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/check/cache.test.ts`
-Expected: PASS.
+Run: `npx vitest run test/check/cache.test.ts && npx tsc --noEmit`
+Expected: PASS, no type errors.
 
 - [ ] **Step 5: Commit**
 
@@ -751,7 +786,7 @@ git commit -m "feat(check): rendered-result cache keyed by input digests"
 **Interfaces:**
 - Consumes:
   - Tasks 2, 4, 5 and 8, including `selectedPlatforms`, `offHostUnit` and `SelectedCoreCheckContext` (Task 4).
-  - Plan 0 `homeLayout`, `loadConfig`, `ConfigError`, `policiesOf`, `loadRegistry`, `evaluate`, `loadCompat`, `compareTools`, `coreChecks`, `adapters`, and `RunCheckOptions`, whose `scope` is a `CheckScope` and whose `platforms` is the selection (omitted = every configured platform, `[]` = core only).
+  - Plan 0 `homeLayout`, `loadConfig`, `ConfigError`, `policiesOf`, `loadRegistry`, `RegistryError`, `evaluate`, `isCI`, `isRepoPath`, `loadCompat`, `compareTools`, `coreChecks`, `adapters`, and `RunCheckOptions`, whose `scope` is a `CheckScope` and whose `platforms` is the selection (omitted = every configured platform, `[]` = core only).
 - Produces:
 
 ```ts
@@ -759,7 +794,7 @@ git commit -m "feat(check): rendered-result cache keyed by input digests"
 export interface PlatformCoverage {
   sourceUnits: number;
   states: string[];          // 'Component/state' rendered (fresh or cached)
-  configs: string[];         // distinct configText values
+  configs: string[];         // distinct configKey values (Task 4 parseRenderedUnitId)
   other: string[];           // rendered unit ids that are not component units (e.g. routes)
   cached: string[];          // components served from the cache
   notRun: string[];          // not-run unit ids
@@ -767,7 +802,7 @@ export interface PlatformCoverage {
 export interface Coverage { stages: Stage[]; affected: 'all' | Partial<Record<Platform, string[]>>; platforms: Partial<Record<Platform, PlatformCoverage>> }
 export interface CheckReport {
   version: 1; tier: Tier; stages: Stage[]; scope: CheckScope;
-  results: CheckUnitResult[];               // after reasoned suppressions are moved out
+  results: CheckUnitResult[];               // after reasoned suppressions are moved out; every finding in them is a FingerprintedFinding
   findings: FingerprintedFinding[];         // every failing finding
   suppressions: FingerprintedFinding[];     // reasoned inline suppressions (reported, never failing)
   evaluation: Evaluation;
@@ -777,7 +812,7 @@ export interface CheckReport {
 export function buildCoverage(results: CheckUnitResult[], stages: Stage[], rendered?: { affected: Coverage['affected']; cached: Partial<Record<Platform, string[]>> }): Coverage;
 // src/check/run.ts
 export interface RunCheckDeps { adapters: readonly Adapter[]; coreChecks: readonly CoreCheck[]; compat: Compat }
-export interface RunCheckExtras { readOnly?: boolean; deps?: Partial<RunCheckDeps>; host?: NodeJS.Platform }   // host defaults to process.platform
+export interface RunCheckExtras { readOnly?: boolean; deps?: Partial<RunCheckDeps>; host?: NodeJS.Platform; env?: NodeJS.ProcessEnv }   // host defaults to process.platform, env to process.env
 export const LAST_REPORT_PATH = '.izzy-ds/cache/last-report.json';
 export function stagesFor(tier: Tier, requested?: readonly Stage[]): Stage[];
 export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promise<CheckReport>;
@@ -786,16 +821,16 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 `runCheck` behaviour, in order:
 1. **Load inputs.**
    - `loadConfig` and `loadBaseline`: `ConfigError` and `BaselineError` propagate (the CLI maps them to exit 2). Every other failure becomes an `error` unit.
-   - `loadRegistry(join(root, layout.registryRoot))`: ENOENT gives `null`; any other failure is error unit `core:registry`.
-   - `loadSpecs(root, layout.specs)`: each problem becomes fail unit `core:spec-file:<file>` with rule `core/spec-format`.
+   - `loadRegistry(join(root, layout.registryRoot))`: its raw `ENOENT` rejection (no registry file) gives `null`. A `RegistryError` (invalid content) is error unit `core:registry` with the error's message as detail, and so is any other failure.
+   - `loadSpecs(root, layout.specs)`: each problem becomes fail unit `core:spec-file:<file>` (scope `core`, stage `spec`) with one finding: rule `core/spec-format`, `stage: 'spec'`, `file`, `line`, `symbol` = the problem's field, `snippet` = its message, `message` = its message.
 2. **Stages.** `stagesFor`: `edit` → `['source']`; `pr` and `nightly` → `['freshness','spec','source','rendered']`. `requested` intersects with that list, and the order stays fixed.
 3. **Platforms and adapters.**
    - The selection is `selectedPlatforms(config, opts.platforms)`. A name in `opts.platforms` that `config.platforms` lacks is error unit `<p>:platform` with detail `not configured in .izzy-ds/config.json`.
    - Run `prepareAdapters` with `platforms: opts.platforms` and `host` (keeping its errors).
    - A ready platform *runs* `source` when it's in the stages and, in `edit`, `scope.all` or some scope file matches its `source` globs. It runs `rendered` when that's in the stages.
    - An off-host adapter (`onHost` false) gets `offHostUnit(p, '<p>:<stage>', stage)` for each stage it runs, and is never passed to the source or rendered stage.
-   - Compat runs only for on-host platforms that run `source` or `rendered`. Call `toolVersions(root)`, then `compareTools(installed, compat, keys of installed that are in compat.tools)`. The same result is the rendered stage's `tools` (Task 11), so `toolVersions` is called at most once per platform, and never for one that runs neither stage.
-   - Each issue is error unit `<p>:compat:<tool>` with detail `<tool> <installed> installed, compat.json requires <expected>` (or `<tool> is not installed; compat.json requires <expected>` when the value is null or empty).
+   - Compat runs only for on-host platforms that run `source` or `rendered`. Call `toolVersions(root)`, then compare every key of `installed`: a key missing from `compat.tools` is error unit `<p>:compat:<tool>` with detail `<tool> is not pinned in compat.json`, and the rest go through `compareTools(installed, compat, those keys)`. The same result is the rendered stage's `tools` (Task 11), so `toolVersions` is called at most once per platform, and never for one that runs neither stage.
+   - Each `compareTools` issue is error unit `<p>:compat:<tool>` with detail `<tool> <installed> installed, compat.json requires <expected>` (or `<tool> is not installed; compat.json requires <expected>` when the value is null or empty).
    - A throw is error unit `<p>:compat`.
    - A platform with any compat error runs no source or rendered stage.
 4. **Graph.** Run `getGraph` with the ready adapters when `spec` or `rendered` is in the stages, and append `graph.errors`.
@@ -806,13 +841,15 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - A throw is `<p>:source`. No units gives not-run `<p>:source:none` (detail `adapter returned no results`).
 7. **Rendered.** For on-host platforms that run `rendered` and passed compat, `adapter.run(ctx, 'rendered')` with `{ all: true }`, same error and none rules. Task 11 replaces this step.
 8. **Evaluation.**
-   - `fingerprintAll` over every finding before `splitSuppressions`, so a suppression gaining a reason never shifts another finding's occurrence.
-   - Then `evaluate(results, policies of active scopes, f => baseline has id(f), { ci: isCI() })`. The human report lists `skippedLocally` units under "runs in CI only".
+   - **Paths.** A unit with a finding whose `file` is set and fails `isRepoPath` becomes an `error` unit (findings dropped) with detail `finding path is not repo-relative POSIX: <file>`, so the report and baseline never store such a path.
+   - `fingerprintAll` over every original finding before `splitSuppressions`, so a suppression gaining a reason never shifts another finding's occurrence. `splitSuppressions` keeps the same objects, so the map lookups hit.
+   - Replace every finding in `results` and `suppressed` with its `FingerprintedFinding` copy `{ ...f, id, identity, baselined }`. A copy whose finding has a `suppression` with no reason gets its `message` prefixed `suppressed without a reason: `; its `id` stays the one computed from the original.
+   - Then `evaluate(results, policies of active scopes, f => (f as FingerprintedFinding).baselined, { ci: isCI(extras.env) })`. `evaluation.newFindings` and `observed` therefore hold the copies, with their `id`. `formatHuman` prints `skippedLocally` units as `CI-ONLY` lines (Task 12).
    - Active scopes: `core` when `freshness` or `spec` ran, every selected platform when the tier isn't `edit` and `source` or `rendered` ran, plus every scope that has a unit. A platform outside `opts.platforms` (when given) is never active, so it gets no synthetic `<p>:none`.
 9. **`complete`.** For active scopes and the `freshness`, `spec` and `source` stages: only when the tier isn't `edit`, there's at least one unit, and every unit is `pass` or `fail`.
 10. Unless `readOnly`, write the report to `LAST_REPORT_PATH` via `writeFileSafe`.
 
-- [ ] **Step 1: Write the failing tests** (stub adapters and stub core checks injected through `extras.deps`; compat is a test object)
+- [ ] **Step 1: Write the failing tests** (stub adapters and stub core checks injected through `extras.deps`, with `coreChecks: []` unless a test names its stub checks, so the registered checks of Tasks 6 and 14 never run here; compat is a test object)
 
 - `stagesFor('edit')` → `['source']`; `stagesFor('pr')` → all four in order; `stagesFor('nightly', ['spec','freshness'])` → `['freshness','spec']`; `stagesFor('edit', ['rendered'])` → `[]`.
 - `edit with files ['src/a.css'] runs only web source with that scope; ios is not evaluated, and ios toolVersions is never called; exitCode 0`.
@@ -820,8 +857,13 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `a core check that throws → error 'core:<name>', exitCode 2`.
 - `run() throwing on source → error 'web:source', exitCode 2`.
 - `toolVersions { stylelint: '17.15.0' } against compat 17.16.0 → error 'web:compat:stylelint' with detail 'stylelint 17.15.0 installed, compat.json requires 17.16.0'; web run() never called; exitCode 2`.
+- `toolVersions { foo: '1.0.0' } with foo absent from compat.tools → error 'web:compat:foo' with detail 'foo is not pinned in compat.json'; exitCode 2`.
+- `toolVersions throwing → error 'web:compat'; web run() never called`.
+- `a registry file that isn't valid JSON (loadRegistry rejects with RegistryError) → error 'core:registry' whose detail is the error's message; exitCode 2`. `No registry file (ENOENT) → no core:registry unit, and the core checks receive registry null`.
+- `an adapter finding with file '/abs/a.css' → its unit is error with detail 'finding path is not repo-relative POSIX: /abs/a.css'; exitCode 2`.
+- `a reasonless suppression → its report finding's message starts with 'suppressed without a reason: ', and its id equals fingerprintAll's id for the original finding`.
 - `an adapter returning [] for source → not-run 'web:source:none'; exitCode 1 at strict and 0 at observe`.
-- `a malformed spec → fail 'core:spec-file:specs/components/button.md' with rule 'core/spec-format'`.
+- `a malformed spec → fail 'core:spec-file:specs/components/button.md' with one finding: rule 'core/spec-format', stage 'spec', symbol = the problem's field, snippet = its message`.
 - `a finding whose id is in the baseline → baselined true, exitCode 0 at strict`. `A new finding at level baseline → 1`. `At observe → 0, and it is in evaluation.observed`.
 - `two identical findings, one gaining a suppression reason: the other's id equals the id it had when neither had a reason`.
 - `complete contains 'core:spec' and 'web:source' after a clean pr run; drops 'web:source' when one web source unit is error; is [] in edit`.
@@ -834,7 +876,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `platforms [] → only the core checks run: no stub records a call, every result has scope 'core', and no '<p>:none' unit is evaluated`.
 - `platforms ['android'] on a web+ios repo → error unit 'android:platform'; exitCode 2`.
 - `host 'linux', web+ios configured, an ios stub whose hosts is ['darwin'], pr → ios toolVersions and run are never called; not-run 'ios:source' and 'ios:rendered' with requires 'ci-environment' and detail 'runs on darwin'; no 'ios:compat:*' unit; web runs normally`.
-- `that Linux run with CI set (vi.stubEnv) and ios strict → exitCode 1, never 2; with CI unset → 0, and both ios units are in evaluation.skippedLocally; with platforms ['web'] → 0 and no ios unit`.
+- `that Linux run with extras.env { CI: 'true' } and ios strict → exitCode 1, never 2; with extras.env {} → 0, and both ios units are in evaluation.skippedLocally; with platforms ['web'] → 0 and no ios unit`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -863,7 +905,7 @@ git commit -m "feat(check): runCheck orchestrator with stages, tiers, compat err
 - Test: `test/check/rendered.test.ts`
 
 **Interfaces:**
-- Consumes: `affectedComponents`, `componentDigest`, `platformDigest`, `DigestExtras` (Task 5); `cacheKey`, `readCache`, `writeCache` (Task 9); `parseRenderedUnit` (Task 4); `createDigester`, `canonicalJson`.
+- Consumes: `affectedComponents`, `componentDigest`, `platformDigest`, `DigestExtras` (Task 5); `cacheKey`, `readCache`, `writeCache` (Task 9); `parseRenderedUnitId` (Task 4); `createDigester`, `canonicalJson`.
 - Produces:
 
 ```ts
@@ -879,14 +921,14 @@ export function stateCoverage(specs: Spec[], platform: Platform, components: str
 ```
 
 Per platform `p` in `prepared` (`runCheck` passes only selected, on-host platforms that passed compat):
-- **Targets:** every component on `p` when the tier is `nightly` or `scope.all`. Otherwise `affectedComponents(graph, scope.files)[p]` ∪ the `scope.components` that list `p`.
-- **Cache lookup (resolved `p` only):** read `cacheKey(p, name, tier)` with `componentDigest` for each target, and `cacheKey(p, '@platform', tier)` with `platformDigest`. A platform in `graph.unresolved` never reads or writes the cache.
+- **Targets:** every component on `p` when the tier is `nightly` or `scope.all`. Otherwise `affectedComponents(graph, scope.files)[p]` ∪ the `scope.components` that list `p`. Targets and `toRun` are sorted and unique.
+- **Cache lookup (resolved `p` only, and never on `nightly`):** read `cacheKey(p, name, tier)` with `componentDigest` for each target, and `cacheKey(p, '@platform', tier)` with `platformDigest`. A platform in `graph.unresolved` never reads or writes the cache. On `nightly` the cache is written but never read, so `toRun` is every target and the adapter's `{ all: true }` results are never mixed with cached ones.
 - **Adapter scope.** `toRun = targets − hits`.
   - `{ all: true }` when the tier is `nightly`, or when `scope.all` and there are no hits.
   - Otherwise `{ all: false, files, components: toRun }`, where `files` is `[]` on a `@platform` hit, `sourceFiles[p]` when `scope.all`, and the scope files matching `p`'s globs otherwise.
   - When `toRun` and `files` are both empty, the adapter isn't called.
 - **Storing results.**
-  - Component units (`parseRenderedUnit` not null) are grouped by component. Each component in `toRun` is written to the cache when all its units are `pass` or `fail`.
+  - Component units (`parseRenderedUnitId` not null) are grouped by component. Each component in `toRun` is written to the cache when all its units are `pass` or `fail`.
   - Other units are written under `@platform` when the call included files or `all`.
   - Nothing is written when `readOnly`.
 - **Errors:** a throw gives `<p>:rendered`. Components requested but no units returned gives not-run `<p>:rendered:none`.
@@ -903,13 +945,16 @@ Setup (test inputs):
 Cases:
 - `pr with files ['src/components/Icon.tsx'] → run called once with { all: false, files: ['src/components/Icon.tsx'], components: ['Button','FormRow','Icon'] }`.
 - `nightly with a narrowed scope → run called with { all: true }`.
+- `two identical nightly runs → run called twice, no unit id appears twice in the second run's results, and coverage.platforms.web.cached is []` (Review Focus 3).
+- `pr with scope { all: false, files: ['src/components/Icon.tsx'], components: ['Icon', 'Card'] } → run's components are ['Button','Card','FormRow','Icon']` (sorted, unique union).
+- `run() throwing on rendered → error 'web:rendered'`. `run() returning [] when components were requested → not-run 'web:rendered:none'`.
 - `a second identical pr run with scope all → run not called, identical results, coverage.platforms.web.cached = ['Button','Card','FormRow','Icon']`.
 - `editing Icon.tsx between runs → components ['Button','FormRow','Icon'], and Card comes from the cache`.
 - `a tool version change between runs → everything re-renders` (Review Focus 3).
 - `pr then nightly → nightly reuses nothing` (Review Focus 3).
 - `ios with dependencies null → nothing for ios under .izzy-ds/cache/rendered/, and every run renders all ios components`.
 - `a component with an error unit isn't cached and re-renders next run`.
-- `Button's 'disabled' state missing from the results → not-run 'web:coverage:Button/disabled' with scope 'web' and stage 'rendered'`.
+- `Button's 'disabled' state missing from the results → not-run 'web:coverage:Button/disabled' with scope 'web' and stage 'rendered'`. `A unit with a non-five-part config text 'web:rendered:Button/disabled@dark-rtl-largest' (test input) covers that state` (no coverage unit).
 - `a non-component not-run unit (no gallery) → no web:coverage:* units`.
 - `the route unit is cached under @platform and re-runs after src/locales/fr.json changes`.
 - `readOnly → nothing written under .izzy-ds/cache/rendered/`.
@@ -941,7 +986,7 @@ git commit -m "feat(check): graph-selected rendered stage with state coverage an
 - Test: `test/check/git.test.ts`, `test/check/format.test.ts`, `test/cli/check.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck`, `CheckReport`, `LAST_REPORT_PATH` (Tasks 10–11); the Task 8 API; `renderedUnitId`, `CommandIO`, `fakeIO` (Task 4).
+- Consumes: `runCheck`, `CheckReport`, `LAST_REPORT_PATH`, `RunCheckExtras` (Tasks 10–11); the Task 8 API; `renderedUnitId`, `parseRenderedUnitId`, `CommandIO`, `exitCodeTwo`, `fakeIO` (Task 4); Plan 0 `isCI`, `isRepoPath`.
 - Produces:
 
 ```ts
@@ -963,76 +1008,94 @@ export function checkCommand(opts: CheckCliOptions, io: CommandIO, extras?: RunC
 export function register(program: Command): void;
 ```
 
-- **git**, via `execFile` from `node:child_process` (no shell):
-  - `changedInWorkingTree` is `git diff --name-only --no-renames -z HEAD` ∪ `git ls-files --others --exclude-standard -z`.
-  - `changedSince` is `git merge-base <base> HEAD`, then `git diff --name-only --no-renames -z <sha>`.
-  - `--no-renames` lists both sides of a rename.
-  - A `base` starting with `-` throws `GitError` before git runs. A non-zero exit throws `GitError` with git's first stderr line.
-- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. Rendered entries need a unit `renderedUnitId(platform, component, state, config, render.check)` whose outcome is `pass` or `fail`. `updateBaseline` prunes with `seen = ids of report.findings`.
+- **git**, via `execFile` from `node:child_process` (no shell), always with `cwd: root`:
+  - `changedInWorkingTree` is `git diff --name-only --no-renames --relative -z HEAD` ∪ `git ls-files --others --exclude-standard -z`.
+  - `changedSince` is `git merge-base <base> HEAD`, then `git diff --name-only --no-renames --relative -z <sha>`.
+  - `--no-renames` lists both sides of a rename. `--relative` (and `ls-files`' default) makes every path relative to `root` and drops paths outside it, so the paths match the root-relative globs when `root` is below the git top level.
+  - A `base` starting with `-` throws `GitError` before git runs.
+  - A non-zero exit throws `GitError` with git's first stderr line. When `git merge-base` exits non-zero with empty stderr (no common ancestor, e.g. a shallow clone), the message is `no merge base between <base> and HEAD (shallow clone? fetch more history)`; any other empty stderr gives `git <subcommand> exited <code>`.
+  - `execFile` failing with `ENOENT` throws `GitError('git is not installed or not on PATH')`.
+- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. A rendered entry counts as ran when at least one report unit exists whose `parseRenderedUnitId` result, ignoring `check`, has the entry's `platform`, `component` and `state` and the `configKey` of `renderedUnitId(platform, component, state, config)`, and every such unit (any check) is `pass` or `fail`. The entry carries no check (§7.5 identity), so a not-run `#snapshot` or `#screenshot` unit at that state keeps every entry at that state. `updateBaseline` prunes with `seen = ids of report.findings`.
 - **`acceptFinding`:**
   - Reads `LAST_REPORT_PATH`; if it's missing, throws `CheckUsageError('no previous run; run izzy-ds check first')`.
   - Validates `REASON`.
   - The prefix needs at least 8 hex chars, or the full id. It must match exactly one `report.findings` id, and that finding must not already be baselined. Each failure is a `CheckUsageError` with its own message.
-  - Then `withAccepted` and `saveBaseline`.
+  - Then `withAccepted` and `saveBaseline`. `checkCommand` prints `baseline: accepted <shortId> <rule>` and returns 0.
 - **Options:**
   - `--tier <edit|pr|nightly>` (default `pr`), `--stage <stages...>`, `--platform <platforms...>` (only these platforms; core stages still run), `--core-only` (core stages only), `--files <paths...>`, `--changed`, `--base <ref>`, `--json`, `--update-baseline`, `--accept <id>`, `--reason <text>`.
-  - Each of these exits 2: a `--platform` value outside `web`, `ios`, `android`, with the message `unknown platform <p>; expected web, ios or android`; `--platform` with `--core-only`; `--files`, `--changed` and `--base` used together; `--accept` without `--reason`; `--accept` combined with `--stage`, `--platform`, `--core-only`, `--files`, `--changed`, `--base`, `--json` or `--update-baseline`; `--update-baseline`, `--core-only` or a `rendered`/`spec`/`freshness` stage in the `edit` tier; `--changed` when `env.CI` is set, with the message `--changed is for local runs; use --base <ref> in CI`.
+  - `checkCommand` validates every flag before it loads config, git or the baseline, so a usage error never depends on the repo's state.
+  - Each of these exits 2:
+    - a `--tier` value outside `edit`, `pr`, `nightly`, with the message `unknown tier <t>; expected edit, pr or nightly`;
+    - a `--stage` value outside the four stages, with `unknown stage <s>; expected freshness, spec, source or rendered`;
+    - a `--platform` value outside `web`, `ios`, `android`, with `unknown platform <p>; expected web, ios or android`;
+    - a `--files` value that fails `isRepoPath`, with `--files takes repo-relative POSIX paths: <p>`;
+    - `--platform` with `--core-only`; `--files`, `--changed` and `--base` used together;
+    - `--accept` without `--reason`; `--accept` combined with `--stage`, `--platform`, `--core-only`, `--files`, `--changed`, `--base`, `--json` or `--update-baseline`;
+    - `--update-baseline`, `--core-only` or a `rendered`/`spec`/`freshness` stage in the `edit` tier;
+    - `--changed` when `isCI(io.env)` is true, with `--changed is for local runs; use --base <ref> in CI`.
 - **Platforms:** `--core-only` passes `platforms: []`, `--platform` passes its values deduplicated, and neither leaves `platforms` out (every configured platform).
 - **Scope:** `--files`, `--changed` and `--base` give `{ all: false, files, components: [] }`; otherwise `{ all: true }`.
-- **Output:** with `--json`, `out` gets `JSON.stringify(report, null, 2)` and every other message goes to `err`. Otherwise `out` gets `formatHuman(report)`. The return value is `report.evaluation.exitCode`.
-- **Error mapping:** `ConfigError` and `BaselineError` → `err` gets one line `config error at <field>: <message>`, return 2. `GitError` and `CheckUsageError` → their message, return 2. No stack traces.
-- **`register`:** the subcommand uses `.exitOverride(err => process.exit(err.exitCode === 0 ? 0 : 2))`, so commander usage errors exit 2. The action sets `process.exitCode`.
+- **Environment:** `checkCommand` calls `runCheck` with `{ ...extras, env: io.env }`, so CI detection everywhere in the command reads `io.env`.
+- **Output:** with `--json`, `out` gets `JSON.stringify(report, null, 2)` and every other message goes to `err`. Otherwise `out` gets `formatHuman(report)`. With `--update-baseline`, the line `baseline: removed <n>` follows (on `err` with `--json`). The return value is `report.evaluation.exitCode`.
+- **Error mapping:** `ConfigError` → `err` gets one line `config error at <field>: <message>`, return 2. `BaselineError` → `baseline error at <field>: <message>`, return 2. `GitError` and `CheckUsageError` → their message, return 2. No stack traces.
+- **`register`:** the subcommand uses `.exitOverride(exitCodeTwo)` (Task 4), so commander usage errors exit 2. The action sets `process.exitCode`. `src/cli/program.ts` gets `import { register as registerCheck } from './commands/check.js'` and one `registerCheck(program)` call.
 - **`formatHuman`** lines, in this order (two spaces between fields):
   - `izzy-ds check · tier <tier> · stages <s1>, <s2>`
   - `ERROR    <unit>  <detail>` for each error unit.
   - `NOT-RUN  <unit>  <detail>` for each blocking not-run.
-  - `FAIL     <rule>  <location>  <message>  [<shortId>]` for each new blocking finding.
+  - `CI-ONLY  <unit>  <detail>` for each `evaluation.skippedLocally` unit.
+  - `FAIL     <rule>  <location>  <message>  [<shortId>]` for each new blocking finding (`shortId` of its `id`).
   - `OBSERVE  …` in the same shape for observed findings.
   - `SUPPRESS <rule>  <location>  <reason>` for each reasoned suppression.
   - `coverage <p>  <n> source units · <c> components, <s> states, <k> configurations (<x> cached) · <o> other units`, one per platform.
-  - Last: `<new> new · <b> baselined · <o> observed · <s> suppressed · <e> errors · <n> not-run (<bn> blocking) → exit <code>`.
-  - A source `<location>` is `file:line`, `file` or `-`. A rendered one is `<platform> <component>/<state> @<configText>`, followed by ` <element>` when present.
+  - Last: `<new> new · <b> baselined · <o> observed · <s> suppressed · <e> errors · <n> not-run (<bn> blocking) · <k> ci-only → exit <code>`, where `<n>` counts every not-run unit, the ci-only ones included.
+  - A source `<location>` is `file:line`, `file` or `-`. A rendered one is `<platform> <component>/<state> @<brand>,<appearance>,<direction>,<textSize>,<locale>` (the five `render.config` fields, unencoded), followed by ` <element>` when present.
 
 - [ ] **Step 1: Write the failing tests**
 
 `git.test.ts` runs against a real temp repo (commits use `-c user.email=… -c user.name=…`):
 - `changedInWorkingTree lists modified, staged, deleted and untracked files`.
 - `changedSince('main') on a branch that renamed a.txt to moved.txt lists a.txt and moved.txt plus working-tree changes`.
-- `an unknown ref throws GitError containing 'Not a valid object name'` (Review Focus 5).
+- `an unknown ref throws GitError containing 'Not a valid object name'` (Review Focus 5; a shallow clone without the base ref fails this way).
+- `on an orphan branch with no common ancestor, changedSince(root, 'main') throws GitError 'no merge base between main and HEAD (shallow clone? fetch more history)'` (Review Focus 5; a shallow clone without enough history fails this way).
+- `with PATH stubbed to '' (vi.stubEnv), changedInWorkingTree throws GitError 'git is not installed or not on PATH'` (Review Focus 5).
+- `with root one directory below the git top level, changedInWorkingTree and changedSince return root-relative paths and omit changes outside root`.
 - `a directory that isn't a repo throws GitError`.
 - `base '-x' throws without spawning git` (Review Focus 5).
 
-`format.test.ts`: from one literal report with one error, one blocking not-run, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
+`format.test.ts`: from one literal report with one error, one blocking not-run, one `skippedLocally` unit, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
 - `FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]`
+- `CI-ONLY  ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot  runs on darwin`, and the last line contains `· 1 ci-only →`.
 - `0 new` is never printed as `-`.
 
-`check.test.ts` drives `checkCommand` with stubs through `extras.deps` and `fakeIO`:
+`check.test.ts` drives `checkCommand` with stubs through `extras.deps` (with `coreChecks: []` unless a test names its stub checks) and `fakeIO`:
 - `--json: out parses to the report, and the return value equals its exitCode`.
-- `--changed with CI='true' → 2 with the message above`.
+- `--changed with CI='true' → 2 with the message above`. `--changed with CI='false' → allowed`.
 - `--base origin/main where that ref is missing → 2; err contains 'Not a valid object name'; runCheck never called` (Review Focus 5).
-- `--files a --base main → 2`. `--tier weekly → 2`. `--tier edit --update-baseline → 2`. `--tier edit --stage rendered → 2`. `--tier edit --core-only → 2`.
+- `--files a --base main → 2`. `--files ../x → 2`. `--tier weekly → 2 with 'unknown tier weekly; expected edit, pr or nightly', in a repo without .izzy-ds/config.json`. `--tier edit --update-baseline → 2`. `--tier edit --stage rendered → 2`. `--tier edit --core-only → 2`.
 - `--platform ios on a web+ios repo → the web stub records no call, and no report unit or finding has scope 'web'`.
 - `--core-only → every report unit has scope 'core', and no stub records a call`.
 - `--platform windows → 2 with 'unknown platform windows; expected web, ios or android'`. `--platform web --core-only → 2`. `Neither → web and ios both run`.
 - `--update-baseline --platform ios → a baselined web source entry is kept, since web didn't run`.
 - `--update-baseline after a pr run where a baselined source finding is gone → entry removed, out contains 'baseline: removed 1'`.
 - `--update-baseline with a web source error unit → web source entries kept`.
-- `--update-baseline keeps a rendered entry whose exact unit didn't run`.
-- `--accept <12-hex> --reason 'Jane Doe: legacy colour, wave 3' → entry added with today's date, return 0`.
+- `--update-baseline keeps a rendered entry when no unit ran at its (platform, component, state, configKey)`.
+- `--update-baseline keeps a rendered entry when its state's component unit passed but its '#screenshot' unit is not-run, and removes it when both units pass`.
+- `--accept <12-hex> --reason 'Jane Doe: legacy colour, wave 3' → entry added with today's date, out contains 'baseline: accepted <shortId> <rule>', return 0`.
 - `--accept without --reason → 2`. `Reason 'because' → 2`. `Unknown or ambiguous prefix → 2`. `An already-baselined finding → 2`. `No last report → 2`.
-- `invalid config → 2, and err is exactly one line naming the field`.
+- `invalid config → 2, and err is exactly one line 'config error at <field>: …'`. `An invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/check/git.test.ts test/check/format.test.ts test/cli/check.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `git.ts`, `format.ts`, `baseline-ops.ts` and the command, and add `registerCheck(program)` to `src/cli/program.ts`**
+- [ ] **Step 3: Implement `git.ts`, `format.ts`, `baseline-ops.ts` and the command, and add the `registerCheck` import and call to `src/cli/program.ts`**
 
 - [ ] **Step 4: Run the tests, the type check and the built CLI**
 
-Run: `npx vitest run && npx tsc --noEmit && npm run build && node dist/cli/index.js check --tier weekly; echo "exit=$?"`
-Expected: tests PASS, no type errors, and the last line is `exit=2`.
+Run: `npx vitest run && npx tsc --noEmit && npm run build && node dist/cli/index.js check --tier weekly 2>&1; echo "exit=$?"`
+Expected: tests PASS, no type errors, then the line `unknown tier weekly; expected edit, pr or nightly` and the last line `exit=2`.
 
 - [ ] **Step 5: Commit**
 
@@ -1049,7 +1112,7 @@ git commit -m "feat(cli): izzy-ds check with JSON output, git scopes and baselin
 - Test: `test/check/attest.test.ts`, `test/cli/attest.test.ts`
 
 **Interfaces:**
-- Consumes: `kebabName`, `loadSpecs` (Tasks 1–2); `getGraph`, `expandGlobs`, `galleryGlobs`, `matchesAny`, `createDigester`, `canonicalJson` (Task 5); `prepareAdapters`, `CommandIO`, `fakeIO` (Task 4); Plan 0 `homeLayout`, `ResolvedSet`, `writeFileSafe`, `sha256`.
+- Consumes: `kebabName`, `loadSpecs` (Tasks 1–2); `getGraph`, `expandGlobs`, `galleryGlobs`, `matchesAny`, `createDigester`, `canonicalJson` (Task 5); `prepareAdapters`, `CommandIO`, `exitCodeTwo`, `fakeIO` (Task 4); Plan 0 `homeLayout`, `loadRegistry`, `RegistryError`, `ResolvedSet`, `writeFileSafe`, `sha256`, `isRepoPath`.
 - Produces:
 
 ```ts
@@ -1064,8 +1127,9 @@ export interface Attestation {
   commands: ReviewCommand[]; findings: { p0: number; p1: number };
   context: AttestationContext;
 }
-export class AttestationError extends Error { readonly field: string }
-export function reviewPath(spec: Spec): string;                              // '.izzy-ds/reviews/<kebab>.json'
+export class AttestationError extends Error { constructor(field: string, message: string); readonly field: string }
+export function reviewPath(nameOrSpec: string | Spec): string;               // '.izzy-ds/reviews/<kebabName(name)>.json'; a name needs no Spec
+export function serializeAttestation(a: Attestation): string;               // JSON.stringify(a, null, 2) + '\n', keys in the order of the Attestation type
 export function auditsFor(platforms: Platform[]): ReviewCommand[];
 export function validateCommands(commands: string[], platforms: Platform[]): ReviewCommand[];   // throws AttestationError
 export interface ContextInput { root: string; config: Config; spec: Spec; specs: Spec[]; graph: DependencyGraph; resolved: ResolvedSet; digester: Digester }
@@ -1081,23 +1145,24 @@ export function register(program: Command): void;   // izzy-ds attest <spec> --i
 
 Context (§7.6), over the spec's platforms that are built here:
 - **`files`**, mapping each path to its digest (or `missing`):
-  - The spec file, every `layout.foundations/**/*.md` file, `layout.product` and `layout.design`.
+  - The spec file, every `layout.foundations/**/*.md` file, `layout.product` and `layout.design`. `layout.sidecar` is not included: §7.6 lists only `PRODUCT.md` and `DESIGN.md`.
   - Per platform `p`: `graph.components[name].inputs[p].implementation` (the closure; just the implementation file on an unresolved platform), and `inputs[p].galleries`.
   - Minus files matching any built platform's `generated` or `translations` globs (`matchesAny`). Translation files are deliberately left out of the attestation digest (§7.6), even when an import closure reaches them: copy changes are covered by the mechanical i18n checks (pseudo-locale pass, String Catalog gate, real-locale renders) and by human PR review, and including them would stale every review on each copy edit.
 - **`tokens`:** `tokenValueDigests(resolved, union of spec.tokens[p])`. Each digest is `sha256(canonicalJson([[brand, appearance, value ?? null], …]))` over every permutation, sorted by brand then appearance.
-- **`children`:** for each direct `builtFrom` name, the digest of that child's review file, or `missing`. Only direct children are read, so cycles can't loop.
+- **`children`:** for each direct `builtFrom` name, the digest of the file at `reviewPath(name)`, or `missing` (including a dangling name with no spec). Only direct children are read, so cycles can't loop.
 - **`digest`:** `sha256(canonicalJson({ files, tokens, children }))`.
 - **`auditsFor`:** `['audit']` when web is among the platforms, plus `['audit.native']` when ios or android is.
 - **`validateCommands`:** accepts exactly `harden`, then every audit from `auditsFor` (in that order), then `polish`, then every audit again.
 - **`changedInputs`:** the sorted labels `file:<path>`, `token:<name>` and `child:<Name>` whose digest differs or that appear on only one side.
+- **`parseAttestation`:** zod strict validation, with the same field rule as Task 1. Every key of `context.files` passes `isRepoPath`.
 - **`attestCommand`:**
-  - Load config, registry and specs, and find the spec by `name` or kebab name. Unknown spec → 2.
+  - Load config, registry and specs, and find the spec by `name` or kebab name. Unknown spec → 2. `loadRegistry`'s `ENOENT` gives `null` (which `prepareAdapters` then reports, so → 2); a `RegistryError` → 2 with its message.
   - Parse `--p0`/`--p1` as integers ≥ 0, check `--impeccable` against `^\d+\.\d+\.\d+$`, and run `validateCommands`. Any failure → 2.
   - `p0 + p1 > 0` → print `fix P0/P1 findings and re-run the reviews before attesting` and return 1, writing nothing.
   - `resolvers.length !== 1` → 2 with `no token resolver registered`.
   - `prepareAdapters` (tier `pr`, scope all) and `getGraph`. Any `prepareAdapters` error or `graph.errors` entry → 2 with its details. Otherwise the context would be computed with closures that `check` later resolves differently.
-  - Compute the context, write the record via `writeFileSafe` with `date = io.today()`, print `wrote <path> (context <digest>)`, and return 0.
-  - `register` uses the same `exitOverride` as `check`.
+  - Compute the context, write `serializeAttestation(record)` via `writeFileSafe` with `date = io.today()`, print `wrote <path> (context <digest>)`, and return 0.
+  - `register` uses `.exitOverride(exitCodeTwo)`, as `check` does. `src/cli/program.ts` gets `import { register as registerAttest } from './commands/attest.js'` and one `registerAttest(program)` call.
 
 - [ ] **Step 1: Write the failing tests** (temp repo, stub adapters, and a stub resolver over two permutations, `izzy/light` and `izzy/dark`; all test inputs)
 
@@ -1110,20 +1175,22 @@ Context (§7.6), over the spec's platforms that are built here:
 - `the digest changes for each of: the spec, a foundations spec, PRODUCT.md, DESIGN.md, Button.tsx, Icon.tsx, Button.stories.tsx, the dark value of an allowlisted token, Icon's review file`.
 - `the digest stays the same when an unreferenced token's value, Card.tsx, src/locales/en.json (in Button's closure) or src/locales/fr.json changes`.
 - `ios unresolved → the only ios file is Sources/DesignSystem/Button.swift`.
-- `children: 'missing' when Icon has no review file; cycle Button ↔ Icon terminates` (Review Focus 4).
+- `children: 'missing' when Icon has no review file, and for a dangling built-from name with no spec`. `Cycle Button ↔ Icon, both with review files: Button's children are { Icon: <digest of icon.json> } and Icon's are { Button: <digest of button.json> }` (Review Focus 4).
+- `reviewPath('TextField')` and `reviewPath(<TextField spec>)` both return `'.izzy-ds/reviews/text-field.json'`.
 - `changedInputs` lists `['file:src/components/Button.tsx', 'token:color.action.primary']` after those two change.
-- `parseAttestation` rejects, naming the field: an unknown key, `date '26/10/2026'`, `impeccable 'latest'`, `p1 -1`.
+- `parseAttestation` rejects, naming the field: an unknown key, `date '26/10/2026'`, `impeccable 'latest'`, `p1 -1`, a `context.files` key `'/etc/x'`.
+- `serializeAttestation` ends with one newline, uses two-space indentation, lists keys in the type's order, and `parseAttestation(serializeAttestation(a))` deep-equals `a`.
 
 `test/cli/attest.test.ts`, with `fakeIO`:
 - `attest Button --impeccable 4.7.0 --commands harden audit polish audit --p0 0 --p1 0` writes `.izzy-ds/reviews/button.json`. It deep-equals `{ version: 1, spec: 'Button', date: io.today(), impeccable: '4.7.0', commands: [...], findings: { p0: 0, p1: 0 }, context }` and returns 0.
-- `--p1 1 → 1, and nothing is written`. `Commands harden polish audit → 2`. `Unknown spec → 2`. `No resolver → 2`. `--impeccable latest → 2`.
+- `--p1 1 → 1, and nothing is written`. `Commands harden polish audit → 2`. `Unknown spec → 2`. `No resolver → 2`. `--impeccable latest → 2`. `A registry file that isn't valid JSON → 2, and err contains the RegistryError message`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/check/attest.test.ts test/cli/attest.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `token-values.ts`, `attest.ts` and the command, and add `registerAttest(program)` to `src/cli/program.ts`**
+- [ ] **Step 3: Implement `token-values.ts`, `attest.ts` and the command, and add the `registerAttest` import and call to `src/cli/program.ts`**
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -1151,16 +1218,17 @@ git commit -m "feat(check): review attestations over the full reviewed context, 
 ```ts
 export interface AttestationCheckDeps { adapters: () => readonly Adapter[]; resolvers: () => readonly TokenResolver[] }
 export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck;   // name 'attestations', stage 'spec'
+export const attestationCheck: CoreCheck;   // createAttestationCheck({ adapters: () => adapters, resolvers: () => tokenResolvers }); the registered item
 ```
 
-- `coreChecks` gets the element `createAttestationCheck({ adapters: () => adapters, resolvers: () => tokenResolvers })`.
+- Registration: `src/check/core-checks.ts` imports `attestationCheck` from `src/check/attest-check.ts` and adds it to the `coreChecks` array literal. `attest-check.ts` reads `adapters` and `tokenResolvers` only inside the closures.
 - **Specs needing an attestation:** `status !== 'draft'` and at least one listed platform built here. When none need one, return `[]`.
 - **Resolvers:** `resolvers().length !== 1` → one error unit `core:attestations` (`no token resolver registered`).
 - **Selection:** ignored except for its `host`. The context must not depend on `--platform`, so the check calls `prepareAdapters` without `platforms` (ignoring its errors) and gets the full graph entry (Task 5). Under `--platform` or `--core-only` this is the only call an unselected adapter receives: `dependencies()`.
 - **Per spec, unit `core:attestation:<Name>`.** Every finding has `scope: 'core'`, `stage: 'spec'`, `file = reviewPath(spec)`, `symbol = Name` and `snippet = current context digest`. Because of that snippet, a baselined finding becomes new once the context changes (§7.6: "CI requires a fresh attestation … whose context changed").
   - No file → `core/attestation-missing`, message `no review attestation; run the review sequence, then izzy-ds attest`.
   - `parseAttestation` fails, `spec` doesn't match the name, `validateCommands` fails for the current platforms, or `p0`/`p1` > 0 → `core/attestation-invalid`, with the message naming the field.
-  - The context digest differs → `core/attestation-stale`, message `context changed: ` followed by the first 5 `changedInputs` and then `+N more`.
+  - The context digest differs → `core/attestation-stale`, message `context changed: ` followed by the first 5 `changedInputs` joined with `, `, then `, +N more` when there are more.
   - Otherwise `pass`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1170,12 +1238,13 @@ export function createAttestationCheck(deps: AttestationCheckDeps): CoreCheck;  
 - `stale after Button.tsx changes → core/attestation-stale, with the message containing 'file:src/components/Button.tsx'`.
 - `editing only src/locales/fr.json, or src/locales/en.json in Button's closure, leaves 'core:attestation:Button' pass`.
 - `with selection.platforms ['ios'] or [] on a web+ios repo, a fresh attestation for a web+ios Button still passes (the web closure is still resolved)`.
+- `with selection.platforms [] on a web+ios repo, every call either stub records is 'dependencies'` (the one exception in Global Constraints).
 - `seven changed inputs → the message ends with '+2 more'`.
 - `a missing-attestation finding stays baselined while the context is unchanged, and its fingerprintAll id changes after Button.tsx changes`.
 - `draft specs, and specs listing only platforms built elsewhere → no unit`.
 - `invalid records → core/attestation-invalid naming the field: bad JSON, an unknown key, p1 1, wrong command order, spec 'Card' in button.json`.
 - `no resolver → error unit 'core:attestations'`.
-- `coreChecks contains 'attestations'`.
+- `coreChecks contains attestationCheck, named 'attestations'`.
 
 - [ ] **Step 2: Run them to verify they fail**
 

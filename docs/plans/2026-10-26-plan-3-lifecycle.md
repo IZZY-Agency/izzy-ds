@@ -20,24 +20,32 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
-  - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`
-  - repo-relative POSIX paths
+  - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds three entries there, one line each with its reason:
+    - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<digest>/` directory after `resolveInside`. Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
+    - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
+    - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `mkdir` with mode `0700` and `chmod 0600` (Task 17).
+  - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`.
   - exit codes `0` ok, `1` blocking findings, `2` error
   - Actions pinned to 40-hex SHAs with `persist-credentials: false`
   - no invented data, with test inputs only in `test/` and labelled
-- Plans 0–2 names and types are consumed, never redefined or renamed. Tests reuse Plan 2's `test/support/` (`makeRepo`, `removeRepo`, `writeRepoFile`, `fakeIO`, `stubAdapter`, `testConfig`).
-- Each command file exports `<name>Command(opts, io: CommandIO, deps?) → Promise<0 | 1 | 2>` (Plan 2 `src/cli/command-io.ts`) and `register(program)`. `register` uses Plan 2's `exitOverride` pattern, so usage errors exit 2. Dates come from `io.today()`.
+- Plans 0–2 names and types are consumed, never redefined or renamed. Plan 0's errors are constructed only as `new ConfigError(field, message)`, `new UnsafePathError(path, message?)` and `new NativeIntegrityError(path, message?)`. The required standard tokens come from Plan 0's `requiredStandardTokens(outputs)` (the required `StandardToken`s, with `size.target.<p>` only for `p` in `outputs`); Plan 3 has no list of its own.
+- **Registries.** A task registers a generator or a core check by editing the array literal in `src/build/generators.ts` or `src/check/core-checks.ts`: one import line and one array entry. Importing a module never registers anything. Tests that need an extra entry push it and remove it in `afterEach`.
+- **Test support.** Tests reuse Plan 2's `test/support/` (`makeRepo`, `removeRepo`, `writeRepoFile`, `fakeIO`, `stubAdapter`, `testConfig`) unchanged. Plan 2's `StubInit` can't set `detect`, `scan` or `installSteps`, so Plan 3 adds its own test helper `test/lifecycle/helpers/adapter-stub.ts` (Task 1), which wraps `stubAdapter`.
+- **Package reads.** Every Plan 3 function that reads the izzy-ds package's own files (`package.json`, `templates/`, `skills/`, `dist/`, `native-dist/`) takes an optional `pkgRoot` parameter defaulting to Plan 0's `packageRoot()`, and passes it on to what it calls (`finalizePlan`, `kitVersion`, `cliCommand`). A planner takes it in `deps`, `applyPlan` in `ApplyOptions`. Tests pass a temp package root made with `makeRepo` (a `package.json` with `"name": "izzy-ds"` and a test-input `version`, plus the files the test needs). The one function that reads the repo's *installed* copy, `computeTrustSnapshot`, keeps its own default (Task 17).
+- **Printed commands.** Every next-step command the CLI prints (what to run next, or how to fix a problem) names a pinned izzy-ds: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` when that install is at the running version, and `npx izzy-ds@<exact kitVersion()> <cmd>` before it is. Output never contains an unversioned `npx izzy-ds`. That covers command output, plan `next` and `notes` lines, the adoption report, and hook and `doctor` messages. Task 2's `cliCommand` builds the prefix. The AGENTS.md block (Task 5) and the skill (Task 18) are fixed documentation: they write `npx izzy-ds <cmd>` as shorthand, and each says to run the form the CLI prints.
+- **Dates.** Every planner takes `date` (UTC `YYYY-MM-DD`) in its options, and the CLI passes `io.today()`. `finalizePlan` stores it as `Plan.createdAt`. `applyPlan` stamps `JournalEntry.appliedAt` from `ApplyOptions.today`, and `applyCommand` passes `io.today`.
+- Each command file exports `<name>Command(opts, io: CommandIO, deps?) → Promise<0 | 1 | 2>` (Plan 2 `src/cli/command-io.ts`) and `register(program)`. `register` uses Plan 2's `exitOverride` pattern, so usage errors exit 2.
 - Every writing command (`init`, `adopt`, `sync`, `update`, `migrate`, `remove`) writes only `.izzy-ds/plan.json` and `.izzy-ds/plan.diff`, and changes nothing else (spec §9). There are two exceptions:
   - the read-only `adopt` scan writes only `.izzy-ds/adoption-report.md`
   - `adopt --propose` and `init --page` write only under `.izzy-ds/adoption/`
 
   Only `izzy-ds apply` changes project files.
-- An existing file is never overwritten. A collision becomes a marked managed block, a journaled integration edit or a listed conflict (spec §9).
+- An existing file is never overwritten, with two exceptions: `update` replaces a kit-owned file whose digest still matches the manifest, and `sync` replaces the generated files it mirrors. Any other collision becomes a marked managed block, a journaled integration edit or a listed conflict (spec §9).
 - Commands come only from code. A `run` step must match the allowlist in Task 3. Token, spec and home data never supply commands, hook commands, executable paths or tool arguments (spec §9.6).
 - Hooks run only in trusted repos, through the project-installed, pinned `<packageDir>/node_modules/izzy-ds/dist/cli/index.js`, never `npx …@latest`. They run the edit tier only, through `runCheck(…, { readOnly: true })`: never Gradle, Xcode, build plugins or package scripts. They always exit 0 (spec §8, §9.6).
 - `izzy-ds trust` records trust only when stdin is a TTY, so an agent can't re-trust a repo by itself.
 - Install prompts and the README name the exact version (`npx izzy-ds@0.1.0 init`), never `@latest` (spec §9).
-- impeccable is installed, never copied, with `npx impeccable@<compat.tools.impeccable> install -y --providers=<list> --scope=project`. These flags were verified in impeccable 4.7.0's README. The spec's and Plan 0's `install --project` flag does not exist in that release.
+- impeccable is installed, never copied, with `npx impeccable@<compat.tools.impeccable> install -y --providers=<list> --scope=project`. These flags were verified in impeccable 4.7.0's README. The `install --project` flag in spec §9.1 step 2 does not exist in that release, so Task 4 amends that line of the spec to the verified form.
 - A home artifact is data only. Every file must be a regular blob (git mode `100644`) with one of the extensions `.json`, `.md`, `.css`, `.swift`, `.kt` or `.xml`, and no symlinks, submodules or executable bits. Consumers mirror it in Plan 0's `homeLayout` shape (spec §9.4).
 - In a home or `both` repo, `DESIGN.md` and `.impeccable/design.json` are written only by `izzy-ds build`. Build keeps the DESIGN.md prose and the sidecar's `components` and `narrative`, which belong to impeccable. No lifecycle plan step may touch either file.
 - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` at the repo root are generated copies of the home's. They are written only by `sync`, digest-verified and never hand-edited. impeccable's detector and skill look for them at the root. The `.izzy-ds/home/` copies stay for Plan 0's `homeLayout`.
@@ -52,7 +60,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - **Package managers.** npm, pnpm and Yarn are supported, detected by lockfile in `packageDir`: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`. Yarn is Berry when `.yarnrc.yml` exists, else classic. The same detection drives install steps, `update`'s dependency edits and the generated CI templates, and it fills Plan 0's `InstallContext.packageManager` for every adapter's `installSteps`. A plan error is raised for:
   - no lockfile
   - more than one lockfile
-  - a Bun lockfile (`bun.lock`, `bun.lockb`). Bun is out of scope for 0.1, and the README says so.
+  - a Bun lockfile (`bun.lock`, `bun.lockb`). Bun is out of scope for 0.1, and the README says so. The Bun message wins when another lockfile is present too.
   - Yarn Plug'n'Play: Berry needs `nodeLinker: node-modules` or `pnpm`, because the hook and trust read `<packageDir>/node_modules/izzy-ds`
   - pnpm or Yarn without an exact `packageManager` field (`<name>@<x.y.z>`), because generated CI installs that exact version through Corepack. Corepack ships with Node 24 and is dropped from Node 25 (Node docs), so generated CI pins Node 24.
 - **Windows is supported in 0.1.** `run` steps execute through `cross-spawn` with no shell. Plans, journals, manifests and reports keep POSIX paths (Plan 0). This repo's core CI job also runs on `windows-latest`, where it runs only `npx vitest run test/core test/lifecycle test/cli`. `ubuntu-latest` runs the whole suite. The symlink tests under `test/core`, Plan 0's and any other plan's, are skipped on Windows with `it.skipIf(process.platform === 'win32')`, and so is every Plan 3 test that creates symlinks or uses POSIX file modes (Task 3).
@@ -67,19 +75,26 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 
 ## Order of work
 
+Task numbers are stable, because other plans and the runbook cite them; the lines below give the order. Every task starts only after every task it consumes from.
+
 - **Before Task 1:** Plan 2 Task 4 must have merged, for `test/support/` and `CommandIO`.
-- **Stream A, the engine:** Task 1 → 2 → 3.
-- **Stream B, wiring pieces:** Tasks 5 and 7 after Task 1, in parallel; Task 7 also needs Plan 2 Tasks 1–2. Tasks 4 and 6 after Task 3: both use `PM_COMMANDS`, and Task 6 also adds the workflow gate to `finalizePlan`.
-- **Stream C, home:** Task 8 needs Plan 1 Tasks 3 and 9 and Plan 2 Task 2. Then Task 9, after Tasks 3, 7 and 8.
-- **Stream D, adoption data:** Tasks 10 and 11, from the start. Task 11 also needs Plan 1 Tasks 1, 2, 3, 6, 11 and 12.
-- **Commands:** Task 12 `init`, after Tasks 3–9 and 11, Plan 1 Task 3, and Plan 2 Task 1's templates. Then Task 13 `adopt`, after Tasks 10–12 and Plan 2 Task 8. Then Tasks 14, 15 and 16 in parallel.
-- **Trust and distribution:** Task 17 `trust`, after Task 2. Task 18, the skill, after Tasks 13, 16 and 17 and after Plans 1–2 have merged, because its test resolves `build`, `check` and `attest`. Task 19, the plugin, after Task 5. Task 20, release and README, after Tasks 12 and 17.
-- **After Plan 2 merges:** Task 21, the hook (also after Task 17), Task 22 `doctor` (also after Tasks 14 and 17), and Task 23, the baseline and raising levels (after Task 22).
+- **Stream A, the engine:** Task 1 → 2 → 3. Task 2 creates `src/lifecycle/package.ts` (`kitVersion`, `cliCommand`) and exports `IZZY_HOOK_MARKER` and `isIzzyHookEntry` from `plan/ownership.ts`, so no later task is needed to type-check it. Task 3 adds the plan-time `assertRunAllowed` call to `finalizePlan`.
+- **Stream B, wiring pieces:** Task 5 after Task 2. Task 7 after Task 1 and Plan 2 Tasks 1–2. Tasks 4 and 6 after Task 3: both use `PM_COMMANDS`, and Task 6 also adds the workflow gate to `finalizePlan`.
+- **Stream C, home:** Task 8 after Task 2 (`kitVersion`), Plan 1 Tasks 3 and 9 and Plan 2 Task 2. Then Task 9, after Tasks 3, 7 and 8.
+- **Stream D, adoption data:** Task 10 after Task 1 (its test helpers). Task 11 after Tasks 1 and 10 (`prettyJson`, `PlanError`, `ScanResult`) and Plan 1 Tasks 1, 2, 3, 6, 11 and 12.
+- **Commands:** Task 12 `init`, after Tasks 3–9 and 11, Plan 1 Task 3, and Plan 2 Task 1's templates. Then Task 13 `adopt`, after Tasks 10–12 and Plan 2 Task 8. Task 15 `migrate` after Task 3. Tasks 14 `update` and 16 `remove` after Task 12, in parallel.
+- **Trust and distribution:** Task 17 `trust`, after Task 2. Task 19, the plugin, after Task 5. Task 20, release and README, after Tasks 6, 12 and 17.
+- **After Plan 2 merges:** Task 21, the hook (also after Task 17), Task 22 `doctor` (also after Tasks 12, 14 and 17), and Task 23, the baseline and raising levels (after Tasks 13 and 22).
+- **Last:** Task 18, the skill, after Tasks 13–17, 22 and 23 and after Plans 1–2 have merged. Its test resolves every command and flag the skill names: `update` (Task 14), `migrate` (Task 15), `doctor` (Task 22), `adopt --baseline` (Task 23), and `build`, `check` and `attest` (Plans 1–2). Until then Task 5's placeholder `SKILL.md` stands in.
 - **What other plans import from this one:** Plans 4, 5 and 6 import `ciInstallSteps` from `src/lifecycle/ci/workflow.ts` once **Task 6** has merged, and `PM_COMMANDS` from `src/lifecycle/plan/run.ts` once Task 3 has merged. Their trust resolvers go into Plan 0's `trustExecutables`, not into this plan.
 - **Shared files** get one line per task, so expect trivial rebases:
   - `src/cli/program.ts`: one `register` line per command task
   - `src/build/generators.ts`: Tasks 7 and 8
   - `src/check/core-checks.ts`: Tasks 8 and 17
+  - `src/lifecycle/plan/finalize.ts`: created by Task 2; Task 3 adds the run allowlist call, Task 6 the workflow gate
+  - `src/lifecycle/plan/apply.ts`: created by Task 3; Task 16 adds finishing a `remove`
+  - `src/lifecycle/adopt/levels.ts` and `src/cli/commands/adopt.ts`: created by Task 13; Task 23 adds the baseline and the raise gate
+  - `test/repo/hygiene.test.ts`: one `WRITE_ALLOWLIST` line each from Tasks 3, 9 and 17
   - `package.json`: Tasks 1, 3, 11 and 14
   - `.github/workflows/ci.yml`: Tasks 3 (Windows matrix) and 19 (plugin job)
   - `.github/workflows/release.yml`: created by Task 20. Plans 5 and 6 each add one `native-<platform>` job and its id in `publish.needs`, nothing else.
@@ -91,11 +106,12 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 **Files:**
 - Create: `src/lifecycle/json.ts`, `src/lifecycle/plan/types.ts`, `src/lifecycle/plan/blocks.ts`, `src/lifecycle/plan/platform-patch.ts`, `src/lifecycle/plan/diff.ts`, `src/lifecycle/plan/plan-file.ts`
 - Create: `test/lifecycle/helpers/tree.ts`, a test helper: `readTree(root): Promise<Record<string, string>>`, every file's text keyed by repo path
+- Create: `test/lifecycle/helpers/adapter-stub.ts`, the test helper below. Tasks 4, 10, 12, 14, 16 and 22 use it, so it lands here, before any of them.
 - Modify: `package.json` (dependency `diff` 9.0.0)
-- Test: `test/lifecycle/blocks.test.ts`, `test/lifecycle/plan-file.test.ts`
+- Test: `test/lifecycle/blocks.test.ts`, `test/lifecycle/plan-file.test.ts`, `test/lifecycle/helpers.test.ts`
 
 **Interfaces:**
-- Consumes: `PlanStep`, `Owner`, `Platform`, `PackageManager` (Plan 0 `seams.ts`, `types.ts`); `writeFileSafe`, `readTextSafe`, `sha256` (Plan 0 `safe-fs.ts`); `testConfig` (Plan 2 `test/support/`, tests only).
+- Consumes: `PlanStep`, `Owner`, `Platform`, `PackageManager`, `InstallContext`, `ScanSection` (Plan 0 `seams.ts`, `types.ts`); `writeFileSafe`, `readTextSafe`, `sha256`, `isRepoPath` (Plan 0 `safe-fs.ts`); `testConfig`, `stubAdapter`, `StubInit`, `StubAdapter` (Plan 2 `test/support/`, tests only).
 - Produces:
 
 ```ts
@@ -108,10 +124,13 @@ export type LifecycleCommand = 'init' | 'adopt' | 'sync' | 'update' | 'migrate' 
 export type AgentId = 'claude-code' | 'codex' | 'cursor';
 export type Reversal =
   | { kind: 'json-unset'; pointer: string[]; value: unknown }   // remove the key at pointer if it still deep-equals value
-  | { kind: 'json-hook-strip'; marker: string };              // remove hook entries whose command contains marker
+  | { kind: 'json-hook-strip'; marker: string };              // remove the hook entries Task 2's isIzzyHookEntry matches (applied by Task 16)
 export type ApplyStep =
   | (PlanStep & { reverse?: Reversal })                       // every Plan 0 kind, set-platform-config included; 'integrate' with before '' = "file absent";
-                                                              // a kit create's Plan 0 `source` is recorded in the manifest
+                                                              // a kit create's Plan 0 `source` is recorded in the manifest.
+                                                              // set-platform-config is defensive: Task 12 folds adapters' patches into the
+                                                              // created config and Task 14 drops them, so no Plan 3 command leaves one in
+                                                              // plan.json, but the diff, finalisation and apply still handle it
   | { kind: 'delete'; path: string; digest: string; description: string };  // digest = expected current content
 export interface Conflict { path: string; reason: string }
 export interface HookListing {
@@ -128,22 +147,26 @@ export interface Plan {
   base: Record<string, string | null>;     // path → sha256 at plan time; null = absent
   digest: string;                          // sha256 of prettyJson(plan without digest)
 }
-export type PlanDraft = Pick<Plan, 'command' | 'phase'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
-export class PlanError extends Error { readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' }
+export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
+  // createdAt: the planner's `date` option (UTC YYYY-MM-DD from io.today()), so the plan digest never depends on the wall clock
+export class PlanError extends Error {
+  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending';
+  constructor(code: PlanError['code'], message: string);
+}
 export const PLAN_PATH = '.izzy-ds/plan.json';
 export const PLAN_DIFF_PATH = '.izzy-ds/plan.diff';
 
 // plan/blocks.ts
 export interface CommentStyle { open: string; close: string }
 export function commentStyleFor(path: string): CommentStyle | null;
-export class BlockError extends Error { readonly path: string }
+export class BlockError extends Error { readonly path: string; constructor(path: string, message: string) }
 export interface FoundBlock { start: number; end: number; content: string }   // content between marker lines, LF-normalised
 export function findBlock(text: string, path: string, marker: string): FoundBlock | null;  // throws BlockError
 export function upsertBlock(text: string, path: string, marker: string, block: string): string;  // block '' removes it
 export function blockDigest(content: string): string;   // sha256 of the LF-normalised content
 
 // plan/platform-patch.ts
-export class PlatformPatchError extends Error { readonly platform: Platform }
+export class PlatformPatchError extends Error { readonly platform: Platform; constructor(platform: Platform, message: string) }
 export function mergePlatformPatch(configText: string, platform: Platform, patch: Extract<PlanStep, { kind: 'set-platform-config' }>['patch']): string;
   // replaces each patched key of platforms.<platform> (keys left out keep their value); throws when that platform isn't configured;
   // output is JSON.stringify(x, null, 2) + '\n'
@@ -155,6 +178,16 @@ export async function readPlan(root: string): Promise<Plan>;               // th
 
 // plan/diff.ts
 export async function renderPlanDiff(root: string, plan: Plan): Promise<string>;
+
+// test/lifecycle/helpers/adapter-stub.ts (test-only; every value in it is a labelled test input)
+export interface LifecycleStubInit extends StubInit {
+  detect?: boolean;                                              // default false
+  scan?: Partial<Omit<ScanSection, 'platform'>>;                 // default { markdown: '', values: [], unsupported: [] }
+  installSteps?: (ctx: InstallContext) => PlanStep[] | Error;    // default () => []; a returned Error is thrown
+}
+export function lifecycleStub(platform: Platform, init?: LifecycleStubInit): StubAdapter;
+  // Plan 2's stubAdapter(platform, init) with detect, scan and installSteps replaced; each of the three
+  // calls is pushed to `calls` as { method }, like the stub's own methods
 ```
 
 - Marker lines are `<open>izzy-ds:begin <marker><close>` and `<open>izzy-ds:end <marker><close>`, and markers match `^[a-z][a-z0-9-]*$`. Comment styles:
@@ -182,7 +215,7 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string>;
 - A plan round-trips deep-equal through `writePlan` then `readPlan`.
 - `readPlan` throws:
   - code `'missing'` when there is no file
-  - `'invalid'` on bad JSON or an unknown step `kind`
+  - `'invalid'` on bad JSON, an unknown step `kind`, or a step `path` that fails `isRepoPath` (`../x`, `/abs/x`, `a\\b`)
   - `'tampered'` after one step's `contents` is edited in `plan.json`
 - `renderPlanDiff` shows:
   - `--- /dev/null` and `+++ b/<path>` for a `create` on an absent path
@@ -194,19 +227,22 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string>;
   - a `## Hooks this plan installs` section listing every `HookListing.command` verbatim
   - a `## Conflicts (not applied)` section of `path: reason` lines
 
+`helpers.test.ts`:
+- `lifecycleStub('web', { detect: true, scan: { unsupported: ['styled-components'] }, installSteps: () => new Error('x') })`: `detect` resolves `true`, `scan` resolves a section with `platform: 'web'` and that `unsupported`, `installSteps` rejects with `x`, and `calls` lists the three methods in call order.
+
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `npx vitest run test/lifecycle/blocks.test.ts test/lifecycle/plan-file.test.ts`
+Run: `npx vitest run test/lifecycle/blocks.test.ts test/lifecycle/plan-file.test.ts test/lifecycle/helpers.test.ts`
 Expected: FAIL, modules not found.
 
 - [ ] **Step 3: Implement**
 
-- `renderPlanDiff` uses jsdiff's `createTwoFilesPatch(oldName, newName, oldStr, newStr)`, with names `a/<path>` and `b/<path>`, and `/dev/null` for an absent side. The signature was checked in Context7 `/kpdecker/jsdiff`.
+- `renderPlanDiff` uses jsdiff's `createTwoFilesPatch(oldName, newName, oldStr, newStr)`, with names `a/<path>` and `b/<path>`, and `/dev/null` for an absent side. The signature was checked in Context7 `/kpdecker/jsdiff`. For a `managed-block` it passes jsdiff's `context` option set to at least the host file's line count, so the whole file shows before and after.
 - `readPlan` validates with a zod `strictObject` schema, then recomputes `planDigest`.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/lifecycle/blocks.test.ts test/lifecycle/plan-file.test.ts && npx tsc --noEmit`
+Run: `npx vitest run test/lifecycle/blocks.test.ts test/lifecycle/plan-file.test.ts test/lifecycle/helpers.test.ts && npx tsc --noEmit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -219,14 +255,21 @@ git commit -m "feat(lifecycle): add plan model, managed blocks and plan diff"
 ### Task 2: Ownership classes, kit manifest, journal and plan finalisation
 
 **Files:**
-- Create: `src/lifecycle/plan/manifest.ts`, `src/lifecycle/plan/journal.ts`, `src/lifecycle/plan/ownership.ts`, `src/lifecycle/plan/finalize.ts`
-- Test: `test/lifecycle/ownership.test.ts`, `test/lifecycle/finalize.test.ts`
+- Create: `src/lifecycle/package.ts`, `src/lifecycle/plan/manifest.ts`, `src/lifecycle/plan/journal.ts`, `src/lifecycle/plan/ownership.ts`, `src/lifecycle/plan/finalize.ts`
+- Test: `test/lifecycle/package.test.ts`, `test/lifecycle/ownership.test.ts`, `test/lifecycle/finalize.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1; `loadConfig` (Plan 0 Task 4); `loadRegistry` (Plan 0 Task 7).
-- Produces:
+- Consumes: Task 1; `loadConfig` (Plan 0 Task 4); `loadRegistry` (Plan 0 Task 7); `packageRoot` (Plan 0 `src/core/package-root.ts`); `isRepoPath` (Plan 0 `safe-fs.ts`).
+- Produces. `package.ts` and the hook-entry matcher live here, not in Tasks 3 and 5, because `finalizePlan` and the ownership rules need them:
 
 ```ts
+// package.ts
+export function kitVersion(pkgRoot?: string): string;   // the version in <pkgRoot>/package.json; pkgRoot default: Plan 0's packageRoot()
+export function localCli(packageDir: string): string;   // '<packageDir>/node_modules/.bin/izzy-ds'; './node_modules/.bin/izzy-ds' for '.'
+export async function cliCommand(root: string, packageDir: string, pkgRoot?: string): Promise<string>;
+  // localCli(packageDir) when <root>/<packageDir>/node_modules/izzy-ds/package.json exists and its version is kitVersion(pkgRoot);
+  // otherwise `npx izzy-ds@${kitVersion(pkgRoot)}`. Every printed command line is `${await cliCommand(…)} <cmd> …` (Global Constraints)
+
 // manifest.ts
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
 export interface KitManifest {
@@ -257,14 +300,21 @@ export async function saveJournal(root: string, j: Journal): Promise<void>;
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership { classify(path: string): PathClass }
 export async function loadOwnership(root: string, configText?: string): Promise<Ownership>;   // configText: the virtual config, when the plan creates or changes it
-export class OwnershipError extends Error { readonly path: string; readonly command: LifecycleCommand; readonly rule: string }
+export class OwnershipError extends Error {
+  readonly path: string; readonly command: LifecycleCommand; readonly rule: string;
+  constructor(path: string, command: LifecycleCommand, rule: string, message: string);
+}
 export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal): void;
+export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's hook entry path (Task 5)
+export function isIzzyHookEntry(entry: unknown): boolean;
+  // true for a hook entry whose `command`, any `args` element or `commandWindows` contains IZZY_HOOK_MARKER.
+  // The one matcher: Task 5's hookConfigStep, Task 16's json-hook-strip reversal, Task 21's plugin self-skip and Task 22's hooks area use it
 export const DEPENDENCY_MANIFESTS: readonly string[];   // ['package.json', 'gradle/libs.versions.toml']; 'package.json' is matched at '<config.packageDir>/package.json'
 export const HOOK_HOSTS: readonly string[];             // ['.claude/settings.json', '.codex/hooks.json']
 export const SCHEMA_BEARING: readonly string[];         // ['.izzy-ds/config.json', 'specs/**/*.md']
 
 // finalize.ts
-export async function finalizePlan(root: string, draft: PlanDraft): Promise<Plan>;
+export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
 ```
 
 - **Classification** (spec §9.3). Paths are checked in this order with `path.posix.matchesGlob`:
@@ -283,10 +333,10 @@ export async function finalizePlan(root: string, draft: PlanDraft): Promise<Plan
 | `create` on a project path | `init`, `adopt` |
 | `create` on a generated path | `init`, `adopt`; `sync` only under `.izzy-ds/home/` and for a consumer's three root copies |
 | `create` on a kit path | `init`, `adopt`, `update` |
-| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries containing `IZZY_HOOK_MARKER` (Task 5). `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, or that edit's `reverse` applied to `before` |
+| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, or that edit's `reverse` applied to `before` |
 | `set-platform-config` | `init`, `adopt` |
 | `managed-block` | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
-| `delete` | kit: `update`, `remove`. generated: `sync` under `.izzy-ds/home/`. project: never |
+| `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16) |
 | `run` | `init`, `adopt`, `update`, `remove`; `migrate` only `['izzy-ds','build']` |
 
 - **Finalisation.** Steps are checked in order against a virtual tree: the disk, overlaid with the steps kept so far. A step on a file that an earlier step creates sees the planned content. The first matching rule wins:
@@ -294,28 +344,38 @@ export async function finalizePlan(root: string, draft: PlanDraft): Promise<Plan
     - If the file is kit-owned and its current digest equals `manifest.files[path].digest`, keep it as a replacement.
     - If the file is under `.izzy-ds/home/**` and the command is `sync`, keep it.
     - If the file is a consumer root copy, the command is `sync`, and its content equals `.izzy-ds/home/<path>` on disk (the previous sync, not the virtual tree), keep it.
+    - If the file is in `manifest.files` and its current digest differs from `manifest.files[path].digest`, it is the conflict `modified locally`.
     - Otherwise it is a conflict, `exists and differs; not overwritten`. For a consumer root copy the reason is instead `a project file is in the way of the home's copy; move its content into the home`. This is the collision Plans 4–6 expect.
   - `set-platform-config`: `mergePlatformPatch` on the virtual `.izzy-ds/config.json`. An unconfigured platform is a conflict. An unchanged result drops the step.
   - `integrate`: if the current content isn't `before`, it is a conflict: `changed since it was computed`. If `before === after`, drop the step.
   - `managed-block`: markers that throw `BlockError` are a conflict. An existing block whose digest differs from a known `manifest.blocks[key]` is a conflict: `edited by hand`. An unchanged block is dropped.
-  - `delete`: if the file is absent, drop the step. If its digest differs, it is a conflict: `modified since izzy-ds wrote it`.
-- Every kept step then goes through `assertAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches.
+  - `delete`: if the file is absent, drop the step. If its digest differs, it is a conflict: `modified since izzy-ds wrote it`. A `delete` of a project path is kept only when its virtual content is empty apart from whitespace; otherwise it is the conflict `holds content izzy-ds didn't write; kept`.
+- Every kept step then goes through `assertAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches. `createdAt` is copied from the draft, and `kitVersion` is `kitVersion(pkgRoot)`.
 - If `journal.pending` is set, `finalizePlan` throws `PlanError('pending')`: ``an interrupted apply is pending; run `izzy-ds apply` to finish it or `izzy-ds apply --rollback` ``.
 
 - [ ] **Step 1: Write the failing tests**
 
+`package.test.ts` (temp package roots from `makeRepo`, with test-input versions):
+- `kitVersion(pkgRoot)` returns that `package.json`'s `version`, and `kitVersion()` equals the repo's own `package.json` version.
+- `cliCommand(root, '.', pkgRoot)` with package version `9.9.9` returns `npx izzy-ds@9.9.9` when `node_modules/izzy-ds` is absent, `./node_modules/.bin/izzy-ds` when `node_modules/izzy-ds/package.json` has version `9.9.9`, and `npx izzy-ds@9.9.9` when it has `9.9.8`. With `packageDir: 'web'` and `web/node_modules/izzy-ds/package.json` at `9.9.9`, it returns `web/node_modules/.bin/izzy-ds`. No result matches `/npx izzy-ds(?!@\d)/`.
+
 `ownership.test.ts`:
 - One classification case for each class, including a `config.platforms.ios.generated` match and a manifest-listed file.
+- `loadJournal` on a journal whose edit `path` is `../x`, and `loadManifest` on a manifest with a `files` key `/abs/x`, each throw `PlanError('invalid')`.
+- `isIzzyHookEntry` is true when the marker is in `command`, only in `args`, or only in `commandWindows`, and false for an impeccable hook entry with its 4.7.0 command (a test input copied from Task 4's table), `null` and a string.
 - A kit `create` at `src/pages/[locale]/izzy-ds/states/[component]/[state].astro` is allowed for `init`. A `create` declared `project` on a path under `dist/` is refused.
 - One allowed and one refused case for every row of the table. The refusal message names the command, the step kind, the path and the rule.
 - A `sync` integrate on config.json that changes `home` and `prefix` is refused with rule `sync-home-only`.
 - An `update` integrate that adds a non-izzy-ds hook to `.claude/settings.json` is refused.
 - Every command is refused on `.izzy-ds/journal.json`, and in a `both` repo on `DESIGN.md` and `.impeccable/design.json`. In a consumer, `DESIGN.md` is generated, so `sync` and the consumer setup of `init` may create it, and `update` may not.
+- A `remove` `delete` of `CLAUDE.md` is allowed when a journal entry lists `CLAUDE.md` in `created`, and refused with rule `project-delete` when none does. `sync` may not delete `.izzy-ds/home/dist/artifact.json`.
 - `set-platform-config` is allowed for `init` and refused for `update`.
 
 `finalize.test.ts` (on `makeRepo`):
 - A `create` on an absent path is kept, an identical one is dropped, and a differing one becomes a conflict while the file stays byte-identical.
-- A kit `create` over an unchanged kit file (its digest matches the manifest) is kept. Over a modified one it becomes the conflict `modified locally`.
+- A kit `create` over an unchanged kit file (its digest matches the manifest) is kept. Over a modified one it becomes the conflict `modified locally`, and the file stays byte-identical.
+- A `remove` `delete` of a journal-created `CLAUDE.md` whose virtual content is `'\n'` is kept; over `'team note\n'` it becomes the conflict `holds content izzy-ds didn't write; kept`.
+- The plan's `createdAt` is the draft's, and `kitVersion` is `kitVersion()`.
 - An `integrate` whose `before` isn't the current content becomes a conflict.
 - A `managed-block` over a hand-edited block, and one over unbalanced markers, each become a conflict, and neither throws (Review Focus 3).
 - `base` records sha256 or `null` for every touched path.
@@ -325,10 +385,10 @@ export async function finalizePlan(root: string, draft: PlanDraft): Promise<Plan
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `npx vitest run test/lifecycle/ownership.test.ts test/lifecycle/finalize.test.ts`
+Run: `npx vitest run test/lifecycle/package.test.ts test/lifecycle/ownership.test.ts test/lifecycle/finalize.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement the four modules**
+- [ ] **Step 3: Implement the five modules**
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -338,25 +398,22 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle/plan test/lifecycle
+git add src/lifecycle/package.ts src/lifecycle/plan test/lifecycle
 git commit -m "feat(lifecycle): enforce ownership classes and finalise plans"
 ```
 
 ### Task 3: The apply engine and `izzy-ds apply`
 
 **Files:**
-- Create: `src/lifecycle/package.ts`, `src/lifecycle/plan/run.ts`, `src/lifecycle/plan/apply.ts`, `src/cli/commands/apply.ts`
-- Modify: `src/cli/program.ts` (one `register` line), `package.json` (`cross-spawn` 7.0.6; dev `@types/cross-spawn` 6.0.6), `.github/workflows/ci.yml` (the `node` job gets the Windows matrix below)
-- Test: `test/lifecycle/apply.test.ts`, `test/lifecycle/run.test.ts`
+- Create: `src/lifecycle/plan/run.ts`, `src/lifecycle/plan/apply.ts`, `src/cli/commands/apply.ts`
+- Modify: `src/lifecycle/plan/finalize.ts` (the plan-time run check below), `src/cli/program.ts` (one `register` line), `package.json` (`cross-spawn` 7.0.6; dev `@types/cross-spawn` 6.0.6), `.github/workflows/ci.yml` (the `node` job gets the Windows matrix below), `test/repo/hygiene.test.ts` (one `WRITE_ALLOWLIST` line for `src/lifecycle/plan/apply.ts`, Global Constraints)
+- Test: `test/lifecycle/apply.test.ts`, `test/lifecycle/run.test.ts`, `test/repo/ci-matrix.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 1–2; `Compat`, `loadCompat`, `adapters`, `parseConfig`, `PackageManager` (Plan 0); `removeFileSafe` (Plan 0 Task 5); `packageRoot` (Plan 0 `src/core/package-root.ts`).
+- Consumes: Tasks 1–2 (including `kitVersion` and `finalizePlan`); `Compat`, `loadCompat`, `adapters`, `parseConfig`, `PackageManager` (Plan 0); `writeFileSafe`, `removeFileSafe`, `resolveInside` (Plan 0 Task 5); `packageRoot` (Plan 0 `src/core/package-root.ts`).
 - Produces (Plans 4–6 import `PM_COMMANDS` and `PmCommands` from `src/lifecycle/plan/run.ts`):
 
 ```ts
-// package.ts
-export function kitVersion(): string;     // the version in <packageRoot()>/package.json (Plan 0's packageRoot)
-
 // plan/run.ts
 export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
 export interface PmCommands {
@@ -372,16 +429,21 @@ export const PM_COMMANDS: Readonly<Record<PackageManager, PmCommands>>;
 // yarn-classic   ['yarn','install'] ['yarn','install','--frozen-lockfile'] ['yarn','add','--dev','--exact']               '--cwd'
 // yarn-berry     ['yarn','install'] ['yarn','install','--immutable']       ['yarn','add','--dev','--exact']               '--cwd'
 export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageManager | null, packageDir: string): void;   // throws OwnershipError with rule 'run-allowlist'
-export const defaultRunner: CommandRunner;
+export function createRunner(pkgRoot?: string): CommandRunner;   // pkgRoot default: Plan 0's packageRoot()
+export const defaultRunner: CommandRunner;                        // createRunner()
 
 // plan/apply.ts
 export const STAGING_DIR = '.izzy-ds/staging';
-export interface ApplyOptions { runner?: CommandRunner; now?: () => Date }
+export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pkgRoot?: string }
+  // today: UTC YYYY-MM-DD for JournalEntry.appliedAt, default the UTC date now; pkgRoot: for the kitVersion check and the default runner
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
   applied: number; conflicts: Conflict[]; ran: string[][]; next: string[];
 }
-export class ApplyError extends Error { readonly stepIndex: number | null; readonly restored: string[]; readonly ran: string[][] }
+export class ApplyError extends Error {
+  readonly stepIndex: number | null; readonly restored: string[]; readonly ran: string[][];
+  constructor(message: string, detail: { stepIndex: number | null; restored: string[]; ran: string[][] });
+}
 export async function applyPlan(root: string, opts?: ApplyOptions): Promise<ApplyResult>;
 export async function beginTransaction(root: string, plan: Plan): Promise<void>;   // exported for crash tests
 export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void>;
@@ -396,13 +458,15 @@ export async function rollbackPending(root: string): Promise<string[]>;         
     - The binary must be the plan's `packageManager`, so a `pnpm` step in an npm repo is refused.
   - `['izzy-ds', 'build']`, and `['izzy-ds', 'tools', 'fetch', <platform>, ('--root', <relative dir>)?, ('--all')?]`. The second is Plan 6's step, which downloads into a per-user cache after checking size and SHA-256. `check` never downloads.
   - `['swift', 'package', '--package-path', <dir>, 'resolve']`: Plan 5's iOS tools-package resolve. `<dir>` is a relative POSIX path strictly under `.izzy-ds/ios/` (for example `.izzy-ds/ios/tools`), with no empty, `.` or `..` segment, and `resolveInside` must keep it inside the root.
+  - `['xcodebuild', '-resolvePackageDependencies', '-project', <path>]` or `['xcodebuild', '-resolvePackageDependencies', '-workspace', <path>]`: Plan 5's post-install package resolve (Task 10 step 5a), exactly four elements. `<path>` is a repo-relative POSIX path that passes Plan 0's `isRepoPath` (so no `..`, no empty or `\` segment, not absolute), does not start with `-`, and ends in `.xcodeproj` for `-project` or `.xcworkspace` for `-workspace`. Any other flag or extra argument is refused.
   - `['npx', 'impeccable@<compat.tools.impeccable>', 'install', '-y', '--providers=<p>', '--scope=project']`, where `<p>` is a comma list of distinct values from `claude`, `codex` and `cursor`. `npx` ships with Node whatever the package manager.
-- **`set-platform-config` at apply time:**
+- **The plan-time check.** This task adds one call to `finalizePlan` (Task 2): every kept `run` step goes through `assertRunAllowed(step.command, await loadCompat(), draft.packageManager ?? null, draft.packageDir ?? '.')`. So a bad step, an adapter's included, fails when the plan is made, before it reaches `plan.json` or the diff. `applyPlan` repeats the check (Step 3.2).
+- **`set-platform-config` at apply time** (defensive: no Plan 3 command leaves one in a plan, see Task 1):
   1. Apply `mergePlatformPatch` to the current config text.
   2. Parse the result with Plan 0 `parseConfig`.
   3. Validate `platforms.<p>.options` with the `optionsSchema` of `p`'s adapter in Plan 0's `adapters` array. A missing adapter or an invalid option throws `ApplyError` naming the field.
   4. Journal it like any edit to the file: `{ path: '.izzy-ds/config.json', before, after }`.
-- **`defaultRunner`** spawns through `cross-spawn` with no `shell` option, inheriting stdout and piping stderr. It runs `izzy-ds` as `process.execPath <packageRoot()>/dist/cli/index.js …` (Plan 0's `packageRoot`), never through PATH or npx. Paths are converted with `path.join` for the OS at spawn time only, and everything stored stays POSIX.
+- **`createRunner(pkgRoot)`** spawns through `cross-spawn` with no `shell` option, inheriting stdout and piping stderr. It runs `izzy-ds` as `process.execPath <pkgRoot>/dist/cli/index.js …`, never through PATH or npx. `defaultRunner` is `createRunner()`, so `pkgRoot` is Plan 0's `packageRoot()`. Paths are converted with `path.join` for the OS at spawn time only, and everything stored stays POSIX.
 - **This repo's CI on Windows.** The `node` job in `.github/workflows/ci.yml` gets `runs-on: ${{ matrix.os }}` and `strategy.matrix.include` of `{ os: ubuntu-latest, test: 'npm test' }` and `{ os: windows-latest, test: 'npx vitest run test/core test/lifecycle test/cli' }`. Its test step runs `${{ matrix.test }}`; typecheck and build run on both. The Windows leg does run `test/core`, so Plan 0's symlink tests in `test/core/safe-fs.test.ts`, and any other plan's symlink test there, are skipped on it with `it.skipIf(process.platform === 'win32')`. Plan 3's own tests follow the same rule (after Step 4). Plans 4 and 5's POSIX-signal tests sit under `test/adapters`, which the Windows leg doesn't run.
 
 - [ ] **Step 1: Write the failing tests**
@@ -416,19 +480,24 @@ export async function rollbackPending(root: string): Promise<string[]>;         
   - `['yarn','--cwd','site','add','--dev','--exact','stylelint@17.16.0']` with `pm: 'yarn-berry'` and `packageDir: 'site'`
   - `['izzy-ds','tools','fetch','android','--all']`
   - `['swift','package','--package-path','.izzy-ds/ios/tools','resolve']`
+  - `['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj']` and `['xcodebuild','-resolvePackageDependencies','-workspace','ios/App.xcworkspace']`
 - Each of these is refused:
   - `impeccable@4.6.0` while compat says 4.7.0
   - `['sh','-c','x']`
   - `['npm','install','--foo']`
   - `stylelint@^17.16.0`
   - `--prefix ../x`
-  - the npm add form with `izzy-ds@<compat.izzyDs>`, which adapters no longer install
+  - the npm add form with `` `izzy-ds@${kitVersion()}` ``, which adapters never install
   - the npm add form with `--prefix site` while `packageDir` is `web`, and with no dir pair while `packageDir` is `web`
   - the pnpm form with `pm: 'npm'`
   - `['izzy-ds','tools','fetch','android','--root','../x']`
   - the swift resolve with `--package-path` `../x`, `Sources/tools`, `.izzy-ds/ios`, or `.izzy-ds/ios/../../x`
+  - the xcodebuild resolve with `-project` `/abs/App.xcodeproj` (absolute), `../App.xcodeproj`, `-App.xcodeproj` (leading `-`) or `ios/App.xcworkspace` (wrong extension for `-project`); with `-workspace` `ios/App.xcodeproj`; with an extra trailing argument (`['xcodebuild','-resolvePackageDependencies','-project','ios/App.xcodeproj','-skipPackagePluginValidation']`); and `['xcodebuild','build','-project','ios/App.xcodeproj']`
   - an argument containing `&` or a space
   - `--providers=claude,claude`
+- `finalizePlan` throws `OwnershipError` with rule `run-allowlist` for a `run` step `['sh','-c','x']`, and for `['pnpm','install']` in a draft whose `packageManager` is `npm`. Neither reaches `plan.json`.
+
+`ci-matrix.test.ts`: the parsed `.github/workflows/ci.yml` `node` job has `runs-on: ${{ matrix.os }}`, its `strategy.matrix.include` deep-equals the two entries in "This repo's CI on Windows" above, and its test step runs `${{ matrix.test }}`.
 
 `apply.test.ts` builds plans with `finalizePlan` in temp repos and uses a fake runner:
 - `applies every step kind in order`. Afterwards:
@@ -437,50 +506,56 @@ export async function rollbackPending(root: string): Promise<string[]>;         
   - `plan.json`, `plan.diff` and the staging dir are gone
 - A second `applyPlan` returns `'nothing-to-apply'`. Re-writing the same plan and applying it returns `'already-applied'`, with the tree and the journal length unchanged.
 - `refuses a stale plan` (Review Focus 2). Edit a touched file after `writePlan`. `applyPlan` throws `PlanError` `'stale'` naming the file, and `readTree` is unchanged apart from that edit.
-- `refuses a plan made by another izzy-ds version` (`kitVersion` `0.0.1` against `0.0.0`). The message names both versions.
+- `refuses a plan made by another izzy-ds version`: a plan written with `kitVersion: '9.9.9'` (a test input) is refused with `PlanError('invalid')`, and the message names `9.9.9` and `kitVersion()`.
+- With no `plan.json` and no pending transaction, `applyPlan` returns `'nothing-to-apply'`. With no `plan.json` and a pending transaction, it throws `PlanError('missing')` naming `izzy-ds apply --rollback`.
+- `created` records a managed block's host that was absent at plan time: applying a plan whose only step is a `managed-block` on an absent `CLAUDE.md` gives a journal entry with `CLAUDE.md` in `created`, and a block on an existing `AGENTS.md` doesn't.
+- `appliedAt` is `opts.today()`.
 - `rolls back on failure`. The runner returns `code: 1` at step 3:
   - `ApplyError.stepIndex` is `2`
   - steps 1–2's files are restored byte-identical, and the files they created are removed
   - `journal.pending` is `null`
   - `ran` lists the commands that ran
-- `resumes after a crash` (Review Focus 1). Call `beginTransaction`, `applyStepAt(0)` and `applyStepAt(1)` without recording step 1 as done, which simulates a kill between the write and the journal save. After `applyPlan`, `AGENTS.md` holds exactly one `izzy-ds:begin izzy-ds` line, and the journal has one entry.
+- `resumes after a crash` (Review Focus 1). Call `beginTransaction`, `applyStepAt(0)` and `applyStepAt(1)` without recording any step as done, which simulates a kill between the writes and the journal save. After `applyPlan`, `AGENTS.md` holds exactly one `izzy-ds:begin izzy-ds` line, and the journal has one entry. The same holds for a plan with a `create` of `.izzy-ds/config.json` followed by an `integrate` on it, killed after the create.
 - `rollbackPending` restores the backups and clears `pending`.
 - A `set-platform-config` for `web`, with `stubAdapter('web')` registered, merges into config.json and is journaled. Options `{ "x": 1 }`, which the stub's strict schema rejects, throw `ApplyError` naming `platforms.web.options`, and config.json is unchanged.
-- `defaultRunner` runs `['npx','--version']` and `['izzy-ds','build']` (the latter against a stub CLI entry), both with exit code 0. This test runs on the `windows-latest` CI leg too, where `npx` resolves to `npx.cmd`.
+- `defaultRunner` runs `['npx','--version']` with exit code 0. `createRunner(pkgRoot)` runs `['izzy-ds','build']` with exit code 0, where `pkgRoot` is a temp package root whose `dist/cli/index.js` is a test-input script that checks `process.argv` ends with `build` and exits 0. This test runs on the `windows-latest` CI leg too, where `npx` resolves to `npx.cmd`.
 - `applyCommand` with `fakeIO` prints the `next` lines and returns 0. It returns 2 for a stale plan, and 0 with `--rollback`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `npx vitest run test/lifecycle/apply.test.ts test/lifecycle/run.test.ts`
+Run: `npx vitest run test/lifecycle/apply.test.ts test/lifecycle/run.test.ts test/repo/ci-matrix.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement `applyPlan`**
 
 1. `readPlan`.
-   - If `plan.kitVersion !== kitVersion()`, throw `PlanError('invalid')`.
+   - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
+   - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
    - If a journal entry has `id === plan.digest`, return `'already-applied'`.
    - If a pending transaction has a different id, throw `PlanError('pending')`.
 2. Re-run `assertAllowed` and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
-3. Check `base`. Without a pending transaction, every current digest must equal `base`, else throw `PlanError('stale')`. When resuming, a path that differs from `base` must equal its own step's result.
-4. `beginTransaction` copies every touched existing file to `STAGING_DIR/<digest>/`, and records each copy (or `null` for an absent file) in `pending.backups`.
+3. Check `base`. Without a pending transaction, every current digest must equal `base`, else throw `PlanError('stale')`. When resuming, a path that differs from `base` must equal the result of one of the steps on that path (a path two steps touch may hold the first one's result).
+4. `beginTransaction` copies every touched existing file to `STAGING_DIR/<digest>/` with `writeFileSafe`, and records each copy (or `null` for an absent file) in `pending.backups`. Restores use `writeFileSafe` and removals `removeFileSafe`; only removing the `STAGING_DIR/<digest>/` directory itself uses `fs.rm`, after `resolveInside` (the `WRITE_ALLOWLIST` line).
 5. For each step not in `pending.done`, run `applyStepAt`, then save `done`.
    - A file step whose target already holds its result counts as done.
    - `run` steps re-run on resume, which is safe because only idempotent installs are allowed.
    - An `integrate` with `after === ''` removes the file through `removeFileSafe`.
 6. On error, restore the backups for the file steps already done, clear `pending`, and throw `ApplyError`.
 7. On success, in this order: update the manifest, append the journal entry, clear `pending`, then delete staging, `plan.json` and `plan.diff`.
+   - The entry's `created` lists every path that was absent at plan time (`base[path] === null`) and is present now, whatever step made it: a `create`, a managed block's new host, or an `integrate` from `''`. Task 16 relies on it.
+   - `appliedAt` is `opts.today()`.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/lifecycle && npx vitest run test/repo/hygiene.test.ts && npx tsc --noEmit`
-Expected: PASS. Plan 0's hygiene test still passes with the matrix, and the parsed `ci.yml` `node` job lists exactly the two `matrix.include` entries above.
+Run: `npx vitest run test/lifecycle && npx vitest run test/repo/hygiene.test.ts test/repo/ci-matrix.test.ts && npx tsc --noEmit`
+Expected: PASS. Plan 0's hygiene test still passes with the matrix and the new allowlist line.
 
 Every Plan 3 test that creates real symlinks or depends on POSIX file modes uses `it.skipIf(process.platform === 'win32')`, the same rule as Plan 0's symlink tests under `test/core`. Where one exists, it builds the same case for Windows another way (Task 9 uses git index entries). Today these are Task 17's pnpm-layout and trust-file-mode cases and Task 20's unpack loop.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle src/cli test/lifecycle package.json package-lock.json .github/workflows/ci.yml
+git add src/lifecycle src/cli test/lifecycle test/repo/ci-matrix.test.ts test/repo/hygiene.test.ts package.json package-lock.json .github/workflows/ci.yml
 git commit -m "feat(lifecycle): staged, journaled, resumable apply"
 ```
 
@@ -488,17 +563,18 @@ git commit -m "feat(lifecycle): staged, journaled, resumable apply"
 
 **Files:**
 - Create: `src/lifecycle/detect.ts`, `src/lifecycle/impeccable.ts`, `src/lifecycle/wire/deps.ts`, `src/lifecycle/wire/gitignore.ts`
+- Modify: `docs/design/2026-10-26-izzy-ds-design.md`, only the impeccable command in §9.1 step 2 (Step 4)
 - Test: `test/lifecycle/wire-basics.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 types; `PM_COMMANDS` (Task 3); `Adapter`, `adapters`, `PackageManager` (Plan 0); `loadCompat`.
+- Consumes: Task 1 types and `lifecycleStub` (tests); `PM_COMMANDS` (Task 3); `Adapter`, `adapters`, `PackageManager` (Plan 0); `loadCompat`.
 - Produces:
 
 ```ts
 // detect.ts — read-only
 export async function detectAgents(root: string): Promise<AgentId[]>;   // [] when none is found
 export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]>;
-export class PackageManagerError extends Error {}
+export class PackageManagerError extends Error { constructor(message: string) }
 export interface PackageManagerInfo { pm: PackageManager; lockfile: string; packageManagerField: string | null }   // lockfile repo-relative
 export async function detectPackageManager(root: string, packageDir?: string): Promise<PackageManagerInfo>;   // packageDir default '.'; throws PackageManagerError
 
@@ -510,7 +586,9 @@ export interface ImpeccableRelease {
 }
 export const IMPECCABLE_RELEASES: Record<string, ImpeccableRelease>;
 export function impeccableInstall(compat: Compat, agents: AgentId[]): { step: ApplyStep; hooks: HookListing[] };
-export async function installedImpeccableVersion(root: string): Promise<string | null>;   // frontmatter `version` of the installed SKILL.md
+export async function installedImpeccableVersion(root: string): Promise<string | null>;
+  // frontmatter `version` of the first existing of .claude/skills/impeccable/SKILL.md, .agents/skills/impeccable/SKILL.md
+  // and .cursor/skills/impeccable/SKILL.md (the claude-code, codex and cursor install dirs); null when none exists
 
 // wire/deps.ts
 export function devDependencyStep(pkgJson: string, version: string, packageDir?: string): ApplyStep | Conflict;   // integrate on '<packageDir>/package.json'
@@ -529,12 +607,12 @@ export function gitignoreStep(): ApplyStep;   // managed-block on .gitignore
   - `cursor`: `.cursor/`
 - **`detectPackageManager`** reads only `<root>/<packageDir>`:
   - `package-lock.json` → `npm`, `pnpm-lock.yaml` → `pnpm`, `yarn.lock` → `yarn-berry` when `.yarnrc.yml` exists, else `yarn-classic`.
-  - Every planning command calls it first, so it is also the gate on `packageDir` itself: the hook entries (Task 5) and the CI workflow (Task 6) put `packageDir` into command text, so it must be `.` or `/`-joined segments matching `^[A-Za-z0-9._-]+$`, none of them `.` or `..`.
+  - `init`, `adopt --wire`, `adopt --import`, `adopt --home`, `update` and `remove` call it first, so it is also the gate on `packageDir` itself: the hook entries (Task 5) and the CI workflow (Task 6) put `packageDir` into command text, so it must be `.` or `/`-joined segments matching `^[A-Za-z0-9._-]+$`, none of them `.` or `..`. `sync`, `migrate` and `adopt --level`/`--baseline` run no install, so their plans have `packageManager: null`.
   - It throws `PackageManagerError` with the message shown for each case:
     - an unsafe `packageDir`: `packageDir <dir> must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`
     - no lockfile: `no lockfile found; izzy-ds installs as a pinned dev dependency, so create one first (npm install, pnpm install or yarn install)`
+    - `bun.lock` or `bun.lockb`, checked first, so it wins over the next case: `Bun isn't supported in izzy-ds 0.1`
     - two or more lockfiles: `several lockfiles found (<names>); keep the one your team uses`
-    - `bun.lock` or `bun.lockb`: `Bun isn't supported in izzy-ds 0.1`
     - Berry whose `.yarnrc.yml` `nodeLinker` is absent or `pnp`, Plug'n'Play being Berry's default: `Yarn Plug'n'Play isn't supported in 0.1; set nodeLinker: node-modules (or pnpm) in .yarnrc.yml`. Both linkers create `node_modules/izzy-ds` (Yarn docs, Context7 `/yarnpkg/berry`).
     - pnpm or Yarn whose `package.json` has no `packageManager` matching `^(pnpm|yarn)@\d+\.\d+\.\d+(\+sha\d+\.[0-9a-f]+)?$`: `add "packageManager": "<pm>@<exact version>" to package.json so CI installs that exact version through Corepack`
 - Verified commands:
@@ -544,8 +622,9 @@ export function gitignoreStep(): ApplyStep;   // managed-block on .gitignore
 - `devDependencyStep`:
   - A lockfile always exists, so `package.json` does too.
   - It sets `devDependencies["izzy-ds"]` to the exact version, keeping the key order, the file's own indent and its trailing newline, with `reverse: { kind: 'json-unset', pointer: ['devDependencies','izzy-ds'], value: '<v>' }`.
-  - Invalid JSON, or `izzy-ds` under `dependencies`, returns a `Conflict`.
+  - Invalid JSON, or `izzy-ds` under `dependencies`, returns a `Conflict`; the planner puts it in `plan.conflicts` (Tasks 12 and 14).
 - The `.gitignore` block lists one path per line: `.izzy-ds/plan.json`, `.izzy-ds/plan.diff`, `.izzy-ds/staging/` and `**/.izzy-ds/cache/`. Plan 2 requires the cache to be ignored, and the `**/` form also covers a cache under a `packageDir` or a nested kit dir.
+- `impeccableInstall` writes `--providers=` as the agents' providers sorted and de-duplicated, whatever order `agents` comes in.
 - `IMPECCABLE_RELEASES['4.7.0']` comes from `pbakaus/impeccable` tag `skill-v4.7.0` (`.claude/settings.json`, `.cursor/hooks.json`, `crates/skills/src/hook_manifest.rs`):
   - **Providers:** `claude-code → claude`, `codex → codex`, `cursor → cursor`.
   - **`claude-code`** writes `.claude/settings.local.json`:
@@ -561,12 +640,12 @@ export function gitignoreStep(): ApplyStep;   // managed-block on .gitignore
 - [ ] **Step 1: Write the failing tests**
 
 - Each agent is detected from its marker, and an empty repo gives `[]`.
-- `detectPlatforms` with `stubAdapter('web', …)` (which detects) and an iOS stub (which doesn't) returns `['web']`.
+- `detectPlatforms` with `lifecycleStub('web', { detect: true })` and `lifecycleStub('ios')` returns `['web']`.
 - `detectPackageManager`:
   - returns `npm` for `package-lock.json`
   - returns `pnpm` for `pnpm-lock.yaml` with `"packageManager": "pnpm@10.0.0"` (a test input)
-  - returns `yarn-berry` for `yarn.lock` plus a `.yarnrc.yml` with `nodeLinker: node-modules`, and `yarn-classic` for `yarn.lock` without `.yarnrc.yml`
-  - throws, with the messages above, for: no lockfile; both `package-lock.json` and `yarn.lock`; `bun.lock`; Berry without `nodeLinker`; pnpm without `packageManager`; `packageDir` `my app` (a test input) and `web/../x`
+  - returns `yarn-berry` for `yarn.lock` plus a `.yarnrc.yml` with `nodeLinker: node-modules`, and `yarn-classic` for `yarn.lock` without `.yarnrc.yml`. Both fixtures' `package.json` has `"packageManager": "yarn@4.0.0"` (a test input), which the rules require.
+  - throws, with the messages above, for: no lockfile; both `package-lock.json` and `yarn.lock`; `bun.lock`; `bun.lock` together with `package-lock.json` (the Bun message); Berry without `nodeLinker`; pnpm without `packageManager`; `packageDir` `my app` (a test input) and `web/../x`
   - with `packageDir: 'web'`, returns `npm` with `lockfile: 'web/package-lock.json'` for a lockfile only under `web/`, and throws the no-lockfile message when the lockfile is only at the root
 - `installStep('pnpm')` is `['pnpm','install']`, and `installStep('pnpm','web')` is `['pnpm','--dir','web','install']`.
 - `devDependencyStep`:
@@ -574,12 +653,12 @@ export function gitignoreStep(): ApplyStep;   // managed-block on .gitignore
   - With `packageDir: 'web'`, the step's path is `web/package.json`.
   - Invalid JSON gives a `Conflict`.
 - `gitignoreStep()` is a `managed-block` on `.gitignore` with marker `izzy-ds-state` whose block is exactly `.izzy-ds/plan.json\n.izzy-ds/plan.diff\n.izzy-ds/staging/\n**/.izzy-ds/cache/`.
-- `impeccableInstall(compat, ['claude-code','codex'])`:
-  - returns the step `{ kind: 'run', command: ['npx','impeccable@4.7.0','install','-y','--providers=claude,codex','--scope=project'] }`
+- `impeccableInstall(compat, ['codex','claude-code'])`:
+  - returns the step `{ kind: 'run', command: ['npx','impeccable@4.7.0','install','-y','--providers=claude,codex','--scope=project'] }`, providers sorted
   - returns five `HookListing`s with the exact commands above and `owner: 'impeccable'`
 - `IMPECCABLE_RELEASES[(await loadCompat()).tools.impeccable]` is defined, so a compat bump forces a table update.
 - With compat `impeccable: '9.9.9'`, `impeccableInstall` throws `no impeccable hook table for 9.9.9`.
-- `installedImpeccableVersion` reads `4.7.0` from `.claude/skills/impeccable/SKILL.md`. The fixture is only frontmatter lines, labelled as a test input.
+- `installedImpeccableVersion` reads `4.7.0` from `.claude/skills/impeccable/SKILL.md`, and also from `.agents/skills/impeccable/SKILL.md` alone (a Codex-only repo). It returns `null` when none of the three exists. The fixtures are only frontmatter lines, labelled as test inputs.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -593,7 +672,8 @@ Expected: FAIL.
 1. Make a fresh scratch directory outside this repo and run only `git init` there.
 2. Run `npx impeccable@4.7.0 install -y --providers=claude,codex,cursor --scope=project` in it.
 3. Compare the hook entries written to `.claude/settings.local.json`, `.codex/hooks.json` and `.cursor/hooks.json` with `IMPECCABLE_RELEASES['4.7.0']`.
-4. Correct the table to what was written, record the date in `source`, and delete the directory.
+4. Correct the table to what was written, update this task's tests to match, record the date in `source`, and delete the directory.
+5. In spec §9.1 step 2, replace `npx impeccable@<x.y.z> install --project` with the verified `npx impeccable@<x.y.z> install -y --providers=<list> --scope=project`. Change nothing else in the spec.
 
 Run: `npx vitest run test/lifecycle/wire-basics.test.ts`
 Expected: PASS.
@@ -601,7 +681,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle test/lifecycle
+git add src/lifecycle test/lifecycle docs/design/2026-10-26-izzy-ds-design.md
 git commit -m "feat(lifecycle): detect agents and platforms, plan devDependency and impeccable install"
 ```
 
@@ -609,25 +689,26 @@ git commit -m "feat(lifecycle): detect agents and platforms, plan devDependency 
 
 **Files:**
 - Create: `templates/agents/agents-block.md`, `src/lifecycle/wire/agents.ts`, `src/lifecycle/wire/skill.ts`, `src/lifecycle/wire/hooks.ts`
+- Create: `skills/izzy-ds/SKILL.md`, a placeholder holding only Task 18's frontmatter until Task 18 replaces it (Step 3)
 - Test: `test/lifecycle/wire-agents.test.ts`, `test/lifecycle/wire-hooks.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 1 and 4; `packageRoot` (Plan 0 `src/core/package-root.ts`).
+- Consumes: Task 1 (`AgentId`, `HookListing`, `ApplyStep`); Task 2 (`IZZY_HOOK_MARKER`, `isIzzyHookEntry` from `plan/ownership.ts`); `packageRoot` (Plan 0 `src/core/package-root.ts`). No Task 4 symbol: `detectPackageManager` has already checked `packageDir` before any caller gets here.
 - Produces:
 
 ```ts
 // wire/agents.ts
 export const AGENTS_MARKER = 'izzy-ds';
 export const CLAUDE_IMPORT_MARKER = 'izzy-ds-agents';
-export async function agentsBlock(): Promise<string>;   // templates/agents/agents-block.md, read from packageRoot()
-export async function agentsSteps(agents: AgentId[]): Promise<ApplyStep[]>;   // AGENTS.md always; CLAUDE.md '@AGENTS.md' for claude-code
+export async function agentsBlock(pkgRoot?: string): Promise<string>;   // <pkgRoot>/templates/agents/agents-block.md, its trailing newline trimmed
+                                                                        // (upsertBlock adds one); pkgRoot default: Plan 0's packageRoot()
+export async function agentsSteps(agents: AgentId[], pkgRoot?: string): Promise<ApplyStep[]>;   // AGENTS.md always; CLAUDE.md '@AGENTS.md' for claude-code
 
 // wire/skill.ts
 export const SKILL_DIRS: Record<AgentId, string>;   // claude-code '.claude/skills/izzy-ds', codex '.agents/skills/izzy-ds', cursor '.cursor/skills/izzy-ds'
-export async function skillSteps(agents: AgentId[]): Promise<ApplyStep[]>;   // kit creates with Plan 0 `source` 'skills/izzy-ds/<rel>'
+export async function skillSteps(agents: AgentId[], pkgRoot?: string): Promise<ApplyStep[]>;   // kit creates with Plan 0 `source` 'skills/izzy-ds/<rel>', read under pkgRoot
 
-// wire/hooks.ts
-export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's entry path
+// wire/hooks.ts (imports IZZY_HOOK_MARKER and isIzzyHookEntry from Task 2's plan/ownership.ts)
 export function izzyHookListing(agent: 'claude-code' | 'codex', packageDir?: string): HookListing;   // packageDir default '.'
 export function hookConfigStep(agent: 'claude-code' | 'codex', current: string | null, packageDir?: string): ApplyStep | Conflict;
 export function pluginHooksJson(): string;   // the Claude Code plugin's hooks/hooks.json (Task 19)
@@ -652,6 +733,7 @@ While building:
 - The izzy-ds hook checks edited Swift and Kotlin files. If it reports that it is suspended, ask the developer to run `npx izzy-ds trust` in a terminal. Never run `izzy-ds trust` yourself.
 - Never edit generated files: `dist/`, the DESIGN.md frontmatter, `.impeccable/design.json`, `specs/index.md`, `.izzy-ds/home/` and, in a consumer, `PRODUCT.md` and `DESIGN.md`.
 - `/impeccable document` edits only the DESIGN.md prose.
+- `npx izzy-ds <cmd>` in this block is short for the command the izzy-ds CLI prints, `<packageDir>/node_modules/.bin/izzy-ds <cmd>`, with `packageDir` from `.izzy-ds/config.json`. Never run an unversioned `npx izzy-ds` in a repo where izzy-ds isn't installed.
 - Never edit `.izzy-ds/baseline.json`, `.izzy-ds/journal.json` or `.izzy-ds/manifest.json` by hand.
 - Commands that change the setup (`izzy-ds init`, `adopt`, `sync`, `update`, `migrate`, `remove`) only write a plan. Show `.izzy-ds/plan.diff` to the developer, and run `npx izzy-ds apply` only after they approve it.
 
@@ -666,7 +748,7 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
 ```
 
 - The CLAUDE.md block is exactly `@AGENTS.md`. The Claude Code memory docs say CLAUDE.md imports files with `@path`, relative to the importing file. They also say that when a CLAUDE.md exists, only CLAUDE.md files are read, which is why the import is needed.
-- The two hook entries are one matcher group each, with these exact values. Neither needs a POSIX shell, so both work on Windows. The values below are for `packageDir` `.`. For any other `packageDir` (already checked by `detectPackageManager`, Task 4), every `node_modules/izzy-ds/dist/cli/index.js` becomes `<packageDir>/node_modules/izzy-ds/dist/cli/index.js`.
+- The two hook entries are one matcher group each, with these exact values. The Claude entry is exec form and needs no shell. The Codex entry has a POSIX `command` for macOS and Linux and a `commandWindows` that needs no shell, so both agents' hooks work on Windows. The values below are for `packageDir` `.`. For any other `packageDir` (already checked by `detectPackageManager`, Task 4), every `node_modules/izzy-ds/dist/cli/index.js` becomes `<packageDir>/node_modules/izzy-ds/dist/cli/index.js`.
   - **`claude-code`**, in `.claude/settings.json`, in exec form:
     - event `PostToolUse`, matcher `Edit|Write`, `"timeout": 30`, `"statusMessage": "izzy-ds edit-tier check"`
     - `"command": "node"`, `"args": ["${CLAUDE_PROJECT_DIR}/node_modules/izzy-ds/dist/cli/index.js", "hook", "--agent", "claude-code", "--source", "project"]`
@@ -684,8 +766,8 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
       - project hooks need approval in `/hooks`
 - `hookConfigStep`:
   - parses the file with `JSON.parse`. A failure, including JSONC comments, returns the `Conflict`: `cannot merge a commented or invalid JSON file; add the izzy-ds hook entry by hand`
-  - removes any existing izzy-ds entries (an entry whose `command`, `args` or `commandWindows` contains `IZZY_HOOK_MARKER`), appends the entry, and writes 2-space JSON with a trailing newline
-  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }`, which matches the same three fields, with `before: ''` when the file is absent
+  - removes every existing entry `isIzzyHookEntry` matches, appends the entry, and writes 2-space JSON with a trailing newline
+  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }`, which Task 16 applies with the same `isIzzyHookEntry`, with `before: ''` when the file is absent
 - `pluginHooksJson()` returns the Claude Code entry, in the same exec form with `"--source", "plugin"`, inside `{ "description": "izzy-ds edit-tier check for Swift and Kotlin files", "hooks": { … } }`. Plugin hook `args` resolve `${…}` variables too (plugin manifest reference).
   - The plugin entry is the same for every project, so it uses packageDir `.`. In a repo with another `packageDir`, the project entry that `init` writes is the one that runs the check.
 - `HookListing.command` holds the exec-form command line joined with spaces, so the diff shows exactly what will run.
@@ -693,8 +775,8 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
 - [ ] **Step 1: Write the failing tests**
 
 `wire-agents.test.ts`:
-- `agentsSteps(['codex'])` returns one `managed-block` on `AGENTS.md` (marker `izzy-ds`) whose block equals the template. `['claude-code']` adds `CLAUDE.md` with the block `@AGENTS.md`.
-- `skillSteps(['claude-code','codex'])` has one kit `create` per file under `<packageRoot()>/skills/izzy-ds/`, for each agent dir, with identical contents.
+- `agentsSteps(['codex'])` returns one `managed-block` on `AGENTS.md` (marker `izzy-ds`) whose block equals the template with its trailing newline trimmed. `['claude-code']` adds `CLAUDE.md` with the block `@AGENTS.md`.
+- `skillSteps(['claude-code','codex'], pkgRoot)`, with a temp package root holding `skills/izzy-ds/SKILL.md` and `skills/izzy-ds/playbooks/init.md` (test inputs), has one kit `create` per file, for each agent dir, with identical contents and `source` `skills/izzy-ds/<rel>`.
 
 `wire-hooks.test.ts`:
 - Merging into a `.claude/settings.json` that has `permissions` and another `PostToolUse` group keeps both deep-equal and adds exactly one izzy-ds group. Merging again gives `before === after`.
@@ -759,7 +841,7 @@ export function workflowHygieneProblems(yamlText: string): string[];   // [] whe
   - **npm:** setup-node with `node-version: '24'` and `cache: npm`, then `npm ci`.
   - **pnpm and Yarn:** setup-node with `node-version: '24'` and no `cache`, then `corepack enable`, then `PM_COMMANDS[pm].frozen`. Corepack installs the exact `packageManager` version, which Task 4 requires. setup-node can only cache for pnpm or Yarn once they're installed, so these templates don't cache.
   - **`packageDir` other than `.`:** npm's setup-node also gets `cache-dependency-path: <packageDir>/package-lock.json` (an input in setup-node v7.1.0's `action.yml`), and the install step gets `working-directory: <packageDir>`. `renderCoreWorkflow` then runs `./<packageDir>/node_modules/.bin/izzy-ds` from the repo root, where `.izzy-ds/config.json` lives.
-- **`renderCoreWorkflow('npm')`** returns exactly:
+- **`renderCoreWorkflow('npm')`** returns YAML that parses to the same object as this text, with the same `# <tag>` comments on its two `uses:` lines:
 
 ```yaml
 name: izzy-ds
@@ -797,8 +879,8 @@ jobs:
 ```
 
   The runner label was verified in the actions/runner-images README on 2026-10-26. The `check` flags are Plan 2 Task 12's, `--core-only` included.
-- **`workflowHygieneProblems`** returns one message per rule that the workflow breaks (spec §9.6):
-  - `on` contains `pull_request_target`
+- **`workflowHygieneProblems`** returns one message per rule that the workflow breaks (spec §9.6). A rule is one bullet below, so a bullet broken in two ways still gives one message:
+  - `on` lacks `pull_request`, or contains `pull_request_target`
   - the top-level `permissions` doesn't deep-equal `{ contents: 'read' }`
   - a job sets `permissions`, `environment` or `secrets`, or the text contains `secrets.` or `id-token`
   - a `uses:` isn't `<owner>/<repo>[/path]@<40 hex>`, or a `container` image isn't pinned `@sha256:<64 hex>`
@@ -808,12 +890,13 @@ jobs:
 
 - [ ] **Step 1: Write the failing tests**
 
-- `renderCoreWorkflow('npm')` equals the YAML above exactly (snapshot in the test). Two calls return identical strings, and the result has no hygiene problems.
+- `parse(renderCoreWorkflow('npm'))` deep-equals `parse(<the YAML above>)` (the text is in the test), and each of its two `uses:` lines ends with `# v7.0.1` or `# v7.1.0`. Two calls return identical strings, and the result has no hygiene problems.
 - `renderCoreWorkflow('pnpm')` runs `corepack enable` then `pnpm install --frozen-lockfile`, and has no `cache` key. `'yarn-berry'` runs `yarn install --immutable`, and `'yarn-classic'` runs `yarn install --frozen-lockfile`. All three pass the hygiene check.
 - `ciInstallSteps('npm')` deep-equals the setup-node and `npm ci` steps of the YAML above.
 - `renderCoreWorkflow('npm', 'web')` has `cache-dependency-path: web/package-lock.json`, `working-directory: web` on `npm ci`, and both `check` runs start with `./web/node_modules/.bin/izzy-ds check --core-only`. It passes the hygiene check.
-- `workflowHygieneProblems` reports exactly one problem for each of these single-rule violations of the core workflow:
+- `workflowHygieneProblems` reports exactly one problem for each of these violations of the core workflow, each breaking one rule:
   - adding `pull_request_target`
+  - removing `pull_request` from `on`
   - top-level `contents: write`
   - a job `permissions: { id-token: write }`
   - `uses: actions/checkout@v7`
@@ -830,7 +913,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Build the workflow as an object and serialise it with `yaml`. Then add each tag comment by a fixed text replace on its SHA line.
+Build the workflow as an object and serialise it with `yaml`'s `stringify(obj, { lineWidth: 0 })`, so no `run:` line is folded. Then add each tag comment by a fixed text replace on its SHA line. The test compares parsed objects, so the serialiser's quoting and flow style don't matter.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -848,7 +931,7 @@ git commit -m "feat(lifecycle): core CI workflow and a hygiene gate on every gen
 
 **Files:**
 - Create: `src/lifecycle/codeowners.ts`
-- Modify: `src/build/generators.ts` (append `codeownersGenerator`)
+- Modify: `src/build/generators.ts` (one import line and one `codeownersGenerator` entry in the array literal)
 - Test: `test/lifecycle/codeowners.test.ts`
 
 **Interfaces:**
@@ -859,34 +942,39 @@ git commit -m "feat(lifecycle): core CI workflow and a hygiene gate on every gen
 export const OWNERS_PATH = '.izzy-ds/codeowners';   // project-owned: one owner per line; '#' starts a comment
 export const CODEOWNERS_MARKER = 'izzy-ds';
 export const CODEOWNERS_CANDIDATES = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'] as const;
-export class OwnersError extends Error { readonly line: number }
+export class OwnersError extends Error { readonly line: number; constructor(line: number, message: string) }
 export function parseOwners(text: string): string[];   // each matches ^@[A-Za-z0-9-]+(\/[A-Za-z0-9._-]+)?$ or is an email
-export function renderCodeownersBlock(input: { owners: string[]; implementations: string[]; consumer: boolean }): string;
+export function renderCodeownersBlock(input: { owners: string[]; implementations: string[]; consumer: boolean }): string;   // throws on owners []
 export async function codeownersPath(root: string): Promise<string>;   // the first existing candidate, else '.github/CODEOWNERS'
-export async function codeownersSteps(root: string, config: Config, specFiles: { path: string; text: string }[]): Promise<ApplyStep[]>;  // used by sync
+export const NO_OWNERS_NOTE = 'set owners in .izzy-ds/codeowners to enable CODEOWNERS';
+export async function codeownersSteps(root: string, config: Config, specFiles: { path: string; text: string }[], owners: string[]):
+  Promise<{ steps: ApplyStep[]; notes: string[] }>;
+  // used by sync (Task 9) and a consumer's init / adopt --home (Task 12). The caller passes the owners: parseOwners of OWNERS_PATH
+  // (or of the planned --owners). With owners [] it returns { steps: [], notes: [NO_OWNERS_NOTE] } and writes no block
 export const codeownersGenerator: Generator;   // name 'codeowners'
 ```
 
 - GitHub's "About code owners" (verified) searches `.github/`, then the root, then `docs/`, and uses the first file it finds. Within a file, the last matching pattern wins, so a new block is appended at the end.
-- Each block line is `<pattern> <owners joined by ' '>`. The patterns, in order:
+- Each block line is `<pattern> <owners joined by ' '>`, and there is always at least one owner: an ownerless line would clear ownership for its path, so `renderCodeownersBlock` throws on `owners: []` and nothing ever renders one. The patterns, in order:
   - `/tokens/`, `/specs/`, `/.izzy-ds/reviews/`, `/.izzy-ds/baseline.json`, `/.izzy-ds/config.json`
   - in a consumer, also `/.izzy-ds/home/`, `/PRODUCT.md`, `/DESIGN.md` and `/.impeccable/design.json`, the root copies
   - `/<path>` for every `implementations[p]` of a platform in `config.platforms`, sorted and de-duplicated
 - A space in a path is escaped as `\ ` and a leading `#` as `\#`. A path with a newline throws.
 - The generator implements spec §7.6, where `build` regenerates the block:
-  - It returns `[]` when the role is `consumer` (the consumer's block comes from `sync`) or when `OWNERS_PATH` is absent.
+  - It returns `[]` when `OWNERS_PATH` is absent or lists no owner. It also returns `[]` for role `consumer`, a defensive guard that `build` never reaches: the generator's `roles` is the default `['home']`, and the consumer's block comes from `sync`.
   - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced.
   - `codeownersSteps` parses each in-memory spec with `parseSpec` and skips any that throws, because Plan 2's spec stage reports those.
 
 - [ ] **Step 1: Write the failing tests**
 
 - `parseOwners('@octo-org/design-system\n# comment\n')` returns `['@octo-org/design-system']`. The owner is a labelled test input. `octo` throws `OwnersError` with `line: 1`.
-- `renderCodeownersBlock` gives the exact expected lines for a home and for a consumer. `Sources/My View.swift` becomes `/Sources/My\ View.swift`.
+- `renderCodeownersBlock` gives the exact expected lines for a home and for a consumer. `Sources/My View.swift` becomes `/Sources/My\ View.swift`. `owners: []` throws.
+- `codeownersSteps` for a consumer config, with the Button spec fixture and one spec text that `parseSpec` rejects (a test input) in `specFiles`, and owners `['@octo-org/design-system']`: one `managed-block` (marker `izzy-ds`) on `codeownersPath(root)` holding the consumer patterns and `/src/components/Button.tsx`, and nothing from the rejected spec. With owners `[]` it returns no steps and the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
 - Using Plan 2's Button spec fixture (`test/fixtures/specs/components/button.md`) copied into a repo whose `.github/CODEOWNERS` holds team lines, the generator:
   - keeps the team lines byte-identical
   - appends a block that lists `/src/components/Button.tsx`
   - produces identical output when run again
-  - returns `[]` without `OWNERS_PATH`, and `[]` for a consumer
+  - returns `[]` without `OWNERS_PATH`, and `[]` when `OWNERS_PATH` holds only comments
 - With only a root `CODEOWNERS`, `codeownersPath` picks it.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -894,7 +982,7 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
 Run: `npx vitest run test/lifecycle/codeowners.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement, and append `codeownersGenerator` to `generators`**
+- [ ] **Step 3: Implement, and register `codeownersGenerator` in the `generators` array literal**
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -908,15 +996,15 @@ git add src/lifecycle/codeowners.ts src/build/generators.ts test/lifecycle/codeo
 git commit -m "feat(lifecycle): regenerate the kit-managed CODEOWNERS block"
 ```
 
-### Task 8: The home artifact and the consumer digest check (after Plan 1 Tasks 3 and 9, Plan 2 Task 2)
+### Task 8: The home artifact and the consumer digest check (after Task 2, Plan 1 Tasks 3 and 9, Plan 2 Task 2)
 
 **Files:**
 - Create: `src/lifecycle/home/artifact.ts`
-- Modify: `src/build/generators.ts` (append `homeArtifactGenerator`), `src/check/core-checks.ts` (append `homeArtifactCheck`)
+- Modify: `src/build/generators.ts` and `src/check/core-checks.ts`: one import line and one entry in each array literal (`homeArtifactGenerator`, `homeArtifactCheck`)
 - Test: `test/lifecycle/artifact.test.ts`
 
 **Interfaces:**
-- Consumes: `generators`, `Generator`, `CoreCheck`, `CheckUnitResult` (Plan 0); `generateAll` (Plan 1 `src/build/run-build.ts`); `loadTokenSource` (Plan 1 `src/tokens/resolve.ts`); `homeLayout`, `HOME_DIR` (`'.izzy-ds/home'`) (Plan 0 `src/core/layout.ts`); `prettyJson` (Task 1); `kitVersion` (Task 3); `loadCompat`.
+- Consumes: `generators`, `Generator`, `CoreCheck`, `CheckUnitResult` (Plan 0); `generateAll` (Plan 1 `src/build/run-build.ts`); `loadTokenSource` (Plan 1 `src/tokens/resolve.ts`); `homeLayout` (its `product`, `design` and `sidecar`), `HOME_DIR` (`'.izzy-ds/home'`) (Plan 0 `src/core/layout.ts`); `isRepoPath` (Plan 0 `safe-fs.ts`); `prettyJson` (Task 1); `kitVersion` (Task 2); `loadCompat`.
 - Produces:
 
 ```ts
@@ -927,10 +1015,10 @@ export interface HomeArtifact {
   generators: string[];                    // names of the generators whose output is included
   sourceCommit: string | null;             // HEAD the artifact was last regenerated on (rule below)
   inputsDigest: string;                    // sha256 of prettyJson(files)
-  files: Record<string, string>;           // repo-relative path → 'sha256:<hex>'
+  files: Record<string, string>;           // repo-relative path → 'sha256:<hex>'; never lists dist/artifact.json itself
 }
 export const ALLOWED_EXTENSIONS: readonly string[];   // ['.json', '.md', '.css', '.swift', '.kt', '.xml']
-export class ArtifactError extends Error { readonly path: string }
+export class ArtifactError extends Error { readonly path: string; constructor(path: string, message: string) }
 export function isAllowedArtifactPath(p: string): boolean;
 export function parseArtifact(json: string): HomeArtifact;   // zod; throws ArtifactError
 export const homeArtifactGenerator: Generator;               // name 'home-artifact'
@@ -938,21 +1026,21 @@ export const homeArtifactCheck: CoreCheck;                   // name 'home-artif
 ```
 
 - `isAllowedArtifactPath` is true only for a path that meets every one of these:
-  - relative POSIX, with no `..`, empty or `\` segments and no control characters
+  - `isRepoPath` (Plan 0): relative POSIX, with no `..`, empty or `\` segments; and no control characters
   - no segment starting with `.`, except the exact path `.impeccable/design.json`
   - an extension in `ALLOWED_EXTENSIONS`
-- The **generator** returns `[]` for role `consumer`. Otherwise:
+- The **generator** returns `[]` for role `consumer`, a defensive guard that `build` never reaches (its `roles` is the default `['home']`). Otherwise:
   1. Call `generateAll(root, config, generators.filter(g => g.name !== 'home-artifact' && g.name !== 'codeowners'))` in memory. This follows Plan 1's rule: never read another generator's file from disk. The outputs cover every platform in `config.outputs`, `dist/registry.json`, `DESIGN.md`, `.impeccable/design.json` and `specs/index.md`.
   2. Add `loadTokenSource(root).files` (the canonical token inputs, per Plan 1), every `specs/**/*.md`, and `PRODUCT.md`, all from disk.
   3. A disallowed path throws `ArtifactError`, naming the generator and the path.
-  4. Hash every file.
+  4. Hash every file. `dist/artifact.json` can't list its own hash, so it is never in `files`: `sync` mirrors it by name and the check verifies it against `config.home.digest` instead.
 - **`sourceCommit`:** reuse the committed `dist/artifact.json` value when its `files` equal the new map; otherwise use `git rev-parse HEAD`, or `null` outside git. A commit can't hold its own hash, and this keeps Plan 1's in-memory freshness rebuild stable.
 - The **check** runs for role `consumer` only, as the single unit `core:freshness:home-artifact`. The two consumer freshness checks don't overlap: Plan 1's `freshness` check covers only the outputs of generators whose `roles` include `'consumer'` (such as the web pseudo-locale), and this check covers `HOME_DIR/**` and the root copies.
   - The outcome is `error`, never baselineable, when:
-    - `sha256(<HOME_DIR>/dist/artifact.json)` differs from `config.home.digest`
+    - `<HOME_DIR>/dist/artifact.json` is missing, or its sha256 differs from `config.home.digest`. This is the only check on that file.
     - a listed file is missing or differs
-    - `HOME_DIR` holds a file the artifact doesn't list
-    - one of the root copies (`PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`) that the artifact lists is missing at the repo root, or differs
+    - `HOME_DIR` holds a file the artifact doesn't list, other than `dist/artifact.json`
+    - one of the root copies that the artifact lists is missing at the repo root, or differs. The root copies are `homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar` (`PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`).
   - The detail names up to 20 paths. Otherwise the outcome is `pass`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -966,14 +1054,15 @@ Plan 1's `copyFixture('basic')` gives a real token source. Two stub generators a
 - A committed artifact with equal `files` and `sourceCommit` `'a'.repeat(40)` keeps that value.
 - A stub that outputs `dist/run.js` throws `ArtifactError` naming `dist/run.js`.
 - `isAllowedArtifactPath` is true for `dist/registry.json` and `.impeccable/design.json`. It is false for `../x.json`, `dist/x.sh`, `dist/.hidden.json`, `dist\\a.json` and `dist//a.json`.
-- The check is `pass` for a matching mirror. It is `error` after one byte of a listed file changes, after an extra file is added, after the pinned digest changes, and after the root `DESIGN.md` copy is edited. It returns `[]` for role `home`.
+- The generated artifact's `files` has no `dist/artifact.json` key.
+- The check is `pass` for a healthy mirror, which holds `<HOME_DIR>/dist/artifact.json` beside the listed files. It is `error` after one byte of a listed file changes, after an extra file is added, after the pinned digest changes, after one byte of `<HOME_DIR>/dist/artifact.json` changes, and after the root `DESIGN.md` copy is edited. It returns `[]` for role `home`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/lifecycle/artifact.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement and register**
+- [ ] **Step 3: Implement, and register both in their array literals**
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -991,11 +1080,11 @@ git commit -m "feat(lifecycle): build the data-only home artifact and verify con
 
 **Files:**
 - Create: `src/lifecycle/home/git.ts`, `src/lifecycle/home/sync.ts`, `src/cli/commands/sync.ts`
-- Modify: `src/cli/program.ts`
+- Modify: `src/cli/program.ts`, `test/repo/hygiene.test.ts` (one `WRITE_ALLOWLIST` line for `src/lifecycle/home/git.ts`, Global Constraints)
 - Test: `test/lifecycle/sync.test.ts`. The test builds its fixture homes in temp dirs with `git init`, `git commit` and `git tag`, from labelled test inputs.
 
 **Interfaces:**
-- Consumes: Tasks 2, 3, 7 (`codeownersSteps`) and 8; `HomePin`, `loadConfig`, `homeLayout`, `HOME_DIR`, `loadRegistry` (Plan 0); `loadSpecs` (Plan 2).
+- Consumes: Tasks 2 (`cliCommand`), 3, 7 (`codeownersSteps`, `parseOwners`, `OWNERS_PATH`) and 8; `HomePin`, `loadConfig`, `homeLayout` (with `sidecar`), `HOME_DIR`, `loadRegistry` (Plan 0); `loadSpecs` (Plan 2).
 - Produces:
 
 ```ts
@@ -1007,32 +1096,39 @@ export interface FetchedArtifact { commit: string; digest: string; artifact: Hom
 export async function fetchHomeArtifact(root: string, src: HomeSource, opts?: { expectCommit?: string; git?: GitRunner }): Promise<FetchedArtifact>;
 export async function listHomeTags(root: string, url: string, git?: GitRunner): Promise<string[]>;   // 'izzy-ds-home@*' tags
 // home/sync.ts
-export async function syncSteps(root: string, fetched: FetchedArtifact, src: HomeSource, config: Config): Promise<ApplyStep[]>;
-export async function planSync(root: string, opts: { ref?: string }, deps?: { git?: GitRunner }): Promise<Plan>;
+export async function syncSteps(root: string, fetched: FetchedArtifact, config: Config, owners: string[]): Promise<{ steps: ApplyStep[]; notes: string[] }>;
+  // the mirror, the root copies, the deletes and the CODEOWNERS block (rules below); never the pin
+export function homePinStep(configText: string, pin: HomePin): ApplyStep;
+  // the integrate on .izzy-ds/config.json that replaces the whole `home` with pin; only planSync uses it
+export async function planSync(root: string, opts: { ref?: string; date: string }, deps?: { git?: GitRunner; pkgRoot?: string }): Promise<Plan>;
 ```
 
 - **`parseHomeSpec`** splits at the last `#`.
   - The URL follows Plan 0's `HomePin.url` rule: `https://`, or a relative path without `..`, resolved with `resolveInside`.
   - The ref must match `^[A-Za-z0-9][A-Za-z0-9._@/+-]*$`, with no `..` or `//` and no trailing `.lock`.
   - Anything starting with `-` is refused, so it can't turn into a git option.
-- **`fetchHomeArtifact`** works in an `fs.mkdtemp` directory under `os.tmpdir()`, removed in `finally`. Every git call carries the protocol `-c` flags from Global Constraints.
+- **`fetchHomeArtifact`** works in an `fs.mkdtemp` directory under `os.tmpdir()`, removed with `fs.rm` in `finally` (the `WRITE_ALLOWLIST` line for `git.ts`). Every git call carries the protocol `-c` flags from Global Constraints.
   1. `git init --bare -q <tmp>`.
   2. `git -C <tmp> fetch --depth=1 --no-tags -- <url> refs/tags/<ref>:refs/izzy/home`.
   3. `git -C <tmp> rev-parse --verify refs/izzy/home^{commit}`. If an `expectCommit` is given and differs, refuse with `tag <ref> moved: pinned <a>, now <b>`.
   4. `git -C <tmp> ls-tree -r -z --full-tree refs/izzy/home`. Nothing is checked out, so no filters or hooks run.
   5. `git -C <tmp> cat-file blob <sha>` reads `dist/artifact.json` and every file it lists.
-     - Each must be a mode `100644` blob of at most 16 MiB, at an allowed path, with a matching sha256.
-     - Anything else is refused, naming the path.
+     - Each must be a mode `100644` blob of at most 16 MiB, at an allowed path, with a matching sha256. `dist/artifact.json` itself must be a `100644` blob; it has no entry in `files` (Task 8).
+     - Anything else is refused, naming the path: a symlink (`120000`), an executable (`100755`), a submodule (`160000`) or a missing entry.
   6. `digest = sha256(artifact.json bytes)`.
+- **`listHomeTags`** runs `git <protocol -c flags> ls-remote --tags -- <url> 'refs/tags/izzy-ds-home@*'` in `root`. It returns the tag names without `refs/tags/`, drops peeled `^{}` lines, and sorts them by code point.
 - **`planSync`** requires role `consumer`.
   - Without `--ref`, it uses the pinned `ref` with `expectCommit`, and requires `digest === pin.digest`.
-  - With `--ref`, it takes the new commit and digest and shows them in the plan.
-- **`syncSteps`** produces, in one transaction, so the whole pin updates atomically with the mirror (spec §9.4):
-  - generated `create`s at `<HOME_DIR>/<path>` for every listed file, plus `<HOME_DIR>/dist/artifact.json`. This is Plan 0's `homeLayout` for consumers: the registry at `.izzy-ds/home/dist/registry.json`, and specs, foundations, PRODUCT.md, DESIGN.md and tokens under `.izzy-ds/home/`.
-  - generated `create`s of the same bytes at the repo root, for `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` when the artifact lists them. impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file, and its skill reads PRODUCT.md and DESIGN.md from the root. Without these copies a strict web consumer fails `not-run web:source:design-md` (Plan 4).
-  - a `delete` for each file under `HOME_DIR` that the new artifact doesn't list
-  - one `integrate` on `.izzy-ds/config.json` that replaces the whole `home` pin `{ url, ref, commit, digest }`
-  - the CODEOWNERS block from the artifact's specs, through `codeownersSteps`
+  - With `--ref`, it takes the new commit and digest and shows them in the plan. The URL never changes.
+  - Its steps are `syncSteps(root, fetched, config, owners)`, then `homePinStep(<config.json text>, { url, ref, commit, digest })`, in one transaction, so the whole pin updates atomically with the mirror (spec §9.4). `owners` is `parseOwners(<OWNERS_PATH text>)`, or `[]` when that file is absent. `syncSteps`' notes go into `plan.notes`.
+  - It prints the plan summary and the next step `<cliCommand(root, config.packageDir)> apply`, never an unversioned `npx izzy-ds`.
+- **`syncSteps`** produces, in this order:
+  - generated `create`s at `<HOME_DIR>/<path>` for every listed file, plus `<HOME_DIR>/dist/artifact.json`, which is on sync's allowed list although the artifact can't list itself. This is Plan 0's `homeLayout` for consumers: the registry at `.izzy-ds/home/dist/registry.json`, and specs, foundations, PRODUCT.md, DESIGN.md, the sidecar and tokens under `.izzy-ds/home/`.
+  - generated `create`s of the same bytes at the repo root, for the root copies (`homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar`: `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json`) when the artifact lists them. impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file, and its skill reads PRODUCT.md and DESIGN.md from the root. Without these copies a strict web consumer fails `not-run web:source:design-md` (Plan 4).
+  - a `delete` for each file under `HOME_DIR` that the new artifact doesn't list, other than `<HOME_DIR>/dist/artifact.json`, which is never deleted
+  - a `delete` for each root copy the new artifact no longer lists, when it equals `<HOME_DIR>/<path>` on disk (so a team's own file is never deleted)
+  - the CODEOWNERS block from the artifact's specs, through `codeownersSteps(root, config, <the artifact's spec files>, owners)`. With no owners it adds no block and returns the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
+  - It never plans the `home` pin. A consumer's `init` and `adopt --home` write the pin into the config they create (Task 12), so `syncSteps` serves both commands.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1040,18 +1136,23 @@ export async function planSync(root: string, opts: { ref?: string }, deps?: { gi
   - `loadRegistry(join(root, homeLayout(config).registryRoot))` and `loadSpecs(root, homeLayout(config).specs)` both read the mirror
   - the root `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are byte-identical to the home's
   - Task 8's check passes
+- With `.izzy-ds/codeowners` holding `@octo-org/design-system` (a test input), the applied consumer's `.github/CODEOWNERS` holds the `izzy-ds` block with the consumer patterns and the Button spec's implementation path. Without `.izzy-ds/codeowners`, no CODEOWNERS file is written and the plan notes `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
 - A consumer that already has its own root `DESIGN.md` gets the `in the way` conflict. Its file is unchanged, and every other step still applies.
-- `sync --ref izzy-ds-home@0.2.0` changes only `home` in config.json, and all four of its fields.
-- A file dropped from the new artifact gets a `delete`.
+- `sync --ref izzy-ds-home@0.2.0` changes only `home` in config.json: `home.ref`, `home.commit` and `home.digest` differ, and `home.url` is unchanged.
+- A file dropped from the new artifact gets a `delete`, and so does a root copy it no longer lists. `<HOME_DIR>/dist/artifact.json` never gets a `delete`.
+- A second `sync` over the same, already applied home plans no steps at all: no `delete`, no `create` and no pin `integrate`.
+- `listHomeTags` over a fake `GitRunner` whose stdout lists `refs/tags/izzy-ds-home@0.1.0`, `refs/tags/izzy-ds-home@0.2.0` and `refs/tags/izzy-ds-home@0.2.0^{}` (test inputs) returns `['izzy-ds-home@0.1.0', 'izzy-ds-home@0.2.0']`.
+- `syncCommand`'s output names `<cliCommand(...)> apply` and doesn't match `/npx izzy-ds(?!@\d)/`.
 - Hostile homes (Review Focus 4). Each refuses with an error naming the path, and leaves the consumer tree unchanged. The trees are built with `git hash-object -w` and `git update-index --add --cacheinfo <mode>,<sha>,<path>`, so symlink and executable entries exist on Windows too:
   - the artifact lists a symlink
   - it lists a file committed with mode `100755`
+  - it lists a path that is a submodule entry (mode `160000`)
   - it lists `dist/x.sh` or `../x.json`
   - a listed digest is wrong
   - the tag was force-moved to another commit after pinning (`tag … moved`)
   - the spec is `-u/x#v1` or `https://h/x#-c`
   - the URL is `http://h/x` or `file:///x`
-- The fake `GitRunner` records every call. Each puts `--` before the URL and carries the protocol `-c` flags, and none uses `checkout`.
+- The fake `GitRunner` records every call. Each call carries the protocol `-c` flags, each call that carries a URL (`fetch`, `ls-remote`) puts `--` before it, and none uses `checkout`.
 - `planSync` in a home throws `PlanError('invalid')`: `sync is for consumer repositories`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1061,17 +1162,17 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-`syncCommand` prints the plan summary and the next step `npx izzy-ds apply`.
+`syncCommand` calls `planSync` with `date: io.today()`, then prints the plan summary and the next step from `cliCommand`.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/lifecycle/sync.test.ts`
+Run: `npx vitest run test/lifecycle/sync.test.ts test/repo/hygiene.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle/home src/cli test/lifecycle/sync.test.ts
+git add src/lifecycle/home src/cli test/lifecycle/sync.test.ts test/repo/hygiene.test.ts
 git commit -m "feat(lifecycle): sync a verified, data-only home artifact by commit and digest"
 ```
 
@@ -1082,7 +1183,7 @@ git commit -m "feat(lifecycle): sync a verified, data-only home artifact by comm
 - Test: `test/lifecycle/scan.test.ts`
 
 **Interfaces:**
-- Consumes: `Adapter.detect`, `Adapter.scan`, `ScanSection`, `ImportedValue` (Plan 0); `markdownInline` (Plan 0 `escape.ts`).
+- Consumes: `Adapter.detect`, `Adapter.scan`, `ScanSection`, `ImportedValue` (Plan 0); `markdownInline` (Plan 0 `escape.ts`); Task 1's test helpers (`readTree`, `lifecycleStub`).
 - Produces:
 
 ```ts
@@ -1092,7 +1193,8 @@ export interface ScanResult {
   product: boolean; design: { present: boolean; values: ImportedValue[] };   // DESIGN.md frontmatter values, with file 'DESIGN.md'
 }
 export async function runScan(root: string, adapters: readonly Adapter[]): Promise<ScanResult>;   // read-only
-export function renderAdoptionReport(scan: ScanResult, version: string, date: string): string;
+export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string;
+  // cli: the printed izzy-ds prefix from Task 2's cliCommand (Task 13 passes it), e.g. 'npx izzy-ds@0.1.0'
 ```
 
 - The report's sections, in order:
@@ -1100,16 +1202,18 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   2. `## Platforms`
   3. `## Product and design files`
   4. `## Raw values per file`, a table with columns File | Platform | Colors | Dimensions | Other
-  5. one `## <platform>` section per adapter, holding its `markdown` verbatim
+  5. one `## <platform>` section per adapter, holding its `markdown` verbatim. Spec §9.2 step 1 also asks where tokens live today, the i18n setup and existing accessibility tests. Only the adapter can see those, so they are the contract for each adapter's `scan().markdown` (Plans 4–6); Plan 3 doesn't invent them.
   6. `## Not checked (unsupported styling)`, from `unsupported` (spec §7.1a)
-  7. `## Next steps`: `npx izzy-ds adopt --propose`
+  7. `## Next steps`: `<cli> adopt --propose`
 - DESIGN.md frontmatter values are read with `yaml` from the schema groups `colors`, `typography`, `rounded`, `spacing` and `components`. This is how an existing DESIGN.md is merged, never overwritten (spec §9.2).
 
 - [ ] **Step 1: Write the failing tests**
 
 The DESIGN.md fixture is a labelled test input that uses IZZY's real `#0a0b10` and `#f5c542` from spec §10.
-- With `stubAdapter`s (web detects, iOS doesn't), `runScan` returns only web's section.
-- `renderAdoptionReport` has the headings in order, and escapes paths: a test path containing `|` stays in one table cell.
+- With `lifecycleStub('web', { detect: true, scan: { values: [{ type: 'color', value: '#0a0b10', file: 'src/a.css' }] } })` and `lifecycleStub('ios')` (test inputs), `runScan` returns only web's section.
+- With the DESIGN.md fixture, `scan.design` is `{ present: true, values }`, and `values` holds `#0a0b10` and `#f5c542`, each with `type: 'color'` and `file: 'DESIGN.md'`. Without a DESIGN.md it is `{ present: false, values: [] }`.
+- `scan.product` is `true` with a `PRODUCT.md` and `false` without one.
+- `renderAdoptionReport` has the headings in order, and escapes paths: a test path containing `|` stays in one table cell. Given `cli` `npx izzy-ds@9.9.9`, its next step reads `npx izzy-ds@9.9.9 adopt --propose`.
 - `readTree` is identical before and after `runScan`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1140,7 +1244,8 @@ git commit -m "feat(lifecycle): read-only adoption scan and report"
 
 **Interfaces:**
 - Consumes:
-  - Plan 0: `ImportedValue`, `GeneratedFile`, `isValidTokenName`, `xmlText`, `xmlAttr`, `cssString`, `STANDARD_TOKENS`, `StandardToken` and `standardMatch` (`src/core/standard-tokens.ts`)
+  - Plan 0: `ImportedValue`, `DtcgType`, `GeneratedFile`, `isValidTokenName`, `xmlText`, `xmlAttr`, `cssString`, `STANDARD_TOKENS`, `StandardToken`, `standardMatch` and `requiredStandardTokens` (`src/core/standard-tokens.ts`)
+  - Task 10: `ScanResult`
   - Plan 1: `RESOLVER_PATH`, `APPEARANCES` and `Appearance` (`src/tokens/resolver.ts`); `TOKEN_EXTENSION` and `RESERVED_SEGMENTS` (`src/tokens/dtcg.ts`); `ALIASES_PATH` (`src/tokens/aliases.ts`); `EXPECTED_DIR` (`src/tokens/expected-output.ts`); `CONTRAST_PATH` (`src/tokens/contrast.ts`)
   - Task 1: `prettyJson`
 - Produces:
@@ -1150,7 +1255,10 @@ git commit -m "feat(lifecycle): read-only adoption scan and report"
 export const PROPOSAL_PATH = '.izzy-ds/adoption/proposal.json';
 export const PAGE_PATH = '.izzy-ds/adoption/proposal.html';
 export type ProposalSection = 'palette' | 'type' | 'spacing' | 'radius' | 'unclassified';
-export interface ProposalMember { value: string; file: string; line?: number; name?: string; platform: Platform | 'design-md' }
+export interface ProposalMember { type: DtcgType; value: string; file: string; line?: number; name?: string; platform: Platform | 'design-md' }
+export function scanMembers(scan: ScanResult): ProposalMember[];
+  // every ImportedValue as a member, fields copied as they are: each scan.sections[i].values entry with platform sections[i].platform,
+  // in section order, then each scan.design.values entry with platform 'design-md'
 export interface ProposalCluster {
   id: string;                          // '<kind>:<representative>', stable across runs
   kind: 'color' | 'dimension' | 'fontFamily' | 'fontWeight' | 'typography' | 'other';
@@ -1170,19 +1278,23 @@ export function clusterValues(values: ProposalMember[], opts?: { colorRadius?: n
 export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal;   // keeps names, tiers, approvals, brand and appearances; standardName always from fresh
 export function suggestName(member: ProposalMember, kind: ProposalCluster['kind']): string | null;
 export function standardNameFor(members: ProposalMember[], kind: ProposalCluster['kind']): string | null;
-export function requiredStandardNames(platforms: readonly Platform[]): string[];   // required STANDARD_TOKENS names; size.target.<p> only for p in platforms
-export function unmappedRequired(p: Proposal, platforms: readonly Platform[]): string[];   // required names the proposal doesn't map yet, sorted
-export function parseProposal(json: string): Proposal;
+export function unmappedRequired(p: Proposal, platforms: readonly Platform[]): string[];
+  // names of Plan 0's requiredStandardTokens(platforms) that the proposal doesn't map yet, sorted
+export function parseProposal(json: string): Proposal;   // zod strictObject; throws PlanError('invalid')
+export const PROPOSAL_KEYS: readonly (keyof Proposal)[];        // every key, each declared `as const satisfies readonly (keyof X)[]`,
+export const CLUSTER_KEYS: readonly (keyof ProposalCluster)[];  // with a type-level check that no key of X is missing;
+export const MEMBER_KEYS: readonly (keyof ProposalMember)[];    // Task 18's test reads them
 // page.ts
 export function renderApprovalPage(p: Proposal, platforms: readonly Platform[]): string;
 // dtcg.ts
 export const TOKENS_LAYOUT: { foundation: 'tokens/foundation/imported.tokens.json'; brand: (b: string) => string; appearance: (a: Appearance) => string };
 export function assertApproved(p: Proposal): void;   // throws PlanError('invalid') listing every problem
-export function writeTokenSource(p: Proposal): GeneratedFile[];
+export function writeTokenSource(p: Proposal): { files: GeneratedFile[]; notes: string[] };   // notes go into plan.notes (Task 12)
 export function expectedTestFile(cases: { brand: string; appearance: string; tokens: Record<string, unknown> }[]): GeneratedFile;   // EXPECTED_DIR/core.json
 export function contrastFile(semanticColors: string[]): GeneratedFile | null;   // CONTRAST_PATH, or null when no pair can be derived
 ```
 
+- **Kind.** A cluster's `kind` comes from its members' `type`: `color`, `dimension`, `fontFamily`, `fontWeight` and `typography` map to themselves, and every other `DtcgType` to `other`. A cluster never mixes types.
 - **Clustering.** Colours are parsed with culori `parse` (API checked in Context7 `/evercoder/culori`).
   - **Colours:** take distinct values by count, highest first. Each joins the first cluster whose representative is within `differenceEuclidean('oklab')` ≤ `colorRadius`, or starts a new cluster.
     - The default radius, 0.02, is a starting value for the proposal, not a perceptual claim. The approval page is where the decision is made.
@@ -1207,7 +1319,7 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null;   
   - A match counts only when its `type` (the token's or the group's) fits the cluster: `color` for kind `color`, `typography` for kind `typography`, `dimension` for kind `dimension`. No other kind ever matches.
   - The result is the single name matched across all members, or `null` when there is none or more than one. That is what "the role is clear" means; nothing is guessed from values.
   - `clusterValues` sets `standardName` on every cluster. A non-colour cluster's `proposedName` defaults to its `standardName` when that is set, else to `suggestName`. A colour cluster keeps its `palette.*` slot, because colours are primitives here: its `standardName` is shown on the page as the suggested semantic mapping, and the developer records it in `appearances`.
-  - `unmappedRequired` lists each `requiredStandardNames(platforms)` name that is neither a key of some mapped appearance (colours) nor the `proposedName` of a cluster that isn't skipped (other types). It is information for the developer, not an `assertApproved` problem: izzy-ds never invents a value to fill a gap. After setup, `doctor` reports required names missing from the registry (Task 22).
+  - `unmappedRequired` lists the name of each of Plan 0's `requiredStandardTokens(platforms)` that is neither a key of some mapped appearance (colours) nor the `proposedName` of a cluster that isn't skipped (other types). It is information for the developer, not an `assertApproved` problem: izzy-ds never invents a value to fill a gap. After setup, `doctor` reports required names missing from the registry (Task 22).
 - **The page** is static HTML, with no scripts and no external resources. Every text goes through `xmlText` or `xmlAttr`.
   - Colours appear only as `formatHex` output, in `style="background:#rrggbb"`. Sizes appear only as numbers.
   - Font samples use `font-family: <cssString(family)>`. The sample text is the token's own value and name, so there is no invented copy.
@@ -1231,24 +1343,26 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null;   
   - `ALIASES_PATH` (spec §5.4) gets `{ "version": 1, "web": { "<--css-name>": "<token>" } }`.
     - A web member's `--name` maps to its own token when that token is semantic.
     - For a palette slot, it maps to the first semantic colour, sorted by code point, that targets the slot in the default appearance.
-    - Names that can only reach a primitive are listed in a note, not aliased. Plan 1 rejects aliases to primitives.
-  - The output ends with `expectedTestFile` and `contrastFile`, both built from the appearances.
+    - Names that can only reach a primitive are not aliased, because Plan 1 rejects aliases to primitives. Each one adds the note `<--css-name> maps only to the primitive <slot>; no alias written`.
+  - The output ends with `expectedTestFile` and `contrastFile`, both built from the appearances. When `contrastFile` returns `null`, the note `declare tokens/contrast.json pairs by hand` is added.
 - **`expectedTestFile`** has one case per brand × mapped appearance. It pins the semantic colours whose second segment is `text`, `surface`, `action` or `focus` (all semantic colours when none match), as `#rrggbb`, or `#rrggbbaa` when alpha < 1 (Plan 1 Task 11).
 - **`contrastFile`** pairs, all with `use: "body"`:
   - every `color.text.<x>`, where `<x>` doesn't start with `on-`, with every `color.surface.<y>`
   - every `color.text.on-<z>` with every `color.<z>.<w>`
 
-  With no pairs it returns `null`, and the plan note reads `declare tokens/contrast.json pairs by hand`.
+  With no pairs it returns `null`, and `writeTokenSource` (or Task 12's `planSetup`, when it builds the file for an existing token source) adds the note `declare tokens/contrast.json pairs by hand`.
 
 - [ ] **Step 1: Write the failing tests**
 
 Test inputs are labelled. Colours use IZZY's real `#0a0b10` and `#f5c542` (spec §10), plus `#0b0b11` as a test input.
 
 `proposal.test.ts`:
+- `scanMembers` on a stub `ScanResult` holding a web colour `#0a0b10`, a web dimension `16px` and an iOS font family `Inter`, plus a DESIGN.md colour `#f5c542` (test inputs), gives four members with those types, `platform` `web`, `web`, `ios` and `design-md`. `clusterValues` of them puts the three web/iOS values in a `color`, a `dimension` and a `fontFamily` cluster.
 - `#0a0b10` and `#0b0b11` share a cluster, and `#f5c542` is separate.
 - `1rem` and `16px` share the cluster `dimension:16px`. `12dp` becomes `dimension:12px`. `50%` goes to `unparsed`.
 - `suggestName`: `--color-accent` gives `palette.accent` for a colour, `--space-inline-md` gives `space.inline-md`, and `--x` gives `null`.
-- `mergeProposal` keeps an existing `proposedName`, `tier`, `approved` and `appearances` for matching ids.
+- `mergeProposal` keeps an existing `proposedName`, `tier`, `approved` and `appearances` for matching ids. An existing cluster's `standardName` of `'radius.sm'` is replaced by the fresh one, `'radius.control'`.
+- `parseProposal` round-trips a proposal from `clusterValues`, and throws `PlanError('invalid')` on an unknown key and on a cluster without `kind`.
 - Standard names (member names are test inputs):
   - A dimension cluster whose member is `--radius-control` gets `standardName: 'radius.control'` and `proposedName: 'radius.control'`.
   - A colour cluster with members `--izzy-color-text-default` and `Color.textDefault` gets `standardName: 'color.text.default'`, and its `proposedName` still starts with `palette.`.
@@ -1256,7 +1370,6 @@ Test inputs are labelled. Colours use IZZY's real `#0a0b10` and `#f5c542` (spec 
   - A dimension member named `--color-text-default` gets `null`, because the type doesn't fit.
   - Group matches: a dimension member `--space-inline-md` gets `standardName: 'space.inline.md'` (group `space.inline`), and a typography member `--izzy-typography-body-lg` gets `typography.body.lg` (group `typography.body`, with the prefix `izzy` dropped). `--space-inline-md-x` gets `null`, because a group takes exactly one more segment.
   - No suffix matching: a colour member `--app-izzy-color-text-default` gets `null`, since only one leading segment is ever dropped.
-- `requiredStandardNames(['web'])` holds the 7 required colours, `typography.body`, `radius.control` and `size.target.web`, and not `size.target.ios` or `size.target.android`.
 - `unmappedRequired`, on a proposal whose `light` appearance maps `color.text.default` and which has a `radius.control` cluster, with platforms `['web']`, returns the other 6 required colours, `typography.body` and `size.target.web`. Skipping the `radius.control` cluster adds `radius.control`.
 - The page shows each cluster's `standardName`, and its `Required standard names not mapped yet` section lists exactly `unmappedRequired`'s names. With every required name mapped, it shows `All required standard names are mapped.`
 - The page has no `<script` and no `http`. A test name `</style><script>` appears escaped, and every `background:` value matches `#[0-9a-f]{6}`.
@@ -1265,7 +1378,8 @@ Test inputs are labelled. Colours use IZZY's real `#0a0b10` and `#f5c542` (spec 
 - An approved proposal (brand `izzy`, light and dark mapping `color.text.default` and `color.surface.default`) writes the resolver, foundation, brand, two appearance files, `tokens/tests/core.json` and `tokens/contrast.json`.
 - Copied into a temp repo with a valid Plan 0 config, the result passes Plan 1's `loadTokenSource`. `color.text.default` resolves to the light palette slot's hex in `izzy/light`.
 - A dark-only proposal, with IZZY's real dark values from spec §10 as test inputs, writes one appearance file, `"default": "dark"` in the resolver, and one expected-output case. It also passes `loadTokenSource`.
-- Every token carries its tier, and `aliases.json` maps a web member's `--name` to a semantic token only.
+- Every token carries its tier, and `aliases.json` maps a web member's `--name` to a semantic token only. A web member whose palette slot no semantic colour targets gets no alias, and `notes` names it.
+- `writeTokenSource` on a proposal whose appearances map only `color.action.primary` has `notes` containing `declare tokens/contrast.json pairs by hand`, and no `tokens/contrast.json` file.
 - `assertApproved` lists, in one error: unapproved ids, a duplicate name, `palette.constructor`, a colour named `color.x`, and a `dark` mapping that lacks a key `light` has. A proposal with no appearance mapped is refused.
 - `contrastFile(['color.action.primary'])` is `null`.
 
@@ -1298,8 +1412,8 @@ git commit -m "feat(lifecycle): cluster raw values, render the approval page, wr
 
 **Interfaces:**
 - Consumes:
-  - Task 1 (`upsertBlock`), Tasks 2–9 and 11
-  - Plan 0: `Adapter.installSteps`, `InstallContext` (with `packageManager` and `plannedFiles`), `PlatformConfig`, `Config` (with `packageDir`), `parseConfig`, `STANDARD_TOKENS`, `StandardToken`, `STANDARD_GROUPS` and `StandardGroup` (`src/core/standard-tokens.ts`), `markdownInline`
+  - Task 1 (`upsertBlock`, `lifecycleStub` in tests), Tasks 2–9 and 11, in particular `kitVersion`, `localCli` and `cliCommand` (Task 2), `parseOwners`, `OwnersError` and `OWNERS_PATH` (Task 7), and `fetchHomeArtifact`, `parseHomeSpec` and `syncSteps` (Task 9)
+  - Plan 0: `Adapter.installSteps`, `InstallContext` (with `packageManager` and `plannedFiles`), `PlatformConfig`, `Config` (with `packageDir`), `HomePin`, `parseConfig`, `STANDARD_TOKENS`, `StandardToken`, `STANDARD_GROUPS` and `StandardGroup` (`src/core/standard-tokens.ts`), `markdownInline`
   - Plan 1: `loadTokenSource`, `RESOLVER_PATH`
   - Plan 2: `templates/specs/component.md` and `pattern.md`
 - Produces:
@@ -1311,7 +1425,8 @@ export type Foundation = (typeof FOUNDATIONS)[number];
 export const FOUNDATION_PREFIXES: Record<Foundation, readonly string[]>;   // token-name prefixes each file lists (below)
 export function standardTokensFor(f: Foundation, outputs: readonly Platform[]): StandardToken[];
 export function standardGroupsFor(f: Foundation): StandardGroup[];   // the STANDARD_GROUPS whose prefix belongs to f
-export async function foundationSteps(root: string, config: Config): Promise<ApplyStep[]>;   // project creates for each absent specs/foundations/<f>.md
+export async function foundationSteps(root: string, config: Config, pkgRoot?: string): Promise<ApplyStep[]>;
+  // project creates for each absent specs/foundations/<f>.md, from <pkgRoot>/templates/foundations/; pkgRoot default: packageRoot()
 // defaults.ts — proposed globs, from what exists on disk; Plans 4–6 own them and may correct them
 export async function proposePlatformConfig(root: string, p: Platform, level: Level): Promise<PlatformConfig>;
 // wire/product-facts.ts
@@ -1319,15 +1434,15 @@ export const PRODUCT_FACTS_MARKER = 'izzy-ds-product';
 export function localeDirection(tag: string): 'ltr' | 'rtl';
 export function productFactsBlock(config: Config): string;
 // wire/wire.ts
-export interface WireOptions { agents?: AgentId[]; platforms?: Platform[]; packageDir?: string }   // packageDir: config's when one exists, else this, else '.'
-export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: { adapters: readonly Adapter[] }): Promise<Plan>;
+export interface WireOptions { date: string; agents?: AgentId[]; platforms?: Platform[]; packageDir?: string }   // packageDir: config's when one exists, else this, else '.'
+export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: { adapters: readonly Adapter[]; pkgRoot?: string }): Promise<Plan>;
 // setup.ts
 export interface SetupOptions {
-  mode: 'init' | 'adopt'; role: Config['role']; locales: string[]; sourceLocale: string; a11y: 'AA' | 'AAA';
+  date: string; mode: 'init' | 'adopt'; role: Config['role']; locales: string[]; sourceLocale: string; a11y: 'AA' | 'AAA';
   prefix?: string; owners?: string[]; home?: string; outputs?: Platform[]; agents?: AgentId[]; platforms?: Platform[];
   packageDir?: string;   // written to config.packageDir; default '.'
 }
-export async function planSetup(root: string, opts: SetupOptions, deps: { adapters: readonly Adapter[]; git?: GitRunner }): Promise<Plan>;
+export async function planSetup(root: string, opts: SetupOptions, deps: { adapters: readonly Adapter[]; git?: GitRunner; pkgRoot?: string }): Promise<Plan>;
 export async function plannedContents(root: string, steps: readonly ApplyStep[]): Promise<Map<string, string>>;   // fills Plan 0's InstallContext.plannedFiles
 ```
 
@@ -1336,42 +1451,43 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   2. `skillSteps`
   3. `agentsSteps`
   4. `gitignoreStep`
-  5. `devDependencyStep(<packageDir>/package.json text, kitVersion(), packageDir)`
+  5. `devDependencyStep(<packageDir>/package.json text, kitVersion(deps.pkgRoot), packageDir)`. When it returns a `Conflict`, that goes into `plan.conflicts` and step 6 is still planned.
   6. `installStep(pm, packageDir)`
 
-  Its `hooks` are impeccable's listings. Agents default to those detected, or `['claude-code','codex']` when none is found. Its `next` lines:
+  Its `hooks` are impeccable's listings. Agents default to those detected, or `['claude-code','codex']` when none is found. Its `next` lines are printed after the plan is applied, when its own steps 5–6 have installed izzy-ds at that version, so they name `<cli>` = `localCli(packageDir)`:
   - `Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.`
-  - `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run npx izzy-ds init --page for the developer to approve.`
-  - `Then run npx izzy-ds init --scaffold … (see the izzy-ds skill's init playbook).` When `packageDir` isn't `.`, the line reads `npx izzy-ds init --scaffold --package-dir <dir> …`.
-- **`planSetup`** covers spec §9.1 step 4 and §9.2. In a home or `both` repo it requires `PRODUCT.md`, or throws `PlanError('invalid')`: `run /impeccable init first`. A consumer gets its PRODUCT.md from `sync`. It calls `detectPackageManager(root, opts.packageDir ?? '.')` (errors return 2), which sets `plan.packageManager` and `plan.packageDir`. Then it plans:
+  - `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run <cli> init --page for the developer to approve.`
+  - `Then run <cli> init --scaffold … (see the izzy-ds skill's init playbook).` When `packageDir` isn't `.`, the line reads `<cli> init --scaffold --package-dir <dir> …`.
+- **`planSetup`** covers spec §9.1 step 4 and §9.2. In a home or `both` repo it requires `PRODUCT.md`, or throws `PlanError('invalid')`: `run /impeccable init first`. A consumer gets its PRODUCT.md from `sync`. It calls `detectPackageManager(root, opts.packageDir ?? '.')` (errors return 2), which sets `plan.packageManager` and `plan.packageDir`. `opts.owners`, when given, goes through `parseOwners` (one owner per line); an `OwnersError` becomes `PlanError('invalid')` naming the owner. For a consumer it then fetches once, `fetched = fetchHomeArtifact(root, parseHomeSpec(opts.home))`, and steps 1, 2 and 9 use that one result. Then it plans:
   1. A `create` for `.izzy-ds/config.json`, built through `parseConfig`:
      - Every scope is `strict` for `init` and `observe` for `adopt`.
+     - For a consumer, `home` is `{ url, ref, commit: fetched.commit, digest: fetched.digest }`, with `url` and `ref` from `--home`. The pin goes into the config in this same step, because Plan 0's `parseConfig` requires `home` for a consumer: the config parses at every step of the plan, and no later step edits it. (Only `sync` plans a pin `integrate`, through Task 9's `homePinStep`.)
      - `packageDir` is `opts.packageDir ?? '.'`.
      - `prefix` defaults to the `<packageDir>/package.json` name without its scope, lowercased, with non-alphanumerics removed.
      - `platforms` come from `proposePlatformConfig`.
      - `outputs` is `[]` for a consumer. For home and both it is the built platforms plus `--outputs` (Plan 0 requires `outputs` ⊇ `platforms`).
   2. For home and both, the token source:
-     - If `RESOLVER_PATH` exists, add `expectedTestFile` and `contrastFile` only where they're absent. They're built from `loadTokenSource(root).set`, pinning each matching semantic colour's resolved DTCG value in every permutation.
-     - Otherwise, `writeTokenSource` on an approved `PROPOSAL_PATH`.
+     - If `RESOLVER_PATH` exists, add `expectedTestFile` and `contrastFile` only where they're absent. They're built from `loadTokenSource(root).set`, pinning each matching semantic colour's resolved DTCG value in every permutation. When `contrastFile` returns `null` there, the plan notes `declare tokens/contrast.json pairs by hand`.
+     - Otherwise, `writeTokenSource` on an approved `PROPOSAL_PATH`. Its `files` become project `create`s, and its `notes` go into `plan.notes`.
      - With neither, it throws with guidance.
 
-     For a consumer, this step is instead the `create`s and `delete`s of `syncSteps` from `fetchHomeArtifact(parseHomeSpec(home))`: the mirror under `.izzy-ds/home/**` and the root copies. They come before the adapters so that step 4 sees them in `plannedFiles`. The rest of `syncSteps` is step 9.
-  3. Kit copies of `templates/specs/component.md` and `pattern.md` at `.izzy-ds/templates/specs/`, with `source` `templates/specs/<file>`. For home and both, also `foundationSteps(root, config)`: the foundations scaffold below.
+     For a consumer, this step is instead the `create`s of `syncSteps(root, fetched, config, owners)`: the mirror under `.izzy-ds/home/**` and the root copies. A first mirror has nothing to delete. They come before the adapters so that step 4 sees them in `plannedFiles`. The CODEOWNERS block of the same `syncSteps` result is step 9.
+  3. Kit copies of `<pkgRoot>/templates/specs/component.md` and `pattern.md` at `.izzy-ds/templates/specs/`, with `source` `templates/specs/<file>`. For home and both, also `foundationSteps(root, config, pkgRoot)`: the foundations scaffold below.
   4. Every adapter's `installSteps({ root, config, mode, packageManager: pm, plannedFiles })` for the chosen platforms, `pm` being the detected package manager (Plan 0's `InstallContext.packageManager`).
      - `plannedFiles` (Plan 0's `InstallContext.plannedFiles`) is `plannedContents(root, <every step planned before this adapter>)`. It is recomputed for each adapter, so it also holds earlier adapters' steps. It includes step 2's files: a home's `tokens/**` from an approved proposal, or a consumer's mirror under `.izzy-ds/home/**`. So Plan 5's iOS installer can read the planned resolver or brand index during `init --scaffold` and `adopt --home` before either is on disk.
      - Their `set-platform-config` patches are folded into step 1's config contents, through `mergePlatformPatch` and the adapter's `optionsSchema`, so the diff shows one finished config.
      - Their other steps are kept in order.
      - A thrown error, such as Plan 5's `IosInstallError`, becomes `PlanError('invalid')` with the message `<platform>: <message>`, and the command returns 2 with that line.
   5. `ciWorkflowStep(pm, packageDir)`, the core workflow. The adapters' steps carry their platform workflows, which use `ciInstallSteps(pm, packageDir)` (Task 6) for the install.
-  6. `OWNERS_PATH`, when `owners` is given.
-  7. A `hookConfigStep(agent, current, packageDir)` for each of `claude-code` and `codex`, with its `izzyHookListing(agent, packageDir)` in `hooks`.
+  6. `OWNERS_PATH`, a project `create` of the parsed owners one per line, when `owners` is given.
+  7. A `hookConfigStep(agent, current, packageDir)`, with its `izzyHookListing(agent, packageDir)` in `hooks`, for each of `claude-code` and `codex` that is in `opts.agents`. The default is the detected agents, or both when none is detected. Cursor has no izzy-ds hook (spec §8). A `Conflict` from it goes into `plan.conflicts`.
   8. For home and both, the `PRODUCT_FACTS_MARKER` block in `PRODUCT.md`.
-  9. For a consumer, the rest of step 2's `syncSteps`: the `home` pin `integrate` on `.izzy-ds/config.json` and the CODEOWNERS block.
+  9. For a consumer, the CODEOWNERS block from step 2's `syncSteps` result, built with `owners` (`opts.owners`, else `[]`). With no owners it is absent, and the plan notes `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
   10. For home and both, the `run` step `['izzy-ds','build']`, which writes the outputs, DESIGN.md frontmatter, sidecar, index, CODEOWNERS block and artifact.
 
   Its `next` lines:
   - For home and both only: `Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.`
-  - `Ask the developer to run npx izzy-ds trust in a terminal.`
+  - `Ask the developer to run <cliCommand(root, packageDir)> trust in a terminal.` After the wire plan, that is the local binary.
   - `In Codex, open /hooks and approve the izzy-ds and impeccable hooks.`
   - `Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).`
   - `Build Button through the full loop on every platform (new-component playbook).`
@@ -1410,21 +1526,28 @@ izzy-ds settings, generated from `.izzy-ds/config.json` (change them there):
   - `init [--agents a,b] [--platforms p,q] [--package-dir <dir>]` calls `planWire`.
   - `init --scaffold --role <home|consumer|both> --locales <l,…> --source-locale <l> --a11y <AA|AAA> [--prefix] [--owners] [--home <url>#<ref>] [--outputs] [--package-dir <dir>]` calls `planSetup` with `mode: 'init'`.
   - `init --page` renders `PAGE_PATH` from `PROPOSAL_PATH`, with `detectPlatforms` (Task 4) as the page's platforms.
-  - A planning run prints `Plan written to .izzy-ds/plan.json (<n> steps, <m> conflicts). Show .izzy-ds/plan.diff to the developer; after approval run npx izzy-ds apply.` and returns 0. A missing required flag returns 2, naming the flag.
+  - Every planner gets `date: io.today()`.
+  - A planning run prints `Plan written to .izzy-ds/plan.json (<n> steps, <m> conflicts). Show .izzy-ds/plan.diff to the developer; after approval run <cli> apply.` and returns 0. `<cli>` is `cliCommand(root, packageDir)`: before the wire plan is applied, `npx izzy-ds@<kitVersion()>`; afterwards `<packageDir>/node_modules/.bin/izzy-ds`. A missing required flag returns 2, naming the flag.
 
 - [ ] **Step 1: Write the failing tests**
 
-All use `stubAdapter`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture('basic')` where a token source is needed.
+All use `lifecycleStub`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture('basic')` where a token source is needed. Before each `planSetup` test on the fixture, the test deletes the fixture's `.izzy-ds/config.json` and writes a `PRODUCT.md` (a test input), so the config `create` isn't a conflict and the PRODUCT.md rule passes.
 - `planWire`:
   - its steps are in the order above, and the first is the exact impeccable `run`
-  - `hooks` has 5 entries for claude and codex, and `next` has the three lines
+  - `hooks` has 5 entries for claude and codex, and `next` has the three lines, naming `./node_modules/.bin/izzy-ds init --page` and `./node_modules/.bin/izzy-ds init --scaffold`
+  - a `package.json` with `izzy-ds` under `dependencies` puts the devDependency `Conflict` in `plan.conflicts`, and the install step is still planned
   - with `pnpm-lock.yaml` and a `packageManager` field, the last step is `['pnpm','install']`
   - with `--package-dir web` and only `web/package-lock.json`, the devDependency step is on `web/package.json`, the last step is `['npm','--prefix','web','install']`, and `plan.packageDir` is `'web'`
   - a repo with no lockfile returns 2, with the no-lockfile message
+- Printed commands (Global Constraints). `initCommand` in a repo without `node_modules/izzy-ds` prints `npx izzy-ds@<kitVersion()> apply`. With `node_modules/izzy-ds/package.json` at `kitVersion()` it prints `./node_modules/.bin/izzy-ds apply`, and with `--package-dir web` and `web/node_modules/izzy-ds/package.json` at `kitVersion()` it prints `web/node_modules/.bin/izzy-ds apply`. No stdout, stderr, `next` or `notes` line in any test of this file matches `/npx izzy-ds(?!@\d)/`.
+- `planSetup` in a `both` repo without `PRODUCT.md` throws `PlanError('invalid')` with `run /impeccable init first`.
 - `planSetup` with `mode: 'init'`, role `both`, on the fixture source:
   - the config is created with every scope `strict` and `outputs` equal to the built platforms
   - `tokens/tests/core.json` and `tokens/contrast.json` aren't planned, because the fixture has them
   - the two templates (each with its `source`), the stub's install steps, the core workflow, the owners file, both hook configs and the product-facts block are all present
+  - with the fixture's `tokens/tests/core.json` and `tokens/contrast.json` deleted first, both are planned as `create`s built from `loadTokenSource`
+  - with `agents: ['claude-code']`, the only hook config step is on `.claude/settings.json`, and `hooks` has no codex entry
+  - `initCommand` with `--owners octo` returns 2, and its stderr names `octo`
   - the stub's `installSteps` receives `packageManager: 'npm'` for a `package-lock.json` repo
   - the seven `specs/foundations/*.md` are planned as project `create`s. `color.md` lists every `color.*` `STANDARD_TOKENS` name, each standard name appears in exactly one file, and `elevation.md` has the no-standard-tokens line. Each `STANDARD_GROUPS` prefix appears as `<prefix>.*` in exactly one file's open-groups sentence and on no `- ` entry line, so `spacing.md` names `space.inline.*` and `motion.md` names `motion.duration.*`. With `outputs: ['web']`, `accessibility.md` lists `size.target.web` and not `size.target.ios`. A pre-existing `specs/foundations/color.md` stays out of the plan, and a consumer gets no foundations steps
   - with `packageDir: 'web'`, the created config has `"packageDir": "web"`
@@ -1432,8 +1555,10 @@ All use `stubAdapter`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture('
   - a stub `installSteps` that throws `new Error('no Xcode project found')` for `ios` makes `initCommand` return 2, with stderr `ios: no Xcode project found`
   - the last step is `['izzy-ds','build']`
 - With `mode: 'adopt'`, every level is `observe`.
-- With no tokens and no proposal, it throws with the guidance message. With an approved proposal, it plans the files from `writeTokenSource`.
-- A consumer with `--home <fixture>#izzy-ds-home@0.1.0` and no `PRODUCT.md` plans the mirror, the root copies and the pin, with `outputs: []`, no product-facts block and no `build` run. The mirror's `create`s come before the stub's install steps, and the pin `integrate` after them.
+- With no tokens and no proposal, it throws with the guidance message. With an approved proposal, it plans the files from `writeTokenSource`, and its notes are in `plan.notes`.
+- A consumer with `--home <fixture>#izzy-ds-home@0.1.0` and no `PRODUCT.md` plans the mirror and the root copies, with `outputs: []`, no product-facts block and no `build` run. The mirror's `create`s come before the stub's install steps. The created config's `home` equals the fetched `{ url, ref, commit, digest }`, and no step is an `integrate` on `.izzy-ds/config.json`.
+- The consumer config parses at every step: replaying that plan's steps with `plannedContents` one prefix at a time, every `.izzy-ds/config.json` value in the map parses with Plan 0's `parseConfig`.
+- That consumer without `owners` has no CODEOWNERS step and the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`. With `owners: ['@octo-org/design-system']` it has the block, after the stub's install steps.
 - Planned files reach the adapters before they exist on disk. A stub `installSteps` records `ctx.plannedFiles` and whether each path it looks up exists on disk while it runs:
   - with an approved proposal and no `tokens/`, `plannedFiles.get(RESOLVER_PATH)` equals the resolver contents `writeTokenSource` plans, and `tokens/izzy-ds.resolver.json` is absent on disk
   - for the consumer above, `plannedFiles.get('.izzy-ds/home/dist/registry.json')` equals the fixture home's registry text, and the file is absent on disk
@@ -1441,7 +1566,7 @@ All use `stubAdapter`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture('
 - `plannedContents` over a `create`, an `integrate` and a `managed-block` on an existing `AGENTS.md` maps them to the `contents`, the `after`, and the file's text with the block inserted. A `managed-block` over unbalanced markers is left out.
 - `proposePlatformConfig('web')` on a repo with `src/locales/en.json` and no `.storybook/` gives `translations: ['src/locales/**/*.json']` and `galleries: []`.
 - `localeDirection` gives `ar` and `he` as `rtl`, and `fr` as `ltr`. The product-facts block for `['en','fr','ar']` reads `Right-to-left locales: ar`.
-- Applying the wire plan twice with a fake runner gives `'already-applied'` the second time.
+- Applying the wire plan with a fake runner, then writing the same plan again and applying it, gives `'already-applied'` the second time.
 - `initCommand` with `--scaffold` and no `--locales` returns 2, and its stderr names `--locales`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1471,24 +1596,25 @@ git commit -m "feat(lifecycle): izzy-ds init wires agents and plans the project 
 - Test: `test/lifecycle/adopt.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 10–12; `LevelChange`, `Scope`, `Level` (Plan 0); `REASON` (Plan 2 `src/check/baseline.ts`).
+- Consumes: Task 2 (`cliCommand`); Tasks 10–12, including `scanMembers` (Task 11); `LevelChange`, `Scope`, `Level` (Plan 0); `REASON` (Plan 2 `src/check/baseline.ts`).
 - Produces:
 
 ```ts
-export async function planLevelChange(root: string, change: { scope: Scope; to: Level; reason?: string; date: string }): Promise<Plan>;
+export async function planLevelChange(root: string, change: { scope: Scope; to: Level; reason: string; date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;
 ```
 
-- Each phase is one flag, and two phase flags return 2:
-  - `adopt` alone: `runScan`, writes only `REPORT_PATH`, and prints `Read .izzy-ds/adoption-report.md, then run npx izzy-ds adopt --propose` (spec §9.2 step 1).
+- Each phase is one flag, and two phase flags return 2. Every planner gets `date: io.today()`, and every printed command goes through `cliCommand` (Global Constraints):
+  - `adopt` alone: `runScan`, writes only `REPORT_PATH` (rendered with `cli` = `cliCommand(root, packageDir)`), and prints `Read .izzy-ds/adoption-report.md, then run <cli> adopt --propose` (spec §9.2 step 1).
   - `adopt --wire [--agents] [--platforms] [--package-dir]`: `planWire(root, 'adopt', …)`.
-  - `adopt --propose`: `runScan`, then `clusterValues`, then `mergeProposal` with any existing proposal. It writes `PROPOSAL_PATH` and `PAGE_PATH` (rendered with `scan.platforms`, so the unmapped required names cover only those platforms' `size.target.<p>`) and prints the page's absolute path.
+  - `adopt --propose`: `runScan`, then `clusterValues(scanMembers(scan))`, then `mergeProposal` with any existing proposal. It writes `PROPOSAL_PATH` and `PAGE_PATH` (rendered with `scan.platforms`, so the unmapped required names cover only those platforms' `size.target.<p>`) and prints the page's absolute path.
   - `adopt --import <the scaffold flags>`: `planSetup` with `mode: 'adopt'`.
   - `adopt --home <url>#<ref> <flags>`: the same with role `consumer`.
-  - `adopt --level <scope>=<level> [--reason]`: `planLevelChange`.
+  - `adopt --level <scope>=<level> --reason "<who>: <why>"`: `planLevelChange`.
 - `planLevelChange` makes one `integrate` on config.json. It changes the level and appends `{ scope, from, to, reason, date }` to `levelChanges`.
-  - Lowering requires a `reason` matching Plan 2's `REASON`, `<who decided>: <why>` (spec §7.1).
+  - Every level change, raising or lowering, requires a `reason` matching Plan 2's `REASON`, `<who decided>: <why>` (spec §7.1), and records it in `levelChanges` (Plan 0's `LevelChange.reason` is required). A missing or malformed `--reason` returns 2 naming `--reason`.
   - The same level gives an empty plan.
-  - Raising throws `PlanError('invalid')`: `raising a level needs the readiness check (Task 23)`. Task 23 replaces this.
+  - **SwiftLint severity follows the level.** When the scope is `ios`, the plan also regenerates the kit-managed `.izzy-ds/ios/swiftlint.yml` (Plan 5 Task 10 step 3: `severity: warning` at `observe` and `baseline`, `severity: error` at `strict`). `planLevelChange` calls the ios adapter's `installSteps({ root, config: <the config with platforms.ios.level set to change.to>, mode: 'adopt', packageManager, plannedFiles })` and keeps only the kit `create` whose path is `.izzy-ds/ios/swiftlint.yml`. Finalisation (Task 2) keeps it as a replacement when the file's digest still equals its manifest digest, and reports a collision when the team hand-edited it. Its `base` and manifest entry are updated like any kit file. No other install step is kept, so no `run` or project file changes.
+  - Raising, with a valid reason, throws `PlanError('invalid')`: `raising a level needs the readiness check (Task 23)`. Task 23 replaces this.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1497,7 +1623,10 @@ export async function planLevelChange(root: string, change: { scope: Scope; to: 
 - `--import` plans the config at `observe`.
 - `--level ios=observe --reason "Sergey: emulator job flaky this week"`, on a platform at `baseline`, plans exactly the level change and the `levelChanges` diff. The reason is a test input.
 - No `--reason`, or `--reason "because"`, returns 2.
-- `--level ios=strict` returns 2 with the Task 23 message.
+- `--level ios=baseline --reason "Sergey: emulator job flaky this week"` on an `ios` platform at `observe`, with the kit `.izzy-ds/ios/swiftlint.yml` as `swiftlintConfigYaml('warning')` (a stub ios adapter, `installSteps` returning the matching `create`s): the plan's steps are exactly the config `integrate` and no `create` for it, because the content is unchanged. Lowering `ios` from `strict` to `baseline` (test input: the kit file holds the `error` severity and matches the manifest digest) plans exactly the config `integrate` and a kit `create` of `.izzy-ds/ios/swiftlint.yml` whose `contents` equal `swiftlintConfigYaml('warning')`: seven `severity: warning` lines, no `severity: error`. A level change on `web` plans no `.izzy-ds/ios/` step and never calls the ios adapter's `installSteps`.
+- `--level ios=strict` without `--reason` returns 2 naming `--reason`. With `--reason "Sergey: baseline is empty"` (a test input) it returns 2 with the Task 23 message.
+- `--home <fixture>#izzy-ds-home@0.1.0 --locales en --source-locale en --a11y AA` plans a consumer config at `observe` whose `home` is the fetched pin, plus the mirror (a fake `GitRunner`).
+- The report's next step and the printed line name `npx izzy-ds@<kitVersion()> adopt --propose` in a repo without `node_modules/izzy-ds`, and no output matches `/npx izzy-ds(?!@\d)/`.
 - Two phase flags return 2.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1527,11 +1656,11 @@ git commit -m "feat(lifecycle): izzy-ds adopt phases and recorded level changes"
 - Test: `test/lifecycle/update.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 2–7 and 12; `loadCompat`.
-- Produces: `export async function planUpdate(root: string, deps: { adapters: readonly Adapter[] }): Promise<Plan>;`
+- Consumes: Tasks 2–7 and 12 (including `kitVersion`, `devDependencyStep`, `installStep`, `detectPackageManager`, `installedImpeccableVersion`, `impeccableInstall`, `plannedContents`); `loadCompat`.
+- Produces: `export async function planUpdate(root: string, opts: { date: string }, deps: { adapters: readonly Adapter[]; pkgRoot?: string }): Promise<Plan>;`
 
 - **Rules** (spec §9.3, §9.5, §12):
-  - If `semver.lt(kitVersion(), manifest.kit)`, throw `PlanError('invalid')`: `installed izzy-ds <a> is older than the one that set up this repo (<b>)`.
+  - If `semver.lt(kitVersion(pkgRoot), manifest.kit)`, throw `PlanError('invalid')`: `installed izzy-ds <a> is older than the one that set up this repo (<b>)`.
   - Rebuild every kit artifact from the current config:
     - skill copies, for agents whose `SKILL_DIRS` are in the manifest
     - the spec-template copies
@@ -1542,17 +1671,21 @@ git commit -m "feat(lifecycle): izzy-ds adopt phases and recorded level changes"
   - Other integration edits, including `set-platform-config`, are dropped with the note `already applied at setup; update never re-applies integration edits`. The config is the team's after setup.
   - A manifest file that is no longer produced gets a `delete`.
   - When `installedImpeccableVersion(root)` differs from compat, add the impeccable `run` and its listings.
-  - When `<packageDir>/package.json` changes, add `installStep(pm, config.packageDir)` for the package manager `detectPackageManager(root, config.packageDir)` finds. `update`'s dependency edits are the `package.json` integrates, and the lockfile follows through that install.
+  - Re-plan the izzy-ds devDependency: `devDependencyStep(<packageDir>/package.json text, kitVersion(pkgRoot), config.packageDir)`. In a repo pinned to an older izzy-ds this sets `devDependencies["izzy-ds"]` to the exact running version (spec §9.5: kit files and dependencies follow the installed version). A `Conflict` goes into `plan.conflicts`.
+  - When `<packageDir>/package.json` changes, add `installStep(pm, config.packageDir)` for the package manager `detectPackageManager(root, config.packageDir)` finds. `update`'s dependency edits are the `package.json` integrates, and the lockfile changes only through that package-manager install, never by hand.
   - An unchanged repo gets a plan with no steps and the note `up to date`.
 
 - [ ] **Step 1: Write the failing tests**
 
-Set up a repo with Task 12's plans applied (fake runner), and change a template in a fixture package root. Then:
+Set up a repo with Task 12's plans made with `deps.pkgRoot` and applied with `{ runner: <fake>, pkgRoot }`, where `pkgRoot` is a temp package root (Global Constraints). Then change a template in that package root and pass it to `planUpdate` as `deps.pkgRoot`. Adapters are `lifecycleStub`s. Then:
 - An unmodified kit file is replaced.
-- A locally edited kit file becomes a conflict, and its bytes are unchanged.
+- A locally edited kit file becomes the conflict `modified locally`, and its bytes are unchanged.
 - A removed template gets a `delete`.
 - An adapter integrate on `project.pbxproj` is dropped with the note.
 - A compat bump of a tool listed in `package.json` plans the `package.json` integrate and `PM_COMMANDS[pm].install`, checked once for an npm repo and once for a pnpm repo.
+- A repo whose `package.json` pins `izzy-ds` `9.9.8` (and `manifest.kit` `9.9.8`), updated from a package root at `9.9.9` (test inputs), gets the `package.json` integrate setting `devDependencies["izzy-ds"]` to `9.9.9`, followed by `PM_COMMANDS[pm].install`, for npm and for pnpm.
+- With `.claude/skills/impeccable/SKILL.md` at version `4.6.0` (a test input) and compat at `4.7.0`, the plan has the exact impeccable `run` and its hook listings.
+- With `.claude/skills/impeccable/SKILL.md` at compat's impeccable version (a test input, since the fake runner installs nothing), applying `update` and then running it again gives no steps and the note `up to date` the second time.
 - An older running version throws.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1582,17 +1715,19 @@ git commit -m "feat(lifecycle): izzy-ds update for kit files and pinned dependen
 - Test: `test/lifecycle/migrate.test.ts`
 
 **Interfaces:**
-- Consumes: `SPEC_FORMATS` (Plan 2 `src/spec/parse.ts`).
+- Consumes: Tasks 2–3 (`finalizePlan`, `assertAllowed`); `SPEC_FORMATS` (Plan 2 `src/spec/parse.ts`).
 - Produces:
 
 ```ts
 export interface Migration { file: 'config' | 'spec'; from: number; to: number; apply(text: string): string }
 export const MIGRATIONS: Migration[] = [];                     // no format change exists yet at @1
-export const CURRENT_FORMATS = { config: 1, spec: 1 } as const;
-export async function planMigrate(root: string, opts?: { migrations?: Migration[]; current?: { config: number; spec: number } }): Promise<Plan>;
+export const CURRENT_FORMATS: { readonly config: 1; readonly spec: number };
+  // spec is derived from Plan 2's SPEC_FORMATS (the number after '@' in SPEC_FORMATS.component, which equals SPEC_FORMATS.pattern's), never a second literal
+export async function planMigrate(root: string, opts: { date: string; migrations?: Migration[]; current?: { config: number; spec: number } }, deps?: { pkgRoot?: string }): Promise<Plan>;
 ```
 
 - Versions come from the config `version` and from the spec frontmatter `spec: izzy-ds/(component|pattern)@<n>`. That is the format Plan 2's parser refuses with `run izzy-ds migrate`.
+- Only the repo's own specs under `specs/` are migrated. A consumer's `.izzy-ds/home/specs/` is the home's generated mirror: it is skipped, and the home migrates its own specs.
 - Migrations chain from a file's version to the current one, as one `integrate` per file. Any change adds `['izzy-ds','build']` for home and both.
 - A file newer than current throws `made by a newer izzy-ds (<file>@<n>)`.
 
@@ -1602,6 +1737,8 @@ export async function planMigrate(root: string, opts?: { migrations?: Migration[
 - With no migrations, the plan is empty.
 - A spec at `@3` throws.
 - The integrate passes `assertAllowed('migrate', …)`.
+- `CURRENT_FORMATS.spec` equals the number in `SPEC_FORMATS.component`.
+- In a consumer, a spec at `@0` (a test input) under `.izzy-ds/home/specs/` is not planned, and the plan is empty.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1630,27 +1767,32 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 - Test: `test/lifecycle/remove.test.ts`
 
 **Interfaces:**
-- Produces: `export async function planRemove(root: string): Promise<Plan>;`
+- Consumes: Task 1 (`upsertBlock`, `Reversal`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
+- Produces: `export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;`
 
 - **Steps, in order** (spec §9.5):
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
      - When the current content equals the edit's `after`, plan its exact inverse.
-     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip), plan that result.
+     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result.
      - Otherwise it's a conflict: `changed since izzy-ds edited it; not reverted`.
   2. A `delete` for every `manifest.files` entry, at its recorded digest.
   3. An empty `managed-block` for every `manifest.blocks` key, and for the CODEOWNERS block.
-  4. `installStep(pm, config.packageDir)`, when `<packageDir>/package.json` is reverted.
+  4. A `delete` of each host file that step 3 empties, when a journal entry lists it in `created` (the kit created it, Task 3) and its content after step 3 is empty apart from whitespace. The `delete` carries the digest of that content. A host no journal entry lists in `created` (an `AGENTS.md` the team had before, or a CODEOWNERS file that `izzy-ds build` wrote outside any plan) keeps its other content, even when that is nothing.
+  5. `installStep(pm, config.packageDir)`, when `<packageDir>/package.json` is reverted.
 - Notes:
   - `detached (kept as project files): <generated paths>`
   - `DESIGN.md and .impeccable/design.json stay as they are`
   - `impeccable stays installed; it was installed with <command>`
-- After a successful `remove`, `applyPlan` deletes `JOURNAL_PATH` and `MANIFEST_PATH` with `removeFileSafe`, instead of appending an entry.
+- After a successful `remove`, `applyPlan` deletes `JOURNAL_PATH` and `MANIFEST_PATH` with `removeFileSafe`, instead of appending an entry. It clears `pending`, deletes staging, `plan.json` and `plan.diff` first, and the journal and manifest last, so a crash in between leaves a journal that a re-run can still read.
 
 - [ ] **Step 1: Write the failing tests**
 
-- Apply Task 12's plans, then plan and apply `remove`:
+- Apply Task 12's plans to a fixture where `AGENTS.md` exists with team text and `CLAUDE.md` and `.gitignore` don't (stated in the test), then plan and apply `remove`:
   - `readTree` equals the original tree plus the project-owned files setup created (config, tokens, `PRODUCT.md` outside its block) and the detached generated outputs.
-  - These are gone: `.izzy-ds/journal.json`, `.izzy-ds/manifest.json`, the skill dirs, `izzy-ds` in `package.json`, and the izzy-ds hook entries.
+  - These are gone: `.izzy-ds/journal.json`, `.izzy-ds/manifest.json`, the skill dirs, `izzy-ds` in `package.json`, the izzy-ds hook entries, and the `CLAUDE.md` and `.gitignore` the kit created.
+  - `AGENTS.md` is byte-identical to the original team text.
+  - The last step is `PM_COMMANDS[pm].install`, after the `package.json` revert.
+- A kit-created `.gitignore` to which the team added a line after setup keeps that line, and is not deleted.
 - An unrelated `devDependency` added later still lets `izzy-ds` be removed, through the json-unset reversal.
 - A hand-edited gallery entry line in a project file becomes a conflict, and the file is unchanged.
 
@@ -1677,11 +1819,11 @@ git commit -m "feat(lifecycle): izzy-ds remove reverses journaled edits and deta
 
 **Files:**
 - Create: `src/lifecycle/trust/store.ts`, `src/lifecycle/trust/kit-integrity.ts`, `src/cli/commands/trust.ts`
-- Modify: `src/cli/program.ts`, `src/check/core-checks.ts` (append `kitIntegrityCheck`)
+- Modify: `src/cli/program.ts`, `src/check/core-checks.ts` (one import line and one `kitIntegrityCheck` entry in the array literal), `test/repo/hygiene.test.ts` (one `WRITE_ALLOWLIST` line for `src/lifecycle/trust/store.ts`, Global Constraints)
 - Test: `test/lifecycle/trust.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 2–3; from Plan 0: `NativeManifest`, `CoreCheck`, `Config`, `loadConfig`; `loadNativeManifest`, `NativeIntegrityError` (`src/core/native.ts`); `trustExecutables`, `TrustedExecutable`, `TrustExecutableResolver` (`src/core/trust-executables.ts`); `packageRoot` (`src/core/package-root.ts`). Plans 5 and 6 append their resolvers to Plan 0's `trustExecutables` (Plan 5: the SwiftLint binary; Plan 6: every cached detekt and compose-rules JAR of both engines), and call Plan 0's `verifiedNativePath`; this task defines neither.
+- Consumes: Task 1 (`blockDigest`, `findBlock`); Task 2 (`kitVersion`, `loadManifest`, `blockKey`, `MANIFEST_PATH`); from Plan 0: `NativeManifest`, `CoreCheck`, `Config`, `loadConfig`; `loadNativeManifest`, `NativeIntegrityError` (`src/core/native.ts`); `trustExecutables`, `TrustedExecutable`, `TrustExecutableResolver` (`src/core/trust-executables.ts`); `packageRoot` (`src/core/package-root.ts`). Plans 5 and 6 append their resolvers to Plan 0's `trustExecutables` (Plan 5: the SwiftLint binary; Plan 6: every cached detekt and compose-rules JAR of both engines), and call Plan 0's `verifiedNativePath`; this task defines neither.
 - Produces:
 
 ```ts
@@ -1695,18 +1837,22 @@ export interface TrustSnapshot {
 }
 export interface TrustRecord extends TrustSnapshot { trustedAt: string }
 export interface TrustStatus { trusted: boolean; reasons: string[] }   // one reason per changed item
-export function trustFilePath(env?: NodeJS.ProcessEnv): string;
+export function trustFilePath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;   // defaults: process.env, process.platform
 export async function computeTrustSnapshot(root: string, pkgRoot?: string): Promise<TrustSnapshot>;   // pkgRoot default: <root>/<config.packageDir>/node_modules/izzy-ds
 export async function verifyTrust(root: string, env?: NodeJS.ProcessEnv): Promise<TrustStatus>;
 export async function recordTrust(snapshot: TrustSnapshot, date: string, env?: NodeJS.ProcessEnv): Promise<void>;
 export async function revokeTrust(root: string, env?: NodeJS.ProcessEnv): Promise<void>;
-export async function pinnedInstallProblem(root: string, pkgRoot?: string): Promise<string | null>;
+export async function pinnedInstallProblem(root: string, pkgRoot?: string): Promise<string | null>;   // pkgRoot: the running package, default packageRoot()
 // trust/kit-integrity.ts
-export const kitIntegrityCheck: CoreCheck;   // stage 'freshness'
+export function createKitIntegrityCheck(pkgRoot?: string): CoreCheck;   // stage 'freshness'; pkgRoot default: packageRoot()
+export const kitIntegrityCheck: CoreCheck;                              // createKitIntegrityCheck(); the registered one
+// cli/commands/trust.ts
+export interface TrustDeps { isTTY: boolean; prompt(question: string): Promise<string> }   // default: process.stdin.isTTY and a readline question
+export async function trustCommand(opts: { status?: boolean; revoke?: boolean }, io: CommandIO, deps?: TrustDeps): Promise<0 | 1 | 2>;
 ```
 
-- **`trustFilePath`** sits outside every repo (spec §9.6). It is `$XDG_CONFIG_HOME/izzy-ds/trust.json`, else `~/.config/izzy-ds/trust.json`, or `%APPDATA%\izzy-ds\trust.json` on Windows.
-  - The directory is created with mode `0700`, and the file is written with `writeFileSafe(dir, 'trust.json', …)`, then `chmod 0600`. On Windows the modes are a no-op, and the per-user `%APPDATA%` ACL applies.
+- **`trustFilePath`** sits outside every repo (spec §9.6). `$XDG_CONFIG_HOME/izzy-ds/trust.json` wins on every OS when `XDG_CONFIG_HOME` is set. Otherwise it is `%APPDATA%\izzy-ds\trust.json` on Windows, else `~/.config/izzy-ds/trust.json`. So a test that sets `XDG_CONFIG_HOME` never touches the real profile, on the Windows CI leg too.
+  - The directory is created with `fs.mkdir` mode `0700`, and the file is written with `writeFileSafe(dir, 'trust.json', …)`, then `chmod 0600` (the `WRITE_ALLOWLIST` line for `store.ts`). On Windows the modes are a no-op, and the per-user `%APPDATA%` ACL applies.
   - The file maps each repo's realpath to its `TrustRecord`.
 - **The package digest works with any package manager.** It covers the installed package's own files: `package.json`, `dist/**`, `native-dist/**`, `skills/**`, `templates/**` and `compat.json`. They are read under `realpath(<root>/<config.packageDir>/node_modules/izzy-ds)`, the path every supported install layout provides: npm, pnpm's symlink, Yarn classic, and Yarn Berry's `node-modules` and `pnpm` linkers (Task 4). No lockfile entry is read.
 - **Cached executables:** each path returned by Plan 0's `trustExecutables` resolvers is digested. When the resolver gives `expected`, a different digest is never recorded: `trust` refuses, and `verifyTrust` reports `<path> doesn't match its pinned digest`. Plan 6's `expected` values come from `native-dist/android/external-tools.json`, which the package's native manifest covers. An absent file is recorded as `null`, and fetching it later changes the snapshot, so the developer re-trusts after `izzy-ds tools fetch`.
@@ -1714,14 +1860,14 @@ export const kitIntegrityCheck: CoreCheck;   // stage 'freshness'
   - `realpath(packageRoot())` (Plan 0) equals `realpath(<root>/<config.packageDir>/node_modules/izzy-ds)`
   - `<config.packageDir>/package.json` `devDependencies["izzy-ds"]` is an exact version (`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`) and equals the installed `package.json` version
 - **Native digests:** the approved digests come only from the installed package's `native-dist/manifest.json`, read with Plan 0's `loadNativeManifest`, which npm provenance ties to the release workflow (Task 20). They never come from a file in the repo.
-- **`kitIntegrityCheck`** (spec §9.6: CI verifies the repo's kit-managed copies against the published digests) reads `manifest.files`. Each entry's `source` is the Plan 0 `create.source` that the adapter or this plan set on the kit file (for example Plan 5's IzzyDSTestKit files and Plan 6's Android kit), recorded at apply (Task 3). So `source` names the package file the copy came from.
-  - When `source` is a key of the installed package's `NativeManifest` (`loadNativeManifest(packageRoot())`), the repo copy's sha256 must equal that digest. A mismatch is an `error` unit naming the path and its `source`.
+- **`createKitIntegrityCheck(pkgRoot)`** (spec §9.6: CI verifies the repo's kit-managed copies against the published digests) reads `manifest.files`. The registered `kitIntegrityCheck` uses `packageRoot()`; tests build one over a temp package root. Each entry's `source` is the Plan 0 `create.source` that the adapter or this plan set on the kit file (for example Plan 5's IzzyDSTestKit files and Plan 6's Android kit), recorded at apply (Task 3). So `source` names the package file the copy came from.
+  - When `source` is a key of the installed package's `NativeManifest` (`loadNativeManifest(pkgRoot)`), the repo copy's sha256 must equal that digest. A mismatch is an `error` unit naming the path and its `source`. A `NativeIntegrityError` from `loadNativeManifest` is an `error` unit with its message.
   - Entries whose `source` is `null` or not in the native manifest aren't checked here; `doctor` reports them as locally modified kit files (Task 22).
   - It returns one unit, `core:freshness:kit-integrity`.
 - **CLI:**
-  - `trust` prints the snapshot and what differs from the stored record. It then requires `process.stdin.isTTY` and a typed `trust`. Without a TTY it returns 2: `izzy-ds trust must be run by the developer in a terminal`.
+  - `trust` prints the snapshot and what differs from the stored record. It then requires `deps.isTTY` and `deps.prompt('Type trust to trust this repo: ')` returning `trust`. Without a TTY it returns 2: `izzy-ds trust must be run by the developer in a terminal`. Any other answer returns 1 and writes nothing.
   - `--status` needs no TTY. It prints `verifyTrust` and returns 0 when trusted, 1 when not.
-  - `--revoke` removes the record.
+  - `--revoke` removes the record and returns 0.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1740,9 +1886,12 @@ Point `XDG_CONFIG_HOME` at a temp dir. The fixture package root is a temp copy w
 - Editing `AGENTS.md` outside the block keeps the repo trusted.
 - An untrusted repo gives `not trusted on this machine`.
 - `pinnedInstallProblem` reports `izzy-ds must be pinned to an exact version` for `^0.1.0`, and `not the project's installed izzy-ds` for another package root. With `packageDir: 'web'` it reads `web/package.json` and `web/node_modules/izzy-ds`, and returns `null` when both match.
-- `trustCommand` with a non-TTY stdin returns 2 and leaves the trust file unchanged.
+- `trustCommand` with `deps.isTTY: false` returns 2 and leaves the trust file unchanged.
+- `trustCommand` with `deps.isTTY: true` and a prompt answering `trust` returns 0, and `verifyTrust` is then trusted. Answering `no` returns 1 and leaves the trust file unchanged.
+- `--status` returns 0 on a trusted repo and 1 on an untrusted one, with no TTY. `--revoke` returns 0, and `--status` then returns 1.
+- `trustFilePath` with `XDG_CONFIG_HOME` set is under it for platform `win32` and `linux` alike. With it unset, `trustFilePath({ APPDATA: <dir> }, 'win32')` is under `<dir>`, and `trustFilePath({ HOME: <dir> }, 'linux')` is `<dir>/.config/izzy-ds/trust.json`.
 - The trust file's mode is `0600` (`it.skipIf(process.platform === 'win32')`).
-- `kitIntegrityCheck`, with a manifest entry whose `source` is `native-dist/ios/IzzyDSTestKit/Package.swift` (a test input listed in the fixture package's native manifest): `error` naming the path when the repo copy differs from that digest, and `pass` when it matches. An entry with `source: null` and one whose `source` isn't in the native manifest are not checked.
+- `createKitIntegrityCheck(<fixture package root>)`, with a manifest entry whose `source` is `native-dist/ios/IzzyDSTestKit/Package.swift` (a test input listed in the fixture package's native manifest): `error` naming the path when the repo copy differs from that digest, and `pass` when it matches. An entry with `source: null` and one whose `source` isn't in the native manifest are not checked.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1753,24 +1902,25 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/lifecycle/trust.test.ts`
+Run: `npx vitest run test/lifecycle/trust.test.ts test/repo/hygiene.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle/trust src/check/core-checks.ts src/cli test/lifecycle/trust.test.ts
+git add src/lifecycle/trust src/check/core-checks.ts src/cli test/lifecycle/trust.test.ts test/repo/hygiene.test.ts
 git commit -m "feat(lifecycle): per-machine trust store covering config, package and native executables"
 ```
 
-### Task 18: The `izzy-ds` skill and its playbooks (after Plans 1–2 merge)
+### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, and after Plans 1–2 merge)
 
 **Files:**
-- Create: `skills/izzy-ds/SKILL.md`, `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
+- Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
+- Modify: `skills/izzy-ds/SKILL.md` (replaces Task 5's placeholder)
 - Test: `test/repo/skill.test.ts`
 
 **Interfaces:**
-- Consumes: every command `buildProgram()` registers (Plans 1–3).
+- Consumes: every command and option `buildProgram()` registers (Plans 1–3), which needs Tasks 13–17, 22 and 23 merged; `PROPOSAL_KEYS`, `CLUSTER_KEYS` and `MEMBER_KEYS` (Task 11).
 - Produces: the skill folder. `skillSteps` copies it (Task 5), the npm package ships it (Plan 0 `files`), and `npx skills add` and the plugin find it (Task 19).
 
 - **Frontmatter**, checked against agentskills.io: `name` is 1–64 characters of `[a-z0-9-]` with no `--` and matches the folder, and `description` is 1–1024 characters.
@@ -1789,7 +1939,7 @@ license: MIT
      - Show `.izzy-ds/plan.diff`, including its hooks section, and get approval before `npx izzy-ds apply`.
      - Never run `izzy-ds trust`.
      - Never edit generated files, or `.izzy-ds/{baseline,journal,manifest}.json`.
-     - Use exact versions.
+     - Use exact versions. Run izzy-ds the way the CLI's last printed line names it: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` once installed, `npx izzy-ds@<version> <cmd>` before. The playbooks write `npx izzy-ds <cmd>` for short, which runs the installed copy only when `packageDir` is `.`.
      - Never invent content.
   3. Which playbook to use.
   4. A command table: `init`, `adopt`, `apply`, `sync`, `update`, `migrate`, `doctor`, `remove`, `trust`, `build`, `check` and `attest`.
@@ -1822,7 +1972,7 @@ license: MIT
     - In the home: edit `tokens/` with the reason, then `npx izzy-ds build`, `npx izzy-ds check`, a PR, and the tag `izzy-ds-home@<semver>`.
     - In a consumer: `npx izzy-ds sync --ref izzy-ds-home@<semver>`, apply, `npx izzy-ds check`, and a PR.
   - `migration-wave.md` (spec §9.2 step 5): one file set per PR, then `npx izzy-ds check --update-baseline`. When ready, `npx izzy-ds adopt --level <platform>=strict`.
-- **`reference/proposal.md`** documents `Proposal` field by field, matching Task 11's types.
+- **`reference/proposal.md`** documents `Proposal`, `ProposalCluster` and `ProposalMember` field by field, matching Task 11's types.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1830,7 +1980,7 @@ license: MIT
 - The frontmatter parses and meets the limits above, and `SKILL.md` has fewer than 500 lines.
 - Every `npx izzy-ds <cmd>` in the skill folder names a command that `buildProgram()` registers, and every `--flag` after it on the same line is one of that command's options.
 - No file contains `@latest`.
-- `reference/proposal.md` names every key of `Proposal` and `ProposalCluster`.
+- `reference/proposal.md` names, in backticks, every key in Task 11's `PROPOSAL_KEYS`, `CLUSTER_KEYS` and `MEMBER_KEYS`.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -1894,7 +2044,6 @@ git commit -m "feat(skill): izzy-ds skill with init, adopt, component, token and
 - `hooks/hooks.json` equals `pluginHooksJson()`.
 - There is no `SKILL.md` at the repo root. The skills CLI's root-level locations (`skills/`, `skills/.curated/`, `skills/.experimental/`, `skills/.system/`, `.claude/skills/`, `.agents/skills/`) hold only `skills/izzy-ds/SKILL.md`, so `npx skills add` offers exactly one skill. Example repos under `examples/` are not root locations.
 - There is no `CLAUDE.md` at the repo root. Validate warns on one in a plugin root, which fails `--strict`.
-- Plan 0's hygiene test passes with the new `ci.yml` job.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -1903,10 +2052,12 @@ Expected: FAIL.
 
 - [ ] **Step 3: Write the files and the CI job**
 
-- [ ] **Step 4: Run the tests and the real validator**
+- [ ] **Step 4: Run the tests**
 
-Run: `npx vitest run test/repo && npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict`
-Expected: PASS, and the last line reads `Validation passed`.
+Run: `npx vitest run test/repo`
+Expected: PASS, Plan 0's hygiene test included, which checks the new `ci.yml` job.
+
+The validator itself runs in CI (the `plugin` job), as Global Constraints say. Running it locally is optional: `npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict`, whose last line then reads `Validation passed`.
 
 - [ ] **Step 5: Commit**
 
@@ -1923,6 +2074,7 @@ git commit -m "feat(dist): Claude Code plugin marketplace with impeccable depend
 - Test: `test/repo/release.test.ts`
 
 **Interfaces:**
+- Consumes: `ACTION_PINS` (Task 6), in the test.
 - `scripts/write-native-manifest.mjs [--check]` is plain ESM, repo tooling outside `src/`, and follows the contract Plan 5 Task 4 states:
   - It writes `native-dist/manifest.json` as Plan 0's `NativeManifest`: `{ "version": 1, "files": { "native-dist/<rel>": "sha256:<hex>" } }`, with keys sorted, covering every file under `native-dist/` except the manifest itself.
   - `--check` exits 1 and lists each mismatch.
@@ -2037,7 +2189,8 @@ jobs:
 - The unpack loop, run in a temp dir holding one tar of `native-dist/ios/tool` with mode `0755` (a test input), restores the file with its executable bit (`it.skipIf(process.platform === 'win32')`), and run with no tars it exits 0.
 - No other workflow file contains `id-token` or `npm publish` (spec §9.6: PR workflows never have publish permissions).
 - `write-native-manifest.mjs`, run on a temp dir with two test-input files, writes their sha256s. After one of them changes, `--check` exits 1 and names it.
-- `check-release-version.mjs v0.0.0` exits 0 on the current tree, and `v9.9.9` exits 1.
+- `` check-release-version.mjs v${version} `` exits 0 on the current tree, where `version` is read from `package.json` in the test, and `v9.9.9` exits 1.
+- The checkout and setup-node `uses:` values in `release.yml` and in `ci.yml` equal `ACTION_PINS.checkout.uses` and `ACTION_PINS.setupNode.uses` (Task 6), so a pin bump can't miss a file.
 - The README contains `npx izzy-ds@<package version> init`, no `@latest`, and the sentence `Bun isn't supported in 0.1`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -2067,7 +2220,7 @@ git commit -m "feat(dist): trusted-publishing release workflow and pinned instal
 - Test: `test/lifecycle/hook.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck`, `RunCheckExtras`, `CheckReport` (Plan 2 `src/check/run.ts`, `report.ts`); `verifyTrust`, `pinnedInstallProblem` (Task 17); `IZZY_HOOK_MARKER` (Task 5).
+- Consumes: `runCheck`, `RunCheckExtras`, `CheckReport` (Plan 2 `src/check/run.ts`, `report.ts`); `verifyTrust`, `pinnedInstallProblem` (Task 17); `isIzzyHookEntry` and `cliCommand` (Task 2).
 - Produces:
 
 ```ts
@@ -2090,9 +2243,9 @@ export async function runHook(req: HookRequest, deps: HookDeps): Promise<{ stdou
 - **Flow.** Each check either stops silently or continues to the next:
   1. Keep only `.swift` and `.kt` files. If none are left, print nothing; web files are impeccable's hook.
   2. Walk up from `cwd` to the directory with `.izzy-ds/config.json`, and keep only files inside it (`resolveInside`).
-  3. Under `--source plugin`, when `.claude/settings.json` already has an `IZZY_HOOK_MARKER` entry, print nothing.
-  4. If `pinnedInstallProblem` returns a problem, emit it as a `systemMessage`.
-  5. If `verifyTrust` is not trusted, emit `systemMessage`: `izzy-ds hook suspended: <reasons>. Ask the developer to run npx izzy-ds trust in a terminal.` Nothing else runs.
+  3. Under `--source plugin`, when `.claude/settings.json` already has an entry `isIzzyHookEntry` matches, print nothing.
+  4. If `pinnedInstallProblem` returns a problem, emit it as a `systemMessage` and stop: `verifyTrust` and `runCheck` are not called.
+  5. If `verifyTrust` is not trusted, emit `systemMessage`: `izzy-ds hook suspended: <reasons>. Ask the developer to run <cli> trust in a terminal.`, where `<cli>` is `cliCommand(root, config.packageDir)`. Nothing else runs.
   6. Otherwise call `runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] }, stages: ['source'] }, { readOnly: true })`. `readOnly` keeps the developer's `.izzy-ds/cache/last-report.json`, which `check --accept` reads.
      - Every executable this run can reach has been digested at step 5: the package's native files, and through Plan 0's `trustExecutables` Plan 5's SwiftLint and both of Plan 6's detekt engines. Plan 6's v2 engine runs only for files v1 can't parse.
      - Missing tools, such as an unfetched JAR or no JDK 21 (`compat.json` `java: "21"`), come back as Plan 6's `error` units. The hook shows them in the `systemMessage`.
@@ -2108,11 +2261,13 @@ export async function runHook(req: HookRequest, deps: HookDeps): Promise<{ stdou
 - [ ] **Step 1: Write the failing tests**
 
 The stdin fixtures are test inputs shaped like the verified examples.
-- `editedFiles` returns the Claude `Write` `file_path`, and a Codex patch's added and updated files, not its deleted ones. A Windows `file_path` such as `C:\\repo\\Sources\\A.swift` (a test input) resolves inside a root of `C:\\repo` and reaches `runCheck` as the POSIX `Sources/A.swift`.
+- `editedFiles` returns the Claude `Write` `file_path`, and a Codex patch's added and updated files, not its deleted ones.
+- A Windows `file_path` such as `C:\\repo\\Sources\\A.swift` (a test input) resolves inside a root of `C:\\repo` and reaches `runCheck` as the POSIX `Sources/A.swift`. This case is `it.skipIf(process.platform !== 'win32')`, because elsewhere it is a relative path; the `windows-latest` leg runs it.
 - A `.tsx` edit doesn't call `runCheck` and prints nothing.
 - A `.swift` edit in a trusted repo calls `runCheck` once, with `tier: 'edit'`, `stages: ['source']` and `readOnly: true`. It prints `additionalContext` listing the stub report's finding.
 - In an untrusted repo (a native digest changed after trust, Review Focus 5), `runCheck` isn't called, and `systemMessage` names the changed file.
-- A version range in `package.json` gives the suspended message without calling `runCheck`.
+- A version range in `package.json` gives the pin problem as `systemMessage`, and neither `verifyTrust` nor `runCheck` is called.
+- The suspended message names `<cliCommand(...)> trust`, and no hook output matches `/npx izzy-ds(?!@\d)/`.
 - `--source plugin` with the project hook present prints nothing.
 - A file outside the root is ignored.
 - Every path exits 0. Malformed stdin prints nothing and exits 0.
@@ -2146,7 +2301,7 @@ git commit -m "feat(lifecycle): trusted, pinned, edit-tier hook for Claude Code 
 - Test: `test/lifecycle/doctor.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck`, `CheckReport` (Plan 2); `BASELINE_PATH` (Plan 2 `src/check/baseline.ts`); `loadRegistry`, `homeLayout`, `STANDARD_TOKENS` (Plan 0); Tasks 4, 5, 9, 12 and 17; `requiredStandardNames` (Task 11); `semver` (added in Task 14).
+- Consumes: `runCheck`, `CheckReport` (Plan 2); `BASELINE_PATH` (Plan 2 `src/check/baseline.ts`); `loadRegistry`, `homeLayout`, `requiredStandardTokens`, `ConfigError` (Plan 0); Task 2 (`kitVersion`, `cliCommand`, `loadManifest`, `loadJournal`, `HOOK_HOSTS`, `isIzzyHookEntry`); Tasks 4, 9, 12 and 17; `semver` (added in Task 14); `lifecycleStub` (Task 1, tests).
 - Produces:
 
 ```ts
@@ -2155,30 +2310,36 @@ export interface DoctorItem {
   status: 'ok' | 'problem' | 'info'; message: string;
 }
 export interface Readiness { scope: Scope; level: Level; next: Level | null; ready: boolean; blockers: string[] }
-export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedRan: boolean): Readiness[];
-export async function runDoctor(root: string, opts: { rendered: boolean; offline: boolean }, deps: { runCheck?: typeof runCheck; adapters: readonly Adapter[]; git?: GitRunner }): Promise<DoctorItem[]>;
+export function readiness(config: Config, report: CheckReport, baselineExists: boolean, renderedEvidence: CheckReport | null): Readiness[];
+  // renderedEvidence: a whole-repo report that ran the rendered stage (doctor --rendered passes its own report; Task 23 the last full check)
+export function renderedBlockers(evidence: CheckReport | null, scope: Platform): string[];   // [] when the rendered stage ran cleanly for scope
+export async function runDoctor(root: string, opts: { rendered: boolean; offline: boolean }, deps: { runCheck?: typeof runCheck; adapters: readonly Adapter[]; git?: GitRunner; pkgRoot?: string }): Promise<DoctorItem[]>;
 ```
 
 - `doctor` covers everything in spec §9.5 and is read-only. It makes one `runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['freshness','spec','source', …(rendered ? ['rendered'] : [])] }, { readOnly: true })` call, then reports these areas:
   - **outputs and specs:** units from the freshness and spec stages
-  - **tokens:** each `requiredStandardNames(config.outputs)` name (Plan 0's required `STANDARD_TOKENS`, with `size.target.<p>` only for `p` in `outputs`) that has no token in the registry at `homeLayout(config).registryRoot` is a `problem`: `required standard token <name> is missing from the registry (<purpose>)`. One `ok` item when none is missing. When the registry can't be loaded, the area is skipped; the outputs area reports that.
+  - **tokens:** each of Plan 0's `requiredStandardTokens(config.outputs)` (with `size.target.<p>` only for `p` in `outputs`) that has no token in the registry at `homeLayout(config).registryRoot` is a `problem`: `required standard token <name> is missing from the registry (<purpose>)`. One `ok` item when none is missing. When the registry can't be loaded, the area is skipped; the outputs area reports that.
   - **versions:**
     - the `<p>:compat:<tool>` error units, from Plan 2's `compareTools` step
     - `installedImpeccableVersion` against compat
-    - `manifest.kit` against `kitVersion()`, with the advice `run npx izzy-ds update`
-  - **hooks:** an izzy-ds entry in each `HOOK_HOSTS` file that exists, and impeccable's hook files from its table
+    - `manifest.kit` against `kitVersion()`, with the advice `run <cliCommand(root, packageDir)> update`
+  - **hooks:** an entry `isIzzyHookEntry` matches in each `HOOK_HOSTS` file that exists, and impeccable's hook files from its table
   - **trust:** `verifyTrust`
   - **home:** for a consumer, whether it is behind its home, from `listHomeTags` and `semver`. Skipped with `--offline`.
   - **styling:** each adapter's `scan().unsupported` (spec §7.1a)
   - **readiness:** the rules below
-  - **kit:** locally modified kit files, and a pending journal transaction
+  - **kit:** each `manifest.files` path whose current digest differs from the manifest (`<path> modified locally`), and a pending journal transaction
   - **product:** for home and both, `PRODUCT.md`'s product-facts block against `productFactsBlock(config)` (spec §4.1). A consumer's PRODUCT.md is the home's copy.
   - **ci-only:** each `evaluation.skippedLocally` unit as `info`: `<unit> runs in CI only`
 - **Readiness rules** (spec §9.2 step 5):
   - `observe → baseline` is ready when `BASELINE_PATH` exists, the scope has no `observed` or `newFindings`, and every `not-run` unit is listed in `gaps`.
-  - `baseline → strict` is ready when the scope has no `fail` unit and no `not-run` unit, apart from `skippedLocally` units. Those are listed as `verify in CI`, not as blockers.
-  - Without `--rendered`, strict readiness gets the blocker `rendered checks not run (use --rendered)`.
-- The CLI prints the items, or JSON with `--json`. It returns 0 with no `problem`, 1 with one, and 2 when `runCheck` throws (`ConfigError` or `BaselineError`).
+  - `baseline → strict` is ready when the scope has no `fail` unit and no `not-run` unit, apart from `skippedLocally` units. Those are listed as `verify in CI`, not as blockers. For a platform scope it also needs `renderedBlockers(renderedEvidence, scope)` to be empty, because spec §9.2 step 5 asks for galleries that exist and render.
+  - Blocker texts: `<n> failing unit` (or `units`), and `not-run: <unit>` for each blocking not-run unit. They are de-duplicated, so a unit two rules see is listed once.
+  - **`renderedBlockers(evidence, p)`:**
+    - `evidence` is `null`, its `tier` is `edit`, `evidence.scope.all` is false, or `evidence.stages` lacks `'rendered'`: `['rendered checks not run (run a full izzy-ds check, or doctor --rendered)']`.
+    - Otherwise one `not-run: <unit>` for each result with `scope === p`, `stage === 'rendered'` and outcome `not-run` that isn't in `evidence.evaluation.skippedLocally`. At `strict` every such unit blocks, whatever the scope's `gaps` say.
+  - `doctor` passes `renderedEvidence` = its own report when `--rendered` is set, else `null`.
+- The CLI prints the items, or JSON with `--json`. It returns 0 with no `problem`, 1 with one, and 2 when `runCheck` throws (`ConfigError` or `BaselineError`). No item names an unversioned `npx izzy-ds`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2193,10 +2354,14 @@ On a set-up repo with a stub `runCheck` returning literal `CheckReport`s:
 - a removed izzy-ds hook entry gives a `hooks` problem
 - an untrusted repo gives a `trust` problem
 - a fake `GitRunner` listing `izzy-ds-home@0.2.0`, against a pin of `0.1.0`, gives `home` behind
-- a stub adapter's `unsupported: ['styled-components']` shows under `styling`
+- `lifecycleStub('web', { scan: { unsupported: ['styled-components'] } })` shows `styled-components` under `styling`
 - changing `locales` without updating the product-facts block gives a `product` problem
 - a `skippedLocally` unit gives an `info` item under `ci-only`, does not block strict readiness, and leaves the return code at 0
 - `readiness` passes each rule above, and fails with the named blocker
+- `renderedBlockers`: `null` gives the `rendered checks not run` blocker, and so does a report without the `rendered` stage. A whole-repo report with a `not-run` `web:coverage:Button/disabled` (stage `rendered`) gives `not-run: web:coverage:Button/disabled`, even when `gaps` lists it. The same unit in `evaluation.skippedLocally` gives `[]`.
+- **exit codes:** `doctorCommand` returns 1 when one item is a `problem`, and 2 when the stub `runCheck` throws `new ConfigError('platforms.web.level', 'invalid level')` (a test input)
+- **kit:** a kit file edited after apply gives the `kit` problem `<path> modified locally`, and a pending journal transaction gives a `kit` problem
+- **versions:** a `manifest.kit` of `9.9.8` (a test input) against `kitVersion()` gives a `versions` problem whose advice is `run <cliCommand(...)> update`, matching no `/npx izzy-ds(?!@\d)/`
 - **read-only:** the sha256 of every file in the repo and in the trust dir is identical before and after `runDoctor`, and the stub records `readOnly: true`
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -2222,20 +2387,27 @@ git commit -m "feat(lifecycle): read-only izzy-ds doctor"
 
 **Files:**
 - Create: `src/lifecycle/adopt/baseline.ts`
-- Modify: `src/lifecycle/adopt/levels.ts`, `src/cli/commands/adopt.ts`
+- Modify: `src/lifecycle/adopt/levels.ts`, `src/cli/commands/adopt.ts`, `test/lifecycle/adopt.test.ts` (the old raising refusal, Step 2)
 - Test: `test/lifecycle/baseline.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck` (Plan 2); `withAccepted`, `serializeBaseline`, `BASELINE_PATH` (Plan 2 `src/check/baseline.ts`); `readiness` (Task 22).
+- Consumes: `runCheck`, `CheckReport`, `LAST_REPORT_PATH` (Plan 2 `src/check/run.ts`); `withAccepted`, `serializeBaseline`, `BASELINE_PATH`, `REASON` (Plan 2 `src/check/baseline.ts`); `readiness`, `renderedBlockers` (Task 22); `planLevelChange` (Task 13).
 - Produces:
 
 ```ts
 export async function baselineSnapshot(root: string, reason: string, date: string, run?: typeof runCheck): Promise<string>;
-export async function planAdoptBaseline(root: string, opts: { reason: string; date: string }, deps?: { runCheck?: typeof runCheck }): Promise<Plan>;
+export async function planAdoptBaseline(root: string, opts: { reason: string; date: string }, deps?: { runCheck?: typeof runCheck; pkgRoot?: string }): Promise<Plan>;
+// levels.ts, changed from Task 13: deps gains runCheck
+export async function planLevelChange(root: string, change: { scope: Scope; to: Level; reason: string; date: string }, deps?: { runCheck?: typeof runCheck; pkgRoot?: string }): Promise<Plan>;
 ```
 
-- `planLevelChange` gains `deps.runCheck` and raises a level only when `readiness(...)` marks that scope `ready`. Otherwise it throws `PlanError('invalid')`, listing the blockers.
+- **Raising a level** (spec §7.1, §9.2 step 5). `planLevelChange` raises only:
+  - with a `reason` matching Plan 2's `REASON` (`<who>: <why>`), recorded in the `levelChanges` entry, as for lowering (Task 13). A missing or malformed `--reason` returns 2 before any check runs.
+  - one level at a time, to the scope's `next` level. Anything else throws `PlanError('invalid')`: `raise one level at a time: <scope> is <level>, next is <next>`.
+  - when `readiness(config, report, baselineExists, renderedEvidence)` marks that scope `ready`, with `report` from `deps.runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['freshness','spec','source'] }, { readOnly: true })`. Otherwise it throws `PlanError('invalid')`, listing the blockers.
+  - for a raise to `strict` of a platform, `renderedEvidence` is the last full check report: Plan 2's `LAST_REPORT_PATH` read with `readTextSafe` and `JSON.parse`, or `null` when it is absent or unreadable. So the raise needs a whole-repo `izzy-ds check` that ran the platform's rendered stage with no blocking `not-run` (Task 22's `renderedBlockers`). For other raises it is `null` and unused.
 
+- **SwiftLint severity on a raise.** A raise of the `ios` scope regenerates the kit `.izzy-ds/ios/swiftlint.yml` exactly as Task 13's lowering does (the same helper in `levels.ts`, with the new level): `strict` gives `severity: error`. The regeneration is part of the same plan as the `levelChanges` entry, so a failed readiness gate changes neither. `adopt --baseline` (`observe` → `baseline`) leaves the severity at `warning`, so it plans no ios regeneration beyond what the first install already wrote.
 - **`baselineSnapshot`** calls `runCheck({ root, tier: 'pr', scope: { all: true } }, { readOnly: true })`.
   - If the report has error units, it refuses: `the baseline can't be recorded while checks error: <units>`. Errors are never baselineable, and recording over them would miss findings.
   - Otherwise it returns `serializeBaseline(withAccepted({ version: 1, entries: [] }, report.findings, reason, date))`.
@@ -2249,12 +2421,20 @@ export async function planAdoptBaseline(root: string, opts: { reason: string; da
 - With a stub report holding two fail findings, the plan creates a baseline that Plan 2's `parseBaseline` accepts, with both ids. It moves `core` and `web` from `observe` to `baseline`, with the reason.
 - A report holding an error unit throws.
 - A second run throws.
-- `--level web=strict` throws, listing `1 failing unit`, when the stub report has one `fail` for `web`. With every unit `pass`, it plans the change.
+- `--level web=strict` from `baseline`, with `--reason "Sergey: baseline is empty"` (a test input):
+  - throws, listing `1 failing unit`, when the stub report has one `fail` for `web`
+  - throws, naming `rendered checks not run`, when every unit passes but `LAST_REPORT_PATH` is absent, or holds a report without the `rendered` stage
+  - throws, naming `not-run: web:coverage:Button/disabled`, when `LAST_REPORT_PATH` holds a whole-repo report with that rendered `not-run` unit
+  - plans the change when every unit passes and `LAST_REPORT_PATH` holds a whole-repo report whose `web` rendered units all pass. The `levelChanges` entry is `{ scope: 'web', from: 'baseline', to: 'strict', reason: 'Sergey: baseline is empty', date }`.
+- `--level ios=strict` from `baseline`, with `--reason "Sergey: baseline is empty"` (a test input), a stub report where every `ios` unit passes and a `LAST_REPORT_PATH` whose `ios` rendered units all pass, plans the config `integrate` and a kit `create` of `.izzy-ds/ios/swiftlint.yml` whose `contents` equal `swiftlintConfigYaml('error')` (all seven `severity: error`, none `warning`), replacing the `swiftlintConfigYaml('warning')` copy on disk. This is the raise-to-`strict` severity test; when readiness blocks the raise, no steps are planned and the file is unchanged.
+- `--level web=strict` without `--reason` returns 2 naming `--reason`, and the stub `runCheck` is not called.
+- `--level web=strict` from `observe` throws `raise one level at a time`.
+- `--level web=baseline` from `observe`, with a reason and a baseline file, plans the change when readiness passes, without reading `LAST_REPORT_PATH`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/lifecycle/baseline.test.ts test/lifecycle/adopt.test.ts`
-Expected: FAIL. This step updates the old raising refusal in `adopt.test.ts`.
+Expected: FAIL. This step also updates Task 13's raising test in `adopt.test.ts`: a raise with a reason now reaches the readiness gate instead of the Task 23 message.
 
 - [ ] **Step 3: Implement**
 
@@ -2266,6 +2446,6 @@ Expected: all PASS. The help lists `init`, `adopt`, `apply`, `sync`, `update`, `
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/lifecycle/adopt src/cli test/lifecycle
+git add src/lifecycle/adopt src/cli test/lifecycle/baseline.test.ts test/lifecycle/adopt.test.ts
 git commit -m "feat(lifecycle): record the adopt baseline and gate level raises on readiness"
 ```

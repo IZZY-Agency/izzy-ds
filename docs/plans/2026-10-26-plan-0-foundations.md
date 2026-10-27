@@ -10,11 +10,14 @@
 
 **Spec:** `docs/design/2026-10-26-izzy-ds-design.md`
 
+**Task order:** 1, 2, 3, 5, 4, 6, 7, 8, 9. Task 5 has no dependencies and runs before Task 4, which reads its config file through Task 5's `readTextSafe`. The numbers are kept because other plans cite them (e.g. "Plan 0 Task 5").
+
 ## Global Constraints
 
 - Package name `izzy-ds`, binary `izzy-ds`, `"type": "module"`, `"engines": { "node": ">=22.20" }`, licence MIT.
-- Dependency versions are pinned exactly (no `^`/`~`) in `package.json`.
-- Every file write in `src/` goes through `src/core/safe-fs.ts` (spec §9.6). No `fs.writeFile` elsewhere.
+- Dependency versions are pinned exactly (no `^`/`~`) in `package.json`. Task 2's hygiene test enforces it.
+- Every file write in `src/` goes through `src/core/safe-fs.ts` (spec §9.6). No `fs.writeFile` elsewhere. Task 2's hygiene test enforces it; the only exceptions are the entries of its `WRITE_ALLOWLIST`, each with a reason.
+- Error classes are constructed only with the signatures in their task's Interfaces, and each sets `name` to its class name.
 - Every path stored in a finding, baseline, journal or report is repo-relative POSIX (`a/b.css`), never absolute, never `\`.
 - Token names match `^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$` (spec §9.6).
 - Exit codes for any command: `0` ok, `1` blocking findings or disallowed `not-run`, `2` error (infrastructure, config, tool mismatch).
@@ -26,8 +29,8 @@
 ## Review Focus
 
 1. **Paths that escape the repo** (`../x`, `/etc/x`, a directory symlink pointing outside, a symlinked target file). A reasonable person expects a clear refusal, never a write outside the repo. Tests: Task 5.
-2. **Baselines produced on macOS and compared on Linux CI.** People expect the same finding to match on both. Tests: Task 5 (`toRepoPath` always POSIX) and Task 3 (finding paths).
-3. **A malformed or hand-edited `.izzy-ds/config.json`** (bad JSON, unknown key, a wrong level). People expect one readable error naming the field, and exit code 2, not a stack trace. Tests: Task 4.
+2. **Baselines produced on macOS and compared on Linux CI.** People expect the same finding to match on both. Tests: Task 5 (`toRepoPath` always POSIX, also through a symlinked root and with `path.win32`; `isRepoPath` rejects every non-repo-relative form). Later plans call `isRepoPath` wherever they store a path.
+3. **A malformed or hand-edited `.izzy-ds/config.json`** (bad JSON, unknown key, a wrong level). People expect one readable error naming the field, and exit code 2, not a stack trace. Tests: Task 4 (the field named) and Task 1 (exit code 2, no stack trace).
 4. **Token names or values with quotes, backslashes, newlines, `*/`, `${`, or non-ASCII reaching generated code.** People expect the generated code to compile and mean the same value. Tests: Task 6.
 5. **No platform detected, or an adapter that returns no results.** People expect `not-run`, never a silent green. Tests: Task 3.
 
@@ -38,13 +41,14 @@
 **Files:**
 - Create: `package.json`, `tsconfig.json`, `tsdown.config.ts`, `vitest.config.ts`, `.gitignore`, `.nvmrc`
 - Create: `src/cli/program.ts`, `src/cli/index.ts`
-- Test: `test/cli/version.test.ts`
+- Test: `test/cli/version.test.ts`, `test/cli/exit-code.test.ts`
 
 **Interfaces:**
-- Produces: `buildProgram(): Command` from `src/cli/program.ts`. Later plans register their sub-commands by adding a file `src/cli/commands/<name>.ts` that exports `register(program: Command): void` and a line in `program.ts` calling it.
-- Produces: npm scripts `build`, `typecheck` (`tsc --noEmit`), `test` (`vitest run`).
+- Produces: `buildProgram(): Command` from `src/cli/program.ts`, with `exitOverride()` already applied. Later plans register their sub-commands by adding a file `src/cli/commands/<name>.ts` that exports `register(program: Command): void` and a line in `program.ts` calling it.
+- Produces: npm scripts `build` (`tsdown`), `typecheck` (`tsc --noEmit`), `test` (`vitest run`).
+- Produces: the CLI exit-code contract. Any error that reaches `src/cli/index.ts` ends the process with exit code `2` and one `error: <message>` line on stderr, never a stack trace. Commands that want `1` set `process.exitCode = 1` themselves.
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Write the failing tests**
 
 ```ts
 // test/cli/version.test.ts
@@ -55,19 +59,22 @@ import pkg from '../../package.json' with { type: 'json' };
 describe('cli', () => {
   it('prints the package version', async () => {
     let out = '';
-    const program = buildProgram()
-      .exitOverride()
-      .configureOutput({ writeOut: (s) => (out += s) });
-    await expect(program.parseAsync(['node', 'izzy-ds', '--version'])).rejects.toMatchObject({ code: 'commander.version' });
+    const program = buildProgram().configureOutput({ writeOut: (s) => (out += s) });   // no exitOverride() here: buildProgram applies it
+    await expect(program.parseAsync(['node', 'izzy-ds', '--version'])).rejects.toMatchObject({ code: 'commander.version', exitCode: 0 });
     expect(out.trim()).toBe(pkg.version);
   });
 });
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+`test/cli/exit-code.test.ts` spawns the built CLI. Its `beforeAll` (timeout 60 000 ms) calls `build()` from `tsdown`, which loads `tsdown.config.ts`, so the test needs no `npm` on PATH and runs on Windows too. Then, with `spawnSync(process.execPath, ['dist/cli/index.js', ...args], { encoding: 'utf8' })`:
 
-Run: `npx vitest run test/cli/version.test.ts`
-Expected: FAIL, cannot resolve `src/cli/program.js`.
+- `exits 2 with one readable line on an unknown option`: args `['--no-such-option']` → `status === 2`; `stderr` contains `unknown option '--no-such-option'`; `stderr` does not match `/^\s+at /m` (no stack frame).
+- `exits 0 for --version and --help`: args `['--version']` → `status === 0` and `stdout === '0.0.0\n'`; args `['--help']` → `status === 0`.
+
+- [ ] **Step 2: Run them to verify they fail**
+
+Run: `npx vitest run test/cli`
+Expected: FAIL, cannot resolve `src/cli/program.js`, and the build in `beforeAll` fails (no `src/cli/index.ts`).
 
 - [ ] **Step 3: Implement the scaffold**
 
@@ -75,17 +82,21 @@ Expected: FAIL, cannot resolve `src/cli/program.js`.
   - `name` `izzy-ds`, `version` `0.0.0`, `type` `module`, `bin` `{ "izzy-ds": "dist/cli/index.js" }`, `files` `["dist", "skills", "templates", "native-dist", "compat.json"]`, `engines.node` `>=22.20`, `license` `MIT`.
   - Dependencies pinned exactly: commander 15.0.0, zod 4.6.7, yaml 2.9.1.
   - Dev dependencies pinned exactly: typescript 7.0.2, tsdown 0.23.2, vitest 5.0.5, @types/node 26.6.5.
+  - `scripts`: `build` `tsdown`, `typecheck` `tsc --noEmit`, `test` `vitest run`.
 - `tsconfig.json`: `strict`, `module`/`moduleResolution` `nodenext`, `target` `es2024`, `noEmit`, `resolveJsonModule`, `verbatimModuleSyntax`.
 - `tsdown.config.ts`: entry `src/cli/index.ts`, format `esm`, platform `node`, `dts: false`, out `dist/cli`.
-- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`.
-- `src/cli/index.ts`: `#!/usr/bin/env node`, then `await buildProgram().parseAsync(process.argv)`.
+- `vitest.config.ts`: `test.include` `['test/**/*.test.ts']`, `test.environment` `'node'`.
+- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`, and calls `exitOverride()` so commander throws a `CommanderError` instead of calling `process.exit`.
+- `src/cli/index.ts`: `#!/usr/bin/env node`, then `await buildProgram().parseAsync(process.argv)` inside `try`/`catch`:
+  - A `CommanderError` has already printed its own message. Its `exitCode` `0` (`--help`, `--version`) stays `0`; any other value becomes `process.exitCode = 2`.
+  - Any other error prints `error: <message>` to stderr, with no stack, and sets `process.exitCode = 2`.
 - `.nvmrc`: `24`.
-- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`), so the example's generated `examples/izzy/dist/**` is committed, as the freshness check requires. Caches and native build output are ignored everywhere, including under `examples/izzy/`.
+- `.gitignore`: `node_modules`, `/dist`, `/native-dist`, `coverage`, `**/.izzy-ds/cache/`, `native/**/build/`, `examples/**/build/`, `.izzy-ds/**/build/`, `**/.gradle/`, `**/DerivedData/`, `**/.astro/`, `examples/izzy/web/dist/`. The `dist` entries are anchored to the repo root (`/dist`), so the example's generated `examples/izzy/dist/**` is committed, as the freshness check requires. Caches (`.izzy-ds/cache`, `.gradle`, `DerivedData`, `.astro`) are ignored everywhere, including under `examples/izzy/`. Native `build/` output is ignored only under `native/`, `examples/` and `.izzy-ds/`: a bare `**/build/` would also ignore the source folders `src/build/` and `test/build/`.
 
 - [ ] **Step 4: Run the tests and the type check**
 
 Run: `npm install && npx vitest run && npx tsc --noEmit && npm run build && node dist/cli/index.js --version`
-Expected: tests PASS, no type errors, last command prints `0.0.0`.
+Expected: tests PASS (3 tests), no type errors, last command prints `0.0.0`.
 
 - [ ] **Step 5: Commit**
 
@@ -102,36 +113,94 @@ git commit -m "feat: scaffold izzy-ds package and CLI entry"
 
 **Interfaces:**
 - Produces: `.github/workflows/ci.yml`, which later plans extend with jobs (iOS, Android). Every job they add must satisfy this task's test.
+- Produces: `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`, the only exception to "every file write goes through `src/core/safe-fs.ts`". Each entry is a repo-relative path followed by a comment giving the reason. Later plans add their per-user writes outside the repo there (e.g. the trust store, the tools cache), one line each.
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
 // test/repo/hygiene.test.ts
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const wf = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
-const uses = JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? [];
+const raw = readFileSync('.github/workflows/ci.yml', 'utf8');
+const wf = parse(raw);
+const jobs = Object.values<any>(wf.jobs);
+const isLocal = (u: string) => u.startsWith('./');
+const uses = (JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? []).map((u) => u.slice(8, -1)).filter((u) => !isLocal(u));
+
+// Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
+const WRITE_ALLOWLIST = [
+  'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
+];
+const WRITE_APIS = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink'];
+const FS_IMPORT = /import\s+([^;]+?)\s+from\s+['"](?:node:)?fs(?:\/promises)?['"]/g;
+
+// True when the source imports a write API (with or without the `Sync` suffix) from node:fs or node:fs/promises,
+// by name, or through a namespace/default binding (or `promises`) that is then used as `<binding>.<api>`.
+function importsWriteApi(src: string): boolean {
+  const isWrite = (name: string) => WRITE_APIS.includes(name.replace(/Sync$/, ''));
+  for (const [, clause] of src.matchAll(FS_IMPORT)) {
+    const bindings: string[] = [];
+    const named = clause.match(/\{([^}]*)\}/);
+    for (const part of named ? named[1].split(',') : []) {
+      const [imported, local = imported] = part.trim().split(/\s+as\s+/);
+      if (imported && isWrite(imported)) return true;
+      if (imported === 'promises') bindings.push(local);
+    }
+    const ns = clause.replace(/\{[^}]*\}/, '').match(/(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)/);
+    if (ns) bindings.push(ns[1]);
+    for (const b of bindings)
+      for (const m of src.matchAll(new RegExp(`\\b${b.replace('$', '\\$')}\\.(?:promises\\.)?([A-Za-z]+)`, 'g')))
+        if (isWrite(m[1])) return true;
+  }
+  return false;
+}
+
+const CREDITED = ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'Google Labs', 'DESIGN.md', 'W3C Design Tokens Community Group',
+  'Design Tokens Format Module 2025.10', 'Design Tokens Resolver Module 2025.10', 'Style Dictionary', 'Buoy', 'VoltAgent',
+  'awesome-design-md', 'Open Design', 'Apache-2.0'];
 
 describe('repo hygiene', () => {
-  it('pins every action to a full commit SHA', () => {
+  it('pins every action to a full commit SHA, with the tag in a trailing comment', () => {
     expect(uses.length).toBeGreaterThan(0);
-    for (const u of uses) expect(u).toMatch(/@[0-9a-f]{40}"$/);
+    for (const u of uses) expect(u).toMatch(/@[0-9a-f]{40}$/);
+    for (const line of raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l) && !/uses:\s*\.\//.test(l)))
+      expect(line).toMatch(/uses: \S+@[0-9a-f]{40} # \S+/);
   });
   it('runs PR checks read-only, on pull_request only', () => {
+    expect(Object.keys(wf.on)).toContain('pull_request');
     expect(Object.keys(wf.on)).not.toContain('pull_request_target');
     expect(wf.permissions).toEqual({ contents: 'read' });
+    for (const job of jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
   });
   it('never persists checkout credentials', () => {
-    for (const job of Object.values<any>(wf.jobs))
-      for (const step of job.steps)
+    for (const job of jobs)
+      for (const step of job.steps ?? [])   // a reusable-workflow job has no steps
         if (String(step.uses ?? '').startsWith('actions/checkout@')) expect(step.with?.['persist-credentials']).toBe(false);
   });
-  it('credits every project named in the spec', () => {
-    const credits = readFileSync('CREDITS.md', 'utf8');
-    for (const name of ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'DESIGN.md', 'Design Tokens Format Module 2025.10', 'Design Tokens Resolver Module 2025.10', 'Style Dictionary', 'Buoy', 'awesome-design-md', 'Open Design'])
-      expect(credits).toContain(name);
+  it('pins every package.json dependency exactly', () => {
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+    for (const deps of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies])
+      for (const [name, v] of Object.entries<string>(deps ?? {})) expect(`${name}@${v}`).not.toMatch(/@[\^~]/);
+  });
+  it('imports node:fs write APIs only in allowlisted files', () => {
+    // test inputs for the scanner itself
+    expect(importsWriteApi("import { writeFile } from 'node:fs/promises';")).toBe(true);
+    expect(importsWriteApi("import { mkdirSync as m } from 'node:fs';")).toBe(true);
+    expect(importsWriteApi("import * as fs from 'node:fs';\nfs.renameSync(a, b);")).toBe(true);
+    expect(importsWriteApi("import { promises as p } from 'node:fs';\np.rm(a);")).toBe(true);
+    expect(importsWriteApi("import { readFile, lstat } from 'node:fs/promises';")).toBe(false);
+    const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts'))
+      .map((f) => `src/${f.split('\\').join('/')}`);
+    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8')))).toEqual([]);
+  });
+  it('credits every project named in the spec, in CREDITS.md and the README', () => {
+    for (const file of ['CREDITS.md', 'README.md']) {
+      const text = readFileSync(file, 'utf8');
+      for (const name of CREDITED) expect(text, `${file}: ${name}`).toContain(name);
+    }
   });
   it('is MIT licensed to IZZY Agency', () => {
     expect(readFileSync('LICENSE', 'utf8')).toMatch(/MIT License[\s\S]*Copyright \(c\) 2026 IZZY Agency/);
@@ -147,7 +216,7 @@ Expected: FAIL, files not found.
 - [ ] **Step 3: Write the files**
 
 - `LICENSE`: the standard MIT text, `Copyright (c) 2026 IZZY Agency`.
-- `CREDITS.md`: spec §13's list, each item with its link and licence:
+- `CREDITS.md`: spec §13's list, each item with its link and licence. For every item, open the project's own page and record its URL. Record only URLs you actually opened; the three URLs below are starting points to confirm the same way.
   - Hardik Pandya, *Expose your design system to LLMs*, https://hvpandya.com/llm-design-systems
   - impeccable by Paul Bakaus, Apache-2.0, https://github.com/pbakaus/impeccable, including the credit to ehmo's MIT `platform-design-skills`
   - Google Labs DESIGN.md, Apache-2.0, https://github.com/google-labs-code/design.md
@@ -155,16 +224,16 @@ Expected: FAIL, files not found.
   - Style Dictionary contributors, Apache-2.0
   - Prior art: Buoy, VoltAgent/awesome-design-md, Open Design (nexu-io)
   - A closing line: third-party names describe compatibility only and imply no endorsement.
-- `README.md`: the one-paragraph tagline from spec §0 (a kit for *your own* design system), a "Status: pre-release, not yet published" line, and links to the design doc and `CREDITS.md`. Don't add install instructions until Plan 3 ships `init`.
+- `README.md`: the opening paragraph of the spec (the untitled paragraph under the title, starting "izzy-ds is an open-source kit"), a "Status: pre-release, not yet published" line, links to the design doc and `CREDITS.md`, and a "Credits" section with the same list as `CREDITS.md` (spec §13: "`CREDITS.md` and the README credit"). Don't add install instructions until Plan 3 ships `init`.
 - `.github/workflows/ci.yml`:
   - Triggers: `pull_request`, and `push` to `main`. Top-level `permissions: contents: read`.
   - One job, `node`, on `ubuntu-latest`. Steps: checkout (`persist-credentials: false`), setup-node with `node-version-file: .nvmrc` and `cache: npm`, then `npm ci`, `npm run typecheck`, `npm test`, `npm run build`.
-  - Pin `actions/checkout` v7.0.1 and `actions/setup-node` v7.1.0 to their commit SHAs. Look them up with `gh api repos/actions/checkout/git/ref/tags/v7.0.1 --jq .object.sha`, dereferencing annotated tags, and put the tag in a trailing comment.
+  - Pin `actions/checkout` v7.0.1 and `actions/setup-node` v7.1.0 to their commit SHAs, looked up with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` (e.g. `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha`; the commits endpoint resolves annotated tags to the commit). Write each as `uses: <owner>/<repo>@<sha> # <tag>`.
 
 - [ ] **Step 4: Run the tests**
 
 Run: `npx vitest run test/repo/hygiene.test.ts`
-Expected: PASS.
+Expected: PASS (7 tests).
 
 - [ ] **Step 5: Commit**
 
@@ -207,7 +276,7 @@ export interface Finding {
   suppression?: { marker: string; reason?: string };   // an inline suppression was observed here
 }
 export interface CheckUnitResult {
-  unit: string;                       // stable id, e.g. 'web:source:src/a.css' or 'ios:rendered:Button/disabled@dark-rtl-largest'
+  unit: string;                       // stable id, e.g. 'web:source:src/a.css' or 'ios:rendered:Button/disabled@izzy,dark,rtl,largest,en' (format: Task 8)
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
@@ -219,7 +288,7 @@ export interface Gap { unit: string; reason: string }
 export interface ScopePolicy { level: Level; gaps: Gap[] }
 export interface Evaluation {
   exitCode: 0 | 1 | 2;
-  newFindings: Finding[];             // failing findings not covered by the baseline
+  newFindings: Finding[];             // failing findings not covered by the baseline, outside 'observe' scopes
   blockingNotRun: CheckUnitResult[];
   errors: CheckUnitResult[];
   observed: Finding[];                // new findings in 'observe' scopes (reported, not blocking)
@@ -235,17 +304,19 @@ export interface Evaluation {
 `test/core/outcomes.test.ts`, one `it` per rule:
 
 - `error in any scope → exitCode 2, even at observe`
-- `new fail at observe → exitCode 0 and listed in observed`
+- `new fail at observe → exitCode 0, listed in observed, newFindings []`
 - `new fail at baseline → exitCode 1`
 - `baselined fail at strict → exitCode 0`
 - `not-run at observe → exitCode 0`
 - `not-run at baseline listed in gaps → exitCode 0`
 - `not-run at baseline not in gaps → exitCode 1 and listed in blockingNotRun`
+- `a gap covers only its exact unit`: gap `{ unit: 'web:source', reason: 'r' }` and a not-run unit `'web:source:src/a.css'` at baseline → exitCode 1
 - `not-run at strict even if listed in gaps → exitCode 1`
-- `scope missing from policies → treated as strict`
-- `empty results for a scope present in policies → one synthetic not-run unit '<scope>:none' is evaluated` (Review Focus 5)
+- `scope missing from policies → treated as strict`: a new fail in scope `ios` with policies `{ web: { level: 'strict', gaps: [] } }` → exitCode 1 and the finding is in newFindings
+- `empty results for a scope present in policies → one synthetic not-run unit '<scope>:none'` (Review Focus 5): policies `{ web: strict }`, results `[]` → exitCode 1 and `blockingNotRun[0].unit === 'web:none'`; the same with `web` at observe → exitCode 0
 - `error wins over fail when both present → exitCode 2`
-- `not-run with requires 'ci-environment' at strict, env.ci false → exitCode 0 and listed in skippedLocally`
+- `fail with no findings at baseline → exitCode 1, newFindings []`
+- `not-run with requires 'ci-environment', env.ci false → exitCode 0 and listed in skippedLocally`, both at baseline (not in gaps) and at strict
 - `not-run with requires 'ci-environment' at strict, env.ci true → exitCode 1`
 - `isCI: 'true', '1' and 'yes' → true; unset, '', '0', 'false' and 'FALSE' → false`
 
@@ -260,11 +331,15 @@ Expected: FAIL, module not found.
 
 - Precedence: any `error` → 2; else any blocking `fail` or blocking `not-run` → 1; else 0.
 - A scope with a policy but no results gets one synthetic `{ unit: '<scope>:none', outcome: 'not-run', detail: 'no results' }`.
+- `newFindings` excludes observe-scope findings; those go to `observed` only.
+- A gap matches a unit by exact `unit` string.
+- A not-run unit with `requires: 'ci-environment'` while `env.ci === false` goes to `skippedLocally` at every level and never blocks. With `env.ci === true` the normal level rules apply.
+- A `fail` with no findings counts as one blocking item at baseline and strict (nothing in it can be baselined).
 
 - [ ] **Step 4: Run them to verify they pass**
 
 Run: `npx vitest run test/core/outcomes.test.ts`
-Expected: PASS (14 tests).
+Expected: PASS (16 tests).
 
 - [ ] **Step 5: Commit**
 
@@ -277,10 +352,10 @@ git commit -m "feat(core): add finding types and outcome evaluation"
 
 **Files:**
 - Create: `src/core/config.ts`
-- Test: `test/core/config.test.ts`, fixtures in `test/fixtures/config/`
+- Test: `test/core/config.test.ts`
 
 **Interfaces:**
-- Consumes: `Level`, `Gap`, `Platform` from Task 3.
+- Consumes: `Level`, `Gap`, `Platform`, `Scope`, `ScopePolicy` from Task 3; `readTextSafe` from Task 5 (Task 5 runs first, see Task order).
 - Produces:
 
 ```ts
@@ -293,9 +368,9 @@ export interface PlatformConfig {
   components: string[];               // globs of shared component files that must each have a spec (spec §6.4); default []
   galleries: string[];                // globs of state-gallery and fixture files; '<component>' stands for a spec name; default []
   translations: string[];             // globs of translation files, a global input of the dependency graph (§7.1); default []
-  options: unknown;                   // validated by the platform adapter's optionsSchema
+  options?: unknown;                  // validated by the platform adapter's optionsSchema; absent when not given
 }
-export interface HomePin { url: string; ref: string; commit: string; digest: string }
+export interface HomePin { url: string; ref: string; commit: string; digest: string }   // rules in Step 3
 export interface Config {
   version: 1;
   role: 'home' | 'consumer' | 'both';
@@ -312,33 +387,47 @@ export interface Config {
                                       // each adapter's outputOptionsSchema; default {}
   packageDir: string;                 // repo-relative dir holding package.json, the lockfile and node_modules/izzy-ds; default '.'
   globalStyles: string[];             // globs; part of the dependency graph's global inputs
-  home?: HomePin;                     // required when role === 'consumer'
+  home?: HomePin;                     // required when role === 'consumer'; rejected for 'home' and 'both'
   levelChanges: LevelChange[];
 }
-export class ConfigError extends Error { readonly field: string }  // message names the field path
+export class ConfigError extends Error {           // name = 'ConfigError'; message names the field path
+  constructor(field: string, message: string);
+  readonly field: string;
+}
 export function parseConfig(json: string): Config;   // throws ConfigError
-export function loadConfig(root: string): Promise<Config>;  // reads CONFIG_PATH via safe-fs readTextSafe; throws ConfigError
+export function loadConfig(root: string): Promise<Config>;  // reads CONFIG_PATH via readTextSafe(root, CONFIG_PATH); throws ConfigError
 export function policiesOf(config: Config): Partial<Record<Scope, ScopePolicy>>;
 ```
 
+- **Defaults:** `platforms` `{}`, `outputs` `[]`, `outputOptions` `{}`, `packageDir` `'.'`, `globalStyles` `[]`, `levelChanges` `[]`, `core.gaps` `[]`; in each platform `gaps`, `source`, `generated`, `components`, `galleries`, `translations` `[]`, and `options` absent. Every other field is required: `version`, `role`, `prefix`, `sourceLocale`, `locales`, `a11yLevel`, `core.level`, `platforms.<p>.level` (and `home` for a consumer).
+
 - [ ] **Step 1: Write the failing tests**
 
-- `parses a minimal valid home config`: role `both`, prefix `izzy`, `sourceLocale` `en`, `locales` `['en','fr']`, `a11yLevel` `AA`, `core` strict. Expect a deep-equal `Config`.
-- `rejects malformed JSON with field '(root)'`.
-- `rejects an unknown top-level key, naming it`, e.g. `{ ..., "lvl": 1 }` → `ConfigError.field === 'lvl'`.
+Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError'` and the exact `err.field` given. Inputs that aren't real (example URLs, odd paths) are labelled `// test input`.
+
+- `parses a minimal valid home config`: input `{"version":1,"role":"both","prefix":"izzy","sourceLocale":"en","locales":["en","fr"],"a11yLevel":"AA","core":{"level":"strict"}}` deep-equals `{ version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en', 'fr'], a11yLevel: 'AA', core: { level: 'strict', gaps: [] }, platforms: {}, outputs: [], outputOptions: {}, packageDir: '.', globalStyles: [], levelChanges: [] }` (no `home` key).
+- `fills platform defaults`: the minimal config plus `"platforms":{"web":{"level":"baseline"}},"outputs":["web"]` gives `platforms.web` deep-equal to `{ level: 'baseline', gaps: [], source: [], generated: [], components: [], galleries: [], translations: [] }` (no `options` key).
+- `rejects malformed JSON with field '(root)'`, and a non-object root (`[]`) with field `(root)`.
+- `rejects an unknown top-level key, naming it`: the minimal config plus `"lvl": 1` → field `lvl`.
+- `rejects an unknown nested key, naming its full path`: `platforms.web` with an extra `"lvl": 1` → field `platforms.web.lvl`.
 - `rejects a level outside observe|baseline|strict, naming platforms.web.level`.
 - `requires home when role is consumer`, with field `home`.
-- `rejects home.commit that isn't 40 hex` and `home.digest that isn't sha256:<64 hex>`.
-- `rejects home.url that is http:// or file://`. Only `https://` or a relative path (no `..` segments) is allowed.
-- `requires sourceLocale to be in locales`.
-- `omitting components, galleries and translations parses to []`.
-- `rejects the globs '../x/**', '/abs/**' and 'a\\b', naming platforms.web.components.0`. Globs are relative, with no leading `/`, no `\` and no `..` segment.
-- `accepts '<component>' in galleries and rejects it in components and translations`.
+- `rejects home when role is home or both`, with field `home`.
+- `rejects home.commit that isn't 40 hex` (field `home.commit`) and `home.digest that isn't sha256:<64 hex>` (field `home.digest`).
+- `accepts home.url https:// or a local path`: `https://example.com/home.git`, `../home`, `/srv/home`, `home` all parse.
+- `rejects other home.url forms`, field `home.url`: `http://example.com/home.git`, `file:///srv/home`, `ssh://git@example.com/home.git`, `git@example.com:home.git`, `-uhttps://example.com`, `--upload-pack=x`.
+- `checks home.ref`: `izzy-ds-home@1.2.0`, `main` and `release/1.x` parse; `-x`, `.x`, `a b` and `a;b` are rejected with field `home.ref`.
+- `requires sourceLocale to be in locales`, with field `locales`.
+- `rejects locales that Intl.getCanonicalLocales rejects`: `sourceLocale` `en_US` → field `sourceLocale`; `locales` `['en', 'x y']` → field `locales.1`.
+- `rejects a glob that escapes or isn't POSIX, in every glob field` (one table test): for each field `platforms.web.source`, `platforms.web.generated`, `platforms.web.components`, `platforms.web.galleries`, `platforms.web.translations` and `globalStyles`, and each glob `'../x/**'`, `'/abs/**'` and `'a\\b'`, a config with that one glob in that field is rejected with field `<field>.0`.
+- `accepts '<component>' in galleries and rejects it in components and translations` (fields `platforms.web.components.0`, `platforms.web.translations.0`).
 - `requires outputs to include every platform in platforms when role is home or both`, with field `outputs`.
 - `requires outputs to be empty when role is consumer`, with field `outputs`.
-- `defaults outputOptions to {} and packageDir to '.'`; `rejects packageDir '../x' and '/abs'`, naming `packageDir`.
-- `rejects prefix 'Izzy-1'`.
-- `policiesOf maps core and each platform to {level, gaps}`.
+- `rejects packageDir '../x' and '/abs'`, naming `packageDir`.
+- `rejects prefix 'Izzy-1'`, field `prefix`.
+- `checks levelChanges dates`: `2026-10-27` parses; `2026-13-01`, `2026-02-30` and `27/10/2026` are rejected with field `levelChanges.0.date`.
+- `policiesOf maps core and each platform to {level, gaps}`: core strict and `platforms.web` at baseline with gap `{ unit: 'web:rendered', reason: 'r' }` give exactly `{ core: { level: 'strict', gaps: [] }, web: { level: 'baseline', gaps: [{ unit: 'web:rendered', reason: 'r' }] } }`.
+- `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError` and field `(file)`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -348,8 +437,13 @@ Expected: FAIL.
 - [ ] **Step 3: Implement with zod**
 
 - Use zod `strictObject`, so unknown keys fail.
-- Map the first zod issue's `path.join('.')` to `ConfigError.field`; use `(root)` for JSON parse errors.
+- `ConfigError.field` is the first zod issue's `path.join('.')`. For an `unrecognized_keys` issue it is `[...path, keys[0]].join('.')`. An empty field becomes `(root)`, and so does a JSON parse error.
+- `loadConfig` maps a missing file (`ENOENT` from `readTextSafe`) to `ConfigError('(file)', …)`; other read errors propagate unchanged.
 - `options` is `z.unknown()`.
+- `sourceLocale` and each `locales` entry are BCP 47, meaning `Intl.getCanonicalLocales(value)` does not throw.
+- `home.url` is accepted when it starts with `https://`, or when it is a local path, absolute or relative. A local path contains no `://`, is not of the scp form `user@host:path` (e.g. `git@…`), and `..` is allowed because the kit only reads from it. Any value starting with `-` is rejected (it would reach git as an option).
+- `home.ref` matches `^[A-Za-z0-9][A-Za-z0-9._/@-]*$`.
+- `levelChanges[].date` is a real calendar date written `YYYY-MM-DD`.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -359,7 +453,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/core/config.ts test/core/config.test.ts test/fixtures/config
+git add src/core/config.ts test/core/config.test.ts
 git commit -m "feat(core): add config schema and loader"
 ```
 
@@ -373,24 +467,36 @@ git commit -m "feat(core): add config schema and loader"
 - Produces:
 
 ```ts
-export class UnsafePathError extends Error { readonly path: string }
-export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError
-export function readTextSafe(root: string, rel: string): Promise<string>;
+import path from 'node:path';
+export class UnsafePathError extends Error {           // name = 'UnsafePathError'; default message names the path
+  constructor(path: string, message?: string);
+  readonly path: string;
+}
+export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError; '.' → the real root
+export function readTextSafe(root: string, rel: string): Promise<string>;       // UTF-8; same containment; a missing file rejects with the raw ENOENT error
 export function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void>;
 export function removeFileSafe(root: string, rel: string): Promise<void>;          // same containment and symlink rules; missing file is not an error
-export function toRepoPath(root: string, abs: string): string;                  // POSIX, no leading './'
+export function toRepoPath(root: string, abs: string, pathImpl: path.PlatformPath = path): string;   // result always satisfies isRepoPath, else UnsafePathError
+export function isRepoPath(p: string): boolean;                                  // repo-relative POSIX: the only form stored in findings, baselines, journals, reports
 export function sha256(data: string | Uint8Array): string;                      // 'sha256:<64 hex>'
 ```
 
-- [ ] **Step 1: Write the failing tests** (each test makes its own temp dir under `os.tmpdir()` and removes it in `afterEach`)
+- [ ] **Step 1: Write the failing tests** (each test makes its own temp dir under `os.tmpdir()` and removes it in `afterEach`; tests that create symlinks use `it.skipIf(process.platform === 'win32')`, because creating symlinks needs elevated rights there)
 
-- `rejects '../outside.txt'`, `rejects '/etc/hosts'`, `rejects 'a/../../x'`
-- `rejects a path through a directory symlink that points outside root` (`it.skipIf(process.platform === 'win32')`: creating symlinks needs elevated rights there)
-- `refuses to write when the target file is a symlink, even one pointing inside root` (same `skipIf`)
+- `rejects '../outside.txt'`, `rejects '/etc/hosts'`, `rejects 'a/../../x'`, each with `UnsafePathError` whose `name === 'UnsafePathError'` and whose `path` is the given `rel`
+- `resolveInside(root, '.') returns the real root` (equals `fs.realpathSync(root)`)
+- `rejects a path through a directory symlink that points outside root` (symlink)
+- `refuses to write when the target file is a symlink, even one pointing inside root` (symlink)
 - `creates missing parent directories inside root`
-- `removeFileSafe refuses '../x' and symlinks, and succeeds silently on a missing file` (the symlink case uses the same `skipIf`)
-- `write is atomic: a pre-existing file is replaced via temp file + rename`. Assert that no `*.izzy-tmp-*` file is left behind.
-- `toRepoPath returns POSIX separators` (feed it `path.join(root, 'a', 'b.css')`; expect `a/b.css`)
+- `readTextSafe reads a plain file inside root`; `refuses a symlink pointing outside root` with `UnsafePathError` (symlink); `rejects a missing file with code 'ENOENT'` (the raw error, not wrapped)
+- `removeFileSafe refuses '../x' and symlinks, and succeeds silently on a missing file` (the symlink case is skipped on win32)
+- `write replaces a pre-existing file via temp file + rename`: the content is the new data, and no `*.izzy-tmp-*` file is left in the directory
+- `write cleans up its temp file when the rename fails`: target `t` is an existing directory; `writeFileSafe(root, 't', 'x')` rejects, and no `*.izzy-tmp-*` file is left in `root`
+- `toRepoPath(root, path.join(root, 'a', 'b.css'))` === `'a/b.css'`
+- `toRepoPath with path.win32`: `toRepoPath('C:\\r', 'C:\\r\\a\\b.css', path.win32)` === `'a/b.css'`
+- `toRepoPath through a symlinked root` (symlink): with `link` → `real`, `toRepoPath(link, await resolveInside(link, 'a/b.css'))` === `'a/b.css'` (the file need not exist)
+- `toRepoPath refuses a path outside root`: `toRepoPath(root, path.join(root, '..', 'x'))` and `toRepoPath('C:\\r', 'D:\\x', path.win32)` throw `UnsafePathError`
+- `isRepoPath`: true for `'a/b.css'` and `'.izzy-ds/config.json'`; false for `''`, `'/a'`, `'C:/a'`, `'a\\b'`, `'../a'`, `'a/../b'`, `'./a'`, `'a//b'`, `'a/./b'`, `'a/'` and `'a\u0000b'`
 - `sha256('abc')` equals `sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -401,7 +507,10 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - `resolveInside` takes `realpath` of the root and of the deepest existing ancestor of the target, then checks containment with `path.relative` (no leading `..`, not absolute).
-- `writeFileSafe` `lstat`s an existing target and refuses symlinks. It writes `<target>.izzy-tmp-<random>` and `rename`s it into place.
+- `readTextSafe` resolves through `resolveInside`, so symlinks inside root are followed and anything resolving outside is refused.
+- `writeFileSafe` `lstat`s an existing target and refuses symlinks. It writes `<target>.izzy-tmp-<random>` and `rename`s it into place. On any failure after the temp file exists, it removes the temp file before rethrowing.
+- `toRepoPath`: when `pathImpl` is the host `path`, both `root` and `abs` are first replaced by `realpathSync` of their deepest existing ancestor with the non-existing tail re-appended, so a symlinked root (macOS `/var` → `/private/var`) gives the same result as its target. Then `pathImpl.relative(root, abs)` is split on `pathImpl.sep` and joined with `/`. A result that fails `isRepoPath` throws `UnsafePathError`.
+- `isRepoPath(p)` is false when `p` is empty, absolute by `path.posix.isAbsolute` or `path.win32.isAbsolute`, contains `\`, has a `..`, `.` or empty segment (`a//b`, trailing `/`), starts with `./`, or contains a control character (U+0000–U+001F, U+007F). Later plans call it at every point where they store a path.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -425,30 +534,42 @@ git commit -m "feat(core): add contained, atomic file access"
 - Produces:
 
 ```ts
-export class EscapeError extends Error {}
+export class EscapeError extends Error {                // name = 'EscapeError'
+  constructor(message: string);
+}
 export function cssIdent(s: string): string;           // CSS.escape semantics
 export function cssString(s: string): string;          // returns a double-quoted CSS string
 export function swiftIdentifier(s: string): string;    // throws EscapeError if not /^[A-Za-z_][A-Za-z0-9_]*$/; backticks Swift keywords
-export function swiftString(s: string): string;        // double-quoted Swift literal
+export function swiftString(s: string): string;        // double-quoted Swift literal; `\(` can't interpolate because `\` is doubled
 export function kotlinIdentifier(s: string): string;   // throws EscapeError if not /^[A-Za-z_][A-Za-z0-9_]*$/; backticks Kotlin hard keywords
 export function kotlinString(s: string): string;       // double-quoted, escapes $ as \$
-export function xmlText(s: string): string;
-export function xmlAttr(s: string): string;
+export function xmlText(s: string): string;            // escapes & < >, and \r as &#13;
+export function xmlAttr(s: string): string;            // escapes & < > " ', and \n \r \t as &#10; &#13; &#9;
 export function jsonString(s: string): string;         // JSON.stringify
 export function yamlScalar(s: string): string;         // via the yaml package, always quoted
-export function markdownInline(s: string): string;     // escapes \ ` * _ [ ] < > # | and leading digits+'.'
+export function markdownInline(s: string): string;     // one line of inline Markdown; rules in Step 3
 ```
+
+The **string functions** are `cssString`, `swiftString`, `kotlinString`, `xmlText`, `xmlAttr`, `jsonString`, `yamlScalar` and `markdownInline`. Each throws `EscapeError` on a control character other than `\n`, `\r` and `\t` (U+0000–U+001F and U+007F).
 
 - [ ] **Step 1: Write the failing tests**
 
-- For each string function, round-trip tests with test inputs labelled `// test input`: `a"b`, `a\\b`, `line1\nline2`, `*/`, `${x}`, `é ü 漢 🙂`, and the empty string. "Round-trip" means:
-  - `jsonString` → `JSON.parse` returns the input.
-  - `yamlScalar` → `yaml.parse` returns the input.
-  - `cssString` → parsing with a small CSS-string unescape helper in the test returns the input.
-  - `swiftString` and `kotlinString` → no unescaped `"`, the backslash is doubled, `kotlinString('${x}')` contains `\${x}`, and newlines become `\n`.
-  - `xmlText('<a&b>')` === `'&lt;a&amp;b&gt;'`; `xmlAttr('"')` === `'&quot;'`.
-- `swiftIdentifier('class')` === "`` `class` ``"; `swiftIdentifier('1abc')` throws.
-- `kotlinIdentifier('object')` === "`` `object` ``"; `kotlinIdentifier('a-b')` throws.
+Test inputs, labelled `// test input`: `a"b`, `a\\b`, `line1\nline2`, `*/`, `${x}`, `\(x)`, `$x`, `a\tb`, `a\rb`, `a b`, `é ü 漢 🙂`, and the empty string.
+
+- `round-trips every test input` through each string function except `markdownInline`. The test file has one small unescape helper per language, and decoding the output must return the input exactly:
+  - `jsonString` → `JSON.parse`.
+  - `yamlScalar` → `yaml.parse`.
+  - `cssString` → a CSS-string unescape helper (strip the quotes; `\` + 1–6 hex digits + optional one space → that code point; `\` + any other character → that character).
+  - `swiftString` → a Swift-literal unescape helper accepting only `\\`, `\"`, `\n`, `\r`, `\t`, `\0` and `\u{hex}`; any other backslash sequence, including `\(`, fails the test, and so does an unescaped `"`, a raw `\n` or a raw `\r` inside the quotes.
+  - `kotlinString` → a Kotlin-literal unescape helper accepting only `\\`, `\"`, `\$`, `\n`, `\r`, `\t`, `\b`, `\'` and `\uXXXX`; a `$` not preceded by `\` fails the test, and so does an unescaped `"`, a raw `\n` or a raw `\r`.
+  - `xmlText` and `xmlAttr` → an XML unescape helper (`&lt; &gt; &amp; &quot; &apos;`, `&#N;`, `&#xH;`). `xmlAttr`'s output contains no raw `"`, `<`, `&`, `\n`, `\r` or `\t`; `xmlText`'s output contains no raw `<`, `&` or `\r`.
+- `xmlText('<a&b>')` === `'&lt;a&amp;b&gt;'`; `xmlAttr('"')` === `'&quot;'`; `xmlAttr('a\nb\tc\rd')` === `'a&#10;b&#9;c&#13;d'`.
+- `every string function throws EscapeError on 'a\u0000b' and 'a\u001bb'`, with `err.name === 'EscapeError'`.
+- `markdownInline escapes every special character`: the input `` a\b`c*d_e[f]g(h)i<j>k#l|m&n!o~p `` gives `` a\\b\`c\*d\_e\[f\]g\(h\)i\<j\>k\#l\|m\&n\!o\~p `` (each of `` \ ` * _ [ ] ( ) < > # | & ! ~ `` gets a backslash).
+- `markdownInline escapes a leading block marker`: `- x` → `\- x`; `+ x` → `\+ x`; `= x` → `\= x`; `12. x` → `12\. x`; `3) x` → `3\) x`; while `a-b` and `a 1. b` are unchanged.
+- `markdownInline keeps one line`: `x\n# h` → `x \# h`; `a\r\nb` → `a b`; `a\rb` → `a b`.
+- `swiftIdentifier('class')` === "`` `class` ``"; `swiftIdentifier('1abc')` throws `EscapeError`.
+- `kotlinIdentifier('object')` === "`` `object` ``"; `kotlinIdentifier('a-b')` throws `EscapeError`.
 - `cssIdent('1a')` === `'\\31 a'`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -459,6 +580,8 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - Keep the Swift and Kotlin keyword lists as constant arrays in the file: Swift reserved words, Kotlin hard keywords.
+- Every string function first throws `EscapeError` on a control character other than `\n`, `\r`, `\t`.
+- `markdownInline`: replace each line break (`\r\n`, `\n` or `\r`) with one space; then put a backslash before every `` \ ` * _ [ ] ( ) < > # | & ! ~ ``; then, at the start of the string, put a backslash before a leading `-`, `+` or `=`, or before the `.` or `)` that follows leading digits.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -476,10 +599,10 @@ git commit -m "feat(core): add per-language escaping"
 
 **Files:**
 - Create: `src/core/names.ts`, `src/core/registry.ts`, `src/core/standard-tokens.ts`
-- Test: `test/core/names.test.ts`
+- Test: `test/core/names.test.ts`, `test/core/registry.test.ts`
 
 **Interfaces:**
-- Consumes: `swiftIdentifier`, `kotlinIdentifier`, `cssIdent` (Task 6).
+- Consumes: `swiftIdentifier`, `kotlinIdentifier` (Task 6); `Platform` (Task 3); `readTextSafe` (Task 5), and `writeFileSafe` in the registry test.
 - Produces:
 
 ```ts
@@ -488,11 +611,17 @@ export const TOKEN_NAME = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/;
 export type DtcgType = 'color' | 'dimension' | 'fontFamily' | 'fontWeight' | 'duration' | 'cubicBezier' | 'number'
   | 'strokeStyle' | 'border' | 'transition' | 'shadow' | 'gradient' | 'typography';
 export interface PlatformNames { web: string; ios: string; android: string }
+export type NameToken = { name: string; type: DtcgType; tier?: 'semantic' | 'component' };   // tier feeds designMdSection
 export function isValidTokenName(name: string): boolean;
-export function platformNames(name: string, type: DtcgType, prefix: string): PlatformNames;
-export class NameCollisionError extends Error { readonly names: [string, string]; readonly platform: Platform | 'design-md' }
-export function assertNoCollisions(tokens: { name: string; type: DtcgType; tier?: 'semantic' | 'component' }[], prefix: string): void;   // tier feeds designMdSection
-export function designMdName(name: string): string;   // spec §5.5: drop the first segment, dots → hyphens
+export function platformNames(name: string, type: DtcgType, prefix: string): PlatformNames;   // throws Error: one segment, or type disagrees with the group
+export class NameCollisionError extends Error {        // name = 'NameCollisionError'; default message names both tokens and the platform
+  constructor(names: [string, string], platform: Platform | 'design-md', message?: string);
+  readonly names: [string, string];
+  readonly platform: Platform | 'design-md';
+}
+export function assertNoCollisions(tokens: NameToken[], prefix: string): void;   // web, ios, android, then checkDesignMdCollisions; first collision thrown
+export function checkDesignMdCollisions(tokens: NameToken[]): void;              // throws NameCollisionError with platform 'design-md'
+export function designMdName(name: string): string;   // spec §5.5: drop the first segment, dots → hyphens; throws Error for a one-segment name
 export function designMdSection(name: string, type: DtcgType, tier?: 'semantic' | 'component'): 'colors' | 'typography' | 'rounded' | 'spacing' | 'components' | null;
 
 // registry.ts
@@ -507,29 +636,94 @@ export interface Registry {
   generated: Record<Platform, string[]>;   // repo-relative POSIX paths of generated files per platform
 }
 export const REGISTRY_PATH = 'dist/registry.json';
-export function loadRegistry(root: string): Promise<Registry>;   // via readTextSafe; validates with zod
+export class RegistryError extends Error {             // name = 'RegistryError'
+  constructor(message: string);
+}
+export function loadRegistry(root: string): Promise<Registry>;
+  // reads <root>/REGISTRY_PATH via readTextSafe and validates it with zod. `root` is the REGISTRY root:
+  // join(repoRoot, homeLayout(config).registryRoot) (Task 9). A missing file rejects with the underlying
+  // ENOENT error, not wrapped; invalid JSON or a schema mismatch rejects with RegistryError.
 export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed by every web/ios/android name and alias
 ```
 
 - **Standard semantic vocabulary** (`src/core/standard-tokens.ts`; decided here, after the cross-plan review). These are the kit's standard semantic token names. Plan 3's foundations templates scaffold them, `adopt` suggests them when naming clusters, and `doctor` reports a missing **required** one. Plan 4's IZZY tokens follow them. Plan 6's Material 3 `'auto'` mapping may only name tokens from this list. Projects may add their own names; the list is a vocabulary, not a cage.
 
   ```ts
-  export interface StandardToken { name: string; type: DtcgType; required: boolean; purpose: string }      // exact names only
-  export interface StandardGroup { prefix: string; type: DtcgType; purpose: string }                       // open groups: any one extra segment
-  export const STANDARD_TOKENS: readonly StandardToken[];
-  export const STANDARD_GROUPS: readonly StandardGroup[];
+  export interface StandardToken {          // exact names only
+    name: string; type: DtcgType; required: boolean;
+    platform?: Platform;                    // set only on size.target.<p>: required only when <p> is in outputs
+    purpose: string;                        // the Purpose text from the tables below, verbatim
+  }
+  export interface StandardGroup { prefix: string; type: DtcgType; purpose: string }   // open groups: any one extra segment
+  export const STANDARD_TOKENS: readonly StandardToken[];   // the 40 tokens below, in table order
+  export const STANDARD_GROUPS: readonly StandardGroup[];   // the 10 groups below, in table order
   export function standardMatch(name: string): { kind: 'token'; token: StandardToken } | { kind: 'group'; group: StandardGroup } | null;
   // exact STANDARD_TOKENS match first; otherwise a group match when name = `${prefix}.<one segment>`
+  export function requiredStandardTokens(outputs: Platform[]): StandardToken[];
+  // required tokens whose `platform` is unset or in `outputs`, in STANDARD_TOKENS order
   ```
 
-  | Group | Names (required in **bold**) |
-  |---|---|
-  | colour, type `color` | **`color.text.default`**, `color.text.body`, `color.text.muted`, `color.text.link`, **`color.text.on-action`**, **`color.surface.page`**, `color.surface.default`, `color.surface.raised`, **`color.action.primary`**, `color.action.secondary`, `color.action.tertiary`, **`color.border.control`**, `color.border.divider`, `color.border.default`, **`color.focus.ring`**, **`color.status.error`**, `color.status.success` |
-  | type `typography` | `typography.display`, `typography.headline`, `typography.title`, **`typography.body`**, `typography.label`, `typography.eyebrow` (tokens); each of these six is also a group whose children are sizes such as `.lg` / `.md` / `.sm` |
-  | type `dimension` | `radius.none`, `radius.xs`, `radius.sm`, `radius.md`, `radius.lg`, `radius.xl`, **`radius.control`**, `radius.surface`; `space.page.gutter` (token); groups `space.inline`, `space.stack`, `space.inset`; `size.control.height`, `size.nav.height`, **`size.target.web`** (24px), **`size.target.ios`** (44px), **`size.target.android`** (48px); `focus.ring.width`, `focus.ring.offset` |
-  | `duration` / `cubicBezier` | `motion.easing.standard` (token); group `motion.duration` |
+  The `purpose` strings are kit documentation, not data: short, factual, copied verbatim from these tables.
 
-  A required name is only required for the platforms it applies to: `size.target.<p>` only when `<p>` is in `outputs`.
+  **From spec §5.2** (the 12 required names, and the optional categories the spec names: muted text, raised surfaces, the type ramp, spacing groups, motion):
+
+  | Name | Kind | Type | Required | Purpose |
+  |---|---|---|---|---|
+  | `color.text.default` | token | `color` | yes | Default text colour on pages and surfaces |
+  | `color.text.on-action` | token | `color` | yes | Text and icons on a `color.action.primary` fill |
+  | `color.surface.page` | token | `color` | yes | Background of the page itself |
+  | `color.action.primary` | token | `color` | yes | Fill of the main call to action |
+  | `color.border.control` | token | `color` | yes | Border of form controls such as text fields and checkboxes |
+  | `color.focus.ring` | token | `color` | yes | Colour of the keyboard focus indicator |
+  | `color.status.error` | token | `color` | yes | Error text and invalid-field indicators |
+  | `typography.body` | token | `typography` | yes | Running text |
+  | `radius.control` | token | `dimension` | yes | Corner radius of buttons, fields and other controls |
+  | `size.target.web` | token | `dimension` | yes, `platform: 'web'` | Minimum pointer target on web: 24 × 24 CSS px (WCAG 2.2 SC 2.5.8) |
+  | `size.target.ios` | token | `dimension` | yes, `platform: 'ios'` | Minimum tap target on iOS: 44 × 44 pt (Apple Human Interface Guidelines) |
+  | `size.target.android` | token | `dimension` | yes, `platform: 'android'` | Minimum touch target on Android: 48 × 48 dp (Material Design) |
+  | `color.text.muted` | token | `color` | no | Secondary text: captions, hints, metadata |
+  | `color.surface.raised` | token | `color` | no | Surfaces above the page: menus, popovers, dialogs |
+  | `typography.display` | token | `typography` | no | Largest text, such as a hero heading |
+  | `typography.headline` | token | `typography` | no | Page and section headings |
+  | `typography.title` | token | `typography` | no | Titles of cards, dialogs and list items |
+  | `typography.label` | token | `typography` | no | Text of buttons, tabs and form labels |
+  | `typography.eyebrow` | token | `typography` | no | Short overline text above a heading |
+  | `motion.easing.standard` | token | `cubicBezier` | no | Default easing curve for transitions |
+  | `typography.display` | group | `typography` | no | Size variants of `typography.display`, such as `.lg`, `.md`, `.sm` |
+  | `typography.headline` | group | `typography` | no | Size variants of `typography.headline`, such as `.lg`, `.md`, `.sm` |
+  | `typography.title` | group | `typography` | no | Size variants of `typography.title`, such as `.lg`, `.md`, `.sm` |
+  | `typography.body` | group | `typography` | no | Size variants of `typography.body`, such as `.lg`, `.md`, `.sm` |
+  | `typography.label` | group | `typography` | no | Size variants of `typography.label`, such as `.lg`, `.md`, `.sm` |
+  | `typography.eyebrow` | group | `typography` | no | Size variants of `typography.eyebrow`, such as `.lg`, `.md`, `.sm` |
+  | `space.inline` | group | `dimension` | no | Horizontal gaps between items in a row |
+  | `space.stack` | group | `dimension` | no | Vertical gaps between stacked items |
+  | `space.inset` | group | `dimension` | no | Padding inside a container |
+  | `motion.duration` | group | `duration` | no | Transition durations |
+
+  **Kit decision (spec §5.2 allows optional names)**, all optional:
+
+  | Name | Kind | Type | Purpose |
+  |---|---|---|---|
+  | `color.text.body` | token | `color` | Paragraph text, when it differs from `color.text.default` |
+  | `color.text.link` | token | `color` | Inline link text |
+  | `color.surface.default` | token | `color` | Background of cards and panels on the page |
+  | `color.action.secondary` | token | `color` | Fill of secondary actions |
+  | `color.action.tertiary` | token | `color` | Fill or text of low-emphasis actions |
+  | `color.border.divider` | token | `color` | Lines that separate content |
+  | `color.border.default` | token | `color` | Borders of cards and other surfaces |
+  | `color.status.success` | token | `color` | Success messages and confirmations |
+  | `radius.none` | token | `dimension` | No corner rounding |
+  | `radius.xs` | token | `dimension` | Smallest step of the corner-radius scale |
+  | `radius.sm` | token | `dimension` | Small step of the corner-radius scale |
+  | `radius.md` | token | `dimension` | Medium step of the corner-radius scale |
+  | `radius.lg` | token | `dimension` | Large step of the corner-radius scale |
+  | `radius.xl` | token | `dimension` | Largest step of the corner-radius scale |
+  | `radius.surface` | token | `dimension` | Corner radius of cards, sheets and dialogs |
+  | `space.page.gutter` | token | `dimension` | Horizontal space between the screen edge and page content |
+  | `size.control.height` | token | `dimension` | Height of buttons and single-line fields |
+  | `size.nav.height` | token | `dimension` | Height of the navigation bar |
+  | `focus.ring.width` | token | `dimension` | Thickness of the focus indicator |
+  | `focus.ring.offset` | token | `dimension` | Gap between an element and its focus indicator |
 
 - **Naming rules** (decided here; Plans 1, 4, 5 and 6 rely on them):
   - Web: `--<prefix>-<name with '.' → '-'>`, e.g. `color.text.default` → `--izzy-color-text-default`.
@@ -538,54 +732,85 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
     - `typography.*` → `Font.ds.<camel>`
     - every other group → `DS.<Group>.<camel>`, where `<Group>` is the first segment in UpperCamel: `space.inline.md` → `DS.Space.inlineMd`, `radius.control` → `DS.Radius.control`
   - Android: `Ds<Group>.<camel>`, e.g. `color.text.default` → `DsColor.textDefault`, `space.inline.md` → `DsSpace.inlineMd`.
-  - A name with only one segment, e.g. `brand`, is invalid for UI tokens: `platformNames` throws.
+  - A `camel` part that would start with a digit is prefixed with the lowerCamel group name: `radius.2xl` → `DS.Radius.radius2xl` / `DsRadius.radius2xl`. The web name is unchanged (`--izzy-radius-2xl`).
+  - The `camel` part is validated with `swiftIdentifier` (iOS) and `kotlinIdentifier` (Android), which throw `EscapeError` on a non-identifier. The returned names are never backticked: `radius.default` → `DS.Radius.default`. The plan that declares the symbol backticks the last segment there (Plan 5: `space.default` → ``static let `default` ``).
+  - `type` must agree with the group: `color.*` needs type `color` and `typography.*` needs type `typography`, otherwise `platformNames` throws `Error` naming the token, its type and the expected type. Other groups take any type.
+  - A name with only one segment, e.g. `brand`, is invalid for UI tokens: `platformNames` and `designMdName` throw `Error`.
+  - `assertNoCollisions` checks the platforms in the order web, ios, android, design-md, and throws the first collision it finds.
+  - `designMdSection` checks in this order: `tier === 'component'` → `components`; type `color` → `colors`; type `typography` → `typography`; name `radius.*` → `rounded`; name `space.*` → `spacing`; anything else → `null` (not projected). DESIGN.md collisions (spec §5.5) are checked only among tokens projected into the **same** section.
 
 - [ ] **Step 1: Write the failing tests**
+
+`test/core/names.test.ts`:
 
 - `isValidTokenName` accepts `color.text.default`, `space.inline-md`; rejects `Color.x`, `color..x`, `color.`, `1color`, `color.text_default`.
 - `platformNames('color.text.default','color','izzy')` deep-equals `{ web: '--izzy-color-text-default', ios: 'Color.ds.textDefault', android: 'DsColor.textDefault' }`.
 - `platformNames('space.inline.md','dimension','izzy')` deep-equals `{ web: '--izzy-space-inline-md', ios: 'DS.Space.inlineMd', android: 'DsSpace.inlineMd' }`.
-- `assertNoCollisions` throws `NameCollisionError` naming both tokens for `color.text.default` + `color.text-default`: they collide on ios `Color.ds.textDefault`.
-- DESIGN.md collisions (spec §5.5) are checked only among tokens projected into the **same** DESIGN.md section, using `designMdSection(name, type)`: colour → `colors`, typography → `typography`, `radius.*` → `rounded`, `space.*` → `spacing`, component tier → `components`, anything else → `null` (not projected). So `typography.label` + `letter-spacing.label` don't collide (the second isn't projected), while `color.text.default` + `color.text-default` do (`platform: 'design-md'`).
+- `platformNames('typography.body','typography','izzy')` deep-equals `{ web: '--izzy-typography-body', ios: 'Font.ds.body', android: 'DsTypography.body' }`.
+- `platformNames('radius.2xl','dimension','izzy')` deep-equals `{ web: '--izzy-radius-2xl', ios: 'DS.Radius.radius2xl', android: 'DsRadius.radius2xl' }`.
+- `platformNames('radius.default','dimension','izzy')` deep-equals `{ web: '--izzy-radius-default', ios: 'DS.Radius.default', android: 'DsRadius.default' }` (no backticks, although `default` is a Swift keyword).
+- `platformNames throws when the type disagrees with the group`: `('color.text.default','dimension','izzy')` and `('typography.body','fontFamily','izzy')` throw.
+- `platformNames('brand','color','izzy')` throws (one segment); `designMdName('brand')` throws.
+- `assertNoCollisions` throws `NameCollisionError` for `color.text.default` + `color.text-default` with `names` deep-equal to `['color.text.default', 'color.text-default']`, `platform === 'web'` (both are `--izzy-color-text-default`; web is checked first) and `name === 'NameCollisionError'`.
+- `checkDesignMdCollisions` on its own: `designMdName('color.text.default') === designMdName('color.text-default')` (both `'text-default'`), and checking that pair throws `NameCollisionError` with `platform === 'design-md'`; `typography.label` (type `typography`) + `letter-spacing.label` (type `dimension`) don't throw, because the second isn't projected.
 - `designMdName('color.text.default')` === `'text-default'`.
+- `designMdSection`: `('button.primary.background','color','component')` → `'components'`; `('color.text.default','color','semantic')` → `'colors'`; `('typography.body','typography')` → `'typography'`; `('radius.control','dimension')` → `'rounded'`; `('space.inline.md','dimension')` → `'spacing'`; `('letter-spacing.label','dimension')` → `null`.
+- `STANDARD_TOKENS` has 40 entries and `STANDARD_GROUPS` 10; every name and prefix is a valid token name; names are unique; every entry has a non-empty `purpose`. `STANDARD_TOKENS.filter((t) => t.required).map((t) => t.name).sort()` deep-equals `['color.action.primary', 'color.border.control', 'color.focus.ring', 'color.status.error', 'color.surface.page', 'color.text.default', 'color.text.on-action', 'radius.control', 'size.target.android', 'size.target.ios', 'size.target.web', 'typography.body']`. Exactly the three `size.target.<p>` entries have a `platform`, equal to `<p>`.
+- `requiredStandardTokens`: `([])` gives the 9 required names without `size.target.*`; `(['web'])` adds only `size.target.web`; `(['web','ios','android'])` gives all 12.
+- `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match and `standardMatch('typography.body.lg')` a group match.
+
+`test/core/registry.test.ts` (temp dir per test; the registry is a test input):
+
 - `indexRegistry` finds a token by its CSS variable, its Swift name, its Kotlin name and its alias.
-- `STANDARD_TOKENS` names are all valid token names, unique, and every required entry is listed as bold in the table above (7 colour, `typography.body`, `radius.control`, 3 target sizes = 12 required). Every `STANDARD_GROUPS` prefix is a valid token name. `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match and `standardMatch('typography.body.lg')` a group match.
+- `loadRegistry round-trips`: a `Registry` written with `writeFileSafe(root, REGISTRY_PATH, JSON.stringify(r))` loads deep-equal to `r`.
+- `loadRegistry passes ENOENT through`: with no file it rejects with an error whose `code === 'ENOENT'` and which is not a `RegistryError`.
+- `loadRegistry rejects bad content with RegistryError`: invalid JSON, and valid JSON with `version: 2`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `npx vitest run test/core/names.test.ts`
+Run: `npx vitest run test/core/names.test.ts test/core/registry.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `names.ts` and `registry.ts`**
+- [ ] **Step 3: Implement `names.ts`, `registry.ts` and `standard-tokens.ts`**
+
+- `assertNoCollisions` calls `checkDesignMdCollisions` for the design-md step.
 
 - [ ] **Step 4: Run them to verify they pass**
 
-Run: `npx vitest run test/core/names.test.ts`
+Run: `npx vitest run test/core/names.test.ts test/core/registry.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/core/names.ts src/core/registry.ts src/core/standard-tokens.ts test/core/names.test.ts
+git add src/core/names.ts src/core/registry.ts src/core/standard-tokens.ts test/core/names.test.ts test/core/registry.test.ts
 git commit -m "feat(core): add token naming, collision checks and registry type"
 ```
 
 ### Task 8: Seam types, adapter contract and compat manifest
 
-These are the types Plans 1–6 meet at. Rendered check units are always named `<platform>:rendered:<Component>/<state>@<brand>,<appearance>,<direction>,<textSize>,<locale>[#<check>]` (Plan 2's `renderedUnitId` builds them). An adapter may split one state × configuration into several units by check (e.g. `#snapshot` carrying `requires: 'ci-environment'` while `#a11y` runs everywhere), and then sets `Finding.render.check` to the same name. Any other shape caches but never prunes from the baseline. They are types only, apart from `defineAdapter` and the compat functions, so every stream can start against them at once.
+These are the types Plans 1–6 meet at. Rendered check units are always named `<platform>:rendered:<Component>/<state>@<brand>,<appearance>,<direction>,<textSize>,<locale>[#<check>]` (Plan 2's `renderedUnitId` builds them). An adapter may split one state × configuration into several units by check (e.g. `#snapshot` carrying `requires: 'ci-environment'` while `#a11y` runs everywhere), and then sets `Finding.render.check` to the same name. Any other shape caches but never prunes from the baseline. They are types only, apart from `defineAdapter`, the compat functions and `packageRoot`, so every stream can start against them at once.
 
 **Files:**
-- Create: `src/core/seams.ts`, `src/core/adapter.ts`, `src/core/compat.ts`, `compat.json`, `src/adapters/index.ts`, `src/build/generators.ts`, `src/check/core-checks.ts`, `src/core/token-resolvers.ts`
-- Test: `test/core/compat.test.ts`, `test/core/adapter.test.ts`
+- Create: `src/core/seams.ts`, `src/core/adapter.ts`, `src/core/compat.ts`, `src/core/package-root.ts`, `compat.json`, `src/adapters/index.ts`, `src/build/generators.ts`, `src/check/core-checks.ts`, `src/core/token-resolvers.ts`
+- Test: `test/core/compat.test.ts`, `test/core/adapter.test.ts`, `test/core/package-root.test.ts`
 
-Four registries start empty, and each later plan appends to them:
+Four registries start empty here, and each later plan appends to them (Task 9 adds a fifth, `trustExecutables`):
 
 - `src/adapters/index.ts` exports `export const adapters: Adapter[] = [];`. Plans 4–6 each add one entry.
 - `src/build/generators.ts` exports `export const generators: Generator[] = [];`.
 - `src/check/core-checks.ts` exports `export const coreChecks: CoreCheck[] = [];`.
-- `src/core/token-resolvers.ts` exports `export type TokenResolver = (root: string, config: Config) => Promise<ResolvedSet>;` and `export const tokenResolvers: TokenResolver[] = [];`. Plan 1 appends exactly one resolver; Plan 2's attestations read resolved token values through it.
+- `src/core/token-resolvers.ts` exports `export type TokenResolver = (root: string, config: Config) => Promise<ResolvedSet>;` and `export const tokenResolvers: TokenResolver[] = [];`. Plan 1 lists exactly one resolver; Plan 2's attestations read resolved token values through it.
 
-Plans read adapters, generators and core checks only through these arrays, never by importing another plan's module directly. That's what lets the streams run in parallel. Expect trivial rebase conflicts on these three files and on `src/cli/program.ts`, where each plan adds one `register` line.
+Plans read adapters, generators, core checks, token resolvers and trusted executables only through these arrays, never by importing another plan's module directly. That's what lets the streams run in parallel. Each plan registers by editing the array literal in its own one-line change: the registry file imports the plan's exported item and lists it. Importing a module never registers anything, and no module imports a registry file it is listed in, so there is no import cycle.
+
+Plan 1's entries (Plan 1 adds them; Plan 0 ships the arrays empty), recorded here because the registry files import these exports:
+
+- `src/core/token-resolvers.ts` lists `tokenSourceResolver` (from `src/tokens/resolve.ts`).
+- `src/build/generators.ts` lists `tokensGenerator`.
+- `src/check/core-checks.ts` lists Plan 1's five core checks: `tokenSourceCheck` (`tokens-source`), `freshnessCheck` (`freshness`), `expectedOutputCheck` (`tokens-expected-output`), `contrastCheck` (`tokens-contrast`) and `designMdCheck` (`tokens-design-md`).
+
+Expect trivial rebase conflicts on these five files (`src/adapters/index.ts`, `src/build/generators.ts`, `src/check/core-checks.ts`, `src/core/token-resolvers.ts`, `src/core/trust-executables.ts`) and on `src/cli/program.ts`, where each plan adds one `register` line. Plan 0 has no emptiness tests for any registry, so a later plan's entry never breaks a Plan 0 test.
 
 **Interfaces:**
 - Consumes: Tasks 3, 4 and 7.
@@ -662,8 +887,12 @@ export interface Generator {
   generate(root: string, config: Config): Promise<GeneratedFile[]>;
 }
 
+// Which files and components a check run covers (adapter.ts imports it from here)
+export type CheckScope = { all: true } | { all: false; files: string[]; components: string[] };
+
 // Core checks (Plan 2's orchestrator runs every registered core check;
-// Plan 1 registers freshness + expected-output + contrast, Plan 2 registers spec integrity + attestations)
+// Plan 1 registers tokens-source, freshness, tokens-expected-output, tokens-contrast and tokens-design-md;
+// Plan 2 registers spec integrity + attestations)
 export interface CoreCheckContext {
   root: string; config: Config; registry: Registry | null; specs: Spec[];
   tier: Tier; scope: CheckScope;
@@ -684,7 +913,8 @@ export interface NativeManifest { version: 1; files: Record<string, string> }  /
 ```ts
 // adapter.ts
 import type { ZodType } from 'zod';
-export type CheckScope = { all: true } | { all: false; files: string[]; components: string[] };
+import type { CheckScope, InstallContext, PlanStep, PlatformTokenOutput, ScanSection, Spec } from './seams.js';
+// one-way: seams.ts never imports adapter.ts. Config, Registry, Tier, CheckUnitResult and Platform come from their own modules.
 export interface AdapterContext<O> {
   root: string; config: Config; options: O; registry: Registry; specs: Spec[];
   tier: Tier; scope: CheckScope;
@@ -707,36 +937,51 @@ export interface Adapter<O = unknown> {
 export function defineAdapter<O>(a: Adapter<O>): Adapter<O>;      // identity helper for type inference
 
 // compat.ts
-export interface Compat { izzyDs: string; tools: Record<string, string> }   // tool name → exact version
+export interface Compat { izzyDs: string; tools: Record<string, string> }   // izzyDs = package.json version; tool name → exact version
 export interface CompatIssue { tool: string; expected: string; installed: string | null }
-export function loadCompat(): Promise<Compat>;                   // reads the package's own compat.json
+export function loadCompat(): Promise<Compat>;                   // reads <packageRoot()>/compat.json
 export function compareTools(installed: Record<string, string | null>, compat: Compat, tools: string[]): CompatIssue[];
+  // throws Error('tool not in compat: <name>') for a requested tool missing from compat.tools
+
+// package-root.ts — the only place the kit finds its own files (Plans 3, 5, 6 call it; nothing else resolves import.meta.url)
+export function packageRoot(from?: string): string;
+  // walks up from `from` (default: the directory of this module, via import.meta.url) to the nearest directory whose
+  // package.json has "name": "izzy-ds", and returns it as an absolute path; works from src/ and dist/.
+  // Throws Error('izzy-ds package root not found from <from>') at the filesystem root.
 ```
 
-- `compat.json` starts with the verified versions from the spec research (exact):
+- `compat.json` holds `"izzyDs": "0.0.0"` (always equal to `package.json`'s `version`) and these exact tool versions:
   - `style-dictionary` 5.7.1, `@google/design.md` 0.4.0, `impeccable` 4.7.0
   - `stylelint` 17.16.0, `stylelint-declaration-strict-value` 1.12.1, `eslint-plugin-lingui` 0.16.0, `eslint-plugin-i18next` 6.1.5, `eslint-plugin-jsx-a11y` 6.10.2, `eslint-plugin-jsx-a11y-x` 0.2.0, `@axe-core/playwright` 4.14.0, `@playwright/test` 1.64.1
   - `swiftlint` 0.65.1, `swift-snapshot-testing` 1.19.7
   - `detekt` 1.23.8, `roborazzi` 1.77.0
 
-  Plans 4–6 own their entries and may correct them, but only with a source.
+  These versions were verified on 2026-10-26 by the planning research. Plans 4–6 own their entries and may correct them, citing a source.
 
 - [ ] **Step 1: Write the failing tests**
 
 - `compareTools` returns `[]` when every listed tool matches exactly.
 - `compareTools` returns `{ tool:'stylelint', expected:'17.16.0', installed:'17.15.0' }` for a mismatch, and `installed: null` both for a key whose value is `null` and for an absent key.
 - `compareTools` ignores tools not in its `tools` argument.
-- `loadCompat()` returns an object whose `tools['style-dictionary']` is `'5.7.1'`.
-- `adapter.test.ts`: `defineAdapter` with a stub adapter implementing every method type-checks, and its `optionsSchema.parse` and `outputOptionsSchema.parse` reject bad options. Use `expectTypeOf` for `run`'s return type, `Promise<CheckUnitResult[]>`, and for `dependencies`' return type, `Promise<Record<string, string[]> | null>`.
+- `compareTools` throws `Error('tool not in compat: no-such-tool')` when `tools` includes `'no-such-tool'` (test input) and `compat.tools` has no such key.
+- `loadCompat()` returns an object whose `tools['style-dictionary']` is `'5.7.1'` and whose `izzyDs` equals `package.json`'s `version`.
+- `adapter.test.ts`: a stub adapter implementing every method, with its own small zod schemas (test inputs):
+  - `defineAdapter(stub) === stub`.
+  - `adapters.push(defineAdapter(stub))` type-checks. Write it inside a function the test never calls, so the shared array is not mutated at run time; `tsc` in Step 4 enforces it.
+  - `expectTypeOf` for `run`'s return type, `Promise<CheckUnitResult[]>`, and for `dependencies`' return type, `Promise<Record<string, string[]> | null>`.
+- `package-root.test.ts`:
+  - `packageRoot()` returns a directory whose `package.json` has `name` `izzy-ds` (this repo, so it equals `realpathSync(process.cwd())` when Vitest runs from the repo root).
+  - `packageRoot(<tmp>/a/b)` returns `<tmp>` when `<tmp>/a/package.json` has `name` `other` and `<tmp>/package.json` has `name` `izzy-ds` (test inputs; the nearer, wrongly named package is skipped).
+  - `packageRoot(<tmp>)` with no `izzy-ds` package.json above it throws.
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `npx vitest run test/core/compat.test.ts test/core/adapter.test.ts`
+Run: `npx vitest run test/core/compat.test.ts test/core/adapter.test.ts test/core/package-root.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-- `loadCompat` resolves `compat.json` relative to the package root with `import.meta.url`, so it works from `dist/` too.
+- `loadCompat` reads `compat.json` from `packageRoot()`, so it works from `dist/` too.
 
 - [ ] **Step 4: Run the full suite, type check and build**
 
@@ -746,36 +991,40 @@ Expected: all PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/core/seams.ts src/core/adapter.ts src/core/compat.ts compat.json src/adapters/index.ts src/build/generators.ts src/check/core-checks.ts src/core/token-resolvers.ts test/core/compat.test.ts test/core/adapter.test.ts
-git commit -m "feat(core): add seam types, adapter contract and compat manifest"
+git add src/core/seams.ts src/core/adapter.ts src/core/compat.ts src/core/package-root.ts compat.json src/adapters/index.ts src/build/generators.ts src/check/core-checks.ts src/core/token-resolvers.ts test/core/compat.test.ts test/core/adapter.test.ts test/core/package-root.test.ts
+git commit -m "feat(core): add seam types, adapter contract, compat manifest and package root"
 ```
 
-### Task 9: Shared layout, package root, native verification and the trust-executables registry
+### Task 9: Shared layout, native verification and the trust-executables registry
 
-These seams came out of the cross-plan review. Several plans need them, so they live here and no plan imports another plan's module for them.
+These seams came out of the cross-plan review. Several plans need them, so they live here and no plan imports another plan's module for them. (`packageRoot` moved to Task 8, where `loadCompat` first needs it; its file is still `src/core/package-root.ts`.)
 
 **Files:**
-- Create: `src/core/layout.ts`, `src/core/package-root.ts`, `src/core/native.ts`, `src/core/trust-executables.ts`
+- Create: `src/core/layout.ts`, `src/core/native.ts`, `src/core/trust-executables.ts`
 - Test: `test/core/layout.test.ts`, `test/core/native.test.ts`
 
 **Interfaces:**
-- Consumes: `Config` (Task 4), `sha256`, `resolveInside` (Task 5), `NativeManifest` (Task 8).
+- Consumes: `Config` (Task 4), `sha256`, `resolveInside`, `UnsafePathError` (Task 5), `NativeManifest`, `packageRoot` (Task 8).
 - Produces:
 
 ```ts
 // layout.ts — the single place the home/consumer layout lives (Plans 1, 2, 3, 5, 6 read it)
-export interface HomeLayout { specs: string; foundations: string; product: string; design: string; registryRoot: string; tokens: string }
+export interface HomeLayout {
+  specs: string; foundations: string; product: string; design: string; registryRoot: string; tokens: string;
+  sidecar: string;                    // the impeccable sidecar (spec §5.4, §9.4)
+}
 export const HOME_DIR = '.izzy-ds/home';
 export function homeLayout(config: Pick<Config, 'role'>): HomeLayout;
 
-// package-root.ts
-export function packageRoot(): string;   // absolute dir of the running izzy-ds package (resolved from import.meta.url; works from dist/)
-
 // native.ts
-export class NativeIntegrityError extends Error { readonly path: string }
-export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json
-export function verifiedNativePath(rel: string, pkgRoot?: string): Promise<string>;      // absolute path; throws NativeIntegrityError when
-                                                                                          // missing from the manifest, missing on disk, or digest differs
+export class NativeIntegrityError extends Error {      // name = 'NativeIntegrityError'; default message names the path
+  constructor(path: string, message?: string);
+  readonly path: string;
+}
+export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json; pkgRoot defaults to packageRoot()
+export function verifiedNativePath(rel: string, pkgRoot?: string): Promise<string>;
+  // absolute path; throws NativeIntegrityError when `rel` is missing from the manifest, missing on disk, a symlink,
+  // or its digest differs. Callers must run the returned path immediately: the hook re-verifies before every run (spec §9.6).
 
 // trust-executables.ts — Plans 5 and 6 append; Plan 3's trust store and hook read it
 export interface TrustedExecutable { path: string; expected?: string }   // expected = pinned 'sha256:<hex>' when known (cached tool JARs)
@@ -784,24 +1033,28 @@ export const trustExecutables: TrustExecutableResolver[] = [];
 ```
 
 - `homeLayout`:
-  - Roles `home` and `both`: `{ specs: 'specs', foundations: 'specs/foundations', product: 'PRODUCT.md', design: 'DESIGN.md', registryRoot: '.', tokens: 'tokens' }`.
-  - Role `consumer`: the same paths prefixed with `.izzy-ds/home/`, and `registryRoot: '.izzy-ds/home'`.
-  - Platform token outputs are always read at `<registryRoot>/dist/<platform>/…`.
+  - Roles `home` and `both`: `{ specs: 'specs', foundations: 'specs/foundations', product: 'PRODUCT.md', design: 'DESIGN.md', registryRoot: '.', tokens: 'tokens', sidecar: '.impeccable/design.json' }`.
+  - Role `consumer`: `{ specs: '.izzy-ds/home/specs', foundations: '.izzy-ds/home/specs/foundations', product: '.izzy-ds/home/PRODUCT.md', design: '.izzy-ds/home/DESIGN.md', registryRoot: '.izzy-ds/home', tokens: '.izzy-ds/home/tokens', sidecar: '.izzy-ds/home/.impeccable/design.json' }`.
+  - Platform token outputs live under `<registryRoot>/dist/` (each adapter documents its own subpath).
+  - `loadRegistry` (Task 7) takes `join(repoRoot, homeLayout(config).registryRoot)`.
+- `trustExecutables` is the fifth registry (Task 8's rule applies). Plan 0 has no emptiness test for it, or for any registry.
+- `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. Invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.
+- `verifiedNativePath` order: look `rel` up in the manifest; `lstat` `join(pkgRoot, rel)` (missing or a symlink → `NativeIntegrityError`); resolve it with `resolveInside(pkgRoot, rel)` (a `rel` escaping the package rejects with `UnsafePathError`); compare `sha256` of the bytes with the manifest digest.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `homeLayout` returns the exact objects above for `both` and `consumer`.
+- `homeLayout` deep-equals the exact objects above for `both` and for `consumer`, and `homeLayout({ role: 'home' })` equals the `both` object.
 - `verifiedNativePath` returns the absolute path for a manifest entry whose digest matches (temp package dir with a test-input file and manifest).
-- It throws `NativeIntegrityError` naming the path when the file is not in the manifest, when it's missing on disk, and when one byte changes.
-- `packageRoot()` returns a directory containing this package's `package.json` whose `name` is `izzy-ds`.
-- `trustExecutables` starts empty.
+- It throws `NativeIntegrityError` with `path === rel` and `name === 'NativeIntegrityError'` when the file is not in the manifest, when it's missing on disk, and when one byte changes.
+- It throws `NativeIntegrityError` when the listed file is a symlink, even to a file with the right digest (`it.skipIf(process.platform === 'win32')`).
+- `loadNativeManifest` throws `NativeIntegrityError` with path `native-dist/manifest.json` for invalid JSON and for `{ "version": 2, "files": {} }`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/core/layout.test.ts test/core/native.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement the four modules**
+- [ ] **Step 3: Implement the three modules**
 
 - [ ] **Step 4: Run the full suite, type check and build**
 
@@ -811,6 +1064,6 @@ Expected: all PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/core/layout.ts src/core/package-root.ts src/core/native.ts src/core/trust-executables.ts test/core/layout.test.ts test/core/native.test.ts
-git commit -m "feat(core): add shared layout, package root, native verification and trust registry"
+git add src/core/layout.ts src/core/native.ts src/core/trust-executables.ts test/core/layout.test.ts test/core/native.test.ts
+git commit -m "feat(core): add shared layout, native verification and trust registry"
 ```
