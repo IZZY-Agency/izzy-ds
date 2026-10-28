@@ -41,6 +41,13 @@ describe('renderedUnitId / parseRenderedUnitId', () => {
       expect(parseRenderedUnitId(u)).toBeNull();
     }
   });
+  it('an opaque config key with a malformed escape returns null', () => {
+    expect(parseRenderedUnitId('web:rendered:Button/default@%ZZ')).toBeNull();
+  });
+  it('refuses an empty check name, which could not round-trip', () => {
+    const cfg = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' } as const;
+    expect(() => renderedUnitId('web', 'Button', 'default', cfg, '')).toThrow('empty check name');
+  });
   it('rejects non component units', () => {
     for (const u of ['web:source:src/a.css', 'web:rendered:route:/services@x', 'web:rendered:Button/disabled']) {
       expect(parseRenderedUnitId(u)).toBeNull();

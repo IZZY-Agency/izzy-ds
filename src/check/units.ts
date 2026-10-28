@@ -13,6 +13,7 @@ export function renderedUnitId(
   config: RenderConfig,
   check?: string,
 ): string {
+  if (check === '') throw new Error('empty check name'); // `…#` would not parse back
   const key = [config.brand, config.appearance, config.direction, config.textSize, config.locale].map(enc).join(',');
   return `${platform}:rendered:${enc(component)}/${enc(state)}@${key}${check === undefined ? '' : `#${enc(check)}`}`;
 }
@@ -41,6 +42,7 @@ export function parseRenderedUnitId(unit: string): ParsedRenderedUnit | null {
     const check = rawCheck === undefined ? undefined : decodeURIComponent(rawCheck);
     let config: RenderConfig | null = null;
     const parts = configKey.split(',');
+    parts.forEach((p) => decodeURIComponent(p)); // every part must decode, five-part or opaque
     if (parts.length === 5) {
       const [brand, appearance, direction, textSize, locale] = parts.map((p) => decodeURIComponent(p)) as [
         string, string, string, string, string,
