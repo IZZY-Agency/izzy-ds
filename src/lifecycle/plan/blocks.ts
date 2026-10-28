@@ -49,12 +49,17 @@ function styleOf(path: string, marker: string): { begin: string; end: string } {
 
 // C0 controls except LF and TAB, DEL, C1 controls and bidi controls: never allowed in block text.
 // eslint-disable-next-line no-control-regex
-const UNSAFE_BLOCK_CHAR = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_BLOCK_CHAR = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 export const MARKER_PATTERN = MARKER;
 // Returns a description of the problem with block text, or null. CRLF counts as LF.
-export function blockTextProblem(block: string): string | null {
-  const m = UNSAFE_BLOCK_CHAR.exec(block.replace(/\r\n/g, '\n'));
-  return m ? `block text contains the control or bidi character U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}` : null;
+// With a markdown `path`, text that leaves a fenced code block open is a problem too: the end marker would land
+// inside the fence and the block could never be found again.
+export function blockTextProblem(block: string, path?: string): string | null {
+  const text = block.replace(/\r\n/g, '\n');
+  const m = UNSAFE_BLOCK_CHAR.exec(text);
+  if (m) return `block text contains the control or bidi character U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  if (path !== undefined && hasFences(path) && scan(text, true).unclosed) return 'block text leaves a fenced code block open';
+  return null;
 }
 
 interface Line {
@@ -125,7 +130,7 @@ export function upsertBlock(text: string, path: string, marker: string, block: s
     return head + tail;
   }
 
-  const problem = blockTextProblem(block);
+  const problem = blockTextProblem(block, path);
   if (problem) throw new BlockError(path, problem);
   const body = block.replace(/\r\n/g, '\n').replace(/\n$/, '');
   const bodyLines = body.split('\n');

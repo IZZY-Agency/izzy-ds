@@ -8,7 +8,7 @@ import type { Plan } from './types.js';
 // Visible escapes for C0 controls except LF and TAB, DEL, C1 and bidi controls, so plan text can't move the
 // cursor, erase lines or reorder what the reader sees.
 // eslint-disable-next-line no-control-regex
-const UNSAFE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 export function escapeControls(s: string): string {
   return s.replace(UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }

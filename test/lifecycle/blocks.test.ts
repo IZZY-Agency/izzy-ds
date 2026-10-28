@@ -103,9 +103,24 @@ describe('fenced code', () => {
   });
 });
 
+describe('fences inside block text', () => {
+  it('refuses a block that leaves a fence open in an .md target', () => {
+    for (const bad of ['```js\ncode', '~~~\nx', 'a\n````\nb\n```']) {
+      expect(() => upsertBlock('# t\n', 'A.md', 'k', bad)).toThrow(BlockError);
+    }
+  });
+  it('accepts balanced fences, and any text in non-markdown targets', () => {
+    const ok = 'run:\n```sh\nnpx izzy-ds check\n```\ndone';
+    const out = upsertBlock('# t\n', 'A.md', 'k', ok);
+    expect(findBlock(out, 'A.md', 'k')!.content).toBe(ok);
+    expect(upsertBlock(out, 'A.md', 'k', '')).toBe('# t\n');
+    expect(() => upsertBlock('', '.gitignore', 'k', '```js\ncode')).not.toThrow();
+  });
+});
+
 describe('block text safety', () => {
   it('refuses C0 (except LF and TAB), DEL and bidi characters', () => {
-    for (const bad of ['a\u001b[2Jb', 'a\u0000b', 'a\u202eb', 'a\u2066b', 'a\u200fb', 'a\u007fb']) {
+    for (const bad of ['a\u001b[2Jb', 'a\u0000b', 'a\u202eb', 'a\u2066b', 'a\u200fb', 'a\u007fb', 'a\u061cb', 'a\u2028b', 'a\u2029b']) {
       expect(() => upsertBlock('', 'AGENTS.md', 'izzy-ds', bad)).toThrow(BlockError);
     }
     expect(upsertBlock('', 'AGENTS.md', 'izzy-ds', 'a\tb\r\nc')).toBe(`${BEGIN}\na\tb\nc\n${END}\n`);

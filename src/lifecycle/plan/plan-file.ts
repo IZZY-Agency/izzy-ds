@@ -37,16 +37,18 @@ const step = z.discriminatedUnion('kind', [
     description: z.string(),
     reverse: reversal.optional(),
   }),
-  z.strictObject({
-    kind: z.literal('managed-block'),
-    path: repoPath,
-    marker: z.string().regex(MARKER_PATTERN, { message: `must match ${MARKER_PATTERN.source}` }),
-    block: z.string().superRefine((b, ctx) => {
-      const problem = blockTextProblem(b);
-      if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  z
+    .strictObject({
+      kind: z.literal('managed-block'),
+      path: repoPath,
+      marker: z.string().regex(MARKER_PATTERN, { message: `must match ${MARKER_PATTERN.source}` }),
+      block: z.string(),
+      reverse: reversal.optional(),
+    })
+    .superRefine((st, ctx) => {
+      const problem = blockTextProblem(st.block, st.path);
+      if (problem) ctx.addIssue({ code: 'custom', path: ['block'], message: problem });
     }),
-    reverse: reversal.optional(),
-  }),
   z.strictObject({ kind: z.literal('run'), command: z.array(z.string()).min(1), description: z.string(), reverse: reversal.optional() }),
   z.strictObject({
     kind: z.literal('set-platform-config'),

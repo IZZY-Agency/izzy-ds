@@ -166,13 +166,22 @@ describe('writePlan and readPlan', () => {
       { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\u001b[2Jb' },
       { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\u202eb' },
       { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\rb' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: '```js\ncode' },
     ];
     for (const b of bad) {
       await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([b]))));
       await expect(readPlan(root)).rejects.toMatchObject({ code: 'invalid' });
     }
-    await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\tb\nc' }]))));
+    for (const block of ['a\tb\nc', '```sh\nx\n```']) {
+      await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block }]))));
+      await expect(readPlan(root)).resolves.toBeDefined();
+    }
+    // a non-markdown host takes any fence text
+    await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([{ kind: 'managed-block', path: '.gitignore', marker: 'ok', block: '```js' }]))));
     await expect(readPlan(root)).resolves.toBeDefined();
+    // the error names the step
+    await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: '```js\ncode' }]))));
+    await expect(readPlan(root)).rejects.toThrow(/steps\.0/);
   });
 
   it("throws 'tampered' after a step's contents are edited", async () => {
@@ -248,7 +257,7 @@ describe('renderPlanDiff', () => {
     });
     const out = await renderPlanDiff(root, plan);
     // eslint-disable-next-line no-control-regex
-    expect(out).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    expect(out).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
     expect(out).toContain('a\\u001b[2Jb\\u000dc\\u202ed');
     expect(out).toContain('$ echo x\\u001b[1Ay\\u202ez\\u000dw');
     expect(out).toContain('n\\u001b[2J');
@@ -257,6 +266,11 @@ describe('renderPlanDiff', () => {
     expect(out).toContain('C\\u001bODEOWNERS: r\\u0085');
     // the injected text stays on its own diff line
     expect(out.split('\n').filter((l) => l.startsWith('+a\\u001b'))).toHaveLength(1);
+  });
+
+  it('keeps a TAB readable and escapes U+061C, U+2028 and U+2029', async () => {
+    const out = await renderPlanDiff(root, basePlan([{ kind: 'create', path: 'new.txt', contents: 'a\tb\u061cc\u2028d\u2029e\n', owner: 'kit' }]));
+    expect(out).toContain('+a\tb\\u061cc\\u2028d\\u2029e');
   });
 
   it('lists hooks and conflicts', async () => {
