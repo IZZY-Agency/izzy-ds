@@ -44,9 +44,9 @@ export async function loadAliases(root: string): Promise<ProjectAliases> {
     const field = issue.path.map(String).join('.') || '(root)';
     throw new KitFileError(ALIASES_PATH, field, issue.message);
   }
-  const web = Object.create(null) as Record<string, string>;
+  const web: Record<string, string> = {};
   for (const key of Object.keys(parsed.data.web).sort(byCodePoint)) web[key] = parsed.data.web[key]!;
-  return { web: { ...web } };
+  return { web };
 }
 
 /** `:root` declarations mapping each alias to `var(<target's web name>)`, sorted by alias. */

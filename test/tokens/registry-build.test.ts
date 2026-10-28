@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NameCollisionError, platformNames } from '../../src/core/names.js';
-import { loadRegistry, REGISTRY_PATH } from '../../src/core/registry.js';
+import { loadRegistry, REGISTRY_PATH, type Registry } from '../../src/core/registry.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
 import type { ResolvedSet } from '../../src/core/seams.js';
 import { ALIASES_PATH, loadAliases, renderAliasesCss } from '../../src/tokens/aliases.js';
@@ -97,6 +97,13 @@ describe('buildRegistry', () => {
     expect(err).toMatchObject({ file: 'tokens/aliases.json', field: 'web.--legacy-gap' });
   });
 
+  it('accepts an alias that differs from a token web name only in case', () => {
+    // CSS custom properties are case-sensitive, so --FX-color-text-default is a different property.
+    const aliases = { web: { '--FX-color-text-default': 'color.text.default' } };
+    const r = buildRegistry(set, 'fx', aliases, GENERATED);
+    expect(r.tokens.find((t) => t.name === 'color.text.default')!.aliases).toEqual(['--FX-color-text-default']);
+  });
+
   it('rejects an alias that is a token web name', () => {
     const err = (() => {
       try {
@@ -107,6 +114,59 @@ describe('buildRegistry', () => {
     })();
     expect(err).toBeInstanceOf(NameCollisionError);
     expect(err).toMatchObject({ platform: 'web', names: ['--fx-color-text-default', 'color.text.default'] });
+  });
+});
+
+describe('renderRegistry', () => {
+  it('pins the output byte for byte', () => {
+    // Test input: a hand-written registry, not built from the fixture.
+    const r: Registry = {
+      version: 1,
+      prefix: 'fx',
+      tokens: [
+        { name: 'color.text.default', type: 'color', tier: 'semantic', names: { web: '--fx-color-text-default', ios: 'Color.ds.textDefault', android: 'DsColor.textDefault' }, aliases: [] },
+        { name: 'space.inline.md', type: 'dimension', tier: 'semantic', names: { web: '--fx-space-inline-md', ios: 'DS.Space.inlineMd', android: 'DsSpace.inlineMd' }, aliases: ['--legacy-gap'] },
+      ],
+      generated: { web: ['dist/css/aliases.css'], ios: [], android: [] },
+    };
+    expect(renderRegistry(r)).toBe(`{
+  "version": 1,
+  "prefix": "fx",
+  "tokens": [
+    {
+      "name": "color.text.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-color-text-default",
+        "ios": "Color.ds.textDefault",
+        "android": "DsColor.textDefault"
+      },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": {
+        "web": "--fx-space-inline-md",
+        "ios": "DS.Space.inlineMd",
+        "android": "DsSpace.inlineMd"
+      },
+      "aliases": [
+        "--legacy-gap"
+      ]
+    }
+  ],
+  "generated": {
+    "web": [
+      "dist/css/aliases.css"
+    ],
+    "ios": [],
+    "android": []
+  }
+}
+`);
   });
 });
 
