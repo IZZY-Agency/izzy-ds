@@ -17,6 +17,8 @@ import {
 
 // Creating symlinks needs elevated rights on Windows.
 const noSymlinks = process.platform === 'win32';
+// readTextSafe refuses a last-component symlink swap through O_NOFOLLOW, which Windows doesn't have.
+const noNoFollow = fs.constants.O_NOFOLLOW === undefined;
 
 let tmp: string; // per-test scratch dir; `root` and everything "outside" it live here
 let root: string;
@@ -239,6 +241,41 @@ describe('writeFileSafe', () => {
     expect(fs.existsSync(path.join(root, 'sub-moved', 'f.txt'))).toBe(false);
   });
 
+  it.skipIf(noSymlinks)('removes its temp file when a refused write can still reach it by path', async () => {
+    // root/sub moves to root/sub-moved after the temp file opens, and a symlink to it takes its place: the
+    // directory check refuses the write, and the temp file's old path still leads to it through the symlink.
+    fs.mkdirSync(path.join(root, 'sub'));
+    let swapped = false;
+    const moved = path.join(root, 'sub-moved');
+    await withRace({ open: (p) => { if (!swapped && isTmp(p)) { swapped = true; swapForSymlink(moved); } } }, async () => {
+      await expectUnsafe(writeFileSafe(root, 'sub/f.txt', 'x'), 'sub/f.txt');
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(moved)).toEqual([]); // no temp file, and the rename never happened
+  });
+
+  // Windows refuses to rename a directory while a file in it is open.
+  it.skipIf(process.platform === 'win32')('a temp file its path no longer reaches stays in the moved directory, inside root, holding only the data', async () => {
+    // The accepted residual: root/sub moves to root/sub-moved after the temp file opens and nothing takes its place.
+    fs.mkdirSync(path.join(root, 'sub'));
+    let moved = false;
+    const onOpen = (p: string) => {
+      if (moved || !isTmp(p)) return;
+      moved = true;
+      fs.renameSync(path.join(root, 'sub'), path.join(root, 'sub-moved'));
+    };
+    await withRace({ open: onOpen }, async () => {
+      await expect(writeFileSafe(root, 'sub/f.txt', 'x')).rejects.toThrow();
+    });
+    expect(moved).toBe(true);
+    expect(fs.readdirSync(tmp)).toEqual(['root']);
+    expect(fs.readdirSync(root)).toEqual(['sub-moved']);
+    const left = tmpFiles(path.join(root, 'sub-moved'));
+    expect(left).toHaveLength(1);
+    expect(fs.readdirSync(path.join(root, 'sub-moved'))).toEqual(left);
+    expect(read(root, 'sub-moved', left[0]!)).toBe('x');
+  });
+
   it('refuses to write or remove the root itself', async () => {
     for (const rel of ['.', '']) {
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
@@ -267,7 +304,7 @@ describe('readTextSafe', () => {
     expect(await readTextSafe(root, 'link.txt')).toBe('inside');
   });
 
-  it.skipIf(noSymlinks)('refuses a read whose file was swapped for an outside symlink after it resolved', async () => {
+  it.skipIf(noSymlinks || noNoFollow)('refuses a read whose file was swapped for an outside symlink after it resolved', async () => {
     fs.writeFileSync(path.join(tmp, 'secret.txt'), 'outside');
     fs.writeFileSync(path.join(root, 'f.txt'), 'inside');
     let swapped = false;

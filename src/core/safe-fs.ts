@@ -132,6 +132,10 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
     await assertDirUnchanged(dir, rel);
     await fsp.rename(tmp, dest); // replaces the entry itself; never follows a symlink at `dest`
   } catch (err) {
+    // Every failure or refusal after the temp file exists lands here. Its removal is best effort, by path: if the
+    // directory was moved after the temp file opened, the path may no longer reach it, and a `*.izzy-tmp-*` file
+    // stays behind in the moved directory. Accepted: it stays inside the root (unless the directory itself was
+    // moved out of it) and holds nothing but the data this write was given.
     await fsp.unlink(tmp).catch(() => undefined);
     throw err;
   }
