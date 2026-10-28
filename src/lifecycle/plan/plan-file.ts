@@ -3,7 +3,7 @@ import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../../core/safe
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { renderPlanDiff } from './diff.js';
-import { isPortablePath } from './paths.js';
+import { isKitAuthoredPath, isProjectEditPath } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
@@ -12,8 +12,8 @@ export function planDigest(plan: Omit<Plan, 'digest'>): string {
 }
 
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
-// every path a step names: portable as well (Task 2's isPortablePath)
-const stepPath = z.string().refine(isPortablePath, { message: 'must be a portable repo-relative POSIX path' });
+// every path a step names is a project-edit path; a kit create's is also kit-authored (Task 2's paths.ts)
+const stepPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
 const platform = z.enum(['web', 'ios', 'android']);
 const level = z.enum(['observe', 'baseline', 'strict']);
 const globList = z.array(z.string());
@@ -33,6 +33,8 @@ const step = z.discriminatedUnion('kind', [
     owner: z.enum(['project', 'generated', 'kit']),
     source: z.string().optional(),
     reverse: reversal.optional(),
+  }).superRefine((st, ctx) => {
+    if (st.owner === 'kit' && !isKitAuthoredPath(st.path)) ctx.addIssue({ code: 'custom', path: ['path'], message: 'a kit file needs a kit-authored path' });
   }),
   z.strictObject({
     kind: z.literal('integrate'),

@@ -411,6 +411,16 @@ describe('finalizePlan', () => {
     expect(await readTree(root)).toEqual(before);
   });
 
+  it('keeps an integrate into an Xcode project with a space in its name, and plans pass the schema (ruling 1a)', async () => {
+    await writeRepoFile(root, 'My App.xcodeproj/project.pbxproj', '// pbxproj test input\n');
+    const plan = await finalizePlan(
+      root,
+      draft('adopt', [{ kind: 'integrate', path: 'My App.xcodeproj/project.pbxproj', before: '// pbxproj test input\n', after: '// pbxproj test input, edited\n', description: 'd' }]),
+    );
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.base).toEqual({ 'My App.xcodeproj/project.pbxproj': sha256('// pbxproj test input\n') });
+  });
+
   it("throws PlanError('pending') while an interrupted apply is pending", async () => {
     await saveJournal(root, { version: 1, entries: [], pending: { id: 'sha256:' + 'e'.repeat(64), startedAt: '2026-10-26', done: [], backups: {} } });
     const err = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);

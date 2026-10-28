@@ -5,7 +5,7 @@ import { CONFIG_PATH } from '../../src/core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../src/core/safe-fs.js';
 import { prettyJson } from '../../src/lifecycle/json.js';
 import { JOURNAL_PATH, backupPath, loadJournal, saveJournal, stagingDir, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
-import { fold, isPortablePath } from '../../src/lifecycle/plan/paths.js';
+import { fold, isKitAuthoredPath, isProjectEditPath } from '../../src/lifecycle/plan/paths.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from '../../src/lifecycle/plan/manifest.js';
 import {
   DEPENDENCY_MANIFESTS,
@@ -731,11 +731,25 @@ describe('fix round 2: only portable names (item 1)', () => {
     expect(fold('é')).toBe(fold('é'));
   });
 
-  it('accepts kit-authored ASCII paths, the states route included, and refuses aliasing names', () => {
+  it('accepts kit-authored ASCII paths, the states route included, and refuses aliasing names in both classes', () => {
     for (const p of ['package.json', '.izzy-ds/config.json', 'src/pages/[locale]/izzy-ds/states/[component]/[state].astro', 'gradle/libs.versions.toml']) {
-      expect(isPortablePath(p), p).toBe(true);
+      expect(isKitAuthoredPath(p), p).toBe(true);
+      expect(isProjectEditPath(p), p).toBe(true);
     }
-    for (const p of ALIASING) expect(isPortablePath(p), JSON.stringify(p)).toBe(false);
+    for (const p of ALIASING) {
+      expect(isKitAuthoredPath(p), JSON.stringify(p)).toBe(false);
+      expect(isProjectEditPath(p), JSON.stringify(p)).toBe(false);
+    }
+  });
+
+  it('lets the kit edit project files with spaces, parentheses, @ and plain NFC Unicode, but never author one', () => {
+    // Test inputs: Next.js route groups and slots, an Xcode project with a space, an NFC accented name.
+    for (const p of ['app/(marketing)/layout.tsx', 'app/@modal/page.tsx', 'My App.xcodeproj/project.pbxproj', 'docs/caf\u00E9.md']) {
+      expect(isProjectEditPath(p), p).toBe(true);
+      expect(isKitAuthoredPath(p), p).toBe(false);
+    }
+    // not NFC, a control character, a Greek final sigma (its full fold isn't its lowercase), a ~digit short name
+    for (const p of ['docs/cafe\u0301.md', 'a\u0085b.md', 'notes\u03C2.md', 'PROGRA~12/x']) expect(isProjectEditPath(p), JSON.stringify(p)).toBe(false);
   });
 
   it('refuses aliasing names as manifest keys, journal paths and step paths', async () => {
@@ -848,5 +862,54 @@ describe('fix round 2: a reversal never adds content (item 3)', () => {
     expect(refusal(() => assertAllowed('remove', { kind: 'integrate', path: 'Sources/Gallery.swift', before: 'a\nb\n', after: 'a\nX\n', description: 'undo' }, both, lines)).rule).toBe(
       'remove-adds-content',
     );
+  });
+});
+
+describe('fix round 3: kit-authored and project-edit paths (ruling 1a)', () => {
+  let root = '';
+  let both: Ownership;
+  beforeEach(async () => {
+    root = await makeRepo({});
+    both = await loadOwnership(root, bothText());
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const ok = (command: LifecycleCommand, step: ApplyStep) => expect(() => assertAllowed(command, step, both, EMPTY_JOURNAL)).not.toThrow();
+
+  it('allows the states route as a kit create, and integrates into route groups and Xcode projects with spaces', () => {
+    ok('init', { kind: 'create', path: 'src/pages/[locale]/izzy-ds/states/[component]/[state].astro', contents: 'x', owner: 'kit' });
+    ok('init', { kind: 'integrate', path: 'app/(marketing)/layout.tsx', before: 'a', after: 'b', description: 'd' });
+    ok('adopt', { kind: 'integrate', path: 'My App.xcodeproj/project.pbxproj', before: 'a', after: 'b', description: 'd' });
+    ok('init', { kind: 'managed-block', path: 'My App/notes.md', marker: 'izzy-ds', block: 'x' });
+    ok('init', { kind: 'create', path: 'specs/foundations/café.md', contents: 'x', owner: 'project' });
+  });
+
+  it('refuses a kit create with a space or a parenthesis', () => {
+    expectRefused('init', { kind: 'create', path: 'My Kit/x.css', contents: 'x', owner: 'kit' }, both, EMPTY_JOURNAL, 'repo-path');
+    expectRefused('init', { kind: 'create', path: 'app/(izzy)/x.tsx', contents: 'x', owner: 'kit' }, both, EMPTY_JOURNAL, 'repo-path');
+  });
+
+  it('refuses package.jſon and AGENTſ.md in both classes', () => {
+    for (const bad of ['package.jſon', 'AGENTſ.md']) {
+      expectRefused('init', { kind: 'create', path: bad, contents: 'x', owner: 'kit' }, both, EMPTY_JOURNAL, 'repo-path');
+      expectRefused('init', { kind: 'integrate', path: bad, before: 'a', after: 'b', description: 'd' }, both, EMPTY_JOURNAL, 'repo-path');
+      expectRefused('init', { kind: 'managed-block', path: bad, marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'repo-path');
+    }
+  });
+
+  it('stores kit files as kit-authored paths, block hosts and journal paths as project-edit paths', async () => {
+    await writeFileSafe(root, MANIFEST_PATH, prettyJson({ version: 1, kit: '0.0.0', files: { 'My Kit/x.css': { digest: DIGEST, source: null } }, blocks: {} }));
+    await expect(loadManifest(root)).rejects.toMatchObject({ code: 'invalid' });
+    const manifest: KitManifest = { version: 1, kit: '0.0.0', files: { 'src/pages/[locale]/izzy-ds/states/[component]/[state].astro': { digest: DIGEST, source: null } }, blocks: { 'My App/notes.md#izzy-ds': DIGEST } };
+    await saveManifest(root, manifest);
+    expect(await loadManifest(root)).toEqual(manifest);
+    const journal: Journal = {
+      version: 1,
+      entries: [entry({ edits: [{ path: 'My App.xcodeproj/project.pbxproj', before: 'a', after: 'b', description: 'd' }], created: [{ path: 'app/(marketing)/layout.tsx', digest: DIGEST }] })],
+      pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { 'My App.xcodeproj/project.pbxproj': backupPath(PENDING_ID, 'My App.xcodeproj/project.pbxproj') } },
+    };
+    await saveJournal(root, journal);
+    expect(await loadJournal(root)).toEqual(journal);
   });
 });

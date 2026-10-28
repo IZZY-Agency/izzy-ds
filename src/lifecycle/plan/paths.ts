@@ -20,26 +20,43 @@ export function stagingDir(planId: string): string {
 
 /** Where an apply backs up repo path `p` for plan `planId`: `.izzy-ds/staging/<hex>/<p>`. */
 export function backupPath(planId: string, p: string): string {
-  if (!isRepoPath(p)) throw new UnsafePathError(p, `${JSON.stringify(p)} is not a repo-relative POSIX path`);
+  if (!isProjectEditPath(p)) throw new UnsafePathError(p, `${JSON.stringify(p)} is not a path izzy-ds may edit`);
   return `${stagingDir(planId)}/${p}`;
 }
 
 // Full case folding after NFC, close to what a case-insensitive APFS or NTFS volume treats as the same name:
-// 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Defence in depth behind isPortablePath.
+// 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Defence in depth behind the two path classes.
 export const fold = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
 
-// The per-segment charset of every path izzy-ds stores or plans: the portable POSIX filename characters, plus '[' and
-// ']' for framework route files such as Plan 4's Astro states route. (Interim: fix round 2 ruled the bare portable
-// charset; the brackets are pending a ruling, since that route is a kit create the brief requires.)
-const PORTABLE_SEGMENT = /^[A-Za-z0-9._\-[\]]+$/;
+// Kit-authored path segments: the portable POSIX filename characters, plus '[' and ']' for route parameters such as
+// Astro's [locale] and Next's [slug].
+const KIT_SEGMENT = /^[A-Za-z0-9._\-[\]]+$/;
 /**
- * True for a repo path every supported file system names only one way: each segment uses PORTABLE_SEGMENT's ASCII
- * characters (so nothing a case-insensitive or Unicode-folding volume could alias, no ':' or alternate data stream),
- * and none ends in '.' or ' ' (Windows strips them) or looks like an 8.3 short name ('~' and a digit).
+ * A path the kit names itself: a manifest file key, a kit `create` target, the staging copy of a backup. Each segment
+ * matches KIT_SEGMENT and doesn't end in '.' (Windows strips it), so no file system can alias it.
  */
-export function isPortablePath(p: string): boolean {
-  return isRepoPath(p) && !p.includes(':') && p.split('/').every((s) => PORTABLE_SEGMENT.test(s) && !/[. ]$/.test(s) && !/~\d/.test(s));
+export function isKitAuthoredPath(p: string): boolean {
+  return isRepoPath(p) && p.split('/').every((s) => KIT_SEGMENT.test(s) && !s.endsWith('.'));
 }
+
+/**
+ * A project path the kit edits: an integrate, managed-block or other edit target, a journal path, the backup key that
+ * names it, the target of a project or generated `delete`. It passes Plan 0's isRepoPath, and no segment ends in '.'
+ * or ' ', holds ':' (an NTFS stream), a '~<digits>' short name or a control character, is outside NFC, or has a
+ * character whose full case fold isn't its lowercase ('ſ', 'ﬁ', 'ß', 'ẞ': names a folding volume would alias).
+ * Spaces, '(', ')', '@' and other NFC Unicode are fine, so `app/(marketing)/layout.tsx` and `My App.xcodeproj` work.
+ */
+export function isProjectEditPath(p: string): boolean {
+  return (
+    isRepoPath(p) &&
+    p.split('/').every((s) => {
+      if (/[. ]$/.test(s) || s.includes(':') || /~\d+/.test(s) || /\p{Cc}/u.test(s)) return false;
+      const nfc = s.normalize('NFC');
+      return s === nfc && fold(s) === nfc.toLowerCase();
+    })
+  );
+}
+
 const MAGIC = /[*?[\]{}()!+@\\]/;
 const isLiteral = (s: string) => s !== '' && !MAGIC.test(s);
 

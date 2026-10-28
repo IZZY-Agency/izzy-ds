@@ -10,7 +10,7 @@ import { prettyJson } from '../json.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { fold, inClassGlob, isPortablePath, isStatePath } from './paths.js';
+import { fold, inClassGlob, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
 
@@ -456,8 +456,11 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
     return;
   }
 
-  if (!isPortablePath(step.path)) {
-    refuse(command, step, 'repo-path', "not a portable repo-relative path (ASCII letters, digits, '.', '_', '-', '[', ']'; no segment ending in '.' or ' ', no '~<digit>', no ':')");
+  if (!isProjectEditPath(step.path)) {
+    refuse(command, step, 'repo-path', "not a repo-relative path izzy-ds may edit (no segment ending in '.' or ' ', no ':', '~<digits>', control character, non-NFC text or aliasing letter such as 'ſ' or 'ß')");
+  }
+  if (step.kind === 'create' && step.owner === 'kit' && !isKitAuthoredPath(step.path)) {
+    refuse(command, step, 'repo-path', "a kit file needs a kit-authored path (ASCII letters, digits, '.', '_', '-', '[' and ']', no segment ending in '.')");
   }
   const cls = own.classify(step.path);
   if (cls === 'state') refuse(command, step, 'state', 'izzy-ds state files are never plan steps');

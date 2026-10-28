@@ -14,7 +14,7 @@ import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
 import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, loadOwnership, type Ownership } from './ownership.js';
-import { isPortablePath } from './paths.js';
+import { isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
@@ -163,7 +163,7 @@ async function buildPlan(
     const own = await ownershipNow();
     const keep = () => kept.push(step);
     const conflict = (p: string, reason: string) => conflicts.push({ path: p, reason });
-    if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isPortablePath(step.path)) {
+    if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isProjectEditPath(step.path)) {
       assertAllowed(command, step, own, journal); // refuses with rule 'repo-path' before anything is read
     }
     const target = stepPath(step);

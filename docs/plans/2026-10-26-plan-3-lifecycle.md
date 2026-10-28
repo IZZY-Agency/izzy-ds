@@ -24,7 +24,10 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `mkdir` with mode `0700` and `chmod 0600` (Task 17).
-  - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`.
+  - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`. Plan paths also fall into two classes, each defined once in Task 2's `src/lifecycle/plan/paths.ts`:
+    - **Kit-authored** (`isKitAuthoredPath`): manifest file keys, kit `create` targets and staging copies. Each segment matches `^[A-Za-z0-9._\-\[\]]+$` (brackets for route params such as `[locale]` and `[slug]`) and doesn't end in `.`.
+    - **Project edits** (`isProjectEditPath`): integrate, managed-block and other edit targets, manifest block hosts, every journal path and backup key, and the targets of project or generated deletes. Each segment refuses a trailing `.` or space, `:`, a `~<digits>` short name, control characters, non-NFC text and any character whose full case fold differs from its lowercase (`ſ`, `ﬁ`, `ß`, `ẞ`). Spaces, `(`, `)`, `@` and other NFC Unicode are allowed, so `app/(marketing)/layout.tsx` and `My App.xcodeproj/project.pbxproj` work.
+    - Both classes are also checked at the real path through any symlinked directory (Task 2's `assertPlanAllowed`).
   - exit codes `0` ok, `1` blocking findings, `2` error
   - Actions pinned to 40-hex SHAs with `persist-credentials: false`
   - no invented data, with test inputs only in `test/` and labelled
@@ -331,10 +334,17 @@ export function isStrictSubtraction(before: string, after: string): boolean;
 export const JOURNAL_ADDS_CONTENT = 'journal edit would add content; remove it by hand';   // Task 16's conflict reason
 
 // paths.ts
-export function isPortablePath(p: string): boolean;
-  // isRepoPath, and each segment matches ^[A-Za-z0-9._\-[\]]+$, ends in neither '.' nor ' ', has no '~<digit>', and no ':' anywhere.
-  // Manifest keys, journal paths and every step path must pass it (rule 'repo-path'). '[' and ']' are interim: Plan 4's
-  // Astro states route needs them, and the fix-round-2 ruling named the bare portable charset (pending a ruling)
+// The two path classes (ruling 1a). A path that fails its class is refused with rule 'repo-path', and readPlan,
+// loadJournal and loadManifest reject it with PlanError('invalid'). Real-path classification applies to both.
+export function isKitAuthoredPath(p: string): boolean;
+  // Kit-authored: manifest file keys, kit `create` targets, staging copies. isRepoPath, and each segment matches
+  // ^[A-Za-z0-9._\-\[\]]+$ (brackets for route params such as Astro's [locale], Next's [slug]) and doesn't end in '.'
+export function isProjectEditPath(p: string): boolean;
+  // Project paths the kit edits: integrate, managed-block and other step targets (every step path passes it), manifest
+  // block hosts, every journal path and backup key, and the targets of project or generated deletes. isRepoPath, and no
+  // segment ends in '.' or ' ', holds ':', a '~<digits>' short name or a control character, is outside NFC, or has a
+  // character whose full case fold differs from its lowercase (fold(seg) !== seg.normalize('NFC').toLowerCase()).
+  // Spaces, '(', ')', '@' and other NFC Unicode are allowed: app/(marketing)/layout.tsx, @modal, My App.xcodeproj
 export const fold: (s: string) => string;   // s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase(): full case folding
 export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's hook entry path (Task 5)
 export function isIzzyHookEntry(entry: unknown): boolean;
@@ -357,7 +367,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   4. `kit`: `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`. These come after generated, so `dist/.izzy-ds/web/x` is generated.
   5. `kit`: every exact `manifest.files` key, after the generated class so the manifest never overrides it, and never a protected project file: `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. `loadManifest` refuses keys at state paths.
   6. `project`: everything else.
-  - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isPortablePath`.
+  - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isKitAuthoredPath` or `isProjectEditPath`.
   - `assertPlanAllowed` checks each step's spelled path and its real path through any symlinked directory, and both must permit the step. So with `docs-cache -> .git`, a step on `docs-cache/HEAD` is a `state` step and is refused.
   - For a `create`, the class is the step's declared `owner`, so an adapter's new kit file at an unlisted path, such as Plan 4's states route, counts as kit. If the path already classifies as `state`, `build-only`, `generated` or `kit` and that differs from the declared owner, the step is refused.
 - **The mutation table, as rules** (spec §9.3). Any step on a `state` or `build-only` path is refused for every command.
@@ -434,12 +444,20 @@ Fix round 1 (rulings C1, I1–I3, M1–M6), across `ownership.test.ts`, `finaliz
 - `userStateDir` and `pendingRecordPath` follow the trust-file rules.
 
 Fix round 2:
-- Each of `ſ`, `ﬁ`, `ß`, `ẞ`, a trailing dot, a trailing space, `::$DATA` and `GIT~1` is refused in the manifest, in the journal (as `created` and as `edits` paths) and as a step path. The states route passes `isPortablePath`, and a folded alias such as `.izzy-dſ/journal.json` classifies as `state`.
+- Each of `ſ`, `ﬁ`, `ß`, `ẞ`, a trailing dot, a trailing space, `::$DATA` and `GIT~1` is refused in the manifest, in the journal (as `created` and as `edits` paths) and as a step path. The states route passes `isKitAuthoredPath`, and a folded alias such as `.izzy-dſ/journal.json` classifies as `state`.
 - With `docs-cache -> .git`, `assertPlanAllowed` and `finalizePlan` refuse a delete and a kit create through it (rule `state`). A step through a symlinked directory whose real path is permitted passes.
 - The reviewer's probe, a planted `before` that adds a command hook to `.claude/settings.json`, is refused with `remove-adds-content`. So is a line-based `before` with a changed line. An add-only edit's exact inverse is allowed.
 - A foreign `dist/registry.json` under a planned home or both config is the conflict `dist/registry.json is in the way and isn't izzy-ds's`, with the same plan whichever order the steps come in.
 - A directory at `.izzy-ds/config.json` or at a step's target gives a `PlanError` naming the path.
 - `dist/.izzy-ds/web/x` classifies as generated.
+
+Fix round 3 (ruling 1a, the two path classes):
+- The states route is allowed as a kit create.
+- Integrates into `app/(marketing)/layout.tsx` and `My App.xcodeproj/project.pbxproj`, and a managed block in `My App/notes.md`, are allowed. `finalizePlan` keeps the Xcode integrate.
+- `package.jſon` and `AGENTſ.md` are refused in both classes.
+- A kit create with a space or a `(` is refused.
+- A kit file key with a space is refused in the manifest. Block hosts, journal paths and backup keys with spaces load.
+- Non-NFC text, a control character, `ς` and `~12` are refused as project-edit paths.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1838,6 +1856,7 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
      - When the current content equals the edit's `after` and `isStrictSubtraction(edit.before, edit.after)` (Task 2) holds, plan its exact inverse. A reversal never adds content: when the exact inverse would add any (a planted or hand-edited journal), it is the conflict `journal edit would add content; remove it by hand` (Task 2's `JOURNAL_ADDS_CONTENT`), and `assertAllowed` refuses that step with rule `remove-adds-content`.
      - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
+     - An integrate edit that a newer journal entry already reversed or superseded is skipped, not a conflict. For example, an `update` re-pinned `izzy-ds` and its own reversal has just removed the key, so the older `init` edit's `json-unset` no longer applies.
      - Otherwise it's a conflict: `changed since izzy-ds edited it; not reverted`.
   2. A `delete` for every `manifest.files` entry, at its recorded digest.
   3. An empty `managed-block` for every `manifest.blocks` key, and for the CODEOWNERS block.

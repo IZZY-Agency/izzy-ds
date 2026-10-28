@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
-import { DIGEST_PATTERN, MANIFEST_PATH, isPortablePath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, MANIFEST_PATH, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { PlanError } from './types.js';
 
 export { MANIFEST_PATH } from './paths.js';
@@ -22,16 +22,17 @@ export function blockKey(path: string, marker: string): string {
 }
 
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
-// a kit file or block host has a portable name and is never a state path (izzy-ds's own files, .git, node_modules)
+// a kit file has a kit-authored name, and is never a state path (izzy-ds's own files, .git, node_modules)
 const kitPath = z
   .string()
-  .refine(isPortablePath, { message: 'must be a portable repo-relative POSIX path' })
+  .refine(isKitAuthoredPath, { message: "must be a kit-authored path (ASCII letters, digits, '.', '_', '-', '[', ']')" })
   .refine((p) => !isStatePath(p), { message: 'must not be a state path (izzy-ds state, .git or node_modules)' });
 const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
-// '<path>#<marker>': split at the last '#', since a marker never holds one and a path may
+// '<path>#<marker>': split at the last '#', since a marker never holds one and a path may. The host is a project file
+// the kit edits (a managed block), so a project-edit path.
 const isBlockKey = (k: string): boolean => {
   const at = k.lastIndexOf('#');
-  return at > 0 && isPortablePath(k.slice(0, at)) && !isStatePath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
+  return at > 0 && isProjectEditPath(k.slice(0, at)) && !isStatePath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
 };
 
 const schema = z.strictObject({

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isPortablePath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -42,7 +42,8 @@ export interface Journal {
   pending: PendingTransaction | null;
 }
 
-const repoPath = z.string().refine(isPortablePath, { message: 'must be a portable repo-relative POSIX path' });
+// every journal path names a file the kit edited (or its staged copy): a project-edit path
+const repoPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
 const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
 const fileRecord = z.strictObject({ path: repoPath, digest });
 
