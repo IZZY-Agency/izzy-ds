@@ -2,11 +2,11 @@
 // downloads them, `izzy-ds tools fetch android`. Supply-chain rules: https only (also across redirects), the bytes are
 // held in memory and checked against the pinned size and SHA-256 before anything touches the disk, the write is atomic
 // (writeFileSafe), and every later use re-verifies the cached file.
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { verifiedNativePath } from '../../core/native.js';
-import { readBytesSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
+import { readBytesSafe, removeFileSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import pinned from '../../../native/android/external-tools.json' with { type: 'json' };
 import type { AndroidOptions } from './options.js';
 
@@ -129,7 +129,7 @@ async function readCapped(res: Response, tool: ExternalTool, url: string): Promi
   let total = 0;
   try {
     const reader = res.body?.getReader();
-    if (!reader) return new Uint8Array(await res.arrayBuffer()).subarray(0, limit);
+    if (!reader) throw new Error('the response has no readable body');
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -154,6 +154,28 @@ async function readCapped(res: Response, tool: ExternalTool, url: string): Promi
   return out;
 }
 
+const STALE_TMP_MS = 60 * 60 * 1000;
+
+// A killed process leaves its `.izzy-tmp-*` file (writeFileSafe's temp name) behind. Ones older than an hour are
+// removed; younger ones may belong to a concurrent fetch and stay.
+async function removeStaleTemps(cacheDir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(cacheDir);
+  } catch {
+    return; // no cache yet
+  }
+  for (const name of names) {
+    if (!name.startsWith('.izzy-tmp-')) continue;
+    try {
+      const st = await lstat(join(cacheDir, name));
+      if (st.isFile() && Date.now() - st.mtimeMs > STALE_TMP_MS) await removeFileSafe(cacheDir, name);
+    } catch {
+      // best effort: a file that vanished or cannot be removed is left alone
+    }
+  }
+}
+
 export async function fetchAndroidTools(opts: {
   env: NodeJS.ProcessEnv;
   tools: ExternalTool[];
@@ -162,6 +184,7 @@ export async function fetchAndroidTools(opts: {
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const cacheDir = toolCacheDir(opts.env);
   const results: { tool: ExternalTool; path: string; status: 'cached' | 'downloaded' }[] = [];
+  await removeStaleTemps(cacheDir);
   for (const tool of opts.tools) {
     const state = await verifiedToolPath(tool, opts.env);
     if (!('problem' in state)) {

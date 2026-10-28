@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -148,6 +148,30 @@ describe('fetchAndroidTools', () => {
     await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: boom })).rejects.toThrow(FAKE.url);
     const nf = (async () => new Response('no', { status: 404 })) as typeof fetch;
     await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: nf })).rejects.toThrow(/404.*detekt-cli|detekt-cli.*404/s);
+  });
+});
+
+describe('fetch hardening', () => {
+  it('a response without a body reader is refused, naming the URL', async () => {
+    const noBody = (async () => new Response(null, { status: 200 })) as typeof fetch;
+    await expect(fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: noBody })).rejects.toThrow(new RegExp(`${FAKE.url}.*no readable body`));
+    expect(() => readdirSync(join(tmp, 'tools'))).toThrow();
+  });
+
+  it('removes .izzy-tmp-* files older than an hour, keeps fresh ones and everything else', async () => {
+    const dir = join(tmp, 'tools');
+    mkdirSync(dir, { recursive: true });
+    const old = join(dir, '.izzy-tmp-aaaa');
+    const fresh = join(dir, '.izzy-tmp-bbbb');
+    const other = join(dir, 'unrelated.jar');
+    for (const f of [old, fresh, other]) writeFileSync(f, 'x');
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000);
+    utimesSync(old, twoHoursAgo, twoHoursAgo);
+    utimesSync(other, twoHoursAgo, twoHoursAgo);
+    await fetchAndroidTools({ env: env(), tools: [FAKE], fetchImpl: okFetch(BYTES) });
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+    expect(existsSync(other)).toBe(true);
   });
 });
 

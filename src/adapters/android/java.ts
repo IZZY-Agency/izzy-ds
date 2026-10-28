@@ -1,6 +1,7 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { loadCompat } from '../../core/compat.js';
+import { ANDROID_EXTERNAL_TOOLS } from './tools.js';
 import type { Runner } from './exec.js';
 import type { AndroidOptions } from './options.js';
 
@@ -17,6 +18,15 @@ function majorOf(text: string): number | null {
   if (!m) return null;
   const first = Number(m[1]);
   return first === 1 && m[2] !== undefined ? Number(m[2]) : first;
+}
+
+function isExecutable(p: string): boolean {
+  try {
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isFile(p: string): boolean {
@@ -44,7 +54,7 @@ function locate(options: AndroidOptions, env: NodeJS.ProcessEnv): { bin: string 
   for (const dir of (env['PATH'] ?? '').split(delimiter)) {
     if (dir === '') continue;
     const bin = join(dir, BIN);
-    if (isFile(bin)) return { bin: realpathSync.native(bin) };
+    if (isFile(bin) && isExecutable(bin)) return { bin: realpathSync.native(bin) };
   }
   return { problem: 'no java found (set platforms.android.options.javaHome, IZZY_DS_JAVA_HOME or JAVA_HOME, or put a JDK 21 on PATH)' };
 }
@@ -63,9 +73,10 @@ export async function resolveJava(options: AndroidOptions, env: NodeJS.ProcessEn
   const major = majorOf(result.stderr) ?? majorOf(result.stdout);
   if (major === null) return { problem: `cannot read a Java version from ${found.bin} -version` };
   if (String(major) !== pinned) {
+    const detektV1 = ANDROID_EXTERNAL_TOOLS.find((t) => t.id === 'detekt-cli' && t.engine === 'v1')?.version ?? 'v1';
     return {
       problem:
-        `${found.bin} is Java ${major}; izzy-ds pins JDK ${pinned} (detekt 1.23.8 crashes on newer JDKs, detekt#9772). ` +
+        `${found.bin} is Java ${major}; izzy-ds pins JDK ${pinned} (detekt ${detektV1} crashes on newer JDKs, detekt#9772). ` +
         `Install JDK ${pinned} and point JAVA_HOME or platforms.android.options.javaHome at it.`,
     };
   }

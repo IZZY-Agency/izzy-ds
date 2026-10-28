@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
 import type { Runner } from '../../../src/adapters/android/exec.js';
+import { ANDROID_EXTERNAL_TOOLS } from '../../../src/adapters/android/tools.js';
 import { resolveJava } from '../../../src/adapters/android/java.js';
 
 let tmp: string;
@@ -40,10 +41,34 @@ describe('resolveJava', () => {
     expect(r).toEqual({ problem: expect.stringMatching(/21.*9772/s) });
   });
 
+  it('parses 21.0.13.0.3 as 21', async () => {
+    const home = fakeJdk('jdk21b');
+    const r = await resolveJava(options(home), {}, stub('openjdk version "21.0.13.0.3" 2026-07-21'));
+    expect(r).toMatchObject({ major: 21 });
+  });
+
+  it.skipIf(process.platform === 'win32')('a non-executable java on PATH is not a hit', async () => {
+    const dir = join(tmp, 'noexec');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'java'), '');
+    chmodSync(join(dir, 'java'), 0o644);
+    const calls: string[] = [];
+    const r = await resolveJava(options(), { PATH: dir }, stub('openjdk version "21.0.1"', calls));
+    expect(r).toEqual({ problem: expect.stringMatching(/no java found/) });
+    expect(calls).toEqual([]);
+  });
+
+  it('names the pinned detekt v1 version from the tool list', async () => {
+    const home = fakeJdk('jdk25b');
+    const v1 = ANDROID_EXTERNAL_TOOLS.find((t) => t.id === 'detekt-cli' && t.engine === 'v1')!;
+    const r = await resolveJava(options(home), {}, stub('openjdk version "25.0.1"'));
+    expect(r).toEqual({ problem: expect.stringContaining(`detekt ${v1.version} crashes`) });
+  });
+
   it('parses 1.8.0_392 as 8', async () => {
     const home = fakeJdk('jdk8');
     const r = await resolveJava(options(home), {}, stub('java version "1.8.0_392"'));
-    expect(r).toEqual({ problem: expect.stringMatching(/\b8\b/) });
+    expect(r).toEqual({ problem: expect.stringContaining('is Java 8;') });
   });
 
   it('order: options.javaHome, IZZY_DS_JAVA_HOME, JAVA_HOME, PATH', async () => {
