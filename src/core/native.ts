@@ -1,8 +1,8 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { packageRoot } from './package-root.js';
-import { resolveInside, sha256 } from './safe-fs.js';
+import { readBytesSafe, readTextSafe, resolveInside, sha256, UnsafePathError } from './safe-fs.js';
 import type { NativeManifest } from './seams.js';
 
 const MANIFEST_REL = 'native-dist/manifest.json';
@@ -21,12 +21,20 @@ const manifestSchema = z.object({
   files: z.record(z.string(), z.string().regex(/^sha256:[0-9a-f]{64}$/)),
 });
 
-/** Reads `<pkgRoot>/native-dist/manifest.json`; invalid JSON or a schema mismatch throws NativeIntegrityError. */
+/**
+ * Reads `<pkgRoot>/native-dist/manifest.json`, contained and no-follow (readTextSafe). A manifest that is a symlink,
+ * that resolves outside the package, can't be read, isn't valid JSON or doesn't match the schema throws
+ * NativeIntegrityError.
+ */
 export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promise<NativeManifest> {
   let text: string;
   try {
-    text = await readFile(join(pkgRoot, MANIFEST_REL), 'utf8');
+    if ((await lstat(join(pkgRoot, MANIFEST_REL))).isSymbolicLink()) {
+      throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} is a symlink`);
+    }
+    text = await readTextSafe(pkgRoot, MANIFEST_REL);
   } catch (err) {
+    if (err instanceof NativeIntegrityError) throw err;
     throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} cannot be read: ${(err as Error).message}`);
   }
   let json: unknown;
@@ -45,27 +53,29 @@ export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promi
 
 /**
  * Absolute path of the manifest-listed native file `rel`, after checking it is on disk, not a symlink, inside the
- * package, and has the manifest digest. Callers must run the returned path immediately (the hook re-verifies per run).
+ * package, and has the manifest digest. The bytes hashed come from a contained no-follow read (readBytesSafe): an
+ * escaping `rel`, or a file swapped for a symlink after the check, rejects with UnsafePathError. Callers must run
+ * the returned path immediately (the hook re-verifies per run): between this check and the exec, the file can
+ * still change.
  */
 export async function verifiedNativePath(rel: string, pkgRoot: string = packageRoot()): Promise<string> {
   const manifest = await loadNativeManifest(pkgRoot);
   const expected = Object.hasOwn(manifest.files, rel) ? manifest.files[rel] : undefined;
   if (expected === undefined) throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is not listed in ${MANIFEST_REL}`);
-  const lexical = join(pkgRoot, rel);
   let st;
   try {
-    st = await lstat(lexical);
+    st = await lstat(join(pkgRoot, rel));
   } catch {
     throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is missing on disk`);
   }
   if (st.isSymbolicLink()) throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is a symlink`);
-  const abs = await resolveInside(pkgRoot, rel); // an escaping rel rejects with UnsafePathError
   let bytes: Uint8Array;
   try {
-    bytes = await readFile(abs);
-  } catch {
+    bytes = await readBytesSafe(pkgRoot, rel);
+  } catch (err) {
+    if (err instanceof UnsafePathError) throw err;
     throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} cannot be read`);
   }
   if (sha256(bytes) !== expected) throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} does not match its manifest digest`);
-  return abs;
+  return resolveInside(pkgRoot, rel);
 }
