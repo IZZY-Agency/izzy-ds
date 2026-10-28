@@ -1,0 +1,174 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { importsOf, webDependencies } from '../../../src/adapters/web/graph.js';
+import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import type { WebOptions } from '../../../src/adapters/web/options.js';
+
+const fixture = path.resolve(fileURLToPath(new URL('../../fixtures/web-graph', import.meta.url)));
+const ctxOf = (root: string, packageDir = '.'): AdapterContext<WebOptions> =>
+  ({ root, config: { packageDir } }) as unknown as AdapterContext<WebOptions>; // test input: the graph reads only root and packageDir
+const projectOf = (root: string): WebProject => ({ ...classifyProject({}, {}), root, dir: root });
+
+describe('webDependencies on the fixture', () => {
+  const ctx = ctxOf(fixture);
+  const deps = (...files: string[]) => webDependencies(ctx, files);
+
+  it('closes a.ts through the tsconfig alias and skips node:path and react', async () => {
+    expect(await deps('src/a.ts')).toEqual({ 'src/a.ts': ['src/b.ts', 'src/c.ts'] });
+  });
+  it('reads Astro frontmatter, script and style imports', async () => {
+    const r = await deps('src/B.astro');
+    expect(r?.['src/B.astro']).toEqual(['src/b.ts', 'src/base.css', 'src/c.ts', 'src/styles.css']);
+  });
+  it('reads Vue and Svelte script imports', async () => {
+    expect(await deps('src/C.vue', 'src/D.svelte')).toEqual({
+      'src/C.vue': ['src/c.ts'],
+      'src/D.svelte': ['src/b.ts', 'src/c.ts'],
+    });
+  });
+  it('follows CSS @import but not url()', async () => {
+    expect(await deps('src/styles.css')).toEqual({ 'src/styles.css': ['src/base.css'] });
+  });
+  it('expands import.meta.glob', async () => {
+    expect(await deps('src/glob.ts')).toEqual({ 'src/glob.ts': ['src/parts/x.ts'] });
+  });
+  it('terminates on cycles and leaves a file out of its own closure', async () => {
+    expect(await deps('src/cycle-a.ts', 'src/cycle-b.ts')).toEqual({
+      'src/cycle-a.ts': ['src/cycle-b.ts'],
+      'src/cycle-b.ts': ['src/cycle-a.ts'],
+    });
+  });
+  it('returns a key for a file without imports', async () => {
+    expect(await deps('src/c.ts')).toEqual({ 'src/c.ts': [] });
+  });
+  it('returns null for an unresolvable relative import', async () => {
+    expect(await deps('src/bad.ts')).toBeNull();
+  });
+  it('returns null for a non-literal dynamic import', async () => {
+    expect(await deps('src/dyn.ts')).toBeNull();
+  });
+  it('returns null for a glob that keeps ".." after normalising', async () => {
+    expect(await deps('src/glob-out.ts')).toBeNull();
+    expect(await deps('src/glob-alt.ts')).toBeNull();
+  });
+  it('returns null when any asked file is unknown, even next to good ones', async () => {
+    expect(await deps('src/a.ts', 'src/bad.ts')).toBeNull();
+  });
+});
+
+describe('importsOf', () => {
+  const p = projectOf(fixture);
+  it('lists specifiers, glob patterns and dynamic-ness', async () => {
+    const text = [
+      "import a from './a';",
+      "export * from './re';",
+      "export { x } from './ex';",
+      "const l = () => import('./lazy');",
+      "const t = () => import(`./tpl`);",
+      "const g = import.meta.glob(['./p/*.ts', '!./p/no.ts']);",
+    ].join('\n');
+    const r = await importsOf('src/f.ts', text, p);
+    expect([...r.specifiers].sort()).toEqual(['./a', './ex', './lazy', './re', './tpl']);
+    expect(r.globs).toEqual(['./p/*.ts', '!./p/no.ts']);
+    expect(r.unknownDynamic).toBe(false);
+  });
+  it('flags a template with substitutions, a variable glob and a computed require', async () => {
+    expect((await importsOf('src/f.ts', 'import(`./${x}`);', p)).unknownDynamic).toBe(true);
+    expect((await importsOf('src/f.ts', 'import.meta.glob(pattern);', p)).unknownDynamic).toBe(true);
+    expect((await importsOf('src/f.ts', 'require(name);', p)).unknownDynamic).toBe(true);
+  });
+  it('reads a literal require', async () => {
+    expect((await importsOf('src/f.js', "const x = require('./x');", p)).specifiers).toEqual(['./x']);
+  });
+});
+
+describe('aliases and globs in a temp project', () => {
+  let root: string;
+  beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'izzy-web-graph-')); });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  const put = async (files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+      await writeFile(path.join(root, rel), text);
+    }
+  };
+
+  it('root-relative glob is relative to the project root (packageDir)', async () => {
+    await put({
+      'web/src/m.ts': "export const g = import.meta.glob('/src/parts/*.ts');\n",
+      'web/src/parts/p.ts': 'export const p = 1;\n',
+      'src/parts/other.ts': 'export const o = 1;\n',
+    });
+    expect(await webDependencies(ctxOf(root, 'web'), ['web/src/m.ts'])).toEqual({ 'web/src/m.ts': ['web/src/parts/p.ts'] });
+  });
+  it('! patterns exclude', async () => {
+    await put({
+      'src/m.ts': "export const g = import.meta.glob(['./p/*.ts', '!./p/no.ts']);\n",
+      'src/p/yes.ts': '', 'src/p/no.ts': '',
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': ['src/p/yes.ts'] });
+  });
+  it('rewrites an alias glob through paths, longest prefix first', async () => {
+    await put({
+      'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["src/*"], "@/ui/*": ["src/widgets/*"] } } }',
+      'src/m.ts': "export const g = import.meta.glob('@/ui/*.ts');\n",
+      'src/widgets/w.ts': '', 'src/ui/u.ts': '',
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': ['src/widgets/w.ts'] });
+  });
+  it('follows extends: paths from the parent resolve against its directory; a child baseUrl wins', async () => {
+    await put({
+      'base/tsconfig.base.json': '{ // comment\n "compilerOptions": { "paths": { "~/*": ["lib/*"], }, } }',
+      'tsconfig.json': '{ "extends": "./base/tsconfig.base.json" }',
+      'base/lib/z.ts': '',
+      'src/m.ts': "export const g = import.meta.glob('~/*.ts');\n",
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': ['base/lib/z.ts'] });
+    await put({
+      'tsconfig.json': '{ "extends": "./base/tsconfig.base.json", "compilerOptions": { "baseUrl": "./src" } }',
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': [] });
+  });
+  it('an alias glob that no paths key matches is null, never []', async () => {
+    await put({
+      'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["src/*"] } } }',
+      'src/m.ts': "export const g = import.meta.glob('#nope/*.ts');\n",
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toBeNull();
+  });
+  it('an alias glob with no paths config is null', async () => {
+    await put({ 'src/m.ts': "export const g = import.meta.glob('@/x/*.ts');\n" });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toBeNull();
+  });
+  it('an unresolvable aliased import is null; an unresolvable bare package is skipped', async () => {
+    await put({
+      'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["src/*"] } } }',
+      'src/ok.ts': "import 'left-pad-not-installed';\nimport 'virtual:foo';\nimport 'astro:content';\n",
+      'src/alias.ts': "import '@/missing';\n",
+    });
+    expect(await webDependencies(ctxOf(root), ['src/ok.ts'])).toEqual({ 'src/ok.ts': [] });
+    expect(await webDependencies(ctxOf(root), ['src/alias.ts'])).toBeNull();
+  });
+  it('skips packages that resolve into node_modules', async () => {
+    await put({
+      'node_modules/pkg/package.json': '{ "name": "pkg", "main": "index.js" }',
+      'node_modules/pkg/index.js': "import './inner.js';\n",
+      'node_modules/pkg/inner.js': '',
+      'src/m.ts': "import 'pkg';\n",
+    });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': [] });
+  });
+  it('resolves ./x.js to x.ts and strips ?query suffixes', async () => {
+    await put({ 'src/m.ts': "import './x.js';\nimport './y.css?inline';\n", 'src/x.ts': '', 'src/y.css': '' });
+    expect(await webDependencies(ctxOf(root), ['src/m.ts'])).toEqual({ 'src/m.ts': ['src/x.ts', 'src/y.css'] });
+  });
+  it('an unresolvable relative CSS import is null', async () => {
+    await put({ 'src/s.css': "@import './gone.css';\n" });
+    expect(await webDependencies(ctxOf(root), ['src/s.css'])).toBeNull();
+  });
+});
