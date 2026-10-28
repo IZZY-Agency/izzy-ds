@@ -29,10 +29,10 @@
   - Semantic and component tokens need at least two segments.
 - Every token has a tier, from its own or its nearest ancestor group's `$extensions["agency.izzy.ds"].tier`: `"primitive"`, `"semantic"` or `"component"`. This extension key is exported as `TOKEN_EXTENSION`.
 - Kit-defined token-side files, all project-owned and all with `"version": 1`:
-  - `tokens/izzy-ds.resolver.json`
   - `tokens/tests/*.json`, the expected-output tests
   - `tokens/contrast.json`, the text/surface pairs
   - `tokens/aliases.json`, the project aliases
+- The resolver document `tokens/izzy-ds.resolver.json` is kit-defined and project-owned as well, but its `version` is `"2025.10"`, as the DTCG bullet above says.
 - Generated paths owned by Plan 1:
   - `dist/registry.json` (Plan 0 `REGISTRY_PATH`)
   - `dist/css/aliases.css`
@@ -146,7 +146,7 @@ Task 1 → 2 → 3. Task 4 needs only Task 1's `package.json`, so it runs in par
 - Test: `test/tokens/resolver.test.ts`
 
 **Interfaces:**
-- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `toRepoPath`, `Permutation`.
+- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `Permutation`.
 - Produces:
 
 ```ts
@@ -259,7 +259,7 @@ Other fixture files:
   - brand without `default`, or with a `default` that isn't a context
   - brand context `Fixture_A`
   - a modifier with zero contexts
-  - a `brand-appearance` default other than `none`, or a non-empty `none`
+  - a `brand-appearance` default that is missing or isn't `none`, or a non-empty `none`
   - `brand-appearance` contexts `fixture-c.dark` and `fixture-a.sepia`
 - `accepts a one-context appearance modifier` (e.g. dark-only, `default: 'dark'`): the kit never requires a light appearance (spec §10; native guidance about supporting both is impeccable's audit concern, not a token-structure rule).
 - `accepts a dark-high-contrast appearance` (spec §7.3, §7.4): add appearance context `dark-high-contrast` (source `appearance/dark.tokens.json`) and brand-appearance context `fixture-a.dark-high-contrast`. Each brand's permutations are `light`, `dark`, `dark-high-contrast` in that order, and fixture-a/dark-high-contrast's `resolverInput` carries `'brand-appearance': 'fixture-a.dark-high-contrast'`.
