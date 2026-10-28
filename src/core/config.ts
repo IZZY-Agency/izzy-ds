@@ -90,8 +90,10 @@ function canMatchDotDot(s: string): boolean {
   }
 }
 
-// A glob is repo-relative POSIX. Defence in depth: Plan 2's expandGlobs never hands config globs to fs.glob (it walks
-// the repo and filters with path.posix.matchesGlob), but these forms would make fs.glob walk outside the repo:
+// A glob is repo-relative POSIX. This validation is defence in depth, not the boundary: containment is structural,
+// because expandRepoGlobs (src/core/glob.ts) walks only the repo and never hands a config glob to fs.glob. Composed
+// alternatives can still pass it (`{.,x}{.,y}/**`, `@(.|x)@(.|y)/**`) and match nothing outside the repo there. It
+// refuses the forms that would make fs.glob walk outside the repo, and a few that silently match nothing:
 // - an absolute form, a drive prefix, '\', control characters;
 // - '..' anywhere: braces and extglobs (`{..,src}/x`, `@(..)/x`) can make a '..' segment out of one that isn't a
 //   segment as written;
@@ -99,17 +101,22 @@ function canMatchDotDot(s: string): boolean {
 //   `+(/tmp|src)/x`, `{C:/x,src}/**`);
 // - a character class in a segment that can match '..' (`[.][.]/*`): the class matches the '.';
 // - a '.' that starts a segment (at the start or right after '/') followed by '{' or '(' (`.{.,x}/*`): the group can
-//   add the second '.'. A '.' inside a segment (`*.{ts,tsx}`) is fine.
+//   add the second '.'. A '.' inside a segment (`*.{ts,tsx}`) is fine;
+// - a '.' segment (`./src/**`), as in isRepoPath: walked paths never contain one, so the glob would match nothing;
+// - a brace group with an empty alternative followed by '/' (`{,x}/etc/**` can name `/etc`).
 function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (g === '' || g.startsWith('/') || /^[A-Za-z]:/.test(g) || g.includes('\\') || /[\u0000-\u001f\u007f]/.test(g)) return false;
   if (g.includes('..')) return false;
   if (/[{,(|](?:\/|[A-Za-z]:)/.test(g)) return false;
   if (g.split('/').some((s) => s.includes('[') && canMatchDotDot(s))) return false;
   if (/(?:^|\/)\.[{(]/.test(g)) return false;
+  if (g.split('/').includes('.')) return false;
+  if ([...g.matchAll(/\{([^{}]*)\}\//g)].some((m) => m[1]!.split(',').includes(''))) return false;
   return allowComponent || !g.includes('<component>');
 }
 const GLOB_RULES = 'no leading "/" or drive prefix, no "\\", no ".." anywhere, no alternative that starts with "/" or ' +
-  'a drive prefix, no character class in a segment that can match "..", no "{" or "(" right after a segment\'s leading "."';
+  'a drive prefix, no character class in a segment that can match "..", no "{" or "(" right after a segment\'s leading ".", ' +
+  'no "." segment, no empty "{…}" alternative before "/"';
 const globs = (allowComponent = false) =>
   z
     .array(

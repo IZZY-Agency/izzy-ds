@@ -196,9 +196,13 @@ describe('parseConfig', () => {
     // a '.' that starts a segment (at the start or right after '/') followed by '{' or '('
     for (const g of ['.{.,x}/*', 'src/.(.|x)/*', 'src/.{a,b}/x', '.(x)/*'])
       expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
+    // a '.' segment, which matches nothing in the repo walk (S10), and an empty brace alternative followed by '/'
+    // (S11: `{,x}/etc` can name `/etc`)
+    for (const g of ['./src/**', 'src/./x/*', '.', 'src/.', '{,x}/etc/**', 'src/{a,}/x', '{,}/**'])
+      expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
     // the same characters where they can't leave the repo
     for (const g of ['src/{a,b}/**', '+(src|lib)/**/*.ts', 'src/[ab]*/x.ts', 'src/[.]x/*', '.[a-z]*/*', 'src/**/*.{css,scss,less}',
-      'src/**/*.{ts,tsx}', '*.{css,scss}', 'src/a.(b)', '.storybook/*.{ts,tsx}'])
+      'src/**/*.{ts,tsx}', '*.{css,scss}', 'src/a.(b)', '.storybook/*.{ts,tsx}', 'src/*.{,m}js', '.env'])
       expect(() => parseConfig(make(g)), g).not.toThrow();
   });
 
