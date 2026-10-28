@@ -29,10 +29,10 @@
   - Semantic and component tokens need at least two segments.
 - Every token has a tier, from its own or its nearest ancestor group's `$extensions["agency.izzy.ds"].tier`: `"primitive"`, `"semantic"` or `"component"`. This extension key is exported as `TOKEN_EXTENSION`.
 - Kit-defined token-side files, all project-owned and all with `"version": 1`:
-  - `tokens/izzy-ds.resolver.json`
   - `tokens/tests/*.json`, the expected-output tests
   - `tokens/contrast.json`, the text/surface pairs
   - `tokens/aliases.json`, the project aliases
+- The resolver document `tokens/izzy-ds.resolver.json` is kit-defined and project-owned as well, but its `version` is `"2025.10"`, as the DTCG bullet above says.
 - Generated paths owned by Plan 1:
   - `dist/registry.json` (Plan 0 `REGISTRY_PATH`)
   - `dist/css/aliases.css`
@@ -146,7 +146,7 @@ Task 1 → 2 → 3. Task 4 needs only Task 1's `package.json`, so it runs in par
 - Test: `test/tokens/resolver.test.ts`
 
 **Interfaces:**
-- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `toRepoPath`, `Permutation`.
+- Consumes: Plan 0 `resolveInside`, `readTextSafe`, `Permutation`.
 - Produces:
 
 ```ts
@@ -199,7 +199,7 @@ export function copyFixture(name: string): Promise<string>;  // copies test/fixt
 | | `motion.duration.fast` | semantic | duration | 150ms |
 | | `breakpoint.md` | semantic | dimension | 768px |
 | | `shadow.raised` | semantic | shadow | color `{palette.neutral.950}`, offsetX 0px, offsetY 2px, blur 4px, spread 0px |
-| `tokens/foundation/components.tokens.json` | `typography.body.md` | semantic | typography | fontFamily `{font.family.body}`, fontSize `{font.size.3}`, fontWeight `{font.weight.regular}`, letterSpacing 0px, lineHeight `{font.line-height.body}` |
+| `tokens/foundation/components.tokens.json` | `typography.body` | semantic | typography | fontFamily `{font.family.body}`, fontSize `{font.size.3}`, fontWeight `{font.weight.regular}`, letterSpacing 0px, lineHeight `{font.line-height.body}` |
 | | `button.primary.background`, `button.primary.focus-ring` | component | color | `{color.action.primary}` |
 | | `button.primary.radius` | component | dimension | `{radius.control}` |
 | `tokens/brands/fixture-a.tokens.json` | `palette.neutral.50` / `.950` / `palette.accent.500` | primitive | color | [1,1,1] #ffffff / [0.2,0.2,0.2] #333333 / [0,0.4,0.8] #0066cc |
@@ -246,7 +246,7 @@ Other fixture files:
 ```
 
   The `resolverInput` for fixture-a/light is `{ brand: 'fixture-a', appearance: 'light', 'brand-appearance': 'none' }`, and for fixture-b/dark it carries `'brand-appearance': 'fixture-b.dark'`.
-- `omits the brand-appearance input when the modifier is absent`.
+- `omits the brand-appearance input when the modifier is absent`, and when it is present with only the `none` context (DTCG lets an input leave out a modifier whose default is fixed).
 - `defaults the appearance when the modifier has no default`: with `default` removed, contexts `light` and `dark` give `defaultAppearance === 'light'`, and contexts `dark` and `high-contrast` give `'dark'` (the first in `APPEARANCES` order).
 - Rejections. Each throws `TokenSourceError` whose `path` names the offending location:
   - `version '2025.07'`
@@ -259,7 +259,7 @@ Other fixture files:
   - brand without `default`, or with a `default` that isn't a context
   - brand context `Fixture_A`
   - a modifier with zero contexts
-  - a `brand-appearance` default other than `none`, or a non-empty `none`
+  - a `brand-appearance` default that is missing or isn't `none`, a missing `none` context, or a non-empty `none`
   - `brand-appearance` contexts `fixture-c.dark` and `fixture-a.sepia`
 - `accepts a one-context appearance modifier` (e.g. dark-only, `default: 'dark'`): the kit never requires a light appearance (spec §10; native guidance about supporting both is impeccable's audit concern, not a token-structure rule).
 - `accepts a dark-high-contrast appearance` (spec §7.3, §7.4): add appearance context `dark-high-contrast` (source `appearance/dark.tokens.json`) and brand-appearance context `fixture-a.dark-high-contrast`. Each brand's permutations are `light`, `dark`, `dark-high-contrast` in that order, and fixture-a/dark-high-contrast's `resolverInput` carries `'brand-appearance': 'fixture-a.dark-high-contrast'`.
@@ -347,6 +347,7 @@ export const FONT_WEIGHT_ALIASES: Readonly<Record<string, number>>;  // DTCG For
 - `rejects unknown $-keys`.
 - `rejects $extends, $root and $ref objects` with a message containing `not supported by izzy-ds`.
 - `rejects a token that also has child keys`.
+- `rejects a reference as a whole composite element` (`["{base.shadow}", {…}]`, allowed by Format §9) with `a reference as a whole composite element (a shadow layer or gradient stop) is not supported by izzy-ds`: a reference as a whole composite element (a shadow layer or gradient stop) is refused; primitive items, as in dashArray, may be references (`{ "dashArray": ["{size.dash}", "2px"] }` parses), as may a whole `$value` or a composite property's value. `rejects a reference inside a fontFamily list` (`["{font.brand}", "sans-serif"]`, also inside a typography `fontFamily`) with `a reference inside a fontFamily list is not supported by izzy-ds; reference the whole value`; `"{font.brand}"` as the whole value still parses as an alias, and `validateValue('fontFamily')` rejects a list item of that shape too. `rejects nesting deeper than 64 levels` (`MAX_DEPTH`) with a `TokenSourceError` naming the path, not a stack overflow.
 - `rejects a tier outside primitive|semantic|component`, and `a $type outside the 13 DTCG types`.
 
 `parseAlias`:
@@ -446,7 +447,7 @@ export function homeCheck(
 - `applies the brand-appearance override only to its permutation`: `color.action.primary` components are `[0.4,0,0]` in fixture-b/dark, `[0.6,0,0]` in fixture-b/light, and `[0,0.4,0.8]` in fixture-a/dark.
 - `records aliasOf, type and tier`: `color.text.default` in fixture-a/light has `value` deep-equal to `palette.neutral.950`'s, `aliasOf: 'palette.neutral.950'`, `type: 'color'` and `tier: 'semantic'`.
 - `resolves aliases inside composites`:
-  - `typography.body.md` in fixture-b/light deep-equals `{ fontFamily: ['serif'], fontSize: { value: 16, unit: 'px' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.5 }`.
+  - `typography.body` in fixture-b/light deep-equals `{ fontFamily: ['serif'], fontSize: { value: 16, unit: 'px' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.5 }`.
   - `shadow.raised.color` in fixture-b/dark has components `[0,0,0.2]`.
 - `type precedence is own $type, then alias target, then group` (DTCG Format §5): an untyped alias in a group typed `dimension` that targets a color token resolves as `color`.
 - Review Focus 4:
@@ -484,6 +485,7 @@ Expected: FAIL.
 - `parseAlias` throws a plain `Error`. Wrap it in a `TokenSourceError` with the token's `file` and name.
 - Merge per permutation per the Resolver's resolution steps (verified): walk `resolutionOrder`, take only the selected context's sources, the last definition of a name wins whole, and aliases resolve after the merge.
 - Resolve whole-value and composite aliases recursively, carrying the visiting chain for cycle messages and checking the target type against the token type or `SUB_TYPES`.
+- A reference may be a token's whole `$value`, a composite property's value, or a primitive list item (`dashArray` items, typed `dimension` by `SUB_TYPES.strokeStyle.dashArray`). A reference as a whole composite element (a shadow layer or gradient stop) is refused by `parseTokenDocument` (Task 2), so no shadow or gradient list holds an alias.
 - Run `validateValue` on every resolved value.
 - `ResolvedSet` ordering follows Task 1's `permutationsOf`.
 - In `src/core/token-resolvers.ts`, import `tokenSourceResolver` and make it the array literal's one entry.
@@ -511,12 +513,12 @@ git commit -m "feat(tokens): resolve every brand x appearance permutation"
 
 ```ts
 export interface DtcgColor { colorSpace: string; components: (number | 'none')[]; alpha?: number; hex?: string }
-export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB
+export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB; from toSrgb every channel and alpha is on the 8-bit grid (k/255), the value that ships
 export function toSrgb(c: DtcgColor): Srgb;
 export function toHex(c: DtcgColor | Srgb): string;      // '#rrggbb', or '#rrggbbaa' when alpha < 1; lowercase
 export function cssColor(c: DtcgColor): string;          // CSS string in the original space, for sidecar `canonical`
 export function composite(fg: Srgb, bg: Srgb): Srgb;     // source-over: c = fg·a + bg·(1 − a)
-export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded
+export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded; a translucent fg is measured at the worst 8-bit rounding of its blend
 ```
 
 - [ ] **Step 1: Write the failing tests** (expected numbers measured with colorjs.io 0.7.1 on 2026-10-26)
@@ -671,7 +673,7 @@ export function renderRegistry(r: Registry): string;
 ```ts
 ['breakpoint.md', 'button.primary.background', 'button.primary.focus-ring', 'button.primary.radius',
  'color.action.primary', 'color.surface.default', 'color.text.default', 'color.text.on-action',
- 'motion.duration.fast', 'radius.control', 'shadow.raised', 'space.inline.md', 'typography.body.md']
+ 'motion.duration.fast', 'radius.control', 'shadow.raised', 'space.inline.md', 'typography.body']
 ```
 
 - `uses Plan 0 platform names and attaches aliases`:
@@ -772,7 +774,7 @@ export function projectDesignMd(set: ResolvedSet, meta: { name: string; descript
 ```ts
 { name: 'Fixture System', description: 'Test input for izzy-ds tests. Not a real brand.',
   colors: { 'action-primary': '#0066cc', 'surface-default': '#ffffff', 'text-default': '#333333', 'text-on-action': '#ffffff' },
-  typography: { 'body-md': { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: 400, lineHeight: 1.5, letterSpacing: '0px' } },
+  typography: { body: { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: 400, lineHeight: 1.5, letterSpacing: '0px' } },
   rounded: { control: '4px' }, spacing: { 'inline-md': '12px' },
   components: { 'button-primary': { backgroundColor: '{colors.action-primary}', rounded: '{rounded.control}' } } }
 ```
@@ -790,7 +792,7 @@ export function projectDesignMd(set: ResolvedSet, meta: { name: string; descript
   - An `oklch` colour gets `colorMeta.canonical`.
   - A semantic `fontWeight` token is `type-not-projected`.
   - A component `padding` aliasing a primitive projects as the literal `'8px'`.
-  - A component `typography` aliasing `typography.body.md` projects as `'{typography.body-md}'`.
+  - A component `typography` aliasing `typography.body` projects as `'{typography.body}'`.
   - Typography `fontWeight: 'bold'` projects as `700`.
 - `collisions count only within one DESIGN.md section`, each before anything is returned:
   - `color.text.default` + `focus.text.default` (two colours, both `colors.text-default`) throws `NameCollisionError` with `platform: 'design-md'` and both names.
@@ -848,13 +850,13 @@ export function sidecarGeneratedPart(json: string): { schemaVersion: unknown; ti
 ```ts
 { version: 'alpha', name: 'Fixture System', description: 'Test input for izzy-ds tests. Not a real brand.',
   colors: { 'action-primary': '#0066cc', 'surface-default': '#ffffff', 'text-default': '#333333', 'text-on-action': '#ffffff' },
-  typography: { 'body-md': { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: '400', lineHeight: '1.5', letterSpacing: '0px' } },
+  typography: { body: { fontFamily: 'system-ui, sans-serif', fontSize: '16px', fontWeight: '400', lineHeight: '1.5', letterSpacing: '0px' } },
   rounded: { control: '4px' }, spacing: { 'inline-md': '12px' },
   components: { 'button-primary': { backgroundColor: '{colors.action-primary}', rounded: '{rounded.control}' } } }
 ```
 
 - `omits empty sections`.
-- `passes @google/design.md lint`: with `const report = lint(rendered)`, `report.summary.errors === 0`, and `new DtcgEmitterHandler().execute(report.designSystem)` has `data.typography['body-md'].$value.lineHeight === 1.5`. Verified on 0.4.0: `lineHeight` is read only when it's a YAML string, so it must be quoted.
+- `passes @google/design.md lint`: with `const report = lint(rendered)`, `report.summary.errors === 0`, and `new DtcgEmitterHandler().execute(report.designSystem)` has `data.typography.body.$value.lineHeight === 1.5`. Verified on 0.4.0: `lineHeight` is read only when it's a YAML string, so it must be quoted.
 
 `spliceFrontmatter`:
 - `null` → the frontmatter alone.
