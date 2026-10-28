@@ -237,6 +237,11 @@ describe('parseConfig', () => {
     expect(loc).toBeInstanceOf(ConfigError);
     expect(loc.field).toBe('locales.2');
     expect(loc.message).toContain('"en"');
+    // BCP 47 tags are case-insensitive: 'en-us' repeats 'en-US'
+    const caseOnly = err(cfg({ locales: ['en', 'en-US', 'en-us'] }));
+    expect(caseOnly.field).toBe('locales.2');
+    expect(caseOnly.message).toContain('"en-us"');
+    expect(err(cfg({ locales: ['en', 'EN'] })).field).toBe('locales.1');
     const out = err(cfg({ platforms: { web: { level: 'baseline' } }, outputs: ['web', 'web'] }));
     expect(out.field).toBe('outputs.1');
     expect(out.message).toContain('"web"');

@@ -59,11 +59,12 @@ const platform = z.enum(['web', 'ios', 'android']);
 const reason = z.string().refine((r) => r.trim() !== '', { message: 'must give a reason' });
 const gap = z.strictObject({ unit: z.string(), reason });
 
-// An array whose entries are all different: a repeat is reported at its own index, with its value.
-const unique = <T extends z.ZodType<string>>(item: T) =>
+// An array whose entries are all different, compared by `key`: a repeat is reported at its own index, with its value.
+const unique = <T extends z.ZodType<string>>(item: T, key: (x: string) => string = (x) => x) =>
   z.array(item).superRefine((xs, ctx) => {
-    xs.forEach((x, i) => {
-      if (xs.indexOf(x) !== i) ctx.addIssue({ code: 'custom', path: [i], message: `duplicate value ${JSON.stringify(x)}` });
+    const keys = xs.map(key);
+    keys.forEach((k, i) => {
+      if (keys.indexOf(k) !== i) ctx.addIssue({ code: 'custom', path: [i], message: `duplicate value ${JSON.stringify(xs[i])}` });
     });
   });
 
@@ -171,7 +172,7 @@ const schema = z
     role: z.enum(['home', 'consumer', 'both']),
     prefix: z.string().regex(/^[a-z][a-z0-9]*$/, 'must match /^[a-z][a-z0-9]*$/'),
     sourceLocale: bcp47,
-    locales: unique(bcp47),
+    locales: unique(bcp47, (l) => l.toLowerCase()), // BCP 47 tags are case-insensitive
     a11yLevel: z.enum(['AA', 'AAA']),
     core: z.strictObject({ level, gaps: z.array(gap).default([]) }),
     platforms: z.strictObject({ web: platformConfig.optional(), ios: platformConfig.optional(), android: platformConfig.optional() }).default({}),
