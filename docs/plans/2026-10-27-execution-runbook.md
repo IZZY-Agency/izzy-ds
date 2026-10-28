@@ -129,14 +129,14 @@ Checked on 2026-10-27.
 | Style Dictionary 5.7.1 | ⏳ installable after about 2026-10-27 13:48 UTC (npm `min-release-age = 3`) | Plan 1 Task 1 |
 | Xcode 27.0, iOS 27.0 runtime, iPhone 17 simulator | ✅ installed. The active developer dir is the Command Line Tools, so commands set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (no `sudo` needed) | Plan 5 |
 | SwiftLint 0.65.1 | Fetched by the kit's tools package (Plan 5) | Plan 5 |
-| JDK 21 | ❌ not installed | Plan 6 |
-| Android SDK, emulator, API 35 system image | ❌ not installed | Plan 6 |
-| Free disk space | ❌ 7.9 GB free on the data volume, which isn't enough for the Android SDK and emulator plus Gradle caches plus Xcode DerivedData | Plans 5–6 locally |
+| JDK 21 | ✅ OpenJDK 21.0.13 via Homebrew `openjdk@21` (keg-only; commands set `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`). Temporary: removed when Plan 6 is finished | Plan 6 |
+| Android SDK, emulator, API 35 system image | ✅ at `~/Library/Android/sdk` (`ANDROID_HOME`): platform-tools, emulator, `platforms;android-37.0`, `build-tools;37.0.0`, `system-images;android-35;google_apis;arm64-v8a` (local Apple-silicon image; CI keeps x86_64). Temporary: removed when Plan 6 is finished | Plan 6 |
+| Free disk space | ✅ 28 GB free on 2026-10-28 after the Android install (it was 7.9 GB before) | Plans 5–6 locally |
 | GitHub repo | Private, in an org on the **Free** plan. No branch protection, rulesets or environment protection on private repos. Actions: 2,000 included minutes a month, macOS at $0.062/min beyond that; standard runners are free for public repos. The `xcode-27` runner label exists (preview, arm64) | CI, release |
 | npm login | Only needed for the first manual publish | release |
 
 ## Open owner decisions before the start
 
-1. **Android tooling:** free about 40 GB and approve installing JDK 21 and the Android SDK, emulator and API 35 image; or run Plan 6's device checks only in CI.
+1. **Android tooling: decided.** JDK 21 and the Android SDK were installed locally on 2026-10-28 and are removed when Plan 6 is finished.
 2. **CI while private:** run the macOS and emulator jobs only on manual dispatch until the repo is public; or accept the Actions cost; or make the repo public earlier.
-3. **Pending example calls** (design doc §10): iOS typography option B, the Space Grotesk exception, all 16 services, and the CTA pointing to the contact page.
+3. **Example calls: decided by IZZY on 2026-10-28** (design doc §10): iOS typography option B, the Space Grotesk exception, a curated 12 of the 16 services, and the CTA pointing to the contact page.

@@ -2176,7 +2176,7 @@ jobs:
   - the plugin route: `claude plugin marketplace add pbakaus/impeccable`, then `claude plugin marketplace add IZZY-Agency/izzy-ds@v<version>`, then `claude plugin install izzy-ds@izzy-ds`. The `owner/repo@ref` pinning form was verified in the plugin CLI reference.
   - a `### Requirements` line: Node ≥ 22.20 on macOS, Linux or Windows. npm, pnpm or Yarn, with Yarn Berry on `nodeLinker: node-modules` or `pnpm`. pnpm and Yarn need an exact `packageManager` field. Bun isn't supported in 0.1.
   - Plan 0's credits line stays.
-  - This section covers installation only. Plan 3 writes nothing about the example, so the example's CTA default (the contact pages https://izzy.agency/en/contact/ and https://izzy.agency/fr/contactez-nous/, a Claude call pending the owner's confirmation) is recorded where the example is documented.
+  - This section covers installation only. Plan 3 writes nothing about the example, so the example's CTA default (the contact pages https://izzy.agency/en/contact/ and https://izzy.agency/fr/contactez-nous/, confirmed by IZZY on 2026-10-28) is recorded where the example is documented.
 
 - [ ] **Step 1: Write the failing tests**
 
