@@ -3,25 +3,35 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const raw = readFileSync('.github/workflows/ci.yml', 'utf8');
-const wf = parse(raw);
-const jobs = Object.values<any>(wf.jobs);
+// Every workflow file, parsed: the pin and checkout rules hold for each one, not only ci.yml.
+const WORKFLOW_DIR = '.github/workflows';
+const workflows = readdirSync(WORKFLOW_DIR)
+  .filter((f) => /\.ya?ml$/.test(f))
+  .sort()
+  .map((f) => {
+    const raw = readFileSync(`${WORKFLOW_DIR}/${f}`, 'utf8');
+    const wf = parse(raw);
+    return { file: f, raw, wf, jobs: Object.values<any>(wf.jobs ?? {}) };
+  });
+const ci = workflows.find((w) => w.file === 'ci.yml')!;
 const isLocal = (u: string) => u.startsWith('./');
-const uses = (JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? []).map((u) => u.slice(8, -1)).filter((u) => !isLocal(u));
+const usesOf = (wf: unknown) =>
+  (JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? []).map((u) => u.slice(8, -1)).filter((u) => !isLocal(u));
 
 // Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
 ];
-// Every node:fs API that creates, changes or removes something. `open`/`openSync` stay allowed: reads use them.
+// Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
+// outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
-  'cp', 'rmdir', 'mkdtemp', 'symlink', 'link', 'truncate', 'chmod', 'chown', 'utimes', 'write'];
-const WRITE_APIS = WRITE_BASE.flatMap((n) => [n, `${n}Sync`]);
+  'cp', 'rmdir', 'mkdtemp', 'symlink', 'link', 'truncate', 'chmod', 'chown', 'utimes', 'write', 'open', 'writev',
+  'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'];
+const WRITE_APIS = [...WRITE_BASE.flatMap((n) => [n, `${n}Sync`]), 'WriteStream'];
 const isWrite = (name: string) => WRITE_APIS.includes(name);
 const FS_MOD = String.raw`['"\`](?:node:)?fs(?:\/promises)?['"\`]`;
 const FS_IMPORT = new RegExp(String.raw`import\s+([^;'"\`]+?)\s+from\s+${FS_MOD}`, 'g');
 const FS_EXPORT = new RegExp(String.raw`export\s+(\*|\{[^}]*\})\s*(?:as\s+\w+\s*)?from\s+${FS_MOD}`, 'g');
-const FS_REQUIRE = new RegExp(String.raw`\brequire\s*\(\s*${FS_MOD}\s*\)`, 'g');
 // Banned outright outside WRITE_ALLOWLIST, even for a read API: static imports are the house style, and what a
 // dynamically imported module is used for can't be followed.
 const FS_DYNAMIC = new RegExp(String.raw`\bimport\s*\(\s*${FS_MOD}\s*\)`);
@@ -34,6 +44,49 @@ function endOfString(src: string, at: number): number {
     else if (src[i] === src[at]) return i;
   }
   return src.length;
+}
+// Index of the `/` that closes the regex literal opening at `src[at]` (a `/` inside `[...]` or after `\` doesn't);
+// `at` itself when the line ends first, i.e. it was a division after all.
+function endOfRegex(src: string, at: number): number {
+  for (let i = at + 1, inClass = false; i < src.length && src[i] !== '\n'; i++) {
+    if (src[i] === '\\') i++;
+    else if (src[i] === '[') inClass = true;
+    else if (src[i] === ']') inClass = false;
+    else if (src[i] === '/' && !inClass) return i;
+  }
+  return at;
+}
+// `src` with each `//` and `/* */` comment replaced by one space. String, template and regex literals are copied
+// as they are, so a `//` in 'https://x' or in /\/\// is not a comment. A `/` starts a regex literal where an
+// expression can start: at the beginning, after an operator or opening bracket, or after a keyword like `return`.
+function stripComments(src: string): string {
+  let out = '';
+  for (let i = 0; i < src.length; ) {
+    const c = src[i]!;
+    if (c === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i);
+      i = nl === -1 ? src.length : nl;
+      out += ' ';
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end === -1 ? src.length : end + 2;
+      out += ' ';
+      continue;
+    }
+    let next = i + 1;
+    if (`'"\``.includes(c)) next = endOfString(src, i) + 1;
+    else if (c === '/') {
+      const before = out.trimEnd();
+      if (before === '' || /[(,=:[!&|?{};+\-*%<>~^]$/.test(before) ||
+        /(?<![\w$])(?:return|typeof|instanceof|case|do|else|in|of|void|yield|await|delete|throw|new)$/.test(before))
+        next = endOfRegex(src, i) + 1;
+    }
+    out += src.slice(i, next);
+    i = next;
+  }
+  return out;
 }
 // Index just past the bracket that closes the one at `src[at]`, skipping string literals; -1 when it never closes.
 function closing(src: string, at: number): number {
@@ -61,7 +114,7 @@ function splitTop(s: string, sep: string): string[] {
 // The member chain starting at `src[at]` (`.x`, `?.x`, `['x']`) on a value that holds node:fs: 'write' when it
 // reaches a write API, 'fs' when it ends still holding node:fs (itself, `promises` or `default`), else 'other'.
 function memberChain(src: string, at: number): 'write' | 'fs' | 'other' {
-  const member = /\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\[\s*(['"`])([\w$]+)\2\s*\])/y;
+  const member = /\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.\s*)?\[\s*(['"`])([\w$]+)\2\s*\])/y;
   member.lastIndex = at;
   for (let m; (m = member.exec(src)); ) {
     const name = m[1] ?? m[3]!;
@@ -71,11 +124,35 @@ function memberChain(src: string, at: number): 'write' | 'fs' | 'other' {
   return 'fs';
 }
 
+// Every call that loads an fs module the way `require(<fs module>)` does: `require()`, `process.getBuiltinModule()`,
+// `createRequire(...)()` and a name declared as `createRequire(...)`. `index` is where the callee starts, `end`
+// is just past the call.
+function fsLoads(src: string): { index: number; end: number }[] {
+  const arg = new RegExp(String.raw`\s*\(\s*${FS_MOD}\s*\)`, 'y');
+  const argEnd = (at: number) => { arg.lastIndex = at; return arg.exec(src) ? arg.lastIndex : -1; };
+  const aliases = [...src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*createRequire\s*\(/g)]
+    .map((m) => `|${esc(m[1]!)}`).join('');
+  const callee = new RegExp(String.raw`(?<![\w$])(?:require|(?:process\s*\??\.\s*)?getBuiltinModule${aliases})(?![\w$])`, 'g');
+  const loads: { index: number; end: number }[] = [];
+  for (const m of src.matchAll(callee)) {
+    const end = argEnd(m.index + m[0].length);
+    if (end !== -1) loads.push({ index: m.index, end });
+  }
+  for (const m of src.matchAll(/(?<![\w$])createRequire\s*\(/g)) {
+    const close = closing(src, m.index + m[0].length - 1);
+    const end = close === -1 ? -1 : argEnd(close);
+    if (end !== -1) loads.push({ index: m.index, end });
+  }
+  return loads;
+}
+
 // True when the source reaches a write API (with or without the `Sync` suffix) of node:fs or node:fs/promises:
-// through a static import, `export ... from` or `require()`; by name, through a namespace/default binding (or
-// `promises`, `default`, a `...rest`) used as `<binding>.<api>`, or by destructuring, nested to any depth. Any
-// dynamic `import()` of an fs module counts too, whatever it reads (FS_DYNAMIC).
-function importsWriteApi(src: string): boolean {
+// through a static import, `export ... from` or a require-like load (fsLoads); by name, through a namespace/default
+// binding (or `promises`, `default`, a `...rest`) used as `<binding>.<api>`, or by destructuring, nested to any
+// depth. Any dynamic `import()` of an fs module counts too, whatever it reads (FS_DYNAMIC). Comments are stripped
+// first: one can neither hide an import nor fail code that only mentions one.
+function importsWriteApi(code: string): boolean {
+  const src = stripComments(code);
   if (FS_DYNAMIC.test(src)) return true;
   const bindings = new Set<string>();
   const bind = (name: string) => { if (/^[A-Za-z_$][\w$]*$/.test(name.trim())) bindings.add(name.trim()); };
@@ -120,16 +197,17 @@ function importsWriteApi(src: string): boolean {
     eq.lastIndex = end;
     if (eq.exec(src)) decls.push({ target: src.slice(from, end), at: eq.lastIndex });
   }
-  // A `require()` of an fs module that no declaration takes: judged by the members read off it; handed on whole
-  // (`run(require('fs'))`), it can't be followed, so it counts.
+  // A require-like load of an fs module that no declaration takes: judged by the members read off it; handed on
+  // whole (`run(require('fs'))`), it can't be followed, so it counts.
+  const loads = fsLoads(src);
   const declared = new Set(decls.map((d) => d.at));
-  for (const m of src.matchAll(FS_REQUIRE))
-    if (!declared.has(m.index) && memberChain(src, m.index + m[0].length) !== 'other') return true;
-  // Where the value at `at` holds node:fs (a require() of an fs module, or a binding), the index after it; else -1.
+  for (const l of loads)
+    if (!declared.has(l.index) && memberChain(src, l.end) !== 'other') return true;
+  // Where the value at `at` holds node:fs (a require-like load of an fs module, or a binding), the index after it;
+  // else -1.
   const fsValueEnd = (at: number): number => {
-    const req = new RegExp(String.raw`require\s*\(\s*${FS_MOD}\s*\)`, 'y');
-    req.lastIndex = at;
-    if (req.exec(src)) return req.lastIndex;
+    const load = loads.find((l) => l.index === at);
+    if (load) return load.end;
     const id = /[A-Za-z_$][\w$]*/y;
     id.lastIndex = at;
     const m = id.exec(src);
@@ -218,26 +296,31 @@ SOFTWARE.
 `;
 
 describe('repo hygiene', () => {
-  it('pins every action to a full commit SHA, with the tag in a trailing comment', () => {
-    expect(uses.length).toBeGreaterThan(0);
-    for (const u of uses) expect(u).toMatch(/@[0-9a-f]{40}$/);
-    for (const line of raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l) && !/uses:\s*\.\//.test(l)))
-      expect(line).toMatch(/uses: \S+@[0-9a-f]{40} # \S+/);
+  it('pins every action in every workflow to a full commit SHA, with the tag in a trailing comment', () => {
+    expect(ci).toBeDefined();
+    expect(workflows.flatMap((w) => usesOf(w.wf)).length).toBeGreaterThan(0);
+    for (const { file, raw, wf } of workflows) {
+      for (const u of usesOf(wf)) expect(u, file).toMatch(/@[0-9a-f]{40}$/);
+      for (const line of raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l) && !/uses:\s*\.\//.test(l)))
+        expect(line, file).toMatch(/uses: \S+@[0-9a-f]{40} # \S+/);
+    }
   });
   it('runs PR checks read-only, on pull_request only', () => {
-    expect(triggersOf(wf.on)).toContain('pull_request');
-    expect(triggersOf(wf.on)).not.toContain('pull_request_target');
+    expect(triggersOf(ci.wf.on)).toContain('pull_request');
+    expect(triggersOf(ci.wf.on)).not.toContain('pull_request_target');
     // test inputs for the trigger reader
     expect(triggersOf('push')).toEqual(['push']);
     expect(triggersOf(['push', 'pull_request_target'])).toContain('pull_request_target');
-    expect(wf.permissions).toEqual({ contents: 'read' });
-    for (const job of jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
+    expect(ci.wf.permissions).toEqual({ contents: 'read' });
+    for (const job of ci.jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
   });
-  it('never persists checkout credentials', () => {
-    const checkouts = jobs.flatMap((job) => job.steps ?? [])   // a reusable-workflow job has no steps
-      .filter((step: any) => String(step.uses ?? '').startsWith('actions/checkout@'));
+  it('never persists checkout credentials, in any workflow', () => {
+    const checkouts = workflows.flatMap(({ file, jobs }) => jobs
+      .flatMap((job) => job.steps ?? [])   // a reusable-workflow job has no steps
+      .filter((step: any) => String(step.uses ?? '').startsWith('actions/checkout@'))
+      .map((step: any) => ({ file, step })));
     expect(checkouts.length).toBeGreaterThan(0);
-    for (const step of checkouts) expect(step.with?.['persist-credentials']).toBe(false);
+    for (const { file, step } of checkouts) expect(step.with?.['persist-credentials'], file).toBe(false);
   });
   it('pins every package.json dependency exactly', () => {
     // test inputs for the pin check
@@ -288,10 +371,39 @@ describe('repo hygiene', () => {
       "import fs from 'node:fs';\nfs.promises?.['rm'](a);",
       "export { promises } from 'node:fs';",
       "run(require('node:fs'));", // fs handed on where it can't be followed
+      // open and its FileHandle, and the fd/link/stream write APIs (C4)
+      "import { openSync, readFileSync } from 'node:fs';",
+      "import { open } from 'node:fs/promises';\nconst fh = await open(p, 'w');\nawait fh.write(b);",
+      "import fs from 'node:fs';\nconst fd = fs.openSync(p, 'w');",
+      "import { open as o } from 'node:fs/promises';",
+      ...['writev', 'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'].flatMap((n) => [
+        `import { ${n} } from 'node:fs';`,
+        `import fs from 'node:fs';\nfs.${n}Sync(fd);`,
+      ]),
+      "import fs from 'node:fs';\nconst s = new fs.WriteStream(p);",
+      "import { WriteStream } from 'node:fs';",
+      // process.getBuiltinModule() and createRequire()() are require() by another name
+      "process.getBuiltinModule('node:fs').writeFileSync(a, b);",
+      "const fs = process.getBuiltinModule('fs');\nfs.rmSync(a);",
+      "const { promises: { rm } } = process.getBuiltinModule('node:fs');",
+      "run(process.getBuiltinModule('node:fs/promises'));",
+      "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('fs').rmSync(a);",
+      "import { createRequire } from 'node:module';\nconst fs = createRequire(import.meta.url)('node:fs');\nfs.writeFileSync(a, b);",
+      "import { createRequire } from 'node:module';\nconst { unlink } = createRequire(fileURLToPath(new URL('.', import.meta.url)))('fs/promises');",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('node:fs').rmSync(a);",
+      // comments inside import braces, or between `fs` and the member
+      "import { /* the one we need */ rm } from 'node:fs';",
+      "import {\n  readFile, // don't use the others\n  rm,\n} from 'node:fs/promises';",
+      "import fs from 'node:fs';\nfs./* x */rmSync(a);",
+      "import fs from 'node:fs';\nfs // x\n  .rmSync(a);",
+      "import fs from 'node:fs';\nfs/* x */.promises/* y */.rm(a);",
+      "import fs from 'node:fs';\nfs?./* x */['rm'](a);",
+      // a '//' inside a string or a regex literal is not a comment
+      "const u = 'https://example.com'; import { rm } from 'node:fs';",
+      "const re = /\\/\\//; import { rm } from 'node:fs';",
     ];
     const no = [
       "import { readFile, lstat } from 'node:fs/promises';",
-      "import { openSync, readFileSync } from 'node:fs';",
       "const fs = require('node:fs');\nfs.readFileSync(a);",
       "const { readFile } = require('fs/promises');",
       "export { readFile } from 'node:fs/promises';",
@@ -305,6 +417,16 @@ describe('repo hygiene', () => {
       "const { readFile, ...rest } = require('node:fs');\nrest.readFileSync(a);",
       "import { readFile } from 'node:fs/promises';\nconst x = { promises: { rm: 1 } };",
       "const m = await import('./fs.js');\nconst p = await import('node:path');",
+      "const { readFileSync } = process.getBuiltinModule('node:fs');",
+      "import { createRequire } from 'node:module';\nconst { readFileSync } = createRequire(import.meta.url)('node:fs');",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('./fs').rmSync(a);",
+      "process.getBuiltinModule('node:path').join(a, b);",
+      // a mention only in a comment: no import, no call
+      "// await import('node:fs')\nexport const x = 1;",
+      "/* const { rm } = await import('fs'); */\nexport const x = 1;",
+      "/**\n * Never `import { writeFile } from 'node:fs'` here.\n */\nexport const x = 1;",
+      "import fs from 'node:fs';\n// fs.writeFileSync(a, b)\nfs.readFileSync(a);",
+      "import { readFile } from 'node:fs/promises'; // not rm, not open\nconst rm = 1;",
     ];
     // a dynamic import() of an fs module fails the scan whatever it reads: static imports are the house style
     const dynamic = [
@@ -327,6 +449,8 @@ describe('repo hygiene', () => {
     expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8')))).toEqual([]);
     // the scan still sees the one real writer, which the allowlist exempts
     expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
+    // native.ts reads and hashes only through safe-fs: no open, no write
+    expect(importsWriteApi(readFileSync('src/core/native.ts', 'utf8'))).toBe(false);
   });
   it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
     // test inputs for the phrase splitter
