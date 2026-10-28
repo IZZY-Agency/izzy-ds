@@ -328,6 +328,8 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       at.parent.property.name === 'native') at = placeOf(at.parent);
     if (!(at?.key === 'callee' && at.parent.type === 'CallExpression'))
       return `\`${api}\` from node:fs used other than as a direct call, so its options can't be checked`;
+    if (at.parent.arguments.some((a: Node) => a.type === 'SpreadElement'))
+      return `\`${api}\` from node:fs called with a spread argument, which can carry options the scan can't see`;
     if (NO_OPTIONS.includes(api)) return null;
     const why = optionsFault(at.parent.arguments[1], CALLBACK_APIS.includes(api));
     return why ? `\`${api}\` from node:fs called with ${why}: options may only be an encoding, or an object literal ` +
@@ -768,6 +770,10 @@ describe('repo hygiene', () => {
       "module['require']('node:fs');",
       "module?.['require']('node:fs');",
       "getModule()[`_load`]('node:fs');",
+      // A2: a spread argument can carry options the scan can't see
+      "import fs from 'node:fs';\nconst args = [p, { flag: 'w' }];\nfs.readFileSync(...args);",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, ...rest);",
+      "import fs from 'node:fs';\nfs.existsSync(...a);",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
