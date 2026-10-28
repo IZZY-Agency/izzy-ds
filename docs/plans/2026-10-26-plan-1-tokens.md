@@ -513,12 +513,12 @@ git commit -m "feat(tokens): resolve every brand x appearance permutation"
 
 ```ts
 export interface DtcgColor { colorSpace: string; components: (number | 'none')[]; alpha?: number; hex?: string }
-export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB
+export interface Srgb { r: number; g: number; b: number; alpha: number }   // 0–1, gamut-mapped to sRGB; from toSrgb every channel and alpha is on the 8-bit grid (k/255), the value that ships
 export function toSrgb(c: DtcgColor): Srgb;
 export function toHex(c: DtcgColor | Srgb): string;      // '#rrggbb', or '#rrggbbaa' when alpha < 1; lowercase
 export function cssColor(c: DtcgColor): string;          // CSS string in the original space, for sidecar `canonical`
 export function composite(fg: Srgb, bg: Srgb): Srgb;     // source-over: c = fg·a + bg·(1 − a)
-export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded
+export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded; a translucent fg is measured at the worse 8-bit rounding of its blend
 ```
 
 - [ ] **Step 1: Write the failing tests** (expected numbers measured with colorjs.io 0.7.1 on 2026-10-26)
