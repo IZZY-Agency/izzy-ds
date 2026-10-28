@@ -213,6 +213,43 @@ describe('aliases and globs in a temp project', () => {
     expect(await webDependencies(ctxOf(root), ['src/s.css'])).toBeNull();
   });
 
+  it('HTML <link rel="stylesheet" href> relative to the file is an edge; a missing one is null', async () => {
+    await put({
+      'sb/head.html': '<link rel="stylesheet" href="../src/app.css?v=1">\n<link rel="alternate stylesheet" href="./alt.css">\n',
+      'src/app.css': '', 'sb/alt.css': '',
+      'sb/gone.html': '<link rel="stylesheet" href="./gone.css">\n',
+    });
+    expect(await depsOf('sb/head.html')).toEqual({ 'sb/head.html': ['sb/alt.css', 'src/app.css'] });
+    expect(await depsOf('sb/gone.html')).toBeNull();
+  });
+  it('HTML root-relative hrefs resolve against <packageDir>/public; not found there is null', async () => {
+    await put({
+      'web/.storybook/head.html': '<link rel="stylesheet" href="/fonts/f.css">\n',
+      'web/public/fonts/f.css': '',
+      'web/.storybook/other.html': '<link rel="stylesheet" href="/static/x.css">\n',
+      'web/static/x.css': '',
+    });
+    expect(await webDependencies(ctxOf(root, 'web'), ['web/.storybook/head.html'])).toEqual({ 'web/.storybook/head.html': ['web/public/fonts/f.css'] });
+    expect(await webDependencies(ctxOf(root, 'web'), ['web/.storybook/other.html'])).toBeNull();
+  });
+  it('HTML skips http(s), data and protocol-relative hrefs, and rel values without stylesheet', async () => {
+    await put({
+      'h.html': [
+        '<link rel="stylesheet" href="https://x.test/a.css">', '<link rel="stylesheet" href="http://x.test/a.css">',
+        '<link rel="stylesheet" href="data:text/css,a{}">', '<link rel="stylesheet" href="//x.test/a.css">',
+        '<link rel="icon" href="./missing.ico">', '<link rel="preload" as="font" href="./missing.woff2">',
+        '<link rel="stylesheet">',
+      ].join('\n'),
+    });
+    expect(await depsOf('h.html')).toEqual({ 'h.html': [] });
+  });
+  it('HTML <link rel="preload" as="style"> counts', async () => {
+    await put({ 'p.html': '<link rel="preload" as="style" href="./p.css">\n<link rel="preload" as="style" href="./nope.css">\n', 'p.css': '' });
+    expect(await depsOf('p.html')).toBeNull();
+    await put({ 'q.html': '<link rel="preload" as="style" href="./p.css">\n' });
+    expect(await depsOf('q.html')).toEqual({ 'q.html': ['p.css'] });
+  });
+
   // ---- fix round 1 ----
   const depsOf = (...files: string[]) => webDependencies(ctxOf(root), files);
 

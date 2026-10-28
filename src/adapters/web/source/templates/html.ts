@@ -26,6 +26,21 @@ export function extractHtml(file: string, text: string): StyleSite[] {
   return sitesOf(scan);
 }
 
+/** The hrefs of `<link rel~=stylesheet>` and `<link rel=preload as=style>` elements. */
+export function htmlStylesheetLinks(text: string): string[] {
+  const hrefs: string[] = [];
+  const parser = new Parser({
+    onopentag(name, attribs) {
+      if (name !== 'link' || !attribs.href) return;
+      const rel = (attribs.rel ?? '').toLowerCase().split(/\s+/);
+      if (rel.includes('stylesheet') || (rel.includes('preload') && attribs.as?.toLowerCase() === 'style')) hrefs.push(attribs.href);
+    },
+  });
+  parser.write(text);
+  parser.end();
+  return hrefs;
+}
+
 export function htmlStyleBlocks(text: string): StyleBlock[] {
   const styles: StyleBlock[] = [];
   let open: string | null = null;

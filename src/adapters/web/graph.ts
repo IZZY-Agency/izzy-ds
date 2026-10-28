@@ -11,6 +11,7 @@ import { expandRepoGlobs } from '../../core/glob.js';
 import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
+import { htmlStylesheetLinks } from './source/templates/html.js';
 import { scriptBlocks, styleBlocksWithLang } from './source/templates/index.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
@@ -355,11 +356,12 @@ function mdxEsm(text: string): string[] {
 }
 
 /** What `importsOf` found, plus the specifiers that came from Sass-style stylesheets (looked up as partials and folders). */
-interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[] }
+interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[]; links: string[] }
 
 async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
   const entries: Scan['entries'] = [];
+  const links = extOf(file) === '.html' ? htmlStylesheetLinks(text) : [];
   const add = (specs: string[], sass: boolean) => { for (const spec of specs) entries.push({ spec, sass }); };
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
@@ -385,7 +387,7 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   }
   out.specifiers = [...new Set(out.specifiers)];
   out.globs = [...new Set(out.globs)];
-  return { imports: out, entries };
+  return { imports: out, entries, links };
 }
 
 export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
@@ -477,6 +479,26 @@ async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string, sass:
   return null;
 }
 
+// A stylesheet <link href>: relative to the HTML file; root-relative against <packageDir>/public (the default of both Next.js
+// and Storybook staticDirs, which may point elsewhere, so a miss is an unknown edge).
+async function resolveLink(g: Graph, fileAbs: string, hrefIn: string): Promise<Edge> {
+  const href = hrefIn.trim().replace(/[?#].*$/, '');
+  if (href === '' || SCHEME.test(href) || href.startsWith('//')) return null;
+  const alias = await g.aliasConfig(path.dirname(fileAbs));
+  const r = resolverOf(alias.jsconfig);
+  const rooted = href.startsWith('/');
+  const hit = rooted
+    ? r.resolveFileSync(path.join(g.p.dir, 'public', 'index.html'), `./${href.slice(1)}`)
+    : r.resolveFileSync(fileAbs, href.startsWith('.') ? href : `./${href}`);
+  if (hit.path === undefined || hit.error !== undefined) return UNKNOWN;
+  if (hit.path.split(path.sep).includes('node_modules')) return null;
+  try {
+    return toRepoPath(g.root, hit.path);
+  } catch {
+    return null;
+  }
+}
+
 // A glob pattern as a repo-relative pattern, or UNKNOWN when it cannot be mapped.
 async function repoGlob(g: Graph, fileRel: string, fileAbs: string, pattern: string): Promise<string | typeof UNKNOWN> {
   let out: string;
@@ -507,12 +529,17 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
     throw err;
   }
-  const { imports, entries } = await scan(fileRel, text, g.p);
+  const { imports, entries, links } = await scan(fileRel, text, g.p);
   if (imports.unknownDynamic) return null;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
   for (const { spec, sass } of entries) {
     const e = await resolveSpecifier(g, fileAbs, spec, sass);
+    if (e === UNKNOWN) return null;
+    if (e !== null) edges.add(e);
+  }
+  for (const href of links) {
+    const e = await resolveLink(g, fileAbs, href);
     if (e === UNKNOWN) return null;
     if (e !== null) edges.add(e);
   }
