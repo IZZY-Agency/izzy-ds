@@ -25,7 +25,9 @@ const WRITE_ALLOWLIST = [
 ];
 // Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
 // waives only that rule: every other rule of the scan still applies to the file.
-const LOADER_ALLOWLIST: string[] = [];
+const LOADER_ALLOWLIST: string[] = [
+  'src/adapters/web/tools.ts', // loads the project's own tool packages by resolved path
+];
 // Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
 // outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',

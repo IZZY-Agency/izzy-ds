@@ -10,3 +10,4 @@ examples/**/build/
 **/DerivedData/
 **/.astro/
 examples/izzy/web/dist/
+test/fixtures/**/.izzy-ds/web/
