@@ -201,6 +201,10 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     return n.type === 'CallExpression' && MODULE_MODULES.includes(specifierOf(n.arguments[0])) &&
       (isRequirer(n.callee) || isGetBuiltin(n.callee));
   };
+  // The module a value `import X = require('<module>')` names, or undefined.
+  const importEqualsSource = (n: Node): Node | undefined =>
+    n.type === 'TSImportEqualsDeclaration' && n.importKind !== 'type' && n.moduleReference.type === 'TSExternalModuleReference'
+      ? n.moduleReference.expression : undefined;
   const holdsFs = (n: Node): boolean => {
     n = unwrap(n);
     if (n.type === 'Identifier') return fsBindings.has(n.name);
@@ -244,9 +248,11 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
         if (MODULE_MODULES.includes(specifierOf(n.source)) && whole) moduleNs.add(s.local.name);
       }
     }
-    if (n.type === 'TSImportEqualsDeclaration' && n.importKind !== 'type' &&
-      n.moduleReference.type === 'TSExternalModuleReference' && isFsModule(n.moduleReference.expression))
-      fsBindings.add(n.id.name);
+    // `import X = require('…')` is a namespace import of that module, for every module rule
+    const required = importEqualsSource(n);
+    if (required && isFsModule(required)) fsBindings.add(n.id.name);
+    if (required && MODULE_MODULES.includes(specifierOf(required))) moduleNs.add(n.id.name);
+    if (required && PROCESS_MODULES.includes(specifierOf(required))) processNames.add(n.id.name);
   }
   // follow declarations until no new name appears: `const req = createRequire(…)`, `const fs = req('fs')`, …
   for (let size = -1; size !== fsBindings.size + makers.size + requirers.size; ) {
@@ -364,7 +370,10 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       if (p.type === 'TSImportEqualsDeclaration') return isFsModule(p.moduleReference.expression);
       return p.type === 'VariableDeclarator' && key === 'id' && !!p.init && isFsLoad(p.init);
     }
-    if (n.name === 'process') return !!source && PROCESS_MODULES.includes(specifierOf(source)) && (whole || nameOf(p.imported) === 'default');
+    if (n.name === 'process') {
+      if (p.type === 'TSImportEqualsDeclaration') return PROCESS_MODULES.includes(specifierOf(p.moduleReference.expression));
+      return !!source && PROCESS_MODULES.includes(specifierOf(source)) && (whole || nameOf(p.imported) === 'default');
+    }
     return false;
   };
   const isReference = (n: Node): boolean => {
@@ -429,7 +438,8 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       return fail(n, `\`${n.name}\` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here`);
     // code as data: a `data:`/`blob:` specifier or a module that runs code, static or dynamic; `eval` and `Function`
     const source = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(n.type)
-      ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0] : undefined;
+      ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0]
+        : importEqualsSource(n);
     if (source && isCodeSpecifier(specifierOf(source))) return fail(n, `loads ${JSON.stringify(specifierOf(source))}, which runs code the scan can't see`);
     if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
     // a member loader, called or taken: `module.require(…)`, `new Module().require(…)`, `const r = Module._load`
@@ -465,9 +475,9 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       if (nameOf(at.parent.property) === 'process') return fail(n, `reaches \`process\` through \`${n.name}\``);
       if (CODE_GLOBALS.includes(nameOf(at.parent.property))) return fail(n, `\`${n.name}.${nameOf(at.parent.property)}\` runs code the scan can't see`);
     }
-    // `export import fs = require('fs')`
-    if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
-      up.get(n)?.parent.type === 'ExportNamedDeclaration') return fail(n, 'exports an fs module');
+    // `export import fs = require('fs')`, `export import M = require('node:module')`
+    if (n.type === 'TSImportEqualsDeclaration' && holdsCapability(n.id.name) &&
+      up.get(n)?.parent.type === 'ExportNamedDeclaration') return fail(n, exportsCapability(n.id.name));
     const holder = n.type === 'Identifier' ? fsBindings.has(n.name) && isReference(n)
       : n.type === 'CallExpression' ? isFsLoad(n)
         : n.type === 'MemberExpression' && holdsFs(n);
@@ -798,6 +808,14 @@ describe('repo hygiene', () => {
       "export * as p from 'node:process';",
       "export { require };",
       "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport { req };",
+      // A4: every module rule applies to TypeScript's `import X = require('…')`
+      "import W = require('node:worker_threads');",
+      "import V = require('vm');",
+      "import D = require('data:text/javascript,1');",
+      "import M = require('node:module');\nM.Module;",
+      "import P = require('node:process');\nP.binding('fs');",
+      "import M = require('node:module');\nexport { M };",
+      "export import M = require('node:module');",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -869,6 +887,7 @@ describe('repo hygiene', () => {
       "const fs = process.getBuiltinModule('node:fs');\nfs.existsSync(p);",
       // re-exports that carry no loader
       "export { isBuiltin, builtinModules } from 'node:module';\nexport { env } from 'node:process';",
+      "import M = require('node:module');\nM.isBuiltin('fs');\nimport P = require('node:process');\nP.env.CI;",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
