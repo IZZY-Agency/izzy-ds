@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isCI } from '../../src/core/env.js';
 import { expandRepoGlobs } from '../../src/core/glob.js';
 
 const noSymlinks = process.platform === 'win32'; // creating symlinks needs elevated rights on Windows
@@ -176,7 +177,7 @@ describe('expandRepoGlobs', () => {
     const got = await expandRepoGlobs(root, globs, ['dist/**']);
     const ms = performance.now() - t0;
     expect(got).toHaveLength(rels.length - 1000 - 4500); // everything but dist and the features' .json files
-    expect(ms).toBeLessThan(2000);
+    expect(ms).toBeLessThan(isCI() ? 6000 : 2000); // shared CI runners are slower than a dev Mac
   });
 
   it('returns [] for a root that does not exist', async () => {

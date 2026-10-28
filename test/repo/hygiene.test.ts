@@ -66,7 +66,7 @@ const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${
 // - loaders: `require`, `getBuiltinModule` (also imported from node:process under any name) and createRequire's results
 //   may appear only as the callee of a call whose specifier is a literal, a createRequire result also as a
 //   declaration's value, and createRequire itself only as a callee. A dynamic `import()` needs a literal specifier too
-//   (LOADER_ALLOWLIST waives that one rule per file). A call of any member named `require` or `_load` fails, and
+//   (LOADER_ALLOWLIST waives that one rule per file). Any use of a member named `require` or `_load` fails, and
 //   node:module gives only createRequire, isBuiltin and builtinModules;
 // - `process` (an import of node:process, or `P.default` on a namespace import) may appear only as
 //   `process.<identifier>`, never `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`; `globalThis` and `global`
@@ -417,9 +417,9 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0] : undefined;
     if (source && isCodeSpecifier(specifierOf(source))) return fail(n, `loads ${JSON.stringify(specifierOf(source))}, which runs code the scan can't see`);
     if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
-    // a member loader: `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
-    if (n.type === 'CallExpression' && unwrap(n.callee).type === 'MemberExpression' &&
-      MEMBER_LOADERS.includes(memberName(unwrap(n.callee)))) return fail(n, `calls a member loader \`.${memberName(unwrap(n.callee))}\``);
+    // a member loader, called or taken: `module.require(…)`, `new Module().require(…)`, `const r = Module._load`
+    if (n.type === 'MemberExpression' && !n.computed && MEMBER_LOADERS.includes(memberName(n)))
+      return fail(n, `uses a member loader \`.${memberName(n)}\``);
     // node:module: only the named imports MODULE_OK, and only `<module>.<MODULE_OK name>` on a namespace, default or load
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
       const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !MODULE_OK.includes(nameOf(s.imported)));
@@ -727,6 +727,8 @@ describe('repo hygiene', () => {
       "import { Module } from 'node:module';",
       "import mod from 'node:module';\nnew mod.Module().require('node:fs');",
       "import mod from 'node:module';\nmod._load('node:fs');",
+      "const r = module.require;\nr('node:fs');",
+      "import { Module } from 'node:module';\nconst l = Module._load;",
       "import mod from 'node:module';\nmod.findSourceMap(x);",
       "import mod from 'node:module';\nrun(mod);",
       "const m = require('node:module');\nm.Module;",

@@ -644,7 +644,7 @@ describe('repo hygiene', () => {
    - `require`, `getBuiltinModule` (bare, as any `.getBuiltinModule`, or imported from `node:process` under any name) and createRequire's results may appear only as the callee of a call whose specifier is a literal: a string, or a template literal without `${}`. A createRequire result may also be the value of a declaration (`const req = createRequire(…)`), and `createRequire` itself may be the callee of any call. `.createRequire` on any object counts as createRequire.
    - A dynamic `import()` needs a literal specifier too. `LOADER_ALLOWLIST` (path plus reason, empty in Plan 0) waives that one rule for the listed files and nothing else.
    - Anything else fails: a computed specifier, an alias (`const r = require`), `require.resolve`, `req.resolve`, passing a loader along, or destructuring `require`, `getBuiltinModule` or `createRequire`.
-   - A call of any member named `require` or `_load` fails (`module.require`, `new Module().require`, `Module._load`).
+   - Any use of a member named `require` or `_load` fails, called or not (`module.require`, `new Module().require`, `Module._load`, `const r = module.require`).
    - From `node:module`, only the named imports `createRequire`, `isBuiltin` and `builtinModules` are allowed. A namespace import, default import or load of it may only be used as `<module>.createRequire`, `.isBuiltin` or `.builtinModules`.
 8. **`process` and the global object.** `process`, a namespace or default import of `node:process`, and `P.default` on a namespace import of it may appear only as `process.<identifier>`. It may never be `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`. A computed `process[k]`, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails. `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `.process`, `.eval` or `.Function`.
 9. **Code as data.** A `data:` or `blob:` specifier fails, static or dynamic. So do `eval`, `Function`, and any import or load of `vm`, `worker_threads` and `node:sqlite`. `child_process` is not scanned: spawning processes belongs to Plan 2's runner and Plan 3's run allowlist.
@@ -1071,7 +1071,7 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
 - `**/*.ts` with the excludes `dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
 - 50 files under one start cost at most 2 `fs.promises.realpath` calls.
 - An unreadable `src/locked` is skipped under `src/**/*.ts`, and `src/locked/**` rejects with `EACCES`.
-- 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s. On this Mac it takes about 140 ms on Node 22.20 and later.
+- 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
 - A missing root gives `[]`.
 - The hygiene test (Task 2) pins that `glob.ts` imports no write API.
 
