@@ -205,7 +205,8 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     out.push(violation('raw-value', text, rawMessage(property, text)));
   }
   const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
-  return out.sort((a, b) => pos(a) - pos(b)); // source order across groups
+  // Source order across groups, for display only: a repeated substring can misplace a finding, never drop one.
+  return out.sort((a, b) => pos(a) - pos(b));
 }
 
 // The text of the raw atom if `f` is one in `group`, else null.
