@@ -58,18 +58,25 @@ function unit(id: string, scope: CheckUnitResult['scope'], findings: Finding[]):
   return { unit: id, scope, stage: 'spec', outcome: findings.length === 0 ? 'pass' : 'fail', findings };
 }
 
-type Existence = { exists: true } | { exists: false; why: string };
+type Existence = { ok: true } | { ok: false; why: string };
+
+// Short fixed reasons for Plan 0's UnsafePathError (it has no code, so its message tells the cases apart).
+function unsafeReason(err: UnsafePathError): string {
+  if (err.message.endsWith('resolves outside the root')) return 'resolves outside the repo';
+  if (err.message.endsWith('symlink loop')) return 'is a symlink loop';
+  if (err.message.endsWith('cannot be resolved')) return 'is a dangling symlink';
+  return 'is not a valid repo path';
+}
 
 async function implementationExists(root: string, rel: string): Promise<Existence> {
   try {
-    await stat(await resolveInside(root, rel));
-    return { exists: true };
+    const s = await stat(await resolveInside(root, rel));
+    return s.isFile() ? { ok: true } : { ok: false, why: 'is not a regular file' };
   } catch (err) {
-    if (err instanceof UnsafePathError) {
-      return { exists: false, why: err.message.endsWith('resolves outside the root') ? 'outside the repo' : err.message };
-    }
+    if (err instanceof UnsafePathError) return { ok: false, why: unsafeReason(err) };
     const code = (err as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { exists: false, why: "doesn't exist" };
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: false, why: "doesn't exist" };
+    if (code === 'ELOOP') return { ok: false, why: 'is a symlink loop' };
     throw err;
   }
 }
@@ -115,7 +122,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
         const findings: Finding[] = [];
         if (registry) {
           for (const p of ['web', 'ios', 'android'] as const) {
-            for (const token of spec.tokens[p] ?? []) {
+            for (const token of [...new Set(spec.tokens[p] ?? [])].sort(compare)) {
               if (known.has(token)) continue;
               findings.push({
                 rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', file: spec.file, snippet: token, symbol: `tokens.${p}`,
@@ -166,12 +173,12 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
           if (!spec.platforms.includes(p)) continue;
           const findings: Finding[] = [];
           const impl = spec.implementations[p];
-          const result: Existence = impl === undefined ? { exists: false, why: 'is not set' } : await implementationExists(root, impl);
-          if (!result.exists) {
+          const result: Existence = impl === undefined ? { ok: false, why: 'is not set' } : await implementationExists(root, impl);
+          if (!result.ok) {
             findings.push({
               rule: `${p}/spec-implementation-missing`, scope: p, stage: 'spec', file: spec.file, symbol: `implementations.${p}`,
               ...(impl !== undefined ? { snippet: impl } : {}),
-              message: `${spec.name}: the ${p} implementation ${impl ?? ''} ${result.why}`.replace('  ', ' '),
+              message: `${spec.name}: the ${p} implementation ${result.why}`,
             });
           }
           units.push(unit(`${p}:spec:${spec.name}`, p, findings));

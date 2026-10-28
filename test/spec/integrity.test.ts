@@ -1,10 +1,11 @@
 // Repos, specs, configs and registries below are test inputs.
-import { mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { coreChecks } from '../../src/check/core-checks.js';
-import type { SelectedCoreCheckContext } from '../../src/check/prepare.js';
+import { getGraph } from '../../src/check/graph.js';
+import { prepareAdapters, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { Config } from '../../src/core/config.js';
 import type { Registry } from '../../src/core/registry.js';
@@ -196,6 +197,105 @@ describe('spec integrity check', () => {
     expect(u.outcome).toBe('fail');
     expect(u.findings[0]!.rule).toBe('web/spec-implementation-missing');
     expect(u.findings[0]!.message).toContain('outside the repo');
+  });
+
+  describe('implementation kinds', () => {
+    // builds a repo whose Button spec points at `src/impl/Button.tsx`, lets `prepare` shape that path, then runs the check
+    async function withImpl(prepare: (root: string) => Promise<void>): Promise<CheckUnitResult> {
+      const button = { ...BUTTON, implementations: { web: 'src/impl/Button.tsx' } };
+      const root = await makeRepo({ [button.file]: specText(button), [ICON.file]: specText(ICON), 'src/components/Icon.tsx': 'x\n' });
+      cleanup.push(root);
+      await prepare(root);
+      const loaded = await loadSpecs(root);
+      expect(loaded.problems).toEqual([]);
+      const units = await createSpecIntegrityCheck({ adapters: () => [stubAdapter('web')] }).run({
+        root, config: testConfig({ platforms: { web: WEB }, outputs: ['web'] }), registry: registry(), specs: loaded.specs, tier: 'pr', scope: { all: true },
+      });
+      return byUnit(units, 'web:spec:Button');
+    }
+    const missing = (u: CheckUnitResult, why: string): void => {
+      expect(u.outcome).toBe('fail');
+      expect(u.findings).toHaveLength(1);
+      expect(u.findings[0]!.rule).toBe('web/spec-implementation-missing');
+      expect(u.findings[0]!.message).toBe(`Button: the web implementation ${why}`);
+      expect(u.findings[0]!.snippet).toBe('src/impl/Button.tsx');
+    };
+
+    it('a directory is not an implementation', async () => {
+      missing(await withImpl(async (r) => void (await mkdir(path.join(r, 'src/impl/Button.tsx'), { recursive: true }))), 'is not a regular file');
+    });
+    it('a symlink to a directory inside the repo is not an implementation', async () => {
+      missing(
+        await withImpl(async (r) => {
+          await mkdir(path.join(r, 'src/real'), { recursive: true });
+          await mkdir(path.join(r, 'src/impl'), { recursive: true });
+          await symlink(path.join(r, 'src/real'), path.join(r, 'src/impl/Button.tsx'));
+        }),
+        'is not a regular file',
+      );
+    });
+    it('a dangling symlink is reported as such', async () => {
+      missing(
+        await withImpl(async (r) => {
+          await mkdir(path.join(r, 'src/impl'), { recursive: true });
+          await symlink(path.join(r, 'src/impl/nowhere.tsx'), path.join(r, 'src/impl/Button.tsx'));
+        }),
+        'is a dangling symlink',
+      );
+    });
+    it('a symlink loop is reported as such', async () => {
+      missing(
+        await withImpl(async (r) => {
+          await mkdir(path.join(r, 'src/impl'), { recursive: true });
+          await symlink(path.join(r, 'src/impl/Button.tsx'), path.join(r, 'src/impl/Button.tsx'));
+        }),
+        'is a symlink loop',
+      );
+    });
+    it('a symlink outside the repo reads "resolves outside the repo" without the path', async () => {
+      const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+      cleanup.push(outside);
+      await writeFile(path.join(outside, 'Button.tsx'), 'x\n');
+      missing(await withImpl((r) => symlink(outside, path.join(r, 'src/impl'))), 'resolves outside the repo');
+    });
+    it('a symlink to a file inside the repo passes', async () => {
+      const u = await withImpl(async (r) => {
+        await mkdir(path.join(r, 'src/impl'), { recursive: true });
+        await writeFile(path.join(r, 'src/real.tsx'), 'x\n');
+        await symlink(path.join(r, 'src/real.tsx'), path.join(r, 'src/impl/Button.tsx'));
+      });
+      expect(u.outcome).toBe('pass');
+    });
+  });
+
+  it('token-unknown findings are sorted by platform then token, without duplicates', async () => {
+    const spec = testSpec({
+      name: 'Button', platforms: ['web', 'ios'],
+      tokens: { web: ['space.zz', 'color.bb', 'space.zz', 'color.bb'], ios: ['color.aa'] },
+      implementations: { web: 'a', ios: 'b' },
+    });
+    const units = await createSpecIntegrityCheck({ adapters: () => [] }).run({
+      root: '/nonexistent-root', config: testConfig({ platforms: { web: WEB }, outputs: ['web'] }), registry: registry(), specs: [spec], tier: 'pr', scope: { all: true },
+      selection: { platforms: [], host: process.platform },
+    } as SelectedCoreCheckContext);
+    expect(byUnit(units, 'core:spec:Button').findings.map((f) => `${f.symbol} ${f.snippet}`)).toEqual([
+      'tokens.web color.bb', 'tokens.web space.zz', 'tokens.ios color.aa',
+    ]);
+  });
+
+  it('shares the graph memo: a second getGraph for the same prepared set is the same promise and calls no adapter', async () => {
+    const config = testConfig({ platforms: { web: WEB }, outputs: ['web'] });
+    const web = stubAdapter('web');
+    const { root } = await run({ config, adapters: [web] });
+    const afterCheck = web.calls.length;
+    expect(web.calls.some((c) => c.method === 'dependencies')).toBe(true);
+    const loaded = await loadSpecs(root);
+    const { ready } = prepareAdapters({ root, config, registry: registry(), specs: loaded.specs, tier: 'pr', scope: { all: true }, adapters: [web], platforms: ['web'], host: process.platform });
+    const g1 = getGraph({ root, config, specs: loaded.specs, prepared: ready });
+    const g2 = getGraph({ root, config, specs: loaded.specs, prepared: ready });
+    expect(g1).toBe(g2);
+    await g1;
+    expect(web.calls.length).toBe(afterCheck); // the check's call already built this entry
   });
 
   it('a component file with no spec -> web/component-without-spec', async () => {
