@@ -1,6 +1,6 @@
 // The human form of a check report (spec §7.1): what blocks, what was observed or suppressed, what ran, and the exit
 // code. `check --json` prints the report itself instead.
-import type { Finding } from '../core/types.js';
+import type { Finding, Platform } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
 import { PLATFORM_ORDER } from './prepare.js';
 import type { CheckReport } from './report.js';
@@ -10,12 +10,30 @@ export function shortId(id: string): string {
   return (id.startsWith('sha256:') ? id.slice('sha256:'.length) : id).slice(0, 12);
 }
 
+// C0 and C1 controls (newline, CR and tab included), DEL, and the bidi embedding, override and isolate controls.
+const TERMINAL_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Text from the repo or an adapter, made safe to print: every terminal control is written as `\u{XXXX}` (upper-case
+ * hex), so a field can neither break its line, reorder the text around it, nor send the terminal an escape sequence.
+ */
+export function escapeControls(s: string): string {
+  return s.replace(TERMINAL_CONTROL, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`);
+}
+
 // Every tag is padded to one width, so the fields after it line up.
 const tag = (t: string): string => `${t.padEnd(8)} `;
-const unitLine = (t: string, u: { unit: string; detail?: string }): string => `${tag(t)}${u.unit}  ${u.detail || '-'}`;
+const unitLine = (t: string, u: { unit: string; detail?: string }): string =>
+  `${tag(t)}${escapeControls(u.unit)}  ${u.detail ? escapeControls(u.detail) : '-'}`;
 
-/** Source: 'file:line', 'file' or '-'. Rendered: '<platform> <component>/<state> @<config>' and the element, if any. */
+/**
+ * Source: 'file:line', 'file' or '-'. Rendered: '<platform> <component>/<state> @<config>' and the element, if any.
+ * Escaped: every part but the separators comes from the finding.
+ */
 function location(f: Finding): string {
+  return escapeControls(rawLocation(f));
+}
+function rawLocation(f: Finding): string {
   if (f.render !== undefined) {
     const { component, state, config, element } = f.render;
     const at = `${f.scope} ${component}/${state} @${config.brand},${config.appearance},${config.direction},${config.textSize},${config.locale}`;
@@ -26,18 +44,27 @@ function location(f: Finding): string {
 }
 
 const findingLine = (t: string, f: Finding): string =>
-  `${tag(t)}${f.rule}  ${location(f)}  ${f.message}  [${shortId((f as FingerprintedFinding).id)}]`;
+  `${tag(t)}${escapeControls(f.rule)}  ${location(f)}  ${escapeControls(f.message)}  [${shortId((f as FingerprintedFinding).id)}]`;
 
-export function formatHuman(report: CheckReport): string {
+/** What the run was asked for that the report doesn't record: `platforms` as passed to runCheck ([] = core only). */
+export interface FormatOptions {
+  platforms?: readonly Platform[];
+}
+
+export function formatHuman(report: CheckReport, run: FormatOptions = {}): string {
   const ev = report.evaluation;
-  const lines = [`izzy-ds check · tier ${report.tier} · stages ${report.stages.join(', ') || '-'}`];
+  const coreOnly = run.platforms !== undefined && run.platforms.length === 0 ? ' · core only' : '';
+  const lines = [`izzy-ds check · tier ${report.tier} · stages ${report.stages.join(', ') || '-'}${coreOnly}`];
   for (const u of ev.errors) lines.push(unitLine('ERROR', u));
   for (const u of ev.blockingNotRun) lines.push(unitLine('NOT-RUN', u));
   for (const u of ev.blockingFails) lines.push(unitLine('FAIL', u));
   for (const u of ev.skippedLocally) lines.push(unitLine('CI-ONLY', u));
   for (const f of ev.newFindings) lines.push(findingLine('FAIL', f));
   for (const f of ev.observed) lines.push(findingLine('OBSERVE', f));
-  for (const f of report.suppressions) lines.push(`${tag('SUPPRESS')}${f.rule}  ${location(f)}  ${f.suppression?.reason ?? '-'}`);
+  for (const f of report.suppressions) {
+    const reason = f.suppression?.reason;
+    lines.push(`${tag('SUPPRESS')}${escapeControls(f.rule)}  ${location(f)}  ${reason ? escapeControls(reason) : '-'}`);
+  }
 
   for (const p of PLATFORM_ORDER) {
     const c = report.coverage.platforms[p];

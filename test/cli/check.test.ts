@@ -1,5 +1,7 @@
 // Configs, registries, adapter results, core checks, compat pins, findings, baseline entries, reasons, ids, refs,
 // file contents and environments below are test inputs.
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
@@ -147,6 +149,17 @@ describe('scope from git', () => {
     expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 
+  it("--changed skips a path that isn't repo-relative POSIX with one err line, and runs with the rest", async () => {
+    const root = await repo();
+    initRepo(root);
+    await writeRepoFile(root, 'src/a.css', 'a { padding: 0 }\n');
+    writeFileSync(path.join(root, 'src', 'we\\ird.css'), 'b {}\n'); // a legal POSIX file name; writeFileSafe refuses it
+    const r = await check(root, { changed: true }, { adapters: [adapter('web')] }, { CI: 'false' });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe('skipping "src/we\\\\ird.css": not a repo-relative POSIX path\n');
+    expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
+  });
+
   it('--base main → the scope is the branch changes, and runCheck gets io.env', async () => {
     const root = await repo();
     initRepo(root);
@@ -272,6 +285,12 @@ describe('platforms', () => {
     expect(web.calls).toEqual([]);
     expect(ios.calls).toEqual([]);
     expect(vi.mocked(runCheck).mock.calls[0]![0].platforms).toEqual([]);
+  });
+
+  it("--core-only → the human header ends with ' · core only'", async () => {
+    const root = await repo(WEB_IOS);
+    const r = await check(root, { coreOnly: true }, { adapters: [adapter('web'), adapter('ios')] });
+    expect(r.out.split('\n')[0]).toBe('izzy-ds check · tier pr · stages freshness, spec, source, rendered · core only');
   });
 
   it('neither --platform nor --core-only → web and ios both run', async () => {

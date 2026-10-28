@@ -4,7 +4,7 @@
 import type { Command } from 'commander';
 import { BaselineError } from '../../check/baseline.js';
 import { acceptedHex, acceptFinding, checkReason, CheckUsageError, updateBaseline } from '../../check/baseline-ops.js';
-import { formatHuman, shortId } from '../../check/format.js';
+import { escapeControls, formatHuman, shortId } from '../../check/format.js';
 import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
 import { runCheck, type RunCheckExtras } from '../../check/run.js';
 import { ConfigError } from '../../core/config.js';
@@ -90,11 +90,13 @@ function validate(opts: CheckCliOptions, env: NodeJS.ProcessEnv): Validated {
   return out;
 }
 
-async function scopeOf(opts: CheckCliOptions, root: string): Promise<CheckScope> {
+// A changed path git lists that can't be stored in the report is skipped with one line, and the run goes on.
+async function scopeOf(opts: CheckCliOptions, io: CommandIO): Promise<CheckScope> {
+  const onSkip = (p: string) => io.err(`skipping ${escapeControls(JSON.stringify(p))}: not a repo-relative POSIX path\n`);
   let files: string[];
   if (opts.files !== undefined) files = [...new Set(opts.files)];
-  else if (opts.changed) files = await changedInWorkingTree(root);
-  else if (opts.base !== undefined) files = await changedSince(root, opts.base);
+  else if (opts.changed) files = await changedInWorkingTree(io.root, onSkip);
+  else if (opts.base !== undefined) files = await changedSince(io.root, opts.base, onSkip);
   else return { all: true };
   return { all: false, files, components: [] };
 }
@@ -110,13 +112,13 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
       io.out(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}\n`);
       return 0;
     }
-    const scope = await scopeOf(opts, io.root);
+    const scope = await scopeOf(opts, io);
     const runOpts: RunCheckOptions = { root: io.root, tier, scope };
     if (stages !== undefined) runOpts.stages = stages;
     if (platforms !== undefined) runOpts.platforms = platforms;
     // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.
     const report = await runCheck(runOpts, { ...extras, env: io.env });
-    io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report));
+    io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report, { platforms }));
     if (opts.updateBaseline) {
       const line = `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
       if (opts.json) io.err(line);

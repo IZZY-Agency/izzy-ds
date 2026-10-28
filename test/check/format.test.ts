@@ -184,6 +184,55 @@ describe('formatHuman', () => {
     );
   });
 
+  // Every character formatHuman must escape: C0 and C1 controls, DEL and the bidi controls.
+  const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+
+  it('escapes terminal controls in a finding message: it prints as one line, each control as \\u{XXXX}', () => {
+    const f: FingerprintedFinding = { ...newFinding, message: 'raw \x1b[31mred\nnext\u202Eevil' };
+    const out = formatHuman({ ...CLEAN, evaluation: { ...CLEAN.evaluation, exitCode: 1, newFindings: [f] } });
+    for (const line of lines(out)) expect(line).not.toMatch(CONTROL); // the output's own line breaks split it
+    expect(lines(out)).toEqual([
+      'izzy-ds check · tier edit · stages source',
+      'FAIL     web/registry-only  src/a.css:12  raw \\u{001B}[31mred\\u{000A}next\\u{202E}evil  [9f3a1c2b4d5e]',
+      'coverage web  1 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units',
+      '1 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 0 not-run (0 blocking) · 0 ci-only → exit 1',
+      '',
+    ]);
+  });
+
+  it('escapes unit ids, details, rules, locations and reasons the same way', () => {
+    const broken: CheckUnitResult = {
+      unit: 'web:source:src/\ta.css', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: 'crashed\rnow',
+    };
+    const observed: FingerprintedFinding = {
+      ...observedFinding,
+      rule: 'android/a11y\x7f',
+      message: 'm',
+      render: { component: 'Button', state: 'de\u0085fault', config: LIGHT, element: 'btn\u2066x' },
+    };
+    const suppressed: FingerprintedFinding = {
+      ...suppression, file: 'src/le\u202agacy.css', suppression: { marker: 'stylelint-disable-next-line', reason: 'Jane Doe: vendor\u2069 override' },
+    };
+    const report: CheckReport = {
+      ...CLEAN,
+      suppressions: [suppressed],
+      evaluation: { ...CLEAN.evaluation, exitCode: 2, errors: [broken], observed: [observed] },
+    };
+    const out = formatHuman(report);
+    for (const line of lines(out)) expect(line).not.toMatch(CONTROL); // the output's own line breaks split it
+    const got = lines(out);
+    expect(got).toContain('ERROR    web:source:src/\\u{0009}a.css  crashed\\u{000D}now');
+    expect(got).toContain('OBSERVE  android/a11y\\u{007F}  android Button/de\\u{0085}fault @izzy,light,ltr,default,en btn\\u{2066}x  m  [4b7e0d1c2a39]');
+    expect(got).toContain('SUPPRESS web/registry-only  src/le\\u{202A}gacy.css:3  Jane Doe: vendor\\u{2069} override');
+  });
+
+  it("a core-only run's header ends with ' · core only'", () => {
+    const pr: CheckReport = { ...CLEAN, tier: 'pr', stages: ['freshness', 'spec', 'source', 'rendered'] };
+    expect(lines(formatHuman(pr, { platforms: [] }))[0]).toBe('izzy-ds check · tier pr · stages freshness, spec, source, rendered · core only');
+    expect(lines(formatHuman(pr, { platforms: ['web'] }))[0]).toBe('izzy-ds check · tier pr · stages freshness, spec, source, rendered');
+    expect(lines(formatHuman(pr))[0]).toBe('izzy-ds check · tier pr · stages freshness, spec, source, rendered');
+  });
+
   it("a synthetic '<scope>:none' not-run unit from evaluate counts in not-run", () => {
     const none: CheckUnitResult = { unit: 'ios:none', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail: 'no results' };
     const report: CheckReport = { ...CLEAN, evaluation: { ...CLEAN.evaluation, exitCode: 1, blockingNotRun: [none] } };
