@@ -232,6 +232,7 @@ describe('getGraph', () => {
       inputs: {
         web: {
           spec: 'specs/components/button.md',
+          implementationFile: 'src/components/Button.tsx',
           implementation: ['src/components/Button.tsx', 'src/components/Icon.tsx', 'src/styles/button.css'],
           // the gallery file and its import closure
           galleries: [
@@ -240,7 +241,7 @@ describe('getGraph', () => {
           ],
         },
         // ios is unresolved: the implementation file alone
-        ios: { spec: 'specs/components/button.md', implementation: ['ios/Components/Button.swift'], galleries: ['ios/Gallery/ButtonGallery.swift'] },
+        ios: { spec: 'specs/components/button.md', implementationFile: 'ios/Components/Button.swift', implementation: ['ios/Components/Button.swift'], galleries: ['ios/Gallery/ButtonGallery.swift'] },
       },
     });
     expect(g.components.Icon!.usedBy).toEqual(['Button']);

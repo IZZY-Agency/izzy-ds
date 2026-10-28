@@ -29,6 +29,7 @@ import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.
 
 export interface ComponentInputs {
   spec: string;
+  implementationFile?: string; // the spec's own implementation file (absent when it has none or an unsafe path)
   implementation: string[]; // the implementation file and its import closure (the file alone on an unresolved platform)
   galleries: string[]; // its gallery files and their import closure (the files alone on an unresolved platform)
 }
@@ -271,6 +272,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       const galleries = galleryFiles.get(p)!.get(s.name)!;
       inputs[p] = {
         spec: s.file,
+        ...(impl !== undefined ? { implementationFile: impl } : {}),
         implementation: impl === undefined ? [] : sortedUnique([impl, ...closureOfFiles([impl])]),
         galleries: sortedUnique([...galleries, ...closureOfFiles(galleries)]),
       };

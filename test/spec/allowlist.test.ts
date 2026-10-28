@@ -1,0 +1,206 @@
+// Repos, specs, configs, registries and adapter answers below are test inputs.
+import { afterEach, describe, expect, it } from 'vitest';
+import { getGraph } from '../../src/check/graph.js';
+import { prepareAdapters, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
+import type { Adapter } from '../../src/core/adapter.js';
+import type { Config } from '../../src/core/config.js';
+import type { Spec } from '../../src/core/seams.js';
+import type { CheckUnitResult, Platform } from '../../src/core/types.js';
+import { checkAllowlist, ownedFiles } from '../../src/spec/allowlist.js';
+import { createSpecIntegrityCheck } from '../../src/spec/integrity.js';
+import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+
+const WEB = {
+  level: 'baseline',
+  source: ['src/**/*.{ts,tsx,css}'],
+  generated: [],
+  components: ['src/components/*.tsx'],
+  galleries: ['src/components/<component>.stories.tsx'],
+};
+const IOS = {
+  level: 'baseline',
+  source: ['ios/**/*.swift'],
+  generated: [],
+  components: ['ios/Components/*.swift'],
+  galleries: ['ios/Gallery/<component>Gallery.swift'],
+};
+const TOKENS = ['color.action.primary', 'color.text.on-action', 'radius.control', 'space.inline.md'];
+const BTN = 'src/components/Button.tsx';
+const ICO = 'src/components/Icon.tsx';
+const SPEC_BTN = 'specs/components/button.md';
+
+const cleanup: string[] = [];
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map(removeRepo));
+});
+
+interface Setup {
+  specs: Spec[];
+  files?: string[];
+  aliases?: Record<string, string[]>;
+  adapters?: Adapter[];
+  config?: Config;
+  selection?: { platforms: Platform[]; host: NodeJS.Platform };
+}
+async function run(s: Setup): Promise<{ units: CheckUnitResult[]; root: string; ctx: SelectedCoreCheckContext }> {
+  const files = s.files ?? [BTN, ICO];
+  const root = await makeRepo(Object.fromEntries(files.map((f) => [f, 'x\n'])));
+  cleanup.push(root);
+  const config = s.config ?? testConfig({ platforms: { web: WEB }, outputs: ['web'] });
+  const ctx: SelectedCoreCheckContext = {
+    root, config, registry: testRegistry(TOKENS, s.aliases), specs: s.specs, tier: 'pr', scope: { all: true },
+    selection: s.selection ?? { platforms: ['web'], host: process.platform },
+  };
+  const units = await createSpecIntegrityCheck({ adapters: () => s.adapters ?? [] }).run(ctx);
+  return { units, root, ctx };
+}
+const unitOf = (units: CheckUnitResult[], id: string): CheckUnitResult => {
+  const u = units.find((x) => x.unit === id);
+  if (!u) throw new Error(`no unit ${id} in ${units.map((x) => x.unit).join(', ')}`);
+  return u;
+};
+const web = (init: StubInit): StubAdapter => stubAdapter('web', init);
+const button = (tokens: string[], builtFrom: string[] = []): Spec =>
+  testSpec({ name: 'Button', builtFrom, tokens: { web: tokens }, implementations: { web: BTN } });
+const icon = (tokens: string[]): Spec => testSpec({ name: 'Icon', tokens: { web: tokens }, implementations: { web: ICO } });
+
+describe('per-platform token allowlist', () => {
+  it('a token the allowlist lacks -> web/spec-token-not-allowed on the file that uses it', async () => {
+    const { units } = await run({
+      specs: [button(['space.inline.md'])],
+      adapters: [web({ tokenUsage: { [BTN]: ['space.inline.md', 'radius.control'] } })],
+    });
+    const u = unitOf(units, 'web:spec:Button');
+    expect(u.outcome).toBe('fail');
+    expect(u.findings).toHaveLength(1);
+    expect(u.findings[0]).toMatchObject({
+      rule: 'web/spec-token-not-allowed', scope: 'web', stage: 'spec', file: BTN, snippet: 'radius.control', symbol: 'Button',
+    });
+  });
+
+  it('a listed token nothing uses -> web/spec-token-stale on the spec', async () => {
+    const { units } = await run({
+      specs: [button(['space.inline.md'])],
+      adapters: [web({ tokenUsage: { [BTN]: [] } })],
+    });
+    const u = unitOf(units, 'web:spec:Button');
+    expect(u.findings).toHaveLength(1);
+    expect(u.findings[0]).toMatchObject({
+      rule: 'web/spec-token-stale', scope: 'web', stage: 'spec', file: SPEC_BTN, snippet: 'space.inline.md', symbol: 'tokens.web',
+    });
+  });
+
+  it('a token used only by a built-from child: required in the child, stale in the parent', async () => {
+    const usage = { [BTN]: [], [ICO]: ['color.text.on-action'] };
+    const deps = { [BTN]: [ICO] };
+    const wrong = await run({ specs: [button(['color.text.on-action'], ['Icon']), icon([])], adapters: [web({ tokenUsage: usage, dependencies: deps })] });
+    expect(unitOf(wrong.units, 'web:spec:Button').findings.map((f) => [f.rule, f.snippet])).toEqual([['web/spec-token-stale', 'color.text.on-action']]);
+    expect(unitOf(wrong.units, 'web:spec:Icon').findings.map((f) => [f.rule, f.file, f.snippet])).toEqual([
+      ['web/spec-token-not-allowed', ICO, 'color.text.on-action'],
+    ]);
+    const right = await run({ specs: [button([], ['Icon']), icon(['color.text.on-action'])], adapters: [web({ tokenUsage: usage, dependencies: deps })] });
+    expect(unitOf(right.units, 'web:spec:Button').findings).toEqual([]);
+    expect(unitOf(right.units, 'web:spec:Icon').findings).toEqual([]);
+  });
+
+  it('a token alias returned by tokenUsage counts as its token', async () => {
+    const { units } = await run({
+      specs: [button(['space.inline.md'])],
+      aliases: { 'space.inline.md': ['--izzy-legacy-gap'] },
+      adapters: [web({ tokenUsage: { [BTN]: ['--izzy-legacy-gap'] } })],
+    });
+    expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+  });
+
+  it('the dotted name and the CSS variable both count as the token', async () => {
+    const { units } = await run({
+      specs: [button(['radius.control'])],
+      adapters: [web({ tokenUsage: { [BTN]: ['radius.control', '--izzy-radius-control'] } })],
+    });
+    expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+  });
+
+  it('ios with dependencies null: only Button.swift is read for Button', async () => {
+    const swift = 'ios/Components/Button.swift';
+    const ios = stubAdapter('ios', { dependencies: null, tokenUsage: { [swift]: ['radius.control'] } });
+    const { units } = await run({
+      files: [swift],
+      config: testConfig({ platforms: { ios: IOS }, outputs: ['ios'] }),
+      specs: [testSpec({ name: 'Button', platforms: ['ios'], tokens: { ios: ['radius.control'] }, implementations: { ios: swift } })],
+      adapters: [ios],
+      selection: { platforms: ['ios'], host: 'darwin' },
+    });
+    const usageCalls = ios.calls.filter((c) => c.method === 'tokenUsage');
+    expect(usageCalls).toHaveLength(1);
+    expect(usageCalls[0]?.files).toEqual([swift]);
+    expect(unitOf(units, 'ios:spec:Button').findings).toEqual([]);
+  });
+
+  it('a helper imported only by Button counts for Button', async () => {
+    const helper = 'src/components/helper.ts';
+    const { units } = await run({
+      files: [BTN, ICO, helper],
+      specs: [button([])],
+      adapters: [web({ tokenUsage: { [helper]: ['radius.control'] }, dependencies: { [BTN]: [helper] } })],
+    });
+    const f = unitOf(units, 'web:spec:Button').findings;
+    expect(f.map((x) => [x.rule, x.file, x.snippet])).toEqual([['web/spec-token-not-allowed', helper, 'radius.control']]);
+  });
+
+  it('cycle Button <-> Icon: each spec owns only its own file', async () => {
+    const adapter = web({ dependencies: { [BTN]: [ICO], [ICO]: [BTN] } });
+    const specs = [button([], ['Icon']), icon([])];
+    const root = await makeRepo({ [BTN]: 'x\n', [ICO]: 'x\n' });
+    cleanup.push(root);
+    const config = testConfig({ platforms: { web: WEB }, outputs: ['web'] });
+    const { ready } = prepareAdapters({
+      root, config, registry: testRegistry(TOKENS), specs, tier: 'pr', scope: { all: true }, adapters: [adapter], platforms: ['web'], host: process.platform,
+    });
+    const g = await getGraph({ root, config, specs, prepared: ready });
+    expect(g.components.Button?.inputs.web?.implementation).toEqual([BTN, ICO]);
+    expect(ownedFiles(g, 'web', 'Button')).toEqual([BTN]);
+    expect(ownedFiles(g, 'web', 'Icon')).toEqual([ICO]);
+  });
+
+  it('tokenUsage throwing -> error unit web:spec:token-usage and no allowlist findings', async () => {
+    const { units } = await run({ specs: [button(['space.inline.md'])], adapters: [web({ tokenUsage: new Error('boom') })] });
+    const u = unitOf(units, 'web:spec:token-usage');
+    expect(u).toMatchObject({ scope: 'web', stage: 'spec', outcome: 'error', detail: 'boom' });
+    expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+  });
+
+  it('off-host adapter: not-run web:spec:token-usage, tokenUsage never called, missing implementation still reported', async () => {
+    const ios = stubAdapter('ios', { hosts: ['darwin'] });
+    const { units } = await run({
+      files: [],
+      config: testConfig({ platforms: { ios: IOS }, outputs: ['ios'] }),
+      specs: [testSpec({ name: 'Button', platforms: ['ios'], tokens: { ios: [] }, implementations: { ios: 'ios/Components/Button.swift' } })],
+      adapters: [ios],
+      selection: { platforms: ['ios'], host: 'linux' },
+    });
+    expect(unitOf(units, 'ios:spec:token-usage')).toMatchObject({
+      scope: 'ios', stage: 'spec', outcome: 'not-run', requires: 'ci-environment', detail: 'runs on darwin',
+    });
+    expect(ios.calls.filter((c) => c.method === 'tokenUsage')).toEqual([]);
+    expect(unitOf(units, 'ios:spec:Button').findings.map((f) => f.rule)).toEqual(['ios/spec-implementation-missing']);
+  });
+});
+
+describe('checkAllowlist', () => {
+  const registry = testRegistry(TOKENS, { 'space.inline.md': ['--izzy-legacy-gap'] });
+  it('reports the first sorted owned file per token, sorted by token, and the stale entries sorted', () => {
+    const r = checkAllowlist(
+      ['space.inline.md', 'color.action.primary'],
+      ['b.ts', 'a.ts'],
+      { 'b.ts': ['radius.control', 'color.text.on-action'], 'a.ts': ['radius.control'], 'z.ts': ['space.inline.md'] },
+      registry,
+    );
+    expect(r.notAllowed).toEqual([
+      { token: 'color.text.on-action', file: 'b.ts' },
+      { token: 'radius.control', file: 'a.ts' },
+    ]);
+    expect(r.stale).toEqual(['color.action.primary', 'space.inline.md']);
+  });
+});

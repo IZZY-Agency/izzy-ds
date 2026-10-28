@@ -4,14 +4,17 @@
 import { stat } from 'node:fs/promises';
 import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
-import { getGraph } from '../check/graph.js';
+import { getGraph, type DependencyGraph } from '../check/graph.js';
 import { expandGlobs, galleryGlobs } from '../check/files.js';
-import { prepareAdapters, selectionOf } from '../check/prepare.js';
+import { offHostUnit, prepareAdapters, selectionOf } from '../check/prepare.js';
 import { homeLayout } from '../core/layout.js';
 import { readTextSafe, resolveInside, UnsafePathError } from '../core/safe-fs.js';
 import type { CoreCheck, CoreCheckContext, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform } from '../core/types.js';
+import { checkAllowlist, ownedFiles } from './allowlist.js';
 import { renderSpecIndex } from './index-md.js';
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export interface SpecCheckDeps {
   adapters: () => readonly Adapter[];
@@ -110,7 +113,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
         root, config, registry, specs, tier: ctx.tier, scope: ctx.scope, adapters: deps.adapters(),
         platforms: selection.platforms, host: selection.host,
       });
-      await getGraph({ root, config, specs, prepared: ready }).catch(() => undefined);
+      const graph: DependencyGraph | undefined = await getGraph({ root, config, specs, prepared: ready }).catch(() => undefined);
 
       if (!registry) {
         units.push({ unit: 'core:spec:registry', scope: 'core', stage: 'spec', outcome: 'error', findings: [], detail: 'registry not available' });
@@ -169,6 +172,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
       for (const p of selection.platforms as Platform[]) {
         const platformConfig = config.platforms[p];
         if (!platformConfig) continue;
+        const perSpec: { spec: Spec; findings: Finding[]; implOk: boolean }[] = [];
         for (const spec of [...byName.values()].sort((a, b) => compare(a.name, b.name))) {
           if (!spec.platforms.includes(p)) continue;
           const findings: Finding[] = [];
@@ -181,8 +185,54 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
               message: `${spec.name}: the ${p} implementation ${result.why}`,
             });
           }
-          units.push(unit(`${p}:spec:${spec.name}`, p, findings));
+          perSpec.push({ spec, findings, implOk: result.ok });
         }
+
+        // The allowlist: one tokenUsage call for the union of every owned file. Skipped when the platform isn't ready,
+        // is off-host, or tokenUsage throws; a spec whose implementation is missing is skipped on its own.
+        const pa = ready.find((x) => x.platform === p);
+        if (pa && registry) {
+          if (!pa.onHost) {
+            units.push(offHostUnit(pa, `${p}:spec:token-usage`, 'spec'));
+          } else {
+            const ownedOf = new Map<string, string[]>();
+            for (const e of perSpec) {
+              if (!e.implOk) continue;
+              const impl = e.spec.implementations[p] as string;
+              ownedOf.set(e.spec.name, graph ? ownedFiles(graph, p, e.spec.name) : [impl]);
+            }
+            const files = [...new Set([...ownedOf.values()].flat())].sort(compare);
+            let usage: Record<string, string[]> | null = null;
+            if (files.length > 0) {
+              try {
+                usage = await pa.adapter.tokenUsage(pa.ctx, files);
+              } catch (err) {
+                units.push({ unit: `${p}:spec:token-usage`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) });
+              }
+            }
+            if (usage) {
+              for (const e of perSpec) {
+                const owned = ownedOf.get(e.spec.name);
+                if (!owned) continue;
+                const allowlist = [...new Set(e.spec.tokens[p] ?? [])];
+                const { notAllowed, stale } = checkAllowlist(allowlist, owned, usage, registry);
+                for (const n of notAllowed) {
+                  e.findings.push({
+                    rule: `${p}/spec-token-not-allowed`, scope: p, stage: 'spec', file: n.file, snippet: n.token, symbol: e.spec.name,
+                    message: `${n.file} uses ${n.token}, which tokens.${p} in ${e.spec.file} does not list`,
+                  });
+                }
+                for (const token of stale) {
+                  e.findings.push({
+                    rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', file: e.spec.file, snippet: token, symbol: `tokens.${p}`,
+                    message: `${e.spec.name} lists ${token} for ${p}, but no ${p} file it owns uses it`,
+                  });
+                }
+              }
+            }
+          }
+        }
+        for (const e of perSpec) units.push(unit(`${p}:spec:${e.spec.name}`, p, e.findings));
 
         const covered = new Set<string>();
         for (const s of byName.values()) {

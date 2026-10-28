@@ -208,7 +208,7 @@ describe('spec integrity check', () => {
       await prepare(root);
       const loaded = await loadSpecs(root);
       expect(loaded.problems).toEqual([]);
-      const units = await createSpecIntegrityCheck({ adapters: () => [stubAdapter('web')] }).run({
+      const units = await createSpecIntegrityCheck({ adapters: () => [stubAdapter('web', { tokenUsage: { 'src/impl/Button.tsx': TOKENS } })] }).run({
         root, config: testConfig({ platforms: { web: WEB }, outputs: ['web'] }), registry: registry(), specs: loaded.specs, tier: 'pr', scope: { all: true },
       });
       return byUnit(units, 'web:spec:Button');
