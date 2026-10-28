@@ -81,6 +81,7 @@ const MODULE_MODULES = ['module', 'node:module'];
 const PROCESS_MODULES = ['process', 'node:process'];
 // What code may take from node:module, and the process members that load native code or modules.
 const MODULE_OK = ['createRequire', 'isBuiltin', 'builtinModules'];
+const MODULE_REEXPORTS = ['isBuiltin', 'builtinModules']; // createRequire stays in the file that uses it
 const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule'];
 // Modules that run code the scan can't see. child_process isn't scanned: spawning belongs to Plan 2's runner and
 // Plan 3's run allowlist.
@@ -396,6 +397,18 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       holdsCapability(unwrap(n.declaration).name)) return fail(n, exportsCapability(unwrap(n.declaration).name));
     if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source))
       return fail(n, 're-exports an fs module whole');
+    // a loader re-exported to another file: from node:module anything but isBuiltin and builtinModules, from
+    // node:process getBuiltinModule, default and the PROCESS_DENY members, and `export *` of either
+    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && n.source) {
+      const spec = specifierOf(n.source);
+      const bad = n.specifiers.find((s: Node) => s.exportKind !== 'type' &&
+        ((MODULE_MODULES.includes(spec) && !MODULE_REEXPORTS.includes(nameOf(s.local))) ||
+          (PROCESS_MODULES.includes(spec) && ['getBuiltinModule', 'default', ...PROCESS_DENY].includes(nameOf(s.local)))));
+      if (bad) return fail(bad, `re-exports \`${nameOf(bad.local)}\` from ${spec}, a loader`);
+    }
+    if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' &&
+      [...MODULE_MODULES, ...PROCESS_MODULES].includes(specifierOf(n.source)))
+      return fail(n, `re-exports ${specifierOf(n.source)} whole, loaders included`);
     if (n.type === 'ImportExpression' && isFsModule(n.source)) return fail(n, 'imports an fs module dynamically');
     if (n.type === 'ImportExpression' && !isStatic(n.source) && !computedImport)
       return fail(n, "import() with a specifier that isn't a literal (only files in LOADER_ALLOWLIST may)");
@@ -774,6 +787,17 @@ describe('repo hygiene', () => {
       "import fs from 'node:fs';\nconst args = [p, { flag: 'w' }];\nfs.readFileSync(...args);",
       "import { readFile } from 'node:fs/promises';\nawait readFile(p, ...rest);",
       "import fs from 'node:fs';\nfs.existsSync(...a);",
+      // A3: a loader re-exported to another file
+      "export { createRequire } from 'node:module';",
+      "export { createRequire as cr } from 'module';",
+      "export { default as M } from 'node:module';",
+      "export { getBuiltinModule } from 'node:process';",
+      "export { default as proc } from 'node:process';",
+      "export { binding } from 'node:process';",
+      "export * from 'node:module';",
+      "export * as p from 'node:process';",
+      "export { require };",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport { req };",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -843,6 +867,8 @@ describe('repo hygiene', () => {
       "import process from 'node:process';\nprocess.env.CI;",
       "import { promises as fs } from 'node:fs';\nawait fs.readFile(p);",
       "const fs = process.getBuiltinModule('node:fs');\nfs.existsSync(p);",
+      // re-exports that carry no loader
+      "export { isBuiltin, builtinModules } from 'node:module';\nexport { env } from 'node:process';",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
