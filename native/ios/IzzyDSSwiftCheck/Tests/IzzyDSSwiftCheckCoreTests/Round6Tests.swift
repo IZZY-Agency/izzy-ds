@@ -79,37 +79,12 @@ import IzzyDSSwiftCheckCore
         #expect(response.findings.map(\.snippet) == ["6", "6", "12", "10", "4", "3", "8", "5"])
     }
 
-    /// H4: a reverse-order forwarding chain through explicit initializers (`V0` passes its gap to
-    /// `V1(spacing:)`, which stores it as `gap` … the last pads with it).
-    private func timeChain(_ count: Int) throws -> (seconds: Double, findings: [Finding]) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("izzy-ds-chain-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        var source = "// test input: a generated forwarding chain (row H4)\nimport SwiftUI\n"
-        for index in 0..<count {
-            let body = index == count - 1 ? "Text(\"x\").padding(gap)" : "V\(index + 1)(spacing: gap)"
-            source += "struct V\(index): View { let gap: CGFloat; init(spacing: CGFloat) { self.gap = spacing }; var body: some View { \(body) } }\n"
-        }
-        source += "struct Root: View { var body: some View { V0(spacing: 13) } }\n"
-        try source.write(to: dir.appendingPathComponent("Chain.swift"), atomically: true, encoding: .utf8)
-        let request = CheckRequest(version: 1, root: dir.path, files: ["Chain.swift"], contextFiles: ["Chain.swift"],
-                                   registry: Fixtures.registry, rules: Fixtures.rules)
-        var best = Double.infinity
-        var findings: [Finding] = []
-        for _ in 0..<3 {
-            let start = ContinuousClock.now
-            findings = try runCheck(request).findings
-            let elapsed = ContinuousClock.now - start
-            best = min(best, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
-        }
-        return (best, findings)
-    }
-
     @Test func markingScalesLinearlyWithAForwardingChain() throws {
-        let small = try timeChain(100)
-        let large = try timeChain(400)
+        // H4: the reverse-order chain from `SyntheticInputs.forwardingChain`, best of 3 runs each.
+        let small = try SyntheticInputs.check(SyntheticInputs.forwardingChain(100), runs: 3)
+        let large = try SyntheticInputs.check(SyntheticInputs.forwardingChain(400), runs: 3)
         // The literal reaches `.padding` through the whole chain, so it is flagged at `V0(spacing: 13)`.
-        #expect(large.findings.map(\.snippet) == ["13"])
+        #expect(large.response.findings.map(\.snippet) == ["13"])
         #expect(large.seconds <= small.seconds * 8, "N=100: \(small.seconds)s, N=400: \(large.seconds)s")
     }
 }

@@ -90,7 +90,17 @@
       { "label": "minLength", "category": "spacing" }
     ] },
     { "kind": "call", "names": ["RoundedRectangle", ".rect"], "arguments": [
-      { "label": "cornerRadius", "category": "radius" }
+      { "label": "cornerRadius", "category": "radius" },
+      { "label": "cornerSize", "category": "radius", "components": ["width", "height"] }
+    ] },
+    { "kind": "modifier", "names": ["constraint"], "arguments": [
+      { "label": "constant", "category": "spacing" },
+      { "label": "equalToConstant", "category": "size" },
+      { "label": "greaterThanOrEqualToConstant", "category": "size" },
+      { "label": "lessThanOrEqualToConstant", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["setCustomSpacing"], "arguments": [
+      { "unlabeled": "first", "category": "spacing" }
     ] },
     { "kind": "call", "names": ["UnevenRoundedRectangle", ".rect"], "arguments": [
       { "label": "topLeadingRadius", "category": "radius" },

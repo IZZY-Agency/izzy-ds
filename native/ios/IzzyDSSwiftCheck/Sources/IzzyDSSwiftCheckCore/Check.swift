@@ -17,6 +17,8 @@ import SwiftSyntax
 /// - A hand-written dynamic colour provider (`UIColor { traits in … }`) is flagged even when built from tokens:
 ///   tokens already adapt to appearance, so such a provider should use the token directly (H7).
 /// - A free-function call resolved by name to an unrelated overload can still mark an argument (H3).
+/// - Members reached through a closure parameter (`ForEach(rows) { row in row.duration }`) are runtime: the
+///   parameter's type isn't inferred (J2).
 /// - The only way to accept a finding is the izzy-ds baseline: `izzy-ds check --accept <finding> --reason
 ///   "<why>"` (spec §7.5). The checker doesn't honour `swiftlint:disable`; it reports every such comment as an
 ///   `ios/inline-suppression` finding (G6).

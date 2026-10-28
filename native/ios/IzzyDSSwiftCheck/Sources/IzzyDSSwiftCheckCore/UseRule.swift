@@ -100,21 +100,18 @@ private final class UseRuleVisitor: SyntaxVisitor {
 
     /// Ruling F2: `self.pad = 13`, `ink = .red`, where the target is a variable declared with a raw type.
     /// Ruling R5 (with F4): `view.tintColor = .red`, `label.textColor = flag ? .red : .blue`.
+    /// Ruling H1 (with J10): a UIKit property in rules.json `assignments`, also through a compound assignment
+    /// (`constant += 16`) or a member write (`contentInset.bottom = 20`), takes a value like a modifier argument.
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
-        guard elements.count >= 3, elements[1].is(AssignmentExprSyntax.self) else { return .visitChildren }
-        // A UIKit property in rules.json `assignments` takes its value like a modifier argument (H1).
-        if let target = assignedName(elements[0]), let category = rules.assignmentCategory(for: target) {
-            let assigned = Array(elements[2...])
-            if !acceptance.acceptsOperation(assigned, rules.context(for: category)) {
-                if assigned.count == 1 { report(assigned[0]) } else { report(node) }
-            }
-        }
-        let values = assignedValues(Array(elements[2...]))
+        guard elements.count >= 3, isAssignment(elements[1]) else { return .visitChildren }
+        let assigned = Array(elements[2...])
+        let values = assignedValues(assigned)
         if let target = assignedName(elements[0]), target.count > 5, target.hasSuffix("Color") {
             let allowed = rules.implicitMembersAllowed(forParameter: "UIColor") ?? []
             values.filter { acceptance.isRawImplicitMember($0, allowed: allowed) }.forEach(report)
         }
+        var reportedByF2 = false
         if let resolution = context.names.resolve(elements[0], rawTypes: rules.rawTypes), !resolution.candidates.isEmpty,
            resolution.candidates.allSatisfy(\.isVariable) {
             let targets = resolution.candidates.map {
@@ -122,8 +119,15 @@ private final class UseRuleVisitor: SyntaxVisitor {
             }
             if targets.allSatisfy(isChecked) {
                 let types = Set(targets.compactMap(\.type))
-                values.flatMap { rawValues($0, types: types) }.forEach(report)
+                let raw = values.flatMap { rawValues($0, types: types) }
+                raw.forEach(report)
+                reportedByF2 = !raw.isEmpty
             }
+        }
+        // H1 is skipped when F2 already reported a value of this assignment (J7).
+        if !reportedByF2, let category = rules.assignmentCategory(forTarget: elements[0]),
+           !acceptance.acceptsOperation(assigned, rules.context(for: category)) {
+            if assigned.count == 1 { report(assigned[0]) } else { report(node) }
         }
         return .visitChildren
     }
@@ -168,11 +172,9 @@ private final class UseRuleVisitor: SyntaxVisitor {
         let ignored = Set(rule.ignore ?? [])
         return selectedArguments(rule, in: call).filter { !isIgnored($0.expression, ignored) }.flatMap { argument -> [ExprSyntax] in
             let value = argument.expression
-            // `.concentric`, `.fixed(…)`: enum-like values of `Edge.Corner.Style` pass.
+            // `.concentric`, `.fixed(…)`: enum-like values of `Edge.Corner.Style` pass, branch by branch (J8).
             if rule.enumLike == true {
-                let root = callChainRoot(unwrapped(value)).root
-                let member = root.as(MemberAccessExprSyntax.self) ?? root.as(FunctionCallExprSyntax.self)?.calledExpression.as(MemberAccessExprSyntax.self)
-                if let member, member.base == nil { return [] }
+                return branchLeaves(value).filter { !isEnumLike($0) && !acceptance.accepts($0, valueContext) }
             }
             // `CGSize(width:height:)`: each component is judged (`RectangleCornerInsets`).
             if let components = rule.components, let size = unwrapped(value).as(FunctionCallExprSyntax.self),
@@ -238,13 +240,18 @@ private final class FlowCollector: SyntaxVisitor {
             }
             edges.append(([argument.expression], triggers, []))
         }
+        // `ForEach(x) { item in … }`, `x.map { item in … }`: a marked closure parameter marks `x` (J11).
+        if let (collection, closure) = iteration(node) {
+            let parameters = closureParameters(closure).compactMap { names.declarationID(at: $0) }
+            if !parameters.isEmpty { edges.append(([collection], parameters, [])) }
+        }
         return .visitChildren
     }
 
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
-        guard elements.count >= 3, elements[1].is(AssignmentExprSyntax.self) else { return .visitChildren }
-        if let target = assignedName(elements[0]), rules.assignmentCategory(for: target) != nil {
+        guard elements.count >= 3, isAssignment(elements[1]) else { return .visitChildren }
+        if rules.assignmentCategory(forTarget: elements[0]) != nil {
             seeds += elements[2...]
         }
         if let targets = names.resolve(elements[0], rawTypes: rules.rawTypes)?.candidates, !targets.isEmpty {
@@ -254,7 +261,7 @@ private final class FlowCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let key = environmentKey(node.attributes) {
+        if let key = environmentAttribute(node.attributes)?.key {
             let properties = node.bindings.compactMap { names.declarationID(at: $0) }
             let targets = names.members(of: "EnvironmentValues", named: key).map(\.id)
             if !targets.isEmpty { edges.append(([], properties, targets)) }
@@ -274,7 +281,7 @@ private final class FlowCollector: SyntaxVisitor {
             if marked.insert(id).inserted { queue.append(id) }
         }
         func mark(_ expr: ExprSyntax) {
-            let finder = NameChainFinder()
+            let finder = NameChainFinder(root: Syntax(expr))
             finder.walk(expr)
             for chain in finder.chains {
                 for declaration in names.resolve(chain, rawTypes: rules.rawTypes)?.candidates ?? [] { markDeclaration(declaration.id) }
@@ -301,15 +308,24 @@ private final class FlowCollector: SyntaxVisitor {
     }
 }
 
-/// The key `k` of an `@Environment(\.k)` attribute.
-private func environmentKey(_ attributes: AttributeListSyntax) -> String? {
-    for element in attributes {
-        guard case .attribute(let attribute) = element, withoutModule(compactText(attribute.attributeName)) == "Environment",
-              case .argumentList(let arguments)? = attribute.arguments, let first = arguments.first?.expression,
-              first.is(KeyPathExprSyntax.self) else { continue }
-        return compactText(first).split(separator: ".").last.map(String.init)
+/// The collection and the closure of an iteration: `ForEach(x) { … }`, or `x.map`, `x.forEach`, `x.compactMap`,
+/// `x.flatMap` with a closure.
+private func iteration(_ call: FunctionCallExprSyntax) -> (collection: ExprSyntax, closure: ClosureExprSyntax)? {
+    let closure = call.trailingClosure ?? call.arguments.last?.expression.as(ClosureExprSyntax.self)
+    guard let closure, let name = call.calleeName else { return nil }
+    if name == "ForEach", let data = call.firstUnlabeled?.expression { return (data, closure) }
+    guard ["map", "forEach", "compactMap", "flatMap"].contains(name),
+          let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return nil }
+    return (base, closure)
+}
+
+/// The parameter nodes a closure declares (`item in`, `(item: T) in`).
+private func closureParameters(_ closure: ClosureExprSyntax) -> [Syntax] {
+    switch closure.signature?.parameterClause {
+    case .simpleInput(let list)?: return list.map { Syntax($0) }
+    case .parameterClause(let clause)?: return clause.parameters.map { Syntax($0) }
+    case nil: return []
     }
-    return nil
 }
 
 /// The types `X` named as `X.self` in an expression (`self[FadeKey.self]`).
@@ -328,24 +344,33 @@ private func selfTypeReferences(_ expr: ExprSyntax) -> [String] {
     return finder.types
 }
 
-/// The maximal name chains in an expression (`gap`, `self.theme.spacing`, `proxy.size.width`).
+/// The name chains in an expression to mark: each maximal chain within it (`gap`, `self.theme.spacing`,
+/// `proxy.size.width`), and the root name of a longer chain, since the value is derived from it (`gaps` in
+/// `gaps.first`, `radii` in `radii.map { … }`). A chain is never extended above the expression itself.
 private final class NameChainFinder: SyntaxVisitor {
+    let root: SyntaxIdentifier
     var chains: [ExprSyntax] = []
 
-    init() { super.init(viewMode: .sourceAccurate) }
+    init(root: Syntax) {
+        self.root = root.id
+        super.init(viewMode: .sourceAccurate)
+    }
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         if let member = node.parent?.as(MemberAccessExprSyntax.self), member.declName.id == node.id { return .skipChildren }
         var top = ExprSyntax(node)
-        while let member = top.parent?.as(MemberAccessExprSyntax.self), member.base?.id == top.id { top = ExprSyntax(member) }
+        while top.id != root, let member = top.parent?.as(MemberAccessExprSyntax.self), member.base?.id == top.id {
+            top = ExprSyntax(member)
+        }
         chains.append(top)
+        if top.id != node.id { chains.append(ExprSyntax(node)) }
         return .skipChildren
     }
 }
 
 /// The rules.json argument rules for a call: by its callee name and kind, or, for an implicit `.init(…)`
 /// whose type is known, by that type's name.
-private func constrainedArguments(of call: FunctionCallExprSyntax, implicitType: String?, rules: Rules) -> [RuleConfig.ArgumentRule] {
+func constrainedArguments(of call: FunctionCallExprSyntax, implicitType: String?, rules: Rules) -> [RuleConfig.ArgumentRule] {
     if let implicitType { return rules.arguments(for: simpleName(implicitType), kinds: [.call]) }
     guard let name = call.calleeName else { return [] }
     return rules.arguments(for: name, kinds: call.calleeKinds)
@@ -392,6 +417,25 @@ func contextualType(of call: FunctionCallExprSyntax, rules: Rules) -> String? {
     return nil
 }
 
+/// The leaves of a value's ternary, `if` and `switch` branches (the value itself when it doesn't branch).
+private func branchLeaves(_ value: ExprSyntax) -> [ExprSyntax] {
+    guard let branches = branchExpressions(unwrapped(value)) else { return [value] }
+    return branches.compactMap { $0 }.flatMap(branchLeaves)
+}
+
+/// An implicit member or implicit member call: `.concentric`, `.concentric(minimum: …)`, `.fixed(…)`.
+private func isEnumLike(_ value: ExprSyntax) -> Bool {
+    let root = callChainRoot(unwrapped(value)).root
+    let member = root.as(MemberAccessExprSyntax.self) ?? root.as(FunctionCallExprSyntax.self)?.calledExpression.as(MemberAccessExprSyntax.self)
+    return member.map { $0.base == nil } ?? false
+}
+
+/// `=` or a compound assignment operator (`+=`, `-=`, `*=`, `/=`; J10).
+func isAssignment(_ element: ExprSyntax) -> Bool {
+    if element.is(AssignmentExprSyntax.self) { return true }
+    return element.as(BinaryOperatorExprSyntax.self).map { ["+=", "-=", "*=", "/="].contains($0.operator.text) } ?? false
+}
+
 /// The leaf values an assignment's right-hand side (a sequence's operands) can produce: each branch of a
 /// ternary, `if` or `switch`, and each operand of an operator chain.
 func assignedValues(_ elements: [ExprSyntax]) -> [ExprSyntax] {
@@ -427,7 +471,7 @@ private func isIgnored(_ expr: ExprSyntax, _ ignored: Set<String>) -> Bool {
 }
 
 /// The arguments a rule selects in a call.
-private func selectedArguments(_ rule: RuleConfig.ArgumentRule, in call: FunctionCallExprSyntax) -> [LabeledExprSyntax] {
+func selectedArguments(_ rule: RuleConfig.ArgumentRule, in call: FunctionCallExprSyntax) -> [LabeledExprSyntax] {
     if let label = rule.label {
         return call.arguments.filter { $0.label?.text == label }
     }

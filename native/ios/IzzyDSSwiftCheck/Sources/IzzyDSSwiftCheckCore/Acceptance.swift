@@ -11,6 +11,9 @@ final class Acceptance {
     private var cache: [ResolutionKey: Bool] = [:]
     /// How many resolutions were computed rather than read from the cache (tests check memoisation).
     private(set) var resolutionCount = 0
+    /// `isRuntimeValue` per declaration id and per function name (J4).
+    private var runtimeDeclarations: [Int: Bool] = [:]
+    private var runtimeFunctions: [String: Bool] = [:]
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
         self.registry = registry
@@ -31,7 +34,13 @@ final class Acceptance {
             return accepts(prefix.expression, context, path: path)
         }
         // A subscript's result is a runtime value (`self[FadeKey.self]`); what it reads is judged where declared.
-        if expr.is(SubscriptCallExprSyntax.self) { return true }
+        // An array literal's subscript is judged by its elements (`[13, 8][0]`, J5).
+        if let subscriptCall = expr.as(SubscriptCallExprSyntax.self) {
+            if let array = unwrapped(subscriptCall.calledExpression).as(ArrayExprSyntax.self) {
+                return accepts(ExprSyntax(array), context, path: path)
+            }
+            return true
+        }
         // 1. a registry symbol; 2. an allowed literal for the category; `nil`, the absence of a value (G8).
         let text = withoutModule(compactText(expr))
         if text == "nil" || registry.contains(text) || context.literals.contains(text) { return true }
@@ -85,62 +94,102 @@ final class Acceptance {
         return false
     }
 
-    /// An operator sequence (`a ?? b`, `w / 3`) is accepted when it is a `??` chain of accepted operands (G8)
-    /// or arithmetic with a runtime operand (`proxy.size.width / 3`, H2). Other arithmetic, a token with a
-    /// literal (`DS.Space.inlineMd * 2`) or literals alone, makes a value outside the token set.
+    /// An operator sequence is judged by Swift's precedence (J6): a ternary's branches; then each side of `??`
+    /// (G8); then arithmetic (H2, J12). Multiplicative arithmetic (`*`, `/`) with a runtime operand is runtime
+    /// (`bounds.height / 2`). Additive arithmetic (`+`, `-`) with a non-zero literal term is raw even beside a
+    /// runtime value (`insets.bottom + 24`), and otherwise runtime when a term is. Token-and-literal or
+    /// literal-only arithmetic (`DS.Space.inlineMd * 2`) makes a value outside the token set.
     func acceptsOperation(_ elements: [ExprSyntax], _ context: ValueContext) -> Bool {
         acceptsOperation(elements, context, path: ResolutionPath())
     }
 
     private func acceptsOperation(_ elements: [ExprSyntax], _ context: ValueContext, path: ResolutionPath) -> Bool {
         if elements.count == 1 { return accepts(elements[0], context, path: path) }
-        if let operands = operands(elements, joinedBy: ["??"]) {
-            return operands.allSatisfy { accepts($0, context, path: path) }
+        if let index = elements.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) {
+            let then = elements[index].cast(UnresolvedTernaryExprSyntax.self).thenExpression
+            return accepts(then, context, path: path) && acceptsOperation(Array(elements[(index + 1)...]), context, path: path)
         }
-        if let operands = operands(elements, joinedBy: arithmeticOperators) {
-            return operands.contains { isRuntimeValue($0) }
+        if let sides = split(elements, at: ["??"]) {
+            return sides.allSatisfy { acceptsOperation($0, context, path: path) }
         }
-        return false
+        return arithmeticIsRuntime(elements) ?? false
     }
 
-    /// A value only known at run time (H2): a name resolving only to runtime declarations or declared nowhere,
-    /// a chain rooted in one, a subscript or function result, or arithmetic with such an operand.
+    /// Whether arithmetic (`+ - * / %` only) is a runtime value under J12's rules, or nil for anything else.
+    func arithmeticIsRuntime(_ elements: [ExprSyntax]) -> Bool? {
+        guard operands(elements, joinedBy: arithmeticOperators) != nil else { return nil }
+        let terms = split(elements, at: ["+", "-"]) ?? [elements]
+        let factors = terms.map { term in stride(from: 0, to: term.count, by: 2).map { term[$0] } }
+        if terms.count > 1, factors.contains(where: { term in
+            term.allSatisfy { isNumberLiteral($0) } && !(term.count == 1 && isZero(term[0]))
+        }) {
+            return false
+        }
+        return factors.contains { term in term.contains { isRuntimeValue($0) } }
+    }
+
+    /// A value only known at run time (H2, J5): a name resolving only to runtime declarations or declared
+    /// nowhere, a chain rooted in one, a subscript, a method on a runtime value, a free function declared
+    /// nowhere whose arguments are accepted (`max(width, DS.x)`), a local function whose results are runtime,
+    /// or arithmetic that is runtime under J12. Memoised per declaration and function (J4).
     func isRuntimeValue(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
         let expr = unwrapped(value)
         if isNumberLiteral(expr) { return false }
         if let prefix = expr.as(PrefixOperatorExprSyntax.self) { return isRuntimeValue(prefix.expression, resolving: resolving) }
-        if expr.is(SubscriptCallExprSyntax.self) { return true }
+        if let subscriptCall = expr.as(SubscriptCallExprSyntax.self) {
+            if let array = unwrapped(subscriptCall.calledExpression).as(ArrayExprSyntax.self) {
+                return !array.elements.isEmpty && array.elements.allSatisfy { isRuntimeValue($0.expression, resolving: resolving) }
+            }
+            return true
+        }
         if let sequence = expr.as(SequenceExprSyntax.self) {
-            return operands(Array(sequence.elements), joinedBy: arithmeticOperators)?.contains { isRuntimeValue($0, resolving: resolving) } ?? false
+            return arithmeticIsRuntime(Array(sequence.elements)) ?? false
         }
         if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
             return resolution.candidates.allSatisfy { declaration in
+                if let known = runtimeDeclarations[declaration.id] { return known }
+                guard !resolving.contains(declaration.id) else { return false }   // a cycle isn't runtime
+                let result: Bool
                 switch declaration.value {
-                case .runtime: return true
+                case .runtime: result = true
                 case .expressions(let values):
-                    return !resolving.contains(declaration.id)
-                        && values.allSatisfy { isRuntimeValue($0, resolving: resolving.union([declaration.id])) }
+                    result = values.allSatisfy { isRuntimeValue($0, resolving: resolving.union([declaration.id])) }
                 }
+                runtimeDeclarations[declaration.id] = result
+                return result
             }
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
             if let type = constructedType(call) {
-                if numericConstructorTypes.contains(type), call.arguments.count == 1, let only = call.arguments.first {
-                    return isRuntimeValue(only.expression, resolving: resolving)
+                if numericConstructorTypes.contains(type) {
+                    return call.arguments.count == 1 && call.arguments.first.map { isRuntimeValue($0.expression, resolving: resolving) } == true
                 }
-                // A function's result (`max(a, b)`) is runtime; a constructor (`EdgeInsets(…)`) isn't a number.
-                return type.first?.isUppercase != true
+                if type.first?.isUppercase == true { return false }   // a constructor isn't a runtime number
+                if names.functionResults(type) != nil { return functionIsRuntime(type, resolving: resolving) }
+                // A function declared nowhere (`max`, `round`): runtime when its arguments are accepted.
+                return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
             }
-            // A method's result (`value.rounded()`) is runtime; an implicit member call (`.init(…)`) isn't.
-            return implicitCallee(expr) == nil
+            guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
+            return isRuntimeValue(base, resolving: resolving)   // a method on a runtime value
         }
         return false
+    }
+
+    /// A local function is judged by its body, as a declaration is: runtime when every result is (J5).
+    private func functionIsRuntime(_ name: String, resolving: Set<Int>) -> Bool {
+        if let known = runtimeFunctions[name] { return known }
+        runtimeFunctions[name] = false   // a recursive function isn't runtime
+        let result = (names.functionResults(name) ?? []).allSatisfy { results in
+            results.map { $0.allSatisfy { isRuntimeValue($0, resolving: resolving) } } ?? true
+        }
+        runtimeFunctions[name] = result
+        return result
     }
 
     private enum ChainVerdict { case clean, raw }
 
     /// For a registry colour followed by argument-less reads and calls: `.raw` when a chained call has a raw
-    /// argument (or a trailing closure), else `.clean`. Nil for anything that isn't such a chain.
+    /// argument outside a rules.json position, else `.clean`. Nil for anything that isn't such a chain.
     private func registryChain(_ expr: ExprSyntax) -> ChainVerdict? {
         var current = unwrapped(expr)
         var steps = 0
@@ -151,7 +200,10 @@ final class Acceptance {
             if steps > 0, registry.contains(text) || rules.colorValueLiterals.contains(text) { return raw ? .raw : .clean }
             if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
                let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
-                raw = raw || call.trailingClosure != nil || call.arguments.contains { isRawChainArgument($0.expression) }
+                // A closure is never a raw value; an argument in a rules.json position reports itself (J3).
+                let constrained = Set(constrainedArguments(of: call, implicitType: nil, rules: rules)
+                    .flatMap { selectedArguments($0, in: call) }.map(\.id))
+                raw = raw || call.arguments.contains { !constrained.contains($0.id) && isRawChainArgument($0.expression) }
                 current = base
             } else if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
                 current = base
@@ -404,6 +456,20 @@ let numericConstructorTypes: Set<String> = ["CGFloat", "Double", "Float"]
 
 let arithmeticOperators: Set<String> = ["+", "-", "*", "/", "%"]
 
+/// The parts of a sequence between operators in `separators` (`a ?? b + c` → `[a]`, `[b, +, c]`), or nil
+/// when there are none.
+func split(_ elements: [ExprSyntax], at separators: Set<String>) -> [[ExprSyntax]]? {
+    var parts: [[ExprSyntax]] = [[]]
+    for element in elements {
+        if let op = element.as(BinaryOperatorExprSyntax.self), separators.contains(op.operator.text) {
+            parts.append([])
+        } else {
+            parts[parts.count - 1].append(element)
+        }
+    }
+    return parts.count > 1 && parts.allSatisfy { !$0.isEmpty } ? parts : nil
+}
+
 /// The operands of a sequence whose every operator is in `operators` (`a ?? b ?? c`, `w / 3 * 2`), or nil.
 func operands(_ elements: [ExprSyntax], joinedBy operators: Set<String>) -> [ExprSyntax]? {
     guard elements.count >= 3, elements.count % 2 == 1 else { return nil }
@@ -415,7 +481,7 @@ func operands(_ elements: [ExprSyntax], joinedBy operators: Set<String>) -> [Exp
 extension Acceptance {
     /// Arithmetic with a runtime operand: a runtime value everywhere (H2).
     func isRuntimeOperation(_ sequence: SequenceExprSyntax) -> Bool {
-        operands(Array(sequence.elements), joinedBy: arithmeticOperators)?.contains { isRuntimeValue($0) } ?? false
+        arithmeticIsRuntime(Array(sequence.elements)) ?? false
     }
 }
 

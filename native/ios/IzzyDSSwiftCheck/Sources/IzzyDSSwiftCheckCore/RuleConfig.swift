@@ -1,4 +1,8 @@
 import Foundation
+import SwiftSyntax
+
+/// The fields of `UIEdgeInsets` and `NSDirectionalEdgeInsets`.
+private let insetFields: Set<String> = ["top", "left", "bottom", "right", "leading", "trailing"]
 
 /// The constrained-property categories of spec §5.2.
 enum Category: String, Decodable, CaseIterable {
@@ -132,6 +136,15 @@ struct Rules {
     /// The category of a UIKit property whose assigned value is constrained, by the property's name.
     func assignmentCategory(for name: String) -> Category? {
         assignmentCategories[name]
+    }
+
+    /// The category of an assignment target: the constrained property itself (`layer.cornerRadius`), or a
+    /// field of one (`contentInset.bottom`, `layoutMargins.left`; J10).
+    func assignmentCategory(forTarget target: ExprSyntax) -> Category? {
+        guard let chain = nameChain(target), let last = chain.last else { return nil }
+        if let category = assignmentCategories[last] { return category }
+        guard chain.count >= 2, insetFields.contains(last) else { return nil }
+        return assignmentCategories[chain[chain.count - 2]]
     }
 
     static func load(path: String) throws -> Rules {

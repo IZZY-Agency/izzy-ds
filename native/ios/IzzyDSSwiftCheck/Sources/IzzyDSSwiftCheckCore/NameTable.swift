@@ -26,6 +26,10 @@ struct Declaration {
     let scope: SyntaxIdentifier?
     /// Declared at file scope: visible everywhere, after locals and the enclosing type's members (G2).
     let isGlobal: Bool
+    /// The type of an unannotated binding: `T` for `= T(…)` and `@Environment(T.self)` (J1, J2).
+    let inferredType: String?
+    /// `k` for `@Environment(\.k)`: the binding has the type of `EnvironmentValues.k` (J2).
+    let environmentKey: String?
 }
 
 /// A parameter of a function or initializer, or a memberwise property.
@@ -45,6 +49,8 @@ struct Parameter {
 struct FunctionSignature {
     let parameters: [Parameter]
     let returnsView: Bool
+    /// The body's single expression or every `return`; nil when that can't be read (J5).
+    let results: [ExprSyntax]?
 }
 
 /// How a name chain resolved: the declarations that decide it, and which scope supplied them.
@@ -128,7 +134,9 @@ struct NameTable {
             for (node, id) in file.byNode { byNode[node] = id + offset }
             for (node, parameter) in file.parameters { parameters[node] = parameter.offset(by: offset) }
             for (name, signatures) in file.functions {
-                functions[name, default: []] += signatures.map { FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView) }
+                functions[name, default: []] += signatures.map {
+                    FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView, results: $0.results)
+                }
             }
             for (type, lists) in file.initializers {
                 initializers[type, default: []] += lists.map { $0.map { $0.offset(by: offset) } }
@@ -147,9 +155,14 @@ struct NameTable {
         byID[id]
     }
 
-    /// The id of the declaration a binding makes.
-    func declarationID(at binding: PatternBindingSyntax) -> Int? {
-        byNode[binding.id]
+    /// The id of the declaration a node (a binding or a parameter) makes.
+    func declarationID(at node: some SyntaxProtocol) -> Int? {
+        byNode[node.id]
+    }
+
+    /// What every function named `name` in `contextFiles` returns, or nil when none is declared there (J5).
+    func functionResults(_ name: String) -> [[ExprSyntax]?]? {
+        functions[name].map { $0.map(\.results) }
     }
 
     /// A function or initializer parameter's signature entry, by its node.
@@ -210,12 +223,13 @@ struct NameTable {
         case .runtime:
             return resolution([], "runtime")
         case .type(let type):
-            let members = members(of: type, named: name)
-            if !members.isEmpty { return resolution(members, "member:\(type)") }
+            // A member the type doesn't declare comes from an extension of an external protocol or type in
+            // `contextFiles`, else it is inherited from the SDK and runtime (J1).
+            let members = memberCandidates(of: type, named: name)
+            return members.isEmpty ? resolution([], "runtime") : resolution(members, "member:\(type)")
         case .unknown:
-            break
+            return resolution(membersByName[name] ?? [], "members")
         }
-        return resolution(membersByName[name] ?? [], "members")
     }
 
     /// Locals and parameters visible at the use, then the enclosing type's members, then globals.
@@ -231,8 +245,35 @@ struct NameTable {
 
     private enum PrefixKind { case type(String), runtime, unknown }
 
+    /// A context type's own members named `name`, else those declared in extensions of types or protocols that
+    /// aren't declared in `contextFiles` (`extension View { var cardGap … }`), which it may inherit.
+    private func memberCandidates(of type: String, named name: String) -> [Declaration] {
+        let own = members(of: type, named: name)
+        if !own.isEmpty { return own }
+        return (membersByName[name] ?? []).filter { $0.owner.map { !types.contains($0) } ?? false }
+    }
+
+    /// The type a set of declarations agrees on: an annotation, a type inferred from `T(…)` or
+    /// `@Environment(T.self)`, or the annotation of `EnvironmentValues.k` for `@Environment(\.k)`.
+    private func commonType(_ declarations: [Declaration]) -> String? {
+        let typesOf: [String?] = declarations.map { declaration in
+            if let annotation = declaration.annotation { return simpleName(annotation) }
+            if let inferred = declaration.inferredType { return inferred }
+            if let key = declaration.environmentKey {
+                let entries = members(of: "EnvironmentValues", named: key).compactMap { $0.annotation.map(simpleName) }
+                return Set(entries).count == 1 ? entries.first : nil
+            }
+            return nil
+        }
+        guard !typesOf.isEmpty, typesOf.allSatisfy({ $0 != nil }), Set(typesOf.compactMap { $0 }).count == 1 else { return nil }
+        return typesOf.first ?? nil
+    }
+
     /// What a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`, `proxy.size`) denotes: a context
-    /// type, a runtime value, or something the checker can't tell.
+    /// type, a runtime value, or something the checker can't tell (J1):
+    /// - a root that is no local, member or global (`view` in a `UIViewController`) is runtime;
+    /// - a root or member of a type not declared in `contextFiles` (`UIImageView`) is runtime;
+    /// - a member a context type doesn't declare, nor an external extension, is inherited and runtime.
     private func prefixKind(_ prefix: [String], _ site: UseSite) -> PrefixKind {
         guard let first = prefix.first else { return .unknown }
         var current: String
@@ -242,34 +283,25 @@ struct NameTable {
         } else if types.contains(first) {
             current = first
         } else {
-            let scoped = bareCandidates(first, site).declarations
-            let declarations = scoped.isEmpty ? self.declarations(of: first) : scoped
-            if declarations.isEmpty { return .runtime }
-            if let type = uniqueType(declarations) {
-                current = type
-            } else {
+            let declarations = bareCandidates(first, site).declarations
+            guard !declarations.isEmpty else { return .runtime }
+            guard let type = commonType(declarations) else {
                 return declarations.allSatisfy(\.isRuntime) ? .runtime : .unknown
             }
+            guard types.contains(type) else { return .runtime }
+            current = type
         }
         for component in prefix.dropFirst() {
             if enumCases[current]?.contains(component) == true { continue }
-            let members = members(of: current, named: component)
-            guard !members.isEmpty else { return .unknown }
-            if let type = uniqueType(members) {
-                current = type
-            } else {
+            let members = memberCandidates(of: current, named: component)
+            guard !members.isEmpty else { return .runtime }
+            guard let type = commonType(members) else {
                 return members.allSatisfy(\.isRuntime) ? .runtime : .unknown
             }
+            guard types.contains(type) else { return .runtime }
+            current = type
         }
         return .type(current)
-    }
-
-    /// The one context type every declaration is annotated with.
-    private func uniqueType(_ declarations: [Declaration]) -> String? {
-        let annotations = Set(declarations.compactMap { $0.annotation.map(simpleName) })
-        guard declarations.count > 0, annotations.count == 1, declarations.allSatisfy({ $0.annotation != nil }),
-              let type = annotations.first, types.contains(type) else { return nil }
-        return type
     }
 }
 
@@ -327,7 +359,7 @@ func arrayElement(_ type: String) -> String? {
 private extension Declaration {
     func offset(by offset: Int) -> Declaration {
         Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
-                    owner: owner, scope: scope, isGlobal: isGlobal)
+                    owner: owner, scope: scope, isGlobal: isGlobal, inferredType: inferredType, environmentKey: environmentKey)
     }
 }
 
@@ -351,13 +383,15 @@ private final class DeclarationCollector: SyntaxVisitor {
 
     @discardableResult
     private func add(_ name: String, at node: some SyntaxProtocol, _ value: DeclaredValue, _ type: TypeSyntax?,
-                     isView: Bool = false, isVariable: Bool = false) -> Int? {
+                     isView: Bool = false, isVariable: Bool = false, inferredType: String? = nil,
+                     environmentKey: String? = nil) -> Int? {
         let name = bareName(name)
         guard name != "_" else { return nil }
         let place = placement(Syntax(node))
         let id = declarations.count
         declarations.append(Declaration(id: id, value: value, annotation: type.map(annotationName), isView: isView,
-                                        isVariable: isVariable, owner: place.owner, scope: place.scope, isGlobal: place.isGlobal))
+                                        isVariable: isVariable, owner: place.owner, scope: place.scope, isGlobal: place.isGlobal,
+                                        inferredType: inferredType, environmentKey: environmentKey))
         declarationNames.append(name)
         byNode[node.id] = id
         return id
@@ -390,10 +424,14 @@ private final class DeclarationCollector: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         if let pattern = node.pattern.as(IdentifierPatternSyntax.self) {
-            let attributes = node.parent?.parent?.as(VariableDeclSyntax.self).map { compactText($0.attributes) } ?? ""
+            let variable = node.parent?.parent?.as(VariableDeclSyntax.self)
+            let attributes = variable.map { compactText($0.attributes) } ?? ""
             let isView = node.typeAnnotation.map { isViewType($0.type) } == true || attributes.contains("@ViewBuilder")
+            let environment = variable.flatMap { environmentAttribute($0.attributes) }
             add(pattern.identifier.text, at: node, bindingValues(node).map(DeclaredValue.expressions) ?? .runtime,
-                node.typeAnnotation?.type, isView: isView, isVariable: true)
+                node.typeAnnotation?.type, isView: isView, isVariable: true,
+                inferredType: environment?.type ?? node.initializer.flatMap { initializedTypeName($0.value) },
+                environmentKey: environment?.key)
         }
         return .visitChildren
     }
@@ -431,7 +469,8 @@ private final class DeclarationCollector: SyntaxVisitor {
         let returnsView = node.signature.returnClause.map { isViewType($0.type) } == true
             || compactText(node.attributes).contains("@ViewBuilder")
         functions[bareName(node.name.text), default: []].append(
-            FunctionSignature(parameters: parameters(node.signature.parameterClause, generics, owner: nil), returnsView: returnsView))
+            FunctionSignature(parameters: parameters(node.signature.parameterClause, generics, owner: nil), returnsView: returnsView,
+                              results: node.body.flatMap { getterValues($0.statements) }))
         return .visitChildren
     }
 
@@ -507,6 +546,27 @@ private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifi
         current = ancestor.parent
     }
     return (nil, nil, false)
+}
+
+/// `@Environment(T.self)` gives the type `T`; `@Environment(\.k)` the key `k` (J2).
+func environmentAttribute(_ attributes: AttributeListSyntax) -> (type: String?, key: String?)? {
+    for element in attributes {
+        guard case .attribute(let attribute) = element, withoutModule(compactText(attribute.attributeName)) == "Environment",
+              case .argumentList(let arguments)? = attribute.arguments, let first = arguments.first?.expression else { continue }
+        if first.is(KeyPathExprSyntax.self) { return (nil, compactText(first).split(separator: ".").last.map(String.init)) }
+        if let member = first.as(MemberAccessExprSyntax.self), member.declName.baseName.tokenKind == .keyword(.self),
+           let base = member.base {
+            return (simpleName(withoutModule(compactText(base))), nil)
+        }
+    }
+    return nil
+}
+
+/// `T` for an initializer value `T(…)` / `T.init(…)` with a capitalised type (J1).
+private func initializedTypeName(_ value: ExprSyntax) -> String? {
+    guard let call = unwrapped(value).as(FunctionCallExprSyntax.self), let type = constructedType(call),
+          type.first?.isUppercase == true else { return nil }
+    return simpleName(type)
 }
 
 /// A statement list at file scope: the file's own, or a file-level `#if` clause's (H5).
