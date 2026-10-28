@@ -1,16 +1,14 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_NAME = 'izzy-ds';
 
 function isKitPackage(dir: string): boolean {
-  const file = join(dir, 'package.json');
-  if (!existsSync(file)) return false;
   try {
-    return (JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown } | null)?.name === PACKAGE_NAME;
+    return (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown } | null)?.name === PACKAGE_NAME;
   } catch {
-    return false; // an unparsable package.json on the way up is skipped
+    return false; // a missing or unparsable package.json on the way up is skipped
   }
 }
 
