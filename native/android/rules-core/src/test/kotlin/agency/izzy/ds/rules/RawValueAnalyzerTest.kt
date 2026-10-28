@@ -95,6 +95,92 @@ class RawValueAnalyzerTest {
     }
 
     @Test
+    fun `allows a zero in every numeric form`() {
+        // test input
+        val code = """
+            val a = 0.0f.dp
+            val b = 0F.sp
+            val c = 0.00.dp
+            val d = 0.0F.em
+            val e = 0x0.dp
+            val f = 0e5.dp
+            val g = RoundedCornerShape(0)
+            val h = tween(delayMillis = 0)
+            val i = keyframes { delayMillis = 0 }
+            val j = base.copy(alpha = 0f)
+            val k = base.copy(-0.0f)
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags non-zero literals that start with a zero`() {
+        // test input
+        val code = """
+            val a = 0.01.dp
+            val b = 0x10.sp
+            val c = RoundedCornerShape(0.5f)
+        """.trimIndent()
+
+        assertEquals(listOf("0.01.dp", "0x10.sp", "0.5f"), flagged(code))
+    }
+
+    @Test
+    fun `reads an Owner Companion receiver as the owner and never flags Companion itself`() {
+        // test input
+        val code = """
+            val a = Color.Companion.Red
+            val b = Color.Companion
+            val c = Color.Companion.Transparent
+            val d = FontWeight.Companion.Bold
+            val e = FontFamily.Companion
+        """.trimIndent()
+
+        assertEquals(listOf("Color.Companion.Red", "FontWeight.Companion.Bold"), flagged(code))
+    }
+
+    @Test
+    fun `flags raw colour factories and fully qualified raw values`() {
+        // test input
+        val code = """
+            val a = Color.hsv(210f, 0.5f, 0.5f)
+            val b = Color.hsl(210f, 0.5f, 0.5f)
+            val c = Color.Companion.hsv(1f, 1f, 1f)
+            val d = androidx.compose.ui.graphics.Color.Red
+            val e = androidx.compose.ui.graphics.Color(0xFF0A0B10)
+            val f = androidx.compose.ui.graphics.Color.Companion.hsl(1f, 1f, 1f)
+            val g = androidx.compose.ui.text.font.FontWeight.Bold
+            val h = androidx.compose.ui.graphics.Color.Transparent
+            val i = other.Color.Red
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "Color.hsv(210f, 0.5f, 0.5f)", "Color.hsl(210f, 0.5f, 0.5f)", "Color.Companion.hsv(1f, 1f, 1f)",
+                "androidx.compose.ui.graphics.Color.Red", "Color(0xFF0A0B10)",
+                "androidx.compose.ui.graphics.Color.Companion.hsl(1f, 1f, 1f)",
+                "androidx.compose.ui.text.font.FontWeight.Bold",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `flags positional copy channels like named ones`() {
+        // test input
+        val code = """
+            val a = base.copy(0.5f)
+            val b = base.copy(1f, 0.5f)
+            val c = base.copy(DsAlpha.disabled)
+            val d = base.copy(alpha = DsAlpha.disabled)
+            val e = base.copy(level)
+        """.trimIndent()
+
+        assertEquals(listOf("0.5f", "1f", "0.5f"), flagged(code))
+    }
+
+    @Test
     fun `ignores the package directive and imports`() {
         // test input
         val code = """
@@ -146,6 +232,23 @@ class RawValueAnalyzerTest {
                 Triple(RuleIds.RAW_VALUE, "Outer.inner", "14.dp"),
             ),
             RawValueAnalyzer.analyze(parse(code)).map { Triple(it.ruleId, it.symbol, it.snippet) },
+        )
+    }
+
+    @Test
+    fun `names enclosing declarations, not lambdas or constructors`() {
+        // test input
+        val code = """
+            fun S() { Column { Text(fontSize = 3.sp) } }
+            fun T() { a { b { c { Text(fontSize = 4.sp) } } } }
+            class A(val d: Dp = 1.dp)
+            class B { constructor(e: Dp = 2.dp) }
+            val x = object : Foo { val y = 5.dp }
+        """.trimIndent()
+
+        assertEquals(
+            listOf("S", "T", "A.d", "B.e", "x.y"),
+            RawValueAnalyzer.analyze(parse(code)).map { it.symbol },
         )
     }
 }

@@ -32,7 +32,7 @@ object RawValueAnalyzer {
 
         file.accept(object : CodeVisitor() {
             override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
-                if (isRawUnit(expression) || isNamedValue(expression)) flag(expression)
+                if (isRawUnit(expression) || isNamedValue(expression) || isRawFactoryCall(expression)) flag(expression)
                 super.visitQualifiedExpression(expression)
             }
 
@@ -42,11 +42,14 @@ object RawValueAnalyzer {
                     name in RAW_VALUE_CONSTRUCTORS -> flag(expression)
                     name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
                         .mapNotNull { it.getArgumentExpression() }
-                        .filter(::isNumericLiteral)
+                        .filter(::isRawNumber)
                         .forEach(::flag)
                     name == "copy" && isMemberCall(expression) -> expression.valueArguments
-                        .filter { it.getArgumentName()?.asName?.asString() in COPY_CHANNEL_PARAMETERS }
-                        .filter { isNumericLiteral(it.getArgumentExpression()) }
+                        .filterIndexed { index, argument ->
+                            val parameter = argument.getArgumentName()?.asName?.asString()
+                                ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)
+                            parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
+                        }
                         .forEach(::flag)
                 }
                 super.visitCallExpression(expression)
@@ -61,28 +64,48 @@ object RawValueAnalyzer {
         return found
     }
 
-    /** `<x>.dp`, `<x>.sp` or `<x>.em`, unless `<x>` is a neutral zero literal. */
+    /** `<x>.dp`, `<x>.sp` or `<x>.em`, unless `<x>` is a zero literal (`0.dp`, `0.0F.em`). */
     private fun isRawUnit(expression: KtQualifiedExpression): Boolean {
         val unit = expression.selectorExpression as? KtNameReferenceExpression ?: return false
-        if (unit.getReferencedName() !in RAW_UNIT_PROPERTIES) return false
-        val receiver = expression.receiverExpression
-        return !(receiver is KtConstantExpression && receiver.text in NEUTRAL_UNIT_RECEIVERS)
+        return unit.getReferencedName() in RAW_UNIT_PROPERTIES && !isZeroLiteral(expression.receiverExpression)
     }
 
-    /** `Color.Red`, `FontWeight.Bold`, `FontFamily.Monospace`: a named member of a design-value owner. */
+    /**
+     * `Color.Red`, `FontWeight.Bold`, `FontFamily.Monospace`: a named member of a design-value owner, also through
+     * `Companion` or the owner's fully qualified name. `Companion` itself is never a value.
+     */
     private fun isNamedValue(expression: KtQualifiedExpression): Boolean {
         if (expression !is KtDotQualifiedExpression) return false
-        val member = expression.selectorExpression as? KtNameReferenceExpression ?: return false
-        val owner = expression.receiverExpression as? KtNameReferenceExpression ?: return false
-        val neutral = NAMED_VALUE_OWNERS[owner.getReferencedName()] ?: return false
-        return member.getReferencedName() !in neutral
+        val member = (expression.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return false
+        if (member == COMPANION) return false
+        val owner = valueOwner(expression.receiverExpression) ?: return false
+        return member !in NAMED_VALUE_OWNERS.getValue(owner)
+    }
+
+    /** `Color.hsv(…)`, `Color.hsl(…)`: a raw-value factory called on its owner. */
+    private fun isRawFactoryCall(expression: KtQualifiedExpression): Boolean {
+        if (expression !is KtDotQualifiedExpression) return false
+        val call = expression.selectorExpression as? KtCallExpression ?: return false
+        val owner = valueOwner(expression.receiverExpression) ?: return false
+        return calleeName(call) in RAW_VALUE_FACTORIES[owner].orEmpty()
+    }
+
+    /**
+     * The owner a receiver names (`Color`), written bare or fully qualified, optionally followed by `.Companion`;
+     * null for anything else, such as `other.Color`.
+     */
+    private fun valueOwner(receiver: KtExpression): String? {
+        val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
+        val owner = name.substringAfterLast('.')
+        if (owner !in NAMED_VALUE_OWNERS) return null
+        return owner.takeIf { name == owner || name == "${VALUE_OWNER_PACKAGES[owner]}.$owner" }
     }
 
     /** `durationMillis = <literal>` or `delayMillis = <literal>` directly inside a `keyframes { }` lambda. */
     private fun isKeyframesTiming(expression: KtBinaryExpression): Boolean {
         if (expression.operationToken != KtTokens.EQ) return false
         val target = expression.left as? KtNameReferenceExpression ?: return false
-        if (target.getReferencedName() !in KEYFRAMES_TIMING_PROPERTIES || !isNumericLiteral(expression.right)) {
+        if (target.getReferencedName() !in KEYFRAMES_TIMING_PROPERTIES || !isRawNumber(expression.right)) {
             return false
         }
         val lambda = generateSequence(expression.parent) { it.parent }.firstOrNull { it is KtLambdaExpression }
@@ -110,6 +133,17 @@ internal abstract class CodeVisitor : KtTreeVisitorVoid() {
 internal fun calleeName(call: KtCallExpression?): String? =
     (call?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
 
+/** The dotted name an expression spells (`androidx.compose.ui.graphics.Color`), unquoted; null for anything else. */
+internal fun qualifiedName(expression: KtExpression?): String? = when (expression) {
+    is KtNameReferenceExpression -> expression.getReferencedName()
+    is KtDotQualifiedExpression -> {
+        val selector = expression.selectorExpression as? KtNameReferenceExpression
+        val receiver = qualifiedName(expression.receiverExpression)
+        if (selector == null || receiver == null) null else "$receiver.${selector.getReferencedName()}"
+    }
+    else -> null
+}
+
 /** True when [call] is the selector of a qualified expression: `c.copy(…)`, not a bare `copy(…)`. */
 internal fun isMemberCall(call: KtCallExpression): Boolean =
     (call.parent as? KtQualifiedExpression)?.selectorExpression == call
@@ -122,4 +156,26 @@ internal fun isNumericLiteral(expression: KtExpression?): Boolean = when (expres
     is KtConstantExpression -> expression.node.elementType in NUMERIC_CONSTANTS
     is KtPrefixExpression -> expression.operationToken in SIGNS && isNumericLiteral(expression.baseExpression)
     else -> false
+}
+
+/** A numeric literal whose value is zero in any form (`0`, `0f`, `0.00`, `0.0F`, `0x0`, `0e5`, `-0f`): neutral. */
+internal fun isZeroLiteral(expression: KtExpression?): Boolean = when (expression) {
+    is KtConstantExpression -> isNumericLiteral(expression) && significantDigits(expression.text).let {
+        it.isNotEmpty() && it.all { digit -> digit == '0' }
+    }
+    is KtPrefixExpression -> expression.operationToken in SIGNS && isZeroLiteral(expression.baseExpression)
+    else -> false
+}
+
+/** A numeric literal that isn't zero: the raw numbers the rule flags. */
+internal fun isRawNumber(expression: KtExpression?): Boolean =
+    isNumericLiteral(expression) && !isZeroLiteral(expression)
+
+/** A numeric literal's digits without separators, radix prefix, decimal point, exponent or type suffix. */
+private fun significantDigits(literal: String): String {
+    val text = literal.lowercase().replace("_", "")
+    return when {
+        text.startsWith("0x") || text.startsWith("0b") -> text.substring(2).trimEnd('u', 'l')
+        else -> text.substringBefore('e').trimEnd('f', 'u', 'l').replace(".", "")
+    }
 }

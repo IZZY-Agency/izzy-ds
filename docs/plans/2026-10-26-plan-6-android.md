@@ -1451,6 +1451,7 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
   - `kotlin-stdlib` and `kotlin-test-junit5` `2.0.21`;
   - JUnit Jupiter `5.10.2` and `junit-platform-launcher` `1.10.2`.
 - Wrapper: `gradle wrapper --gradle-version 9.7.1 --distribution-type bin --gradle-distribution-sha256-sum acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a`.
+- Dependency verification: `native/android/gradle/verification-metadata.xml` pins the sha256 of every dependency and plugin (`mavenCentral()` is the only repository), and Gradle fails on any unlisted or changed artifact. Any task that adds or bumps a dependency (Tasks 13–16) regenerates it with `native/android/gradlew -p native/android --write-verification-metadata sha256 help build` and commits it.
 
 **`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`):
 - `.dp`, `.sp` and `.em` on anything except a `0`, `0f` or `0.0` receiver;

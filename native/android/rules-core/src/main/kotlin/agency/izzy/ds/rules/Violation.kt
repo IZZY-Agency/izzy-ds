@@ -1,7 +1,9 @@
 package agency.izzy.ds.rules
 
 import agency.izzy.ds.rules.psi.PsiElement
+import org.jetbrains.kotlin.psi.KtConstructor
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtFunctionLiteral
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtScript
 
@@ -34,11 +36,12 @@ data class Violation(
 /**
  * The names of the named declarations enclosing [element], outermost first and joined with `.` (`Outer.inner`),
  * or null when no named declaration encloses it (file level). Names are unquoted: `` `is` `` gives `is`.
+ * Lambdas, constructors (named after their class) and scripts add nothing: `class A(val d: Dp = 1.dp)` gives `A.d`.
  */
 fun enclosingSymbol(element: PsiElement): String? {
     val names = generateSequence(element.parent) { it.parent }
         .takeWhile { it !is KtFile }
-        .filter { it is KtNamedDeclaration && it !is KtScript }
+        .filter { it is KtNamedDeclaration && it !is KtScript && it !is KtFunctionLiteral && it !is KtConstructor<*> }
         .mapNotNull { (it as KtNamedDeclaration).name }
         .toList()
     return if (names.isEmpty()) null else names.asReversed().joinToString(".")

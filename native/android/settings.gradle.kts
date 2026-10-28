@@ -1,6 +1,6 @@
 pluginManagement {
+    // The Kotlin plugin and its marker are on Maven Central; it is the only repository.
     repositories {
-        gradlePluginPortal()
         mavenCentral()
     }
 }
