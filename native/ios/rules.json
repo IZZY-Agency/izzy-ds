@@ -1,11 +1,10 @@
 {
   "version": 1,
   "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
+  "rawParameterTypes": ["CGFloat", "Double", "Color", "UIColor", "Font", "UIFont", "EdgeInsets"],
   "allowedLiterals": {
-    "spacing": ["0", ".zero"],
-    "size": ["nil", ".infinity", "CGFloat.infinity", "0", ".zero"],
-    "radius": ["0", ".zero"],
-    "color": [".clear", "Color.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],
+    "size": ["nil", ".infinity", "CGFloat.infinity"],
+    "color": [".clear", "Color.clear", "UIColor.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],
     "shadow": [".clear", "Color.clear"]
   },
   "constrained": [
@@ -83,9 +82,12 @@
     { "kind": "call", "names": ["spring"], "arguments": [
       { "label": "response", "category": "motion" }
     ] },
-    { "kind": "call", "names": ["LinearGradient", "RadialGradient", "AngularGradient", "EllipticalGradient", "MeshGradient", "Gradient"], "arguments": [
+    { "kind": "call", "names": ["LinearGradient", "RadialGradient", "AngularGradient", "EllipticalGradient", "MeshGradient", "Gradient", ".linearGradient", ".radialGradient", ".angularGradient", ".ellipticalGradient"], "arguments": [
       { "label": "colors", "category": "color", "elements": true },
       { "label": "stops", "category": "color", "elementLabel": "color" }
+    ] },
+    { "kind": "call", "names": ["Stop"], "arguments": [
+      { "label": "color", "category": "color" }
     ] }
   ]
 }

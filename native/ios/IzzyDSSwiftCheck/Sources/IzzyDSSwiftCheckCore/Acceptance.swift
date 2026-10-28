@@ -1,80 +1,253 @@
 import SwiftSyntax
 
-/// `accepted(expr)`, which decides both the use rule and the declaration rule (spec §5.2).
-struct Acceptance {
+/// `accepted(expr)`, which decides both the use rule and the declaration rule (spec §5.2). One instance
+/// serves a whole run, so name resolutions are memoised across files.
+final class Acceptance {
     let registry: Set<String>
     let rules: Rules
     /// Declarations across `contextFiles`, so indirection through another file is resolved.
     let names: NameTable
+    /// Resolutions that started from an empty path: a pure function of the name, its form and the context.
+    private var cache: [ResolutionKey: Bool] = [:]
+    /// How many resolutions were computed rather than read from the cache (tests check memoisation).
+    private(set) var resolutionCount = 0
 
-    func accepts(_ expr: ExprSyntax, _ context: ValueContext) -> Bool {
-        accepts(expr, context, resolving: [])
+    init(registry: Set<String>, rules: Rules, names: NameTable) {
+        self.registry = registry
+        self.rules = rules
+        self.names = names
     }
 
-    /// `resolving` holds the names on the current resolution path, so a cycle is not accepted.
-    private func accepts(_ expr: ExprSyntax, _ context: ValueContext, resolving: Set<String>) -> Bool {
+    func accepts(_ expr: ExprSyntax, _ context: ValueContext) -> Bool {
+        accepts(expr, context, path: ResolutionPath())
+    }
+
+    private func accepts(_ expr: ExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
         let expr = unwrapped(expr)
+        // Zero, in any form, isn't a design value (ruling R3).
+        if isZero(expr) { return true }
         // 1. a registry symbol; 2. an allowed literal for the category.
         let text = withoutModule(compactText(expr))
         if registry.contains(text) || context.literals.contains(text) { return true }
         // 3. a name (`x`, `self.x`, `Self.x`, `Type.x`, `a.b.x`), judged by its declarations in `contextFiles`.
-        if let name = referencedName(expr, rawTypes: rules.rawTypes) {
-            return resolves(name, context, resolving: resolving)
+        if let reference = referencedName(expr, rawTypes: rules.rawTypes) {
+            return resolves(reference.name, isChain: reference.isChain, context, path: path)
         }
         // 4. a ternary, `if` or `switch` expression whose every branch is accepted.
         if let branches = branchExpressions(expr) {
-            return branches.allSatisfy { $0.map { accepts($0, context, resolving: resolving) } ?? false }
+            return branches.allSatisfy { $0.map { accepts($0, context, path: path) } ?? false }
+        }
+        // An array literal of accepted values (`colors: [Color.ds.a, Color.ds.b]`).
+        if let array = expr.as(ArrayExprSyntax.self) {
+            return array.elements.allSatisfy { accepts($0.expression, context, path: path) }
         }
         // Length positions: `EdgeInsets(…)` / `.init(…)` built from accepted values.
         if context.acceptsInsets, let call = expr.as(FunctionCallExprSyntax.self), isInsetsConstructor(call) {
-            return call.arguments.allSatisfy { accepts($0.expression, context, resolving: resolving) }
+            return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
-        // 5. colour arguments skip shapes and views built by a chain of calls; their inner calls are
-        //    checked by their own rules (gradients' colours by theirs).
-        if context.skipsShapeRoots, let root = rootCallName(expr), root.first?.isUppercase == true, !rules.rawTypes.contains(root) {
-            return true
+        if context.skipsShapeRoots {
+            let chain = callChainRoot(expr)
+            if let root = chain.root.as(FunctionCallExprSyntax.self) {
+                // 5. shapes and views built by a chain of calls, and gradients: their inner values are
+                //    checked by their own rules.
+                if let type = constructedType(root), type.first?.isUppercase == true, !rules.rawTypes.contains(type) { return true }
+                if let name = root.calleeName, rules.checksOwnColors(name) { return true }
+            } else if chain.calls > 0, registry.contains(withoutModule(compactText(chain.root))) {
+                // A registry colour followed by calls: `Color.ds.surfaceRaised.ignoresSafeArea()` (ruling R4).
+                return true
+            }
         }
         return false
     }
 
-    private func resolves(_ name: String, _ context: ValueContext, resolving: Set<String>) -> Bool {
-        // `$0` is a closure parameter; a name already being resolved is a cycle.
-        guard !name.hasPrefix("$"), !resolving.contains(name) else { return false }
+    private func resolves(_ name: String, isChain: Bool, _ context: ValueContext, path: ResolutionPath) -> Bool {
         let declarations = names.declarations(of: name)
         // Declared nowhere in `contextFiles`: a runtime value such as a `GeometryProxy` member.
         if declarations.isEmpty { return true }
-        let path = resolving.union([name])
-        return declarations.allSatisfy { declaration in
+        // A view in a colour position (`.overlay(host.badge)`): its insides are checked where they stand.
+        if context.skipsShapeRoots, declarations.allSatisfy(\.isView) { return true }
+        let key = ResolutionKey(name: name, isChain: isChain, context: context.key)
+        if path.isEmpty, let cached = cache[key] { return cached }
+        resolutionCount += 1
+
+        var candidates = declarations
+        if path.names.contains(name) {
+            // A bare name being resolved again is a cycle. A chain (`config.spacing` inside a `spacing`
+            // getter) reaches the name's other declarations instead.
+            guard isChain else { return false }
+            candidates = declarations.filter { !path.declarations.contains($0.id) }
+            if candidates.isEmpty { return false }
+        }
+        let result = candidates.allSatisfy { declaration in
             switch declaration.value {
-            case .expressions(let values): values.allSatisfy { accepts($0, context, resolving: path) }
-            case .parameter, .unknown: false
+            case .runtime:
+                return true
+            case .expressions(let values):
+                let next = path.entering(name, declaration.id)
+                return values.allSatisfy { accepts($0, context, path: next) }
             }
         }
+        if path.isEmpty { cache[key] = result }
+        return result
+    }
+
+    /// Whether each element's `label:` argument is accepted, for an array literal or a name resolving to
+    /// arrays (`stops: myStops`). Elements whose argument can't be read are left to their own rules.
+    func acceptsElementArguments(_ expr: ExprSyntax, label: String, _ context: ValueContext) -> Bool {
+        acceptsElementArguments(expr, label: label, context, resolving: [])
+    }
+
+    private func acceptsElementArguments(_ expr: ExprSyntax, label: String, _ context: ValueContext, resolving: Set<String>) -> Bool {
+        let expr = unwrapped(expr)
+        if let array = expr.as(ArrayExprSyntax.self) {
+            return array.elements.allSatisfy { element in
+                let argument = element.expression.as(FunctionCallExprSyntax.self)?.arguments.first { $0.label?.text == label }
+                return argument.map { accepts($0.expression, context) } ?? true
+            }
+        }
+        guard let reference = referencedName(expr, rawTypes: rules.rawTypes), !resolving.contains(reference.name) else { return true }
+        return names.declarations(of: reference.name).allSatisfy { declaration in
+            guard case .expressions(let values) = declaration.value else { return true }
+            return values.allSatisfy { acceptsElementArguments($0, label: label, context, resolving: resolving.union([reference.name])) }
+        }
+    }
+
+    /// Whether a value is, or is a chain, operation or branch rooted in, a raw value:
+    /// `Color(…)`/`UIColor(…)`/`Font(…)`/`UIFont(…)`/`EdgeInsets(…)` with a non-accepted argument,
+    /// `CGFloat(<non-zero number literal>)`, or a static colour or font member (`Color.red`, `Font.title`).
+    func isRawRooted(_ value: ExprSyntax) -> Bool {
+        let expr = unwrapped(value)
+        if let branches = branchExpressions(expr) {
+            return branches.contains { $0.map(isRawRooted) ?? false }
+        }
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return sequence.elements.contains(where: isRawRooted)
+        }
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            if let type = constructedType(call), rules.rawTypes.contains(type) {
+                if type == "CGFloat" {
+                    return call.arguments.count == 1 && call.arguments.first.map { isNumberLiteral($0.expression) && !isZero($0.expression) } == true
+                }
+                let valueContext = rules.declarationContext(type: type)
+                return call.arguments.contains { !accepts($0.expression, valueContext) }
+            }
+            guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
+            return isRawRooted(ExprSyntax(member))
+        }
+        if let member = expr.as(MemberAccessExprSyntax.self) {
+            if let text = rawStaticMember(member, of: colorAndFontTypes) {
+                return !rules.declarationContext(type: nil).literals.contains(text)
+            }
+            return member.base.map(isRawRooted) ?? false
+        }
+        return false
+    }
+
+    /// Ruling R2: whether an argument passed to a parameter of one of `types` is raw: a non-zero number
+    /// literal, a raw-rooted value, an implicit `.init(…)` with a non-accepted argument, or (for colour and
+    /// font parameters) a non-allowed implicit member such as `.red`.
+    func isRawArgument(_ value: ExprSyntax, types: Set<String>) -> Bool {
+        let expr = unwrapped(value)
+        if let branches = branchExpressions(expr) {
+            return branches.contains { $0.map { isRawArgument($0, types: types) } ?? false }
+        }
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return sequence.elements.contains { isRawArgument($0, types: types) }
+        }
+        if isNumberLiteral(expr) { return !isZero(expr) }
+        if isRawRooted(expr) { return true }
+        let valueContext = rules.declarationContext(type: types.count == 1 ? types.first : nil)
+        if let call = expr.as(FunctionCallExprSyntax.self), let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+           member.base == nil, member.declName.baseName.text == "init" {
+            return call.arguments.contains { !accepts($0.expression, valueContext) }
+        }
+        return types.isSubset(of: colorAndFontTypes) && isRawImplicitMember(expr, valueContext)
+    }
+
+    /// A value rooted in an implicit member that isn't an allowed literal (`.red`, `.systemBackground`,
+    /// `.red.withAlphaComponent(0.5)`), or an implicit `.init(…)` with a non-accepted argument.
+    func isRawImplicitMember(_ value: ExprSyntax, _ context: ValueContext) -> Bool {
+        let root = callChainRoot(unwrapped(value)).root
+        if let call = root.as(FunctionCallExprSyntax.self) {
+            guard let member = call.calledExpression.as(MemberAccessExprSyntax.self), member.base == nil else { return false }
+            if member.declName.baseName.text == "init" { return call.arguments.contains { !accepts($0.expression, context) } }
+            return true
+        }
+        guard let member = root.as(MemberAccessExprSyntax.self), member.base == nil else { return false }
+        return !context.literals.contains(compactText(member))
     }
 }
 
+/// The names and declarations being resolved, outermost first.
+private struct ResolutionPath {
+    var names: Set<String> = []
+    var declarations: Set<Int> = []
+
+    var isEmpty: Bool { names.isEmpty }
+
+    func entering(_ name: String, _ declaration: Int) -> ResolutionPath {
+        ResolutionPath(names: names.union([name]), declarations: declarations.union([declaration]))
+    }
+}
+
+private struct ResolutionKey: Hashable {
+    let name: String
+    let isChain: Bool
+    let context: String
+}
+
+let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
+
 // MARK: - Syntax helpers shared by the rules
 
+/// Zero in any form: `0`, `0.0`, `-0`, `.zero`, `CGFloat.zero`, `CGFloat(0)` (ruling R3).
+func isZero(_ value: ExprSyntax) -> Bool {
+    var expr = unwrapped(value)
+    if let prefix = expr.as(PrefixOperatorExprSyntax.self), prefix.operator.text == "-" { expr = prefix.expression }
+    if let integer = expr.as(IntegerLiteralExprSyntax.self) { return integer.representedLiteralValue == 0 }
+    if let float = expr.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue == 0 }
+    if [".zero", "CGFloat.zero", "Double.zero"].contains(withoutModule(compactText(expr))) { return true }
+    if let call = expr.as(FunctionCallExprSyntax.self), ["CGFloat", "Double"].contains(constructedType(call)),
+       call.arguments.count == 1, let only = call.arguments.first {
+        return isZero(only.expression)
+    }
+    return false
+}
+
+/// An integer or floating-point literal, possibly negated.
+func isNumberLiteral(_ value: ExprSyntax) -> Bool {
+    var expr = unwrapped(value)
+    if let prefix = expr.as(PrefixOperatorExprSyntax.self), prefix.operator.text == "-" { expr = prefix.expression }
+    return expr.is(IntegerLiteralExprSyntax.self) || expr.is(FloatLiteralExprSyntax.self)
+}
+
 /// The branches of a ternary, `if` or `switch` expression, or nil when `expr` doesn't branch. A branch
-/// that isn't a single expression (or a missing `else`) is nil, and no rule accepts it.
+/// that isn't a single expression (or a missing `else`) is nil, and no rule accepts it. A branch that
+/// never returns (`fatalError(…)`, `preconditionFailure(…)`) yields no value, so it is left out.
 func branchExpressions(_ expr: ExprSyntax) -> [ExprSyntax?]? {
+    let branches: [ExprSyntax?]
     if let ternary = expr.as(TernaryExprSyntax.self) {
-        return [ternary.thenExpression, ternary.elseExpression]
-    }
-    if let sequence = expr.as(SequenceExprSyntax.self) {
-        return ternaryBranches(Array(sequence.elements))
-    }
-    if let ifExpr = expr.as(IfExprSyntax.self) {
-        return ifBranches(ifExpr)
-    }
-    if let switchExpr = expr.as(SwitchExprSyntax.self) {
-        let branches: [ExprSyntax?] = switchExpr.cases.map { element in
+        branches = [ternary.thenExpression, ternary.elseExpression]
+    } else if let sequence = expr.as(SequenceExprSyntax.self), let found = ternaryBranches(Array(sequence.elements)) {
+        branches = found
+    } else if let ifExpr = expr.as(IfExprSyntax.self) {
+        branches = ifBranches(ifExpr)
+    } else if let switchExpr = expr.as(SwitchExprSyntax.self) {
+        let cases: [ExprSyntax?] = switchExpr.cases.map { element in
             guard case .switchCase(let switchCase) = element else { return nil }
             return singleExpression(switchCase.statements)
         }
-        return branches.isEmpty ? [nil] : branches
+        branches = cases.isEmpty ? [nil] : cases
+    } else {
+        return nil
     }
-    return nil
+    return branches.filter { !neverReturns($0) }
+}
+
+private func neverReturns(_ branch: ExprSyntax?) -> Bool {
+    guard let call = branch.flatMap({ unwrapped($0).as(FunctionCallExprSyntax.self) }),
+          call.calledExpression.is(DeclReferenceExprSyntax.self) else { return false }
+    return ["fatalError", "preconditionFailure"].contains(call.calleeName)
 }
 
 /// The parser leaves operators unfolded: `c ? a : b` is the sequence `[c, ? a :, b]`. The ternary binds
@@ -128,14 +301,15 @@ func nameChain(_ expr: ExprSyntax) -> [String]? {
     return chain + [bareName(member.declName.baseName.text)]
 }
 
-/// The name a name chain resolves by: its final name. Chains rooted in a raw type (`Color.red`) or the
-/// generated `DS` namespace aren't names; only the registry and the allowed literals accept them.
-func referencedName(_ expr: ExprSyntax, rawTypes: Set<String>) -> String? {
+/// The name a name chain resolves by (its final name) and whether it has more than one part. Chains
+/// rooted in a raw type (`Color.red`) or the generated `DS` namespace aren't names; only the registry
+/// and the allowed literals accept them.
+func referencedName(_ expr: ExprSyntax, rawTypes: Set<String>) -> (name: String, isChain: Bool)? {
     guard var chain = nameChain(expr) else { return nil }
     if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
     guard let first = chain.first, let last = chain.last else { return nil }
-    if chain.count == 1 { return ["self", "Self"].contains(first) ? nil : last }
-    return rawTypes.contains(first) || first == "DS" ? nil : last
+    if chain.count == 1 { return ["self", "Self"].contains(first) ? nil : (last, false) }
+    return rawTypes.contains(first) || first == "DS" ? nil : (last, true)
 }
 
 /// The type a call constructs: `X` for `X(…)`, `SwiftUI.X(…)` and `X.init(…)`. Nil for other calls.
@@ -149,6 +323,17 @@ func constructedType(_ call: FunctionCallExprSyntax) -> String? {
     return chain.count == 1 && frameworkModules.contains(chain[0]) ? name : nil
 }
 
+/// The simple name of the type a call initializes (`Card` for `Card(…)`, `Card.init(…)`, `Theme.Card(…)`),
+/// or nil for a function call.
+func initializedType(_ call: FunctionCallExprSyntax) -> String? {
+    if let type = constructedType(call), type.first?.isUppercase == true {
+        return type.split(separator: ".").last.map(String.init)
+    }
+    guard let name = call.calleeName, name.first?.isUppercase == true,
+          let member = call.calledExpression.as(MemberAccessExprSyntax.self), member.base != nil else { return nil }
+    return name
+}
+
 /// `EdgeInsets(…)`, `EdgeInsets.init(…)` or, in a length position, `.init(…)`.
 func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
     if constructedType(call) == "EdgeInsets" { return true }
@@ -156,23 +341,28 @@ func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
     return member.base == nil && member.declName.baseName.text == "init"
 }
 
-/// The type whose initializer roots a chain made only of calls, e.g. `RoundedRectangle` for
-/// `RoundedRectangle(cornerRadius: r).fill(c)`. Nil when a property read (`Palette().accent`) or
-/// anything but a call sits in the chain.
-func rootCallName(_ expr: ExprSyntax) -> String? {
+/// Walks a chain made only of calls (`a(…).b(…).c(…)`) down to its root: the first call that isn't made
+/// on a value (`RoundedRectangle(…)`, `.linearGradient(…)`), or the non-call value the first call is made
+/// on (`Color.ds.x` in `Color.ds.x.opacity(0.5)`), with the number of calls walked.
+func callChainRoot(_ expr: ExprSyntax) -> (root: ExprSyntax, calls: Int) {
     var current = expr
-    while let call = current.as(FunctionCallExprSyntax.self) {
-        if let type = constructedType(call) { return type }
-        guard let member = withoutGenerics(call.calledExpression).as(MemberAccessExprSyntax.self), let base = member.base else {
-            return nil
-        }
+    var calls = 0
+    while let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
+          let base = withoutGenerics(call.calledExpression).as(MemberAccessExprSyntax.self)?.base {
         current = base
+        calls += 1
     }
-    return nil
+    return (current, calls)
 }
 
 private func withoutGenerics(_ expr: ExprSyntax) -> ExprSyntax {
     expr.as(GenericSpecializationExprSyntax.self)?.expression ?? expr
+}
+
+/// The name an assignment targets: `accessibilityLabel` in `x.accessibilityLabel = …` or `accessibilityLabel = …`.
+func assignedName(_ expr: ExprSyntax) -> String? {
+    if let ref = expr.as(DeclReferenceExprSyntax.self) { return ref.baseName.text }
+    return expr.as(MemberAccessExprSyntax.self)?.declName.baseName.text
 }
 
 extension FunctionCallExprSyntax {

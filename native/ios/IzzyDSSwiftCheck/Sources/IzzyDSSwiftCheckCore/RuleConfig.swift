@@ -44,6 +44,8 @@ struct RuleConfig: Decodable {
     /// Types whose `let`/`var` declarations the declaration rule checks. Calls rooted in any other
     /// capitalised type (shapes, views) are skipped in colour arguments.
     let rawTypes: [String]
+    /// Parameter and memberwise-property types whose call-site arguments must not be raw (ruling R2).
+    let rawParameterTypes: [String]
     /// Literal texts accepted in a category's arguments, keyed by `Category` raw value.
     let allowedLiterals: [String: [String]]
     let constrained: [Constraint]
@@ -51,6 +53,8 @@ struct RuleConfig: Decodable {
 
 /// What an argument or declaration is checked against.
 struct ValueContext {
+    /// Identifies the context in the name-resolution cache.
+    let key: String
     let literals: Set<String>
     /// Colour arguments skip an expression rooted in a call to a non-raw capitalised type (acceptance rule 5).
     let skipsShapeRoots: Bool
@@ -61,6 +65,7 @@ struct ValueContext {
 /// `rules.json`, loaded, validated and indexed by callee name.
 struct Rules {
     let rawTypes: Set<String>
+    let rawParameterTypes: Set<String>
     private let literals: [Category: Set<String>]
     private let declarationLiterals: Set<String>
     private let argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]]
@@ -87,6 +92,7 @@ struct Rules {
             }
         }
         self.rawTypes = Set(config.rawTypes)
+        self.rawParameterTypes = Set(config.rawParameterTypes)
         self.literals = literals
         self.declarationLiterals = literals.values.reduce(into: Set()) { $0.formUnion($1) }
         self.argumentsByName = argumentsByName
@@ -111,13 +117,22 @@ struct Rules {
         (argumentsByName[name] ?? []).filter { kinds.contains($0.kind) }.map(\.rule)
     }
 
+    /// Whether a `call`-kind callee has its own colour arguments (gradients, `Gradient.Stop`), so a colour
+    /// position holding it can leave them to that rule.
+    func checksOwnColors(_ name: String) -> Bool {
+        (argumentsByName[name] ?? []).contains { $0.kind == .call && $0.rule.category == .color }
+    }
+
     func context(for category: Category) -> ValueContext {
-        ValueContext(literals: literals[category] ?? [], skipsShapeRoots: category == .color, acceptsInsets: category == .spacing)
+        ValueContext(key: category.rawValue, literals: literals[category] ?? [], skipsShapeRoots: category == .color,
+                     acceptsInsets: category == .spacing)
     }
 
     /// Declarations take any category's literals: the annotation's type already rules out the others.
     func declarationContext(type: String?) -> ValueContext {
-        ValueContext(literals: declarationLiterals, skipsShapeRoots: false, acceptsInsets: type == nil || type == "EdgeInsets")
+        let acceptsInsets = type == nil || type == "EdgeInsets"
+        return ValueContext(key: "declaration:\(acceptsInsets)", literals: declarationLiterals, skipsShapeRoots: false,
+                            acceptsInsets: acceptsInsets)
     }
 
     var colorContext: ValueContext { context(for: .color) }

@@ -35,8 +35,9 @@ import IzzyDSSwiftCheckCore
         #expect(response.findings.map(\.symbol) == ["RawLocal", "RawLocal.body"])
     }
 
-    @Test func functionParameterFails() throws {
-        #expect(try ruleLines(["ParameterUse.swift"]) == [RuleLine("ios/registry-only", 6)])
+    @Test func functionParameterIsARuntimeValue() throws {
+        // Ruling R1: the call site is checked instead (R2, Round2Tests.rawArgumentsAtCallSites).
+        #expect(try ruleLines(["ParameterUse.swift"]) == [])
     }
 
     @Test func frameInfinityPassesAndLiteralWidthFails() throws {

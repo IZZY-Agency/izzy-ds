@@ -25,7 +25,11 @@ let package = Package(
         .testTarget(
             name: "IzzyDSSwiftCheckCoreTests",
             // The CLI tests run the built binary, so the test target depends on it.
-            dependencies: ["IzzyDSSwiftCheckCore", "izzy-ds-swift-check"],
+            dependencies: [
+                "IzzyDSSwiftCheckCore",
+                "izzy-ds-swift-check",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+            ],
             exclude: ["Fixtures"]
         ),
     ]

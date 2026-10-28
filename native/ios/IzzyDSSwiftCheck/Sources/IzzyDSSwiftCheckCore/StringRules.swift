@@ -123,8 +123,3 @@ private func finalName(_ expr: ExprSyntax) -> String? {
     }
     return nil
 }
-
-private func assignedName(_ expr: ExprSyntax) -> String? {
-    if let ref = expr.as(DeclReferenceExprSyntax.self) { return ref.baseName.text }
-    return expr.as(MemberAccessExprSyntax.self)?.declName.baseName.text
-}
