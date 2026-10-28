@@ -38,7 +38,7 @@ const literalTail = (s: string) => {
 };
 // Lowercased endings, one of which a path's last segment must end with to match `glob`: a necessary condition, so it
 // holds whether or not the platform matches case-insensitively. [''] means no condition.
-// Only a final brace group with more than one alternative, and no nested or escaped braces, gives one ending per
+// Only the segment's only brace group, at its end, with more than one alternative and no nested or escaped braces, gives one ending per
 // alternative (`*.{ts,tsx}`). Any other brace (`x.{ts}`, `a{b}`: literal for matchesGlob), or a `\` anywhere in the
 // last segment, gets no ending at all, and matchesGlob alone decides.
 function suffixesOf(glob: string): string[] {

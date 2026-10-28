@@ -446,7 +446,7 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       const bad = n.specifiers.find((s: Node) => s.exportKind !== 'type' &&
         ((MODULE_MODULES.includes(spec) && !MODULE_REEXPORTS.includes(nameOf(s.local))) ||
           (PROCESS_MODULES.includes(spec) && ['getBuiltinModule', 'default', ...PROCESS_DENY].includes(nameOf(s.local)))));
-      if (bad) return fail(bad, `re-exports \`${nameOf(bad.local)}\` from ${spec}, a loader`);
+      if (bad) return fail(bad, `re-exports \`${nameOf(bad.local)}\` from ${spec}, a loader or writer`);
     }
     if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' &&
       [...MODULE_MODULES, ...PROCESS_MODULES].includes(specifierOf(n.source)))
@@ -490,6 +490,11 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
       const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !MODULE_OK.includes(nameOf(s.imported)));
       if (bad) return fail(bad, `\`${nameOf(bad.imported)}\` from node:module isn't one of ${MODULE_OK.join(', ')}`);
+    }
+    // node:process: a named import of a denied member (`import { report } from 'node:process'`) fails like `.report`
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && PROCESS_MODULES.includes(specifierOf(n.source))) {
+      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && PROCESS_DENY.includes(nameOf(s.imported)));
+      if (bad) return fail(bad, `imports \`${nameOf(bad.imported)}\` from ${specifierOf(n.source)}, which loads or writes outside the scan`);
     }
     if (n.type === 'ImportExpression' && MODULE_MODULES.includes(specifierOf(n.source))) return fail(n, 'imports node:module dynamically');
     if ((n.type === 'Identifier' && moduleNs.has(n.name) && isReference(n)) || (n.type === 'CallExpression' && isModuleLoad(n))) {
@@ -796,6 +801,9 @@ describe('repo hygiene', () => {
       "import mod from 'node:module';\nmod._load('node:fs');",
       "const r = module.require;\nr('node:fs');",
       "import { Module } from 'node:module';\nconst l = Module._load;",
+      // a denied process member taken by a named import
+      "import { report } from 'node:process';\nreport.writeReport(p);",
+      "import { binding as b } from 'process';\nb('fs');",
       "import mod from 'node:module';\nmod.findSourceMap(x);",
       "import mod from 'node:module';\nrun(mod);",
       "const m = require('node:module');\nm.Module;",

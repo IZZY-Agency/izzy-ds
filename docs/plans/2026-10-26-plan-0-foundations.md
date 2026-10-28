@@ -737,7 +737,7 @@ describe('repo hygiene', () => {
    - From `node:module`, only the named imports `createRequire`, `isBuiltin` and `builtinModules` are allowed. A namespace import, a default import, an `import M = require('node:module')`, or a load of it may only be used as `<module>.createRequire`, `.isBuiltin` or `.builtinModules`.
 8. **`process` and the global object.**
    - `process` may appear only as `process.<identifier>`. The same goes for a namespace, default or import-equals import of `node:process`, and for `P.default` on a namespace import of it.
-   - It may never be `.binding`, `._linkedBinding`, `.dlopen`, `.mainModule` or `.report`; `report.writeReport()` writes a file.
+   - It may never be `.binding`, `._linkedBinding`, `.dlopen`, `.mainModule` or `.report`; `report.writeReport()` writes a file. Named imports of these members from `process`/`node:process` fail too.
    - A computed `process[k]`, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails.
    - `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `.process`, `.eval` or `.Function`.
 9. **Code as data, and modules that write.**
@@ -746,7 +746,7 @@ describe('repo hygiene', () => {
    - `child_process` is not scanned: spawning processes belongs to Plan 2's runner and Plan 3's run allowlist.
 10. **Reserved and shadowed names.** The scan matches names, not scopes.
     - `fs`, `process`, `require`, `global` and `globalThis` are reserved in `src/`. None of them may be declared as a local, a parameter, a function, a class or an import, and each such declaration fails with a message saying the name is reserved. The two exceptions are `fs` declared as an fs module, and `process` imported from `node:process`.
-    - A name imported from an fs module and declared again anywhere in the file fails with "`<name>` is imported from node:fs and declared again here; rename one", for example `rows.map(({ stat }) => stat.size)` after `import { stat }`.
+    - A name taken by a value named import from an fs module and declared again anywhere in the file fails with "`<name>` is imported from node:fs and declared again here; rename one", for example `rows.map(({ stat }) => stat.size)` after `import { stat }`.
 11. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
 
 *Test inputs.* The scan's test inputs keep every case from the lexical scanner it replaced. They add one must-fail case for each bypass and each rule above. For example:
@@ -1161,7 +1161,7 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
 - **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. That holds however the walk reaches it: with `src/**` and `src/locked/**`, an unreadable `src/locked` throws `EACCES`, though the walk from `src` reaches it first. Any other directory that can't be read (`EACCES`, `EPERM`), or is gone, is skipped. A missing `root` gives `[]`.
 - **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
 - **Matching.** Each walked file is matched with `path.posix.matchesGlob`. It is kept when it matches one of `globs` whose start contains it, and none of the remaining `exclude` globs. A cheap test runs first: the file's lowercased name must end with the glob's literal ending, for example `.ts` or `.tsx` for `*.{ts,tsx}`.
-  - The test is taken only where it is safe: a literal ending, or a final brace group with two or more plain alternatives and no nested or escaped braces. Any other brace (`x.{ts}` and `a{b}`, which are literal for `matchesGlob`), or a `\` in the last segment, skips it, and `matchesGlob` alone decides.
+  - The test is taken only where it is safe: a literal ending, or the segment's only brace group, at its end, with two or more plain alternatives and no nested or escaped braces. Any other brace (`x.{ts}` and `a{b}`, which are literal for `matchesGlob`), or a `\` in the last segment, skips it, and `matchesGlob` alone decides.
   - Where it is taken, it is a necessary condition, so it never drops a file `matchesGlob` would keep.
   - A wildcard doesn't match a dot segment it doesn't name, as with `fs.glob`: `src/**/*.css` misses `src/.hidden/b.css`, and `.storybook/**` finds `.storybook/main.ts`.
   - `path.posix.matchesGlob` follows the platform. On macOS and Windows, a segment with a wildcard matches case-insensitively (`src/*.ts` matches `src/A.TS`). A literal segment matches exactly on every platform (`src/**` doesn't match `SRC/a.ts`). Literal start directories are looked up by their exact names to match.
