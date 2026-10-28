@@ -261,21 +261,36 @@ describe('standard tokens', () => {
       ['focus.ring.width', 'dimension', false, null],
       ['focus.ring.offset', 'dimension', false, null],
     ]);
-    expect(STANDARD_GROUPS.map((g) => [g.prefix, g.type])).toEqual([
-      ['typography.display', 'typography'],
-      ['typography.headline', 'typography'],
-      ['typography.title', 'typography'],
-      ['typography.body', 'typography'],
-      ['typography.label', 'typography'],
-      ['typography.eyebrow', 'typography'],
-      ['space.inline', 'dimension'],
-      ['space.stack', 'dimension'],
-      ['space.inset', 'dimension'],
-      ['motion.duration', 'duration'],
+    expect(STANDARD_GROUPS.map((g) => [g.prefix, g.type, g.separator])).toEqual([
+      ['typography.display', 'typography', '-'],
+      ['typography.headline', 'typography', '-'],
+      ['typography.title', 'typography', '-'],
+      ['typography.body', 'typography', '-'],
+      ['typography.label', 'typography', '-'],
+      ['typography.eyebrow', 'typography', '-'],
+      ['space.inline', 'dimension', '.'],
+      ['space.stack', 'dimension', '.'],
+      ['space.inset', 'dimension', '.'],
+      ['motion.duration', 'duration', '.'],
     ]);
+    for (const g of STANDARD_GROUPS.filter((x) => x.separator === '-')) {
+      expect(g.purpose).toBe(`Size variants of \`${g.prefix}\`, such as \`-lg\`, \`-md\`, \`-sm\``);
+    }
   });
   it('every standard token has valid platform names', () => {
     for (const t of STANDARD_TOKENS) expect(() => platformNames(t.name, t.type, 'izzy')).not.toThrow();
+  });
+  it('a hyphenated typography variant keeps the platform names and sits beside its default', () => {
+    expect(platformNames('typography.body-lg', 'typography', 'izzy')).toEqual({
+      web: '--izzy-typography-body-lg', ios: 'Font.ds.bodyLg', android: 'DsTypography.bodyLg',
+    });
+    expect(designMdName('typography.body-lg')).toBe('body-lg');
+    expect(() =>
+      assertNoCollisions(
+        ['typography.body', 'typography.body-lg', 'typography.body-md', 'typography.body-sm'].map((name) => ({ name, type: 'typography' as const })),
+        'izzy',
+      ),
+    ).not.toThrow();
   });
   it('requiredStandardTokens', () => {
     const none = requiredStandardTokens([]).map((t) => t.name);
@@ -285,9 +300,21 @@ describe('standard tokens', () => {
     expect(requiredStandardTokens(['web', 'ios', 'android'])).toHaveLength(12);
   });
   it('standardMatch', () => {
-    expect(standardMatch('space.inline.md')?.kind).toBe('group');
+    const group = (prefix: string) => ({ kind: 'group', group: STANDARD_GROUPS.find((g) => g.prefix === prefix) });
+    expect(standardMatch('space.inline.md')).toEqual(group('space.inline'));
+    expect(standardMatch('space.inline.md-x')).toEqual(group('space.inline'));
+    expect(standardMatch('motion.duration.fast')).toEqual(group('motion.duration'));
     expect(standardMatch('space.inline.md.x')).toBeNull();
-    expect(standardMatch('typography.body')?.kind).toBe('token');
-    expect(standardMatch('typography.body.lg')?.kind).toBe('group');
+    expect(standardMatch('space.inline-md')).toBeNull();
+    expect(standardMatch('space.inline.')).toBeNull();
+    expect(standardMatch('typography.body')).toEqual({ kind: 'token', token: STANDARD_TOKENS.find((t) => t.name === 'typography.body') });
+    // typography size variants are hyphenated siblings of the required default (typography.body-lg)
+    expect(standardMatch('typography.body-lg')).toEqual(group('typography.body'));
+    expect(standardMatch('typography.eyebrow-sm')).toEqual(group('typography.eyebrow'));
+    expect(standardMatch('typography.body.lg')).toBeNull();
+    expect(standardMatch('typography.body-lg-x')).toBeNull();
+    expect(standardMatch('typography.body-')).toBeNull();
+    expect(standardMatch('typography.body-lg.x')).toBeNull();
+    expect(standardMatch('typography.bodylg')).toBeNull();
   });
 });

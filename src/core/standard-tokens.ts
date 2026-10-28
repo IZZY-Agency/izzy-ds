@@ -12,6 +12,9 @@ export interface StandardToken {
 export interface StandardGroup {
   prefix: string;
   type: DtcgType;
+  // How a member is named: '-' for a hyphenated sibling (`typography.body-lg`: `typography.body` is itself a token,
+  // and a name can't be both a token and a group), '.' for a child (`space.inline.md`).
+  separator: '.' | '-';
   purpose: string;
 }
 
@@ -59,16 +62,16 @@ export const STANDARD_TOKENS: readonly StandardToken[] = [
 ];
 
 export const STANDARD_GROUPS: readonly StandardGroup[] = [
-  { prefix: 'typography.display', type: 'typography', purpose: 'Size variants of `typography.display`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'typography.headline', type: 'typography', purpose: 'Size variants of `typography.headline`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'typography.title', type: 'typography', purpose: 'Size variants of `typography.title`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'typography.body', type: 'typography', purpose: 'Size variants of `typography.body`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'typography.label', type: 'typography', purpose: 'Size variants of `typography.label`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'typography.eyebrow', type: 'typography', purpose: 'Size variants of `typography.eyebrow`, such as `.lg`, `.md`, `.sm`' },
-  { prefix: 'space.inline', type: 'dimension', purpose: 'Horizontal gaps between items in a row' },
-  { prefix: 'space.stack', type: 'dimension', purpose: 'Vertical gaps between stacked items' },
-  { prefix: 'space.inset', type: 'dimension', purpose: 'Padding inside a container' },
-  { prefix: 'motion.duration', type: 'duration', purpose: 'Transition durations' },
+  { prefix: 'typography.display', type: 'typography', separator: '-', purpose: 'Size variants of `typography.display`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'typography.headline', type: 'typography', separator: '-', purpose: 'Size variants of `typography.headline`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'typography.title', type: 'typography', separator: '-', purpose: 'Size variants of `typography.title`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'typography.body', type: 'typography', separator: '-', purpose: 'Size variants of `typography.body`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'typography.label', type: 'typography', separator: '-', purpose: 'Size variants of `typography.label`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'typography.eyebrow', type: 'typography', separator: '-', purpose: 'Size variants of `typography.eyebrow`, such as `-lg`, `-md`, `-sm`' },
+  { prefix: 'space.inline', type: 'dimension', separator: '.', purpose: 'Horizontal gaps between items in a row' },
+  { prefix: 'space.stack', type: 'dimension', separator: '.', purpose: 'Vertical gaps between stacked items' },
+  { prefix: 'space.inset', type: 'dimension', separator: '.', purpose: 'Padding inside a container' },
+  { prefix: 'motion.duration', type: 'duration', separator: '.', purpose: 'Transition durations' },
 ];
 
 export function standardMatch(
@@ -76,10 +79,11 @@ export function standardMatch(
 ): { kind: 'token'; token: StandardToken } | { kind: 'group'; group: StandardGroup } | null {
   const token = STANDARD_TOKENS.find((t) => t.name === name);
   if (token) return { kind: 'token', token };
+  // A member is the prefix, the group's separator, then exactly one segment: [a-z0-9]+ after '-', [a-z0-9-]+ after '.'.
   const group = STANDARD_GROUPS.find((g) => {
-    if (!name.startsWith(`${g.prefix}.`)) return false;
+    if (!name.startsWith(g.prefix + g.separator)) return false;
     const rest = name.slice(g.prefix.length + 1);
-    return rest.length > 0 && !rest.includes('.');
+    return (g.separator === '-' ? /^[a-z0-9]+$/ : /^[a-z0-9-]+$/).test(rest);
   });
   return group ? { kind: 'group', group } : null;
 }
