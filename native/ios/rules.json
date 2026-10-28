@@ -1,7 +1,8 @@
 {
   "version": 1,
   "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
-  "rawParameterTypes": ["CGFloat", "Double", "Color", "UIColor", "Font", "UIFont", "EdgeInsets"],
+  "rawParameterTypes": ["CGFloat", "Double", "Color", "UIColor", "Font", "UIFont", "EdgeInsets", "ShapeStyle"],
+  "colorValueLiterals": [".clear", "Color.clear", "UIColor.clear"],
   "allowedLiterals": {
     "size": ["nil", ".infinity", "CGFloat.infinity"],
     "color": [".clear", "Color.clear", "UIColor.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],

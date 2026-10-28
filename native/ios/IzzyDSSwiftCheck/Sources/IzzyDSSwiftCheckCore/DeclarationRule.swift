@@ -19,8 +19,10 @@ private final class DeclarationRuleVisitor: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         let raw: Bool
-        if let type = node.typeAnnotation.map({ annotationName($0.type) }) {
-            // Annotated: its initializer, or its getter's every result, must be accepted.
+        if let annotation = node.typeAnnotation.map({ annotationName($0.type) }) {
+            // Annotated: its initializer, or its getter's every result, must be accepted. An array of a raw
+            // type (`[Color]`) is judged element by element (ruling F3).
+            let type = arrayElement(annotation) ?? annotation
             let valueContext = context.rules.declarationContext(type: type)
             raw = context.rules.rawTypes.contains(type)
                 && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }

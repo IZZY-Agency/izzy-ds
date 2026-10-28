@@ -45,7 +45,12 @@ struct RuleConfig: Decodable {
     /// capitalised type (shapes, views) are skipped in colour arguments.
     let rawTypes: [String]
     /// Parameter and memberwise-property types whose call-site arguments must not be raw (ruling R2).
+    /// `ShapeStyle` stands for `some ShapeStyle`, `AnyShapeStyle` and `ShapeStyle`-constrained generics (F10).
     let rawParameterTypes: [String]
+    /// The literals a `Color`/`UIColor` value (a declaration or parameter of that type) may take: `.clear`
+    /// in all its forms. Hierarchical styles and materials are `ShapeStyle`s, allowed only in ShapeStyle
+    /// positions (ruling F6).
+    let colorValueLiterals: [String]
     /// Literal texts accepted in a category's arguments, keyed by `Category` raw value.
     let allowedLiterals: [String: [String]]
     let constrained: [Constraint]
@@ -66,6 +71,7 @@ struct ValueContext {
 struct Rules {
     let rawTypes: Set<String>
     let rawParameterTypes: Set<String>
+    let colorValueLiterals: Set<String>
     private let literals: [Category: Set<String>]
     private let declarationLiterals: Set<String>
     private let argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]]
@@ -93,6 +99,7 @@ struct Rules {
         }
         self.rawTypes = Set(config.rawTypes)
         self.rawParameterTypes = Set(config.rawParameterTypes)
+        self.colorValueLiterals = Set(config.colorValueLiterals)
         self.literals = literals
         self.declarationLiterals = literals.values.reduce(into: Set()) { $0.formUnion($1) }
         self.argumentsByName = argumentsByName
@@ -128,11 +135,27 @@ struct Rules {
                      acceptsInsets: category == .spacing)
     }
 
-    /// Declarations take any category's literals: the annotation's type already rules out the others.
+    /// A declaration of a colour type takes `nil` and the colour-value literals (F6). Any other declaration
+    /// takes every category's literals: its annotated type already rules out the others.
     func declarationContext(type: String?) -> ValueContext {
+        if type == "Color" || type == "UIColor" {
+            return ValueContext(key: "declaration:color", literals: colorValueLiterals.union(["nil"]), skipsShapeRoots: false,
+                                acceptsInsets: false)
+        }
         let acceptsInsets = type == nil || type == "EdgeInsets"
         return ValueContext(key: "declaration:\(acceptsInsets)", literals: declarationLiterals, skipsShapeRoots: false,
                             acceptsInsets: acceptsInsets)
+    }
+
+    /// The implicit members a parameter or property of `type` may take, or nil when implicit members of that
+    /// type aren't raw values (numbers and insets; their raw forms are literals and constructors).
+    func implicitMembersAllowed(forParameter type: String) -> Set<String>? {
+        switch type {
+        case "Color", "UIColor": colorValueLiterals.filter { $0.hasPrefix(".") }
+        case "ShapeStyle": literals[.color] ?? []
+        case "Font", "UIFont": []
+        default: nil
+        }
     }
 
     var colorContext: ValueContext { context(for: .color) }

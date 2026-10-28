@@ -29,9 +29,9 @@ final class Acceptance {
         // 1. a registry symbol; 2. an allowed literal for the category.
         let text = withoutModule(compactText(expr))
         if registry.contains(text) || context.literals.contains(text) { return true }
-        // 3. a name (`x`, `self.x`, `Self.x`, `Type.x`, `a.b.x`), judged by its declarations in `contextFiles`.
-        if let reference = referencedName(expr, rawTypes: rules.rawTypes) {
-            return resolves(reference.name, isChain: reference.isChain, context, path: path)
+        // 3. a name (`x`, `self.x`, `Self.x`, `Type.x`, `a.b.x`), judged by the declarations it resolves to.
+        if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
+            return resolves(resolution, context, path: path)
         }
         // 4. a ternary, `if` or `switch` expression whose every branch is accepted.
         if let branches = branchExpressions(expr) {
@@ -46,35 +46,59 @@ final class Acceptance {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         if context.skipsShapeRoots {
+            // A registry colour followed by argument-less reads and calls whose every argument is accepted:
+            // `Color.ds.x.ignoresSafeArea()`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
+            if registryChainAccepted(expr, context, path: path) { return true }
             let chain = callChainRoot(expr)
             if let root = chain.root.as(FunctionCallExprSyntax.self) {
                 // 5. shapes and views built by a chain of calls, and gradients: their inner values are
                 //    checked by their own rules.
                 if let type = constructedType(root), type.first?.isUppercase == true, !rules.rawTypes.contains(type) { return true }
                 if let name = root.calleeName, rules.checksOwnColors(name) { return true }
-            } else if chain.calls > 0, registry.contains(withoutModule(compactText(chain.root))) {
-                // A registry colour followed by calls: `Color.ds.surfaceRaised.ignoresSafeArea()` (ruling R4).
+            }
+            // A call to a function that returns a view (`makeBackground()`, `host.badge()`; ruling F11).
+            if let call = chain.calls.last ?? chain.root.as(FunctionCallExprSyntax.self), let name = call.calleeName,
+               names.returnsView(name) {
                 return true
             }
         }
         return false
     }
 
-    private func resolves(_ name: String, isChain: Bool, _ context: ValueContext, path: ResolutionPath) -> Bool {
-        let declarations = names.declarations(of: name)
+    private func registryChainAccepted(_ expr: ExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
+        var current = expr
+        var steps = 0
+        while true {
+            if steps > 0, registry.contains(withoutModule(compactText(current))) { return true }
+            if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
+               let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
+                guard call.trailingClosure == nil, call.arguments.allSatisfy({ accepts($0.expression, context, path: path) }) else { return false }
+                current = base
+            } else if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
+                current = base
+            } else {
+                return false
+            }
+            steps += 1
+        }
+    }
+
+    private func resolves(_ resolution: Resolution, _ context: ValueContext, path: ResolutionPath) -> Bool {
+        let declarations = resolution.candidates
         // Declared nowhere in `contextFiles`: a runtime value such as a `GeometryProxy` member.
         if declarations.isEmpty { return true }
         // A view in a colour position (`.overlay(host.badge)`): its insides are checked where they stand.
         if context.skipsShapeRoots, declarations.allSatisfy(\.isView) { return true }
-        let key = ResolutionKey(name: name, isChain: isChain, context: context.key)
+        // The key holds the resolved declarations, i.e. the scope the name resolved in.
+        let key = ResolutionKey(name: resolution.name, isChain: resolution.isChain, context: context.key, candidates: declarations.map(\.id))
         if path.isEmpty, let cached = cache[key] { return cached }
         resolutionCount += 1
 
         var candidates = declarations
-        if path.names.contains(name) {
+        if path.names.contains(resolution.name) {
             // A bare name being resolved again is a cycle. A chain (`config.spacing` inside a `spacing`
             // getter) reaches the name's other declarations instead.
-            guard isChain else { return false }
+            guard resolution.isChain else { return false }
             candidates = declarations.filter { !path.declarations.contains($0.id) }
             if candidates.isEmpty { return false }
         }
@@ -83,7 +107,7 @@ final class Acceptance {
             case .runtime:
                 return true
             case .expressions(let values):
-                let next = path.entering(name, declaration.id)
+                let next = path.entering(resolution.name, declaration.id)
                 return values.allSatisfy { accepts($0, context, path: next) }
             }
         }
@@ -92,23 +116,41 @@ final class Acceptance {
     }
 
     /// Whether each element's `label:` argument is accepted, for an array literal or a name resolving to
-    /// arrays (`stops: myStops`). Elements whose argument can't be read are left to their own rules.
+    /// arrays (`stops: myStops`).
     func acceptsElementArguments(_ expr: ExprSyntax, label: String, _ context: ValueContext) -> Bool {
         acceptsElementArguments(expr, label: label, context, resolving: [])
     }
 
-    private func acceptsElementArguments(_ expr: ExprSyntax, label: String, _ context: ValueContext, resolving: Set<String>) -> Bool {
+    private func acceptsElementArguments(_ expr: ExprSyntax, label: String, _ context: ValueContext, resolving: Set<Int>) -> Bool {
         let expr = unwrapped(expr)
         if let array = expr.as(ArrayExprSyntax.self) {
-            return array.elements.allSatisfy { element in
-                let argument = element.expression.as(FunctionCallExprSyntax.self)?.arguments.first { $0.label?.text == label }
-                return argument.map { accepts($0.expression, context) } ?? true
-            }
+            return array.elements.allSatisfy { acceptsElement($0.expression, label: label, context, resolving: resolving) }
         }
-        guard let reference = referencedName(expr, rawTypes: rules.rawTypes), !resolving.contains(reference.name) else { return true }
-        return names.declarations(of: reference.name).allSatisfy { declaration in
+        return resolvedValues(expr, resolving) { value, next in acceptsElementArguments(value, label: label, context, resolving: next) }
+    }
+
+    /// Whether one element's `label:` argument is accepted: a call with that argument, or a name resolving to
+    /// one (`stops: [stopA]`, ruling F8). An element that is neither isn't accepted.
+    func acceptsElement(_ element: ExprSyntax, label: String, _ context: ValueContext, resolving: Set<Int> = []) -> Bool {
+        let expr = unwrapped(element)
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            // A stop built by a function the checker can't read is left to that function.
+            return call.arguments.first { $0.label?.text == label }.map { accepts($0.expression, context) } ?? true
+        }
+        if let branches = branchExpressions(expr) {
+            return branches.allSatisfy { $0.map { acceptsElement($0, label: label, context, resolving: resolving) } ?? false }
+        }
+        guard names.resolve(expr, rawTypes: rules.rawTypes) != nil else { return false }
+        return resolvedValues(expr, resolving) { value, next in acceptsElement(value, label: label, context, resolving: next) }
+    }
+
+    /// Applies `check` to every value a name resolves to; a runtime value or an unknown name passes, a cycle fails.
+    private func resolvedValues(_ expr: ExprSyntax, _ resolving: Set<Int>, _ check: (ExprSyntax, Set<Int>) -> Bool) -> Bool {
+        guard let resolution = names.resolve(expr, rawTypes: rules.rawTypes) else { return true }
+        return resolution.candidates.allSatisfy { declaration in
+            guard !resolving.contains(declaration.id) else { return false }
             guard case .expressions(let values) = declaration.value else { return true }
-            return values.allSatisfy { acceptsElementArguments($0, label: label, context, resolving: resolving.union([reference.name])) }
+            return values.allSatisfy { check($0, resolving.union([declaration.id])) }
         }
     }
 
@@ -143,9 +185,9 @@ final class Acceptance {
         return false
     }
 
-    /// Ruling R2: whether an argument passed to a parameter of one of `types` is raw: a non-zero number
-    /// literal, a raw-rooted value, an implicit `.init(…)` with a non-accepted argument, or (for colour and
-    /// font parameters) a non-allowed implicit member such as `.red`.
+    /// Rulings R2, F1, F2: whether a value written to a parameter or property of one of `types` is raw: a
+    /// non-zero number literal, a raw-rooted value, an implicit `.init(…)` with a non-accepted argument, or an
+    /// implicit member the type doesn't allow (`.red` for `Color`; `.primary` too, outside `ShapeStyle`, F6).
     func isRawArgument(_ value: ExprSyntax, types: Set<String>) -> Bool {
         let expr = unwrapped(value)
         if let branches = branchExpressions(expr) {
@@ -161,20 +203,25 @@ final class Acceptance {
            member.base == nil, member.declName.baseName.text == "init" {
             return call.arguments.contains { !accepts($0.expression, valueContext) }
         }
-        return types.isSubset(of: colorAndFontTypes) && isRawImplicitMember(expr, valueContext)
+        // Implicit members are checked only when every candidate type has an allowance; the strictest applies.
+        let allowances = types.compactMap(rules.implicitMembersAllowed(forParameter:))
+        guard !types.isEmpty, allowances.count == types.count, let first = allowances.first else { return false }
+        return isRawImplicitMember(expr, allowed: allowances.dropFirst().reduce(first) { $0.intersection($1) })
     }
 
-    /// A value rooted in an implicit member that isn't an allowed literal (`.red`, `.systemBackground`,
+    /// A value rooted in an implicit member outside `allowed` (`.red`, `.systemBackground`,
     /// `.red.withAlphaComponent(0.5)`), or an implicit `.init(…)` with a non-accepted argument.
-    func isRawImplicitMember(_ value: ExprSyntax, _ context: ValueContext) -> Bool {
+    func isRawImplicitMember(_ value: ExprSyntax, allowed: Set<String>) -> Bool {
         let root = callChainRoot(unwrapped(value)).root
         if let call = root.as(FunctionCallExprSyntax.self) {
             guard let member = call.calledExpression.as(MemberAccessExprSyntax.self), member.base == nil else { return false }
-            if member.declName.baseName.text == "init" { return call.arguments.contains { !accepts($0.expression, context) } }
+            if member.declName.baseName.text == "init" {
+                return call.arguments.contains { !accepts($0.expression, rules.declarationContext(type: nil)) }
+            }
             return true
         }
         guard let member = root.as(MemberAccessExprSyntax.self), member.base == nil else { return false }
-        return !context.literals.contains(compactText(member))
+        return !allowed.contains(compactText(member))
     }
 }
 
@@ -194,6 +241,7 @@ private struct ResolutionKey: Hashable {
     let name: String
     let isChain: Bool
     let context: String
+    let candidates: [Int]
 }
 
 let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
@@ -343,14 +391,14 @@ func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
 
 /// Walks a chain made only of calls (`a(…).b(…).c(…)`) down to its root: the first call that isn't made
 /// on a value (`RoundedRectangle(…)`, `.linearGradient(…)`), or the non-call value the first call is made
-/// on (`Color.ds.x` in `Color.ds.x.opacity(0.5)`), with the number of calls walked.
-func callChainRoot(_ expr: ExprSyntax) -> (root: ExprSyntax, calls: Int) {
+/// on (`Color.ds.x` in `Color.ds.x.opacity(0.5)`), with the calls walked, outermost first.
+func callChainRoot(_ expr: ExprSyntax) -> (root: ExprSyntax, calls: [FunctionCallExprSyntax]) {
     var current = expr
-    var calls = 0
+    var calls: [FunctionCallExprSyntax] = []
     while let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
           let base = withoutGenerics(call.calledExpression).as(MemberAccessExprSyntax.self)?.base {
+        calls.append(call)
         current = base
-        calls += 1
     }
     return (current, calls)
 }

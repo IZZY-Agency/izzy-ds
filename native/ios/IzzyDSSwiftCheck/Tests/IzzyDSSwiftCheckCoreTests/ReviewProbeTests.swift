@@ -3,9 +3,9 @@ import IzzyDSSwiftCheckCore
 
 /// The review's probe inputs (`Fixtures/review/`) and the rulings that came with them.
 @Suite struct ReviewProbeTests {
-    // Line 27 (`Self.gap`) resolves to a token; line 28 (`Color.ds.textDefault.opacity(0.5)`) is a
-    // registry symbol followed by calls, which ruling R4 accepts in colour positions.
-    private let flaggedLines = [8, 9, 10, 11, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 29, 30, 31, 32, 33, 35, 36]
+    // Line 27 (`Self.gap`) resolves to a token. Line 28 (`Color.ds.textDefault.opacity(0.5)`) is a registry
+    // colour followed by a call with a non-accepted argument (ruling R6).
+    private let flaggedLines = [8, 9, 10, 11, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 35, 36]
 
     @Test func indirectionThroughAnotherContextFileIsFlaggedAtUseAndDeclaration() throws {
         let files = ["review/CrossFileDefs.swift", "review/FalseNegatives.swift"]

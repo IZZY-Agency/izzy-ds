@@ -24,9 +24,11 @@ import SwiftSyntax
 
     @Test func stopsLowercaseGradientsPropertyReadsAndUIKitColorAssignmentsAreFlagged() throws {
         let response = try checkFixtures(["round2/Flagged.swift"])
-        #expect(response.findings.map { RuleLine($0.rule, $0.line) } == [5, 11, 12, 13, 20, 21, 22].map { RuleLine("ios/registry-only", $0) })
+        // Round 3: line 6's `.init(color: .orange, …)` is a `Gradient.Stop` by its annotation (F5), and
+        // line 13's `Color.ds.textDefault.gradient` is an argument-less read off a registry colour (R6b).
+        #expect(response.findings.map { RuleLine($0.rule, $0.line) } == [5, 6, 11, 12, 20, 21, 22].map { RuleLine("ios/registry-only", $0) })
         #expect(response.findings.map(\.snippet) == [
-            ".red", "implicitStops", ".red", "Color.ds.textDefault.gradient",
+            ".red", ".orange", "implicitStops", ".red",
             ".red", ".systemBackground", ".init(red: 1, green: 0, blue: 0, alpha: 1)",
         ])
     }

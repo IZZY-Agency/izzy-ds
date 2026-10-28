@@ -6,7 +6,7 @@ enum DeclaredValue {
     case expressions([ExprSyntax])
     /// A value only known at run time (ruling R1): a function, closure or init parameter, a stored property
     /// without an initializer, a `for`, `case` or tuple binding, or a getter whose result can't be read.
-    /// Raw values passed to parameters and memberwise properties are checked at the call site (R2).
+    /// Raw values reaching parameters and properties are checked where they are written (R2, F1, F2).
     case runtime
 }
 
@@ -18,54 +18,105 @@ struct Declaration {
     let annotation: String?
     /// Declared as a view (`some View`, `AnyView`, `@ViewBuilder`), not a colour.
     let isView: Bool
+    /// A `let`/`var` binding, as opposed to a parameter or pattern binding.
+    let isVariable: Bool
+    /// The type whose body (or extension) declares this member, if it is one.
+    let owner: String?
+    /// For anything else, the node whose subtree can see it: a function, closure or statement list.
+    let scope: SyntaxIdentifier?
 }
 
-/// A parameter of a function or initializer, or a memberwise property: its argument label and type.
+/// A parameter of a function or initializer, or a memberwise property.
 struct Parameter {
-    /// Nil for an unlabeled (`_`) parameter.
+    /// The argument label; nil for an unlabeled (`_`) parameter.
     let label: String?
+    /// The declared type (`annotationName`); a `ShapeStyle`-constrained generic, `some ShapeStyle` or
+    /// `AnyShapeStyle` is `ShapeStyle` (ruling F10).
     let type: String?
+    /// The parameter's (or memberwise property's) own declaration; nil for an unnamed `_` parameter.
+    let declaration: Int?
+    /// For an initializer parameter, the type whose same-named property also counts (ruling F9).
+    let owner: String?
+    let name: String
 }
 
-/// Every declaration and signature in one file.
+struct FunctionSignature {
+    let parameters: [Parameter]
+    let returnsView: Bool
+}
+
+/// How a name chain resolved: the declarations that decide it, and which scope supplied them.
+struct Resolution {
+    let name: String
+    let isChain: Bool
+    let candidates: [Declaration]
+}
+
+/// Every declaration and signature in one file. Ids are local until `NameTable` offsets them.
 struct FileDeclarations {
-    fileprivate let names: [(name: String, value: DeclaredValue, annotation: String?, isView: Bool)]
-    fileprivate let functions: [String: [[Parameter]]]
+    fileprivate let declarations: [Declaration]
+    /// The name of each declaration, by local id.
+    fileprivate let names: [String]
+    fileprivate let parameters: [SyntaxIdentifier: Parameter]
+    fileprivate let functions: [String: [FunctionSignature]]
     fileprivate let initializers: [String: [[Parameter]]]
+    fileprivate let types: Set<String>
+    fileprivate let enumCases: [String: Set<String>]
 
     init(_ tree: SourceFileSyntax) {
         let collector = DeclarationCollector()
         collector.walk(tree)
-        names = collector.names
+        declarations = collector.declarations
+        names = collector.declarationNames
+        parameters = collector.parametersByNode
         functions = collector.functions
         initializers = collector.initializers
+        types = collector.types
+        enumCases = collector.enumCases
     }
 }
 
-/// Every declaration across `contextFiles`, by name, and the signatures calls resolve to. Names aren't
-/// scope-resolved: a rule asks that every declaration of a name qualifies.
+/// Every declaration across `contextFiles`, and the signatures calls resolve to.
 struct NameTable {
     private var byName: [String: [Declaration]] = [:]
-    /// Function parameter lists by function name.
-    private var functions: [String: [[Parameter]]] = [:]
+    private var parameters: [SyntaxIdentifier: Parameter] = [:]
+    private var functions: [String: [FunctionSignature]] = [:]
     /// Explicit initializer parameter lists, plus a struct's memberwise properties, by type name.
     private var initializers: [String: [[Parameter]]] = [:]
+    private var types: Set<String> = []
+    private var enumCases: [String: Set<String>] = [:]
 
     init(_ files: [FileDeclarations]) {
-        var id = 0
+        var offset = 0
         for file in files {
-            for entry in file.names {
-                byName[entry.name, default: []].append(
-                    Declaration(id: id, value: entry.value, annotation: entry.annotation, isView: entry.isView))
-                id += 1
+            for local in file.declarations {
+                let declaration = local.offset(by: offset)
+                byName[file.names[local.id], default: []].append(declaration)
             }
-            functions.merge(file.functions) { $0 + $1 }
-            initializers.merge(file.initializers) { $0 + $1 }
+            for (node, parameter) in file.parameters { parameters[node] = parameter.offset(by: offset) }
+            for (name, signatures) in file.functions {
+                functions[name, default: []] += signatures.map { FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView) }
+            }
+            for (type, lists) in file.initializers {
+                initializers[type, default: []] += lists.map { $0.map { $0.offset(by: offset) } }
+            }
+            types.formUnion(file.types)
+            enumCases.merge(file.enumCases) { $0.union($1) }
+            offset += file.declarations.count
         }
     }
 
     func declarations(of name: String) -> [Declaration] {
         byName[name] ?? []
+    }
+
+    /// A function or initializer parameter's signature entry, by its node.
+    func parameter(at node: FunctionParameterSyntax) -> Parameter? {
+        parameters[node.id]
+    }
+
+    func members(of type: String, named name: String) -> [Declaration] {
+        declarations(of: name).filter { $0.owner == type }
     }
 
     /// True when `name` is declared, and only ever with one of `types` as its annotation.
@@ -74,33 +125,197 @@ struct NameTable {
         return !found.isEmpty && found.allSatisfy { $0.annotation.map(types.contains) ?? false }
     }
 
+    /// True when every function named `name` in `contextFiles` returns a view (ruling F11).
+    func returnsView(_ name: String) -> Bool {
+        guard let signatures = functions[name], !signatures.isEmpty else { return false }
+        return signatures.allSatisfy(\.returnsView)
+    }
+
     /// The candidate parameter lists of a call: the initializers of a type declared in `contextFiles`
-    /// (`Card(…)`, `Card.init(…)`), or the functions with the callee's name.
-    func parameterLists(for call: FunctionCallExprSyntax) -> [[Parameter]] {
-        if let type = initializedType(call) { return initializers[type] ?? [] }
-        return call.calleeName.flatMap { functions[$0] } ?? []
+    /// (`Card(…)`, `Card.init(…)`, or `.init(…)` whose type is `type`), or the functions with the callee's name.
+    func parameterLists(for call: FunctionCallExprSyntax, type: String? = nil) -> [[Parameter]] {
+        if let type = type ?? initializedType(call) { return initializers[simpleName(type)] ?? [] }
+        return call.calleeName.flatMap { functions[$0] }?.map(\.parameters) ?? []
+    }
+
+    /// Scope-first resolution (ruling F12). A bare name resolves to the locals and parameters visible where
+    /// it is used, then to the members of the enclosing type. `self.x`, `Self.x`, `Type.x` and `a.b.x`
+    /// resolve within the type the chain's prefix names (by annotations, context types and enum cases).
+    /// When neither applies, every declaration of the final name decides (the conservative by-name rule).
+    /// Chains rooted in a raw type (`Color.red`) or `DS` aren't names: nil.
+    func resolve(_ expr: ExprSyntax, rawTypes: Set<String>) -> Resolution? {
+        guard let reference = referencedName(expr, rawTypes: rawTypes), var chain = nameChain(expr) else { return nil }
+        if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
+        let all = declarations(of: reference.name)
+        guard !all.isEmpty else { return Resolution(name: reference.name, isChain: reference.isChain, candidates: []) }
+        let site = UseSite(Syntax(expr))
+        let scoped: [Declaration]
+        if chain.count == 1 {
+            scoped = bareCandidates(reference.name, all, site)
+        } else if let type = typeOf(Array(chain.dropLast()), site) {
+            scoped = all.filter { $0.owner == type }
+        } else {
+            scoped = []
+        }
+        return Resolution(name: reference.name, isChain: reference.isChain, candidates: scoped.isEmpty ? all : scoped)
+    }
+
+    private func bareCandidates(_ name: String, _ all: [Declaration], _ site: UseSite) -> [Declaration] {
+        let locals = all.filter { $0.scope.map(site.ancestors.contains) ?? false }
+        if !locals.isEmpty { return locals }
+        guard let type = site.enclosingType else { return [] }
+        return all.filter { $0.owner == type }
+    }
+
+    /// The context type a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`) denotes, if it can be told.
+    private func typeOf(_ prefix: [String], _ site: UseSite) -> String? {
+        guard let first = prefix.first else { return nil }
+        var type: String?
+        if first == "self" || first == "Self" {
+            type = site.enclosingType
+        } else if types.contains(first) {
+            type = first
+        } else {
+            type = uniqueType(bareCandidates(first, declarations(of: first), site))
+        }
+        for component in prefix.dropFirst() {
+            guard let current = type else { return nil }
+            if enumCases[current]?.contains(component) == true { continue }
+            type = uniqueType(members(of: current, named: component))
+        }
+        return type
+    }
+
+    /// The one context type every declaration is annotated with.
+    private func uniqueType(_ declarations: [Declaration]) -> String? {
+        let annotations = Set(declarations.compactMap { $0.annotation.map(simpleName) })
+        guard declarations.count > 0, annotations.count == 1, declarations.allSatisfy({ $0.annotation != nil }),
+              let type = annotations.first, types.contains(type) else { return nil }
+        return type
+    }
+}
+
+/// Where a name is used: its ancestors (which locals it can see) and the type it sits in.
+private struct UseSite {
+    let ancestors: Set<SyntaxIdentifier>
+    let enclosingType: String?
+
+    init(_ node: Syntax) {
+        var ancestors: Set<SyntaxIdentifier> = []
+        var enclosingType: String?
+        var current = node.parent
+        while let ancestor = current {
+            ancestors.insert(ancestor.id)
+            if enclosingType == nil { enclosingType = typeName(ancestor) }
+            current = ancestor.parent
+        }
+        self.ancestors = ancestors
+        self.enclosingType = enclosingType
+    }
+}
+
+/// The simple name of a type or extension declaration.
+private func typeName(_ node: Syntax) -> String? {
+    switch node.as(SyntaxEnum.self) {
+    case .structDecl(let decl): bareName(decl.name.text)
+    case .classDecl(let decl): bareName(decl.name.text)
+    case .enumDecl(let decl): bareName(decl.name.text)
+    case .actorDecl(let decl): bareName(decl.name.text)
+    case .protocolDecl(let decl): bareName(decl.name.text)
+    case .extensionDecl(let decl): simpleName(compactText(decl.extendedType))
+    default: nil
+    }
+}
+
+/// `Stop` for `Gradient.Stop`.
+func simpleName(_ type: String) -> String {
+    type.split(separator: ".").last.map(String.init) ?? type
+}
+
+/// The element type of `[T]` or `Array<T>` (without `?`), or nil for anything else.
+func arrayElement(_ type: String) -> String? {
+    var inner: Substring
+    if type.hasPrefix("["), type.hasSuffix("]"), !type.contains(":") {
+        inner = type.dropFirst().dropLast()
+    } else if type.hasPrefix("Array<"), type.hasSuffix(">") {
+        inner = type.dropFirst("Array<".count).dropLast()
+    } else {
+        return nil
+    }
+    while inner.hasSuffix("?") || inner.hasSuffix("!") { inner = inner.dropLast() }
+    return withoutModule(String(inner))
+}
+
+private extension Declaration {
+    func offset(by offset: Int) -> Declaration {
+        Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
+                    owner: owner, scope: scope)
+    }
+}
+
+private extension Parameter {
+    func offset(by offset: Int) -> Parameter {
+        Parameter(label: label, type: type, declaration: declaration.map { $0 + offset }, owner: owner, name: name)
     }
 }
 
 private final class DeclarationCollector: SyntaxVisitor {
-    var names: [(name: String, value: DeclaredValue, annotation: String?, isView: Bool)] = []
-    var functions: [String: [[Parameter]]] = [:]
+    var declarations: [Declaration] = []
+    var declarationNames: [String] = []
+    var byNode: [SyntaxIdentifier: Int] = [:]
+    var parametersByNode: [SyntaxIdentifier: Parameter] = [:]
+    var functions: [String: [FunctionSignature]] = [:]
     var initializers: [String: [[Parameter]]] = [:]
+    var types: Set<String> = []
+    var enumCases: [String: Set<String>] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
 
-    private func add(_ name: String, _ value: DeclaredValue, _ type: TypeSyntax?, isView: Bool = false) {
+    @discardableResult
+    private func add(_ name: String, at node: some SyntaxProtocol, _ value: DeclaredValue, _ type: TypeSyntax?,
+                     isView: Bool = false, isVariable: Bool = false) -> Int? {
         let name = bareName(name)
-        guard name != "_" else { return }
-        names.append((name, value, type.map(annotationName), isView))
+        guard name != "_" else { return nil }
+        let place = placement(Syntax(node))
+        let id = declarations.count
+        declarations.append(Declaration(id: id, value: value, annotation: type.map(annotationName), isView: isView,
+                                        isVariable: isVariable, owner: place.owner, scope: place.scope))
+        declarationNames.append(name)
+        byNode[node.id] = id
+        return id
+    }
+
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+        types.insert(bareName(node.name.text))
+        return .visitChildren
+    }
+
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
+        types.insert(bareName(node.name.text))
+        return .visitChildren
+    }
+
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        types.insert(bareName(node.name.text))
+        return .visitChildren
+    }
+
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
+        types.insert(bareName(node.name.text))
+        return .visitChildren
+    }
+
+    override func visit(_ node: EnumCaseElementSyntax) -> SyntaxVisitorContinueKind {
+        if let type = enclosingTypeName(Syntax(node)) { enumCases[type, default: []].insert(bareName(node.name.text)) }
+        return .visitChildren
     }
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         if let pattern = node.pattern.as(IdentifierPatternSyntax.self) {
             let attributes = node.parent?.parent?.as(VariableDeclSyntax.self).map { compactText($0.attributes) } ?? ""
             let isView = node.typeAnnotation.map { isViewType($0.type) } == true || attributes.contains("@ViewBuilder")
-            add(pattern.identifier.text, bindingValues(node).map(DeclaredValue.expressions) ?? .runtime, node.typeAnnotation?.type,
-                isView: isView)
+            add(pattern.identifier.text, at: node, bindingValues(node).map(DeclaredValue.expressions) ?? .runtime,
+                node.typeAnnotation?.type, isView: isView, isVariable: true)
         }
         return .visitChildren
     }
@@ -108,7 +323,7 @@ private final class DeclarationCollector: SyntaxVisitor {
     override func visit(_ node: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
         // `if let x` shorthand rebinds the outer `x`, so it adds nothing new.
         if let pattern = node.pattern.as(IdentifierPatternSyntax.self), let value = node.initializer?.value {
-            add(pattern.identifier.text, .expressions([value]), node.typeAnnotation?.type)
+            add(pattern.identifier.text, at: node, .expressions([value]), node.typeAnnotation?.type)
         }
         return .visitChildren
     }
@@ -116,40 +331,54 @@ private final class DeclarationCollector: SyntaxVisitor {
     /// Names bound anywhere else: tuple patterns, `for` loops, `case let`, `catch let`.
     override func visit(_ node: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
         if node.parent?.is(PatternBindingSyntax.self) != true, node.parent?.is(OptionalBindingConditionSyntax.self) != true {
-            add(node.identifier.text, .runtime, nil)
+            add(node.identifier.text, at: node, .runtime, nil)
         }
-        return .visitChildren
-    }
-
-    override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
-        add((node.secondName ?? node.firstName).text, .runtime, node.type)
         return .visitChildren
     }
 
     override func visit(_ node: ClosureParameterSyntax) -> SyntaxVisitorContinueKind {
-        add((node.secondName ?? node.firstName).text, .runtime, node.type)
+        add((node.secondName ?? node.firstName).text, at: node, .runtime, node.type)
         return .visitChildren
     }
 
     override func visit(_ node: ClosureShorthandParameterSyntax) -> SyntaxVisitorContinueKind {
-        add(node.name.text, .runtime, nil)
+        add(node.name.text, at: node, .runtime, nil)
         return .visitChildren
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
-        functions[bareName(node.name.text), default: []].append(parameters(node.signature.parameterClause))
+        let generics = shapeStyleGenerics(node.genericParameterClause, node.genericWhereClause)
+            .union(enclosingShapeStyleGenerics(Syntax(node)))
+        let returnsView = node.signature.returnClause.map { isViewType($0.type) } == true
+            || compactText(node.attributes).contains("@ViewBuilder")
+        functions[bareName(node.name.text), default: []].append(
+            FunctionSignature(parameters: parameters(node.signature.parameterClause, generics, owner: nil), returnsView: returnsView))
         return .visitChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let type = enclosingTypeName(Syntax(node)) {
-            initializers[type, default: []].append(parameters(node.signature.parameterClause))
-        }
+        let generics = shapeStyleGenerics(node.genericParameterClause, node.genericWhereClause)
+            .union(enclosingShapeStyleGenerics(Syntax(node)))
+        let type = enclosingTypeName(Syntax(node))
+        let list = parameters(node.signature.parameterClause, generics, owner: type)
+        if let type { initializers[type, default: []].append(list) }
+        return .visitChildren
+    }
+
+    override func visit(_ node: SubscriptDeclSyntax) -> SyntaxVisitorContinueKind {
+        _ = parameters(node.parameterClause, [], owner: nil)
+        return .visitChildren
+    }
+
+    override func visit(_ node: MacroDeclSyntax) -> SyntaxVisitorContinueKind {
+        _ = parameters(node.signature.parameterClause, [], owner: nil)
         return .visitChildren
     }
 
     /// A struct's memberwise initializer takes its stored properties, except `let`s that have a value.
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
+    /// Runs after the members are collected, so their declarations exist.
+    override func visitPost(_ node: StructDeclSyntax) {
+        let generics = shapeStyleGenerics(node.genericParameterClause, node.genericWhereClause)
         var memberwise: [Parameter] = []
         for member in node.memberBlock.members {
             guard let variable = member.decl.as(VariableDeclSyntax.self),
@@ -157,20 +386,91 @@ private final class DeclarationCollector: SyntaxVisitor {
             let isLet = variable.bindingSpecifier.tokenKind == .keyword(.let)
             for binding in variable.bindings {
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self), isStored(binding),
-                      !(isLet && binding.initializer != nil) else { continue }
-                memberwise.append(Parameter(label: bareName(pattern.identifier.text), type: binding.typeAnnotation.map { annotationName($0.type) }))
+                      !(isLet && binding.initializer != nil), let id = byNode[binding.id] else { continue }
+                let name = bareName(pattern.identifier.text)
+                memberwise.append(Parameter(label: name, type: binding.typeAnnotation.map { parameterType($0.type, generics) },
+                                            declaration: id, owner: nil, name: name))
             }
         }
         initializers[bareName(node.name.text), default: []].append(memberwise)
-        return .visitChildren
+    }
+
+    /// Declares each parameter and returns the signature's view of them.
+    private func parameters(_ clause: FunctionParameterClauseSyntax, _ generics: Set<String>, owner: String?) -> [Parameter] {
+        clause.parameters.map { parameter in
+            let name = bareName((parameter.secondName ?? parameter.firstName).text)
+            let label = bareName(parameter.firstName.text)
+            let entry = Parameter(label: label == "_" ? nil : label, type: parameterType(parameter.type, generics),
+                                  declaration: add(name, at: parameter, .runtime, parameter.type), owner: owner, name: name)
+            parametersByNode[parameter.id] = entry
+            return entry
+        }
     }
 }
 
-private func parameters(_ clause: FunctionParameterClauseSyntax) -> [Parameter] {
-    clause.parameters.map { parameter in
-        let label = bareName(parameter.firstName.text)
-        return Parameter(label: label == "_" ? nil : label, type: annotationName(parameter.type))
+/// Where a declaration is visible: as a member of a type, or within a scope node.
+private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifier?) {
+    var current = node.parent
+    while let ancestor = current {
+        switch ancestor.as(SyntaxEnum.self) {
+        case .memberBlockItemList:
+            return (ancestor.parent?.parent.flatMap(typeName), nil)
+        case .codeBlockItemList, .functionDecl, .initializerDecl, .subscriptDecl, .closureExpr, .forStmt,
+             .switchCase, .catchClause, .ifExpr, .whileStmt, .macroDecl:
+            // A `guard let` isn't listed: it binds into the statements after the guard, the enclosing list.
+            return (nil, ancestor.id)
+        default:
+            break
+        }
+        current = ancestor.parent
     }
+    return (nil, nil)
+}
+
+/// The simple name of the type or extension a declaration sits in.
+private func enclosingTypeName(_ node: Syntax) -> String? {
+    var current = node.parent
+    while let ancestor = current {
+        if let name = typeName(ancestor) { return name }
+        current = ancestor.parent
+    }
+    return nil
+}
+
+/// Generic parameters constrained to `ShapeStyle` (`<S: ShapeStyle>`, `where S: ShapeStyle`).
+private func shapeStyleGenerics(_ clause: GenericParameterClauseSyntax?, _ whereClause: GenericWhereClauseSyntax?) -> Set<String> {
+    var names: Set<String> = []
+    for parameter in clause?.parameters ?? [] where parameter.inheritedType.map({ withoutModule(compactText($0)) }) == "ShapeStyle" {
+        names.insert(parameter.name.text)
+    }
+    for requirement in whereClause?.requirements ?? [] {
+        if case .conformanceRequirement(let conformance) = requirement.requirement,
+           withoutModule(compactText(conformance.rightType)) == "ShapeStyle" {
+            names.insert(compactText(conformance.leftType))
+        }
+    }
+    return names
+}
+
+private func enclosingShapeStyleGenerics(_ node: Syntax) -> Set<String> {
+    var current = node.parent
+    while let ancestor = current {
+        if let decl = ancestor.as(StructDeclSyntax.self) { return shapeStyleGenerics(decl.genericParameterClause, decl.genericWhereClause) }
+        if let decl = ancestor.as(ClassDeclSyntax.self) { return shapeStyleGenerics(decl.genericParameterClause, decl.genericWhereClause) }
+        current = ancestor.parent
+    }
+    return []
+}
+
+/// A parameter's type, with `ShapeStyle` standing for `some ShapeStyle`, `AnyShapeStyle` and constrained generics.
+private func parameterType(_ type: TypeSyntax, _ generics: Set<String>) -> String {
+    var base = type
+    while let optional = base.as(OptionalTypeSyntax.self) { base = optional.wrappedType }
+    if let opaque = base.as(SomeOrAnyTypeSyntax.self), withoutModule(compactText(opaque.constraint)) == "ShapeStyle" { return "ShapeStyle" }
+    let name = annotationName(type)
+    if name == "AnyShapeStyle" || generics.contains(name) { return "ShapeStyle" }
+    if let element = arrayElement(name), element == "AnyShapeStyle" || generics.contains(element) { return "[ShapeStyle]" }
+    return name
 }
 
 /// A binding without a getter: plain storage, possibly with `willSet`/`didSet` observers.
@@ -179,24 +479,9 @@ private func isStored(_ binding: PatternBindingSyntax) -> Bool {
     case nil: return true
     case .getter?: return false
     case .accessors(let accessors)?:
-        return accessors.allSatisfy { [.keyword(.willSet), .keyword(.didSet)].contains($0.accessorSpecifier.tokenKind) }
+        let observers: [TokenKind] = [.keyword(.willSet), .keyword(.didSet)]
+        return accessors.allSatisfy { observers.contains($0.accessorSpecifier.tokenKind) }
     }
-}
-
-/// The simple name of the type or extension a declaration sits in.
-private func enclosingTypeName(_ node: Syntax) -> String? {
-    var current = node.parent
-    while let ancestor = current {
-        switch ancestor.as(SyntaxEnum.self) {
-        case .structDecl(let decl): return bareName(decl.name.text)
-        case .classDecl(let decl): return bareName(decl.name.text)
-        case .enumDecl(let decl): return bareName(decl.name.text)
-        case .actorDecl(let decl): return bareName(decl.name.text)
-        case .extensionDecl(let decl): return compactText(decl.extendedType).split(separator: ".").last.map(String.init)
-        default: current = ancestor.parent
-        }
-    }
-    return nil
 }
 
 /// `some View`, `any View`, `AnyView` (with or without `SwiftUI.`).

@@ -17,6 +17,7 @@ enum Fixtures {
         "Color.ds.actionPrimary",
         "Color.ds.surfaceRaised",
         "Color.ds.textDefault",
+        "DS.Opacity.muted",
         "DS.Radius.control",
         "DS.Space.inlineMd",
         "Font.ds.body",

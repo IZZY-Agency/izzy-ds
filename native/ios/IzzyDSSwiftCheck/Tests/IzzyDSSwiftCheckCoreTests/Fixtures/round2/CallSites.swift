@@ -7,7 +7,7 @@ struct Card: View {
     var body: some View { Text("a").padding(padding).foregroundStyle(tint) }
 }
 
-func badge(size: Double, _ insets: EdgeInsets) -> some View { Text("b") }
+func badge(size: Double, _ insets: EdgeInsets) -> some View { Text("b").frame(width: size).padding(insets) }
 
 struct CallSites: View {
     var body: some View {

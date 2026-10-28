@@ -3,6 +3,17 @@ import SwiftParser
 import SwiftSyntax
 
 /// Runs `check`: findings and usage for `files`; the name table and gallery from `contextFiles`.
+///
+/// Design limits (ruling F13):
+/// - The checker sees only `contextFiles`. A name it finds no declaration for there is a runtime value and
+///   is accepted: closure members such as `proxy.size.width`, and `Type.member` on a type from outside the
+///   set (`CGSize.zero`, `Metrics.gap` from a package). A raw value hidden in a package isn't seen.
+/// - Names resolve scope-first (F12): locals and parameters visible at the use, then the enclosing type's
+///   members, then members of the type a chain's prefix names. Where none of those applies, every
+///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
+///   unrelated raw declaration of the same name can flag a use.
+/// - The escape hatch for either is an inline `// swiftlint:disable…` comment with a `// izzy-ds: <reason>`
+///   on its line or the line above; `check` reports it as a suppression (spec §7.5).
 public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
     try validate(request)
     let rules = try Rules.load(path: request.rules)
@@ -13,6 +24,7 @@ public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
     let sources = try request.contextFiles.filter { seen.insert($0).inserted }.map { try SourceFile(root: request.root, path: $0) }
     let names = NameTable(sources.map(\.declarations))
     let acceptance = Acceptance(registry: registry, rules: rules, names: names)
+    let constrained = constrainedDeclarations(sources, names: names, rules: rules)
 
     var findings: [Finding] = []
     var usage: [String: [String]] = [:]
@@ -21,7 +33,7 @@ public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
         let galleryScan = scanGallery(source)
         gallery += galleryScan.entries
         guard targets.contains(source.path) else { continue }
-        let context = FileContext(source: source, rules: rules, names: names, acceptance: acceptance)
+        let context = FileContext(source: source, rules: rules, names: names, acceptance: acceptance, constrained: constrained)
         let reported = useRuleFindings(context) + declarationRuleFindings(context)
         findings += galleryScan.findings
         findings += reported.map(\.finding)
@@ -42,6 +54,8 @@ struct FileContext {
     /// Declarations across `contextFiles`.
     let names: NameTable
     let acceptance: Acceptance
+    /// Declarations that reach a constrained position (ruling F9).
+    let constrained: Set<Int>
 }
 
 /// One parsed source file.
