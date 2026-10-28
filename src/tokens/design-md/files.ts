@@ -5,6 +5,7 @@
 // `extensions`); the prose below the frontmatter and the sidecar's `components`, `narrative` and any other key belong to
 // the project (or to impeccable) and are copied verbatim. No timestamp is ever written: impeccable decides staleness
 // from file mtimes (skill-v4.7.0 crates/context/src/staleness.rs) and never reads `generatedAt`.
+import { parse } from 'yaml';
 import { yamlScalar } from '../../core/escape.js';
 import type { DesignMdFrontmatter, DesignMdTypography, Projection } from './projection.js';
 
@@ -44,7 +45,7 @@ export function renderFrontmatter(fm: DesignMdFrontmatter): string {
     lines.push('components:');
     for (const [name, props] of Object.entries(fm.components)) {
       lines.push(`  ${q(name)}:`);
-      for (const [k, v] of Object.entries(props)) lines.push(`    ${k}: ${q(v)}`);
+      for (const [k, v] of Object.entries(props)) lines.push(`    ${q(k)}: ${q(v)}`);
     }
   }
   lines.push('---');
@@ -62,16 +63,39 @@ export function spliceFrontmatter(existing: string | null, frontmatter: string):
   const text = existing.slice(bom.length);
   const open = /^---(?:\r\n|\n)/.exec(text);
   if (open === null) return `${bom}${frontmatter}${text}`;
-  let pos = open[0].length;
+  const start = open[0].length;
+  let pos = start;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
     const end = nl === -1 ? text.length : nl;
-    const line = text.slice(pos, end);
-    if (line === '---' || line === '---\r') return `${bom}${frontmatter}${text.slice(nl === -1 ? text.length : nl + 1)}`;
+    const line = text.slice(pos, end).replace(/\r$/, '');
+    if (/^(---|\.\.\.)[ \t]*$/.test(line)) {
+      if (line !== '---')
+        throw new DesignMdError(`DESIGN.md has the line ${JSON.stringify(line)} inside its leading \`---\` block; it looks like a delimiter but isn't exactly \`---\`. Fix it by hand`);
+      assertFrontmatter(text.slice(start, pos));
+      return `${bom}${frontmatter}${text.slice(nl === -1 ? text.length : nl + 1)}`;
+    }
     if (nl === -1) break;
     pos = nl + 1;
   }
   throw new DesignMdError('DESIGN.md opens a frontmatter block with `---` but never closes it; close it, or remove the opening line');
+}
+
+const FRONTMATTER_KEYS = ['version', 'name', 'description', 'colors', 'typography', 'rounded', 'spacing', 'components'];
+
+/** Throws unless `span` is empty or YAML mapping with a DESIGN.md key: the kit never replaces prose. */
+function assertFrontmatter(span: string): void {
+  if (span === '') return;
+  let value: unknown;
+  try {
+    value = parse(span);
+  } catch {
+    value = undefined;
+  }
+  if (typeof value === 'object' && value !== null && !Array.isArray(value) && FRONTMATTER_KEYS.some((k) => Object.hasOwn(value as object, k))) return;
+  throw new DesignMdError(
+    'the leading `---` block of DESIGN.md is not DESIGN.md frontmatter (not a YAML mapping with a DESIGN.md key such as name or colors), so izzy-ds will not replace it; move or fix it by hand',
+  );
 }
 
 function parseObject(json: string | null): Record<string, unknown> | null {

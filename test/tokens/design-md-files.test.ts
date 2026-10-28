@@ -92,6 +92,56 @@ describe('spliceFrontmatter', () => {
   });
 });
 
+describe('spliceFrontmatter: never deletes prose', () => {
+  const small = '---\nversion: "alpha"\nname: "X"\n---\n';
+  const refuses = (x: string) => expect(() => spliceFrontmatter(x, small)).toThrow(DesignMdError);
+
+  it('refuses a leading block that is prose (probe 1)', () => refuses('---\n\n# T\n\n---\nmore'));
+  it('refuses a near-delimiter line inside the block (probe 2)', () => refuses('---\na\n--- \nprose\n---\nhr\n'));
+  it('refuses `...` as a closing candidate', () => refuses('---\nname: x\n...\nprose\n'));
+  it('refuses a block that is YAML but has no DESIGN.md key', () => refuses('---\nfoo: 1\n---\nbody\n'));
+  it('refuses a block that is not a mapping', () => refuses('---\n- a\n- b\n---\nbody\n'));
+  it('refuses a block with YAML errors', () => refuses('---\nname: [x\n---\nbody\n'));
+
+  it('replaces an empty block', () => expect(spliceFrontmatter('---\n---\nBody\n', small)).toBe(`${small}Body\n`));
+  it('replaces a valid block byte-exact', () =>
+    expect(spliceFrontmatter('---\ncolors:\n  a: "#000000"\n---\nBody\n', small)).toBe(`${small}Body\n`));
+
+  it('treats `---` at EOF as prose', () => expect(spliceFrontmatter('---', small)).toBe(`${small}---`));
+  it('treats `--- ` as the first line as prose', () => expect(spliceFrontmatter('--- \nname: x\n---\nB', small)).toBe(`${small}--- \nname: x\n---\nB`));
+  it('handles an LF open with a CRLF close', () => expect(spliceFrontmatter('---\nname: x\n---\r\nB\r\n', small)).toBe(`${small}B\r\n`));
+  it('handles a CRLF open with an LF close', () => expect(spliceFrontmatter('---\r\nname: x\r\n---\nB\n', small)).toBe(`${small}B\n`));
+  it('handles an empty file', () => expect(spliceFrontmatter('', small)).toBe(small));
+  it('handles a close at EOF with no terminator', () => expect(spliceFrontmatter('---\nname: x\n---', small)).toBe(small));
+});
+
+describe('renderFrontmatter: YAML-hostile values', () => {
+  const hostile = ['a: b', '#c', 'say "hi"', "it's", 'a\nb', '-a', '{z}', 'yes', 'null', '~', '', ' lead', '1e3', 'x y', '[a]', '*a', '&a', '!t', '%x', '@y', '`z', '|', '>', '? q', 'a #b', 'a:b', '0x1F', '1_000'];
+  it('round-trips through yaml.parse', () => {
+    const colors: Record<string, string> = {};
+    const rounded: Record<string, string> = {};
+    for (const [i, v] of hostile.entries()) {
+      colors[v === '' ? `k${i}` : v] = v;
+      rounded[`r${i}`] = v;
+    }
+    const text = renderFrontmatter({
+      name: 'a: b',
+      description: '#c\n"q"',
+      colors,
+      typography: {},
+      rounded,
+      spacing: {},
+      components: { '-a': { backgroundColor: 'yes', 'x: y': '{z}' } },
+    });
+    const parsed = between(text) as Record<string, Record<string, unknown>>;
+    expect(parsed.colors).toEqual(colors);
+    expect(parsed.rounded).toEqual(rounded);
+    expect((parsed as unknown as { name: string }).name).toBe('a: b');
+    expect((parsed as unknown as { description: string }).description).toBe('#c\n"q"');
+    expect(parsed.components).toEqual({ '-a': { backgroundColor: 'yes', 'x: y': '{z}' } });
+  });
+});
+
 describe('renderSidecar', () => {
   const parseSidecar = (s: string) => JSON.parse(s) as Record<string, unknown>;
   const title = 'Design System: Fixture System';
@@ -123,6 +173,15 @@ describe('renderSidecar', () => {
     expect(Object.keys(out)).toEqual(['schemaVersion', 'title', 'extensions', 'components', 'narrative', 'generatedAt', 'zz']);
     expect(out.generatedAt).toBe('2026-10-01T00:00:00Z');
     expect(out.zz).toBe(1);
+  });
+
+  it('keeps a __proto__ key of an existing sidecar verbatim', () => {
+    const existing = '{"__proto__": {"a": 1}, "zz": 2}';
+    const text = renderSidecar(projection, title, existing);
+    const out = JSON.parse(text) as Record<string, unknown>;
+    expect(Object.hasOwn(out, '__proto__')).toBe(true);
+    expect(JSON.stringify(Object.getOwnPropertyDescriptor(out, '__proto__')!.value)).toBe('{"a":1}');
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
   });
 
   it('treats unparseable existing JSON as absent', () => {
