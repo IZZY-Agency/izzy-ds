@@ -85,6 +85,19 @@ describe('parseTokenDocument', () => {
     expect(tiers).toEqual({ 'radius.1': 'primitive', 'radius.control': 'semantic', 'radius.card.edge': 'component' });
   });
 
+  it("reads a group's $type and tier even when they come after its children", () => {
+    const doc = {
+      color: {
+        text: { default: { $value: '{palette.neutral.950}' } },
+        $type: 'color',
+        $extensions: tier('semantic'),
+      },
+    };
+    expect(parseTokenDocument(doc, FILE)).toEqual([
+      { name: 'color.text.default', file: FILE, groupType: 'color', tier: 'semantic', value: '{palette.neutral.950}' },
+    ]);
+  });
+
   it('leaves type, groupType and tier out when the document gives none', () => {
     const [token] = parseTokenDocument({ a: { b: { $value: 1 } } }, FILE);
     expect(Object.keys(token!)).toEqual(['name', 'file', 'value']);
@@ -197,6 +210,31 @@ describe('parseTokenDocument', () => {
       'type.body.$value.fontFamily.$ref',
       'not supported by izzy-ds',
     );
+  });
+
+  it('rejects a reference as a whole array element, and keeps whole-value and composite-property references', () => {
+    const notSupported = 'a reference as a whole array element is not supported by izzy-ds';
+    expectRejectedAt({ shadow: { $type: 'shadow', layered: { $value: ['{shadow.base}', shadow] } } }, 'shadow.layered.$value[0]', notSupported, '"{shadow.base}"');
+    expectRejectedAt({ fill: { $type: 'gradient', edge: { $value: [{ color: black, position: 0 }, '{fill.stop}'] } } }, 'fill.edge.$value[1]', notSupported);
+    expectRejectedAt({ font: { $type: 'fontFamily', body: { $value: ['{font.brand}', 'serif'] } } }, 'font.body.$value[0]', notSupported);
+    expectRejectedAt(
+      { type: { $type: 'typography', body: { $value: { ...typography, fontFamily: ['{font.brand}', 'serif'] } } } },
+      'type.body.$value.fontFamily[0]',
+      notSupported,
+    );
+    expectRejectedAt({ line: { $type: 'strokeStyle', dash: { $value: { dashArray: ['{space.1}'], lineCap: 'round' } } } }, 'line.dash.$value.dashArray[0]', notSupported);
+    const ok = {
+      shadow: { $type: 'shadow', raised: { $value: '{shadow.base}' } },
+      type: { $type: 'typography', body: { $value: { ...typography, fontFamily: '{font.body}', fontSize: '{font.size.3}' } } },
+    };
+    expect(parseTokenDocument(ok, FILE).map((t) => t.name)).toEqual(['shadow.raised', 'type.body']);
+  });
+
+  it('rejects nesting deeper than 64 levels with a TokenSourceError, not a stack overflow', () => {
+    const deepGroups = JSON.parse(`${'{"a":'.repeat(10_000)}{"$type":"number","$value":1}${'}'.repeat(10_000)}`);
+    expectRejectedAt(deepGroups, Array.from({ length: 65 }, () => 'a').join('.'), 'nests deeper than 64 levels');
+    const deepValue = JSON.parse(`{"a":{"b":{"$type":"number","$value":${'['.repeat(10_000)}1${']'.repeat(10_000)}}}}`);
+    expectRejectedAt(deepValue, `a.b.$value${'[0]'.repeat(62)}`, 'nests deeper than 64 levels');
   });
 
   it('rejects a token that also has child keys', () => {

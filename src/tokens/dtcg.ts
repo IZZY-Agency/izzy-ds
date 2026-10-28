@@ -12,7 +12,11 @@
 //   included, because Style Dictionary deep-merges token data with a deepmerge that can poison prototypes
 //   (GHSA-gcqx-w48m-w2h4, docs/security/dependency-advisories.md);
 // - `$extends`, `$root` and JSON Pointer `$ref` references are not supported: a token references another only as a
-//   whole-string `{group.token}` alias;
+//   whole-string `{group.token}` alias, as its whole `$value` or as a composite property's value. A reference as a
+//   whole array element (Format §9 allows `["{base.shadow}", {…}]`) is refused: §9.6 says such a reference does not
+//   flatten, yet the token it names may itself hold a list;
+// - a document nests at most MAX_DEPTH levels, groups and values counted together, so a hostile file gives a
+//   TokenSourceError instead of a stack overflow;
 // - any other unknown `$` key is an error, and so is an unknown key in a `$value` object;
 // - the document root is read as a group, so it may carry group properties, plus `$schema`;
 // - lists that the module leaves open (font families, gradient stops, layered shadows, dash arrays) need an item.
@@ -38,6 +42,8 @@ export interface RawToken {
 }
 
 const FORBIDDEN_KEYS: readonly string[] = ['__proto__', ...RESERVED_SEGMENTS];
+const MAX_DEPTH = 64;
+const WHOLE_REFERENCE = /^\{[^{}]*\}$/;
 const TIERS: readonly TokenTier[] = ['primitive', 'semantic', 'component'];
 const TOKEN_PROPERTIES = ['$value', '$type', '$description', '$deprecated', '$extensions'];
 const UNSUPPORTED: Readonly<Record<string, string>> = dict({
@@ -345,12 +351,23 @@ export function parseTokenDocument(json: unknown, file: string): RawToken[] {
       `${q(key)} is a reserved key: ${FORBIDDEN_KEYS.join(', ')} are refused anywhere in a token document, because token data is deep-merged downstream`,
     );
 
+  const tooDeep = (at: Path) => fail(at, `nests deeper than ${MAX_DEPTH} levels`);
+
   // A copy of JSON data with null-prototype objects, refusing reserved keys at any depth and, inside `$value`, a
-  // JSON Pointer `$ref`.
+  // JSON Pointer `$ref` or a reference as a whole array element.
   const copyJson = (v: unknown, at: Path, inValue: boolean): unknown => {
+    if (at.length > MAX_DEPTH) throw tooDeep(at);
     if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
     if (typeof v === 'number' && Number.isFinite(v)) return v;
-    if (Array.isArray(v)) return v.map((item, i) => copyJson(item, [...at, i], inValue));
+    if (Array.isArray(v))
+      return v.map((item, i) => {
+        if (inValue && typeof item === 'string' && WHOLE_REFERENCE.test(item))
+          throw fail(
+            [...at, i],
+            `${q(item)}: a reference as a whole array element is not supported by izzy-ds; a reference may be a whole $value or a composite property's value`,
+          );
+        return copyJson(item, [...at, i], inValue);
+      });
     if (!isRecord(v)) throw fail(at, 'is not a JSON value');
     const out = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(v)) {
@@ -395,6 +412,7 @@ export function parseTokenDocument(json: unknown, file: string): RawToken[] {
   };
 
   const token = (obj: Record<string, unknown>, names: readonly string[], groupType?: DtcgType, groupTier?: TokenTier) => {
+    if (names.length > MAX_DEPTH) throw tooDeep(names);
     let type: DtcgType | undefined;
     let tier = groupTier;
     for (const key of Object.keys(obj)) {
@@ -422,6 +440,7 @@ export function parseTokenDocument(json: unknown, file: string): RawToken[] {
   };
 
   const group = (obj: Record<string, unknown>, names: readonly string[], parentType?: DtcgType, parentTier?: TokenTier) => {
+    if (names.length > MAX_DEPTH) throw tooDeep(names);
     const root = names.length === 0;
     let type = parentType;
     let tier = parentTier;
