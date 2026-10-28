@@ -11,7 +11,7 @@ import { expandRepoGlobs } from '../../core/glob.js';
 import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
-import { scriptBlocks, styleBlocks } from './source/templates/index.js';
+import { scriptBlocks, styleBlocksWithLang } from './source/templates/index.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
 
@@ -355,34 +355,37 @@ function mdxEsm(text: string): string[] {
 }
 
 /** What `importsOf` found, plus the specifiers that came from Sass-style stylesheets (looked up as partials and folders). */
-interface Scan { imports: Imports; sass: Set<string> }
+interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[] }
 
 async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
-  const sass = new Set<string>();
+  const entries: Scan['entries'] = [];
+  const add = (specs: string[], sass: boolean) => { for (const spec of specs) entries.push({ spec, sass }); };
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
     const specs = cssSpecifiers(text, ext !== '.css', ext === '.sass', SASS_EXT.has(ext));
     out.specifiers.push(...specs);
-    if (SASS_EXT.has(ext)) for (const s of specs) sass.add(s);
+    add(specs, SASS_EXT.has(ext));
   } else if (ext === '.mdx') {
     for (const block of mdxEsm(text)) scanScript(block, 'jsx', out);
+    add(out.specifiers, false);
   } else {
     const lang = SCRIPT_LANG[ext];
     const blocks = lang !== undefined ? [{ code: text, lang }] : await scriptBlocks(file, text, p);
     for (const b of blocks) scanScript(b.code, b.lang, out);
+    add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
-      const styleLang = /<style\b[^>]*\blang\s*=\s*["']?(scss|sass|less)\b/i.exec(text)?.[1]?.toLowerCase();
-      for (const css of await styleBlocks(file, text, p)) {
-        const specs = cssSpecifiers(css, true, styleLang === 'sass', styleLang !== undefined);
+      for (const block of await styleBlocksWithLang(file, text, p)) {
+        const sassy = block.lang === 'scss' || block.lang === 'sass' || block.lang === 'less';
+        const specs = cssSpecifiers(block.css, true, block.lang === 'sass', sassy);
         out.specifiers.push(...specs);
-        if (styleLang !== undefined) for (const s of specs) sass.add(s);
+        add(specs, sassy);
       }
     }
   }
   out.specifiers = [...new Set(out.specifiers)];
   out.globs = [...new Set(out.globs)];
-  return { imports: out, sass };
+  return { imports: out, entries };
 }
 
 export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
@@ -504,12 +507,12 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
     throw err;
   }
-  const { imports, sass } = await scan(fileRel, text, g.p);
+  const { imports, entries } = await scan(fileRel, text, g.p);
   if (imports.unknownDynamic) return null;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
-  for (const spec of imports.specifiers) {
-    const e = await resolveSpecifier(g, fileAbs, spec, sass.has(spec));
+  for (const { spec, sass } of entries) {
+    const e = await resolveSpecifier(g, fileAbs, spec, sass);
     if (e === UNKNOWN) return null;
     if (e !== null) edges.add(e);
   }

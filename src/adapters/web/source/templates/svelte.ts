@@ -6,7 +6,7 @@ import {
   addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, patternNames, newScan, resolveParts, rootState, sitesOf,
   type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
-import type { StyleSite } from './index.js';
+import type { StyleBlock, StyleSite } from './index.js';
 
 interface SvelteCompiler {
   parse(source: string, options: { modern: true; filename?: string }): Node;
@@ -86,9 +86,11 @@ export function svelteScripts(ast: Node, text: string): { code: string; lang: Sc
     isNode(s) && isNode(s.content) ? [{ code: text.slice(s.content.start, s.content.end), lang: scriptLang(s) }] : []);
 }
 
-export function svelteStyles(ast: Node): string[] {
+export function svelteStyleBlocks(ast: Node): StyleBlock[] {
   const css = ast.css as Node | null;
-  return css && typeof css.content?.styles === 'string' ? [css.content.styles] : [];
+  if (!css || typeof css.content?.styles !== 'string') return [];
+  const lang = (css.attributes ?? []).find((a: Node) => a.name === 'lang')?.value?.[0]?.data;
+  return [{ css: css.content.styles, lang: typeof lang === 'string' ? lang.toLowerCase() : null }];
 }
 
 // Names a template introduces: {#each} context and index, {@const}, {#snippet} name and parameters, {:then}/{:catch}, let:.

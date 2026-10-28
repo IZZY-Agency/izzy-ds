@@ -1,7 +1,7 @@
 // Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes belong to stylelint.
 import { Parser } from 'htmlparser2';
 import { addClassString, newScan, rootState, sitesOf } from './jsx.js';
-import type { StyleSite } from './index.js';
+import type { StyleBlock, StyleSite } from './index.js';
 
 const CLASS_ATTR = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
@@ -26,14 +26,15 @@ export function extractHtml(file: string, text: string): StyleSite[] {
   return sitesOf(scan);
 }
 
-export function htmlStyles(text: string): string[] {
-  const styles: string[] = [];
+export function htmlStyleBlocks(text: string): StyleBlock[] {
+  const styles: StyleBlock[] = [];
   let open: string | null = null;
+  let lang: string | null = null;
   const parser = new Parser({
-    onopentag(name) { if (name === 'style') open = ''; },
+    onopentag(name, attribs) { if (name === 'style') { open = ''; lang = attribs.lang?.toLowerCase() ?? null; } },
     ontext(data) { if (open !== null) open += data; },
     onclosetag(name) {
-      if (name === 'style' && open !== null) { styles.push(open); open = null; }
+      if (name === 'style' && open !== null) { styles.push({ css: open, lang }); open = null; }
     },
   });
   parser.write(text);

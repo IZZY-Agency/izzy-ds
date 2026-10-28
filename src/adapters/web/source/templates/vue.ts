@@ -2,7 +2,7 @@
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
 import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, parseProgram, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
-import type { StyleSite } from './index.js';
+import type { StyleBlock, StyleSite } from './index.js';
 
 interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
 interface Descriptor {
@@ -101,6 +101,6 @@ export async function extractVue(file: string, text: string, p: WebProject): Pro
   return sitesOf(scan);
 }
 
-export async function vueStyles(file: string, text: string, p: WebProject): Promise<string[]> {
-  return (await vueDescriptor(file, text, p)).styles.map((s) => s.content);
+export async function vueStyleBlocks(file: string, text: string, p: WebProject): Promise<StyleBlock[]> {
+  return (await vueDescriptor(file, text, p)).styles.map((s) => ({ css: s.content, lang: typeof s.lang === 'string' ? s.lang.toLowerCase() : null }));
 }

@@ -3,11 +3,11 @@ import path from 'node:path';
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
 import { checkUse, type ValueScope, type Violation } from '../value-check.js';
-import { extractAstro, astroScripts, astroStyles } from './astro.js';
-import { extractHtml, htmlStyles } from './html.js';
+import { extractAstro, astroScripts, astroStyleBlocks } from './astro.js';
+import { extractHtml, htmlStyleBlocks } from './html.js';
 import { collectBindings, collectClassFns, newScan, parseProgram, rootState, sitesOf, walkJs, type ScriptLang } from './jsx.js';
-import { extractSvelte, svelteAst, svelteScripts, svelteStyles } from './svelte.js';
-import { extractVue, vueDescriptor, vueScripts, vueStyles } from './vue.js';
+import { extractSvelte, svelteAst, svelteScripts, svelteStyleBlocks } from './svelte.js';
+import { extractVue, vueDescriptor, vueScripts, vueStyleBlocks } from './vue.js';
 
 export { parseArbitrary, themeCandidates, type ArbitraryValue } from '../tailwind.js';
 
@@ -59,15 +59,26 @@ export async function scriptBlocks(file: string, text: string, p: WebProject): P
   }
 }
 
-/** The `<style>` contents of an Astro, Vue, Svelte or HTML file. */
-export async function styleBlocks(file: string, text: string, p: WebProject): Promise<string[]> {
+/** A `<style>` block: its text and its own `lang` attribute (lowercase), null when it has none. */
+export interface StyleBlock {
+  css: string;
+  lang: string | null;
+}
+
+/** The `<style>` blocks of an Astro, Vue, Svelte or HTML file, each with its `lang`. */
+export async function styleBlocksWithLang(file: string, text: string, p: WebProject): Promise<StyleBlock[]> {
   switch (extOf(file)) {
-    case '.astro': return astroStyles(text, p);
-    case '.vue': return vueStyles(file, text, p);
-    case '.svelte': return svelteStyles(await svelteAst(file, text, p));
-    case '.html': return htmlStyles(text);
+    case '.astro': return astroStyleBlocks(text, p);
+    case '.vue': return vueStyleBlocks(file, text, p);
+    case '.svelte': return svelteStyleBlocks(await svelteAst(file, text, p));
+    case '.html': return htmlStyleBlocks(text);
     default: return [];
   }
+}
+
+/** The `<style>` contents of an Astro, Vue, Svelte or HTML file. */
+export async function styleBlocks(file: string, text: string, p: WebProject): Promise<string[]> {
+  return (await styleBlocksWithLang(file, text, p)).map((b) => b.css);
 }
 
 const STYLE_RULE: Record<Violation['kind'], string> = {

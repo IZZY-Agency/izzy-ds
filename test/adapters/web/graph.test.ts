@@ -66,6 +66,12 @@ describe('Vue <style lang="scss">', () => {
   });
 });
 
+describe('Vue SFC with a scss block and a plain block', () => {
+  it('reads lang per style block: the scss block looks up partials, the plain one does not', async () => {
+    expect(await webDependencies(ctxOf(fixture), ['src/M.vue'])).toEqual({ 'src/M.vue': ['src/_sass-vars.scss'] });
+  });
+});
+
 describe('importsOf', () => {
   const p = projectOf(fixture);
   it('lists specifiers, glob patterns and dynamic-ness', async () => {

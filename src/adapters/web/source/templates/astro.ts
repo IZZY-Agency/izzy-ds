@@ -3,7 +3,7 @@ import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
 import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
-import type { StyleSite } from './index.js';
+import type { StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 
 interface AstroCompiler {
@@ -70,7 +70,10 @@ export async function astroScripts(text: string, p: WebProject): Promise<{ code:
   return blocks;
 }
 
-export async function astroStyles(text: string, p: WebProject): Promise<string[]> {
+export async function astroStyleBlocks(text: string, p: WebProject): Promise<StyleBlock[]> {
   const ast = await astroAst(text, p);
-  return elementsNamed(ast.body, 'style').map((el) => text.slice(el.openingElement.end, el.closingElement?.start ?? el.end));
+  return elementsNamed(ast.body, 'style').map((el) => ({
+    css: text.slice(el.openingElement.end, el.closingElement?.start ?? el.end),
+    lang: /\blang\s*=\s*["']?([a-z]+)/i.exec(text.slice(el.start, el.openingElement.end))?.[1]?.toLowerCase() ?? null,
+  }));
 }
