@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import StyleDictionary from 'style-dictionary';
 import type { FormatFn, Hooks, PlatformConfig as SdPlatformConfig } from 'style-dictionary/types';
+import { resolveReferences } from 'style-dictionary/utils';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/core/config.js';
 import type { GeneratedFile, ResolvedToken } from '../../src/core/seams.js';
@@ -429,6 +430,21 @@ describe('warning store cleanup', () => {
     } as unknown as Hooks;
     const platform = base({ transformGroup: undefined, transforms: ['attribute/cti', 'name/kebab', 'fx/boom'] } as never);
     expect(await runStyleDictionary(broken, platform, hooks).catch((e: unknown) => e)).toBeInstanceOf(CustomError);
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+
+  it('a run that succeeds but leaves a warning in the store does not fail the next run', async () => {
+    // The format looks up a reference that doesn't exist, asking Style Dictionary to collect the warning for later.
+    // No later step of this run counts that kind, so the run succeeds and the warning stays in the store.
+    const hooks = {
+      formats: {
+        'fx/lookup': (args: Parameters<FormatFn>[0]) => {
+          resolveReferences('{nope.nope}', args.dictionary.tokens, { usesDtcg: true, warnImmediately: false });
+          return 'x';
+        },
+      },
+    } as unknown as Hooks;
+    expect(await runStyleDictionary(tokens, base({ files: [{ destination: 'a.txt', format: 'fx/lookup' }] }), hooks)).toHaveLength(1);
     expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
   });
 });

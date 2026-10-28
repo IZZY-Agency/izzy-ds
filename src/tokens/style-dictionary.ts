@@ -197,8 +197,8 @@ function guardPlatform(capture: Capture, platform: SdPlatformConfig): SdPlatform
 }
 
 // Style Dictionary collects warnings in a process-wide store, so two runs at once could report each other's. Runs are
-// queued, and a run started from inside a hook would wait for itself forever, so it is refused. A run that doesn't
-// end cleanly is followed by drain(), so it leaves the store empty for the next one.
+// queued, and a run started from inside a hook would wait for itself forever, so it is refused. Every run, however it
+// ends, is followed by drain(), so it leaves the store empty for the next one.
 let queue: Promise<unknown> = Promise.resolve();
 const inRun = new AsyncLocalStorage<true>();
 
@@ -249,8 +249,10 @@ async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | unde
 // Dictionary flushes each kind of warning itself when a run reaches the line that counts it: reference, transform and
 // font-shorthand warnings after the transforms (getPlatformTokens), filtered-out references after each format
 // (formatFile). A run that ends before one of those lines (a hook throws, or Style Dictionary throws for an earlier
-// kind) leaves that kind for the next run to report as its own. drain() is a run of Style Dictionary's own code alone:
-// one token, no caller hooks, warnings neither thrown nor printed. It reaches every counting line, so it flushes all.
+// kind) leaves that kind for the next run to report as its own, and so does a hook that adds a warning after its
+// kind's line, even in a run that succeeds (a format resolving a reference with warnImmediately: false). Nothing
+// outside the store tells which runs did that. drain() is a run of Style Dictionary's own code alone: one token, no
+// caller hooks, warnings neither thrown nor printed. It reaches every counting line, so it flushes all.
 const DRAIN_LOG = { verbosity: 'silent', warnings: 'disabled', errors: { brokenReferences: 'console' } } as const;
 async function drain(): Promise<void> {
   const token = Object.create(null) as Json;
@@ -314,21 +316,19 @@ async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPl
   const tree = buildTree(tokens);
   const capture: Capture = {};
   let results: { output: unknown; destination: string | undefined }[];
-  let clean = false;
   try {
     results = await sdRun(tree, platform, hooks, capture, false);
     // A guarded transform filter returned false instead of throwing, so the run may have finished.
     if (capture.first) throw capture.first.error;
-    clean = true;
   } catch (err) {
     if (capture.first) throw capture.first.error;
     if (err instanceof HarnessError || (err instanceof Error && err.constructor !== Error)) throw err;
     const message = err instanceof Error ? err.message : String(err);
     throw new HarnessError(await explain(tree, platform, hooks, message), { cause: err });
   } finally {
-    // Whatever ended the run (a caller error, Style Dictionary's own, the diagnostic re-run), its warnings go now, and
-    // the exception on its way out stays the one it was: a failed drain doesn't replace it.
-    if (!clean) await drain().catch(() => undefined);
+    // However the run ended (success, a caller error, Style Dictionary's own, the diagnostic re-run), its warnings go
+    // now, and an exception on its way out stays the one it was: a failed drain doesn't replace it.
+    await drain().catch(() => undefined);
   }
   return results.map(({ output, destination }) => {
     const filePath = checkPath(destination);
