@@ -48,6 +48,7 @@ const isWrite = (name: string) => WRITE_APIS.includes(name);
 //   to load fs, so it fails;
 // - `process` (or a namespace or default import of node:process) may appear only as `process.<identifier>`: a computed
 //   member, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` could reach getBuiltinModule;
+// - `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `<global>.process`;
 // - source the parser refuses fails: it can't be checked.
 const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const MODULE_MODULES = ['module', 'node:module'];
@@ -254,6 +255,12 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
     if (n.type === 'Identifier' && processNames.has(n.name) && isReference(n)) {
       const at = placeOf(n);
       if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed)) return true;
+    }
+    // the global object only as `<global>.<identifier>`, and never `.process`, which the rule above can't see through
+    if (n.type === 'Identifier' && (n.name === 'globalThis' || n.name === 'global') && isReference(n)) {
+      const at = placeOf(n);
+      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed)) return true;
+      if (nameOf(at.parent.property) === 'process') return true;
     }
     // `export import fs = require('fs')`
     if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
@@ -487,8 +494,14 @@ describe('repo hygiene', () => {
       "const { getBuiltinModule: g } = process;",
       "const { env } = process;",
       "import proc from 'node:process';\nproc[k]('node:fs').readFileSync(a);",
+      // the global object reaches `process` around the rule above
+      "globalThis.process[k]('node:fs').readFileSync(a);",
+      "global.process.getBuiltinModule('node:fs').rmSync(a);",
+      "globalThis['process'].getBuiltinModule('node:fs').rmSync(a);",
+      "const g = globalThis;\ng.process.getBuiltinModule('node:fs').rmSync(a);",
     ];
     const no = [
+      "globalThis.structuredClone(x);",
       "import { readFile, lstat } from 'node:fs/promises';",
       "const fs = require('node:fs');\nfs.readFileSync(a);",
       "const { readFile } = require('fs/promises');",
