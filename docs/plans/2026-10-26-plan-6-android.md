@@ -1361,7 +1361,10 @@ export const androidAdapter: Adapter<AndroidOptions>;
 - `detectAndroid`, `androidToolVersions`, `androidTokenOutput`, `scanAndroid`, `androidInstallSteps`;
 - `run`: `source` → `runAndroidSource(ctx, { run: runProcess, env: process.env, rulesJar: (e) => rulesJarPath(e) })`, and `rendered` → `runAndroidRendered`;
 - `tokenUsage` through `tokenUsageInSource`, with `androidAliases(await loadMaterialRoles(root, config))` (no aliases when the file is absent);
-- `dependencies` → `null`.
+- `dependencies` → `null` (Kotlin import closures aren't resolved in v1).
+  - When it gains closures, it returns a key for every requested file. Plan 2's graph also passes gallery files and shared gallery files, such as the goldens under `…/src/test/screenshots/`.
+  - A file that isn't Kotlin or XML source (an image, a font) maps to `[]`, never `null` or a throw.
+  - The same change adds `'android'` to Plan 2's `CLOSURE_PLATFORMS` (`src/check/graph.ts`), so an unresolved Android run stops `--update-baseline` from pruning `android:spec`.
 
 - [ ] **Step 1: Write the failing tests**
 

@@ -410,6 +410,7 @@ export interface DependencyGraph {
 export function getGraph(input: { root: string; config: Config; specs: Spec[]; prepared: PreparedAdapter[] }): Promise<DependencyGraph>;
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>>;
 export function reachableInputs(g: DependencyGraph, platform: Platform, component: string): string[];
+export const CLOSURE_PLATFORMS: readonly Platform[];   // ['web'] in v1: the platforms whose adapters resolve import closures
 export interface DigestExtras { tier: Tier; tools: Record<string, string | null>; compat: string }   // tools = the adapter's toolVersions result
 export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string>;   // rejects for an unresolved or unbuilt platform
 export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string>;                        // rejects likewise
@@ -425,19 +426,31 @@ Graph rules (§7.1):
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch.** One set of rules gives both the globs `getGraph` walks and a classifier for any path, so a file in a digest also selects its components when it changes, and a deleted file classifies like an existing one.
   - Every file under `layout.tokens`, `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform. The registry and config paths are listed even when absent (their digest is then `missing`). In a consumer, so does everything else under `HOME_DIR` except `<layout.specs>/components/**` and `<layout.specs>/patterns/**`, which are spec files and follow the spec rule below.
-  - **Kit files:** `.izzy-ds/<p>/**` touches `p`, for each built `p`, except `.izzy-ds/android/build/**` (Gradle's output for the included kit build). `.izzy-ds/cache/`, `.izzy-ds/baseline.json` and `.izzy-ds/reviews/` touch nothing: the cache can't invalidate itself.
-  - **Web build inputs:** directly in the repo root and in `config.packageDir` (one directory when it is `.`), the lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb` and the files matching `next.config.*`, `tailwind.config.*`, `postcss.config.*`, `tsconfig*.json` and `babel.config.*` touch `web`, when web is built. A dependency or build-config bump therefore invalidates every web result: correctness wins over cache hits. The root is included because a workspace keeps its lockfile and base tsconfig there. Only those two directories count: a nested `src/tsconfig.json` does not. They're found with one `filesInDir` listing per directory, never with `expandGlobs`. A glob such as `next.config.*` has a wildcard in its first segment, so `expandRepoGlobs` would start it at the root and walk the whole tree, including a Next.js `.next/` cache, on every graph build. The classifier still matches the same names as globs (`posix.join(dir, name)`), so a deleted lockfile classifies too.
+  - **Kit files:** `.izzy-ds/<p>/**` touches `p`, for each built `p`. The build output under the kit dirs is excluded as pruned `<literal>/**` excludes, so the walk never enters it: `.izzy-ds/ios/tools/.build/**`, `.izzy-ds/ios/IzzyDSTestKit/.build/**` (SwiftPM), `.izzy-ds/android/build/**` and `.izzy-ds/android/.gradle/**` (Gradle, for the included kit build). `.izzy-ds/cache/`, `.izzy-ds/baseline.json` and `.izzy-ds/reviews/` touch nothing: the cache can't invalidate itself.
+  - **Web build inputs:** directly in the repo root and in `config.packageDir` (one directory when it is `.`), these files touch `web`, when web is built:
+    - the lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`;
+    - `package.json` (browserslist, and its `postcss` and `babel` keys);
+    - the files matching `next.config.*`, `tailwind.config.*`, `postcss.config.*`, `tsconfig*.json`, `babel.config.*`, `.babelrc`, `.babelrc.json` and `.postcssrc*`.
+
+    The listed `next.config.*`, `tailwind.config.*` and `postcss.config.*` files also go to web's `dependencies()` (below), and their import closure (a Tailwind preset, a PostCSS plugin file) touches `web` too. A dependency or build-config bump therefore invalidates every web result: correctness wins over cache hits. The root is included because a workspace keeps its lockfile and base tsconfig there. Only those two directories count: a nested `src/tsconfig.json` does not. They're found with one `filesInDir` listing per directory, never with `expandGlobs`. A glob such as `next.config.*` has a wildcard in its first segment, so `expandRepoGlobs` would start it at the root and walk the whole tree, including a Next.js `.next/` cache, on every graph build. The classifier still matches the same names as globs (`posix.join(dir, name)`), so a deleted lockfile classifies too.
+  - **`<packageDir>/public/**`** touches `web`: fonts and images reached through `url()`, `next/font/local` and Storybook `staticDirs`. It's walked with `expandGlobs` from `<packageDir>/public` (`public/**` when `packageDir` is `.`), never from the root.
   - The iOS and Android equivalents are recorded here and not yet graph rules: `Package.resolved` (the app's and the test kit's) for iOS, and the Gradle files (`settings.gradle(.kts)`, `build.gradle(.kts)`, `gradle.properties`) plus `gradle/libs.versions.toml` for Android. Both platforms are unresolved until their adapters resolve closures, so their cache is never read. The rules land when a Swift or Kotlin `dependencies()` does.
   - `config.globalStyles` matches touch the platforms whose `source` globs match the file, or all platforms when none match.
-  - Each platform's `translations` matches and shared gallery files touch only that platform. The shared gallery globs include the gallery's own infrastructure: the Storybook config dir (Plan 3's proposal and Plan 4 Task 15 step 6), the Astro states route and the iOS/Android goldens (Plans 4–6). The **import closure of the shared gallery files** (from `dependencies()`, below) touches that platform too. Those files come from the adapter, so they classify by list membership, not by glob.
+  - Each platform's `translations` matches and shared gallery files touch only that platform. The shared gallery globs include the gallery's own infrastructure:
+    - the Storybook config dir (Plan 3's proposal and Plan 4 Task 15 step 6);
+    - the Astro states route and the React/Vite states entry (Plan 4);
+    - the goldens, as shared globs on both native platforms, never per component: iOS `<snapshots>/**` (Plan 5) and Android `…/src/test/screenshots/**` (Plan 6).
+
+    Being shared makes them globals, which Task 13's attestation context doesn't read, so re-recording snapshots never makes a review stale. Per-component globs would put the images in a component's `galleries`, which it does read. Shared gallery files are walked once, in each platform's gallery walk, and never again with the other configured globals. The **import closure of the shared gallery files** (from `dependencies()`, below) touches that platform too. Those files come from the adapter, so they classify by list membership, not by glob.
   - Dot segments: Plan 0's matcher never lets `*` or `**` match a dot segment the glob doesn't name. So `tokens/**` leaves out `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar `.izzy-ds/home/.impeccable/design.json`, which is agent-facing data, not a render input, and isn't a global in a home either. A glob that names the dot segment (`.storybook/**`) matches it.
 - **`sourceFiles[p]`** is `expandGlobs(source, generated)`.
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
   - `implementation` is `[impl, ...closure(impl)]`, unique and sorted. An `impl` that isn't a repo path is dropped (never requested, never read).
   - `galleries` is the gallery files of `name` plus their import closure, unique and sorted. The gallery globs are expanded once per `getGraph` call, not once per component: one `expandGlobs([...galleryGlobs(cfg.galleries, '*'), ...galleryGlobs(cfg.galleries, null)])` per platform, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. The shared files are those matching `galleryGlobs(cfg.galleries, null)`. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again). A gallery's closure lives in `galleries`, never in `implementation`, so Task 7's allowlist attribution (`ownedFiles`) never counts tokens a story or fixture uses.
-- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, and `p`'s shared gallery files.
-  - A component gallery file's closure joins that component's `galleries`. A shared gallery file's closure becomes global inputs touching `p`.
+- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, `p`'s shared gallery files, and for web the listed `next.config.*`, `tailwind.config.*` and `postcss.config.*` files.
+  - A component gallery file's closure joins that component's `galleries`. The closure of a shared gallery file or a web build config becomes global inputs touching `p`.
+  - Plans 4–6 adapters return a key for every requested file, and map a file that isn't script, style or markup (an image, a font, `.storybook/preview-head.html`) to `[]`, never `null` or a throw. The graph now passes whole gallery directories, and one such file mustn't make the platform unresolved.
   - A file with no key in the result has no imports (the adapter contract; Plans 4–6 adapters return a key for every file they're asked about).
   - It returns `null`, the platform has no ready adapter (unselected, or `prepareAdapters` failed), or the adapter is off-host (never called) → the platform is `unresolved`, `implementation` is `[impl]` and `galleries` is the gallery files alone.
   - **An unusable result** also makes the platform `unresolved`, with no error unit. That covers anything but a plain object (a `Map`, an array, a string, `undefined`), or a requested key whose value isn't an array of strings (a `Set`, a string, `null`, `[42]`). It also covers a requested key whose closure has an entry that isn't a repo path (`isRepoPath` false: absolute, `C:/…`, a `.` or `..` segment such as `src/./a.ts`, or a `\`). Such entries are never read. Reading the result as "no imports" would let a cached result outlive a change the closure should have listed. Keys nobody requested are ignored.
@@ -453,6 +466,7 @@ Graph rules (§7.1):
 - **`reachableInputs(p, S)`** is the globals touching `p` plus the spec, implementation and gallery files of `S` and of every transitive `builtFrom` child listing `p`, using a visited set. Sorted and unique.
 - **`componentDigest`** is `sha256(canonicalJson({ v: 1, inputs: [[file, await d(file)], …], tier, tools, compat }))` over `reachableInputs`.
 - **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]`, and every component's inputs on `p`.
+- **`CLOSURE_PLATFORMS`** is `['web']` in v1: the platforms whose adapters resolve import closures. On these, `unresolved` means this run lost the closure. Task 10 then keeps `<p>:spec` out of `complete`. On the others (ios and android in v1), `unresolved` is the normal state, and pruning proceeds. Plans 5 and 6 add their platform when their adapter's `dependencies()` gains closures.
 - Both **reject** for a platform in `unresolved` (`<p> is unresolved: …`) or not built here (`<p> is not built here`). An unresolved platform's inputs are unknown, so no digest can cover them, and its cache is never read or written (Task 11).
 - **`getGraph`** is memoised in a `WeakMap` keyed by the `Config` object, because `runCheck` and the core checks share one `Config` per run. Within a `Config`, entries are keyed by the sorted on-host platforms of `prepared`, so a `--platform` run's narrowed graph and the attestation check's full graph (Task 14) never share an entry. `runCheck` loads a fresh `Config` each run. Tests that change files between runs pass a fresh `Config` too.
 
@@ -506,7 +520,12 @@ Graph rules (§7.1):
 - `a requested key whose value is a Set, a string, null, [42] or contains null → unresolved with no error unit; a key nobody requested is ignored`. `A result that is undefined, an array, a string or a Map → unresolved`.
 - `componentDigest and platformDigest reject for an unresolved platform ('ios is unresolved') and for one not built here ('android is not built here')`.
 - `every reachable input of a component, when changed, affects that component on that platform` (selection and digest agree, cycles included).
-- `the gallery globs are walked once per platform per getGraph call, however many components there are`.
+- `the gallery globs are walked once per platform per getGraph call, however many components there are`; the shared gallery globs (`src/gallery/index.ts`, `.storybook/**`) are in exactly one `expandRepoGlobs` call.
+- `CLOSURE_PLATFORMS is ['web']`.
+- `.babelrc, .babelrc.json, .postcssrc, .postcssrc.json, .postcssrc.mjs and package.json at the root or in packageDir → every web component; src/package.json → {}`.
+- `tailwind.config.ts and next.config.mjs are passed to web's dependencies(); the preset in tailwind.config.ts's closure is a web global; a deleted postcss.config.mjs still classifies`.
+- `<packageDir>/public/** → every web component (an existing, new or deleted file); with packageDir 'site', site/public/logo.svg is a web global and a root public/ file affects nothing`.
+- `the kit walk lists no directory under .izzy-ds/ios/tools/.build, .izzy-ds/ios/IzzyDSTestKit/.build, .izzy-ds/android/.gradle or .izzy-ds/android/build (fs.promises.readdir is recorded), while .izzy-ds/ios/tools itself is walked`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -811,7 +830,7 @@ git commit -m "feat(check): rendered-result cache keyed by input digests"
 
 **Interfaces:**
 - Consumes:
-  - Tasks 2, 4, 5 and 8, including `selectedPlatforms`, `offHostUnit` and `SelectedCoreCheckContext` (Task 4).
+  - Tasks 2, 4, 5 and 8, including `selectedPlatforms`, `offHostUnit` and `SelectedCoreCheckContext` (Task 4), and `CLOSURE_PLATFORMS` (Task 5).
   - Plan 0 `homeLayout`, `loadConfig`, `ConfigError`, `policiesOf`, `loadRegistry`, `RegistryError`, `evaluate`, `isCI`, `isRepoPath`, `loadCompat`, `compareTools`, `coreChecks`, `adapters`, and `RunCheckOptions`, whose `scope` is a `CheckScope` and whose `platforms` is the selection (omitted = every configured platform, `[]` = core only).
 - Produces:
 
@@ -873,7 +892,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - Then `evaluate(results, policies of active scopes, f => (f as FingerprintedFinding).baselined, { ci: isCI(extras.env) })`. `evaluation.newFindings` and `observed` therefore hold the copies, with their `id`. `formatHuman` prints `skippedLocally` units as `CI-ONLY` lines (Task 12).
    - Active scopes: `core` when `freshness` or `spec` ran, every selected platform when the tier isn't `edit` and `source` or `rendered` ran, plus every scope that has a unit. A platform outside `opts.platforms` (when given) is never active, so it gets no synthetic `<p>:none`.
 9. **`complete`.** For active scopes and the `freshness`, `spec` and `source` stages: only when the tier isn't `edit`, there's at least one unit, and every unit is `pass` or `fail`.
-   - `<p>:spec` is never complete when `p` is in `graph.unresolved`. For a ready, on-host platform that means `dependencies()` returned `null` or an unusable result (Task 5), which leaves no error unit of its own. Its spec-stage findings were computed without the import closure (Task 7's `ownedFiles` falls back to the implementation file), so `--update-baseline` must not prune them.
+   - `<p>:spec` is never complete when `p` is in both `graph.unresolved` and `CLOSURE_PLATFORMS` (Task 5; `['web']` in v1). For such a ready, on-host platform, `dependencies()` returned `null` or an unusable result (Task 5), which leaves no error unit of its own. Its spec-stage findings were computed without the import closure (Task 7's `ownedFiles` falls back to the implementation file), so `--update-baseline` must not prune them. A platform outside `CLOSURE_PLATFORMS` is always unresolved in v1 (iOS and Android return `null` by design), and its spec stage stays prunable. Otherwise its baseline could never shrink.
 10. Unless `readOnly`, write the report to `LAST_REPORT_PATH` via `writeFileSafe`.
 
 - [ ] **Step 1: Write the failing tests** (stub adapters and stub core checks injected through `extras.deps`, with `coreChecks: []` unless a test names its stub checks, so the registered checks of Tasks 6 and 14 never run here; compat is a test object)
@@ -900,6 +919,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `invalid config rejects with ConfigError`. `An invalid baseline rejects with BaselineError`.
 - `dependencies() throwing → exactly one 'web:dependencies' error unit`.
 - `dependencies() returning null for web in a clean pr run → complete lacks 'web:spec' (and keeps 'web:source'), so --update-baseline leaves web's spec-stage entries alone`.
+- `ios dependencies() returning null (its v1 design) in a clean pr run on a web+ios repo → complete contains 'ios:spec', and --update-baseline prunes a stale ios spec-stage entry`.
 - `platforms ['ios'] on a web+ios repo → the web stub records no call at all, no result or evaluated unit has scope 'web' (no 'web:none'), ios source and rendered run, and the core checks receive selection { platforms: ['ios'], host }`.
 - `platforms [] → only the core checks run: no stub records a call, every result has scope 'core', and no '<p>:none' unit is evaluated`.
 - `platforms ['android'] on a web+ios repo → error unit 'android:platform'; exitCode 2`.
