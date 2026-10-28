@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Hooks, PlatformConfig as SdPlatformConfig } from 'style-dictionary/types';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/core/config.js';
 import type { GeneratedFile, ResolvedToken } from '../../src/core/seams.js';
+import { toHex, toSrgb } from '../../src/tokens/color.js';
 import { HarnessError, isUiToken, runStyleDictionary } from '../../src/tokens/style-dictionary.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
@@ -21,6 +22,9 @@ beforeAll(async () => {
   fixtureRoot = await copyFixture('basic');
   source = await loadTokenSource(fixtureRoot);
   tokens = source.set.permutations[0]!.tokens;
+});
+afterAll(() => {
+  fs.rmSync(fixtureRoot, { recursive: true, force: true });
 });
 afterEach(() => {
   process.chdir(cwd);
@@ -52,7 +56,7 @@ describe('runStyleDictionary', () => {
   });
 
   it('keeps aliases as references', async () => {
-    const files = await runStyleDictionary(tokens, base({ options: { outputReferences: true } , files: [{ destination: 'a.css', format: 'css/variables', options: { outputReferences: true } }] }));
+    const files = await runStyleDictionary(tokens, base({ files: [{ destination: 'a.css', format: 'css/variables', options: { outputReferences: true } }] }));
     expect(text(files[0]!)).toContain('--fx-color-text-default: var(--fx-palette-neutral-950);');
   });
 
@@ -93,7 +97,7 @@ describe('runStyleDictionary', () => {
     const platform = base({ files: [{ destination: 'a.txt', format: 'fx/one' }] });
     const files = await runStyleDictionary(tokens, platform, hooks);
     expect(text(files[0]!)).toBe('one\n');
-    await expect(runStyleDictionary(tokens, platform)).rejects.toThrow();
+    await expect(runStyleDictionary(tokens, platform)).rejects.toThrow(/Can't find format: fx\/one/);
   });
 
   it('refuses a destination that is not relative POSIX', async () => {
@@ -130,6 +134,164 @@ describe('runStyleDictionary', () => {
     const bad = new Map(tokens);
     bad.set('__proto__.x', { name: '__proto__.x', type: 'dimension', tier: 'semantic', value: { value: 1, unit: 'px' } });
     await expect(runStyleDictionary(bad, base())).rejects.toBeInstanceOf(HarnessError);
+  });
+});
+
+class CustomError extends Error {
+  override name = 'CustomError';
+}
+const tok = (name: string, over: Partial<ResolvedToken> = {}): ResolvedToken => ({
+  name,
+  type: 'dimension',
+  tier: 'semantic',
+  value: { value: 1, unit: 'px' },
+  ...over,
+});
+const only = (...ts: ResolvedToken[]) => new Map(ts.map((t) => [t.name, t]));
+
+describe('colour fidelity', () => {
+  // Test inputs: one colour per DTCG colour space, plus the cases where Style Dictionary's own colour library
+  // (colorjs 0.5.2) and ours (0.7.1) disagree: rec2020, out-of-gamut display-p3 with a hex fallback, 'none', alpha.
+  const colours: [string, Record<string, unknown>][] = [
+    ['srgb', { colorSpace: 'srgb', components: [0.2, 0.4, 0.6] }],
+    ['srgb-linear', { colorSpace: 'srgb-linear', components: [0.2, 0.4, 0.6] }],
+    ['hsl', { colorSpace: 'hsl', components: [210, 50, 40] }],
+    ['hwb', { colorSpace: 'hwb', components: [210, 20, 30] }],
+    ['lab', { colorSpace: 'lab', components: [50, 20, -30] }],
+    ['lch', { colorSpace: 'lch', components: [50, 40, 250] }],
+    ['oklab', { colorSpace: 'oklab', components: [0.6, 0.05, -0.1] }],
+    ['oklch', { colorSpace: 'oklch', components: [0.6, 0.15, 250] }],
+    ['display-p3', { colorSpace: 'display-p3', components: [0.3, 0.5, 0.7] }],
+    ['a98-rgb', { colorSpace: 'a98-rgb', components: [0.3, 0.5, 0.7] }],
+    ['prophoto-rgb', { colorSpace: 'prophoto-rgb', components: [0.3, 0.5, 0.7] }],
+    ['rec2020', { colorSpace: 'rec2020', components: [0.4, 0.5, 0.6] }],
+    ['xyz-d65', { colorSpace: 'xyz-d65', components: [0.2, 0.25, 0.3] }],
+    ['xyz-d50', { colorSpace: 'xyz-d50', components: [0.2, 0.25, 0.3] }],
+    ['p3 out of gamut with hex fallback', { colorSpace: 'display-p3', components: [0, 1, 0], hex: '#00ff00' }],
+    ['oklch out of gamut', { colorSpace: 'oklch', components: [0.8, 0.4, 150] }],
+    ['none component', { colorSpace: 'srgb', components: [0.5, 'none', 0.25] }],
+    ['hsl with none hue', { colorSpace: 'hsl', components: ['none', 0, 50] }],
+    ['alpha', { colorSpace: 'srgb', components: [0.1, 0.2, 0.3], alpha: 0.5 }],
+  ];
+  it.each(colours)('ships the checked colour for %s', async (_label, value) => {
+    const out = text(
+      (await runStyleDictionary(only(tok('color.probe', { type: 'color', value })), base({ files: [{ destination: 'c.css', format: 'css/variables' }] })))[0]!,
+    );
+    const rgb = toSrgb(value as never);
+    // Style Dictionary writes a translucent colour as rgba(); the numbers must still be the checked ones.
+    const expected =
+      rgb.alpha < 1
+        ? `rgba(${Math.round(rgb.r * 255)}, ${Math.round(rgb.g * 255)}, ${Math.round(rgb.b * 255)}, ${rgb.alpha})`
+        : toHex(rgb);
+    expect(out).toContain(`--fx-color-probe: ${expected};`);
+  });
+
+  it('also normalises colours inside composites', async () => {
+    const shadow = tok('shadow.probe', {
+      type: 'shadow',
+      value: { color: { colorSpace: 'rec2020', components: [0.4, 0.5, 0.6] }, offsetX: { value: 0, unit: 'px' }, offsetY: { value: 2, unit: 'px' }, blur: { value: 4, unit: 'px' }, spread: { value: 0, unit: 'px' } },
+    });
+    const out = text((await runStyleDictionary(only(shadow), base()))[0]!);
+    const c = toSrgb({ colorSpace: 'rec2020', components: [0.4, 0.5, 0.6] });
+    const got = /rgb\(([\d.]+)% ([\d.]+)% ([\d.]+)%\)/.exec(out)!.slice(1).map(Number);
+    [c.r, c.g, c.b].forEach((v, i) => expect(got[i]).toBeCloseTo(v * 100, 1));
+  });
+});
+
+describe('errors', () => {
+  it('HarnessError takes (message, options)', () => {
+    const cause = new Error('inner');
+    const err = new HarnessError('outer', { cause });
+    expect(err.name).toBe('HarnessError');
+    expect(err.cause).toBe(cause);
+  });
+
+  it.each([
+    ['a format', { formats: { 'fx/boom': () => { throw new CustomError('format boom'); } } }, 'fx/boom', undefined],
+    ['a filter', { filters: { 'fx/boom': () => { throw new CustomError('filter boom'); } } }, 'css/variables', 'fx/boom'],
+    ['a transform', { transforms: { 'fx/boom': { type: 'value', transform: () => { throw new CustomError('transform boom'); } } } }, 'css/variables', undefined],
+  ] as const)('keeps the class of an error thrown from %s', async (kind, hooks, format, filter) => {
+    const platform = base({
+      transforms: kind === 'a transform' ? ['fx/boom'] : undefined,
+      transformGroup: kind === 'a transform' ? undefined : 'css',
+      files: [{ destination: 'a.txt', format, ...(filter ? { filter } : {}) }],
+    } as never);
+    const err = await runStyleDictionary(tokens, platform, hooks as unknown as Hooks).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CustomError);
+  });
+
+  it('surfaces a message thrown by a hook transform', async () => {
+    const hooks = {
+      transforms: { 'fx/unit': { type: 'value', filter: (t: { path: string[] }) => t.path.join('.') === 'space.2', transform: () => { throw new Error('space.2: unsupported unit'); } } },
+    } as unknown as Hooks;
+    const platform = base({ transformGroup: undefined, transforms: ['attribute/cti', 'name/kebab', 'fx/unit'] } as never);
+    await expect(runStyleDictionary(tokens, platform, hooks)).rejects.toThrow('space.2: unsupported unit');
+  });
+
+  it('names the token of a broken reference', async () => {
+    const broken = only(tok('space.a', { aliasOf: 'space.missing' }));
+    const err = await runStyleDictionary(broken, base()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HarnessError);
+    expect((err as Error).message).toContain('space.a');
+    expect((err as Error).message).toContain('space.missing');
+  });
+
+  it('names the filtered-out tokens that are referenced', async () => {
+    const platform = base({ files: [{ destination: 'a.css', format: 'css/variables', filter: isUiToken, options: { outputReferences: true } }] });
+    const err = await runStyleDictionary(tokens, platform).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HarnessError);
+    expect((err as Error).message).toMatch(/filtered out token references/);
+    expect((err as Error).message).toContain('palette.neutral.950');
+  });
+
+  it('forces silent, erroring logs whatever the platform asks', async () => {
+    const platform = base({
+      log: { warnings: 'disabled', verbosity: 'verbose' },
+      files: [{ destination: 'a.css', format: 'css/variables', filter: isUiToken, options: { outputReferences: true } }],
+    });
+    await expect(runStyleDictionary(tokens, platform)).rejects.toThrow(/filtered out token references/);
+  });
+
+  it('refuses a nested run without deadlocking', async () => {
+    const hooks = {
+      formats: { 'fx/nested': async () => { await runStyleDictionary(tokens, base()); return 'x'; } },
+    } as unknown as Hooks;
+    const err = await runStyleDictionary(tokens, base({ files: [{ destination: 'a.txt', format: 'fx/nested' }] }), hooks).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HarnessError);
+    expect((err as Error).message).toContain('runStyleDictionary called from inside a run');
+  });
+
+  it('a failed run does not poison the next one', async () => {
+    const bad = base({ files: [{ destination: 'a.css', format: 'css/variables', filter: isUiToken, options: { outputReferences: true } }] });
+    await expect(runStyleDictionary(tokens, bad)).rejects.toThrow();
+    const files = await runStyleDictionary(tokens, base());
+    expect(text(files[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+});
+
+describe('output', () => {
+  it('does not depend on the order of the input map', async () => {
+    const reversed = new Map([...tokens].reverse());
+    expect(await runStyleDictionary(reversed, base())).toEqual(await runStyleDictionary(tokens, base()));
+  });
+
+  it('writes typography as a CSS font shorthand', async () => {
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-typography-body: 400 16px/1.5 system-ui, sans-serif;');
+  });
+
+  it('lets a caller hook replace the shorthand transform', async () => {
+    const hooks = {
+      transforms: { 'typography/css/shorthand': { type: 'value', transitive: true, filter: (t: { $type?: string }) => t.$type === 'typography', transform: () => 'REPLACED' } },
+    } as unknown as Hooks;
+    expect(text((await runStyleDictionary(tokens, base(), hooks))[0]!)).toContain('--fx-typography-body: REPLACED;');
+  });
+
+  // Plan 4 note: with warnings as errors, a file whose filter matches no tokens throws "No tokens for <dest>"
+  // unless emitEmptyFiles is set.
+  it('throws for a file whose filter matches nothing, unless emitEmptyFiles is set', async () => {
+    const none = (emit?: boolean) => base({ ...(emit ? { emitEmptyFiles: true } : {}), files: [{ destination: 'a.css', format: 'css/variables', filter: () => false }] });
+    await expect(runStyleDictionary(tokens, none())).rejects.toThrow(/No tokens for/);
+    await expect(runStyleDictionary(tokens, none(true))).resolves.toHaveLength(1);
   });
 });
 

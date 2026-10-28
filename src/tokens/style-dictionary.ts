@@ -5,16 +5,15 @@
 // Style Dictionary bundles a deepmerge with a known prototype-pollution advisory (GHSA-gcqx-w48m-w2h4, accepted in
 // docs/security/dependency-advisories.md) that token data can reach. So Style Dictionary only ever sees null-prototype
 // copies of the validated tokens, and an own `__proto__` key anywhere in the data is refused before it gets there.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import StyleDictionary from 'style-dictionary';
 import type { DesignTokens, Hooks, PlatformConfig as SdPlatformConfig, TransformedToken } from 'style-dictionary/types';
 import type { GeneratedFile, ResolvedToken } from '../core/seams.js';
+import { toSrgb, type DtcgColor } from './color.js';
 import { TOKEN_EXTENSION } from './dtcg.js';
 
 export class HarnessError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'HarnessError';
-  }
+  override name = 'HarnessError';
 }
 
 type Json = Record<string, unknown>;
@@ -28,6 +27,7 @@ function safeClone(v: unknown, where: string, depth = 0): unknown {
   if (depth > MAX_DEPTH) throw new HarnessError(`${where}: value nests deeper than ${MAX_DEPTH} levels`);
   if (Array.isArray(v)) return v.map((item) => safeClone(item, where, depth + 1));
   if (!isRecord(v)) return v;
+  if (typeof v.colorSpace === 'string' && Array.isArray(v.components)) return shippedColour(v, where);
   const out = Object.create(null) as Json;
   for (const key of Object.keys(v)) {
     if (key === '__proto__') throw new HarnessError(`${where}: a "__proto__" key is not allowed in token data`);
@@ -36,9 +36,33 @@ function safeClone(v: unknown, where: string, depth = 0): unknown {
   return out;
 }
 
+// Style Dictionary converts colours with its own colorjs copy (0.5.2), which can disagree with the colorjs (0.7.1) behind
+// the contrast check: other gamut mapping, 'none' components, the hex fallback. So every colour is replaced by the
+// checked sRGB colour before Style Dictionary sees it, and the colour that ships is the colour that was checked.
+function shippedColour(v: Json, where: string): Json {
+  if (Object.hasOwn(v, '__proto__')) throw new HarnessError(`${where}: a "__proto__" key is not allowed in token data`);
+  let rgb;
+  try {
+    rgb = toSrgb(v as unknown as DtcgColor);
+  } catch (err) {
+    throw new HarnessError(`${where}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+  const out = Object.create(null) as Json;
+  out.colorSpace = 'srgb';
+  out.components = [rgb.r, rgb.g, rgb.b];
+  if (rgb.alpha < 1) out.alpha = rgb.alpha;
+  return out;
+}
+
+const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+
 function buildTree(tokens: ReadonlyMap<string, ResolvedToken>): Json {
   const tree = Object.create(null) as Json;
-  for (const [name, token] of tokens) {
+  for (const name of [...tokens.keys()].sort(byCodePoint)) {
+    const token = tokens.get(name)!;
+    if (token.aliasOf !== undefined && !tokens.has(token.aliasOf)) {
+      throw new HarnessError(`token ${JSON.stringify(name)} aliases ${JSON.stringify(token.aliasOf)}, which is not in the token set`);
+    }
     const segments = name.split('.');
     if (segments.some((s) => s === '' || FORBIDDEN.has(s))) throw new HarnessError(`token name is not a plain path: ${JSON.stringify(name)}`);
     let node = tree;
@@ -104,8 +128,66 @@ function mergeHooks(base: Hooks, extra: Hooks | undefined): Hooks {
   return out as Hooks;
 }
 
-// Style Dictionary collects warnings in a process-wide store, so two runs at once could report each other's.
+// Errors thrown inside a hook can be swallowed or re-worded by Style Dictionary (transform errors become a counted
+// warning). Every function handed to it is wrapped to remember the first error, which is rethrown, class intact, when
+// the run fails.
+interface Capture {
+  first?: { error: unknown };
+}
+function guard<A extends unknown[], R>(capture: Capture, fn: (...args: A) => R): (...args: A) => R {
+  return (...args: A): R => {
+    try {
+      const out = fn(...args);
+      if (out instanceof Promise) {
+        return out.catch((error: unknown) => {
+          capture.first ??= { error };
+          throw error;
+        }) as R;
+      }
+      return out;
+    } catch (error) {
+      capture.first ??= { error };
+      throw error;
+    }
+  };
+}
+const guardEntry = (capture: Capture, entry: unknown, key: string): unknown => {
+  if (typeof entry === 'function') return guard(capture, entry as (...a: unknown[]) => unknown);
+  if (isRecord(entry) && typeof entry[key] === 'function') {
+    const fn = entry[key] as (...a: unknown[]) => unknown;
+    return { ...entry, [key]: guard(capture, fn) };
+  }
+  return entry;
+};
+function guardHooks(capture: Capture, hooks: Hooks): Hooks {
+  const out: Record<string, unknown> = { ...hooks };
+  const kinds: [keyof Hooks, string][] = [['formats', 'format'], ['filters', 'filter'], ['transforms', 'transform']];
+  for (const [kind, key] of kinds) {
+    const group = (hooks as Record<string, unknown>)[kind];
+    if (!isRecord(group)) continue;
+    const next: Json = {};
+    for (const name of Object.keys(group)) next[name] = guardEntry(capture, group[name], key);
+    out[kind] = next;
+  }
+  return out as Hooks;
+}
+function guardPlatform(capture: Capture, platform: SdPlatformConfig): SdPlatformConfig {
+  return {
+    ...platform,
+    log: { verbosity: 'silent', warnings: 'error' },
+    files: platform.files?.map((file) => ({
+      ...file,
+      ...(typeof file.filter === 'function' ? { filter: guard(capture, file.filter) } : {}),
+      ...(typeof file.format === 'function' ? { format: guard(capture, file.format) } : {}),
+    })),
+  };
+}
+
+// Style Dictionary collects warnings in a process-wide store, so two runs at once could report each other's. Runs are
+// queued, and a run started from inside a hook would wait for itself forever, so it is refused. The store has no
+// public reset; a failed run flushes it before throwing (StyleDictionary.js), and a test covers that.
 let queue: Promise<unknown> = Promise.resolve();
+const inRun = new AsyncLocalStorage<true>();
 
 /**
  * Formats one permutation's tokens with Style Dictionary, in memory. Style Dictionary warnings are errors, `actions`
@@ -116,9 +198,52 @@ export function runStyleDictionary(
   platform: SdPlatformConfig,
   hooks?: Hooks,
 ): Promise<GeneratedFile[]> {
-  const run = queue.then(() => format(tokens, platform, hooks));
+  if (inRun.getStore()) return Promise.reject(new HarnessError('runStyleDictionary called from inside a run'));
+  const run = queue.then(() => inRun.run(true, () => format(tokens, platform, hooks)));
   queue = run.catch(() => undefined);
   return run;
+}
+
+async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | undefined, capture: Capture, verbose: boolean) {
+  const guarded = guardPlatform(capture, platform);
+  if (verbose) guarded.log = { verbosity: 'verbose', warnings: 'warn' };
+  const sd = new StyleDictionary({
+    tokens: tree as DesignTokens,
+    usesDtcg: true,
+    log: verbose ? { verbosity: 'verbose', warnings: 'warn' } : { verbosity: 'silent', warnings: 'error' },
+    hooks: guardHooks(capture, mergeHooks(shorthandHooks(), hooks)),
+    platforms: { p: guarded },
+  });
+  return sd.formatPlatform('p');
+}
+
+const ANSI = /\u001b\[[0-9;]*m/g;
+// The line that says what went wrong: "While building a.css, <key>; ..." for a file warning, else the first line.
+function keyOf(message: string): string {
+  const lines = message.replace(ANSI, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const head = lines[0] ?? '';
+  if (head.startsWith('\u26a0')) return /, ([^;.]*)/.exec(lines[1] ?? '')?.[1] ?? head;
+  return head;
+}
+
+// The silent run's message says only "N tokens". The second run exists only to get Style Dictionary's detailed text
+// (the token names): verbose, warnings printed instead of thrown, all console output captured and never shown.
+async function explain(tree: Json, platform: SdPlatformConfig, hooks: Hooks | undefined, original: string): Promise<string> {
+  const key = keyOf(original);
+  const lines: string[] = [];
+  const saved = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  const grab = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
+  console.log = console.error = console.warn = console.info = grab;
+  let thrown = '';
+  try {
+    await sdRun(tree, platform, hooks, {}, true);
+  } catch (err) {
+    thrown = err instanceof Error ? err.message : String(err);
+  } finally {
+    Object.assign(console, saved);
+  }
+  const blocks = [...lines, thrown].map((b) => b.replace(ANSI, '').trim()).filter((b) => key !== '' && b.includes(key));
+  return blocks.length > 0 ? blocks.join('\n') : original.replace(ANSI, '').trim();
 }
 
 async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPlatformConfig, hooks?: Hooks): Promise<GeneratedFile[]> {
@@ -126,19 +251,15 @@ async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPl
   if (platform.buildPath !== undefined && platform.buildPath !== '') checkPath(platform.buildPath.replace(/\/$/, ''));
   for (const file of platform.files ?? []) checkPath(file.destination);
   const tree = buildTree(tokens);
+  const capture: Capture = {};
   let results: { output: unknown; destination: string | undefined }[];
   try {
-    const sd = new StyleDictionary({
-      tokens: tree as DesignTokens,
-      usesDtcg: true,
-      log: { verbosity: 'silent', warnings: 'error' },
-      hooks: mergeHooks(shorthandHooks(), hooks),
-      platforms: { p: platform },
-    });
-    results = await sd.formatPlatform('p');
+    results = await sdRun(tree, platform, hooks, capture, false);
   } catch (err) {
-    if (err instanceof HarnessError) throw err;
-    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
+    if (capture.first) throw capture.first.error;
+    if (err instanceof HarnessError || (err instanceof Error && err.constructor !== Error)) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new HarnessError(await explain(tree, platform, hooks, message), { cause: err });
   }
   return results.map(({ output, destination }) => {
     const filePath = checkPath(destination);
