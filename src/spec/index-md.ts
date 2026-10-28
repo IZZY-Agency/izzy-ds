@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { markdownInline } from '../core/escape.js';
+import { EscapeError, markdownInline } from '../core/escape.js';
 import { homeLayout } from '../core/layout.js';
 import type { Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
@@ -50,8 +50,9 @@ export function renderSpecIndex(specs: Spec[], specsDir: string): string {
       // a spec whose text can't be escaped (control characters, lone surrogates) is skipped; build never crashes on it
       try {
         return [row(s, specsDir)];
-      } catch {
-        return [];
+      } catch (err) {
+        if (err instanceof EscapeError) return [];
+        throw err;
       }
     }),
   ];
