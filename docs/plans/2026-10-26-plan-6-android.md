@@ -1465,6 +1465,10 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
 - `Color.<Named>` except `Transparent`/`Unspecified`, plus `FontWeight.<Named>` and `FontFamily.<Named>`.
   - The owner may be written bare or fully qualified in its own package: `androidx.compose.ui.graphics.Color`, `androidx.compose.ui.text.font.FontWeight`/`FontFamily`. An owner under any other qualifier (`other.Color.Red`) isn't one.
   - `<Owner>.Companion` reads as `<Owner>`, so `Color.Companion.Red` is flagged as `Color.Red`. `Companion` alone is never flagged.
+  - `android.graphics.Color` (ARGB ints) is a `Color` owner too. This applies when it's fully qualified, and to a bare `Color` in a file that imports `android.graphics.Color` without an alias.
+    - Its only neutral member is `TRANSPARENT` (ARGB 0, the zero ruling), so the standard `enableEdgeToEdge(SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT))` passes.
+    - Its other constants (`BLACK`, `WHITE`, `RED`, …) are raw colours and are flagged, `android.graphics.Color.BLACK` included.
+    - Without that import, a bare `Color` is Compose's, so `Color.TRANSPARENT` is flagged.
 - Non-zero numeric-literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring` and `snap`. Inside a `keyframes { }` lambda (the nearest enclosing lambda), a non-zero numeric literal assigned to `durationMillis` or `delayMillis`.
 - `.copy(…)` colour channels set to a non-zero numeric literal:
   - **Named** `alpha =`, `red =`, `green =` or `blue =`: flagged on any receiver, because these names are colour-specific.
@@ -1478,6 +1482,7 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
       - a parameter or property declared `: Color`, including `Color?` and `androidx.compose.ui.graphics.Color`;
       - a property delegated `by animateColorAsState(…)`;
       - a property initialised with one of these sources.
+    - An unlabelled `this.<name>` reads as `<name>`, so `this.accent.copy(0.5f)` on an `accent: Color` property is flagged. `this@Label.<name>` is not resolved.
 
     So `fun A(tint: Color) { tint.copy(0.5f) }` is flagged. Anything else isn't, for example `Offset.copy(4f)`, an `offset: Offset` parameter's `offset.copy(4f)`, or a name that also has a non-colour declaration in the file.
   - A token or runtime value passes: `copy(DsAlpha.disabled)`, `copy(alpha = DsAlpha.disabled)`.

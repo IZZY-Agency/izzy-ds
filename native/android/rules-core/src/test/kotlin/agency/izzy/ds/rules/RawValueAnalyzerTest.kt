@@ -241,6 +241,74 @@ class RawValueAnalyzerTest {
     }
 
     @Test
+    fun `flags positional copy channels on an unlabelled this property`() {
+        // test input
+        val code = """
+            class Badge(val accent: Color, val offset: Offset) {
+                fun faded() = this.accent.copy(0.5f)
+                fun moved() = this.offset.copy(4f)
+                fun labelled() = this@Badge.accent.copy(0.5f)
+            }
+        """.trimIndent()
+
+        assertEquals(listOf("0.5f"), flagged(code))
+    }
+
+    @Test
+    fun `allows the edge-to-edge activity's android graphics Color TRANSPARENT`() {
+        // test input
+        val code = """
+            package agency.example
+
+            import android.graphics.Color
+            import android.os.Bundle
+            import androidx.activity.ComponentActivity
+            import androidx.activity.SystemBarStyle
+            import androidx.activity.compose.setContent
+            import androidx.activity.enableEdgeToEdge
+
+            class MainActivity : ComponentActivity() {
+                override fun onCreate(savedInstanceState: Bundle?) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+                    )
+                    super.onCreate(savedInstanceState)
+                    setContent { App() }
+                }
+            }
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags every other android graphics Color constant`() {
+        // test input
+        val imported = """
+            import android.graphics.Color
+
+            val a = Color.BLACK
+            val b = Color.TRANSPARENT
+        """.trimIndent()
+        // test input
+        val qualified = """
+            val a = android.graphics.Color.BLACK
+            val b = android.graphics.Color.TRANSPARENT
+        """.trimIndent()
+        // test input: without the import, a bare Color is Compose's, which has no TRANSPARENT
+        val composeOnly = """
+            import android.graphics.Color as AndroidColor
+
+            val a = Color.TRANSPARENT
+        """.trimIndent()
+
+        assertEquals(listOf("Color.BLACK"), flagged(imported))
+        assertEquals(listOf("android.graphics.Color.BLACK"), flagged(qualified))
+        assertEquals(listOf("Color.TRANSPARENT"), flagged(composeOnly))
+    }
+
+    @Test
     fun `allows constructors that build a zero value`() {
         // test input
         val code = """

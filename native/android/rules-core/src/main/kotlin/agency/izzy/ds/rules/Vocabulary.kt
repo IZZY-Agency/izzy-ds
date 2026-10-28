@@ -34,12 +34,24 @@ val NAMED_VALUE_OWNERS = mapOf(
     "FontFamily" to emptySet(),
 )
 
-/** The package of each owner, so a fully qualified `androidx.compose.ui.graphics.Color.Red` is read as `Color.Red`. */
+/**
+ * The packages of each owner, so a fully qualified `androidx.compose.ui.graphics.Color.Red` is read as `Color.Red`.
+ * `android.graphics.Color` (ARGB ints) is a `Color` owner too: `android.graphics.Color.BLACK` is a raw colour.
+ */
 val VALUE_OWNER_PACKAGES = mapOf(
-    "Color" to "androidx.compose.ui.graphics",
-    "FontWeight" to "androidx.compose.ui.text.font",
-    "FontFamily" to "androidx.compose.ui.text.font",
+    "Color" to setOf("androidx.compose.ui.graphics", "android.graphics"),
+    "FontWeight" to setOf("androidx.compose.ui.text.font"),
+    "FontFamily" to setOf("androidx.compose.ui.text.font"),
 )
+
+/** `android.graphics.Color`: fully qualified, or imported without an alias, which makes a bare `Color` this one. */
+const val ANDROID_COLOR = "android.graphics.Color"
+
+/**
+ * `android.graphics.Color` members that are zero (ARGB 0) and so neutral, as in the standard
+ * `enableEdgeToEdge(SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT))`. Its other constants stay raw.
+ */
+val ANDROID_COLOR_NEUTRAL = setOf("TRANSPARENT")
 
 /** Factory functions on an owner that build a value from raw parts: `Color.hsv(…)`, `Color.hsl(…)`. */
 val RAW_VALUE_FACTORIES = mapOf("Color" to setOf("hsv", "hsl"))

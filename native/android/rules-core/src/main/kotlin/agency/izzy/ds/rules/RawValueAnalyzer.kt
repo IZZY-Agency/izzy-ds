@@ -31,10 +31,17 @@ object RawValueAnalyzer {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))
         }
         val colors by lazy { ColorSources(namedDeclarations(file)) }
+        val androidColorImported = file.importDirectives.any {
+            it.importedFqName?.asString() == ANDROID_COLOR && it.aliasName == null
+        }
 
         file.accept(object : CodeVisitor() {
             override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
-                if (isRawUnit(expression) || isNamedValue(expression) || isRawFactoryCall(expression)) flag(expression)
+                if (isRawUnit(expression) || isNamedValue(expression, androidColorImported) ||
+                    isRawFactoryCall(expression)
+                ) {
+                    flag(expression)
+                }
                 super.visitQualifiedExpression(expression)
             }
 
@@ -80,14 +87,18 @@ object RawValueAnalyzer {
 
     /**
      * `Color.Red`, `FontWeight.Bold`, `FontFamily.Monospace`: a named member of a design-value owner, also through
-     * `Companion` or the owner's fully qualified name. `Companion` itself is never a value.
+     * `Companion` or the owner's fully qualified name. `Companion` itself is never a value. `android.graphics.Color`
+     * (fully qualified, or a bare `Color` when the file imports it without an alias) has its own neutral members.
      */
-    private fun isNamedValue(expression: KtQualifiedExpression): Boolean {
+    private fun isNamedValue(expression: KtQualifiedExpression, androidColorImported: Boolean): Boolean {
         if (expression !is KtDotQualifiedExpression) return false
         val member = (expression.selectorExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return false
         if (member == COMPANION) return false
-        val owner = valueOwner(expression.receiverExpression) ?: return false
-        return member !in NAMED_VALUE_OWNERS.getValue(owner)
+        val receiver = expression.receiverExpression
+        val owner = valueOwner(receiver) ?: return false
+        val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION")
+        val android = name == ANDROID_COLOR || (owner == COLOR_OWNER && name == owner && androidColorImported)
+        return member !in (if (android) ANDROID_COLOR_NEUTRAL else NAMED_VALUE_OWNERS.getValue(owner))
     }
 
     /** `Color.hsv(…)`, `Color.hsl(…)`: a raw-value factory called on its owner. */
@@ -182,7 +193,7 @@ internal fun valueOwner(receiver: KtExpression?): String? {
     val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
     val owner = name.substringAfterLast('.')
     if (owner !in NAMED_VALUE_OWNERS) return null
-    return owner.takeIf { name == owner || name == "${VALUE_OWNER_PACKAGES[owner]}.$owner" }
+    return owner.takeIf { name == owner || VALUE_OWNER_PACKAGES[owner].orEmpty().any { name == "$it.$owner" } }
 }
 
 /** True when [call] is the selector of a qualified expression: `c.copy(…)`, not a bare `copy(…)`. */

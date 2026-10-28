@@ -8,6 +8,7 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.kotlin.psi.KtThisExpression
 
 /**
  * Decides from syntax alone whether an expression is a colour, for `DsRawValue`'s positional `copy(…)` rule.
@@ -17,21 +18,22 @@ import org.jetbrains.kotlin.psi.KtProperty
  * Colour sources: a `Color(…)` constructor or `Color.*` member (bare, through `Companion` or fully qualified); a
  * `Ds…Color.*` token; `MaterialTheme.colorScheme.*`; `LocalContentColor.current`; `<state>.value` of a
  * `State<Color>`; and a parameter or property declared `: Color` (`Color?`, fully qualified), delegated
- * `by animateColorAsState(…)`, or initialised with a colour source.
+ * `by animateColorAsState(…)`, or initialised with a colour source. An unlabelled `this.<name>` reads as `<name>`.
  */
 internal class ColorSources(private val declarations: Map<String, List<KtNamedDeclaration>>) {
-    fun isColor(expression: KtExpression?, visited: Set<String> = emptySet()): Boolean = when (expression) {
-        is KtCallExpression -> calleeName(expression) == COLOR_OWNER
-        is KtNameReferenceExpression -> everyDeclaration(expression, visited, ::isColorDeclaration)
-        is KtDotQualifiedExpression -> isQualifiedColor(expression, visited)
-        else -> false
-    }
+    fun isColor(expression: KtExpression?, visited: Set<String> = emptySet()): Boolean =
+        when (val target = withoutThis(expression)) {
+            is KtCallExpression -> calleeName(target) == COLOR_OWNER
+            is KtNameReferenceExpression -> everyDeclaration(target, visited, ::isColorDeclaration)
+            is KtDotQualifiedExpression -> isQualifiedColor(target, visited)
+            else -> false
+        }
 
     private fun isQualifiedColor(expression: KtDotQualifiedExpression, visited: Set<String>): Boolean {
         val receiver = expression.receiverExpression
         val selector = expression.selectorExpression
         if (selector is KtCallExpression && calleeName(selector) == COLOR_OWNER) {
-            return qualifiedName(receiver) == VALUE_OWNER_PACKAGES[COLOR_OWNER]
+            return qualifiedName(receiver) in VALUE_OWNER_PACKAGES[COLOR_OWNER].orEmpty()
         }
         if (valueOwner(receiver) == COLOR_OWNER) return true
         if (selector is KtNameReferenceExpression && selector.getReferencedName() == STATE_VALUE &&
@@ -46,10 +48,19 @@ internal class ColorSources(private val declarations: Map<String, List<KtNamedDe
     }
 
     /** A `State<Color>`: an `animateColorAsState(…)` call, or a name declared as one. */
-    private fun isColorState(expression: KtExpression?, visited: Set<String>): Boolean = when (expression) {
-        is KtCallExpression -> calleeName(expression) in COLOR_STATE_FACTORIES
-        is KtNameReferenceExpression -> everyDeclaration(expression, visited, ::isColorStateDeclaration)
-        else -> false
+    private fun isColorState(expression: KtExpression?, visited: Set<String>): Boolean =
+        when (val target = withoutThis(expression)) {
+            is KtCallExpression -> calleeName(target) in COLOR_STATE_FACTORIES
+            is KtNameReferenceExpression -> everyDeclaration(target, visited, ::isColorStateDeclaration)
+            else -> false
+        }
+
+    /** `this.accent` without a label reads as `accent`; anything else is returned as it is. */
+    private fun withoutThis(expression: KtExpression?): KtExpression? {
+        if (expression !is KtDotQualifiedExpression) return expression
+        val receiver = expression.receiverExpression as? KtThisExpression ?: return expression
+        if (receiver.getLabelName() != null) return expression
+        return expression.selectorExpression as? KtNameReferenceExpression ?: expression
     }
 
     private fun isColorDeclaration(declaration: KtNamedDeclaration, visited: Set<String>): Boolean = when {
