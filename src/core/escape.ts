@@ -324,11 +324,14 @@ function trimSpaceTab(s: string): string {
  * One line of inline Markdown. Each line break (`\r\n`, `\n`, `\r`) becomes one space; leading and trailing
  * spaces and tabs go, so the text can't open an indented code block or end in a hard break; every
  * `` \ ` * _ [ ] ( ) < > # | & ! ~ `` gets a backslash; and a leading `-`, `+` or `=`, or the `.` or `)` after
- * leading digits, gets one too, so the text can't start a list, a heading underline or a thematic break.
+ * leading digits, gets one too, so the text can't start a list, a heading underline or a thematic break. The bidi
+ * embedding and override controls (U+202A–U+202E), which can make the rendered text read differently from its
+ * source, become U+FFFD; the isolates (U+2066–U+2069) and the marks U+200E/U+200F stay, as right-to-left text
+ * needs them.
  */
 export function markdownInline(s: string): string {
   assertText(s, 'markdownInline');
-  return trimSpaceTab(s.replace(/\r\n|\r|\n/g, ' '))
+  return trimSpaceTab(s.replace(/\r\n|\r|\n/g, ' ').replace(/[\u202A-\u202E]/g, '\uFFFD'))
     .replace(MARKDOWN_SPECIAL, '\\$&')
     .replace(/^([-+=])/, '\\$1')
     .replace(/^(\d+)([.)])/, '$1\\$2');

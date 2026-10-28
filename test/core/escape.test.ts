@@ -344,6 +344,18 @@ describe('markdownInline', () => {
     expect(markdownInline('x\n- y\n---')).toBe('x - y ---');
   });
 
+  it('replaces bidi embeddings and overrides (U+202A–U+202E) with U+FFFD, and keeps isolates and marks', () => {
+    // test input: each embedding/override control between two letters
+    for (const cp of [0x202a, 0x202b, 0x202c, 0x202d, 0x202e]) {
+      expect(markdownInline(`a${String.fromCodePoint(cp)}b`), cp.toString(16)).toBe('a\uFFFDb');
+    }
+    // isolates (U+2066–U+2069) and the LRM/RLM marks are legitimate in right-to-left text
+    for (const cp of [0x2066, 0x2067, 0x2068, 0x2069, 0x200e, 0x200f]) {
+      const ch = String.fromCodePoint(cp);
+      expect(markdownInline(`a${ch}b`), cp.toString(16)).toBe(`a${ch}b`);
+    }
+  });
+
   it('leaves plain text alone', () => {
     expect(markdownInline('é ü 漢 🙂')).toBe('é ü 漢 🙂');
     expect(markdownInline('')).toBe('');
