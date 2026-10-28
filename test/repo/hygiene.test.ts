@@ -49,7 +49,9 @@ const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'open
 const WRITE_OPTIONS = ['flag', 'flags', 'mode', 'fs'];
 const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${isWrite(name) ? ': it writes' : ''}`;
 // The write scan. Threat model: it guards against accidental or careless writes by contributors, AI agents included:
-// code that reaches a write API by an ordinary or semi-ordinary route. It is not a sandbox against deliberately
+// code that reaches a write API by an ordinary or semi-ordinary route. What it covers: the fs modules, and the routes
+// listed below around them (loaders, node:module, process and its writing or loading members, the global object,
+// code-running modules, node:v8). Other built-ins are not scanned. It is not a sandbox against deliberately
 // obfuscated code (prototype-chain tricks, `eval` built from strings, `Function.prototype` gymnastics); review is the
 // control for that. Within that model it works by whitelist: what it can't prove read-only fails. It reads the syntax
 // tree (rolldown's oxc parser, ESTree output), so comments, strings and template literals can neither hide an fs use
@@ -72,9 +74,10 @@ const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${
 //   (LOADER_ALLOWLIST waives that one rule per file). Any use of a member named `require` or `_load` fails, and
 //   node:module gives only createRequire, isBuiltin and builtinModules;
 // - `process` (an import of node:process, or `P.default` on a namespace import) may appear only as
-//   `process.<identifier>`, never `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`; `globalThis` and `global`
+//   `process.<identifier>`, never `.binding`, `._linkedBinding`, `.dlopen`, `.mainModule` or `.report`; `globalThis` and `global`
 //   only as `<global>.<identifier>`, never `.process`, `.eval` or `.Function`;
-// - code as data fails: a `data:` or `blob:` specifier, `eval`, `Function`, vm, worker_threads and node:sqlite.
+// - code as data fails: a `data:` or `blob:` specifier, `eval`, `Function`, vm, worker_threads and node:sqlite; so does
+//   node:v8 (writeHeapSnapshot) and `process.report` (writeReport), which write files themselves.
 //   child_process isn't scanned: spawning belongs to Plan 2's runner and Plan 3's run allowlist;
 // - fs, process, require, global and globalThis are reserved: the scan matches them by name, not scope, so src/ may
 //   not declare them as locals, parameters or other names (fs only as an fs module, process only from node:process);
@@ -85,7 +88,9 @@ const PROCESS_MODULES = ['process', 'node:process'];
 // What code may take from node:module, and the process members that load native code or modules.
 const MODULE_OK = ['createRequire', 'isBuiltin', 'builtinModules'];
 const MODULE_REEXPORTS = ['isBuiltin', 'builtinModules']; // createRequire stays in the file that uses it
-const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule'];
+const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule', 'report']; // report.writeReport() writes a file
+// Built-ins outside fs that write files themselves (v8.writeHeapSnapshot); no plan uses them.
+const WRITING_MODULES = ['v8', 'node:v8'];
 // Modules that run code the scan can't see. child_process isn't scanned: spawning belongs to Plan 2's runner and
 // Plan 3's run allowlist.
 const CODE_MODULES = ['vm', 'node:vm', 'worker_threads', 'node:worker_threads', 'node:sqlite'];
@@ -476,6 +481,7 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     const spec = source && !erased ? specifierOf(source) : '';
     if (spec && (isDataUrl(spec) || (!bindsNothing && CODE_MODULES.includes(spec))))
       return fail(n, `loads ${JSON.stringify(spec)}, which runs code the scan can't see`);
+    if (spec && !bindsNothing && WRITING_MODULES.includes(spec)) return fail(n, `loads ${JSON.stringify(spec)}, which writes files`);
     if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
     // a member loader, called or taken: `module.require(…)`, `new Module().require(…)`, `const r = Module._load`
     if (n.type === 'MemberExpression' && MEMBER_LOADERS.includes(memberName(n))) // `.require` and `['require']` alike
@@ -500,7 +506,8 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       const at = placeOf(n);
       if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed))
         return fail(n, '`process` used other than as `process.<identifier>`');
-      if (PROCESS_DENY.includes(at.parent.property.name)) return fail(n, `\`process.${at.parent.property.name}\` loads code`);
+      if (PROCESS_DENY.includes(at.parent.property.name))
+        return fail(n, `\`process.${at.parent.property.name}\` ${at.parent.property.name === 'report' ? 'writes files' : 'loads code'}`);
     }
     // the global object only as `<global>.<identifier>`, and never `.process`, which the rule above can't see through
     if (n.type === 'Identifier' && (n.name === 'globalThis' || n.name === 'global') && isReference(n)) {
@@ -860,6 +867,15 @@ describe('repo hygiene', () => {
       "import fs from 'node:fs';\nfunction done() {}\nfs.readFileSync(p, done);", // readFileSync takes no callback
       "import { readFile } from 'node:fs';\nfunction done() {}\nconst done2 = 1;\nfunction f(done) { readFile(p, done); }",
       "import fs from 'node:fs';\nfs.realpath.native(p, { flag: 'w' });",
+      // A11: built-ins outside fs that write files
+      "process.report.writeReport('x');",
+      "import P from 'node:process';\nP.report.writeReport();",
+      "import v8 from 'node:v8';\nv8.writeHeapSnapshot();",
+      "import { writeHeapSnapshot } from 'v8';",
+      "await import('node:v8');",
+      "require('v8');",
+      "import V = require('node:v8');",
+      "export * from 'node:v8';",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -951,6 +967,7 @@ describe('repo hygiene', () => {
       "import { readFile } from 'node:fs';\nconst done = (err, d) => d;\nreadFile(p, 'utf8', done);\nreadFile(p, done);",
       "import fs from 'node:fs';\nfs.realpath.native(p, 'utf8', done);\nfunction done() {}",
       "import { realpath } from 'node:fs';\nrealpath.native(p, (e, r) => r);",
+      "import type { HeapInfo } from 'node:v8';",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
