@@ -1,0 +1,26 @@
+{
+  "$description": "Test input for izzy-ds tests. Not a real brand.",
+  "typography": {
+    "$type": "typography",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "body": {
+      "md": {
+        "$value": {
+          "fontFamily": "{font.family.body}",
+          "fontSize": "{font.size.3}",
+          "fontWeight": "{font.weight.regular}",
+          "letterSpacing": { "value": 0, "unit": "px" },
+          "lineHeight": "{font.line-height.body}"
+        }
+      }
+    }
+  },
+  "button": {
+    "$extensions": { "agency.izzy.ds": { "tier": "component" } },
+    "primary": {
+      "background": { "$type": "color", "$value": "{color.action.primary}" },
+      "focus-ring": { "$type": "color", "$value": "{color.action.primary}" },
+      "radius": { "$type": "dimension", "$value": "{radius.control}" }
+    }
+  }
+}
