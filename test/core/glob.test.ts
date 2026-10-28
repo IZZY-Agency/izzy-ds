@@ -107,6 +107,11 @@ describe('expandRepoGlobs', () => {
     expect(entered.filter((d) => d.split('/').includes('node_modules') || d === '.git' || d.startsWith('.git/'))).toEqual([]);
   });
 
+  it("leaves out the root's .git when it is a file, as in a git worktree", async () => {
+    files(['.git', '.env', 'src/.git']);
+    expect(await expandRepoGlobs(root, ['.git', '.*', '**/.git'])).toEqual(['.env', 'src/.git']);
+  });
+
   it('returns [] for a root that does not exist', async () => {
     expect(await expandRepoGlobs(path.join(tmp, 'missing'), ['**'])).toEqual([]);
   });

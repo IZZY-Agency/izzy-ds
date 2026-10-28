@@ -21,8 +21,9 @@ async function walk(root: string, dir: string, out: string[]): Promise<void> {
   }
   for (const e of entries) {
     const rel = dir === '' ? e.name : `${dir}/${e.name}`;
+    if (rel === '.git') continue; // the root's .git, a directory or (in a worktree) a file
     if (e.isDirectory()) {
-      if (e.name !== 'node_modules' && rel !== '.git') await walk(root, rel, out);
+      if (e.name !== 'node_modules') await walk(root, rel, out);
     } else if (e.isFile()) {
       out.push(rel); // a symlink is neither: never followed, never returned
     }
