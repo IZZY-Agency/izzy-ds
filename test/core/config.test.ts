@@ -186,6 +186,18 @@ describe('parseConfig', () => {
     expect(() => parseConfig(make('src/**/*.{ts,tsx}'))).not.toThrow();
   });
 
+  it.each(cases)('rejects a glob whose alternative or character class can leave the repo in %s', (field, make) => {
+    // an alternative that starts with '/' or a drive prefix, straight after '{', ',', '(' or '|'
+    for (const g of ['{/etc,src}/**', 'src/{a,/etc}/**', '+(/tmp|src)/x', '@(src|/tmp)/x', '{C:/x,src}/**', 'src/{a,c:x}/**'])
+      expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
+    // a character class that can match '.' in a segment that can match '..'
+    for (const g of ['[.][.]/*', '.[.]/*', '[.]./*', 'src/[.][.]/x', '[.]{.,x}/*'])
+      expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
+    // the same characters where they can't leave the repo
+    for (const g of ['src/{a,b}/**', '+(src|lib)/**/*.ts', 'src/[ab]*/x.ts', 'src/[.]x/*', '.[a-z]*/*', 'src/**/*.{css,scss,less}'])
+      expect(() => parseConfig(make(g)), g).not.toThrow();
+  });
+
   it("accepts '<component>' in galleries and rejects it in components and translations", () => {
     expect(() => parseConfig(web({ galleries: ['gallery/<component>.html'] }))).not.toThrow();
     expect(fieldOf(() => parseConfig(web({ components: ['<component>/**'] })))).toBe('platforms.web.components.0');

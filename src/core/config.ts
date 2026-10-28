@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
 import type { Gap, Level, Platform, Scope, ScopePolicy } from './types.js';
@@ -80,20 +81,37 @@ const bcp47 = z.string().refine(
   { message: 'must be a BCP 47 language tag' },
 );
 
-// A glob is repo-relative POSIX: no absolute form, no drive prefix, no '\', and no '..' anywhere: braces and
-// extglobs (`{..,src}/x`, `@(..)/x`) can make a '..' segment out of one that isn't a segment as written.
+// True when the glob segment `s` can match the name '..'. A pattern the matcher refuses counts as one that can.
+function canMatchDotDot(s: string): boolean {
+  try {
+    return path.posix.matchesGlob('..', s);
+  } catch {
+    return true;
+  }
+}
+
+// A glob is repo-relative POSIX. Defence in depth: Plan 2's expandGlobs never hands config globs to fs.glob (it walks
+// the repo and filters with path.posix.matchesGlob), but these forms would make fs.glob walk outside the repo:
+// - an absolute form, a drive prefix, '\', control characters;
+// - '..' anywhere: braces and extglobs (`{..,src}/x`, `@(..)/x`) can make a '..' segment out of one that isn't a
+//   segment as written;
+// - a '/' or a drive prefix straight after '{', ',', '(' or '|': an absolute alternative (`{/etc,src}/**`,
+//   `+(/tmp|src)/x`, `{C:/x,src}/**`);
+// - a character class in a segment that can match '..' (`[.][.]/*`): the class matches the '.'.
 function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (g === '' || g.startsWith('/') || /^[A-Za-z]:/.test(g) || g.includes('\\') || /[\u0000-\u001f\u007f]/.test(g)) return false;
   if (g.includes('..')) return false;
+  if (/[{,(|](?:\/|[A-Za-z]:)/.test(g)) return false;
+  if (g.split('/').some((s) => s.includes('[') && canMatchDotDot(s))) return false;
   return allowComponent || !g.includes('<component>');
 }
+const GLOB_RULES = 'no leading "/" or drive prefix, no "\\", no ".." anywhere, no alternative that starts with "/" or ' +
+  'a drive prefix, no character class in a segment that can match ".."';
 const globs = (allowComponent = false) =>
   z
     .array(
       z.string().refine((g) => isPosixGlob(g, allowComponent), {
-        message: allowComponent
-          ? 'must be a repo-relative POSIX glob (no leading "/", no ".." anywhere, no "\\")'
-          : 'must be a repo-relative POSIX glob (no leading "/", no ".." anywhere, no "\\", no "<component>")',
+        message: `must be a repo-relative POSIX glob (${GLOB_RULES}${allowComponent ? '' : ', no "<component>"'})`,
       }),
     )
     .default([]);
