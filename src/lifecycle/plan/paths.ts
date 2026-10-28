@@ -2,7 +2,7 @@
 // state paths with it, and ownership.ts (which imports both loaders) classifies with it.
 import path from 'node:path';
 import { UnsafePathError, isRepoPath } from '../../core/safe-fs.js';
-import { PLAN_DIFF_PATH, PLAN_PATH } from './types.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
@@ -28,29 +28,46 @@ export function backupPath(planId: string, p: string): string {
 // 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Defence in depth behind the two path classes.
 export const fold = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
 
+/** The PlanError for a directory where izzy-ds reads a file (its journal, manifest, registry or config). */
+export function directoryInTheWay(p: string): PlanError {
+  return new PlanError('invalid', `${p} is a directory, not a file; fix or delete ${p}, then plan again`);
+}
+
+// Windows' reserved device names. A segment naming one opens the device whatever extension follows (NUL.txt is NUL);
+// Windows drops trailing dots and spaces first, and the spaces before the extension.
+const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+function isDeviceName(segment: string): boolean {
+  const name = segment.replace(/[. ]+$/, '');
+  const dot = name.indexOf('.');
+  return DEVICE.test((dot === -1 ? name : name.slice(0, dot)).replace(/ +$/, ''));
+}
+
 // Kit-authored path segments: the portable POSIX filename characters, plus '[' and ']' for route parameters such as
 // Astro's [locale] and Next's [slug].
 const KIT_SEGMENT = /^[A-Za-z0-9._\-[\]]+$/;
 /**
  * A path the kit names itself: a manifest file key, a kit `create` target, the staging copy of a backup. Each segment
- * matches KIT_SEGMENT and doesn't end in '.' (Windows strips it), so no file system can alias it.
+ * matches KIT_SEGMENT, doesn't end in '.' (Windows strips it) and isn't a Windows device name, so no file system can
+ * alias it.
  */
 export function isKitAuthoredPath(p: string): boolean {
-  return isRepoPath(p) && p.split('/').every((s) => KIT_SEGMENT.test(s) && !s.endsWith('.'));
+  return isRepoPath(p) && p.split('/').every((s) => KIT_SEGMENT.test(s) && !s.endsWith('.') && !isDeviceName(s));
 }
 
 /**
  * A project path the kit edits: an integrate, managed-block or other edit target, a journal path, the backup key that
  * names it, the target of a project or generated `delete`. It passes Plan 0's isRepoPath, and no segment ends in '.'
- * or ' ', holds ':' (an NTFS stream), a '~<digits>' short name or a control character, is outside NFC, or has a
- * character whose full case fold isn't its lowercase ('ſ', 'ﬁ', 'ß', 'ẞ': names a folding volume would alias).
- * Spaces, '(', ')', '@' and other NFC Unicode are fine, so `app/(marketing)/layout.tsx` and `My App.xcodeproj` work.
+ * or ' ', holds ':' (an NTFS stream), a '~<digits>' short name, a control character or a default-ignorable character
+ * (HFS+ drops U+200C, U+FEFF and the like when it looks a name up, so `.g<U+200C>it` is `.git` there), is a Windows
+ * device name, is outside NFC, or has a character whose full case fold isn't its lowercase ('ſ', 'ﬁ', 'ß', 'ẞ': names
+ * a folding volume would alias). Spaces, '(', ')', '@' and other NFC Unicode are fine, so `app/(marketing)/layout.tsx`
+ * and `My App.xcodeproj` work.
  */
 export function isProjectEditPath(p: string): boolean {
   return (
     isRepoPath(p) &&
     p.split('/').every((s) => {
-      if (/[. ]$/.test(s) || s.includes(':') || /~\d+/.test(s) || /\p{Cc}/u.test(s)) return false;
+      if (/[. ]$/.test(s) || s.includes(':') || /~\d+/.test(s) || /[\p{Cc}\p{Default_Ignorable_Code_Point}]/u.test(s) || isDeviceName(s)) return false;
       const nfc = s.normalize('NFC');
       return s === nfc && fold(s) === nfc.toLowerCase();
     })

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isProjectEditPath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, directoryInTheWay, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -94,13 +94,14 @@ function validate(json: unknown): Journal {
   return parsed.data as Journal;
 }
 
-/** The journal, or `{ version: 1, entries: [], pending: null }` when absent; anything malformed is PlanError('invalid'). */
+/** The journal, or `{ version: 1, entries: [], pending: null }` when absent; anything malformed, or a directory in its place, is PlanError('invalid'). */
 export async function loadJournal(root: string): Promise<Journal> {
   let text: string;
   try {
     text = await readTextSafe(root, JOURNAL_PATH);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, entries: [], pending: null };
+    if ((e as NodeJS.ErrnoException).code === 'EISDIR') throw directoryInTheWay(JOURNAL_PATH);
     throw e;
   }
   let json: unknown;

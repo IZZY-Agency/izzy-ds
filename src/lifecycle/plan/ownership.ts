@@ -1,22 +1,27 @@
 // File ownership (spec §9.3): which class a path is in, and which plan steps each command may make on it. This is
 // the gate between a planner (or a hand-edited plan.json) and the user's files: finalizePlan and applyPlan (Task 3)
 // both check a plan's steps with assertPlanAllowed, so the two can never drift.
+import { Buffer } from 'node:buffer';
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
-import { RegistryError, loadRegistry } from '../../core/registry.js';
-import { UnsafePathError, isRepoPath, readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
+import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
+import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
-import { prettyJson } from '../json.js';
+import { prettyJson, readJsonSource, type JsonNode } from '../json.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { fold, inClassGlob, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
+import { directoryInTheWay, fold, inClassGlob, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
 
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership {
-  classify(path: string): PathClass;
+  // manifestKey: the path a manifest entry is looked up by, when it differs from the path classed (a step's spelled
+  // path, while its real path through a symlinked directory is classed)
+  classify(path: string, manifestKey?: string): PathClass;
   readonly role: Config['role']; // 'both' when there is no config
   readonly packageDir: string; // config.packageDir; '.' when there is no config
 }
@@ -85,17 +90,19 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
   return {
     role,
     packageDir: config?.packageDir ?? '.',
-    classify(p: string): PathClass {
+    classify(p: string, manifestKey: string = p): PathClass {
       if (!isRepoPath(p)) throw new UnsafePathError(p, `${JSON.stringify(p)} is not a repo-relative POSIX path`);
       if (isStatePath(p)) return 'state';
       if (roleFiles.has(fold(p))) return roleClass;
       if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
       if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
-      if (Object.hasOwn(manifest.files, p) && !isProtectedProjectPath(p)) return 'kit';
+      if (Object.hasOwn(manifest.files, manifestKey) && !isProtectedProjectPath(p) && !isProtectedProjectPath(manifestKey)) return 'kit';
       return 'project';
     },
   };
 }
+
+const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 // The config file's text, or null when there is none.
 async function configTextOnDisk(root: string): Promise<string | null> {
@@ -128,6 +135,7 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (code === 'EISDIR') throw directoryInTheWay(REGISTRY_PATH);
     if (e instanceof RegistryError && !homeOnDisk) return [];
     throw e;
   }
@@ -174,15 +182,39 @@ async function realRepoPath(root: string, p: string): Promise<string> {
   return dir === realRoot ? p.slice(slash + 1) : `${toRepoPath(realRoot, dir)}/${p.slice(slash + 1)}`;
 }
 
+// True when a directory on `p`'s path (not its leaf) is a symlink.
+async function symlinkOnPath(root: string, p: string): Promise<boolean> {
+  let dir = await resolveInside(root, '.');
+  for (const segment of p.split('/').slice(0, -1)) {
+    dir = path.join(dir, segment);
+    try {
+      if ((await lstat(dir)).isSymbolicLink()) return true;
+    } catch (e) {
+      if (isMissing(e)) return false;
+      throw e;
+    }
+  }
+  return false;
+}
+
 // The step's real path must permit it as well as its spelled path, so a symlinked directory can't reach .git,
-// node_modules or any other class the spelling hides.
-async function assertRealPathAllowed(root: string, command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal): Promise<void> {
-  if (step.kind === 'run') return;
-  const spelled = step.kind === 'set-platform-config' ? CONFIG_PATH : step.path;
-  if (!isRepoPath(spelled)) return; // assertAllowed has refused it already
-  const real = await realRepoPath(root, spelled);
+// node_modules or any other class the spelling hides. The class comes from the real path; journal and manifest
+// entries are still matched by the spelled path, the one init wrote through. A real path that is the spelled one on a
+// folding volume (an NFD-stored folder, another letter case) with no symlink on the way is the same file: no re-check.
+async function assertRealPathAllowed(
+  root: string,
+  command: LifecycleCommand,
+  step: Exclude<ApplyStep, { kind: 'run' }>,
+  own: Ownership,
+  journal: Journal,
+  spelled: string,
+  real: string,
+  current: string | undefined,
+): Promise<void> {
   if (real === spelled) return;
-  const why = `${spelled} resolves to ${real} through a symlinked directory`;
+  const linked = await symlinkOnPath(root, spelled);
+  if (!linked && fold(real) === fold(spelled)) return;
+  const why = `${spelled} resolves to ${real}${linked ? ' through a symlinked directory' : ' on disk'}`;
   if (step.kind === 'set-platform-config') {
     const cls = own.classify(real);
     if (cls === 'project') return;
@@ -190,30 +222,66 @@ async function assertRealPathAllowed(root: string, command: LifecycleCommand, st
     throw new OwnershipError(CONFIG_PATH, command, rule, `${command} may not set-platform-config ${escapeControls(CONFIG_PATH)}: ${escapeControls(why)}, a ${cls} path (rule ${rule})`);
   }
   try {
-    assertAllowed(command, { ...step, path: real }, own, journal);
+    checkStep(command, { ...step, path: real }, own, journal, spelled, current);
   } catch (e) {
     if (!(e instanceof OwnershipError)) throw e;
     throw new OwnershipError(spelled, command, e.rule, `${e.message}; ${escapeControls(why)}`);
   }
 }
 
+// The UTF-8 text of `p` on disk when its sha256 is `digest`; otherwise undefined.
+async function textWithDigest(root: string, p: string, digest: string): Promise<string | undefined> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBytesSafe(root, p);
+  } catch (e) {
+    if (isMissing(e)) return undefined;
+    throw e;
+  }
+  if (sha256(bytes) !== digest) return undefined;
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
+  return Buffer.from(text, 'utf8').equals(bytes) ? text : undefined;
+}
+
+// The text a step leaves at its path: null for none, undefined when the walk can't tell (a managed block).
+function textAfter(step: ApplyStep): string | null | undefined {
+  if (step.kind === 'create') return step.contents;
+  if (step.kind === 'integrate') return step.after === '' ? null : step.after;
+  if (step.kind === 'delete') return null;
+  return undefined;
+}
+
 /**
  * assertAllowed for each step in order, each classified with the config the steps before it leave (the disk's config
- * first), for its spelled path and for its real path through any symlinked directory. finalizePlan checks its kept
- * steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
+ * first), for its spelled path and for its real path through any symlinked directory. A `remove` delete of a hook
+ * host is also checked against the content it deletes: the disk's, or what an earlier step of the plan leaves there.
+ * finalizePlan checks its kept steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
  */
 export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal): Promise<void> {
   let config = await configTextOnDisk(root);
   let own: Ownership | null = null;
   let ownConfig: string | null = null;
+  // fold(real path) -> the text an earlier step leaves there. Folded, so two spellings of one file on a folding
+  // volume share an entry (on a case-sensitive one a false match only refuses).
+  const planned = new Map<string, string | null | undefined>();
   for (const step of steps) {
     if (own === null || config !== ownConfig) {
       own = await loadOwnership(root, config ?? '');
       ownConfig = config;
     }
-    assertAllowed(command, step, own, journal);
-    await assertRealPathAllowed(root, command, step, own, journal);
+    const spelled = step.kind === 'run' ? null : step.kind === 'set-platform-config' ? CONFIG_PATH : step.path;
+    // a path that isn't a project-edit path is refused by the spelled check before anything is resolved
+    const real = spelled !== null && isProjectEditPath(spelled) ? await realRepoPath(root, spelled) : null;
+    let current: string | undefined;
+    if (command === 'remove' && step.kind === 'delete' && real !== null && (isHookHost(step.path) || isHookHost(real))) {
+      const key = fold(real);
+      const earlier = planned.get(key);
+      current = !planned.has(key) ? await textWithDigest(root, step.path, step.digest) : typeof earlier === 'string' && sha256(earlier) === step.digest ? earlier : undefined;
+    }
+    checkStep(command, step, own, journal, spelled ?? '', current);
+    if (step.kind !== 'run' && spelled !== null && real !== null) await assertRealPathAllowed(root, command, step, own, journal, spelled, real, current);
     config = configAfter(step, config);
+    if (real !== null) planned.set(fold(real), textAfter(step));
   }
 }
 
@@ -293,11 +361,13 @@ function renderLike(value: unknown, original: string): string {
  * `text` with a journal edit's reversal applied, or null when it no longer applies (Tasks 2 and 16):
  * - `json-unset` removes the key at `pointer` while it still deep-equals `value`;
  * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches. Its marker must be IZZY_HOOK_MARKER.
- * The result keeps the file's indent, line endings and final newline, and is always a strict subtraction of `text`.
+ * The result keeps the file's indent, line endings and final newline, and is always a strict subtraction of `text`:
+ * a file with a duplicate key, or one the re-rendering would change (a number spelled `1.0`, an integer-like key
+ * before others), gives null.
  */
 export function applyReversal(text: string, r: Reversal): string | null {
-  const parsed = parseJson(text);
-  if (!parsed) return null;
+  if (!readJsonSource(text).ok) return null; // not JSON, a duplicate key, or nested too deep
+  const parsed = { value: JSON.parse(text) as unknown };
   if (r.kind === 'json-hook-strip') {
     if (r.marker !== IZZY_HOOK_MARKER) return null;
     const { value, changed } = stripIzzyHooks(parsed.value);
@@ -357,25 +427,70 @@ function isSubsequence<T>(xs: readonly T[], ys: readonly T[], match: (x: T, y: T
   return true;
 }
 
-// Every member of `a` is in `b`: object keys with subset values, array elements as an ordered subsequence of subset
-// elements, anything else equal.
-function jsonSubset(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a)) return Array.isArray(b) && isSubsequence(a, b, jsonSubset);
-  if (isObject(a)) return isObject(b) && Object.keys(a).every((k) => Object.hasOwn(b, k) && jsonSubset(a[k], b[k]));
-  return !Array.isArray(b) && !isObject(b) && prettyJson(a) === prettyJson(b);
+// Every member of `a` is in `b`, as written: object members in the same relative order (by key) with subset values,
+// array elements as an ordered subsequence of subset elements, numbers spelled the same, other values equal.
+function sourceSubset(a: JsonNode, b: JsonNode): boolean {
+  switch (a.kind) {
+    case 'object': {
+      if (b.kind !== 'object') return false;
+      let j = 0;
+      for (const [key, value] of a.members) {
+        while (j < b.members.length && b.members[j]![0] !== key) j++; // keys are unique on both sides
+        if (j === b.members.length || !sourceSubset(value, b.members[j]![1])) return false;
+        j++;
+      }
+      return true;
+    }
+    case 'array':
+      return b.kind === 'array' && isSubsequence(a.items, b.items, sourceSubset);
+    case 'number':
+      return b.kind === 'number' && a.lexeme === b.lexeme;
+    case 'string':
+      return b.kind === 'string' && a.value === b.value;
+    case 'literal':
+      return b.kind === 'literal' && a.value === b.value;
+  }
 }
 
 /**
- * True when going from `after` back to `before` only removes content: every structural member of `before` is in
- * `after` when both are JSON, and otherwise every line of `before` is in `after`, in order. An empty `before` (the
- * file was absent) is always one. A reversal never adds content (Task 16 plans only these).
+ * True when going from `after` back to `before` only removes content. When both are JSON, every member of `before`
+ * is in `after` as written there: in the same order at every depth, with each number spelled the same. When neither
+ * is, every line of `before` is in `after`, in order. Only one side JSON (whatever the file's name), a duplicate key
+ * on either side, or nesting too deep is never one. An empty `before` (the file was absent) always is. A reversal
+ * never adds content (Task 16 plans only these).
  */
 export function isStrictSubtraction(before: string, after: string): boolean {
   if (before === '') return true;
-  const a = parseJson(before);
-  const b = parseJson(after);
-  if (a && b) return jsonSubset(a.value, b.value);
-  return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
+  const a = readJsonSource(before);
+  const b = readJsonSource(after);
+  const isText = (r: ReturnType<typeof readJsonSource>) => !r.ok && r.reason === 'not-json';
+  if (isText(a) && isText(b)) return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
+  if (!a.ok || !b.ok) return false;
+  return sourceSubset(a.tree, b.tree);
+}
+
+const HOOK_STRIP: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER };
+// Agent config files izzy-ds never writes: impeccable's installer writes the first two (Task 4's table), nothing
+// writes the MCP files. `remove` never edits them.
+const UNOWNED_AGENT_CONFIGS: readonly string[] = ['.claude/settings.local.json', '.cursor/hooks.json', '.mcp.json', '.cursor/mcp.json'];
+const HOOK_HOST_NAMES = new Set(HOOK_HOSTS.map(fold));
+const UNOWNED_NAMES = new Set(UNOWNED_AGENT_CONFIGS.map(fold));
+// Letter case is ignored: on a folding volume `.Claude/Settings.json` is the hook host, and these checks only refuse.
+const isHookHost = (p: string): boolean => HOOK_HOST_NAMES.has(fold(p));
+
+// True when stripping izzy-ds's hook entries from `text` leaves an empty JSON object.
+function stripLeavesNothing(text: string): boolean {
+  const stripped = applyReversal(text, HOOK_STRIP);
+  const read = stripped === null ? null : readJsonSource(stripped);
+  return read !== null && read.ok && read.tree.kind === 'object' && read.tree.members.length === 0;
+}
+
+/**
+ * True when `p` is one of the HOOK_HOSTS (letter case ignored) and stripping izzy-ds's hook entries from `text`
+ * leaves an empty JSON object: everything in it is izzy-ds's, so `remove` may delete it (finalizePlan).
+ */
+export function isIzzyOnlyHookHost(p: string, text: string): boolean {
+  return isHookHost(p) && stripLeavesNothing(text);
 }
 
 // Whether `step` undoes a journal edit: 'ok', 'adds' when its only match is an exact inverse that would add content,
@@ -401,6 +516,7 @@ function integrateRefusal(
   step: { path: string; before: string; after: string },
   own: Ownership,
   journal: Journal,
+  spelled: string,
 ): [string, string] | null {
   switch (command) {
     case 'init':
@@ -421,7 +537,7 @@ function integrateRefusal(
         ? null
         : ['migrate-schema', `migrate edits only schema-bearing files (${SCHEMA_BEARING.join(', ')})`];
     case 'remove': {
-      const undo = journalUndo(step, journal);
+      const undo = journalUndo({ ...step, path: spelled }, journal); // the journal names the path init wrote through
       if (undo === 'ok') return null;
       if (undo === 'adds') return ['remove-adds-content', JOURNAL_ADDS_CONTENT];
       return ['remove-journal', "remove only undoes a journaled edit: its exact inverse, or its reversal applied to the file's content"];
@@ -437,9 +553,33 @@ function refuse(command: LifecycleCommand, step: ApplyStep, rule: string, why: s
 
 /**
  * Throws OwnershipError unless `command` may make `step` (spec §9.3's mutation table). The error names the command,
- * the step kind, the path and the rule.
+ * the step kind, the path and the rule. A `remove` delete of a hook host also needs the content it deletes, which
+ * only assertPlanAllowed reads, so assertAllowed alone refuses it (rule `remove-hook-host`).
  */
 export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal): void {
+  checkStep(command, step, own, journal, step.kind === 'run' ? '' : step.kind === 'set-platform-config' ? CONFIG_PATH : step.path, undefined);
+}
+
+const STRIP_ONLY = "remove changes a hook host only by stripping izzy-ds's own hook entries (json-hook-strip)";
+
+// [rule, why] when `remove` may not make this step on an agent config file, else null. On a HOOK_HOSTS file (by
+// spelled or real path) remove may only strip izzy-ds's own hook entries (an integrate, checked after the journal
+// rule), or delete the file when a journal entry lists it as created and the strip leaves nothing; the other agent
+// config files it never edits. Anything else could switch a hook on: dropping `disableAllHooks`, a matcher or
+// `permissions.deny` only deletes content, yet makes a hook run.
+function agentConfigRefusal(step: Exclude<ApplyStep, { kind: 'run' | 'set-platform-config' }>, journal: Journal, spelled: string, current: string | undefined): [string, string] | null {
+  const paths = [step.path, spelled];
+  if (paths.some((p) => UNOWNED_NAMES.has(fold(p)))) return ['remove-hook-host', `remove never edits ${UNOWNED_AGENT_CONFIGS.join(', ')}: izzy-ds doesn't write them`];
+  if (!paths.some(isHookHost) || step.kind === 'integrate') return null;
+  if (step.kind !== 'delete') return ['remove-hook-host', STRIP_ONLY];
+  if (!journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return ['remove-hook-host', 'remove deletes a hook host only when a journal entry lists it as created'];
+  if (current === undefined || !stripLeavesNothing(current)) return ['remove-hook-host', "remove deletes a hook host only when stripping izzy-ds's hook entries from its content leaves nothing"];
+  return null;
+}
+
+// assertAllowed for `step`, whose path may be the real path of `spelled`: the class comes from step.path, journal
+// and manifest entries are matched by `spelled`. `current` is the content a remove delete of a hook host deletes.
+function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal, spelled: string, current: string | undefined): void {
   const setup = command === 'init' || command === 'adopt';
   if (step.kind === 'run') {
     if (command === 'migrate') {
@@ -462,9 +602,13 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
   if (step.kind === 'create' && step.owner === 'kit' && !isKitAuthoredPath(step.path)) {
     refuse(command, step, 'repo-path', "a kit file needs a kit-authored path (ASCII letters, digits, '.', '_', '-', '[' and ']', no segment ending in '.')");
   }
-  const cls = own.classify(step.path);
+  const cls = own.classify(step.path, spelled);
   if (cls === 'state') refuse(command, step, 'state', 'izzy-ds state files are never plan steps');
   if (cls === 'build-only') refuse(command, step, 'build-only', 'only izzy-ds build writes this file');
+  if (command === 'remove') {
+    const refusal = agentConfigRefusal(step, journal, spelled, current);
+    if (refusal) refuse(command, step, refusal[0], refusal[1]);
+  }
   // sync's generated files: the mirror under .izzy-ds/home/ and a consumer's root copies
   const mirrored = step.path.startsWith(`${HOME_DIR}/`) || (own.role === 'consumer' && CONSUMER_ROOT_COPIES.includes(step.path));
 
@@ -480,8 +624,12 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
     }
     case 'integrate': {
       if (cls !== 'project') refuse(command, step, 'integrate-class', `integration edits go only into project files, and this one is ${cls}`);
-      const refusal = integrateRefusal(command, step, own, journal);
+      const refusal = integrateRefusal(command, step, own, journal, spelled);
       if (refusal) refuse(command, step, refusal[0], refusal[1]);
+      // a hook host's one remove edit, once the journal rule allows it: the json-hook-strip result
+      if (command === 'remove' && (isHookHost(step.path) || isHookHost(spelled)) && applyReversal(step.before, HOOK_STRIP) !== step.after) {
+        refuse(command, step, 'remove-hook-host', STRIP_ONLY);
+      }
       return;
     }
     case 'managed-block': {
@@ -506,7 +654,7 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
         if (command === 'sync' && mirrored && fold(step.path) !== fold(HOME_ARTIFACT)) return;
         refuse(command, step, 'generated-delete', `only sync deletes generated files: its mirror under ${HOME_DIR}/ (never ${HOME_ARTIFACT}) and a consumer's root copies`);
       }
-      if (command === 'remove' && journal.entries.some((e) => e.created.some((c) => c.path === step.path))) return;
+      if (command === 'remove' && journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return;
       refuse(command, step, 'project-delete', 'only remove deletes a project file, and only one a journal entry lists as created');
     }
   }

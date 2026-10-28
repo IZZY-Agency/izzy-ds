@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
-import { DIGEST_PATTERN, MANIFEST_PATH, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, MANIFEST_PATH, directoryInTheWay, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { PlanError } from './types.js';
 
 export { MANIFEST_PATH } from './paths.js';
@@ -53,13 +53,14 @@ function validate(json: unknown): KitManifest {
   return parsed.data as KitManifest;
 }
 
-/** The manifest, or `{ version: 1, kit: '', files: {}, blocks: {} }` when absent; anything malformed is PlanError('invalid'). */
+/** The manifest, or `{ version: 1, kit: '', files: {}, blocks: {} }` when absent; anything malformed, or a directory in its place, is PlanError('invalid'). */
 export async function loadManifest(root: string): Promise<KitManifest> {
   let text: string;
   try {
     text = await readTextSafe(root, MANIFEST_PATH);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, kit: '', files: {}, blocks: {} };
+    if ((e as NodeJS.ErrnoException).code === 'EISDIR') throw directoryInTheWay(MANIFEST_PATH);
     throw e;
   }
   let json: unknown;

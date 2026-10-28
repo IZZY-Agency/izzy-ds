@@ -45,3 +45,103 @@ export function findPoisonedKey(value: unknown, at: string[] = []): string | nul
   }
   return null;
 }
+
+/**
+ * A JSON value as its text spells it: object members in source order (Object.keys would move integer-like keys
+ * first), numbers as their source lexeme (`1.0`, `1e400` and a long integer stay distinct; JSON.parse's reviver
+ * `context.source` gives the same text), strings decoded.
+ */
+export type JsonNode =
+  | { kind: 'object'; members: [string, JsonNode][] }
+  | { kind: 'array'; items: JsonNode[] }
+  | { kind: 'number'; lexeme: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'literal'; value: boolean | null };
+
+// Deeper than any settings or package file; a deeper one is refused rather than walked.
+const MAX_JSON_DEPTH = 256;
+
+class UnreadableJson extends Error {
+  constructor(readonly reason: 'duplicate-key' | 'too-deep') {
+    super(reason);
+  }
+}
+
+/**
+ * `text` read as written. `not-json` when JSON.parse refuses it; `duplicate-key` when an object repeats a key
+ * (JSON.parse keeps the last copy, other parsers the first, so two readers can see different documents);
+ * `too-deep` past MAX_JSON_DEPTH levels.
+ */
+export function readJsonSource(text: string): { ok: true; tree: JsonNode } | { ok: false; reason: 'not-json' | 'duplicate-key' | 'too-deep' } {
+  try {
+    JSON.parse(text);
+  } catch {
+    return { ok: false, reason: 'not-json' };
+  }
+  // The text is valid JSON from here on, so the scan only has to find where each token ends.
+  let i = 0;
+  const space = () => {
+    while (i < text.length && ' \t\n\r'.includes(text[i]!)) i++;
+  };
+  const string = (): string => {
+    const start = i++;
+    while (text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(start, i)) as string;
+  };
+  const value = (depth: number): JsonNode => {
+    if (depth > MAX_JSON_DEPTH) throw new UnreadableJson('too-deep');
+    space();
+    const c = text[i];
+    if (c === '{') {
+      i++;
+      space();
+      const members: [string, JsonNode][] = [];
+      const seen = new Set<string>();
+      if (text[i] === '}') {
+        i++;
+        return { kind: 'object', members };
+      }
+      for (;;) {
+        space();
+        const key = string();
+        if (seen.has(key)) throw new UnreadableJson('duplicate-key');
+        seen.add(key);
+        space();
+        i++; // ':'
+        members.push([key, value(depth + 1)]);
+        space();
+        if (text[i++] === '}') return { kind: 'object', members }; // else ','
+      }
+    }
+    if (c === '[') {
+      i++;
+      space();
+      const items: JsonNode[] = [];
+      if (text[i] === ']') {
+        i++;
+        return { kind: 'array', items };
+      }
+      for (;;) {
+        items.push(value(depth + 1));
+        space();
+        if (text[i++] === ']') return { kind: 'array', items }; // else ','
+      }
+    }
+    if (c === '"') return { kind: 'string', value: string() };
+    if (c === 't' || c === 'f' || c === 'n') {
+      const word = c === 't' ? 'true' : c === 'f' ? 'false' : 'null';
+      i += word.length;
+      return { kind: 'literal', value: word === 'null' ? null : word === 'true' };
+    }
+    const start = i;
+    while (i < text.length && '-+.eE0123456789'.includes(text[i]!)) i++;
+    return { kind: 'number', lexeme: text.slice(start, i) };
+  };
+  try {
+    return { ok: true, tree: value(0) };
+  } catch (e) {
+    if (e instanceof UnreadableJson) return { ok: false, reason: e.reason };
+    throw e;
+  }
+}

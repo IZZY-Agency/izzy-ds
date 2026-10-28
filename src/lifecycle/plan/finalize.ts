@@ -13,8 +13,8 @@ import { cliCommand, kitVersion } from '../package.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, loadOwnership, type Ownership } from './ownership.js';
-import { isProjectEditPath } from './paths.js';
+import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, loadOwnership, type Ownership } from './ownership.js';
+import { directoryInTheWay, isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
@@ -277,7 +277,9 @@ async function buildPlan(
           conflict(step.path, 'modified since izzy-ds wrote it');
           break;
         }
-        if (cls === 'project' && text.trim() !== '') {
+        // a project file izzy-ds created and nobody has written to since: only whitespace, or for a hook host only
+        // izzy-ds's own hook entries (assertPlanAllowed checks the journal lists it as created)
+        if (cls === 'project' && text.trim() !== '' && !isIzzyOnlyHookHost(step.path, text)) {
           conflict(step.path, "holds content izzy-ds didn't write; kept");
           break;
         }
@@ -296,6 +298,7 @@ async function buildPlan(
       await loadRegistry(root);
     } catch (e) {
       if (e instanceof RegistryError) conflicts.push({ path: REGISTRY_PATH, reason: FOREIGN_REGISTRY });
+      else if (isDirectory(e)) throw directoryInTheWay(REGISTRY_PATH);
       else if (!isMissing(e)) throw e;
     }
   }

@@ -1,4 +1,5 @@
-import { symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
@@ -6,9 +7,9 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
-import { saveJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
-import { blockKey, saveManifest } from '../../src/lifecycle/plan/manifest.js';
-import { OwnershipError } from '../../src/lifecycle/plan/ownership.js';
+import { JOURNAL_PATH, loadJournal, saveJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
+import { MANIFEST_PATH, blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { IZZY_HOOK_MARKER, OwnershipError, applyReversal } from '../../src/lifecycle/plan/ownership.js';
 import { planDigest } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { testConfig } from '../support/fixtures.js';
@@ -446,5 +447,153 @@ describe('finalizePlan', () => {
     expect(plan.hooks).toEqual([]);
     expect(plan.packageManager).toBe('npm');
     expect(plan.packageDir).toBe('web');
+  });
+});
+
+describe('round 4: finalizePlan', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  // True when this volume looks names up ignoring letter case / Unicode normalisation (APFS and NTFS defaults).
+  async function folds(stored: string, spelled: string): Promise<boolean> {
+    await writeRepoFile(root, `probe/${stored}`, 'x');
+    const hit = existsSync(path.join(root, 'probe', spelled));
+    await rm(path.join(root, 'probe'), { recursive: true });
+    return hit;
+  }
+  const STRIP = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER } as const;
+  // The izzy-ds Claude Code hook group from Plan 3 Task 5 (a test input).
+  const IZZY_GROUP = {
+    matcher: 'Edit|Write',
+    hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/node_modules/izzy-ds/dist/cli/index.js', 'hook', '--agent', 'claude-code', '--source', 'project'] }],
+  };
+  const hookFile = (extra: Record<string, unknown> = {}) => JSON.stringify({ ...extra, hooks: { PostToolUse: [IZZY_GROUP] } }, null, 2) + '\n';
+
+  it('R5: keeps a delete of a kit-created hook host that only holds izzy-ds hooks, and lists any other as a conflict', async () => {
+    const izzyOnly = hookFile();
+    const withTeam = hookFile({ permissions: { allow: ['Bash(ls)'] } });
+    await writeRepoFile(root, '.claude/settings.json', izzyOnly);
+    await writeRepoFile(root, '.codex/hooks.json', withTeam);
+    await saveJournal(root, {
+      version: 1,
+      entries: [journalEntry({ created: [{ path: '.claude/settings.json', digest: sha256(izzyOnly) }, { path: '.codex/hooks.json', digest: sha256(withTeam) }] })],
+      pending: null,
+    });
+    const plan = await finalizePlan(
+      root,
+      draft('remove', [
+        { kind: 'delete', path: '.claude/settings.json', digest: sha256(izzyOnly), description: 'd' },
+        { kind: 'delete', path: '.codex/hooks.json', digest: sha256(withTeam), description: 'd' },
+      ]),
+    );
+    expect(plan.steps.map((s) => (s.kind === 'run' ? '' : s.kind === 'set-platform-config' ? '' : s.path))).toEqual(['.claude/settings.json']);
+    expect(plan.conflicts).toEqual([{ path: '.codex/hooks.json', reason: "holds content izzy-ds didn't write; kept" }]);
+    expect(applyReversal(withTeam, STRIP)).toBe(JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }, null, 2) + '\n');
+  });
+
+  it('R8: names the path when the journal, the manifest or dist/registry.json is a directory', async () => {
+    const expectNamed = (err: unknown, p: string) => {
+      expect(err, p).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code, p).toBe('invalid');
+      expect((err as PlanError).message, p).toContain(`${p} is a directory, not a file`);
+    };
+    for (const p of [JOURNAL_PATH, MANIFEST_PATH]) {
+      await writeRepoFile(root, `${p}/inner.json`, '{}');
+      expectNamed(await finalizePlan(root, draft('init', [])).catch((e: unknown) => e), p);
+      expectNamed(await (p === JOURNAL_PATH ? loadJournal(root) : loadManifest(root)).catch((e: unknown) => e), p);
+      await rm(path.join(root, p), { recursive: true });
+    }
+    await writeRepoFile(root, 'dist/registry.json/inner.json', '{}');
+    // a home init: only the plan creates the config
+    expectNamed(await finalizePlan(root, draft('init', [{ kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' }])).catch((e: unknown) => e), 'dist/registry.json');
+    // a both config already on disk
+    await writeRepoFile(root, CONFIG_PATH, configText());
+    expectNamed(await finalizePlan(root, draft('update', [])).catch((e: unknown) => e), 'dist/registry.json');
+  });
+
+  it('B1: a folder stored as NFD, with steps spelled in NFC, finalises normally', async (ctx) => {
+    if (!(await folds('Café', 'Café'))) ctx.skip(); // a volume that tells NFC and NFD apart has two folders
+    await writeRepoFile(root, 'Café/notes.md', '# Notes\n');
+    const plan = await finalizePlan(
+      root,
+      draft('init', [
+        { kind: 'create', path: 'Café/new.md', contents: '# New\n', owner: 'project' },
+        { kind: 'create', path: 'Café/notes.md', contents: '# Other\n', owner: 'project' },
+      ]),
+    );
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.conflicts).toEqual([{ path: 'Café/notes.md', reason: 'exists and differs; not overwritten' }]);
+  });
+
+  it('B1: a letter-case variant of the kit skill folder lets update replace and delete its files', async (ctx) => {
+    if (!(await folds('Abc', 'aBC'))) ctx.skip(); // a case-sensitive volume has two folders
+    await writeRepoFile(root, '.Claude/skills/izzy-ds/SKILL.md', '# skill\n');
+    await writeRepoFile(root, '.Claude/skills/izzy-ds/old.md', '# old\n');
+    await saveManifest(root, {
+      version: 1,
+      kit: '0.0.0',
+      files: {
+        '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('# skill\n'), source: 'skills/izzy-ds/SKILL.md' },
+        '.claude/skills/izzy-ds/old.md': { digest: sha256('# old\n'), source: null },
+      },
+      blocks: {},
+    });
+    const plan = await finalizePlan(
+      root,
+      draft('update', [
+        { kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: '# skill v2\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' },
+        { kind: 'delete', path: '.claude/skills/izzy-ds/old.md', digest: sha256('# old\n'), description: 'd' },
+      ]),
+    );
+    expect(plan.steps).toHaveLength(2);
+    expect(plan.conflicts).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('B1: names a symlink only when one is on the path', async () => {
+    await writeRepoFile(root, '.git/info/exclude', '\n');
+    await symlink('.git', path.join(root, 'docs-cache'));
+    await saveJournal(root, { version: 1, entries: [journalEntry({ created: [{ path: 'docs-cache/info/exclude', digest: sha256('\n') }] })], pending: null });
+    const err = await finalizePlan(root, draft('remove', [{ kind: 'delete', path: 'docs-cache/info/exclude', digest: sha256('\n'), description: 'd' }])).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OwnershipError);
+    expect((err as OwnershipError).message).toContain('docs-cache/info/exclude resolves to .git/info/exclude through a symlinked directory');
+  });
+
+  it.skipIf(process.platform === 'win32')('B1: still re-checks a symlink whose target differs from it only in letter case', async (ctx) => {
+    if (await folds('Abc', 'aBC')) ctx.skip(); // only a case-sensitive volume can hold specs -> SPECS
+    await writeRepoFile(root, 'SPECS/notes.md', '# Notes\n');
+    await symlink('SPECS', path.join(root, 'specs'));
+    // the spelled path is schema-bearing; the real one, SPECS/notes.md, is not
+    const err = await finalizePlan(root, draft('migrate', [{ kind: 'integrate', path: 'specs/notes.md', before: '# Notes\n', after: '# Notes v2\n', description: 'd' }])).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(OwnershipError);
+    expect((err as OwnershipError).rule).toBe('migrate-schema');
+    expect((err as OwnershipError).message).toContain('through a symlinked directory');
+  });
+
+  it.skipIf(process.platform === 'win32')('B2: remove undoes kit work under a legitimate symlinked folder', async () => {
+    const xBefore = '{\n  "name": "app"\n}\n';
+    const xAfter = '{\n  "name": "app",\n  "izzy": true\n}\n';
+    await writeRepoFile(root, 'packages/app/notes.md', '\n');
+    await writeRepoFile(root, 'packages/app/x.json', xAfter);
+    await symlink('packages/app', path.join(root, 'app'));
+    await saveJournal(root, {
+      version: 1,
+      entries: [journalEntry({ created: [{ path: 'app/notes.md', digest: sha256('\n') }], edits: [{ path: 'app/x.json', before: xBefore, after: xAfter, description: 'd' }] })],
+      pending: null,
+    });
+    const plan = await finalizePlan(
+      root,
+      draft('remove', [
+        { kind: 'delete', path: 'app/notes.md', digest: sha256('\n'), description: 'd' },
+        { kind: 'integrate', path: 'app/x.json', before: xAfter, after: xBefore, description: 'undo' },
+      ]),
+    );
+    expect(plan.steps).toHaveLength(2);
+    expect(plan.conflicts).toEqual([]);
   });
 });
