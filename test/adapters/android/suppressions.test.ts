@@ -148,6 +148,14 @@ describe('findKotlinSuppressions', () => {
 
 describe('findXmlSuppressions', () => {
   const xml = (src: string, ids = base) => findXmlSuppressions('app/res/layout/a.xml', src, ids);
+  it('reads a tools:ignore value split over lines', () => {
+    const found = xml('<TextView tools:ignore="UnusedResources,\n    HardcodedText" />');
+    expect(found.map((f) => f.line)).toEqual([1]);
+  });
+  it('takes a reason from the line above only when that comment stands alone', () => {
+    const found = xml('<View /> <!-- izzy-ds: not mine -->\n<TextView tools:ignore="HardcodedText" />');
+    expect(found[0]!.suppression).toEqual({ marker: 'tools:ignore="HardcodedText"' });
+  });
   it('reports tools:ignore with a reason on the line above', () => {
     const found = xml('<LinearLayout>\n  <!-- izzy-ds: decorative label -->\n  <TextView tools:ignore="HardcodedText" />\n</LinearLayout>');
     expect(found).toHaveLength(1);

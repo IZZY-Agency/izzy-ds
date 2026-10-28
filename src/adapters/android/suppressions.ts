@@ -134,19 +134,20 @@ export function findKotlinSuppressions(file: string, src: string, ids: Suppressi
 
 export function findXmlSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
   const lines = src.split('\n');
+  // A reason on the marker's own line, or in a comment that stands alone on the line above (as for Kotlin).
   const reasonFor = (line: number): string | undefined => {
-    for (const l of [line, line - 1]) {
-      const m = XML_REASON.exec(lines[l - 1] ?? '');
-      if (m) return clean(m[1]);
-    }
-    return undefined;
+    const same = XML_REASON.exec(lines[line - 1] ?? '');
+    if (same) return clean(same[1]);
+    const above = lines[line - 2] ?? '';
+    const m = XML_REASON.exec(above);
+    return m && above.trim() === m[0] ? clean(m[1]) : undefined;
   };
   const lineOf = (offset: number): number => src.slice(0, offset).split('\n').length;
   const found: { index: number; finding: Finding }[] = [];
 
   // tools:ignore is read from outside comments only
   const masked = src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '));
-  for (const m of masked.matchAll(/tools:ignore\s*=\s*(["'])(.*?)\1/g)) {
+  for (const m of masked.matchAll(/tools:ignore\s*=\s*(["'])([\s\S]*?)\1/g)) {
     const hits = matching(m[2]!.split(/[,\s]+/).filter(Boolean), ids);
     if (hits.length === 0) continue;
     const marker = src.slice(m.index, m.index + m[0].length);
