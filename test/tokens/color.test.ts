@@ -11,8 +11,26 @@ describe('contrastRatio', () => {
     expect(contrastRatio(hex('#767676'), hex('#ffffff'))).toBeCloseTo(4.542224959605253, 10);
     expect(contrastRatio(hex('#777777'), hex('#ffffff'))).toBeCloseTo(4.478089453577214, 10);
   });
-  it('composites a translucent fg over the bg', () => {
-    expect(contrastRatio({ r: 0, g: 0, b: 0, alpha: 0.5 }, hex('#ffffff'))).toBeCloseTo(3.976653024912438, 10);
+  it('composites a translucent fg over the bg, taking the worse 8-bit rounding of the blend', () => {
+    // Black at 0.5 on white blends to 127.5/255; a renderer stores 127 or 128, and 128 (#808080) is the worse.
+    expect(contrastRatio({ r: 0, g: 0, b: 0, alpha: 0.5 }, hex('#ffffff'))).toBeCloseTo(
+      contrastRatio(hex('#808080'), hex('#ffffff')),
+      10,
+    );
+  });
+  it('fails a translucent pair whose exact blend passes but a shipped 8-bit blend does not', () => {
+    // Test input: rgb(1 1 1 / 137/255) on white blends to 119.53/255. Unrounded it is 4.5076:1; stored as 120 (#787878)
+    // it is 4.4781:1, so a browser may show a pair below AA. The worse rounding decides.
+    const fg = { r: 1 / 255, g: 1 / 255, b: 1 / 255, alpha: 137 / 255 };
+    expect(contrastRatio(fg, hex('#ffffff'))).toBeLessThan(4.5);
+  });
+  it('a translucent blend that lands on an 8-bit level is measured at that level', () => {
+    // Test input: white at 51/255 over #000000 blends to exactly 51/255 (#333333), up to float noise.
+    const fg = { r: 1, g: 1, b: 1, alpha: 51 / 255 };
+    expect(contrastRatio(fg, hex('#000000'))).toBeCloseTo(contrastRatio(hex('#333333'), hex('#000000')), 10);
+  });
+  it('an opaque fg is measured as it is (no rounding to widen)', () => {
+    expect(contrastRatio(hex('#767676'), hex('#ffffff'))).toBeCloseTo(4.542224959605253, 10);
   });
   it('never rounds up: 4.478 stays below 4.5', () => {
     expect(contrastRatio(hex('#777777'), hex('#ffffff'))).toBeLessThan(4.5);

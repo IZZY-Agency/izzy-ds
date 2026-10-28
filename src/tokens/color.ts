@@ -98,8 +98,22 @@ export function composite(fg: Srgb, bg: Srgb): Srgb {
 
 const toLib = (s: Srgb): Color => new Color('srgb', [s.r, s.g, s.b], 1);
 
-/** WCAG 2.x ratio of fg composited over an opaque bg, unrounded. A bg with alpha below 1 is the caller's to refuse (Task 12). */
+/**
+ * WCAG 2.x ratio of fg composited over an opaque bg, unrounded. A bg with alpha below 1 is the caller's to refuse (Task 12).
+ * A translucent fg's blend lands between two 8-bit levels, and a renderer stores one of them; luminance is monotonic in
+ * every channel, so the worse of the all-floor and all-ceil blends is the worst any rounding can ship.
+ */
 export function contrastRatio(fg: Srgb, bg: Srgb): number {
   const opaqueBg: Srgb = { ...bg, alpha: 1 };
-  return toLib(composite(fg, opaqueBg)).contrast(toLib(opaqueBg), 'WCAG21');
+  const ratio = (s: Srgb): number => toLib(s).contrast(toLib(opaqueBg), 'WCAG21');
+  const blend = composite(fg, opaqueBg);
+  if (fg.alpha >= 1) return ratio(blend);
+  // A blend already on a level (within float noise) stays there rather than being pushed one level the worse way.
+  const level = (v: number): number => {
+    const x = v * 255;
+    return Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : x;
+  };
+  const snap = (round: (n: number) => number) => (v: number) => round(level(v)) / 255;
+  const each = (f: (v: number) => number): Srgb => ({ r: f(blend.r), g: f(blend.g), b: f(blend.b), alpha: 1 });
+  return Math.min(ratio(each(snap(Math.floor))), ratio(each(snap(Math.ceil))));
 }
