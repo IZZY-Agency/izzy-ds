@@ -12,6 +12,11 @@ import SwiftSyntax
 ///   members, then members of the type a chain's prefix names. Where none of those applies, every
 ///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
 ///   unrelated raw declaration of the same name can flag a use.
+/// - Calls resolve owner-first (L2): a method called on a value or type declared in `contextFiles` is judged by
+///   that type's function; a bare call inside a type by the type's own methods, then by globals, then by every
+///   function of the name. A method on a value of an external or unknown type is runtime unless an argument is
+///   raw (L3). Nested types are keyed by qualified name and looked up as Swift does: in the current type and
+///   its context superclasses, then along the enclosing types, then at top level (L4).
 /// - A global is preferred over a member inherited through a protocol extension: lookup through conformances
 ///   isn't modelled (H6).
 /// - A hand-written dynamic colour provider (`UIColor { traits in … }`) is flagged even when built from tokens:

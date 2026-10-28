@@ -29,6 +29,17 @@ enum SyntheticInputs {
         return ["Doubling.swift": source]
     }
 
+    /// `count` views that each declare a helper of the same name (`spacing()`) and pad with it, so a by-name
+    /// lookup of every helper at every use was quadratic (L1).
+    static func sharedHelpers(_ count: Int) -> [String: String] {
+        var source = "// test input: generated views with shared helper names (row L1)\nimport SwiftUI\n"
+        for index in 0..<count {
+            source += "struct Helper\(index): View { let compact: Bool; func spacing() -> CGFloat { compact ? DS.Space.inlineMd : 0 }; "
+            source += "var body: some View { Text(\"h\").padding(spacing()) } }\n"
+        }
+        return ["Helpers.swift": source]
+    }
+
     /// A synthetic app of `views` screens spread evenly over `files` files. Each screen forwards its `gap`,
     /// `tint` and `title` to the next and uses only tokens, so the run has no findings (J9).
     static func app(views: Int, files: Int) -> [String: String] {

@@ -111,7 +111,7 @@ private final class UseRuleVisitor: SyntaxVisitor {
         let values = assignedValues(assigned)
         if let target = assignedName(elements[0]), target.count > 5, target.hasSuffix("Color") {
             let allowed = rules.implicitMembersAllowed(forParameter: "UIColor") ?? []
-            values.filter { acceptance.isRawImplicitMember($0, allowed: allowed) }.forEach(report)
+            values.filter { acceptance.isRawImplicitMember($0, allowed: allowed, types: ["UIColor"]) }.forEach(report)
         }
         var reportedByF2 = false
         if let resolution = context.names.resolve(elements[0], rawTypes: rules.rawTypes), !resolution.candidates.isEmpty,
@@ -253,11 +253,13 @@ private final class FlowCollector: SyntaxVisitor {
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
         guard elements.count >= 3, isAssignment(elements[1]) else { return .visitChildren }
+        // Only the assigned value's branches are seeded, never a ternary's condition (K6, L5).
+        let values = ternaryValues(Array(elements[2...]))
         if rules.assignmentCategory(forTarget: elements[0]) != nil {
-            seeds += elements[2...]
+            seeds += values
         }
         if let targets = names.resolve(elements[0], rawTypes: rules.rawTypes)?.candidates, !targets.isEmpty {
-            edges.append((Array(elements[2...]), targets.map(\.id), []))
+            edges.append((values, targets.map(\.id), []))
         }
         return .visitChildren
     }
@@ -297,7 +299,8 @@ private final class FlowCollector: SyntaxVisitor {
                 // `EnvironmentValues.k { self[Key.self] }` reaches `Key.defaultValue` (H1).
                 if declaration.owner == "EnvironmentValues" {
                     for key in values.flatMap(selfTypeReferences) {
-                        names.members(of: key, named: "defaultValue").forEach { markDeclaration($0.id) }
+                        let type = names.resolveType(key, lexical: []) ?? key
+                        names.members(of: type, named: "defaultValue").forEach { markDeclaration($0.id) }
                     }
                 }
             }
@@ -360,6 +363,13 @@ private func selfTypeReferences(_ expr: ExprSyntax) -> [String] {
     return finder.types
 }
 
+/// The value parts of an unfolded operator sequence: a ternary's `then` branch and, recursively, the rest after
+/// it; the whole sequence when there is no ternary. A ternary's condition is never a value (K6, L5).
+func ternaryValues(_ elements: [ExprSyntax]) -> [ExprSyntax] {
+    guard let index = elements.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) else { return elements }
+    return [elements[index].cast(UnresolvedTernaryExprSyntax.self).thenExpression] + ternaryValues(Array(elements[(index + 1)...]))
+}
+
 /// The name chains in an expression to mark: each maximal chain within it (`gap`, `self.theme.spacing`,
 /// `proxy.size.width`), and the root name of a longer chain, since the value is derived from it (`gaps` in
 /// `gaps.first`, `radii` in `radii.map { … }`). A chain is never extended above the expression itself.
@@ -396,12 +406,7 @@ private final class NameChainFinder: SyntaxVisitor {
     }
 
     private func walkValues(_ elements: [ExprSyntax]) {
-        guard let index = elements.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) else {
-            elements.forEach { walk($0) }
-            return
-        }
-        walk(elements[index].cast(UnresolvedTernaryExprSyntax.self).thenExpression)
-        walkValues(Array(elements[(index + 1)...]))
+        ternaryValues(elements).forEach { walk($0) }
     }
 
     override func visit(_ node: TernaryExprSyntax) -> SyntaxVisitorContinueKind {
@@ -579,6 +584,8 @@ private final class RawColorVisitor: SyntaxVisitor {
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
         guard let member = rawStaticMember(node, of: colorTypes),
               !context.rules.colorContext.literals.contains(member) else { return .visitChildren }
+        // `Color.status(on)` calling a context helper whose results are accepted colours (L6).
+        if context.acceptance.isAcceptedHelperCall(node) { return .visitChildren }
         return report(node)
     }
 

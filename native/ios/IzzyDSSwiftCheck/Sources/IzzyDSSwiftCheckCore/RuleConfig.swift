@@ -89,7 +89,22 @@ struct ValueContext {
     let acceptsZero: Bool
     /// A length, size, radius or duration position, where a call with an accepted result is accepted (K4).
     var numeric: Bool = false
+    /// The types an implicit member in this position is looked up on, so `.cardTitle(compact:)` in a font
+    /// position is judged by `static func cardTitle` in `extension Font` (L6).
+    var implicitOwners: Set<String> = []
 }
+
+/// The types an implicit member in a category's position is looked up on (L6): `.foregroundStyle(.status(on))`
+/// on `ShapeStyle`, `.font(.cardTitle(…))` on `Font`, `.padding(.gap(c))` on `CGFloat`.
+private let implicitOwnersByCategory: [Category: Set<String>] = [
+    .spacing: ["CGFloat", "Double", "EdgeInsets"],
+    .size: ["CGFloat", "Double"],
+    .radius: ["CGFloat", "Double"],
+    .motion: ["Double", "TimeInterval", "Animation"],
+    .typography: ["Font", "UIFont"],
+    .color: ["Color", "UIColor", "ShapeStyle"],
+    .shadow: ["Color", "UIColor", "CGFloat"],
+]
 
 /// `rules.json`, loaded, validated and indexed by callee name.
 struct Rules {
@@ -177,20 +192,24 @@ struct Rules {
     func context(for category: Category) -> ValueContext {
         ValueContext(key: category.rawValue, literals: literals[category] ?? [], skipsShapeRoots: category == .color,
                      acceptsInsets: category == .spacing, acceptsZero: category != .color,
-                     numeric: [.spacing, .size, .radius, .motion].contains(category))
+                     numeric: [.spacing, .size, .radius, .motion].contains(category),
+                     implicitOwners: implicitOwnersByCategory[category] ?? [])
     }
 
     /// A declaration of a colour type takes `nil` and the colour-value literals (F6). Any other declaration
     /// takes every category's literals: its annotated type already rules out the others.
     func declarationContext(type: String?) -> ValueContext {
+        // The declared type is where an implicit member is looked up (L6), so it is part of the key.
+        let owners: Set<String> = type.map { [$0] } ?? []
         if type == "Color" || type == "UIColor" {
-            return ValueContext(key: "declaration:color", literals: colorValueLiterals.union(["nil"]), skipsShapeRoots: false,
-                                acceptsInsets: false, acceptsZero: false)
+            return ValueContext(key: "declaration:color:\(type ?? "")", literals: colorValueLiterals.union(["nil"]), skipsShapeRoots: false,
+                                acceptsInsets: false, acceptsZero: false, implicitOwners: owners)
         }
         let acceptsInsets = type == nil || type == "EdgeInsets"
         let numeric = ["CGFloat", "Double", "Float"].contains(type ?? "")
-        return ValueContext(key: "declaration:\(acceptsInsets):\(numeric)", literals: declarationLiterals, skipsShapeRoots: false,
-                            acceptsInsets: acceptsInsets, acceptsZero: true, numeric: numeric)
+        return ValueContext(key: "declaration:\(acceptsInsets):\(numeric):\(type ?? "")", literals: declarationLiterals,
+                            skipsShapeRoots: false, acceptsInsets: acceptsInsets, acceptsZero: true, numeric: numeric,
+                            implicitOwners: owners)
     }
 
     /// The implicit members a parameter or property of `type` may take, or nil when implicit members of that

@@ -30,6 +30,8 @@ struct Declaration {
     let inferredType: String?
     /// `k` for `@Environment(\.k)`: the binding has the type of `EnvironmentValues.k` (J2).
     let environmentKey: String?
+    /// The qualified names of the types around the declaration, innermost first, for resolving its type (L4).
+    let lexicalTypes: [String]
 }
 
 /// A parameter of a function or initializer, or a memberwise property.
@@ -51,6 +53,9 @@ struct FunctionSignature {
     let returnsView: Bool
     /// The body's single expression or every `return`; nil when that can't be read (J5).
     let results: [ExprSyntax]?
+    /// The qualified type, or the extended type, that declares it; nil for a global function (L2).
+    let owner: String?
+    let isStatic: Bool
 }
 
 /// How a name chain resolved: the declarations that decide it, and which scope supplied them.
@@ -82,7 +87,7 @@ struct FileDeclarations {
     fileprivate let initializers: [String: [[Parameter]]]
     fileprivate let types: Set<String>
     fileprivate let enumCases: [String: Set<String>]
-    fileprivate let superclasses: [String: String]
+    fileprivate let superclasses: [String: (name: String, lexical: [String])]
 
     init(_ tree: SourceFileSyntax) {
         let collector = DeclarationCollector()
@@ -113,10 +118,12 @@ struct NameTable {
     private var functions: [String: [FunctionSignature]] = [:]
     /// Explicit initializer parameter lists, plus a struct's memberwise properties, by type name.
     private var initializers: [String: [[Parameter]]] = [:]
+    /// Context types by qualified name (`ViewA.Metrics`), and the qualified names of each simple name (L4).
     private var types: Set<String> = []
+    private var typesBySimpleName: [String: [String]] = [:]
     private var enumCases: [String: Set<String>] = [:]
-    /// Each class's first inherited type, by simple name (K2).
-    private var superclasses: [String: String] = [:]
+    /// Each class's first inherited type as written, with the types around the class (K2, L4).
+    private var superclasses: [String: (name: String, lexical: [String])] = [:]
 
     init(_ files: [FileDeclarations]) {
         var offset = 0
@@ -139,13 +146,15 @@ struct NameTable {
             for (node, parameter) in file.parameters { parameters[node] = parameter.offset(by: offset) }
             for (name, signatures) in file.functions {
                 functions[name, default: []] += signatures.map {
-                    FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView, results: $0.results)
+                    FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView,
+                                      results: $0.results, owner: $0.owner, isStatic: $0.isStatic)
                 }
             }
             for (type, lists) in file.initializers {
                 initializers[type, default: []] += lists.map { $0.map { $0.offset(by: offset) } }
             }
             types.formUnion(file.types)
+            for type in file.types { typesBySimpleName[simpleName(type), default: []].append(type) }
             enumCases.merge(file.enumCases) { $0.union($1) }
             superclasses.merge(file.superclasses) { first, _ in first }
             offset += file.declarations.count
@@ -192,10 +201,134 @@ struct NameTable {
     }
 
     /// The candidate parameter lists of a call: the initializers of a type declared in `contextFiles`
-    /// (`Card(…)`, `Card.init(…)`, or `.init(…)` whose type is `type`), or the functions with the callee's name.
+    /// (`Card(…)`, `Card.init(…)`, or `.init(…)` whose type is `type`), the functions the call resolves to (L2),
+    /// or else every function with the callee's name.
     func parameterLists(for call: FunctionCallExprSyntax, type: String? = nil) -> [[Parameter]] {
-        if let type = type ?? initializedType(call) ?? delegatedInitializerType(call) { return initializers[simpleName(type)] ?? [] }
+        if let type = type ?? writtenInitializedType(call) ?? delegatedInitializerType(call) {
+            let lexical = hasNestedType(named: type) ? lexicalTypeNames(Syntax(call)) : []
+            return initializers[resolveType(type, lexical: lexical) ?? withoutModule(type)] ?? []
+        }
+        if let candidates = functionCandidates(for: call) { return candidates.signatures.map(\.parameters) }
         return call.calleeName.flatMap { functions[$0] }?.map(\.parameters) ?? []
+    }
+
+    /// The type a call initializes as written (`Theme.Card` for `Theme.Card(…)` and `Theme.Card.init(…)`).
+    private func writtenInitializedType(_ call: FunctionCallExprSyntax) -> String? {
+        guard initializedType(call) != nil else { return nil }
+        let callee = call.calledExpression.as(GenericSpecializationExprSyntax.self)?.expression ?? call.calledExpression
+        var text = withoutModule(compactText(callee))
+        if text.hasSuffix(".init") { text.removeLast(".init".count) }
+        return text
+    }
+
+    /// The functions in `contextFiles` a call resolves to, owner first (L2). A bare `f(…)` inside a type resolves
+    /// to that type's methods (or its context superclasses'), then to global functions, then to every `f`. A
+    /// call on a value or a type (`palette.radius()`, `self.f()`, `Color.status(…)`) resolves to the methods
+    /// that value's type declares, directly, in a context superclass, in an extension, or in an extension of an
+    /// external protocol. Nil when the call isn't to such a function: a constructor, an implicit member, or a
+    /// method on a value of external or unknown type (L2(4)). The key names the candidate set, for memoisation.
+    func functionCandidates(for call: FunctionCallExprSyntax) -> (signatures: [FunctionSignature], key: String)? {
+        guard let name = call.calleeName, let all = functions[name] else { return nil }
+        let callee = call.calledExpression.as(GenericSpecializationExprSyntax.self)?.expression ?? call.calledExpression
+        if callee.is(DeclReferenceExprSyntax.self) {
+            guard name.first?.isUppercase != true else { return nil }
+            let site = UseSite(Syntax(call))
+            if let type = site.enclosingType {
+                let own = ownMethods(of: type, named: name)
+                if !own.isEmpty { return (own, "method:\(type).\(name)") }
+            }
+            let globals = all.filter { $0.owner == nil }
+            return globals.isEmpty ? (all, "all:\(name)") : (globals, "global:\(name)")
+        }
+        guard let base = callee.as(MemberAccessExprSyntax.self)?.base, let type = valueType(base, UseSite(Syntax(call))) else { return nil }
+        let found = methods(of: type, named: name)
+        return found.isEmpty ? nil : (found, "method:\(type).\(name)")
+    }
+
+    /// Static functions named `name` declared on one of `owners` in `contextFiles` (`extension Font { static func
+    /// cardTitle(…) }`), for an implicit-member call in a position of that type (L6).
+    func staticFunctions(named name: String, owners: Set<String>) -> [FunctionSignature] {
+        (functions[name] ?? []).filter { $0.isStatic && $0.owner.map(owners.contains) == true }
+    }
+
+    /// A type's methods named `name`, else its context superclasses', else those declared in extensions of
+    /// external types or protocols (`extension View { func cardGap() … }`), which it may inherit.
+    private func methods(of type: String, named name: String) -> [FunctionSignature] {
+        let own = ownMethods(of: type, named: name)
+        if !own.isEmpty { return own }
+        return (functions[name] ?? []).filter { $0.owner.map { $0 != type && !types.contains($0) } ?? false }
+    }
+
+    private func ownMethods(of type: String, named name: String) -> [FunctionSignature] {
+        var current: String? = type
+        var seen: Set<String> = []
+        while let type = current, seen.insert(type).inserted {
+            let found = (functions[name] ?? []).filter { $0.owner == type }
+            if !found.isEmpty { return found }
+            current = superclass(of: type)
+        }
+        return []
+    }
+
+    /// The type of the value or type a method is called on (`self`, `palette`, `Color`, `Theme.shared`): a
+    /// context type's qualified name or an external type's name. Nil for a runtime value of unknown type.
+    private func valueType(_ base: ExprSyntax, _ site: UseSite) -> String? {
+        guard var chain = nameChain(base) else { return nil }
+        if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
+        if case .type(let type, _) = walk(chain, site) { return type }
+        return nil
+    }
+
+    /// A type name resolved where it is written (L4): as nested in the innermost enclosing type (or a context
+    /// superclass of it), then along the enclosing types, then at top level, then by its simple name when only
+    /// one type has it. Each further component of a dotted name is nested in the previous one. Nil for a type
+    /// not declared in `contextFiles`.
+    func resolveType(_ name: String, lexical: [String]) -> String? {
+        let components = withoutModule(name).split(separator: ".").map(String.init)
+        guard let first = components.first, first.first?.isUppercase == true else { return nil }
+        var base: String
+        if let nested = lexical.lazy.compactMap({ self.nested(first, in: $0) }).first {
+            base = nested
+        } else if types.contains(first) {
+            base = first
+        } else if let only = typesBySimpleName[first], only.count == 1 {
+            base = only[0]
+        } else {
+            return nil
+        }
+        for component in components.dropFirst() {
+            guard types.contains("\(base).\(component)") else { return nil }
+            base = "\(base).\(component)"
+        }
+        return base
+    }
+
+    /// `resolveType` at a use site, reading the enclosing types only when a nested type could match.
+    private func resolveType(_ name: String, at site: UseSite) -> String? {
+        resolveType(name, lexical: hasNestedType(named: name) ? site.lexicalTypes : [])
+    }
+
+    /// Whether a type named like the first component of `name` is nested in another, so resolving `name` depends
+    /// on where it is written.
+    private func hasNestedType(named name: String) -> Bool {
+        let first = withoutModule(name).split(separator: ".").first.map(String.init) ?? name
+        return typesBySimpleName[first]?.contains { $0 != first } == true
+    }
+
+    /// `name` declared in `type` or, as Swift's lookup inherits them, in one of its context superclasses.
+    private func nested(_ name: String, in type: String) -> String? {
+        var current: String? = type
+        var seen: Set<String> = []
+        while let type = current, seen.insert(type).inserted {
+            if types.contains("\(type).\(name)") { return "\(type).\(name)" }
+            current = superclass(of: type)
+        }
+        return nil
+    }
+
+    private func superclass(of type: String) -> String? {
+        guard let declared = superclasses[type] else { return nil }
+        return resolveType(declared.name, lexical: declared.lexical)
     }
 
     /// `self.init(…)` / `Self.init(…)` inside a type's initializer: that type (H11).
@@ -248,8 +381,6 @@ struct NameTable {
         return (globalsByName[name] ?? [], "global")
     }
 
-    private enum PrefixKind { case type(String), runtime, unknown }
-
     /// A context type's own members named `name`, else those declared in extensions of types or protocols that
     /// aren't declared in `contextFiles` (`extension View { var cardGap … }`), which it may inherit.
     private func memberCandidates(of type: String, named name: String) -> [Declaration] {
@@ -265,21 +396,35 @@ struct NameTable {
         while let type = current, seen.insert(type).inserted {
             let found = members(of: type, named: name)
             if !found.isEmpty { return found }
-            current = superclasses[type].flatMap { types.contains($0) ? $0 : nil }
+            current = superclass(of: type)
         }
         return []
     }
 
     /// The type a set of declarations agrees on: an annotation, a type inferred from `T(…)` or
-    /// `@Environment(T.self)`, or the annotation of `EnvironmentValues.k` for `@Environment(\.k)`.
-    private func commonType(_ declarations: [Declaration]) -> String? {
+    /// `@Environment(T.self)`, the type of `T.member` for `= T.member` (L8), or the type of `EnvironmentValues.k`
+    /// for `@Environment(\.k)` (K5). A context type is named by its qualified name, any other by its name.
+    private func commonType(_ declarations: [Declaration], depth: Int = 0) -> String? {
+        guard depth < 8 else { return nil }
         let typesOf: [String?] = declarations.map { declaration in
-            if let annotation = declaration.annotation { return simpleName(annotation) }
-            if let inferred = declaration.inferredType { return inferred }
+            if let written = declaration.annotation ?? declaration.inferredType {
+                return resolveType(written, lexical: declaration.lexicalTypes) ?? withoutModule(written)
+            }
             if let key = declaration.environmentKey {
                 // The key's own type, annotated or inferred (`@Entry var themeA = ThemeA()`, K5).
                 let entries = members(of: "EnvironmentValues", named: key).filter { $0.environmentKey == nil }
-                return entries.isEmpty ? nil : commonType(entries)
+                return entries.isEmpty ? nil : commonType(entries, depth: depth + 1)
+            }
+            // `@Entry var motionTheme = MotionTheme.standard`: the type of the static member it reads (L8).
+            if case .expressions(let values) = declaration.value, values.count == 1, let chain = nameChain(values[0]),
+               chain.count >= 2, var current = resolveType(chain[0], lexical: declaration.lexicalTypes) {
+                for component in chain.dropFirst() {
+                    if types.contains("\(current).\(component)") { current = "\(current).\(component)"; continue }
+                    let typed = members(of: current, named: component)
+                    guard !typed.isEmpty, let next = commonType(typed, depth: depth + 1) else { return nil }
+                    current = next
+                }
+                return current
             }
             return nil
         }
@@ -287,31 +432,36 @@ struct NameTable {
         return typesOf.first ?? nil
     }
 
-    /// What a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`, `proxy.size`) denotes: a context
-    /// type, a runtime value, or something the checker can't tell (J1):
-    /// - a root that is no local, member or global (`view` in a `UIViewController`) is runtime;
-    /// - a root or member of a type not declared in `contextFiles` (`UIImageView`) is runtime;
-    /// - a member a context type doesn't declare, nor an external extension, is inherited and runtime.
-    private func prefixKind(_ prefix: [String], _ site: UseSite) -> PrefixKind {
-        guard let first = prefix.first else { return .unknown }
+    private enum ChainKind { case type(String, isContext: Bool), runtime, unknown }
+
+    /// What a name chain denotes (J1, K1, L4): a type declared in `contextFiles` (or a value of one), an external
+    /// type (or a value of one), a runtime value, or something the checker can't tell.
+    /// - A root that is no local, member or global is runtime (`view` in a `UIViewController`), unless it is a
+    ///   lone capitalised name (`Color`), which names an external type.
+    /// - A member of an external type is runtime.
+    /// - A member a context type doesn't declare, nor an external extension, is inherited from the SDK: runtime.
+    private func walk(_ chain: [String], _ site: UseSite) -> ChainKind {
+        guard let first = chain.first else { return .unknown }
         var current: String
         if first == "self" || first == "Self" {
             guard let type = site.enclosingType else { return .unknown }
             current = type
-        } else if types.contains(first) {
-            current = first
+        } else if let type = resolveType(first, at: site) {
+            current = type
         } else {
             let declarations = bareCandidates(first, site).declarations
-            guard !declarations.isEmpty else { return .runtime }
+            guard !declarations.isEmpty else {
+                return chain.count == 1 && first.first?.isUppercase == true ? .type(first, isContext: false) : .runtime
+            }
             guard let type = commonType(declarations) else {
                 return declarations.allSatisfy(\.isRuntime) ? .runtime : .unknown
             }
-            guard types.contains(type) else { return .runtime }
+            guard types.contains(type) else { return chain.count == 1 ? .type(type, isContext: false) : .runtime }
             current = type
         }
-        for component in prefix.dropFirst() {
-            // A nested type (`Constants.Motion`, `Self.Metrics`) names the next type to look in (K1).
-            if types.contains(component) { current = component; continue }
+        for component in chain.dropFirst() {
+            // A nested type (`Constants.Motion`, `Self.Metrics`) names the next type to look in (K1, L4).
+            if let nested = nestedType(component, in: current, site) { current = nested; continue }
             if enumCases[current]?.contains(component) == true { continue }
             let members = memberCandidates(of: current, named: component)
             guard !members.isEmpty else { return .runtime }
@@ -321,30 +471,83 @@ struct NameTable {
             guard types.contains(type) else { return .runtime }
             current = type
         }
-        return .type(current)
+        return .type(current, isContext: true)
+    }
+
+    /// A chain component naming a type: nested in the current type first, then along the enclosing types at the
+    /// use site, then at top level, then by a unique simple name (L4).
+    private func nestedType(_ component: String, in current: String, _ site: UseSite) -> String? {
+        guard component.first?.isUppercase == true else { return nil }
+        return nested(component, in: current) ?? resolveType(component, at: site)
+    }
+
+    private enum PrefixKind { case type(String), runtime, unknown }
+
+    /// What a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`, `proxy.size`) denotes for resolving
+    /// its last member: a context type, a runtime value (an external type's members are), or unknown.
+    private func prefixKind(_ prefix: [String], _ site: UseSite) -> PrefixKind {
+        switch walk(prefix, site) {
+        case .type(let type, true): .type(type)
+        case .type(_, false), .runtime: .runtime
+        case .unknown: .unknown
+        }
     }
 }
 
 /// Where a name is used: its ancestors (which locals it can see) and the type it sits in.
-private struct UseSite {
+private final class UseSite {
     let ancestors: [SyntaxIdentifier]
-    let enclosingType: String?
+    private let node: Syntax
+    /// The qualified names of the enclosing types, innermost first (L4), computed when first needed.
+    lazy var lexicalTypes: [String] = lexicalTypeNames(node)
+    var enclosingType: String? { lexicalTypes.first }
 
     init(_ node: Syntax) {
         var ancestors: [SyntaxIdentifier] = []
-        var enclosingType: String?
         var current = node.parent
         while let ancestor = current {
             ancestors.append(ancestor.id)
-            if enclosingType == nil { enclosingType = typeName(ancestor) }
             current = ancestor.parent
         }
         self.ancestors = ancestors
-        self.enclosingType = enclosingType
+        self.node = node
     }
 }
 
-/// The simple name of a type or extension declaration.
+/// The qualified names of the types around a node, innermost first: `["Panel.Metrics", "Panel"]` (L4).
+private func lexicalTypeNames(_ node: Syntax) -> [String] {
+    // One walk up, collecting each type's own name (an extension's is its whole extended type), innermost first.
+    var parts: [(name: String, isExtension: Bool)] = []
+    var current = node.parent
+    while let ancestor = current {
+        switch ancestor.kind {
+        case .extensionDecl:
+            parts.append((withoutModule(compactText(ancestor.cast(ExtensionDeclSyntax.self).extendedType)), true))
+        case .structDecl, .classDecl, .enumDecl, .actorDecl, .protocolDecl:
+            if let name = typeName(ancestor) { parts.append((name, false)) }
+        default:
+            break
+        }
+        current = ancestor.parent
+    }
+    var names: [String] = []
+    var outer: String?
+    for part in parts.reversed() {
+        let name = part.isExtension ? part.name : outer.map { "\($0).\(part.name)" } ?? part.name
+        names.append(name)
+        outer = name
+    }
+    return names.reversed()
+}
+
+/// The qualified name of a type declaration: its name after the qualified name of the type around it
+/// (`Panel.Metrics`).
+private func qualifiedTypeName(_ node: Syntax) -> String? {
+    guard let own = typeName(node) else { return nil }
+    return lexicalTypeNames(node).first.map { "\($0).\(own)" } ?? own
+}
+
+/// The name of a type declaration.
 private func typeName(_ node: Syntax) -> String? {
     switch node.as(SyntaxEnum.self) {
     case .structDecl(let decl): bareName(decl.name.text)
@@ -352,7 +555,6 @@ private func typeName(_ node: Syntax) -> String? {
     case .enumDecl(let decl): bareName(decl.name.text)
     case .actorDecl(let decl): bareName(decl.name.text)
     case .protocolDecl(let decl): bareName(decl.name.text)
-    case .extensionDecl(let decl): simpleName(compactText(decl.extendedType))
     default: nil
     }
 }
@@ -379,7 +581,8 @@ func arrayElement(_ type: String) -> String? {
 private extension Declaration {
     func offset(by offset: Int) -> Declaration {
         Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
-                    owner: owner, scope: scope, isGlobal: isGlobal, inferredType: inferredType, environmentKey: environmentKey)
+                    owner: owner, scope: scope, isGlobal: isGlobal, inferredType: inferredType, environmentKey: environmentKey,
+                    lexicalTypes: lexicalTypes)
     }
 }
 
@@ -398,7 +601,7 @@ private final class DeclarationCollector: SyntaxVisitor {
     var initializers: [String: [[Parameter]]] = [:]
     var types: Set<String> = []
     var enumCases: [String: Set<String>] = [:]
-    var superclasses: [String: String] = [:]
+    var superclasses: [String: (name: String, lexical: [String])] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
 
@@ -412,32 +615,35 @@ private final class DeclarationCollector: SyntaxVisitor {
         let id = declarations.count
         declarations.append(Declaration(id: id, value: value, annotation: type.map(annotationName), isView: isView,
                                         isVariable: isVariable, owner: place.owner, scope: place.scope, isGlobal: place.isGlobal,
-                                        inferredType: inferredType, environmentKey: environmentKey))
+                                        inferredType: inferredType, environmentKey: environmentKey,
+                                        lexicalTypes: lexicalTypeNames(Syntax(node))))
         declarationNames.append(name)
         byNode[node.id] = id
         return id
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
-        types.insert(bareName(node.name.text))
+        if let name = qualifiedTypeName(Syntax(node)) { types.insert(name) }
         return .visitChildren
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
-        types.insert(bareName(node.name.text))
-        if let inherited = node.inheritanceClause?.inheritedTypes.first?.type {
-            superclasses[bareName(node.name.text)] = simpleName(annotationName(inherited))
+        if let name = qualifiedTypeName(Syntax(node)) {
+            types.insert(name)
+            if let inherited = node.inheritanceClause?.inheritedTypes.first?.type {
+                superclasses[name] = (annotationName(inherited), lexicalTypeNames(Syntax(node)))
+            }
         }
         return .visitChildren
     }
 
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
-        types.insert(bareName(node.name.text))
+        if let name = qualifiedTypeName(Syntax(node)) { types.insert(name) }
         return .visitChildren
     }
 
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
-        types.insert(bareName(node.name.text))
+        if let name = qualifiedTypeName(Syntax(node)) { types.insert(name) }
         return .visitChildren
     }
 
@@ -492,9 +698,11 @@ private final class DeclarationCollector: SyntaxVisitor {
             .union(enclosingShapeStyleGenerics(Syntax(node)))
         let returnsView = node.signature.returnClause.map { isViewType($0.type) } == true
             || compactText(node.attributes).contains("@ViewBuilder")
+        let isStatic = node.modifiers.contains { ["static", "class"].contains($0.name.text) }
         functions[bareName(node.name.text), default: []].append(
             FunctionSignature(parameters: parameters(node.signature.parameterClause, generics, owner: nil), returnsView: returnsView,
-                              results: node.body.flatMap { getterValues($0.statements) }))
+                              results: node.body.flatMap { getterValues($0.statements) },
+                              owner: functionOwner(Syntax(node)), isStatic: isStatic))
         return .visitChildren
     }
 
@@ -534,7 +742,7 @@ private final class DeclarationCollector: SyntaxVisitor {
                                             declaration: id, owner: nil, name: name))
             }
         }
-        initializers[bareName(node.name.text), default: []].append(memberwise)
+        if let name = qualifiedTypeName(Syntax(node)) { initializers[name, default: []].append(memberwise) }
     }
 
     /// Declares each parameter and returns the signature's view of them.
@@ -580,7 +788,7 @@ func environmentAttribute(_ attributes: AttributeListSyntax) -> (type: String?, 
         if first.is(KeyPathExprSyntax.self) { return (nil, compactText(first).split(separator: ".").last.map(String.init)) }
         if let member = first.as(MemberAccessExprSyntax.self), member.declName.baseName.tokenKind == .keyword(.self),
            let base = member.base {
-            return (simpleName(withoutModule(compactText(base))), nil)
+            return (withoutModule(compactText(base)), nil)
         }
     }
     return nil
@@ -590,7 +798,7 @@ func environmentAttribute(_ attributes: AttributeListSyntax) -> (type: String?, 
 private func initializedTypeName(_ value: ExprSyntax) -> String? {
     guard let call = unwrapped(value).as(FunctionCallExprSyntax.self), let type = constructedType(call),
           type.first?.isUppercase == true else { return nil }
-    return simpleName(type)
+    return type
 }
 
 /// A statement list at file scope: the file's own, or a file-level `#if` clause's (H5).
@@ -602,14 +810,16 @@ private func isFileLevel(_ list: Syntax) -> Bool {
     return isFileLevel(outer)
 }
 
-/// The simple name of the type or extension a declaration sits in.
+/// The qualified name of the type or extension a declaration sits in (L4).
 private func enclosingTypeName(_ node: Syntax) -> String? {
-    var current = node.parent
-    while let ancestor = current {
-        if let name = typeName(ancestor) { return name }
-        current = ancestor.parent
-    }
-    return nil
+    lexicalTypeNames(node).first
+}
+
+/// The type a function is a member of: the type or extension whose member list declares it. A function nested
+/// in another function or in a closure is local, not a method (L2).
+private func functionOwner(_ node: Syntax) -> String? {
+    guard node.parent?.is(MemberBlockItemSyntax.self) == true else { return nil }
+    return enclosingTypeName(node)
 }
 
 /// Generic parameters constrained to `ShapeStyle` (`<S: ShapeStyle>`, `where S: ShapeStyle`).

@@ -11,11 +11,13 @@ final class Acceptance {
     private var cache: [ResolutionKey: Bool] = [:]
     /// How many resolutions were computed rather than read from the cache (tests check memoisation).
     private(set) var resolutionCount = 0
-    /// `isRuntimeValue` per declaration id and per function name (J4).
+    /// `isRuntimeValue` per declaration id and per function candidate set (J4).
     private var runtimeDeclarations: [Int: Bool] = [:]
     private var runtimeFunctions: [String: Bool] = [:]
-    /// Local functions being judged by `localFunctionAccepted`, so a recursive one isn't accepted.
-    private var numericCallsInProgress: Set<String> = []
+    /// Context functions being judged by `functionsAccepted`, by candidate key, so a recursive one isn't accepted.
+    private var functionsInProgress: Set<String> = []
+    /// `functionsAccepted` per candidate key and context, for calls judged outside any other function (L1).
+    private var functionVerdicts: [String: Bool] = [:]
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
         self.registry = registry
@@ -71,11 +73,18 @@ final class Acceptance {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            // A local function, in any position, whose every result is accepted there (K4 addendum):
-            // `.font(titleFont(for: sizeClass))` returning tokens.
-            if let name = localFunctionName(call), localFunctionAccepted(name, context, path: path) { return true }
-            // In a numeric position, a conversion, `min`/`max`, or a method on a runtime value (K4).
-            if context.numeric, acceptsNumericCall(call, context, path: path) { return true }
+            if let functions = contextFunctions(call, owners: context.implicitOwners) {
+                // A function declared in `contextFiles`, in any position, whose every result is accepted there (K4
+                // addendum, L2, L6): `.font(titleFont(for: sizeClass))`, `palette.gap(for: c)`, `.cardTitle(…)`.
+                if functionsAccepted(functions, context) { return true }
+            } else if context.numeric, acceptsNumericCall(call, context, path: path) {
+                // In a numeric position, a conversion, `min`/`max`, or a method on a runtime value (K4, L3).
+                return true
+            }
+        }
+        // A member read on a call's result (`proxy.frame(in: .global).minY`) that is a runtime value (L7).
+        if let member = expr.as(MemberAccessExprSyntax.self), member.base != nil, nameChain(expr) == nil, isRuntimeValue(expr) {
+            return true
         }
         if context.skipsShapeRoots {
             // A registry colour followed by argument-less reads and by calls without a raw argument:
@@ -138,9 +147,10 @@ final class Acceptance {
     }
 
     /// A value only known at run time (H2, J5): a name resolving only to runtime declarations or declared
-    /// nowhere, a chain rooted in one, a subscript, a method on a runtime value, a free function declared
-    /// nowhere whose arguments are accepted (`max(width, DS.x)`), a local function whose results are runtime,
-    /// or arithmetic that is runtime under J12. Memoised per declaration and function (J4).
+    /// nowhere, a chain rooted in one, a subscript, a method on a runtime value or a static function on an
+    /// external type with no raw argument (L3), a member read on such a call (L7), a free function declared
+    /// nowhere whose arguments are accepted (`max(width, DS.x)`), a function in `contextFiles` whose results are
+    /// runtime, or arithmetic that is runtime under J12. Memoised per declaration and function (J4).
     func isRuntimeValue(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
         let expr = unwrapped(value)
         if isNumberLiteral(expr) { return false }
@@ -168,7 +178,12 @@ final class Acceptance {
                 return result
             }
         }
+        // A member read on a call's result is runtime when the call is (`proxy.frame(in: .local).height`, L7).
+        if let member = expr.as(MemberAccessExprSyntax.self), let base = member.base, nameChain(expr) == nil {
+            return isRuntimeValue(base, resolving: resolving)
+        }
         if let call = expr.as(FunctionCallExprSyntax.self) {
+            if let functions = names.functionCandidates(for: call) { return functionIsRuntime(functions, resolving: resolving) }
             if let type = constructedType(call) {
                 if numericConstructorTypes.contains(type) {
                     guard call.arguments.count == 1, let only = call.arguments.first else { return false }
@@ -181,72 +196,89 @@ final class Acceptance {
                     return isRuntimeValue(only.expression, resolving: resolving)
                 }
                 if type.first?.isUppercase == true { return false }   // a constructor isn't a runtime number
-                if names.functionResults(type) != nil { return functionIsRuntime(type, resolving: resolving) }
                 // A function declared nowhere (`max`, `round`): runtime when its arguments are accepted.
                 return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
             }
             guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
-            // A static function on a type is judged like a free function (`CardLayout.padding(13)`).
-            if isTypeReference(base), let name = call.calleeName {
-                if names.functionResults(name) != nil { return functionIsRuntime(name, resolving: resolving) }
-                return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
-            }
-            return isRuntimeValue(base, resolving: resolving)   // a method on a runtime value
+            // A static function on an external type (`UIFontMetrics.scale(…)`), or a method on a runtime value:
+            // runtime unless an argument is raw (L3).
+            if isTypeReference(base) { return !hasRawArgument(call) }
+            return isRuntimeValue(base, resolving: resolving) && !hasRawArgument(call)
         }
         return false
     }
 
-    /// The name of a local function a call makes: a function declared in `contextFiles`, called bare, on
-    /// `self`/`Self`, or statically on a type. A method on some other value isn't one, so a user function named
-    /// like an SDK method (`opacity`) doesn't stand in for it.
-    private func localFunctionName(_ call: FunctionCallExprSyntax) -> String? {
-        guard let name = call.calleeName, names.functionResults(name) != nil else { return nil }
-        if call.calledExpression.is(DeclReferenceExprSyntax.self) { return name.first?.isUppercase == true ? nil : name }
-        guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return nil }
-        if let ref = base.as(DeclReferenceExprSyntax.self), ["self", "Self"].contains(ref.baseName.text) { return name }
-        return isTypeReference(base) ? name : nil
+    /// The functions in `contextFiles` a call is judged by (L2, L6): those `NameTable.functionCandidates` finds,
+    /// or, for an implicit-member call that isn't a raw member (`.cardTitle(compact:)` in a font position), the
+    /// static functions of that name declared on one of `owners`, the position's types.
+    private func contextFunctions(_ call: FunctionCallExprSyntax, owners: Set<String>) -> (signatures: [FunctionSignature], key: String)? {
+        guard let member = implicitCallee(ExprSyntax(call)) else { return names.functionCandidates(for: call) }
+        let name = member.declName.baseName.text
+        guard name != "init", !rules.rawImplicitMembers.contains("." + name), !owners.isEmpty else { return nil }
+        let found = names.staticFunctions(named: name, owners: owners)
+        return found.isEmpty ? nil : (found, "static:\(owners.sorted().joined(separator: ",")).\(name)")
     }
 
-    /// A local function is judged by its results, the way a declaration is: accepted when every result is
-    /// accepted in the position's context; a result derived from a parameter is runtime. Recursion isn't.
-    private func localFunctionAccepted(_ name: String, _ context: ValueContext, path: ResolutionPath) -> Bool {
-        guard let signatures = names.functionResults(name), numericCallsInProgress.insert(name).inserted else { return false }
-        defer { numericCallsInProgress.remove(name) }
-        return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
+    /// A function in `contextFiles` is judged by its results, the way a declaration is: accepted when every
+    /// result is accepted in the position's context; a result derived from a parameter is runtime. Recursion
+    /// isn't accepted. A call judged outside any other function is memoised per candidate set and context (L1).
+    private func functionsAccepted(_ functions: (signatures: [FunctionSignature], key: String), _ context: ValueContext) -> Bool {
+        let topLevel = functionsInProgress.isEmpty
+        let memo = functions.key + "|" + context.key
+        if topLevel, let known = functionVerdicts[memo] { return known }
+        guard functionsInProgress.insert(functions.key).inserted else { return false }
+        let result = functions.signatures.allSatisfy { signature in
+            signature.results.map { $0.allSatisfy { accepts($0, context, path: ResolutionPath()) } } ?? true
+        }
+        functionsInProgress.remove(functions.key)
+        if topLevel { functionVerdicts[memo] = result }
+        return result
     }
 
-    /// K4, in a numeric position only: a conversion of an accepted or runtime value (`CGFloat(index)`); a function
-    /// declared nowhere (`min`, `max`, or static on an external type), every argument of which is accepted, so a
-    /// non-zero literal argument makes it raw; or a method on a runtime value (`proxy.size.width.rounded()`).
-    /// Local functions are judged in every position by `localFunctionAccepted`.
+    /// K4, in a numeric position, for a call to no function in `contextFiles`: a conversion of an accepted or
+    /// runtime value (`CGFloat(index)`); a function declared nowhere (`min`, `max`), every argument of which is
+    /// accepted, so a non-zero literal argument makes it raw; a static function on an external type or a method
+    /// on a runtime value (`proxy.size.width.rounded()`) without a raw argument (L3).
     private func acceptsNumericCall(_ call: FunctionCallExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
         if let type = constructedType(call) {
             if numericConstructorTypes.contains(type) {
                 guard call.arguments.count == 1, let only = call.arguments.first else { return false }
                 return accepts(only.expression, context, path: path) || isRuntimeValue(ExprSyntax(call))
             }
-            if type.first?.isUppercase == true || names.functionResults(type) != nil { return false }
+            if type.first?.isUppercase == true { return false }
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         if implicitCallee(ExprSyntax(call)) != nil { return false }
         guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
-        // `CardLayout.padding(13)`: a static function on a type, judged like a free one, not as a method on a value.
-        if isTypeReference(base), let name = call.calleeName {
-            if names.functionResults(name) != nil { return false }
-            return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
-        }
-        return isRuntimeValue(base)
+        if isTypeReference(base) { return !hasRawArgument(call) }
+        return isRuntimeValue(base) && !hasRawArgument(call)
     }
 
-    /// A local function is judged by its body, as a declaration is: runtime when every result is (J5).
-    private func functionIsRuntime(_ name: String, resolving: Set<Int>) -> Bool {
-        if let known = runtimeFunctions[name] { return known }
-        runtimeFunctions[name] = false   // a recursive function isn't runtime
-        let result = (names.functionResults(name) ?? []).allSatisfy { results in
-            results.map { $0.allSatisfy { isRuntimeValue($0, resolving: resolving) } } ?? true
+    /// L3: an argument that makes a method or static call raw: a non-zero number literal, a raw-rooted value, a
+    /// range of literals (`280...400`), or a name holding one. Enum-like values (`.down`, `in: .local`) and
+    /// closures pass.
+    private func hasRawArgument(_ call: FunctionCallExprSyntax) -> Bool {
+        call.arguments.contains { isRawChainArgument($0.expression) }
+    }
+
+    /// A function in `contextFiles` is judged by its body, as a declaration is: runtime when every result is (J5).
+    private func functionIsRuntime(_ functions: (signatures: [FunctionSignature], key: String), resolving: Set<Int>) -> Bool {
+        if let known = runtimeFunctions[functions.key] { return known }
+        runtimeFunctions[functions.key] = false   // a recursive function isn't runtime
+        let result = functions.signatures.allSatisfy { signature in
+            signature.results.map { $0.allSatisfy { isRuntimeValue($0, resolving: resolving) } } ?? true
         }
-        runtimeFunctions[name] = result
+        runtimeFunctions[functions.key] = result
         return result
+    }
+
+    /// `Color.status(on)`: a call to a static function declared in `contextFiles` on a colour or font type whose
+    /// results are accepted in a colour (or typography) context, so the member isn't a raw static member (L6).
+    func isAcceptedHelperCall(_ member: MemberAccessExprSyntax) -> Bool {
+        guard let call = member.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == member.id,
+              let functions = names.functionCandidates(for: call) else { return false }
+        let type = member.base.map { withoutModule(compactText($0)) }
+        return functionsAccepted(functions, rules.context(for: ["Font", "UIFont"].contains(type) ? .typography : .color))
     }
 
     private enum ChainVerdict { case clean, raw }
@@ -436,6 +468,7 @@ final class Acceptance {
         }
         if let member = expr.as(MemberAccessExprSyntax.self) {
             if let text = rawStaticMember(member, of: colorAndFontTypes) {
+                if isAcceptedHelperCall(member) { return false }
                 return !rules.declarationContext(type: nil).literals.contains(text)
             }
             return member.base.map(isRawRooted) ?? false
@@ -474,17 +507,21 @@ final class Acceptance {
         // Implicit members are checked only when every candidate type has an allowance; the strictest applies.
         let allowances = types.compactMap(rules.implicitMembersAllowed(forParameter:))
         guard !types.isEmpty, allowances.count == types.count, let first = allowances.first else { return false }
-        return isRawImplicitMember(expr, allowed: allowances.dropFirst().reduce(first) { $0.intersection($1) })
+        return isRawImplicitMember(expr, allowed: allowances.dropFirst().reduce(first) { $0.intersection($1) }, types: types)
     }
 
     /// A value rooted in an implicit member outside `allowed` (`.red`, `.systemBackground`,
-    /// `.red.withAlphaComponent(0.5)`), or an implicit `.init(…)` with a non-accepted argument.
-    func isRawImplicitMember(_ value: ExprSyntax, allowed: Set<String>) -> Bool {
+    /// `.red.withAlphaComponent(0.5)`), or an implicit `.init(…)` with a non-accepted argument. An implicit call
+    /// to a static function declared in `contextFiles` on one of `types` is judged by its results (L6).
+    func isRawImplicitMember(_ value: ExprSyntax, allowed: Set<String>, types: Set<String> = []) -> Bool {
         let root = callChainRoot(unwrapped(value)).root
         if let call = root.as(FunctionCallExprSyntax.self) {
             guard let member = call.calledExpression.as(MemberAccessExprSyntax.self), member.base == nil else { return false }
             if member.declName.baseName.text == "init" {
                 return call.arguments.contains { !accepts($0.expression, rules.declarationContext(type: nil)) }
+            }
+            if let functions = contextFunctions(call, owners: types) {
+                return !functionsAccepted(functions, rules.declarationContext(type: types.count == 1 ? types.first : nil))
             }
             return true
         }
