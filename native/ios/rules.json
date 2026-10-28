@@ -98,6 +98,12 @@
       { "label": "bottomTrailingRadius", "category": "radius" },
       { "label": "topTrailingRadius", "category": "radius" }
     ] },
+    { "kind": "call", "names": ["RectangleCornerRadii"], "arguments": [
+      { "label": "topLeading", "category": "radius" },
+      { "label": "bottomLeading", "category": "radius" },
+      { "label": "bottomTrailing", "category": "radius" },
+      { "label": "topTrailing", "category": "radius" }
+    ] },
     { "kind": "call", "names": ["StrokeStyle"], "arguments": [
       { "label": "lineWidth", "category": "size" }
     ] },

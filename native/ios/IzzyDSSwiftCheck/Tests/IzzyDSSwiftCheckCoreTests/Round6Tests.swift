@@ -61,6 +61,15 @@ import IzzyDSSwiftCheckCore
         #expect(response.findings.map(\.snippet) == ["compact ? 7 : 9", "metrics: (gap: CGFloat, radius: CGFloat) = (13, 8)", ".constant(12)"])
     }
 
+    @Test func rectangleCornerRadiiAreRadii() throws {
+        // Addendum: `RectangleCornerRadii(topLeading:bottomLeading:bottomTrailing:topTrailing:)` (its one public
+        // initializer in the iOS 27 SDK), also as `.init(…)` typed by an annotation (5) or by `cornerRadii:` (9).
+        let response = try checkFixtures(["round6/CornerRadii.swift"])
+        #expect(rule(response) == [5, 8, 9].map { RuleLine("ios/registry-only", $0) })
+        #expect(response.findings.map(\.snippet) == ["12", "8", "6"])
+        // Line 8's `bottomLeading: 0` and tokens, line 10 (tokens) and line 11 (a name) pass.
+    }
+
     /// H4: a reverse-order forwarding chain through explicit initializers (`V0` passes its gap to
     /// `V1(spacing:)`, which stores it as `gap` … the last pads with it).
     private func timeChain(_ count: Int) throws -> (seconds: Double, findings: [Finding]) {

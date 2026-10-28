@@ -365,6 +365,13 @@ func contextualType(of call: FunctionCallExprSyntax, rules: Rules) -> String? {
        argument.label?.text == "gradient" || (argument.label == nil && outer.firstUnlabeled?.id == argument.id) {
         return "Gradient"
     }
+    // SwiftUI's `cornerRadii:` parameters (`UnevenRoundedRectangle(cornerRadii:)`, `.rect(cornerRadii:)`,
+    // `Path(roundedRect:cornerRadii:)`, `addRoundedRect(in:cornerRadii:)`) are `RectangleCornerRadii` in the iOS 27 SDK.
+    if !inArray, let argument = parent.as(LabeledExprSyntax.self), argument.label?.text == "cornerRadii",
+       let outer = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
+       ["UnevenRoundedRectangle", "rect", "Path", "addRoundedRect"].contains(outer.calleeName) {
+        return "RectangleCornerRadii"
+    }
     return nil
 }
 
