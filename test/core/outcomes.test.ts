@@ -129,15 +129,31 @@ describe('evaluate', () => {
     expect(evaluate([u], { web: policy('observe') }, never, local)).toEqual({ exitCode: 0, blockingFails: [], ...none });
   });
 
-  it('a pass or not-run unit that carries findings is evaluated as fail: its findings are never dropped', () => {
+  it('a pass unit that carries findings is judged as fail for its findings: they are never dropped', () => {
     const none = { blockingNotRun: [], blockingFails: [], errors: [], skippedLocally: [] };
     const pass = unit({ outcome: 'pass', findings: [finding()] });
     expect(evaluate([pass], { web: policy('strict') }, never, local)).toEqual({ exitCode: 1, newFindings: [finding()], observed: [], ...none });
     expect(evaluate([pass], { web: policy('observe') }, never, local)).toEqual({ exitCode: 0, newFindings: [], observed: [finding()], ...none });
     expect(evaluate([pass], { web: policy('strict') }, () => true, local)).toEqual({ exitCode: 0, newFindings: [], observed: [], ...none });
-    // a not-run unit with findings neither blocks as not-run nor is skipped locally: its findings are judged
+  });
+
+  it('a not-run unit that carries findings is still enforced as not-run, and its findings are judged too', () => {
+    // a ci-environment unit run locally is skipped as not-run; its findings still block
     const nr = notRun({ findings: [finding()], requires: 'ci-environment' });
-    expect(evaluate([nr], { web: policy('baseline') }, never, local)).toEqual({ exitCode: 1, newFindings: [finding()], observed: [], ...none });
+    expect(evaluate([nr], { web: policy('baseline') }, never, local)).toEqual({
+      exitCode: 1, newFindings: [finding()], blockingNotRun: [], blockingFails: [], errors: [], observed: [], skippedLocally: [nr],
+    });
+    // the reported input: its findings are all baselined, and the unit still blocks as not-run
+    const u = notRun({ findings: [finding()] });
+    const baselined = () => true;
+    const none = { newFindings: [], blockingFails: [], errors: [], observed: [], skippedLocally: [] };
+    expect(evaluate([u], { web: policy('strict') }, baselined, local)).toEqual({ exitCode: 1, blockingNotRun: [u], ...none });
+    expect(evaluate([u], { web: policy('baseline') }, baselined, local)).toEqual({ exitCode: 1, blockingNotRun: [u], ...none });
+    const gaps = [{ unit: u.unit, reason: 'r' }];
+    expect(evaluate([u], { web: policy('baseline', gaps) }, baselined, local)).toEqual({ exitCode: 0, blockingNotRun: [], ...none });
+    expect(evaluate([u], { web: policy('observe') }, baselined, local)).toEqual({ exitCode: 0, blockingNotRun: [], ...none });
+    // not baselined: both at once
+    expect(evaluate([u], { web: policy('strict') }, never, local)).toEqual({ exitCode: 1, blockingNotRun: [u], ...none, newFindings: [finding()] });
   });
 
   it('an error unit that carries findings stays an error (exitCode 2), and its findings are judged too', () => {

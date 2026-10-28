@@ -37,7 +37,7 @@ export interface CheckUnitResult {
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
-  findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges any unit with findings as a fail
+  findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges findings on any unit, and its outcome too
   detail?: string; // why 'error' or 'not-run'
   requires?: 'ci-environment'; // can only run faithfully in the pinned CI image
 }

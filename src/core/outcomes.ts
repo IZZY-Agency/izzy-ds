@@ -39,25 +39,24 @@ export function evaluate(
 
   for (const r of all) {
     const policy = policies[r.scope] ?? STRICT;
-    // Findings are never dropped: a unit that carries any is judged as a fail whatever its outcome says. An
-    // 'error' unit stays an error as well (exit code 2 wins over 1).
+    // The outcome is enforced first: an 'error' unit is an error (exit code 2 wins over 1), a 'not-run' unit is
+    // judged as not-run under its policy, and a 'fail' unit without findings blocks outside observe.
     if (r.outcome === 'error') errors.push(r);
-    if (r.outcome === 'fail' || r.findings.length > 0) {
-      if (r.findings.length === 0) {
-        if (policy.level !== 'observe') blockingFails.push(r);
-        continue;
-      }
-      for (const f of r.findings) {
-        if (isBaselined(f)) continue;
-        if (policy.level === 'observe') observed.push(f);
-        else newFindings.push(f);
-      }
-    } else if (r.outcome === 'not-run') {
+    else if (r.outcome === 'not-run') {
       if (r.requires === 'ci-environment' && !env.ci) skippedLocally.push(r);
       else if (policy.level === 'strict') blockingNotRun.push(r);
       else if (policy.level === 'baseline' && !policy.gaps.some((g) => g.unit === r.unit)) {
         blockingNotRun.push(r);
       }
+    } else if (r.outcome === 'fail' && r.findings.length === 0) {
+      if (policy.level !== 'observe') blockingFails.push(r);
+    }
+    // Then its findings, whatever the outcome: they are never dropped, so a 'pass' or 'not-run' unit carrying
+    // findings is judged as a fail for them.
+    for (const f of r.findings) {
+      if (isBaselined(f)) continue;
+      if (policy.level === 'observe') observed.push(f);
+      else newFindings.push(f);
     }
   }
 
