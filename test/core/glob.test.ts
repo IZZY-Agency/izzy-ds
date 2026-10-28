@@ -136,6 +136,10 @@ describe('expandRepoGlobs', () => {
       expect(await expandRepoGlobs(root, ['**/*.ts'], ['dist/**', 'src/gen/**', '**/*.test.ts'])).toEqual(['src/a.ts']);
     });
     expect(dirs.sort()).toEqual(['', 'src']);
+    // a <literal>/** exclude removes the whole folder, dot entries included, though matchesGlob alone would keep them
+    files(['dist/.cache/x.ts']);
+    expect(path.posix.matchesGlob('dist/.cache/x.ts', 'dist/**')).toBe(false);
+    expect(await expandRepoGlobs(root, ['**/*.ts', 'dist/.cache/*'], ['dist/**'])).toEqual(['src/a.ts', 'src/b.test.ts', 'src/gen/g.ts']);
   });
 
   it('resolves each start directory once, not each file', async () => {
