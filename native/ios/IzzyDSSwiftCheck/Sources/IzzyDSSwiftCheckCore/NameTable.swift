@@ -22,8 +22,10 @@ struct Declaration {
     let isVariable: Bool
     /// The type whose body (or extension) declares this member, if it is one.
     let owner: String?
-    /// For anything else, the node whose subtree can see it: a function, closure or statement list.
+    /// For a local or parameter, the node whose subtree can see it: a function, closure or statement list.
     let scope: SyntaxIdentifier?
+    /// Declared at file scope: visible everywhere, after locals and the enclosing type's members (G2).
+    let isGlobal: Bool
 }
 
 /// A parameter of a function or initializer, or a memberwise property.
@@ -55,6 +57,7 @@ struct Resolution {
 /// Every declaration and signature in one file. Ids are local until `NameTable` offsets them.
 struct FileDeclarations {
     fileprivate let declarations: [Declaration]
+    fileprivate let byNode: [SyntaxIdentifier: Int]
     /// The name of each declaration, by local id.
     fileprivate let names: [String]
     fileprivate let parameters: [SyntaxIdentifier: Parameter]
@@ -68,6 +71,7 @@ struct FileDeclarations {
         collector.walk(tree)
         declarations = collector.declarations
         names = collector.declarationNames
+        byNode = collector.byNode
         parameters = collector.parametersByNode
         functions = collector.functions
         initializers = collector.initializers
@@ -79,6 +83,7 @@ struct FileDeclarations {
 /// Every declaration across `contextFiles`, and the signatures calls resolve to.
 struct NameTable {
     private var byName: [String: [Declaration]] = [:]
+    private var byNode: [SyntaxIdentifier: Int] = [:]
     private var parameters: [SyntaxIdentifier: Parameter] = [:]
     private var functions: [String: [FunctionSignature]] = [:]
     /// Explicit initializer parameter lists, plus a struct's memberwise properties, by type name.
@@ -93,6 +98,7 @@ struct NameTable {
                 let declaration = local.offset(by: offset)
                 byName[file.names[local.id], default: []].append(declaration)
             }
+            for (node, id) in file.byNode { byNode[node] = id + offset }
             for (node, parameter) in file.parameters { parameters[node] = parameter.offset(by: offset) }
             for (name, signatures) in file.functions {
                 functions[name, default: []] += signatures.map { FunctionSignature(parameters: $0.parameters.map { $0.offset(by: offset) }, returnsView: $0.returnsView) }
@@ -108,6 +114,11 @@ struct NameTable {
 
     func declarations(of name: String) -> [Declaration] {
         byName[name] ?? []
+    }
+
+    /// The id of the declaration a binding makes.
+    func declarationID(at binding: PatternBindingSyntax) -> Int? {
+        byNode[binding.id]
     }
 
     /// A function or initializer parameter's signature entry, by its node.
@@ -160,11 +171,15 @@ struct NameTable {
         return Resolution(name: reference.name, isChain: reference.isChain, candidates: scoped.isEmpty ? all : scoped)
     }
 
+    /// Locals and parameters visible at the use, then the enclosing type's members, then file-scope globals.
     private func bareCandidates(_ name: String, _ all: [Declaration], _ site: UseSite) -> [Declaration] {
         let locals = all.filter { $0.scope.map(site.ancestors.contains) ?? false }
         if !locals.isEmpty { return locals }
-        guard let type = site.enclosingType else { return [] }
-        return all.filter { $0.owner == type }
+        if let type = site.enclosingType {
+            let members = all.filter { $0.owner == type }
+            if !members.isEmpty { return members }
+        }
+        return all.filter(\.isGlobal)
     }
 
     /// The context type a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`) denotes, if it can be told.
@@ -249,7 +264,7 @@ func arrayElement(_ type: String) -> String? {
 private extension Declaration {
     func offset(by offset: Int) -> Declaration {
         Declaration(id: id + offset, value: value, annotation: annotation, isView: isView, isVariable: isVariable,
-                    owner: owner, scope: scope)
+                    owner: owner, scope: scope, isGlobal: isGlobal)
     }
 }
 
@@ -279,7 +294,7 @@ private final class DeclarationCollector: SyntaxVisitor {
         let place = placement(Syntax(node))
         let id = declarations.count
         declarations.append(Declaration(id: id, value: value, annotation: type.map(annotationName), isView: isView,
-                                        isVariable: isVariable, owner: place.owner, scope: place.scope))
+                                        isVariable: isVariable, owner: place.owner, scope: place.scope, isGlobal: place.isGlobal))
         declarationNames.append(name)
         byNode[node.id] = id
         return id
@@ -321,8 +336,9 @@ private final class DeclarationCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
-        // `if let x` shorthand rebinds the outer `x`, so it adds nothing new.
-        if let pattern = node.pattern.as(IdentifierPatternSyntax.self), let value = node.initializer?.value {
+        // `if let x`, `if let x = x` and `guard let x = x` rebind the outer `x`, so they add nothing new (G7).
+        if let pattern = node.pattern.as(IdentifierPatternSyntax.self), let value = node.initializer?.value,
+           value.as(DeclReferenceExprSyntax.self).map({ bareName($0.baseName.text) }) != bareName(pattern.identifier.text) {
             add(pattern.identifier.text, at: node, .expressions([value]), node.typeAnnotation?.type)
         }
         return .visitChildren
@@ -408,23 +424,25 @@ private final class DeclarationCollector: SyntaxVisitor {
     }
 }
 
-/// Where a declaration is visible: as a member of a type, or within a scope node.
-private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifier?) {
+/// Where a declaration is visible: as a member of a type, within a scope node, or (at file scope) globally.
+private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifier?, isGlobal: Bool) {
     var current = node.parent
     while let ancestor = current {
         switch ancestor.as(SyntaxEnum.self) {
         case .memberBlockItemList:
-            return (ancestor.parent?.parent.flatMap(typeName), nil)
+            return (ancestor.parent?.parent.flatMap(typeName), nil, false)
+        case .codeBlockItemList where ancestor.parent?.is(SourceFileSyntax.self) == true:
+            return (nil, nil, true)
         case .codeBlockItemList, .functionDecl, .initializerDecl, .subscriptDecl, .closureExpr, .forStmt,
              .switchCase, .catchClause, .ifExpr, .whileStmt, .macroDecl:
             // A `guard let` isn't listed: it binds into the statements after the guard, the enclosing list.
-            return (nil, ancestor.id)
+            return (nil, ancestor.id, false)
         default:
             break
         }
         current = ancestor.parent
     }
-    return (nil, nil)
+    return (nil, nil, false)
 }
 
 /// The simple name of the type or extension a declaration sits in.

@@ -34,12 +34,31 @@ func rawColorFindings(_ context: FileContext, covered: [Range<AbsolutePosition>]
     return visitor.findings
 }
 
-/// Ruling F9: the declarations whose value reaches a constrained argument somewhere in `contextFiles`,
-/// directly or through a declaration derived from it (`let x = gap * 2; .padding(x)` marks `x` and `gap`).
+/// Rulings F9 and G1: the declarations whose value reaches a constrained argument somewhere in
+/// `contextFiles`, computed to a fixed point. A declaration is marked when a name resolving to it is used in a
+/// constrained position, appears in the value of a marked declaration (`let x = gap * 2`), is passed as an
+/// argument to a marked parameter or memberwise property (`Inner(gap: gap)`), or is assigned to a marked
+/// target (`self.gap = spacing`).
 func constrainedDeclarations(_ sources: [SourceFile], names: NameTable, rules: Rules) -> Set<Int> {
-    let collector = ConstrainedUseCollector(names: names, rules: rules)
+    let collector = FlowCollector(names: names, rules: rules)
     for source in sources { collector.walk(source.tree) }
-    return collector.marked
+    return collector.fixedPoint()
+}
+
+/// Pairs each argument of a call with the parameters it can bind to, one per candidate signature that has it.
+func matchedArguments(_ call: FunctionCallExprSyntax, _ candidates: [[Parameter]]) -> [(argument: LabeledExprSyntax, parameters: [Parameter])] {
+    var unlabeledIndex = 0
+    return call.arguments.map { argument in
+        let label = argument.label?.text
+        let position = unlabeledIndex
+        if label == nil { unlabeledIndex += 1 }
+        let parameters: [Parameter] = candidates.compactMap { list in
+            if let label { return list.first { $0.label == label } }
+            let unlabeled = list.filter { $0.label == nil }
+            return position < unlabeled.count ? unlabeled[position] : nil
+        }
+        return (argument, parameters)
+    }
 }
 
 private final class UseRuleVisitor: SyntaxVisitor {
@@ -108,17 +127,7 @@ private final class UseRuleVisitor: SyntaxVisitor {
     private func checkCallSite(_ call: FunctionCallExprSyntax, type: String?) {
         let candidates = context.names.parameterLists(for: call, type: type)
         guard !candidates.isEmpty else { return }
-        var unlabeledIndex = 0
-        for argument in call.arguments {
-            let label = argument.label?.text
-            let position = unlabeledIndex
-            if label == nil { unlabeledIndex += 1 }
-            let matched: [Parameter] = candidates.compactMap { parameters in
-                if let label { return parameters.first { $0.label == label } }
-                let unlabeled = parameters.filter { $0.label == nil }
-                return position < unlabeled.count ? unlabeled[position] : nil
-            }
-            guard !matched.isEmpty, matched.allSatisfy(isChecked) else { continue }
+        for (argument, matched) in matchedArguments(call, candidates) where !matched.isEmpty && matched.allSatisfy(isChecked) {
             rawValues(argument.expression, types: Set(matched.compactMap(\.type))).forEach(report)
         }
     }
@@ -131,9 +140,7 @@ private final class UseRuleVisitor: SyntaxVisitor {
         let base = arrayElement(type) ?? type
         guard rules.rawParameterTypes.contains(base) else { return false }
         guard numericTypes.contains(base) else { return true }
-        var declarations = parameter.declaration.map { [$0] } ?? []
-        if let owner = parameter.owner { declarations += context.names.members(of: owner, named: parameter.name).map(\.id) }
-        return declarations.contains(where: context.constrained.contains)
+        return isMarked(parameter, context.constrained, context.names)
     }
 
     /// The raw values in what is written to a parameter or property of one of `types`. For an array type
@@ -173,10 +180,21 @@ private final class UseRuleVisitor: SyntaxVisitor {
     }
 }
 
-private final class ConstrainedUseCollector: SyntaxVisitor {
+/// Whether a parameter, or the property of its name in the type it initializes, is marked (F9).
+private func isMarked(_ parameter: Parameter, _ marked: Set<Int>, _ names: NameTable) -> Bool {
+    if let declaration = parameter.declaration, marked.contains(declaration) { return true }
+    guard let owner = parameter.owner else { return false }
+    return names.members(of: owner, named: parameter.name).contains { marked.contains($0.id) }
+}
+
+/// Collects the seeds (constrained arguments) and the edges (arguments to parameters, assignments) of the
+/// marking, then propagates it to a fixed point (G1).
+private final class FlowCollector: SyntaxVisitor {
     let names: NameTable
     let rules: Rules
-    var marked: Set<Int> = []
+    private var seeds: [ExprSyntax] = []
+    private var forwards: [(value: ExprSyntax, parameters: [Parameter])] = []
+    private var assignments: [(values: [ExprSyntax], targets: [Int])] = []
 
     init(names: NameTable, rules: Rules) {
         self.names = names
@@ -185,20 +203,57 @@ private final class ConstrainedUseCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        for rule in constrainedArguments(of: node, implicitType: contextualType(of: node, rules: rules), rules: rules) {
-            for argument in selectedArguments(rule, in: node) { mark(argument.expression) }
+        let implicitType = contextualType(of: node, rules: rules)
+        for rule in constrainedArguments(of: node, implicitType: implicitType, rules: rules) {
+            seeds += selectedArguments(rule, in: node).map(\.expression)
+        }
+        let candidates = names.parameterLists(for: node, type: implicitType)
+        for (argument, parameters) in matchedArguments(node, candidates) where !parameters.isEmpty {
+            forwards.append((argument.expression, parameters))
         }
         return .visitChildren
     }
 
-    private func mark(_ expr: ExprSyntax) {
-        let finder = NameChainFinder()
-        finder.walk(expr)
-        for chain in finder.chains {
-            for declaration in names.resolve(chain, rawTypes: rules.rawTypes)?.candidates ?? [] where marked.insert(declaration.id).inserted {
-                if case .expressions(let values) = declaration.value { values.forEach(mark) }
+    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
+        let elements = Array(node.elements)
+        if elements.count >= 3, elements[1].is(AssignmentExprSyntax.self),
+           let targets = names.resolve(elements[0], rawTypes: rules.rawTypes)?.candidates, !targets.isEmpty {
+            assignments.append((Array(elements[2...]), targets.map(\.id)))
+        }
+        return .visitChildren
+    }
+
+    func fixedPoint() -> Set<Int> {
+        var marked: Set<Int> = []
+        func mark(_ expr: ExprSyntax) {
+            let finder = NameChainFinder()
+            finder.walk(expr)
+            for chain in finder.chains {
+                for declaration in names.resolve(chain, rawTypes: rules.rawTypes)?.candidates ?? [] where marked.insert(declaration.id).inserted {
+                    if case .expressions(let values) = declaration.value { values.forEach(mark) }
+                }
             }
         }
+        seeds.forEach(mark)
+        var pendingForwards = forwards
+        var pendingAssignments = assignments
+        var changed = true
+        while changed {
+            changed = false
+            pendingForwards.removeAll { edge in
+                guard edge.parameters.contains(where: { isMarked($0, marked, names) }) else { return false }
+                mark(edge.value)
+                changed = true
+                return true
+            }
+            pendingAssignments.removeAll { edge in
+                guard edge.targets.contains(where: marked.contains) else { return false }
+                edge.values.forEach(mark)
+                changed = true
+                return true
+            }
+        }
+        return marked
     }
 }
 
@@ -333,8 +388,8 @@ private final class RawColorVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        guard let type = constructedType(node), colorTypes.contains(type),
-              node.arguments.contains(where: { !context.acceptance.accepts($0.expression, context.rules.colorContext) }) else {
+        // A colour constructor is raw whatever its arguments, unless it bridges an accepted value (G9, G10).
+        guard let type = constructedType(node), colorTypes.contains(type), !context.acceptance.isAcceptedBridge(node) else {
             return .visitChildren
         }
         return report(node)

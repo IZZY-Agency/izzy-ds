@@ -43,6 +43,7 @@ import IzzyDSSwiftCheckCore
     @Test func namesResolveInTheirOwnScopeFirst() throws {
         #expect(try ruleLines(["round3/Scopes.swift"]) == [
             RuleLine("ios/raw-declaration", 6),   // Loose.spacing = 13, the only raw `spacing`
+            RuleLine("ios/registry-only", 6),     // …used by Loose itself, which makes it a design value (G12)
             RuleLine("ios/registry-only", 24),    // the local `gap = 13.0` shadows the member
         ])
     }

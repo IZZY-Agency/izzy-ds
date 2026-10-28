@@ -18,16 +18,20 @@ private final class DeclarationRuleVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
+        // A number is a design value only once it reaches a constrained position (rulings F9, G1, G12).
+        let marked = context.names.declarationID(at: node).map(context.constrained.contains) ?? false
         let raw: Bool
         if let annotation = node.typeAnnotation.map({ annotationName($0.type) }) {
             // Annotated: its initializer, or its getter's every result, must be accepted. An array of a raw
             // type (`[Color]`) is judged element by element (ruling F3).
             let type = arrayElement(annotation) ?? annotation
             let valueContext = context.rules.declarationContext(type: type)
-            raw = context.rules.rawTypes.contains(type)
-                && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }
+            let judged = ["CGFloat", "Double"].contains(type) ? marked : context.rules.rawTypes.contains(type)
+            raw = judged && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }
         } else {
-            raw = node.initializer.map { context.acceptance.isRawRooted($0.value) } ?? false
+            raw = node.initializer.map { initializer in
+                context.acceptance.isRawRooted(initializer.value) && (marked || !context.acceptance.isNumericRooted(initializer.value))
+            } ?? false
         }
         if raw {
             // In `let a: CGFloat = 1, b = …` each binding is its own snippet, without the comma.

@@ -68,6 +68,8 @@ struct ValueContext {
     let skipsShapeRoots: Bool
     /// Length positions accept `EdgeInsets(…)` / `.init(…)` whose every argument is accepted.
     let acceptsInsets: Bool
+    /// Numeric positions accept zero in any form (R3). Colour positions don't, so `Color(white: 0)` stays raw (G10).
+    let acceptsZero: Bool
 }
 
 /// `rules.json`, loaded, validated and indexed by callee name.
@@ -137,7 +139,7 @@ struct Rules {
 
     func context(for category: Category) -> ValueContext {
         ValueContext(key: category.rawValue, literals: literals[category] ?? [], skipsShapeRoots: category == .color,
-                     acceptsInsets: category == .spacing)
+                     acceptsInsets: category == .spacing, acceptsZero: category != .color)
     }
 
     /// A declaration of a colour type takes `nil` and the colour-value literals (F6). Any other declaration
@@ -145,11 +147,11 @@ struct Rules {
     func declarationContext(type: String?) -> ValueContext {
         if type == "Color" || type == "UIColor" {
             return ValueContext(key: "declaration:color", literals: colorValueLiterals.union(["nil"]), skipsShapeRoots: false,
-                                acceptsInsets: false)
+                                acceptsInsets: false, acceptsZero: false)
         }
         let acceptsInsets = type == nil || type == "EdgeInsets"
         return ValueContext(key: "declaration:\(acceptsInsets)", literals: declarationLiterals, skipsShapeRoots: false,
-                            acceptsInsets: acceptsInsets)
+                            acceptsInsets: acceptsInsets, acceptsZero: true)
     }
 
     /// The implicit members a parameter or property of `type` may take, or nil when implicit members of that

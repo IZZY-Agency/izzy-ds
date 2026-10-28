@@ -24,11 +24,11 @@ final class Acceptance {
 
     private func accepts(_ expr: ExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
         let expr = unwrapped(expr)
-        // Zero, in any form, isn't a design value (ruling R3).
-        if isZero(expr) { return true }
-        // 1. a registry symbol; 2. an allowed literal for the category.
+        // Zero, in any form, isn't a design value in a numeric position (rulings R3, G10).
+        if context.acceptsZero, isZero(expr) { return true }
+        // 1. a registry symbol; 2. an allowed literal for the category; `nil`, the absence of a value (G8).
         let text = withoutModule(compactText(expr))
-        if registry.contains(text) || context.literals.contains(text) { return true }
+        if text == "nil" || registry.contains(text) || context.literals.contains(text) { return true }
         // 3. a name (`x`, `self.x`, `Self.x`, `Type.x`, `a.b.x`), judged by the declarations it resolves to.
         if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
             return resolves(resolution, context, path: path)
@@ -36,6 +36,14 @@ final class Acceptance {
         // 4. a ternary, `if` or `switch` expression whose every branch is accepted.
         if let branches = branchExpressions(expr) {
             return branches.allSatisfy { $0.map { accepts($0, context, path: path) } ?? false }
+        }
+        // `a ?? b` with both sides accepted (G8).
+        if let operands = nilCoalescingOperands(expr) {
+            return operands.allSatisfy { accepts($0, context, path: path) }
+        }
+        // A bridge of an accepted value: `UIColor(Color.ds.x)`, `Color(uiColor: …)`, `Font(uiFont)` (G9).
+        if let call = expr.as(FunctionCallExprSyntax.self), bridgedArgument(call) != nil {
+            return isAcceptedBridge(call)
         }
         // An array literal of accepted values (`colors: [Color.ds.a, Color.ds.b]`).
         if let array = expr.as(ArrayExprSyntax.self) {
@@ -48,7 +56,7 @@ final class Acceptance {
         if context.skipsShapeRoots {
             // A registry colour followed by argument-less reads and by calls without a raw argument:
             // `Color.ds.x.ignoresSafeArea(edges: .bottom)`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
-            if registryChainAccepted(expr, context, path: path) { return true }
+            if registryChain(expr) == .clean { return true }
             let chain = callChainRoot(expr)
             if let root = chain.root.as(FunctionCallExprSyntax.self) {
                 // 5. shapes and views built by a chain of calls, and gradients: their inner values are
@@ -56,31 +64,71 @@ final class Acceptance {
                 if let type = constructedType(root), type.first?.isUppercase == true, !rules.rawTypes.contains(type) { return true }
                 if let name = root.calleeName, rules.checksOwnColors(name) { return true }
             }
-            // A call to a function that returns a view (`makeBackground()`, `host.badge()`; ruling F11).
-            if let call = chain.calls.last ?? chain.root.as(FunctionCallExprSyntax.self), let name = call.calleeName,
+            // A chain rooted in a call to a function that returns a view, with or without `self.`
+            // (`makeBackground()`, `badge().clipShape(Circle())`; rulings F11, G5)…
+            if let call = chain.root.as(FunctionCallExprSyntax.self) ?? chain.calls.last, let name = call.calleeName,
                names.returnsView(name) {
+                return true
+            }
+            // …or in a View-typed name followed by modifiers (`badgeView.clipShape(Circle())`, G5).
+            if !chain.calls.isEmpty, let resolution = names.resolve(chain.root, rawTypes: rules.rawTypes),
+               !resolution.candidates.isEmpty, resolution.candidates.allSatisfy(\.isView) {
                 return true
             }
         }
         return false
     }
 
-    private func registryChainAccepted(_ expr: ExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
-        var current = expr
+    private enum ChainVerdict { case clean, raw }
+
+    /// For a registry colour followed by argument-less reads and calls: `.raw` when a chained call has a raw
+    /// argument (or a trailing closure), else `.clean`. Nil for anything that isn't such a chain.
+    private func registryChain(_ expr: ExprSyntax) -> ChainVerdict? {
+        var current = unwrapped(expr)
         var steps = 0
+        var raw = false
         while true {
-            if steps > 0, registry.contains(withoutModule(compactText(current))) { return true }
+            if steps > 0, registry.contains(withoutModule(compactText(current))) { return raw ? .raw : .clean }
             if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
                let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
-                guard call.trailingClosure == nil, !call.arguments.contains(where: { isRawChainArgument($0.expression) }) else { return false }
+                raw = raw || call.trailingClosure != nil || call.arguments.contains { isRawChainArgument($0.expression) }
                 current = base
             } else if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
                 current = base
             } else {
-                return false
+                return nil
             }
             steps += 1
         }
+    }
+
+    /// The value a bridging constructor converts: the one argument of `UIColor(x)`, `Color(x)`,
+    /// `Color(uiColor: x)`, `Color(cgColor: x)`, `Font(x)` or `UIFont(x)`. Nil for other calls.
+    func bridgedArgument(_ call: FunctionCallExprSyntax) -> ExprSyntax? {
+        guard let type = constructedType(call), colorAndFontTypes.contains(type), call.arguments.count == 1,
+              let only = call.arguments.first, [nil, "uiColor", "cgColor", "nsColor"].contains(only.label?.text) else { return nil }
+        return only.expression
+    }
+
+    /// A bridging constructor whose argument is accepted: `UIColor(Color.ds.x)` (G9). Any other colour or font
+    /// constructor is raw whatever its arguments (G10).
+    func isAcceptedBridge(_ call: FunctionCallExprSyntax) -> Bool {
+        guard let argument = bridgedArgument(call), let type = constructedType(call) else { return false }
+        let context = rules.context(for: ["Font", "UIFont"].contains(type) ? .typography : .color)
+        return accepts(argument, context)
+    }
+
+    /// Whether an unannotated value is a number built by `CGFloat(…)`, `Double(…)` or `Float(…)` (or an
+    /// operation, branch or chain of one), which the declaration rule gates on reaching a constrained position (G12).
+    func isNumericRooted(_ value: ExprSyntax) -> Bool {
+        let expr = unwrapped(value)
+        if let branches = branchExpressions(expr) { return branches.contains { $0.map(isNumericRooted) ?? false } }
+        if let sequence = expr.as(SequenceExprSyntax.self) { return sequence.elements.contains(where: isNumericRooted) }
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            if let type = constructedType(call) { return numericConstructorTypes.contains(type) }
+            return call.calledExpression.as(MemberAccessExprSyntax.self)?.base.map(isNumericRooted) ?? false
+        }
+        return expr.as(MemberAccessExprSyntax.self)?.base.map(isNumericRooted) ?? false
     }
 
     /// Ruling R6 (round 4): an argument of a call chained on a registry colour fails only when it is itself
@@ -191,12 +239,17 @@ final class Acceptance {
             return sequence.elements.contains(where: isRawRooted)
         }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            if let type = constructedType(call), rules.rawTypes.contains(type) {
-                if type == "CGFloat" {
+            if let type = constructedType(call) {
+                // `CGFloat(13)`, `Double(0.5)`, `Float(2)`: a number literal in disguise (G4).
+                if numericConstructorTypes.contains(type) {
                     return call.arguments.count == 1 && call.arguments.first.map { isNumberLiteral($0.expression) && !isZero($0.expression) } == true
                 }
-                let valueContext = rules.declarationContext(type: type)
-                return call.arguments.contains { !accepts($0.expression, valueContext) }
+                // A colour or font constructor is raw whatever its arguments, unless it bridges an accepted value (G10).
+                if colorAndFontTypes.contains(type) { return !isAcceptedBridge(call) }
+                if rules.rawTypes.contains(type) {
+                    let valueContext = rules.declarationContext(type: type)
+                    return call.arguments.contains { !accepts($0.expression, valueContext) }
+                }
             }
             guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
             return isRawRooted(ExprSyntax(member))
@@ -222,7 +275,14 @@ final class Acceptance {
             return sequence.elements.contains { isRawArgument($0, types: types) }
         }
         if isNumberLiteral(expr) { return !isZero(expr) }
+        // A registry colour chain is raw wherever it is passed when a chained call has a raw argument (G11).
+        if let verdict = registryChain(expr) { return verdict == .raw }
         if isRawRooted(expr) { return true }
+        // An implicit gradient (`.linearGradient(…)`): its colours are checked by the gradient rule (G3).
+        if let root = callChainRoot(expr).root.as(FunctionCallExprSyntax.self), implicitCallee(ExprSyntax(root)) != nil,
+           let name = root.calleeName, rules.checksOwnColors(name) {
+            return false
+        }
         let valueContext = rules.declarationContext(type: types.count == 1 ? types.first : nil)
         if let call = expr.as(FunctionCallExprSyntax.self), let member = call.calledExpression.as(MemberAccessExprSyntax.self),
            member.base == nil, member.declName.baseName.text == "init" {
@@ -270,6 +330,18 @@ private struct ResolutionKey: Hashable {
 }
 
 let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
+/// Number types whose one-literal constructor (`Double(0.5)`) is a raw number (G4).
+let numericConstructorTypes: Set<String> = ["CGFloat", "Double", "Float"]
+
+/// The operands of `a ?? b ?? c`, or nil for any other sequence.
+private func nilCoalescingOperands(_ expr: ExprSyntax) -> [ExprSyntax]? {
+    guard let sequence = expr.as(SequenceExprSyntax.self) else { return nil }
+    let elements = Array(sequence.elements)
+    guard elements.count >= 3, elements.count % 2 == 1 else { return nil }
+    let operators = stride(from: 1, to: elements.count, by: 2).map { elements[$0] }
+    guard operators.allSatisfy({ $0.as(BinaryOperatorExprSyntax.self)?.operator.text == "??" }) else { return nil }
+    return stride(from: 0, to: elements.count, by: 2).map { elements[$0] }
+}
 
 // MARK: - Syntax helpers shared by the rules
 

@@ -11,7 +11,9 @@ import IzzyDSSwiftCheckCore
         let files = ["review/CrossFileDefs.swift", "review/FalseNegatives.swift"]
         let response = try checkFixtures(files)
         let defs = response.findings.filter { $0.file == files[0] }
-        #expect(defs.map { RuleLine($0.rule, $0.line) } == [5, 6, 7, 8, 9, 13, 14, 15, 16, 19, 20].map { RuleLine("ios/raw-declaration", $0) })
+        // Line 21 uses `doubled` in `.padding`, which makes it a design value (round 5, G12).
+        #expect(defs.map { RuleLine($0.rule, $0.line) } == [5, 6, 7, 8, 9, 13, 14, 15, 16, 19, 20].map { RuleLine("ios/raw-declaration", $0) }
+            + [RuleLine("ios/registry-only", 21)])
         let uses = response.findings.filter { $0.file == files[1] }
         #expect(uses.map { RuleLine($0.rule, $0.line) } == flaggedLines.map { RuleLine("ios/registry-only", $0) })
         // A gradient's raw colours are each reported.

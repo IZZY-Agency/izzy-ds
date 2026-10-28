@@ -3,7 +3,7 @@ import SwiftUI
 
 struct Theme { var spacing: CGFloat = DS.Space.inlineMd }
 
-struct Loose { var spacing: CGFloat = 13 }
+struct Loose: View { var spacing: CGFloat = 13; var body: some View { Text("l").padding(spacing) } }
 
 struct Scoped: View {
     let theme: Theme

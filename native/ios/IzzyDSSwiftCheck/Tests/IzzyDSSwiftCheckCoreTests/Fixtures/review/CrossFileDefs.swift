@@ -18,3 +18,4 @@ let annotatedInsets: EdgeInsets = EdgeInsets(top: DS.Space.inlineMd, leading: DS
 let unannotatedInsets = EdgeInsets(top: DS.Space.inlineMd, leading: DS.Space.inlineMd, bottom: DS.Space.inlineMd, trailing: DS.Space.inlineMd)
 let doubled = CGFloat(13) * 2
 let qualifiedAnnot: SwiftUI.Color = .red
+let doubledView = Text("d").padding(doubled)

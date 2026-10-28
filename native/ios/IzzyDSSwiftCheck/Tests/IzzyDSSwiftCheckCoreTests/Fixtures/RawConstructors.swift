@@ -14,4 +14,5 @@ enum RawConstructors {
     static let ink: UIColor! = UIColor(red: 0, green: 0, blue: 0, alpha: 1)
     static let count = 13
     static let w: CGFloat = 2, h = DS.Space.inlineMd
+    static var sample: some View { Text("r").padding(gap).padding(w) }
 }

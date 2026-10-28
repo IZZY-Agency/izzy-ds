@@ -12,9 +12,12 @@ import IzzyDSSwiftCheckCore
             RuleLine("ios/raw-declaration", 11),
             RuleLine("ios/raw-declaration", 14),
             RuleLine("ios/raw-declaration", 16),
+            RuleLine("ios/registry-only", 17),
+            RuleLine("ios/registry-only", 17),
         ])
         // A binding in a multi-binding declaration is its own snippet, without the separating comma.
-        #expect(response.findings.last?.snippet == "w: CGFloat = 2")
+        // (Round 5, G12: the CGFloat declarations are raw because line 17 uses them in `.padding`.)
+        #expect(response.findings.first { $0.line == 16 }?.snippet == "w: CGFloat = 2")
         let first = try #require(response.findings.first)
         #expect(first.snippet == "brand = Color(red: 1, green: 0.5, blue: 0)")
         #expect(first.symbol == "RawConstructors")

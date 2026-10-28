@@ -12,8 +12,9 @@ import SwiftSyntax
 ///   members, then members of the type a chain's prefix names. Where none of those applies, every
 ///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
 ///   unrelated raw declaration of the same name can flag a use.
-/// - The escape hatch for either is an inline `// swiftlint:disable…` comment with a `// izzy-ds: <reason>`
-///   on its line or the line above; `check` reports it as a suppression (spec §7.5).
+/// - The only way to accept a finding is the izzy-ds baseline: `izzy-ds check --accept <finding> --reason
+///   "<why>"` (spec §7.5). The checker doesn't honour `swiftlint:disable`; it reports every such comment as an
+///   `ios/inline-suppression` finding (G6).
 public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
     try validate(request)
     let rules = try Rules.load(path: request.rules)
