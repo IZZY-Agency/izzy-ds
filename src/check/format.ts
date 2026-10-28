@@ -10,15 +10,16 @@ export function shortId(id: string): string {
   return (id.startsWith('sha256:') ? id.slice('sha256:'.length) : id).slice(0, 12);
 }
 
-// C0 and C1 controls (newline, CR and tab included), DEL, and the bidi embedding, override and isolate controls.
-const TERMINAL_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+// Every control character (C0 and C1, newline, CR, tab and DEL included), every bidi control (embeddings, overrides,
+// isolates, LRM, RLM and the Arabic letter mark), and the line and paragraph separators.
+const TERMINAL_CONTROL = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
 
 /**
  * Text from the repo or an adapter, made safe to print: every terminal control is written as `\u{XXXX}` (upper-case
  * hex), so a field can neither break its line, reorder the text around it, nor send the terminal an escape sequence.
  */
 export function escapeControls(s: string): string {
-  return s.replace(TERMINAL_CONTROL, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`);
+  return s.replace(TERMINAL_CONTROL, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}}`);
 }
 
 // Every tag is padded to one width, so the fields after it line up.

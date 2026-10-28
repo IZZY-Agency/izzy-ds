@@ -184,8 +184,9 @@ describe('formatHuman', () => {
     );
   });
 
-  // Every character formatHuman must escape: C0 and C1 controls, DEL and the bidi controls.
-  const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+  // Every character formatHuman must escape: C0 and C1 controls (DEL included), every bidi control, and the line and
+  // paragraph separators.
+  const CONTROL = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
 
   it('escapes terminal controls in a finding message: it prints as one line, each control as \\u{XXXX}', () => {
     const f: FingerprintedFinding = { ...newFinding, message: 'raw \x1b[31mred\nnext\u202Eevil' };
@@ -224,6 +225,13 @@ describe('formatHuman', () => {
     expect(got).toContain('ERROR    web:source:src/\\u{0009}a.css  crashed\\u{000D}now');
     expect(got).toContain('OBSERVE  android/a11y\\u{007F}  android Button/de\\u{0085}fault @izzy,light,ltr,default,en btn\\u{2066}x  m  [4b7e0d1c2a39]');
     expect(got).toContain('SUPPRESS web/registry-only  src/le\\u{202A}gacy.css:3  Jane Doe: vendor\\u{2069} override');
+  });
+
+  it('escapes the Arabic letter mark, LRM, RLM and the line and paragraph separators too', () => {
+    const f: FingerprintedFinding = { ...newFinding, message: 'a\u061Cb\u200Ec\u200Fd\u2028e\u2029f' };
+    const out = formatHuman({ ...CLEAN, evaluation: { ...CLEAN.evaluation, exitCode: 1, newFindings: [f] } });
+    for (const line of lines(out)) expect(line).not.toMatch(CONTROL);
+    expect(lines(out)).toContain('FAIL     web/registry-only  src/a.css:12  a\\u{061C}b\\u{200E}c\\u{200F}d\\u{2028}e\\u{2029}f  [9f3a1c2b4d5e]');
   });
 
   it("a core-only run's header ends with ' · core only'", () => {

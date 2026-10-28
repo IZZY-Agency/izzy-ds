@@ -64,14 +64,17 @@ describe('changedInWorkingTree', () => {
     expect(await changedInWorkingTree(root)).toEqual(['nested']);
   });
 
-  it("a changed path that isn't repo-relative POSIX is skipped and handed to onSkip; the rest are listed", async () => {
+  it("a changed path that isn't repo-relative POSIX is skipped and handed to onSkip, or throws GitError without one", async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     await writeRepoFile(root, 'a.txt', 'a changed\n');
     writeFileSync(path.join(root, 'we\\ird.txt'), 'x\n'); // a legal POSIX file name; writeFileSafe refuses it
     const skipped: string[] = [];
     expect(await changedInWorkingTree(root, (p) => skipped.push(p))).toEqual(['a.txt']);
     expect(skipped).toEqual(['we\\ird.txt']);
-    expect(await changedInWorkingTree(root)).toEqual(['a.txt']); // without onSkip, skipped silently
+    // without onSkip, the path fails the call
+    const err = await thrown(changedInWorkingTree(root));
+    expect(err).toBeInstanceOf(GitError);
+    expect((err as Error).message).toBe('git listed a path that isn\'t repo-relative POSIX: "we\\\\ird.txt"');
   });
 });
 

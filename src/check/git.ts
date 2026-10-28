@@ -56,13 +56,17 @@ function git(root: string, args: readonly string[]): Promise<string> {
   });
 }
 
-/** Called with each path git listed that isn't repo-relative POSIX; the path is left out of the change set. */
+/**
+ * Called with each path git listed that isn't repo-relative POSIX; the path is left out of the change set. Without
+ * it, such a path throws GitError.
+ */
 export type OnSkip = (path: string) => void;
 
 /**
  * The paths in git's NUL-separated outputs, unique and in code-unit order. An untracked nested repository is listed
  * as `<dir>/`; it counts as the change at `<dir>`. Every path is stored in the report's scope, so one that isn't
- * repo-relative POSIX (a backslash or a control character in a file name) is skipped and handed to `onSkip`.
+ * repo-relative POSIX (a backslash or a control character in a file name) is skipped and handed to `onSkip`, or, with
+ * no `onSkip`, fails the call.
  */
 function pathsOf(onSkip: OnSkip | undefined, ...outputs: string[]): string[] {
   const out = new Set<string>();
@@ -71,7 +75,8 @@ function pathsOf(onSkip: OnSkip | undefined, ...outputs: string[]): string[] {
       if (raw === '') continue;
       const p = raw.endsWith('/') ? raw.slice(0, -1) : raw;
       if (isRepoPath(p)) out.add(p);
-      else onSkip?.(raw);
+      else if (onSkip) onSkip(raw);
+      else throw new GitError(`git listed a path that isn't repo-relative POSIX: ${JSON.stringify(raw)}`);
     }
   }
   return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

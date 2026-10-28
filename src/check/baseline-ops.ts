@@ -39,8 +39,14 @@ export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => bo
   return (e) => {
     if (e.identity.kind !== 'rendered') return complete.has(`${e.scope}:${e.stage}`);
     const { platform, component, state, config } = e.identity;
-    // the configKey a unit at this configuration carries; an entry no unit id can name never ran
-    const at = parseRenderedUnitId(renderedUnitId(platform, component, state, config));
+    // the configKey a unit at this configuration carries; an entry no unit id can name never ran (renderedUnitId
+    // throws for a lone surrogate, which encodeURIComponent can't encode)
+    let at: ReturnType<typeof parseRenderedUnitId>;
+    try {
+      at = parseRenderedUnitId(renderedUnitId(platform, component, state, config));
+    } catch {
+      return false;
+    }
     if (at === null) return false;
     return states.get(stateKey(platform, component, state, at.configKey)) ?? false;
   };
@@ -75,6 +81,9 @@ export function checkReason(reason: string): void {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+// What acceptFinding reads before saveBaseline validates the entry: the id, the rule, the scope, the stage, the identity.
+const isFindingShaped = (f: unknown): boolean =>
+  isObject(f) && isObject(f['identity']) && ['id', 'rule', 'scope', 'stage'].every((k) => typeof f[k] === 'string');
 
 async function lastFindings(root: string): Promise<FingerprintedFinding[]> {
   let text: string;
@@ -95,7 +104,7 @@ async function lastFindings(root: string): Promise<FingerprintedFinding[]> {
     !isObject(report) ||
     report['version'] !== 1 ||
     !Array.isArray(report['findings']) ||
-    !report['findings'].every((f) => isObject(f) && typeof f['id'] === 'string')
+    !report['findings'].every(isFindingShaped)
   ) {
     throw new CheckUsageError(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again`);
   }

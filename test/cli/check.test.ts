@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
+  BASELINE_PATH, fingerprintAll, loadBaseline, saveBaseline, withAccepted, type BaselineEntry,
 } from '../../src/check/baseline.js';
 import { shortId } from '../../src/check/format.js';
 import type { CheckReport } from '../../src/check/report.js';
@@ -13,6 +13,7 @@ import { renderedUnitId } from '../../src/check/units.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check.js';
 import type { Compat } from '../../src/core/compat.js';
+import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CoreCheck } from '../../src/core/seams.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
 import { testRegistry } from '../support/fixtures.js';
@@ -105,6 +106,14 @@ async function accept(root: string, findings: Finding[]): Promise<void> {
   const ids = fingerprintAll(findings);
   const fps = findings.map((f) => ({ ...f, ...ids.get(f)!, baselined: false }));
   await saveBaseline(root, withAccepted({ version: 1, entries: [] }, fps, REASON_OK, TODAY));
+}
+// The same baseline as accept(), written as compact JSON (not the canonical form saveBaseline writes); returns the text.
+async function acceptCompact(root: string, findings: Finding[]): Promise<string> {
+  const ids = fingerprintAll(findings);
+  const fps = findings.map((f) => ({ ...f, ...ids.get(f)!, baselined: false }));
+  const text = JSON.stringify(withAccepted({ version: 1, entries: [] }, fps, REASON_OK, TODAY));
+  await writeRepoFile(root, BASELINE_PATH, text);
+  return text;
 }
 const entries = async (root: string): Promise<BaselineEntry[]> => (await loadBaseline(root)).entries;
 
@@ -324,11 +333,21 @@ describe('--update-baseline', () => {
     expect(await entries(root)).toEqual([]);
   });
 
-  it('a baselined finding still found is kept', async () => {
+  it('a baselined finding still found is kept, and with nothing removed the file is not rewritten', async () => {
     const root = await repo();
-    await accept(root, [sourceFinding()]);
+    const text = await acceptCompact(root, [sourceFinding()]);
     const r = await check(root, { updateBaseline: true }, { adapters: [failingWeb()] });
     expect(r.code).toBe(0); // the finding is baselined
+    expect(r.out).toContain('baseline: removed 0');
+    expect(await readTextSafe(root, BASELINE_PATH)).toBe(text); // byte for byte: still the compact form
+  });
+
+  it('keeps a rendered entry no unit id can name (a lone surrogate in its component), and the run goes on', async () => {
+    const root = await repo();
+    const base = renderedFinding(LIGHT);
+    await accept(root, [{ ...base, render: { ...base.render!, component: '\ud800' } }]);
+    const r = await check(root, { updateBaseline: true }, { adapters: [adapter('web')] });
+    expect(r.code).toBe(0);
     expect(r.out).toContain('baseline: removed 0');
     expect(await entries(root)).toHaveLength(1);
   });
@@ -443,8 +462,11 @@ describe('--accept', () => {
   it('an ambiguous prefix → 2', async () => {
     const root = await repo();
     // a hand-written last report: two findings whose ids share their first 8 hex characters
-    const a = { ...sourceFinding(), id: `sha256:abcdef01${'1'.repeat(56)}`, baselined: false };
-    const b = { ...sourceFinding({ line: 14 }), id: `sha256:abcdef01${'2'.repeat(56)}`, baselined: false };
+    const identity = (occurrence: number) => ({
+      kind: 'source', rule: 'web/registry-only', file: 'src/a.css', symbol: '.button', snippetHash: `sha256:${'0'.repeat(64)}`, occurrence,
+    });
+    const a = { ...sourceFinding(), id: `sha256:abcdef01${'1'.repeat(56)}`, identity: identity(0), baselined: false };
+    const b = { ...sourceFinding({ line: 14 }), id: `sha256:abcdef01${'2'.repeat(56)}`, identity: identity(1), baselined: false };
     await writeRepoFile(root, LAST_REPORT_PATH, JSON.stringify({ version: 1, findings: [a, b] }));
     const r = await check(root, { accept: 'abcdef01', reason: REASON_OK });
     expect(r.code).toBe(2);
@@ -480,6 +502,67 @@ describe('--accept', () => {
     const r = await check(root, { accept: '9f3a1c2b4d5e', reason: REASON_OK });
     expect(r.code).toBe(2);
     expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again\n`);
+  });
+});
+
+describe('a malformed last report', () => {
+  const ID = `sha256:abcdef01${'1'.repeat(56)}`;
+  it.each<[string, Record<string, unknown>]>([
+    ['no identity', { id: ID, rule: 'web/x', scope: 'web', stage: 'source' }],
+    ['an identity that is not an object', { id: ID, rule: 'web/x', scope: 'web', stage: 'source', identity: 'x' }],
+    ['a rule that is not a string', { id: ID, rule: 1, scope: 'web', stage: 'source', identity: {} }],
+    ['no scope', { id: ID, rule: 'web/x', stage: 'source', identity: {} }],
+    ['no stage', { id: ID, rule: 'web/x', scope: 'web', identity: {} }],
+  ])('a finding with %s → 2, not a check report', async (_name, finding) => {
+    const root = await repo();
+    await writeRepoFile(root, LAST_REPORT_PATH, JSON.stringify({ version: 1, findings: [finding] }));
+    const r = await check(root, { accept: 'abcdef01', reason: REASON_OK });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe(`${LAST_REPORT_PATH} is not a check report; run izzy-ds check again\n`);
+    expect(await entries(root)).toEqual([]);
+  });
+});
+
+describe('repo text on error lines and in the --accept messages is escaped', () => {
+  const OSC = '\x1b]0;x\x07'; // test input: an OSC window-title sequence, ESC ] 0 ; x BEL
+  const SHOWN = '\\u{001B}]0;x\\u{0007}';
+  const CONTROL = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
+  // one line, then the newline that ends it
+  const oneCleanLine = (text: string) => {
+    expect(text.endsWith('\n')).toBe(true);
+    expect(text.slice(0, -1)).not.toMatch(CONTROL);
+  };
+
+  it('a config key holding an escape sequence', async () => {
+    const root = await repo({ [OSC]: 1 });
+    const r = await check(root, {}, { adapters: [adapter('web')] });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^config error at /);
+    expect(r.err).toContain(SHOWN);
+    oneCleanLine(r.err);
+  });
+
+  it('a baseline key holding an escape sequence', async () => {
+    const root = await repo({}, { [BASELINE_PATH]: JSON.stringify({ version: 1, entries: [], [OSC]: 1 }) });
+    const r = await check(root, {}, { adapters: [adapter('web')] });
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^baseline error at /);
+    expect(r.err).toContain(SHOWN);
+    oneCleanLine(r.err);
+  });
+
+  it('the --accept echo and the already-baselined message, with a rule from the last report', async () => {
+    const root = await repo();
+    await check(root, {}, { adapters: [failingWeb([sourceFinding({ rule: `web/x${OSC}` })])] });
+    const id = shortId((await lastReport()).findings[0]!.id);
+    const r = await check(root, { accept: id, reason: REASON_OK });
+    expect(r.code).toBe(0);
+    expect(r.out).toBe(`baseline: accepted ${id} web/x${SHOWN}\n`);
+    oneCleanLine(r.out);
+    const again = await check(root, { accept: id, reason: REASON_OK });
+    expect(again.code).toBe(2);
+    expect(again.err).toBe(`finding ${id} (web/x${SHOWN}) is already in the baseline\n`);
+    oneCleanLine(again.err);
   });
 });
 

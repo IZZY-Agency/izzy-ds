@@ -101,15 +101,17 @@ async function scopeOf(opts: CheckCliOptions, io: CommandIO): Promise<CheckScope
   return { all: false, files, components: [] };
 }
 
-// One line, whatever the message holds.
+// One line, whatever the message holds, with every terminal control in it escaped: error messages carry repo text
+// (config and baseline keys, git's stderr, rules from the last report).
 const oneLine = (s: string): string => s.replace(/[\r\n\u2028\u2029]+/g, ' ');
+const line = (s: string): string => `${escapeControls(oneLine(s))}\n`;
 
 export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras: RunCheckExtras = {}): Promise<0 | 1 | 2> {
   try {
     const { tier, stages, platforms } = validate(opts, io.env);
     if (opts.accept !== undefined) {
       const entry = await acceptFinding(io.root, opts.accept, opts.reason!, io.today());
-      io.out(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}\n`);
+      io.out(line(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}`));
       return 0;
     }
     const scope = await scopeOf(opts, io);
@@ -120,9 +122,9 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     const report = await runCheck(runOpts, { ...extras, env: io.env });
     io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report, { platforms }));
     if (opts.updateBaseline) {
-      const line = `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
-      if (opts.json) io.err(line);
-      else io.out(line);
+      const removed = `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
+      if (opts.json) io.err(removed);
+      else io.out(removed);
     }
     return report.evaluation.exitCode;
   } catch (err) {
@@ -130,15 +132,15 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
       // ConfigError's message is '<field>: <message>'
       const prefix = `${err.field}: `;
       const message = err.message.startsWith(prefix) ? err.message.slice(prefix.length) : err.message;
-      io.err(`${oneLine(`config error at ${err.field}: ${message}`)}\n`);
+      io.err(line(`config error at ${err.field}: ${message}`));
       return 2;
     }
     if (err instanceof BaselineError) {
-      io.err(`${oneLine(`baseline error at ${err.field}: ${err.message}`)}\n`);
+      io.err(line(`baseline error at ${err.field}: ${err.message}`));
       return 2;
     }
     if (err instanceof GitError || err instanceof CheckUsageError) {
-      io.err(`${oneLine(err.message)}\n`);
+      io.err(line(err.message));
       return 2;
     }
     throw err;
