@@ -105,6 +105,41 @@ describe('findKotlinSuppressions', () => {
     expect(far[0]!.suppression!.reason).toBeUndefined();
   });
 
+  it.each([['get'], ['property'], ['field'], ['param'], ['set'], ['setparam'], ['delegate']])('reports the @%s: use-site target', (target) => {
+    const marker = `@${target}:Suppress("DsRawValue")`;
+    const found = kt(`class A(\n  ${marker}\n  val x: Int)\n`);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.line).toBe(2);
+    expect(found[0]!.suppression!.marker).toBe(marker);
+  });
+
+  it.each([
+    ['ktlint:standard:all'],
+    ['com.acme.DsRawValue'],
+    ['sonar:Material2'],
+    ['lint:HardcodedText'],
+    ['Other:DsRawValue'],
+    ['detekt:Other:DsRawValue'],
+    ['IzzyDs:Other:DsRawValue'],
+  ])('refuses the foreign qualifier %s', (id) => {
+    const on = suppressionIds(opts({ composeRules: true, composeLints: true }));
+    expect(kt(`@Suppress("${id}")\nfun f() {}`, on)).toEqual([]);
+    expect(kt(`@SuppressLint("${id}")\nfun f() {}`, on)).toEqual([]);
+    expect(kt(`//noinspection ${id}\nfun f() {}`, on)).toEqual([]);
+  });
+
+  it('accepts the allowed qualifiers with . and :', () => {
+    const on = suppressionIds(opts({ composeRules: true }));
+    for (const id of ['detekt.IzzyDs.DsRawValue', 'detekt:DsRawValue', 'IzzyDs.DsRawValue', 'compose-rules.ModifierMissing', 'detekt:Compose:ModifierMissing']) {
+      expect(kt(`@Suppress("${id}")\nfun f() {}`, on)).toHaveLength(1);
+    }
+  });
+
+  it('does not take a reason from a trailing comment on a code line above', () => {
+    const found = kt('val x = 1 // izzy-ds: other\n@Suppress("DsRawValue")\nfun f() {}');
+    expect(found[0]!.suppression!.reason).toBeUndefined();
+  });
+
   it('handles several annotations and lines in one file', () => {
     const found = kt('@file:Suppress("all")\npackage a\n@Suppress("DsTokenUse")\nfun f() {}\n//noinspection HardcodedText\n');
     expect(found.map((f) => f.line)).toEqual([1, 3, 5]);
@@ -139,6 +174,15 @@ describe('findXmlSuppressions', () => {
     expect(xml('<A tools:ignore="MissingTranslation,HardcodedText" />')).toHaveLength(1);
     expect(xml('<A tools:ignore="ComposeM2Api" />')).toHaveLength(0);
     expect(xml('<A tools:ignore="ComposeM2Api" />', suppressionIds(opts({ composeLints: true })))).toHaveLength(1);
+  });
+  it('reads single-quoted tools:ignore', () => {
+    const found = xml("<A tools:ignore='HardcodedText' />");
+    expect(found).toHaveLength(1);
+    expect(found[0]!.suppression!.marker).toBe("tools:ignore='HardcodedText'");
+  });
+  it('refuses foreign qualifiers in XML', () => {
+    expect(xml('<A tools:ignore="lint:HardcodedText" />')).toEqual([]);
+    expect(xml('<!--suppress com.acme.HardcodedText -->')).toEqual([]);
   });
   it('does not read tools:ignore inside a comment', () => {
     expect(xml('<!-- tools:ignore="HardcodedText" -->\n<A/>')).toEqual([]);

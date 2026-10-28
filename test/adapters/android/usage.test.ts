@@ -16,6 +16,7 @@ const registry: Registry = {
     tok('color.text.muted', 'DsColor.textMuted'),
     tok('color.action.primary', 'DsColor.actionPrimary'),
     tok('space.inline.md', 'DsSpace.inlineMd', 'dimension'),
+    tok('typography.body-lg', 'DsTypography.bodyLg', 'typography'),
     tok('radius.control', 'DsRadius.control', 'dimension'),
   ],
   generated: { web: [], ios: [], android: [] },
@@ -55,6 +56,9 @@ describe('tokenUsageInSource', () => {
   it('sees code inside string templates, and ignores unknown or web-name keys', () => {
     expect(tokenUsageInSource('val s = "${DsSpace.inlineMd}px"', index, aliases)).toEqual(['space.inline.md']);
     expect(tokenUsageInSource('val x = DsColor.nothing + Foo.bar', index, aliases)).toEqual([]);
+  });
+  it('finds a hyphenated typography token', () => {
+    expect(tokenUsageInSource('Text(style = DsTypography.bodyLg)', index, aliases)).toEqual(['typography.body-lg']);
   });
   it('returns sorted unique names', () => {
     expect(tokenUsageInSource('DsSpace.inlineMd; DsColor.textMuted; DsSpace.inlineMd', index, aliases)).toEqual(['color.text.muted', 'space.inline.md']);

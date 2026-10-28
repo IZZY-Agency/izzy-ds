@@ -61,6 +61,11 @@ describe('toolPathToRepo', () => {
 });
 
 describe('decodeIzzySuffix', () => {
+  it('omits symbol when the Kotlin rules omit it (contract with Stream B)', () => {
+    const decoded = decodeIzzySuffix('msg [izzy-ds:snippet=Modifier.padding%2813.dp%29]');
+    expect(decoded).toEqual({ message: 'msg', snippet: 'Modifier.padding(13.dp)' });
+    expect('symbol' in decoded).toBe(false);
+  });
   it('decodes symbol and snippet', () => {
     expect(
       decodeIzzySuffix('Use a registry token [izzy-ds:symbol=ServicesScreen;snippet=Modifier.padding%2813.dp%29]'),

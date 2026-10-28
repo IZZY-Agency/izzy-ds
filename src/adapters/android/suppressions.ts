@@ -44,19 +44,21 @@ export function suppressionIds(options: AndroidOptions): SuppressionIds {
   return { kotlin, lint };
 }
 
-/** `detekt:IzzyDs:DsTokenUse`, `detekt.X`, `Compose:Id`, `compose-rules:Id` -> the bare rule id. */
-function normaliseId(raw: string): string {
-  const id = raw.trim().replace(/^detekt[:.]/, '');
-  const parts = id.split(/[:.]/);
-  return parts[parts.length - 1]!;
-}
+/**
+ * Strips only the qualifiers we know: an optional `detekt:`/`detekt.`, then an optional rule-set prefix
+ * (`IzzyDs`, `Compose`, `compose-rules`) with `:` or `.`. What remains must be a known id as a whole, so
+ * `ktlint:standard:all`, `com.acme.DsRawValue`, `sonar:Material2` and `lint:HardcodedText` are refused.
+ */
+const QUALIFIED = /^(?:detekt[:.])?(?:(?:IzzyDs|Compose|compose-rules)[:.])?(.+)$/;
 
+// XML and Kotlin markers share one id set (kotlin + lint): Lint honours @Suppress, and tools:ignore / @SuppressLint
+// can carry detekt-style ids, so an id counts wherever it is written.
 function matching(rawIds: string[], ids: SuppressionIds): string[] {
   const known = new Set([...ids.kotlin, ...ids.lint]);
   const hits: string[] = [];
   for (const raw of rawIds) {
-    const id = normaliseId(raw);
-    if (id && known.has(id) && !hits.includes(id)) hits.push(id);
+    const id = QUALIFIED.exec(raw.trim())?.[1];
+    if (id !== undefined && known.has(id) && !hits.includes(id)) hits.push(id);
   }
   return hits;
 }
@@ -89,17 +91,20 @@ export function findKotlinSuppressions(file: string, src: string, ids: Suppressi
     return line;
   };
   // izzy-ds reasons by line, from line comments only
+  const codeLines = code.split('\n');
   const reasonByLine = new Map<number, string>();
   for (const c of comments) {
     if (!c.text.startsWith('//')) continue;
     const m = KT_REASON.exec(c.text);
     if (m) reasonByLine.set(c.line, m[1]!);
   }
-  const reasonFor = (line: number): string | undefined => clean(reasonByLine.get(line) ?? reasonByLine.get(line - 1));
+  // the line above counts only when it is a comment alone, not a trailing comment on code
+  const reasonFor = (line: number): string | undefined =>
+    clean(reasonByLine.get(line) ?? ((codeLines[line - 2] ?? '').trim() === '' ? reasonByLine.get(line - 1) : undefined));
 
   const found: { line: number; finding: Finding }[] = [];
 
-  const annotation = /@(?:file:)?(?:Suppress|SuppressWarnings|SuppressLint)\s*\(/g;
+  const annotation = /@(?:\w+:)?(?:Suppress|SuppressWarnings|SuppressLint)\s*\(/g;
   for (let m = annotation.exec(code); m; m = annotation.exec(code)) {
     let depth = 1;
     let k = m.index + m[0].length;
@@ -141,8 +146,8 @@ export function findXmlSuppressions(file: string, src: string, ids: SuppressionI
 
   // tools:ignore is read from outside comments only
   const masked = src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '));
-  for (const m of masked.matchAll(/tools:ignore\s*=\s*"([^"]*)"/g)) {
-    const hits = matching(m[1]!.split(/[,\s]+/).filter(Boolean), ids);
+  for (const m of masked.matchAll(/tools:ignore\s*=\s*(["'])(.*?)\1/g)) {
+    const hits = matching(m[2]!.split(/[,\s]+/).filter(Boolean), ids);
     if (hits.length === 0) continue;
     const marker = src.slice(m.index, m.index + m[0].length);
     const line = lineOf(m.index);
