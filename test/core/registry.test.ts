@@ -54,4 +54,25 @@ describe('loadRegistry', () => {
     await writeFileSafe(root, REGISTRY_PATH, JSON.stringify({ ...registry, version: 2 }));
     await expect(loadRegistry(root)).rejects.toBeInstanceOf(RegistryError);
   });
+  const rejection = async (r: unknown): Promise<RegistryError> => {
+    await writeFileSafe(root, REGISTRY_PATH, JSON.stringify(r));
+    const err = await loadRegistry(root).then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RegistryError);
+    expect((err as RegistryError).name).toBe('RegistryError');
+    return err as RegistryError;
+  };
+  it('rejects a token name outside the token-name grammar, naming the entry', async () => {
+    for (const name of ['Color.text', 'color..text', 'color.', '1color', 'color.text_default', '']) {
+      const err = await rejection({ ...registry, tokens: [registry.tokens[0], { ...registry.tokens[0], name }] });
+      expect(err.message, name).toContain('tokens.1.name');
+      expect(err.message, name).toContain(JSON.stringify(name));
+    }
+  });
+  it('rejects a generated path that is not repo-relative POSIX, naming the entry', async () => {
+    for (const bad of ['../x.css', '/abs/x.css', 'dist\\x.css', 'dist//x.css', './x.css', 'C:/x.css', '']) {
+      const err = await rejection({ ...registry, generated: { ...registry.generated, ios: ['dist/ios/Tokens.swift', bad] } });
+      expect(err.message, bad).toContain('generated.ios.1');
+      expect(err.message, bad).toContain(JSON.stringify(bad));
+    }
+  });
 });

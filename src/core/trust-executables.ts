@@ -1,9 +1,8 @@
 import type { Config } from './config.js';
 
-// expected = pinned 'sha256:<hex>' when known (cached tool JARs)
 export interface TrustedExecutable {
-  path: string;
-  expected?: string;
+  path: string; // absolute path of the executable
+  expected?: string; // pinned 'sha256:<hex>' when known (cached tool JARs)
 }
 
 export type TrustExecutableResolver = (root: string, config: Config) => Promise<TrustedExecutable[]>;

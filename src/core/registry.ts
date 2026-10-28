@@ -1,7 +1,7 @@
 // The registry: every token with its platform names, written to dist/registry.json by the generators (Plan 0 Task 7).
 import { z } from 'zod';
-import type { DtcgType, PlatformNames } from './names.js';
-import { readTextSafe } from './safe-fs.js';
+import { isValidTokenName, type DtcgType, type PlatformNames } from './names.js';
+import { isRepoPath, readTextSafe } from './safe-fs.js';
 import type { Platform } from './types.js';
 
 export interface RegistryToken {
@@ -16,7 +16,9 @@ export interface Registry {
   version: 1;
   prefix: string;
   tokens: RegistryToken[];
-  generated: Record<Platform, string[]>; // repo-relative POSIX paths of generated files per platform
+  // POSIX paths of the generated files per platform, relative to the registry root
+  // (`homeLayout(config).registryRoot`, which is the repo root only for roles 'home' and 'both')
+  generated: Record<Platform, string[]>;
 }
 
 export const REGISTRY_PATH = 'dist/registry.json';
@@ -52,7 +54,11 @@ const registrySchema = z.object({
   }),
 });
 
-/** `root` is the registry root; a missing file rejects with the underlying ENOENT error. */
+/**
+ * `root` is the registry root; a missing file rejects with the underlying ENOENT error. Every token name must
+ * match the token-name grammar and every `generated` entry must be a repo-relative POSIX path (isRepoPath), or it
+ * rejects with a RegistryError naming the entry.
+ */
 export async function loadRegistry(root: string): Promise<Registry> {
   const text = await readTextSafe(root, REGISTRY_PATH);
   let json: unknown;
@@ -67,6 +73,16 @@ export async function loadRegistry(root: string): Promise<Registry> {
       .map((i) => `${i.path.length ? i.path.join('.') : '(root)'}: ${i.message}`)
       .join('; ');
     throw new RegistryError(`${REGISTRY_PATH} is not a valid registry: ${issues}`);
+  }
+  const bad = (entry: string, value: string, what: string) =>
+    new RegistryError(`${REGISTRY_PATH} is not a valid registry: ${entry}: ${JSON.stringify(value)} is not ${what}`);
+  parsed.data.tokens.forEach((t, i) => {
+    if (!isValidTokenName(t.name)) throw bad(`tokens.${i}.name`, t.name, 'a valid token name');
+  });
+  for (const platform of ['web', 'ios', 'android'] as const) {
+    parsed.data.generated[platform].forEach((p, i) => {
+      if (!isRepoPath(p)) throw bad(`generated.${platform}.${i}`, p, 'a repo-relative POSIX path');
+    });
   }
   return parsed.data;
 }
