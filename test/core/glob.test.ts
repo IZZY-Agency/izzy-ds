@@ -169,6 +169,14 @@ describe('expandRepoGlobs', () => {
     }
   });
 
+  it('agrees with path.posix.matchesGlob on brace groups the suffix test must not judge', async () => {
+    // test inputs: file names with literal braces, which POSIX file systems allow
+    const names = ['a{b}', 'ab', 'x.{ts}', 'x.ts', 'x.tsx', 'x{a,b}', 'xa', 'xb'];
+    files(names);
+    for (const g of ['a{b}', 'x.{ts}', 'x.{ts,tsx}', 'x\\{a,b}', 'x{a,b}', 'x.{t{s,sx}}'])
+      expect(await expandRepoGlobs(root, [g]), g).toEqual(names.filter((f) => path.posix.matchesGlob(f, g)).sort());
+  });
+
   it('expands 10 globs over 20k files in under 2 s', { timeout: 60_000 }, async () => {
     // test inputs: a source tree shaped like a web app, with a generated folder the exclude prunes
     const rels: string[] = [];

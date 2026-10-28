@@ -37,15 +37,20 @@ const literalTail = (s: string) => {
 };
 // Lowercased endings, one of which a path's last segment must end with to match `glob`: a necessary condition, so it
 // holds whether or not the platform matches case-insensitively. [''] means no condition.
+// Only a final brace group with more than one alternative, and no nested or escaped braces, gives one ending per
+// alternative (`*.{ts,tsx}`). Any other brace (`x.{ts}`, `a{b}`: literal for matchesGlob), or a `\` anywhere in the
+// last segment, gets no ending at all, and matchesGlob alone decides.
 function suffixesOf(glob: string): string[] {
   const last = glob.slice(glob.lastIndexOf('/') + 1);
-  const brace = /^(.*)\{([^{}]*)\}$/.exec(last); // `*.{ts,tsx}`: one ending per alternative
+  if (last.includes('\\')) return [''];
+  const brace = /^([^{}]*)\{([^{}]*)\}$/.exec(last);
   if (brace) {
     const alts = brace[2]!.split(',');
-    if (alts.some((a) => !isLiteral(a))) return [''];
+    if (alts.length < 2 || alts.some((a) => !isLiteral(a))) return [''];
     const tail = MAGIC.test(brace[1]!) || brace[1]!.startsWith('!') ? literalTail(brace[1]!) : brace[1]!;
     return alts.map((a) => (tail + a).toLowerCase());
   }
+  if (/[{}]/.test(last)) return [''];
   return [(isLiteral(last) ? last : literalTail(last)).toLowerCase()];
 }
 
