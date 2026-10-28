@@ -12,13 +12,20 @@ import SwiftSyntax
 ///   members, then members of the type a chain's prefix names. Where none of those applies, every
 ///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
 ///   unrelated raw declaration of the same name can flag a use.
-/// - Calls resolve owner-first (L2): a method called on a value or type declared in `contextFiles` is judged by
-///   that type's function; a bare call inside a type by the type's own methods, then by globals, then by every
-///   function of the name. A method on a value of an external or unknown type is runtime unless an argument is
-///   raw (L3). Nested types are keyed by qualified name and looked up as Swift does: in the current type and
-///   its context superclasses, then along the enclosing types, then at top level (L4).
-/// - A global is preferred over a member inherited through a protocol extension: lookup through conformances
-///   isn't modelled (H6).
+/// - Calls resolve owner-first (L2, M4): a method called on a value or type declared in `contextFiles` is judged
+///   by that type's function; a bare call inside a type, like a `self.` call, by the type's own or inherited
+///   methods, then by the enclosing types', then by globals, never by another type's methods. A method on a
+///   value of an external or unknown type is runtime unless an argument is raw (L3, M1). Nested types are keyed
+///   by qualified name and looked up as Swift does: in the current type and its context superclasses, then
+///   along the enclosing types, then at top level (L4).
+/// - A call's result isn't typed by the function's declared return type, and neither is an `if let` / `guard
+///   let` binding to a member chain (`if let theme = self.theme`). A member read through such a value
+///   (`m.gap` after `let m = makeMetrics()`) resolves by name, to every member of that name (the conservative
+///   fallback), and a method called on it is runtime only when the value itself is (K4, L3; M10).
+/// - Static helpers of the same name on `Font` and `UIFont` (or `Color` and `UIColor`) are merged when an
+///   implicit member is judged (`.font(.cardTitle())`): every one of them must return accepted values (M10).
+/// - A global is preferred over a property inherited through a protocol extension: lookup through conformances
+///   isn't modelled (H6). Calls follow M4 instead.
 /// - A hand-written dynamic colour provider (`UIColor { traits in … }`) is flagged even when built from tokens:
 ///   tokens already adapt to appearance, so such a provider should use the token directly (H7).
 /// - A free-function call resolved by name to an unrelated overload can still mark an argument (H3).

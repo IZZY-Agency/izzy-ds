@@ -209,23 +209,43 @@ struct NameTable {
             return initializers[resolveType(type, lexical: lexical) ?? withoutModule(type)] ?? []
         }
         if let candidates = functionCandidates(for: call) { return candidates.signatures.map(\.parameters) }
+        // A bare call no method or global answers can't reach another type's methods (M4).
+        if call.calledExpression.is(DeclReferenceExprSyntax.self) { return [] }
         return call.calleeName.flatMap { functions[$0] }?.map(\.parameters) ?? []
     }
 
-    /// The type a call initializes as written (`Theme.Card` for `Theme.Card(…)` and `Theme.Card.init(…)`).
-    private func writtenInitializedType(_ call: FunctionCallExprSyntax) -> String? {
-        guard initializedType(call) != nil else { return nil }
-        let callee = call.calledExpression.as(GenericSpecializationExprSyntax.self)?.expression ?? call.calledExpression
-        var text = withoutModule(compactText(callee))
-        if text.hasSuffix(".init") { text.removeLast(".init".count) }
-        return text
+    /// Whether a call resolves to methods that types declared in `contextFiles` own (`palette.tint(expanded)`),
+    /// so it is the user's method and not the SwiftUI modifier of that name (M5).
+    func callsContextMethod(_ call: FunctionCallExprSyntax) -> Bool {
+        guard let candidates = functionCandidates(for: call) else { return false }
+        return candidates.signatures.allSatisfy { $0.owner.map(types.contains) ?? false }
     }
 
-    /// The functions in `contextFiles` a call resolves to, owner first (L2). A bare `f(…)` inside a type resolves
-    /// to that type's methods (or its context superclasses'), then to global functions, then to every `f`. A
-    /// call on a value or a type (`palette.radius()`, `self.f()`, `Color.status(…)`) resolves to the methods
-    /// that value's type declares, directly, in a context superclass, in an extension, or in an extension of an
-    /// external protocol. Nil when the call isn't to such a function: a constructor, an implicit member, or a
+    /// The external type of a value a method is called on (M1): a name whose type is declared outside
+    /// `contextFiles` (`label` for `let label = UILabel()`, `super` in a `UIView` subclass), or an inline
+    /// initializer of such a type (`UIFontMetrics(forTextStyle: .body)`). Nil for a context type, a type name
+    /// itself, or a value of unknown type.
+    func externalType(of base: ExprSyntax) -> String? {
+        let expr = unwrapped(base)
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            guard let written = writtenInitializedType(call) else { return nil }
+            let lexical = hasNestedType(named: written) ? lexicalTypeNames(Syntax(call)) : []
+            return resolveType(written, lexical: lexical) == nil ? withoutModule(written) : nil
+        }
+        guard var chain = nameChain(expr), !isTypeReference(expr) else { return nil }
+        if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
+        if case .type(let type, false) = walk(chain, UseSite(Syntax(expr))) { return type }
+        return nil
+    }
+
+    /// The functions in `contextFiles` a call resolves to, owner first (L2, M4). A bare `f(…)` inside a type
+    /// resolves as `self.f(…)` does: to the type's own methods or its context superclasses', then to methods
+    /// declared in extensions of external types or protocols; then, as Swift's lookup does, to the methods of the
+    /// types around it; then to global functions; then by name to any other function that isn't a context
+    /// type's method, which Swift can't call bare. A call on a value or a type (`palette.radius()`, `self.f()`,
+    /// `super.f()`, `Color.status(…)`, `UIFontMetrics(…).f()`) resolves to the methods that value's type
+    /// declares, directly, in a context superclass or in an extension, else to those in extensions of external
+    /// types or protocols. Nil when the call isn't to such a function: a constructor, an implicit member, or a
     /// method on a value of external or unknown type (L2(4)). The key names the candidate set, for memoisation.
     func functionCandidates(for call: FunctionCallExprSyntax) -> (signatures: [FunctionSignature], key: String)? {
         guard let name = call.calleeName, let all = functions[name] else { return nil }
@@ -234,11 +254,17 @@ struct NameTable {
             guard name.first?.isUppercase != true else { return nil }
             let site = UseSite(Syntax(call))
             if let type = site.enclosingType {
+                let found = methods(of: type, named: name)
+                if !found.isEmpty { return (found, "method:\(type).\(name)") }
+            }
+            for type in site.lexicalTypes.dropFirst() {
                 let own = ownMethods(of: type, named: name)
                 if !own.isEmpty { return (own, "method:\(type).\(name)") }
             }
             let globals = all.filter { $0.owner == nil }
-            return globals.isEmpty ? (all, "all:\(name)") : (globals, "global:\(name)")
+            if !globals.isEmpty { return (globals, "global:\(name)") }
+            let rest = all.filter { $0.owner.map { !types.contains($0) } ?? true }
+            return rest.isEmpty ? nil : (rest, "all:\(name)")
         }
         guard let base = callee.as(MemberAccessExprSyntax.self)?.base, let type = valueType(base, UseSite(Syntax(call))) else { return nil }
         let found = methods(of: type, named: name)
@@ -255,8 +281,12 @@ struct NameTable {
     /// external types or protocols (`extension View { func cardGap() … }`), which it may inherit.
     private func methods(of type: String, named name: String) -> [FunctionSignature] {
         let own = ownMethods(of: type, named: name)
-        if !own.isEmpty { return own }
-        return (functions[name] ?? []).filter { $0.owner.map { $0 != type && !types.contains($0) } ?? false }
+        return own.isEmpty ? externalMethods(named: name, except: type) : own
+    }
+
+    /// Methods named `name` declared in extensions of types or protocols outside `contextFiles`, other than `type`.
+    private func externalMethods(named name: String, except type: String?) -> [FunctionSignature] {
+        (functions[name] ?? []).filter { $0.owner.map { $0 != type && !types.contains($0) } ?? false }
     }
 
     private func ownMethods(of type: String, named name: String) -> [FunctionSignature] {
@@ -270,9 +300,14 @@ struct NameTable {
         return []
     }
 
-    /// The type of the value or type a method is called on (`self`, `palette`, `Color`, `Theme.shared`): a
-    /// context type's qualified name or an external type's name. Nil for a runtime value of unknown type.
+    /// The type of the value or type a method is called on (`self`, `super`, `palette`, `Color`, `Theme.shared`,
+    /// `Theme.Palette()`): a context type's qualified name or an external type's name. Nil for a runtime value of
+    /// unknown type.
     private func valueType(_ base: ExprSyntax, _ site: UseSite) -> String? {
+        if let call = unwrapped(base).as(FunctionCallExprSyntax.self) {
+            guard let written = writtenInitializedType(call) else { return nil }
+            return resolveType(written, at: site) ?? withoutModule(written)
+        }
         guard var chain = nameChain(base) else { return nil }
         if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
         if case .type(let type, _) = walk(chain, site) { return type }
@@ -284,7 +319,7 @@ struct NameTable {
     /// one type has it. Each further component of a dotted name is nested in the previous one. Nil for a type
     /// not declared in `contextFiles`.
     func resolveType(_ name: String, lexical: [String]) -> String? {
-        let components = withoutModule(name).split(separator: ".").map(String.init)
+        let components = selfResolved(withoutModule(name), lexical).split(separator: ".").map(String.init)
         guard let first = components.first, first.first?.isUppercase == true else { return nil }
         var base: String
         if let nested = lexical.lazy.compactMap({ self.nested(first, in: $0) }).first {
@@ -308,11 +343,11 @@ struct NameTable {
         resolveType(name, lexical: hasNestedType(named: name) ? site.lexicalTypes : [])
     }
 
-    /// Whether a type named like the first component of `name` is nested in another, so resolving `name` depends
-    /// on where it is written.
+    /// Whether a type named like the first component of `name` is nested in another, or is `Self`, so resolving
+    /// `name` depends on where it is written.
     private func hasNestedType(named name: String) -> Bool {
         let first = withoutModule(name).split(separator: ".").first.map(String.init) ?? name
-        return typesBySimpleName[first]?.contains { $0 != first } == true
+        return first == "Self" || typesBySimpleName[first]?.contains { $0 != first } == true
     }
 
     /// `name` declared in `type` or, as Swift's lookup inherits them, in one of its context superclasses.
@@ -408,7 +443,9 @@ struct NameTable {
         guard depth < 8 else { return nil }
         let typesOf: [String?] = declarations.map { declaration in
             if let written = declaration.annotation ?? declaration.inferredType {
-                return resolveType(written, lexical: declaration.lexicalTypes) ?? withoutModule(written)
+                // `static let standard = Self()` / `: Self` names the enclosing type (M8).
+                let named = selfResolved(withoutModule(written), declaration.lexicalTypes)
+                return resolveType(named, lexical: declaration.lexicalTypes) ?? named
             }
             if let key = declaration.environmentKey {
                 // The key's own type, annotated or inferred (`@Entry var themeA = ThemeA()`, K5).
@@ -446,6 +483,13 @@ struct NameTable {
         if first == "self" || first == "Self" {
             guard let type = site.enclosingType else { return .unknown }
             current = type
+        } else if first == "super" {
+            // `super` is the enclosing class's superclass: a context one, or else an external type (M7).
+            guard let type = site.enclosingType, let declared = superclasses[type] else { return .runtime }
+            guard let superclass = superclass(of: type) else {
+                return chain.count == 1 ? .type(withoutModule(declared.name), isContext: false) : .runtime
+            }
+            current = superclass
         } else if let type = resolveType(first, at: site) {
             current = type
         } else {
@@ -794,11 +838,25 @@ func environmentAttribute(_ attributes: AttributeListSyntax) -> (type: String?, 
     return nil
 }
 
-/// `T` for an initializer value `T(…)` / `T.init(…)` with a capitalised type (J1).
+/// `T` for an initializer value `T(…)` / `T.init(…)`, and `A.B` for `A.B(…)` (J1, M3).
 private func initializedTypeName(_ value: ExprSyntax) -> String? {
-    guard let call = unwrapped(value).as(FunctionCallExprSyntax.self), let type = constructedType(call),
-          type.first?.isUppercase == true else { return nil }
-    return type
+    unwrapped(value).as(FunctionCallExprSyntax.self).flatMap(writtenInitializedType)
+}
+
+/// The type a call initializes as written (`Theme.Card` for `Theme.Card(…)` and `Theme.Card.init(…)`), or nil
+/// for a call that isn't an initializer.
+func writtenInitializedType(_ call: FunctionCallExprSyntax) -> String? {
+    guard initializedType(call) != nil else { return nil }
+    let callee = call.calledExpression.as(GenericSpecializationExprSyntax.self)?.expression ?? call.calledExpression
+    var text = withoutModule(compactText(callee))
+    if text.hasSuffix(".init") { text.removeLast(".init".count) }
+    return text
+}
+
+/// A type name with a leading `Self` replaced by the innermost enclosing type (M8).
+private func selfResolved(_ name: String, _ lexical: [String]) -> String {
+    guard name == "Self" || name.hasPrefix("Self."), let enclosing = lexical.first else { return name }
+    return enclosing + name.dropFirst("Self".count)
 }
 
 /// A statement list at file scope: the file's own, or a file-level `#if` clause's (H5).

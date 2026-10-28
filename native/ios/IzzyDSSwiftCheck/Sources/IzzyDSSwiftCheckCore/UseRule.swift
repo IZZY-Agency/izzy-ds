@@ -82,7 +82,7 @@ private final class UseRuleVisitor: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let implicitType = contextualType(of: node, rules: rules)
-        for rule in constrainedArguments(of: node, implicitType: implicitType, rules: rules) {
+        for rule in constrainedArguments(of: node, implicitType: implicitType, rules: rules, names: context.names) {
             violations(rule, in: node).forEach(report)
         }
         checkCallSite(node, type: implicitType)
@@ -230,7 +230,7 @@ private final class FlowCollector: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         let implicitType = contextualType(of: node, rules: rules)
-        for rule in constrainedArguments(of: node, implicitType: implicitType, rules: rules) {
+        for rule in constrainedArguments(of: node, implicitType: implicitType, rules: rules, names: names) {
             seeds += selectedArguments(rule, in: node).map(\.expression)
         }
         let candidates = names.parameterLists(for: node, type: implicitType)
@@ -384,7 +384,16 @@ private final class NameChainFinder: SyntaxVisitor {
 
     override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
         if let member = node.parent?.as(MemberAccessExprSyntax.self), member.declName.id == node.id { return .skipChildren }
-        var top = ExprSyntax(node)
+        return addChain(ExprSyntax(node))
+    }
+
+    /// `super.inset` marks the superclass's `inset` (M7).
+    override func visit(_ node: SuperExprSyntax) -> SyntaxVisitorContinueKind {
+        addChain(ExprSyntax(node))
+    }
+
+    private func addChain(_ node: ExprSyntax) -> SyntaxVisitorContinueKind {
+        var top = node
         while top.id != root, let member = top.parent?.as(MemberAccessExprSyntax.self), member.base?.id == top.id {
             top = ExprSyntax(member)
         }
@@ -429,10 +438,17 @@ private final class NameChainFinder: SyntaxVisitor {
 
 /// The rules.json argument rules for a call: by its callee name and kind, or, for an implicit `.init(…)`
 /// whose type is known, by that type's name.
-func constrainedArguments(of call: FunctionCallExprSyntax, implicitType: String?, rules: Rules) -> [RuleConfig.ArgumentRule] {
+/// A call to a method that a type in `contextFiles` declares (`palette.tint(expanded)`) isn't the SwiftUI
+/// modifier of that name, so the modifier rule skips it; the call is judged by its results instead (M5).
+func constrainedArguments(of call: FunctionCallExprSyntax, implicitType: String?, rules: Rules,
+                          names: NameTable) -> [RuleConfig.ArgumentRule] {
     if let implicitType { return rules.arguments(for: simpleName(implicitType), kinds: [.call]) }
     guard let name = call.calleeName else { return [] }
-    return rules.arguments(for: name, kinds: call.calleeKinds)
+    var kinds = call.calleeKinds
+    if kinds.contains(.modifier), !rules.arguments(for: name, kinds: [.modifier]).isEmpty, names.callsContextMethod(call) {
+        kinds.remove(.modifier)
+    }
+    return rules.arguments(for: name, kinds: kinds)
 }
 
 /// The type an implicit `.init(…)` builds, told by where it stands (ruling F5): the annotation of the

@@ -14,10 +14,18 @@ final class Acceptance {
     /// `isRuntimeValue` per declaration id and per function candidate set (J4).
     private var runtimeDeclarations: [Int: Bool] = [:]
     private var runtimeFunctions: [String: Bool] = [:]
-    /// Context functions being judged by `functionsAccepted`, by candidate key, so a recursive one isn't accepted.
-    private var functionsInProgress: Set<String> = []
-    /// `functionsAccepted` per candidate key and context, for calls judged outside any other function (L1).
+    /// `functionsAccepted` per candidate key and context (L1, M9).
     private var functionVerdicts: [String: Bool] = [:]
+    /// The functions being judged by `functionsAccepted`, by candidate key and context, with their depth.
+    private var functionsInProgress: [String: Int] = [:]
+    /// The shallowest in-progress function re-entered since the innermost judgement began (`Int.max`: none). A
+    /// verdict that depends on a function still in progress outside it isn't final, so it isn't memoised (M9).
+    private var shallowestReentry = Int.max
+    /// The values whose root a chained call may take R6's verdict from: accepted as a colour value, not as a
+    /// view or shape (M6).
+    private lazy var colorRootContext = ValueContext(key: "color-root", literals: rules.colorContext.literals,
+                                                     skipsShapeRoots: false, acceptsInsets: false, acceptsZero: false,
+                                                     implicitOwners: rules.colorContext.implicitOwners)
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
         self.registry = registry
@@ -89,7 +97,7 @@ final class Acceptance {
         if context.skipsShapeRoots {
             // A registry colour followed by argument-less reads and by calls without a raw argument:
             // `Color.ds.x.ignoresSafeArea(edges: .bottom)`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
-            if registryChain(expr) == .clean { return true }
+            if registryChain(expr, path: path) == .clean { return true }
             let chain = callChainRoot(expr)
             if let root = chain.root.as(FunctionCallExprSyntax.self) {
                 // 5. shapes and views built by a chain of calls, and gradients: their inner values are
@@ -199,11 +207,12 @@ final class Acceptance {
                 // A function declared nowhere (`max`, `round`): runtime when its arguments are accepted.
                 return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
             }
+            if initializedType(call) != nil { return false }   // `Theme.Palette()` is a constructor too (M3)
             guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
-            // A static function on an external type (`UIFontMetrics.scale(…)`), or a method on a runtime value:
-            // runtime unless an argument is raw (L3).
+            // A static function on an external type (`UIFontMetrics.scale(…)`), or a method on a runtime value or
+            // on a value of an external type (`label.sizeThatFits(…)`): runtime unless an argument is raw (L3, M1).
             if isTypeReference(base) { return !hasRawArgument(call) }
-            return isRuntimeValue(base, resolving: resolving) && !hasRawArgument(call)
+            return (hasExternalType(base) || isRuntimeValue(base, resolving: resolving)) && !hasRawArgument(call)
         }
         return false
     }
@@ -220,18 +229,32 @@ final class Acceptance {
     }
 
     /// A function in `contextFiles` is judged by its results, the way a declaration is: accepted when every
-    /// result is accepted in the position's context; a result derived from a parameter is runtime. Recursion
-    /// isn't accepted. A call judged outside any other function is memoised per candidate set and context (L1).
+    /// result is accepted in the position's context; a result derived from a parameter is runtime. The verdict
+    /// is memoised per candidate set and context at every depth (L1, M9). A function re-entered while it is
+    /// being judged is judged by its other returns: the re-entry itself counts as accepted, and every verdict
+    /// that relied on it, short of the function's own, waits for the function to finish before it is memoised.
     private func functionsAccepted(_ functions: (signatures: [FunctionSignature], key: String), _ context: ValueContext) -> Bool {
-        let topLevel = functionsInProgress.isEmpty
         let memo = functions.key + "|" + context.key
-        if topLevel, let known = functionVerdicts[memo] { return known }
-        guard functionsInProgress.insert(functions.key).inserted else { return false }
+        if let known = functionVerdicts[memo] { return known }
+        if let depth = functionsInProgress[memo] {
+            shallowestReentry = min(shallowestReentry, depth)
+            return true
+        }
+        let depth = functionsInProgress.count
+        let outer = shallowestReentry
+        shallowestReentry = .max
+        functionsInProgress[memo] = depth
         let result = functions.signatures.allSatisfy { signature in
             signature.results.map { $0.allSatisfy { accepts($0, context, path: ResolutionPath()) } } ?? true
         }
-        functionsInProgress.remove(functions.key)
-        if topLevel { functionVerdicts[memo] = result }
+        functionsInProgress[memo] = nil
+        if shallowestReentry >= depth {
+            // Only this function, or ones it called, were re-entered: the verdict is final.
+            functionVerdicts[memo] = result
+            shallowestReentry = outer
+        } else {
+            shallowestReentry = min(outer, shallowestReentry)
+        }
         return result
     }
 
@@ -248,17 +271,25 @@ final class Acceptance {
             if type.first?.isUppercase == true { return false }
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
-        if implicitCallee(ExprSyntax(call)) != nil { return false }
+        if implicitCallee(ExprSyntax(call)) != nil || initializedType(call) != nil { return false }
         guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
         if isTypeReference(base) { return !hasRawArgument(call) }
-        return isRuntimeValue(base) && !hasRawArgument(call)
+        return (hasExternalType(base) || isRuntimeValue(base)) && !hasRawArgument(call)
     }
 
-    /// L3: an argument that makes a method or static call raw: a non-zero number literal, a raw-rooted value, a
-    /// range of literals (`280...400`), or a name holding one. Enum-like values (`.down`, `in: .local`) and
-    /// closures pass.
+    /// L3, M2: an argument that makes a method or static call raw: a non-zero number literal, a raw-rooted value,
+    /// a range of literals (`280...400`), or a name holding one. Implicit members (`.down`, `in: .local`,
+    /// `forTextStyle: .body`) and closures pass.
     private func hasRawArgument(_ call: FunctionCallExprSyntax) -> Bool {
-        call.arguments.contains { isRawChainArgument($0.expression) }
+        call.arguments.contains { isRawChainArgument($0.expression, implicitMembersAreRaw: false) }
+    }
+
+    /// M1: a value whose type is declared outside `contextFiles` (`UILabel()`, `UIFontMetrics(…)`, `super` in a
+    /// `UIView` subclass), so its methods compute runtime values. Number, geometry, colour and font values are
+    /// design values themselves and are judged by what they hold.
+    private func hasExternalType(_ base: ExprSyntax) -> Bool {
+        guard let type = names.externalType(of: base) else { return false }
+        return !rules.rawTypes.contains(type) && !rules.rawParameterTypes.contains(type) && !designValueTypes.contains(type)
     }
 
     /// A function in `contextFiles` is judged by its body, as a declaration is: runtime when every result is (J5).
@@ -283,20 +314,25 @@ final class Acceptance {
 
     private enum ChainVerdict { case clean, raw }
 
-    /// For a registry colour followed by argument-less reads and calls: `.raw` when a chained call has a raw
-    /// argument outside a rules.json position, else `.clean`. Nil for anything that isn't such a chain.
-    private func registryChain(_ expr: ExprSyntax) -> ChainVerdict? {
+    /// For a colour followed by reads and calls: `.raw` when a chained call has a raw argument outside a
+    /// rules.json position, else `.clean`. The root is a registry colour, `.clear` in any form (H9), or any
+    /// other value accepted as a colour (M6): a name holding a token (`accent.opacity(…)`), or a call to a
+    /// function in `contextFiles` returning tokens (`tint().opacity(…)`, `Color.status(on).opacity(…)`). Nil for
+    /// anything that isn't such a chain, or whose root isn't accepted.
+    private func registryChain(_ expr: ExprSyntax, path: ResolutionPath = ResolutionPath()) -> ChainVerdict? {
         var current = unwrapped(expr)
         var steps = 0
         var raw = false
         while true {
-            // A registry colour, or `.clear` in any form (H9), as the chain's root.
             let text = withoutModule(compactText(current))
-            if steps > 0, registry.contains(text) || rules.colorValueLiterals.contains(text) { return raw ? .raw : .clean }
+            if steps > 0 {
+                if registry.contains(text) || rules.colorValueLiterals.contains(text) { return raw ? .raw : .clean }
+                if let accepted = acceptedColorRoot(current, path: path) { return accepted ? (raw ? .raw : .clean) : nil }
+            }
             if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
                let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
                 // A closure is never a raw value; an argument in a rules.json position reports itself (J3).
-                let constrained = Set(constrainedArguments(of: call, implicitType: nil, rules: rules)
+                let constrained = Set(constrainedArguments(of: call, implicitType: nil, rules: rules, names: names)
                     .flatMap { selectedArguments($0, in: call) }.map(\.id))
                 raw = raw || call.arguments.contains { !constrained.contains($0.id) && isRawChainArgument($0.expression) }
                 current = base
@@ -307,6 +343,21 @@ final class Acceptance {
             }
             steps += 1
         }
+    }
+
+    /// Whether a chain's root (M6) is accepted as a colour value, or nil when `expr` isn't a root of that kind,
+    /// so the walk goes on: a name that resolves to declarations with values (not runtime ones, which could
+    /// be views), or a call to a function in `contextFiles`.
+    private func acceptedColorRoot(_ expr: ExprSyntax, path: ResolutionPath) -> Bool? {
+        if nameChain(expr) != nil {
+            guard let resolution = names.resolve(expr, rawTypes: rules.rawTypes),
+                  !resolution.candidates.isEmpty, !resolution.candidates.allSatisfy(\.isRuntime) else { return nil }
+        } else if let call = expr.as(FunctionCallExprSyntax.self) {
+            guard contextFunctions(call, owners: colorRootContext.implicitOwners) != nil else { return nil }
+        } else {
+            return nil
+        }
+        return accepts(expr, colorRootContext, path: path)
     }
 
     /// The value a bridging constructor converts: the one argument of `UIColor(x)`, `Color(x)`,
@@ -343,25 +394,28 @@ final class Acceptance {
     /// a raw constrained value: a non-zero number, a raw-rooted value (`CGFloat(13)`, `Color(red: …)`,
     /// `Color.red`, `Font.title`), an implicit member naming a raw colour or font (`.red`, `.title`), or a
     /// name whose value is one of those. Enum-like values (`.bottom`, `.all`, `Edge.Set.top`) pass.
-    private func isRawChainArgument(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
+    private func isRawChainArgument(_ value: ExprSyntax, implicitMembersAreRaw: Bool = true, resolving: Set<Int> = []) -> Bool {
         let expr = unwrapped(value)
+        func raw(_ next: ExprSyntax, _ resolving: Set<Int>) -> Bool {
+            isRawChainArgument(next, implicitMembersAreRaw: implicitMembersAreRaw, resolving: resolving)
+        }
         if let branches = branchExpressions(expr) {
-            return branches.contains { $0.map { isRawChainArgument($0, resolving: resolving) } ?? false }
+            return branches.contains { $0.map { raw($0, resolving) } ?? false }
         }
         if let sequence = expr.as(SequenceExprSyntax.self) {
             if isRuntimeOperation(sequence) { return false }
-            return sequence.elements.contains { isRawChainArgument($0, resolving: resolving) }
+            return sequence.elements.contains { raw($0, resolving) }
         }
         if isNumberLiteral(expr) { return !isZero(expr) }
         if isRawRooted(expr) { return true }
         let root = callChainRoot(expr).root
         if let member = root.as(MemberAccessExprSyntax.self) ?? implicitCallee(root), member.base == nil {
-            return rules.rawImplicitMembers.contains(compactText(member))
+            return implicitMembersAreRaw && rules.rawImplicitMembers.contains(compactText(member))
         }
         guard let resolution = names.resolve(expr, rawTypes: rules.rawTypes) else { return false }
         return resolution.candidates.contains { declaration in
             guard !resolving.contains(declaration.id), case .expressions(let values) = declaration.value else { return false }
-            return values.contains { isRawChainArgument($0, resolving: resolving.union([declaration.id])) }
+            return values.contains { raw($0, resolving.union([declaration.id])) }
         }
     }
 
@@ -375,6 +429,9 @@ final class Acceptance {
         let key = ResolutionKey(name: resolution.name, isChain: resolution.isChain, context: context.key, scope: resolution.scopeKey)
         if path.isEmpty, let cached = cache[key] { return cached }
         resolutionCount += 1
+        let outer = shallowestReentry
+        shallowestReentry = .max
+        defer { shallowestReentry = min(outer, shallowestReentry) }
 
         var candidates = declarations
         if path.names.contains(resolution.name) {
@@ -393,7 +450,8 @@ final class Acceptance {
                 return values.allSatisfy { accepts($0, context, path: next) }
             }
         }
-        if path.isEmpty { cache[key] = result }
+        // Not cached when it re-entered a function still being judged around it (M9).
+        if path.isEmpty, shallowestReentry >= functionsInProgress.count { cache[key] = result }
         return result
     }
 
@@ -551,6 +609,10 @@ private struct ResolutionKey: Hashable {
 }
 
 let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
+/// External value types that hold design numbers, so a method on one is judged by its value, not as a runtime
+/// object's (M1).
+let designValueTypes: Set<String> = ["Float", "Int", "TimeInterval", "CGSize", "CGPoint", "CGRect", "CGVector",
+                                     "UIEdgeInsets", "NSDirectionalEdgeInsets", "Angle"]
 /// Number types whose one-literal constructor (`Double(0.5)`) is a raw number (G4).
 let numericConstructorTypes: Set<String> = ["CGFloat", "Double", "Float"]
 
@@ -707,6 +769,7 @@ func unwrapped(_ expr: ExprSyntax) -> ExprSyntax {
 /// with a call, subscript or implicit member in it.
 func nameChain(_ expr: ExprSyntax) -> [String]? {
     let expr = unwrapped(expr)
+    if expr.is(SuperExprSyntax.self) { return ["super"] }   // `super.f()`, `super.x` (M7)
     if let ref = expr.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil {
         var name = bareName(ref.baseName.text)
         // `$level` is the binding to `level` (H1).
@@ -725,7 +788,7 @@ func referencedName(_ expr: ExprSyntax, rawTypes: Set<String>) -> (name: String,
     guard var chain = nameChain(expr) else { return nil }
     if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
     guard let first = chain.first, let last = chain.last else { return nil }
-    if chain.count == 1 { return ["self", "Self"].contains(first) ? nil : (last, false) }
+    if chain.count == 1 { return ["self", "Self", "super"].contains(first) ? nil : (last, false) }
     return rawTypes.contains(first) || first == "DS" ? nil : (last, true)
 }
 

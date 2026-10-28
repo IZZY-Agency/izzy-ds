@@ -40,6 +40,18 @@ enum SyntheticInputs {
         return ["Helpers.swift": source]
     }
 
+    /// A view whose helper `hK()` returns `flag ? hK-1() : hK-1()` down to `h0()`, a token, so judging `hN()`
+    /// without memoising every helper's verdict takes 2^N steps (M9).
+    static func helperFanOut(_ count: Int) -> [String: String] {
+        var source = "// test input: generated nested helper fan-out (row M9)\nimport SwiftUI\n"
+        source += "struct FanOut: View {\n    let flag: Bool\n    func h0() -> CGFloat { DS.Space.inlineMd }\n"
+        for index in stride(from: 1, through: count, by: 1) {
+            source += "    func h\(index)() -> CGFloat { flag ? h\(index - 1)() : h\(index - 1)() }\n"
+        }
+        source += "    var body: some View { Text(\"f\").padding(h\(count)()) }\n}\n"
+        return ["FanOut.swift": source]
+    }
+
     /// A synthetic app of `views` screens spread evenly over `files` files. Each screen forwards its `gap`,
     /// `tint` and `title` to the next and uses only tokens, so the run has no findings (J9).
     static func app(views: Int, files: Int) -> [String: String] {
