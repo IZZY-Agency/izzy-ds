@@ -104,10 +104,11 @@ describe('checkContrast', () => {
     expect(u!.findings[0]!.message).toContain('body needs 7:1 (WCAG 2.2 AAA)');
   });
 
-  it('black at alpha 0.5 on white fails body with 3.97:1 and passes large-text', () => {
+  it('black at alpha 0.5 on white fails body with 4.00:1 and passes large-text', () => {
+    // Alpha ships on the 8-bit grid (128/255), so the blend is exactly 127/255 (#7f7f7f): 4.004:1.
     const [u] = run(hex('#000000', 0.5), hex('#ffffff'), 'body');
     expect(u!.outcome).toBe('fail');
-    expect(u!.findings[0]!.message).toContain('3.97:1');
+    expect(u!.findings[0]!.message).toContain('4.00:1');
     expect(run(hex('#000000', 0.5), hex('#ffffff'), 'large-text')[0]!.outcome).toBe('pass');
   });
 
@@ -171,10 +172,9 @@ describe('checkContrast review fixes', () => {
   });
 
   it('never prints a failing ratio as the threshold', () => {
-    // Test input: a grey whose ratio on white is 4.499999999999999, just under 4.5.
-    const g = 0.4653190469814885;
-    const grey = { colorSpace: 'srgb', components: [g, g, g] };
-    const [u] = run(grey, hex('#ffffff'), 'body');
+    // Test input: #288479 on white is 4.4999999275:1, the closest 8-bit colour below 4.5 (colours ship on the 8-bit
+    // grid, so no checked ratio sits closer to the threshold than this).
+    const [u] = run(hex('#288479'), hex('#ffffff'), 'body');
     expect(u!.outcome).toBe('fail');
     expect(u!.findings[0]!.message).toContain('is 4.49:1 in');
   });
