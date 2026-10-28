@@ -347,7 +347,7 @@ export const FONT_WEIGHT_ALIASES: Readonly<Record<string, number>>;  // DTCG For
 - `rejects unknown $-keys`.
 - `rejects $extends, $root and $ref objects` with a message containing `not supported by izzy-ds`.
 - `rejects a token that also has child keys`.
-- `rejects a reference as a whole array element` (`["{base.shadow}", {…}]`, allowed by Format §9) with `a reference as a whole array element is not supported by izzy-ds`: references are allowed only as a whole `$value` or a composite property's value. `rejects nesting deeper than 64 levels` (`MAX_DEPTH`) with a `TokenSourceError` naming the path, not a stack overflow.
+- `rejects a reference as a whole composite element` (`["{base.shadow}", {…}]`, allowed by Format §9) with `a reference as a whole composite element (a shadow layer or gradient stop) is not supported by izzy-ds`: a reference as a whole composite element (a shadow layer or gradient stop) is refused; primitive items, as in dashArray, may be references (`{ "dashArray": ["{size.dash}", "2px"] }` parses), as may a whole `$value` or a composite property's value. `rejects nesting deeper than 64 levels` (`MAX_DEPTH`) with a `TokenSourceError` naming the path, not a stack overflow.
 - `rejects a tier outside primitive|semantic|component`, and `a $type outside the 13 DTCG types`.
 
 `parseAlias`:
@@ -485,7 +485,7 @@ Expected: FAIL.
 - `parseAlias` throws a plain `Error`. Wrap it in a `TokenSourceError` with the token's `file` and name.
 - Merge per permutation per the Resolver's resolution steps (verified): walk `resolutionOrder`, take only the selected context's sources, the last definition of a name wins whole, and aliases resolve after the merge.
 - Resolve whole-value and composite aliases recursively, carrying the visiting chain for cycle messages and checking the target type against the token type or `SUB_TYPES`.
-- A reference is allowed only as a token's whole `$value` or as a composite property's value. `parseTokenDocument` already refuses a reference as a whole array element (Task 2), so no alias is resolved inside a list.
+- A reference may be a token's whole `$value`, a composite property's value, or a primitive list item (`dashArray` items, typed `dimension` by `SUB_TYPES.strokeStyle.dashArray`). A reference as a whole composite element (a shadow layer or gradient stop) is refused by `parseTokenDocument` (Task 2), so no shadow or gradient list holds an alias.
 - Run `validateValue` on every resolved value.
 - `ResolvedSet` ordering follows Task 1's `permutationsOf`.
 - In `src/core/token-resolvers.ts`, import `tokenSourceResolver` and make it the array literal's one entry.

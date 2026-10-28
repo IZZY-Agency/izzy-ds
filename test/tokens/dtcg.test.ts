@@ -212,22 +212,23 @@ describe('parseTokenDocument', () => {
     );
   });
 
-  it('rejects a reference as a whole array element, and keeps whole-value and composite-property references', () => {
-    const notSupported = 'a reference as a whole array element is not supported by izzy-ds';
+  it('rejects a reference as a whole composite element (a shadow layer or gradient stop)', () => {
+    const notSupported = 'a reference as a whole composite element (a shadow layer or gradient stop) is not supported by izzy-ds';
     expectRejectedAt({ shadow: { $type: 'shadow', layered: { $value: ['{shadow.base}', shadow] } } }, 'shadow.layered.$value[0]', notSupported, '"{shadow.base}"');
-    expectRejectedAt({ fill: { $type: 'gradient', edge: { $value: [{ color: black, position: 0 }, '{fill.stop}'] } } }, 'fill.edge.$value[1]', notSupported);
-    expectRejectedAt({ font: { $type: 'fontFamily', body: { $value: ['{font.brand}', 'serif'] } } }, 'font.body.$value[0]', notSupported);
-    expectRejectedAt(
-      { type: { $type: 'typography', body: { $value: { ...typography, fontFamily: ['{font.brand}', 'serif'] } } } },
-      'type.body.$value.fontFamily[0]',
-      notSupported,
-    );
-    expectRejectedAt({ line: { $type: 'strokeStyle', dash: { $value: { dashArray: ['{space.1}'], lineCap: 'round' } } } }, 'line.dash.$value.dashArray[0]', notSupported);
+    expectRejectedAt({ fill: { edge: { $type: 'gradient', $value: [{ color: black, position: 0 }, '{fill.stop}'] } } }, 'fill.edge.$value[1]', notSupported);
+  });
+
+  it('keeps references as primitive items (dashArray), whole values and composite properties', () => {
+    // Format §9.3 allows dimension references in dashArray. "2px" is not a 2025.10 dimension; parsing leaves values to
+    // validateValue after resolution.
     const ok = {
+      line: { $type: 'strokeStyle', dash: { $value: { dashArray: ['{size.dash}', '2px'] } } },
       shadow: { $type: 'shadow', raised: { $value: '{shadow.base}' } },
       type: { $type: 'typography', body: { $value: { ...typography, fontFamily: '{font.body}', fontSize: '{font.size.3}' } } },
     };
-    expect(parseTokenDocument(ok, FILE).map((t) => t.name)).toEqual(['shadow.raised', 'type.body']);
+    const tokens = parseTokenDocument(ok, FILE);
+    expect(tokens.map((t) => t.name)).toEqual(['line.dash', 'shadow.raised', 'type.body']);
+    expect(tokens[0]!.value).toEqual({ dashArray: ['{size.dash}', '2px'] });
   });
 
   it('rejects nesting deeper than 64 levels with a TokenSourceError, not a stack overflow', () => {
