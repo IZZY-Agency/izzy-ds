@@ -1,0 +1,69 @@
+import type {
+  CheckUnitResult,
+  Evaluation,
+  Finding,
+  Scope,
+  ScopePolicy,
+} from './types.js';
+
+const STRICT: ScopePolicy = { level: 'strict', gaps: [] };
+
+export function evaluate(
+  results: CheckUnitResult[],
+  policies: Partial<Record<Scope, ScopePolicy>>,
+  isBaselined: (f: Finding) => boolean,
+  env: { ci: boolean },
+): Evaluation {
+  const all = [...results];
+  const seen = new Set(results.map((r) => r.scope));
+  for (const scope of Object.keys(policies) as Scope[]) {
+    if (!seen.has(scope)) {
+      all.push({
+        unit: `${scope}:none`,
+        scope,
+        stage: 'source',
+        outcome: 'not-run',
+        findings: [],
+        detail: 'no results',
+      });
+    }
+  }
+
+  const newFindings: Finding[] = [];
+  const observed: Finding[] = [];
+  const blockingNotRun: CheckUnitResult[] = [];
+  const errors: CheckUnitResult[] = [];
+  const skippedLocally: CheckUnitResult[] = [];
+  let blockingFail = false;
+
+  for (const r of all) {
+    const policy = policies[r.scope] ?? STRICT;
+    if (r.outcome === 'error') {
+      errors.push(r);
+    } else if (r.outcome === 'not-run') {
+      if (r.requires === 'ci-environment' && !env.ci) skippedLocally.push(r);
+      else if (policy.level === 'strict') blockingNotRun.push(r);
+      else if (policy.level === 'baseline' && !policy.gaps.some((g) => g.unit === r.unit)) {
+        blockingNotRun.push(r);
+      }
+    } else if (r.outcome === 'fail') {
+      if (r.findings.length === 0) {
+        if (policy.level !== 'observe') blockingFail = true;
+        continue;
+      }
+      for (const f of r.findings) {
+        if (isBaselined(f)) continue;
+        if (policy.level === 'observe') observed.push(f);
+        else newFindings.push(f);
+      }
+    }
+  }
+
+  const exitCode: 0 | 1 | 2 =
+    errors.length > 0
+      ? 2
+      : newFindings.length > 0 || blockingNotRun.length > 0 || blockingFail
+        ? 1
+        : 0;
+  return { exitCode, newFindings, blockingNotRun, errors, observed, skippedLocally };
+}
