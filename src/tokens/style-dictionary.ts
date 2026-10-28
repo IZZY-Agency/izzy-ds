@@ -223,7 +223,22 @@ async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | unde
     hooks: guardHooks(capture, mergeHooks(shorthandHooks(), hooks)),
     platforms: { p: guarded },
   });
-  return sd.formatPlatform('p');
+  // formatPlatform formats the files through Promise.all, which rejects on the first failure while the other files
+  // are still running: a format suspended at an await, or one whose filter hasn't finished, so its format hasn't even
+  // been called. Each file's formatFile promise covers its filter, its format and the warning count after it, so the
+  // run returns only when every file has settled, and no hook of this run is still running once the queue moves on.
+  const files: Promise<unknown>[] = [];
+  const formatFile = sd.formatFile.bind(sd);
+  sd.formatFile = (file, config, dictionary) => {
+    const pending = formatFile(file, config, dictionary);
+    files.push(pending);
+    return pending;
+  };
+  try {
+    return await sd.formatPlatform('p');
+  } finally {
+    await Promise.allSettled(files);
+  }
 }
 
 // The store (GroupMessages, lib/utils/groupMessages.js) has no export path, so it can't be cleared directly. Style

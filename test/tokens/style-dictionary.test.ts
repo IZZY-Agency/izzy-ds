@@ -433,3 +433,69 @@ describe('warning store cleanup', () => {
   });
 });
 
+describe('queue release', () => {
+  it('waits for every file of a failed run before the next run formats', async () => {
+    const log: string[] = [];
+    const gate = deferred();
+    const suspended = deferred();
+    const hooks = {
+      formats: {
+        'fx/wait': async () => {
+          log.push('suspended format starts');
+          suspended.resolve();
+          await gate.promise;
+          log.push('suspended format settles');
+          return 'a';
+        },
+        'fx/throw': () => {
+          throw new CustomError('one file throws');
+        },
+      },
+    } as unknown as Hooks;
+    const failed = runStyleDictionary(tokens, base({ files: [{ destination: 'a.txt', format: 'fx/wait' }, { destination: 'b.txt', format: 'fx/throw' }] }), hooks).catch(
+      (e: unknown) => e,
+    );
+    const next = runStyleDictionary(tokens, base({ files: [{ destination: 'c.txt', format: 'fx/next' }] }), {
+      formats: { 'fx/next': () => (log.push('next run formats'), 'c') },
+    } as unknown as Hooks);
+    await suspended.promise;
+    await ticks(50); // time enough for a released queue to start the next run and format
+    gate.resolve();
+    expect(await failed).toBeInstanceOf(CustomError);
+    await next;
+    expect(log).toEqual(['suspended format starts', 'suspended format settles', 'next run formats']);
+  });
+
+  it('waits for a file whose format starts only after another file failed', async () => {
+    // File b's filter holds it back until the test opens the gate, so its format is called after file a's filter
+    // has failed the run: waiting only for the formats already called would release the queue too early.
+    const log: string[] = [];
+    const gate = deferred();
+    const hooks = {
+      filters: {
+        'fx/throw': () => {
+          throw new CustomError('filter throws');
+        },
+        'fx/held': async () => {
+          await gate.promise;
+          return true;
+        },
+      },
+      formats: { 'fx/late': () => (log.push('late format'), 'b') },
+    } as unknown as Hooks;
+    const files = [
+      { destination: 'a.css', format: 'css/variables', filter: 'fx/throw' },
+      { destination: 'b.txt', format: 'fx/late', filter: 'fx/held' },
+    ];
+    const failed = runStyleDictionary(tokens, base({ files }), hooks).catch((e: unknown) => e);
+    const next = runStyleDictionary(tokens, base({ files: [{ destination: 'c.txt', format: 'fx/next' }] }), {
+      formats: { 'fx/next': () => (log.push('next run formats'), 'c') },
+    } as unknown as Hooks);
+    await ticks(50);
+    gate.resolve();
+    expect(await failed).toBeInstanceOf(CustomError);
+    await next;
+    expect(log).toEqual(['late format', 'next run formats']);
+  });
+});
+
