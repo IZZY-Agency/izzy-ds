@@ -418,7 +418,7 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     if (source && isCodeSpecifier(specifierOf(source))) return fail(n, `loads ${JSON.stringify(specifierOf(source))}, which runs code the scan can't see`);
     if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
     // a member loader, called or taken: `module.require(…)`, `new Module().require(…)`, `const r = Module._load`
-    if (n.type === 'MemberExpression' && !n.computed && MEMBER_LOADERS.includes(memberName(n)))
+    if (n.type === 'MemberExpression' && MEMBER_LOADERS.includes(memberName(n))) // `.require` and `['require']` alike
       return fail(n, `uses a member loader \`.${memberName(n)}\``);
     // node:module: only the named imports MODULE_OK, and only `<module>.<MODULE_OK name>` on a namespace, default or load
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
@@ -764,6 +764,10 @@ describe('repo hygiene', () => {
       "const { fs } = deps;",
       "class process {}",
       "const f = (require) => 1;",
+      // A1: a member loader named by a static bracket key
+      "module['require']('node:fs');",
+      "module?.['require']('node:fs');",
+      "getModule()[`_load`]('node:fs');",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
