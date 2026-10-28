@@ -86,7 +86,7 @@ const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule'];
 // Modules that run code the scan can't see. child_process isn't scanned: spawning belongs to Plan 2's runner and
 // Plan 3's run allowlist.
 const CODE_MODULES = ['vm', 'node:vm', 'worker_threads', 'node:worker_threads', 'node:sqlite'];
-const isCodeSpecifier = (spec: string) => /^(?:data|blob):/i.test(spec) || CODE_MODULES.includes(spec);
+const isDataUrl = (spec: string) => /^(?:data|blob):/i.test(spec);
 const CODE_GLOBALS = ['eval', 'Function'];
 const MEMBER_LOADERS = ['require', '_load']; // `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
 const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
@@ -382,8 +382,9 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     if (!at.parent.computed && ['MemberExpression:property', 'Property:key', 'PropertyDefinition:key',
       'MethodDefinition:key', 'AccessorProperty:key'].includes(step)) return false;
     if (NAMES.includes(step)) return false;
-    // `export { x } from 'm'` names m's export, not a local
-    if (step === 'ExportSpecifier:local' && up.get(at.parent)?.parent.source) return false;
+    // `export { x } from 'm'` names m's export, not a local; `export type { x }` and `export { type x }` name a type
+    if (step === 'ExportSpecifier:local' && (up.get(at.parent)?.parent.source || at.parent.exportKind === 'type' ||
+      up.get(at.parent)?.parent.exportKind === 'type')) return false;
     return !isDeclared(n);
   };
 
@@ -394,12 +395,13 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     }
     // nothing that holds fs, a loader or a function taken from fs leaves the module: re-exports from fs, exported
     // declarations, `export { x }` and default exports
-    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined))
+    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined) &&
+      n.specifiers.some((s: Node) => s.exportKind !== 'type'))
       return fail(n, "re-exports from an fs module: what it hands on can't be checked where it is used");
     if (n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'VariableDeclaration')
       for (const d of n.declaration.declarations)
         for (const name of boundNames(d.id)) if (holdsCapability(name)) return fail(d, exportsCapability(name));
-    if (n.type === 'ExportNamedDeclaration' && !n.source)
+    if (n.type === 'ExportNamedDeclaration' && !n.source && n.exportKind !== 'type')
       for (const s of n.specifiers)
         if (s.exportKind !== 'type' && holdsCapability(nameOf(s.local))) return fail(s, exportsCapability(nameOf(s.local)));
     if (n.type === 'ExportDefaultDeclaration' && unwrap(n.declaration).type === 'Identifier' &&
@@ -440,7 +442,14 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     const source = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(n.type)
       ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0]
         : importEqualsSource(n);
-    if (source && isCodeSpecifier(specifierOf(source))) return fail(n, `loads ${JSON.stringify(specifierOf(source))}, which runs code the scan can't see`);
+    // A declaration-level `import type`/`export type` is erased. One whose every specifier is type-only binds nothing,
+    // but verbatimModuleSyntax keeps it as `import {} from '…'`, which still runs a data:/blob: module.
+    const erased = n.importKind === 'type' || n.exportKind === 'type';
+    const bindsNothing = (n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration') && n.specifiers.length > 0 &&
+      n.specifiers.every((s: Node) => s.importKind === 'type' || s.exportKind === 'type');
+    const spec = source && !erased ? specifierOf(source) : '';
+    if (spec && (isDataUrl(spec) || (!bindsNothing && CODE_MODULES.includes(spec))))
+      return fail(n, `loads ${JSON.stringify(spec)}, which runs code the scan can't see`);
     if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
     // a member loader, called or taken: `module.require(…)`, `new Module().require(…)`, `const r = Module._load`
     if (n.type === 'MemberExpression' && MEMBER_LOADERS.includes(memberName(n))) // `.require` and `['require']` alike
@@ -816,6 +825,8 @@ describe('repo hygiene', () => {
       "import P = require('node:process');\nP.binding('fs');",
       "import M = require('node:module');\nexport { M };",
       "export import M = require('node:module');",
+      // a type-only specifier still imports a data: module under verbatimModuleSyntax (`import {} from 'data:…'`)
+      "import { type X } from 'data:text/javascript,1';",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -888,6 +899,19 @@ describe('repo hygiene', () => {
       // re-exports that carry no loader
       "export { isBuiltin, builtinModules } from 'node:module';\nexport { env } from 'node:process';",
       "import M = require('node:module');\nM.isBuiltin('fs');\nimport P = require('node:process');\nP.env.CI;",
+      // A5: type-only declarations and specifiers carry no runtime value
+      "export { type Dirent } from 'node:fs';",
+      "export type { Dirent, Stats } from 'node:fs';",
+      "import type { Context } from 'node:vm';",
+      "import { type Context } from 'node:vm';",
+      "import type * as V from 'node:worker_threads';",
+      "import type { Module } from 'node:module';\nexport type { Module };",
+      "export type * from 'node:module';",
+      "import fs from 'node:fs';\nexport type { fs };",
+      "import * as fsp from 'node:fs/promises';\nexport { type fsp };",
+      "import { readFile } from 'node:fs/promises';\nexport type { readFile };",
+      "import type { X } from 'data:text/javascript,1';",
+      "import type T = require('node:vm');",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
