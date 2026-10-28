@@ -1,0 +1,95 @@
+// The changed-file sets behind `check --changed` and `check --base <ref>` (spec §7.1). git is the only program this
+// module spawns, through execFile (no shell), always in `root`, and with arguments that never come from data a repo
+// controls except the `base` ref, which is refused when it could be read as an option.
+//
+// Paths are root-relative: `git diff --relative` and `git ls-files` (by default) make every path relative to the
+// current directory and leave out paths outside it, so they match the root-relative config globs when `root` is below
+// the git top level. A failure is a GitError, never an empty change set (Review Focus 5).
+import { execFile } from 'node:child_process';
+import { isRepoPath } from '../core/safe-fs.js';
+
+export class GitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitError';
+  }
+}
+
+// A change set is a list of paths; this bounds the output of one git call, not the repo.
+const MAX_BUFFER = 256 * 1024 * 1024;
+
+function firstLine(text: string): string | undefined {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l !== '');
+}
+
+/** git's stdout, or a GitError: git's first stderr line, or a fixed message when git printed none. */
+function git(root: string, args: readonly string[]): Promise<string> {
+  const subcommand = args[0]!;
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      args,
+      // GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check only reads.
+      { cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
+      (err, stdout, stderr) => {
+        if (err === null) return resolve(stdout);
+        const code: unknown = err.code;
+        if (code === 'ENOENT') return reject(new GitError('git is not installed or not on PATH'));
+        if (typeof code === 'number') {
+          const line = firstLine(stderr);
+          if (line !== undefined) return reject(new GitError(line));
+          // merge-base exits 1 without a word when the histories share no commit
+          if (subcommand === 'merge-base') {
+            return reject(new GitError(`no merge base between ${args[1]} and HEAD (shallow clone? fetch more history)`));
+          }
+          return reject(new GitError(`git ${subcommand} exited ${code}`));
+        }
+        if (err.signal) return reject(new GitError(`git ${subcommand} was stopped by ${err.signal}`));
+        // e.g. ERR_CHILD_PROCESS_STDIO_MAXBUFFER
+        reject(new GitError(`git ${subcommand} failed: ${typeof code === 'string' ? code : firstLine(err.message) ?? 'unknown error'}`));
+      },
+    );
+  });
+}
+
+/**
+ * The paths in git's NUL-separated outputs, unique and in code-unit order. An untracked nested repository is listed
+ * as `<dir>/`; it counts as the change at `<dir>`. Every path is stored in the report's scope, so one that isn't
+ * repo-relative POSIX (a backslash or a control character in a file name) fails the run instead of being dropped.
+ */
+function pathsOf(...outputs: string[]): string[] {
+  const out = new Set<string>();
+  for (const text of outputs) {
+    for (const raw of text.split('\0')) {
+      if (raw === '') continue;
+      const p = raw.endsWith('/') ? raw.slice(0, -1) : raw;
+      if (!isRepoPath(p)) throw new GitError(`git listed a path that isn't repo-relative POSIX: ${JSON.stringify(raw)}`);
+      out.add(p);
+    }
+  }
+  return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Tracked files that differ from HEAD (staged or not, deletions included) and untracked files that aren't ignored. */
+export async function changedInWorkingTree(root: string): Promise<string[]> {
+  // ls-files first: outside a repo it fails with git's own 'not a git repository' line, where diff would fall back
+  // to --no-index mode and print a usage text.
+  const untracked = await git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+  // `--` keeps HEAD a revision even when a file named HEAD exists.
+  const diff = await git(root, ['diff', '--name-only', '--no-renames', '--relative', '-z', 'HEAD', '--']);
+  return pathsOf(diff, untracked);
+}
+
+/**
+ * Every path changed since the merge base of `base` and HEAD: the branch's commits plus the working tree. With
+ * --no-renames, a rename lists both its sides.
+ */
+export async function changedSince(root: string, base: string): Promise<string[]> {
+  if (base.startsWith('-')) throw new GitError(`invalid base ref ${base}: a ref can't start with '-'`);
+  const sha = (await git(root, ['merge-base', base, 'HEAD'])).trim();
+  const diff = await git(root, ['diff', '--name-only', '--no-renames', '--relative', '-z', sha, '--']);
+  return pathsOf(diff);
+}

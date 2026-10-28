@@ -1,0 +1,165 @@
+// `izzy-ds check` (spec §7.1, §7.5): one command for the agent hook, a laptop and CI. Every flag is validated before
+// the config, git or the baseline is read, so a usage error never depends on the repo's state. Exit codes: the
+// report's (0 pass, 1 blocking findings or gaps, 2 errors), and 2 for every usage, config, baseline or git error.
+import type { Command } from 'commander';
+import { BaselineError } from '../../check/baseline.js';
+import { acceptedHex, acceptFinding, checkReason, CheckUsageError, updateBaseline } from '../../check/baseline-ops.js';
+import { formatHuman, shortId } from '../../check/format.js';
+import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
+import { runCheck, type RunCheckExtras } from '../../check/run.js';
+import { ConfigError } from '../../core/config.js';
+import { isCI } from '../../core/env.js';
+import { isRepoPath } from '../../core/safe-fs.js';
+import type { CheckScope, RunCheckOptions } from '../../core/seams.js';
+import type { Platform, Stage, Tier } from '../../core/types.js';
+import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+
+export interface CheckCliOptions {
+  tier: string;
+  stage?: string[];
+  platform?: string[];
+  coreOnly?: boolean;
+  files?: string[];
+  changed?: boolean;
+  base?: string;
+  json?: boolean;
+  updateBaseline?: boolean;
+  accept?: string;
+  reason?: string;
+}
+
+const TIERS: readonly Tier[] = ['edit', 'pr', 'nightly'];
+const STAGES: readonly Stage[] = ['freshness', 'spec', 'source', 'rendered'];
+const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
+const isOneOf = <T extends string>(xs: readonly T[], v: string): v is T => (xs as readonly string[]).includes(v);
+
+interface Validated {
+  tier: Tier;
+  stages?: Stage[];
+  platforms?: Platform[];
+}
+
+/** Every usage rule, before anything is read. Throws CheckUsageError. */
+function validate(opts: CheckCliOptions, env: NodeJS.ProcessEnv): Validated {
+  const usage = (message: string) => new CheckUsageError(message);
+  const { tier } = opts;
+  if (!isOneOf(TIERS, tier)) throw usage(`unknown tier ${tier}; expected edit, pr or nightly`);
+  for (const s of opts.stage ?? []) {
+    if (!isOneOf(STAGES, s)) throw usage(`unknown stage ${s}; expected freshness, spec, source or rendered`);
+  }
+  for (const p of opts.platform ?? []) {
+    if (!isOneOf(PLATFORMS, p)) throw usage(`unknown platform ${p}; expected web, ios or android`);
+  }
+  for (const f of opts.files ?? []) if (!isRepoPath(f)) throw usage(`--files takes repo-relative POSIX paths: ${f}`);
+  if (opts.platform !== undefined && opts.coreOnly) throw usage("--platform and --core-only can't be used together");
+  const scopes = [opts.files !== undefined, opts.changed === true, opts.base !== undefined].filter(Boolean).length;
+  if (scopes > 1) throw usage('use only one of --files, --changed and --base');
+
+  if (opts.accept !== undefined) {
+    if (opts.reason === undefined) throw usage('--accept needs --reason "<who decided>: <why>"');
+    const others: [string, boolean][] = [
+      ['--stage', opts.stage !== undefined],
+      ['--platform', opts.platform !== undefined],
+      ['--core-only', opts.coreOnly === true],
+      ['--files', opts.files !== undefined],
+      ['--changed', opts.changed === true],
+      ['--base', opts.base !== undefined],
+      ['--json', opts.json === true],
+      ['--update-baseline', opts.updateBaseline === true],
+    ];
+    const clash = others.find(([, used]) => used);
+    if (clash) throw usage(`--accept can't be combined with ${clash[0]}`);
+    checkReason(opts.reason);
+    acceptedHex(opts.accept);
+  } else if (opts.reason !== undefined) {
+    throw usage('--reason is only used with --accept');
+  }
+
+  if (tier === 'edit') {
+    if (opts.updateBaseline) throw usage("--update-baseline can't run in the edit tier: it checks too little to prune");
+    if (opts.coreOnly) throw usage("--core-only can't run in the edit tier, which runs only the source stage");
+    const other = opts.stage?.find((s) => s !== 'source');
+    if (other !== undefined) throw usage(`the edit tier runs only the source stage, not ${other}`);
+  }
+  if (opts.changed && isCI(env)) throw usage('--changed is for local runs; use --base <ref> in CI');
+
+  const out: Validated = { tier };
+  if (opts.stage !== undefined) out.stages = [...new Set(opts.stage as Stage[])];
+  if (opts.coreOnly) out.platforms = [];
+  else if (opts.platform !== undefined) out.platforms = [...new Set(opts.platform as Platform[])];
+  return out;
+}
+
+async function scopeOf(opts: CheckCliOptions, root: string): Promise<CheckScope> {
+  let files: string[];
+  if (opts.files !== undefined) files = [...new Set(opts.files)];
+  else if (opts.changed) files = await changedInWorkingTree(root);
+  else if (opts.base !== undefined) files = await changedSince(root, opts.base);
+  else return { all: true };
+  return { all: false, files, components: [] };
+}
+
+// One line, whatever the message holds.
+const oneLine = (s: string): string => s.replace(/[\r\n\u2028\u2029]+/g, ' ');
+
+export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras: RunCheckExtras = {}): Promise<0 | 1 | 2> {
+  try {
+    const { tier, stages, platforms } = validate(opts, io.env);
+    if (opts.accept !== undefined) {
+      const entry = await acceptFinding(io.root, opts.accept, opts.reason!, io.today());
+      io.out(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}\n`);
+      return 0;
+    }
+    const scope = await scopeOf(opts, io.root);
+    const runOpts: RunCheckOptions = { root: io.root, tier, scope };
+    if (stages !== undefined) runOpts.stages = stages;
+    if (platforms !== undefined) runOpts.platforms = platforms;
+    // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.
+    const report = await runCheck(runOpts, { ...extras, env: io.env });
+    io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report));
+    if (opts.updateBaseline) {
+      const line = `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
+      if (opts.json) io.err(line);
+      else io.out(line);
+    }
+    return report.evaluation.exitCode;
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      // ConfigError's message is '<field>: <message>'
+      const prefix = `${err.field}: `;
+      const message = err.message.startsWith(prefix) ? err.message.slice(prefix.length) : err.message;
+      io.err(`${oneLine(`config error at ${err.field}: ${message}`)}\n`);
+      return 2;
+    }
+    if (err instanceof BaselineError) {
+      io.err(`${oneLine(`baseline error at ${err.field}: ${err.message}`)}\n`);
+      return 2;
+    }
+    if (err instanceof GitError || err instanceof CheckUsageError) {
+      io.err(`${oneLine(err.message)}\n`);
+      return 2;
+    }
+    throw err;
+  }
+}
+
+export function register(program: Command): void {
+  program
+    .command('check')
+    .description('check tokens, specs, source and rendered components against the design system')
+    .option('--tier <tier>', 'edit, pr or nightly', 'pr')
+    .option('--stage <stages...>', 'only these stages: freshness, spec, source, rendered')
+    .option('--platform <platforms...>', 'only these platforms (web, ios, android); core stages still run')
+    .option('--core-only', 'core checks only, no platform')
+    .option('--files <paths...>', 'scope: these repo-relative files')
+    .option('--changed', 'scope: files changed in the working tree (local runs only)')
+    .option('--base <ref>', 'scope: files changed since the merge base with <ref> (CI)')
+    .option('--json', 'print the report as JSON')
+    .option('--update-baseline', 'remove baseline entries this run shows were fixed')
+    .option('--accept <id>', 'add the finding with this id (at least 8 hex characters) from the last run to the baseline')
+    .option('--reason <text>', 'why it is accepted: "<who decided>: <why>"')
+    .exitOverride(exitCodeTwo)
+    .action(async (opts: CheckCliOptions) => {
+      process.exitCode = await checkCommand(opts, processIO());
+    });
+}

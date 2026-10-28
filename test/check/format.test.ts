@@ -1,0 +1,194 @@
+// The report below is a literal test input: its units, details, findings, ids, reasons and coverage are invented to
+// exercise every line of the human format, not taken from a real run.
+import { describe, expect, it } from 'vitest';
+import type { FindingIdentity, FingerprintedFinding } from '../../src/check/baseline.js';
+import { formatHuman, shortId } from '../../src/check/format.js';
+import type { CheckReport } from '../../src/check/report.js';
+import type { CheckUnitResult, RenderConfig } from '../../src/core/types.js';
+
+const id = (hex12: string) => `sha256:${hex12}${'0'.repeat(52)}`;
+const sourceIdentity = (rule: string, file: string): FindingIdentity => ({
+  kind: 'source', rule, file, symbol: '', snippetHash: id('000000000000'), occurrence: 0,
+});
+const LIGHT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
+
+const newFinding: FingerprintedFinding = {
+  rule: 'web/registry-only', scope: 'web', stage: 'source', message: 'raw value 13px in padding', file: 'src/a.css', line: 12,
+  symbol: '.button', snippet: 'padding: 13px',
+  id: id('9f3a1c2b4d5e'), identity: sourceIdentity('web/registry-only', 'src/a.css'), baselined: false,
+};
+const baselinedFinding: FingerprintedFinding = {
+  rule: 'web/registry-only', scope: 'web', stage: 'source', message: 'raw value #777 in color', file: 'src/b.css', line: 4,
+  id: id('1a2b3c4d5e6f'), identity: sourceIdentity('web/registry-only', 'src/b.css'), baselined: true,
+};
+const observedFinding: FingerprintedFinding = {
+  rule: 'android/a11y-label', scope: 'android', stage: 'rendered', message: 'button has no accessible label',
+  render: { component: 'Button', state: 'default', config: LIGHT, element: 'icon-button', check: 'a11y' },
+  id: id('4b7e0d1c2a39'),
+  identity: { kind: 'rendered', rule: 'android/a11y-label', platform: 'android', component: 'Button', state: 'default', config: LIGHT, element: 'icon-button' },
+  baselined: false,
+};
+const suppression: FingerprintedFinding = {
+  rule: 'web/registry-only', scope: 'web', stage: 'source', message: 'raw value 2px in border', file: 'src/legacy.css', line: 3,
+  suppression: { marker: 'stylelint-disable-next-line', reason: 'Jane Doe: vendor override' },
+  id: id('77aa88bb99cc'), identity: sourceIdentity('web/registry-only', 'src/legacy.css'), baselined: false,
+};
+
+const errorUnit: CheckUnitResult = {
+  unit: 'web:compat:stylelint', scope: 'web', stage: 'source', outcome: 'error', findings: [],
+  detail: 'stylelint 16.0.0 installed, compat.json requires 17.16.0',
+};
+const blockingNotRun: CheckUnitResult = {
+  unit: 'web:coverage:Button/disabled', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [],
+  detail: 'no rendered unit for this state',
+};
+const blockingFail: CheckUnitResult = {
+  unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [], detail: 'tool exited 1 with no findings',
+};
+const ciOnly: CheckUnitResult = {
+  unit: 'ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot', scope: 'ios', stage: 'rendered', outcome: 'not-run',
+  findings: [], detail: 'runs on darwin', requires: 'ci-environment',
+};
+
+const REPORT: CheckReport = {
+  version: 1,
+  tier: 'pr',
+  stages: ['freshness', 'spec', 'source', 'rendered'],
+  scope: { all: true },
+  results: [
+    errorUnit, blockingNotRun, blockingFail, ciOnly,
+    { unit: 'web:source:registry-only:src/a.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [newFinding] },
+    { unit: 'web:source:registry-only:src/b.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [baselinedFinding] },
+    { unit: 'android:rendered:Button/default@izzy,light,ltr,default,en#a11y', scope: 'android', stage: 'rendered', outcome: 'fail', findings: [observedFinding] },
+  ],
+  findings: [newFinding, baselinedFinding, observedFinding],
+  suppressions: [suppression],
+  evaluation: {
+    exitCode: 2,
+    newFindings: [newFinding],
+    blockingNotRun: [blockingNotRun],
+    blockingFails: [blockingFail],
+    errors: [errorUnit],
+    observed: [observedFinding],
+    skippedLocally: [ciOnly],
+  },
+  coverage: {
+    stages: ['freshness', 'spec', 'source', 'rendered'],
+    affected: 'all',
+    platforms: {
+      web: {
+        sourceUnits: 3,
+        states: ['Button/default', 'Button/disabled', 'Card/default'],
+        configs: ['izzy,dark,ltr,default,en', 'izzy,light,ltr,default,en'],
+        other: ['web:rendered:route-home'],
+        cached: ['Card'],
+        notRun: ['web:coverage:Button/disabled'],
+      },
+    },
+  },
+  complete: [],
+  withheld: [],
+};
+
+const CLEAN: CheckReport = {
+  version: 1,
+  tier: 'edit',
+  stages: ['source'],
+  scope: { all: false, files: ['src/a.css'], components: [] },
+  results: [{ unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'pass', findings: [] }],
+  findings: [],
+  suppressions: [],
+  evaluation: { exitCode: 0, newFindings: [], blockingNotRun: [], blockingFails: [], errors: [], observed: [], skippedLocally: [] },
+  coverage: {
+    stages: ['source'],
+    affected: 'all',
+    platforms: { web: { sourceUnits: 1, states: [], configs: [], other: [], cached: [], notRun: [] } },
+  },
+  complete: [],
+  withheld: [],
+};
+
+const lines = (text: string) => text.split('\n');
+
+describe('shortId', () => {
+  it("is the first 12 hex characters after 'sha256:'", () => {
+    expect(shortId(id('9f3a1c2b4d5e'))).toBe('9f3a1c2b4d5e');
+  });
+});
+
+describe('formatHuman', () => {
+  it('prints every line in order', () => {
+    expect(formatHuman(REPORT)).toBe(
+      [
+        'izzy-ds check · tier pr · stages freshness, spec, source, rendered',
+        'ERROR    web:compat:stylelint  stylelint 16.0.0 installed, compat.json requires 17.16.0',
+        'NOT-RUN  web:coverage:Button/disabled  no rendered unit for this state',
+        'FAIL     web:source:src/a.css  tool exited 1 with no findings',
+        'CI-ONLY  ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot  runs on darwin',
+        'FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]',
+        'OBSERVE  android/a11y-label  android Button/default @izzy,light,ltr,default,en icon-button  button has no accessible label  [4b7e0d1c2a39]',
+        'SUPPRESS web/registry-only  src/legacy.css:3  Jane Doe: vendor override',
+        'coverage web  3 source units · 2 components, 3 states, 2 configurations (1 cached) · 1 other units',
+        '1 new · 1 baselined · 1 observed · 1 suppressed · 1 errors · 2 not-run (1 blocking) · 1 ci-only → exit 2',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('spot checks: the new finding, the blocking fail above it, and the ci-only unit', () => {
+    const out = lines(formatHuman(REPORT));
+    const finding = out.indexOf('FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]');
+    const fail = out.indexOf('FAIL     web:source:src/a.css  tool exited 1 with no findings');
+    expect(fail).toBeGreaterThan(0);
+    expect(finding).toBeGreaterThan(fail);
+    expect(out).toContain('CI-ONLY  ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot  runs on darwin');
+    expect(out.at(-2)).toContain('· 1 ci-only →');
+  });
+
+  it("0 new is never printed as '-'", () => {
+    const out = lines(formatHuman(CLEAN));
+    expect(out).toEqual([
+      'izzy-ds check · tier edit · stages source',
+      'coverage web  1 source units · 0 components, 0 states, 0 configurations (0 cached) · 0 other units',
+      '0 new · 0 baselined · 0 observed · 0 suppressed · 0 errors · 0 not-run (0 blocking) · 0 ci-only → exit 0',
+      '',
+    ]);
+  });
+
+  it("a source location is 'file:line', 'file' or '-'; a unit without a detail shows '-'", () => {
+    const noLine: FingerprintedFinding = { ...newFinding, line: undefined, id: id('aaaaaaaaaaaa') };
+    delete noLine.line;
+    const noFile: FingerprintedFinding = { ...newFinding, rule: 'core/spec-format', scope: 'core', id: id('bbbbbbbbbbbb') };
+    delete noFile.file;
+    delete noFile.line;
+    const silent: CheckUnitResult = { unit: 'web:source:src/c.css', scope: 'web', stage: 'source', outcome: 'fail', findings: [] };
+    const report: CheckReport = {
+      ...CLEAN,
+      evaluation: { ...CLEAN.evaluation, exitCode: 1, newFindings: [noLine, noFile], blockingFails: [silent] },
+    };
+    const out = lines(formatHuman(report));
+    expect(out).toContain('FAIL     web:source:src/c.css  -');
+    expect(out).toContain('FAIL     web/registry-only  src/a.css  raw value 13px in padding  [aaaaaaaaaaaa]');
+    expect(out).toContain('FAIL     core/spec-format  -  raw value 13px in padding  [bbbbbbbbbbbb]');
+  });
+
+  it('a rendered location without an element ends after the configuration', () => {
+    const bare: FingerprintedFinding = {
+      ...observedFinding,
+      render: { component: 'Button', state: 'default', config: LIGHT },
+      id: id('cccccccccccc'),
+    };
+    const report: CheckReport = { ...CLEAN, evaluation: { ...CLEAN.evaluation, observed: [bare] } };
+    expect(lines(formatHuman(report))).toContain(
+      'OBSERVE  android/a11y-label  android Button/default @izzy,light,ltr,default,en  button has no accessible label  [cccccccccccc]',
+    );
+  });
+
+  it("a synthetic '<scope>:none' not-run unit from evaluate counts in not-run", () => {
+    const none: CheckUnitResult = { unit: 'ios:none', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail: 'no results' };
+    const report: CheckReport = { ...CLEAN, evaluation: { ...CLEAN.evaluation, exitCode: 1, blockingNotRun: [none] } };
+    const out = lines(formatHuman(report));
+    expect(out).toContain('NOT-RUN  ios:none  no results');
+    expect(out.at(-2)).toContain('· 1 not-run (1 blocking) ·');
+  });
+});
