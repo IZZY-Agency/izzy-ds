@@ -79,11 +79,12 @@ export function standardMatch(
 ): { kind: 'token'; token: StandardToken } | { kind: 'group'; group: StandardGroup } | null {
   const token = STANDARD_TOKENS.find((t) => t.name === name);
   if (token) return { kind: 'token', token };
-  // A member is the prefix, the group's separator, then exactly one segment: [a-z0-9]+ after '-', [a-z0-9-]+ after '.'.
+  // A member is the prefix, the group's separator, then exactly one segment: [a-z0-9]+ after '-', and after '.'
+  // [a-z0-9]+ parts joined by single hyphens (no leading, trailing or doubled '-').
   const group = STANDARD_GROUPS.find((g) => {
     if (!name.startsWith(g.prefix + g.separator)) return false;
     const rest = name.slice(g.prefix.length + 1);
-    return (g.separator === '-' ? /^[a-z0-9]+$/ : /^[a-z0-9-]+$/).test(rest);
+    return (g.separator === '-' ? /^[a-z0-9]+$/ : /^[a-z0-9]+(-[a-z0-9]+)*$/).test(rest);
   });
   return group ? { kind: 'group', group } : null;
 }

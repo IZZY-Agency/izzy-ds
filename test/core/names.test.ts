@@ -307,6 +307,10 @@ describe('standard tokens', () => {
     expect(standardMatch('space.inline.md.x')).toBeNull();
     expect(standardMatch('space.inline-md')).toBeNull();
     expect(standardMatch('space.inline.')).toBeNull();
+    // a '.' group member is [a-z0-9]+ joined by single hyphens: no leading, trailing or doubled '-'
+    expect(standardMatch('space.inline.md-x-2')).toEqual(group('space.inline'));
+    for (const bad of ['space.inline.-', 'space.inline.md-', 'space.inline.-md', 'space.inline.md--x', 'motion.duration.-'])
+      expect(standardMatch(bad), bad).toBeNull();
     expect(standardMatch('typography.body')).toEqual({ kind: 'token', token: STANDARD_TOKENS.find((t) => t.name === 'typography.body') });
     // typography size variants are hyphenated siblings of the required default (typography.body-lg)
     expect(standardMatch('typography.body-lg')).toEqual(group('typography.body'));
