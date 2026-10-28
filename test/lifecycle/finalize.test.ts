@@ -1,0 +1,295 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CONFIG_PATH } from '../../src/core/config.js';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { blockDigest, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
+import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
+import { saveJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
+import { blockKey, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { OwnershipError } from '../../src/lifecycle/plan/ownership.js';
+import { planDigest } from '../../src/lifecycle/plan/plan-file.js';
+import { PlanError, type ApplyStep, type PlanDraft } from '../../src/lifecycle/plan/types.js';
+import { testConfig } from '../support/fixtures.js';
+import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { readTree } from './helpers/tree.js';
+
+// Every file, config, journal, manifest and step below is a test input.
+const HOME_PIN = { url: 'https://example.com/design-home.git', ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: 'sha256:' + 'b'.repeat(64) };
+const configText = (over: Record<string, unknown> = {}) => JSON.stringify(testConfig(over), null, 2) + '\n';
+const consumerText = () => configText({ role: 'consumer', outputs: [], home: HOME_PIN });
+const webConfigText = () => configText({ outputs: ['web'], platforms: { web: { level: 'strict', source: ['src/**/*.tsx'] } } });
+const draft = (command: PlanDraft['command'], steps: ApplyStep[], over: Partial<PlanDraft> = {}): PlanDraft => ({
+  command,
+  phase: 'test',
+  createdAt: '2026-10-26',
+  steps,
+  ...over,
+});
+function journalEntry(over: Partial<JournalEntry> = {}): JournalEntry {
+  return {
+    id: 'sha256:' + 'd'.repeat(64),
+    command: 'init',
+    phase: 'wire',
+    appliedAt: '2026-10-26',
+    kitVersion: '0.0.0',
+    edits: [],
+    runs: [],
+    created: [],
+    deleted: [],
+    ...over,
+  };
+}
+
+describe('finalizePlan', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+
+  it('keeps a create on an absent path, drops an identical one, and turns a differing one into a conflict', async () => {
+    await writeRepoFile(root, 'specs/foundations/color.md', '# Color\n');
+    await writeRepoFile(root, 'specs/foundations/spacing.md', '# Team spacing notes\n');
+    const before = await readTree(root);
+    const plan = await finalizePlan(
+      root,
+      draft('init', [
+        { kind: 'create', path: 'specs/foundations/motion.md', contents: '# Motion\n', owner: 'project' },
+        { kind: 'create', path: 'specs/foundations/color.md', contents: '# Color\n', owner: 'project' },
+        { kind: 'create', path: 'specs/foundations/spacing.md', contents: '# Spacing\n', owner: 'project' },
+      ]),
+    );
+    expect(plan.steps).toEqual([{ kind: 'create', path: 'specs/foundations/motion.md', contents: '# Motion\n', owner: 'project' }]);
+    expect(plan.conflicts).toEqual([{ path: 'specs/foundations/spacing.md', reason: 'exists and differs; not overwritten' }]);
+    expect(await readTree(root)).toEqual(before);
+  });
+
+  it('replaces an unchanged kit file, and reports a modified one as a conflict without touching it', async () => {
+    const skill = '.claude/skills/izzy-ds/SKILL.md';
+    const playbook = '.claude/skills/izzy-ds/playbooks/init.md';
+    await writeRepoFile(root, skill, 'skill v1\n');
+    await writeRepoFile(root, playbook, 'playbook v1, edited by the team\n');
+    await saveManifest(root, {
+      version: 1,
+      kit: '0.0.0',
+      files: {
+        [skill]: { digest: sha256('skill v1\n'), source: 'skills/izzy-ds/SKILL.md' },
+        [playbook]: { digest: sha256('playbook v1\n'), source: 'skills/izzy-ds/playbooks/init.md' },
+      },
+      blocks: {},
+    });
+    const before = await readTree(root);
+    const plan = await finalizePlan(
+      root,
+      draft('update', [
+        { kind: 'create', path: skill, contents: 'skill v2\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' },
+        { kind: 'create', path: playbook, contents: 'playbook v2\n', owner: 'kit', source: 'skills/izzy-ds/playbooks/init.md' },
+      ]),
+    );
+    expect(plan.steps.map((s) => ('path' in s ? s.path : ''))).toEqual([skill]);
+    expect(plan.conflicts).toEqual([{ path: playbook, reason: 'modified locally' }]);
+    expect(await readTree(root)).toEqual(before);
+  });
+
+  it("keeps a remove delete of a journal-created CLAUDE.md left with only whitespace, and keeps one with the team's text", async () => {
+    const created = { version: 1, entries: [journalEntry({ created: [{ path: 'CLAUDE.md', digest: sha256('x') }] })], pending: null } satisfies Journal;
+    await saveJournal(root, created);
+    const steps = (leftover: string): ApplyStep[] => [
+      { kind: 'managed-block', path: 'CLAUDE.md', marker: 'izzy-ds-agents', block: '' },
+      { kind: 'delete', path: 'CLAUDE.md', digest: sha256(leftover), description: 'remove the CLAUDE.md izzy-ds created' },
+    ];
+
+    await writeRepoFile(root, 'CLAUDE.md', upsertBlock('\n', 'CLAUDE.md', 'izzy-ds-agents', '@AGENTS.md'));
+    const empty = await finalizePlan(root, draft('remove', steps('\n')));
+    expect(empty.steps.map((s) => s.kind)).toEqual(['managed-block', 'delete']);
+    expect(empty.conflicts).toEqual([]);
+
+    await writeRepoFile(root, 'CLAUDE.md', upsertBlock('team note\n', 'CLAUDE.md', 'izzy-ds-agents', '@AGENTS.md'));
+    const kept = await finalizePlan(root, draft('remove', steps('team note\n')));
+    expect(kept.steps.map((s) => s.kind)).toEqual(['managed-block']);
+    expect(kept.conflicts).toEqual([{ path: 'CLAUDE.md', reason: "holds content izzy-ds didn't write; kept" }]);
+  });
+
+  it('drops a delete of an absent file and refuses one whose digest changed', async () => {
+    await writeRepoFile(root, '.claude/skills/izzy-ds/SKILL.md', 'edited\n');
+    const plan = await finalizePlan(
+      root,
+      draft('update', [
+        { kind: 'delete', path: '.claude/skills/izzy-ds/gone.md', digest: sha256('x'), description: 'd' },
+        { kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: sha256('original\n'), description: 'd' },
+      ]),
+    );
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([{ path: '.claude/skills/izzy-ds/SKILL.md', reason: 'modified since izzy-ds wrote it' }]);
+  });
+
+  it("copies createdAt from the draft and stamps kitVersion", async () => {
+    const plan = await finalizePlan(root, draft('init', [], { createdAt: '2026-10-28' }));
+    expect(plan.createdAt).toBe('2026-10-28');
+    expect(plan.kitVersion).toBe(kitVersion());
+    expect(plan.version).toBe(1);
+    expect(plan.packageManager).toBeNull();
+    expect(plan.packageDir).toBe('.');
+    const { digest, ...rest } = plan;
+    expect(digest).toBe(planDigest(rest));
+    const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });
+    try {
+      expect((await finalizePlan(root, draft('init', []), pkgRoot)).kitVersion).toBe('9.9.9');
+    } finally {
+      await removeRepo(pkgRoot);
+    }
+  });
+
+  it('turns an integrate whose before is stale into a conflict, and drops one that changes nothing', async () => {
+    await writeRepoFile(root, 'astro.config.mjs', 'export default {};\n');
+    const plan = await finalizePlan(
+      root,
+      draft('init', [
+        { kind: 'integrate', path: 'astro.config.mjs', before: 'export default { old: 1 };\n', after: 'x', description: 'd' },
+        { kind: 'integrate', path: 'astro.config.mjs', before: 'export default {};\n', after: 'export default {};\n', description: 'd' },
+      ]),
+    );
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([{ path: 'astro.config.mjs', reason: 'changed since it was computed' }]);
+  });
+
+  it('turns a hand-edited block and unbalanced markers into conflicts without throwing', async () => {
+    await writeRepoFile(root, 'AGENTS.md', '# Team\n\n<!-- izzy-ds:begin izzy-ds -->\nedited by hand\n<!-- izzy-ds:end izzy-ds -->\n');
+    await writeRepoFile(root, 'CLAUDE.md', '# Team\n\n<!-- izzy-ds:begin izzy-ds-agents -->\n@AGENTS.md\n');
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest('as izzy-ds wrote it') } });
+    const before = await readTree(root);
+    const plan = await finalizePlan(
+      root,
+      draft('update', [
+        { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'new block' },
+        { kind: 'managed-block', path: 'CLAUDE.md', marker: 'izzy-ds-agents', block: '@AGENTS.md' },
+        { kind: 'managed-block', path: 'package.json', marker: 'izzy-ds', block: 'x' },
+      ]),
+    );
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toHaveLength(3);
+    expect(plan.conflicts[0]).toEqual({ path: 'AGENTS.md', reason: 'edited by hand' });
+    expect(plan.conflicts[1]!.path).toBe('CLAUDE.md');
+    expect(plan.conflicts[1]!.reason).toMatch(/without an end marker/);
+    expect(plan.conflicts[2]!.path).toBe('package.json');
+    expect(await readTree(root)).toEqual(before);
+  });
+
+  it('keeps a block whose digest matches the manifest, and drops an unchanged one', async () => {
+    const text = upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'old block');
+    await writeRepoFile(root, 'AGENTS.md', text);
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [blockKey('AGENTS.md', 'izzy-ds')]: blockDigest('old block') } });
+    const changed = await finalizePlan(root, draft('update', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'new block' }]));
+    expect(changed.steps).toHaveLength(1);
+    const same = await finalizePlan(root, draft('update', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'old block' }]));
+    expect(same.steps).toEqual([]);
+  });
+
+  it('records the sha256, or null, of every path a kept file step touches', async () => {
+    await writeRepoFile(root, 'AGENTS.md', '# Team\n');
+    await writeRepoFile(root, 'package.json', '{}\n');
+    await writeRepoFile(root, 'same.md', 'same\n');
+    const plan = await finalizePlan(
+      root,
+      draft('init', [
+        { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'x' },
+        { kind: 'integrate', path: 'package.json', before: '{}\n', after: '{"a":1}\n', description: 'd' },
+        { kind: 'create', path: 'CLAUDE.md', contents: '@AGENTS.md\n', owner: 'project' },
+        { kind: 'create', path: 'same.md', contents: 'same\n', owner: 'project' },
+        { kind: 'run', command: ['npm', 'install'], description: 'install' },
+      ]),
+      undefined,
+    );
+    expect(plan.base).toEqual({ 'AGENTS.md': sha256('# Team\n'), 'package.json': sha256('{}\n'), 'CLAUDE.md': null });
+  });
+
+  it('finalises a set-platform-config against the config the plan creates, not the disk', async () => {
+    const created = webConfigText();
+    const plan = await finalizePlan(
+      root,
+      draft('init', [
+        { kind: 'create', path: CONFIG_PATH, contents: created, owner: 'project' },
+        { kind: 'set-platform-config', platform: 'web', patch: { translations: ['src/i18n/*.json'] } },
+        { kind: 'set-platform-config', platform: 'web', patch: { source: ['src/**/*.tsx'] } },
+      ]),
+    );
+    expect(plan.steps.map((s) => s.kind)).toEqual(['create', 'set-platform-config']);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.base).toEqual({ [CONFIG_PATH]: null });
+    // against the disk alone, the platform is unconfigured
+    await writeRepoFile(root, CONFIG_PATH, configText());
+    const alone = await finalizePlan(root, draft('init', [{ kind: 'set-platform-config', platform: 'web', patch: { translations: ['src/i18n/*.json'] } }]));
+    expect(alone.steps).toEqual([]);
+    expect(alone.conflicts).toHaveLength(1);
+    expect(alone.conflicts[0]!.path).toBe(CONFIG_PATH);
+    expect(alone.conflicts[0]!.reason).toMatch(/not configured/);
+  });
+
+  it("classifies with the config the plan creates: a consumer's init may create the root DESIGN.md", async () => {
+    const steps: ApplyStep[] = [
+      { kind: 'create', path: CONFIG_PATH, contents: consumerText(), owner: 'project' },
+      { kind: 'create', path: '.izzy-ds/home/DESIGN.md', contents: '# Home design\n', owner: 'generated' },
+      { kind: 'create', path: 'DESIGN.md', contents: '# Home design\n', owner: 'generated' },
+    ];
+    const plan = await finalizePlan(root, draft('init', steps));
+    expect(plan.steps).toHaveLength(3);
+    // without the consumer config DESIGN.md is build-only
+    await expect(finalizePlan(root, draft('init', steps.slice(2)))).rejects.toMatchObject({ name: 'OwnershipError', rule: 'build-only' });
+  });
+
+  it("reports a hand-written root DESIGN.md in a consumer as in the way of sync, and replaces the previous sync's copy", async () => {
+    await writeRepoFile(root, CONFIG_PATH, consumerText());
+    await writeRepoFile(root, '.izzy-ds/home/DESIGN.md', '# Home design v1\n');
+    await writeRepoFile(root, 'DESIGN.md', '# Our own design notes\n');
+    const steps: ApplyStep[] = [
+      { kind: 'create', path: '.izzy-ds/home/DESIGN.md', contents: '# Home design v2\n', owner: 'generated' },
+      { kind: 'create', path: 'DESIGN.md', contents: '# Home design v2\n', owner: 'generated' },
+    ];
+    const before = await readTree(root);
+    const blocked = await finalizePlan(root, draft('sync', steps));
+    expect(blocked.steps).toEqual([steps[0]]);
+    expect(blocked.conflicts).toEqual([{ path: 'DESIGN.md', reason: "a project file is in the way of the home's copy; move its content into the home" }]);
+    expect(await readTree(root)).toEqual(before);
+
+    await writeRepoFile(root, 'DESIGN.md', '# Home design v1\n');
+    const synced = await finalizePlan(root, draft('sync', steps));
+    expect(synced.steps).toEqual(steps);
+    expect(synced.conflicts).toEqual([]);
+  });
+
+  it('throws when the ownership table refuses a kept step', async () => {
+    await expect(finalizePlan(root, draft('update', [{ kind: 'create', path: 'src/app.tsx', contents: 'x', owner: 'project' }]))).rejects.toBeInstanceOf(OwnershipError);
+    // a dropped step is never checked
+    await writeRepoFile(root, 'src/app.tsx', 'x');
+    await expect(finalizePlan(root, draft('update', [{ kind: 'create', path: 'src/app.tsx', contents: 'x', owner: 'project' }]))).resolves.toBeDefined();
+  });
+
+  it("throws PlanError('pending') while an interrupted apply is pending", async () => {
+    await saveJournal(root, { version: 1, entries: [], pending: { id: 'sha256:' + 'e'.repeat(64), startedAt: '2026-10-26', done: [], backups: {} } });
+    const err = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('pending');
+    expect((err as PlanError).message).toContain('izzy-ds apply --rollback');
+  });
+
+  it('keeps draft conflicts, hooks, notes and next lines', async () => {
+    const plan = await finalizePlan(
+      root,
+      draft('init', [], {
+        conflicts: [{ path: 'package.json', reason: 'invalid JSON' }],
+        notes: ['n'],
+        next: ['go'],
+        packageManager: 'npm',
+        packageDir: 'web',
+      }),
+    );
+    expect(plan.conflicts).toEqual([{ path: 'package.json', reason: 'invalid JSON' }]);
+    expect(plan.notes).toEqual(['n']);
+    expect(plan.next).toEqual(['go']);
+    expect(plan.hooks).toEqual([]);
+    expect(plan.packageManager).toBe('npm');
+    expect(plan.packageDir).toBe('web');
+  });
+});

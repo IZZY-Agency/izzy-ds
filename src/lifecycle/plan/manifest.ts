@@ -1,0 +1,71 @@
+// .izzy-ds/manifest.json: the checksums of every kit-managed file and managed block izzy-ds wrote (spec §9.3). A kit
+// file whose digest no longer matches was modified locally and is never overwritten (finalize.ts).
+import { z } from 'zod';
+import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { findPoisonedKey, prettyJson } from '../json.js';
+import { MARKER_PATTERN } from './blocks.js';
+import { PlanError } from './types.js';
+
+export const MANIFEST_PATH = '.izzy-ds/manifest.json';
+
+export interface KitManifest {
+  version: 1;
+  kit: string; // izzy-ds version that last applied
+  // kit-managed files; source = the create step's Plan 0 `source` (package-relative origin), null when the step had none
+  files: Record<string, { digest: string; source: string | null }>;
+  blocks: Record<string, string>; // blockKey -> blockDigest
+}
+
+export function blockKey(path: string, marker: string): string {
+  return `${path}#${marker}`;
+}
+
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
+const digest = z.string().regex(DIGEST, { message: 'must be sha256:<64 lowercase hex characters>' });
+// '<path>#<marker>': split at the last '#', since a marker never holds one and a path may
+const isBlockKey = (k: string): boolean => {
+  const at = k.lastIndexOf('#');
+  return at > 0 && isRepoPath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
+};
+
+const schema = z.strictObject({
+  version: z.literal(1),
+  kit: z.string(),
+  files: z.record(repoPath, z.strictObject({ digest, source: repoPath.nullable() })),
+  blocks: z.record(z.string().refine(isBlockKey, { message: 'must be <repo-relative path>#<marker>' }), digest),
+});
+
+function validate(json: unknown): KitManifest {
+  const poisoned = findPoisonedKey(json);
+  if (poisoned) throw new PlanError('invalid', `${MANIFEST_PATH}: ${poisoned}: forbidden key`);
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw new PlanError('invalid', `${MANIFEST_PATH}: ${issue.path.join('.') || '(root)'}: ${issue.message}`);
+  }
+  return parsed.data as KitManifest;
+}
+
+/** The manifest, or `{ version: 1, kit: '', files: {}, blocks: {} }` when absent; anything malformed is PlanError('invalid'). */
+export async function loadManifest(root: string): Promise<KitManifest> {
+  let text: string;
+  try {
+    text = await readTextSafe(root, MANIFEST_PATH);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, kit: '', files: {}, blocks: {} };
+    throw e;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new PlanError('invalid', `${MANIFEST_PATH} is not valid JSON: ${(e as Error).message}`);
+  }
+  return validate(json);
+}
+
+/** Writes the manifest as prettyJson, after the same validation loadManifest applies. */
+export async function saveManifest(root: string, m: KitManifest): Promise<void> {
+  await writeFileSafe(root, MANIFEST_PATH, prettyJson(validate(m)));
+}

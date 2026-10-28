@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
-import { prettyJson } from '../json.js';
+import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { renderPlanDiff } from './diff.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
@@ -15,10 +15,12 @@ const platform = z.enum(['web', 'ios', 'android']);
 const level = z.enum(['observe', 'baseline', 'strict']);
 const globList = z.array(z.string());
 
-const reversal = z.discriminatedUnion('kind', [
+// Shared with the journal (journal.ts), whose edits carry the same reversals.
+export const reversalSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('json-unset'), pointer: z.array(z.string()), value: z.unknown() }),
   z.strictObject({ kind: z.literal('json-hook-strip'), marker: z.string() }),
 ]);
+const reversal = reversalSchema;
 
 const step = z.discriminatedUnion('kind', [
   z.strictObject({
@@ -93,24 +95,6 @@ const schema = z.strictObject({
   digest: z.string(),
 });
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-// Path of the first forbidden object key anywhere in the value, or null.
-function findPoisonedKey(value: unknown, at: string[]): string | null {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const r = findPoisonedKey(value[i], [...at, String(i)]);
-      if (r) return r;
-    }
-  } else if (value !== null && typeof value === 'object') {
-    for (const k of Object.keys(value)) {
-      if (FORBIDDEN_KEYS.has(k)) return [...at, k].join('.');
-      const r = findPoisonedKey((value as Record<string, unknown>)[k], [...at, k]);
-      if (r) return r;
-    }
-  }
-  return null;
-}
-
 export async function writePlan(root: string, plan: Plan): Promise<void> {
   await writeFileSafe(root, PLAN_PATH, prettyJson(plan));
   await writeFileSafe(root, PLAN_DIFF_PATH, await renderPlanDiff(root, plan));
@@ -130,7 +114,7 @@ export async function readPlan(root: string): Promise<Plan> {
   } catch (e) {
     throw new PlanError('invalid', `${PLAN_PATH} is not valid JSON: ${(e as Error).message}`);
   }
-  const poisoned = findPoisonedKey(json, []);
+  const poisoned = findPoisonedKey(json);
   if (poisoned) throw new PlanError('invalid', `${PLAN_PATH}: ${poisoned}: forbidden key`);
   const parsed = schema.safeParse(json);
   if (!parsed.success) {

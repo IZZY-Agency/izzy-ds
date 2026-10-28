@@ -1,0 +1,43 @@
+// The running izzy-ds package's version, and the pinned command prefix every printed next step uses (Global
+// Constraints, "Printed commands"): the project's own install when it is at the running version, else an exact npx.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { packageRoot } from '../core/package-root.js';
+import { readTextSafe } from '../core/safe-fs.js';
+
+// An exact semver version: what `npx izzy-ds@<v>` pins, so a range or tag never reaches a printed command.
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+/** The `version` in `<pkgRoot>/package.json`; `pkgRoot` defaults to Plan 0's `packageRoot()`. */
+export function kitVersion(pkgRoot: string = packageRoot()): string {
+  const file = path.join(pkgRoot, 'package.json');
+  const pkg = JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown; version?: unknown } | null;
+  if (pkg?.name !== 'izzy-ds') throw new Error(`${file} is not the izzy-ds package (name ${JSON.stringify(pkg?.name)})`);
+  if (typeof pkg.version !== 'string' || !EXACT_VERSION.test(pkg.version)) {
+    throw new Error(`${file}: version ${JSON.stringify(pkg.version)} is not an exact semver version`);
+  }
+  return pkg.version;
+}
+
+/** The project-installed binary under `packageDir`, as a path a shell at the repo root runs. */
+export function localCli(packageDir: string): string {
+  return packageDir === '.' ? './node_modules/.bin/izzy-ds' : `${packageDir}/node_modules/.bin/izzy-ds`;
+}
+
+/**
+ * The izzy-ds prefix for a printed command line: `localCli(packageDir)` when
+ * `<root>/<packageDir>/node_modules/izzy-ds/package.json` exists and its version is `kitVersion(pkgRoot)`, otherwise
+ * `npx izzy-ds@<kitVersion(pkgRoot)>`. Never an unversioned `npx izzy-ds`.
+ */
+export async function cliCommand(root: string, packageDir: string, pkgRoot?: string): Promise<string> {
+  const version = kitVersion(pkgRoot);
+  const installed = packageDir === '.' ? 'node_modules/izzy-ds/package.json' : `${packageDir}/node_modules/izzy-ds/package.json`;
+  try {
+    const pkg = JSON.parse(await readTextSafe(root, installed)) as { version?: unknown } | null;
+    if (pkg?.version === version) return localCli(packageDir);
+  } catch {
+    // Absent, unreadable, not JSON, or a packageDir that isn't a contained path: the local install can't be
+    // confirmed at this version, so the pinned npx form is the one that runs the right code.
+  }
+  return `npx izzy-ds@${version}`;
+}
