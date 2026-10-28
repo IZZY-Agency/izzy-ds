@@ -177,7 +177,12 @@ function scanHeadings(body: string[]): Heading[] {
   let inComment = false;
   body.forEach((text, line) => {
     if (inComment) {
-      inComment = !text.includes('-->');
+      const close = text.indexOf('-->');
+      if (close === -1) return;
+      // the comment closes here; a new one may open later on the same line (`--> x <!-- y`)
+      const rest = text.slice(close + 3);
+      const open = rest.lastIndexOf('<!--');
+      inComment = open !== -1 && !rest.includes('-->', open + 4);
       return;
     }
     if (fence) {

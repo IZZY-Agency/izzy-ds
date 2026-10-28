@@ -295,6 +295,9 @@ describe('fix round 1', () => {
     expect(parseSpec(text, BUTTON_FILE).name).toBe('Button');
     const one = swap(BUTTON, '## Purpose\n\nTriggers', '<!-- ## Purpose -->\n## Purpose\n\nTriggers');
     expect(parseSpec(one, BUTTON_FILE).name).toBe('Button');
+    // a line that closes one comment and opens the next
+    const reopened = swap(BUTTON, '## Purpose\n', '<!--\nnote\n--> then <!--\n## Purpose\n## Anatomy\n-->\n## Purpose\n');
+    expect(parseSpec(reopened, BUTTON_FILE).name).toBe('Button');
   });
   it('a YAML error message has no " at line" suffix', () => {
     const err = failure('---\nspec: izzy-ds/component@1\nname: Button\nstatus: stable\nstatus: draft\n---\n');
