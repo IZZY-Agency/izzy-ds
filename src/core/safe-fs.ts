@@ -1,7 +1,7 @@
 // Contained, atomic file access (spec §9.6). This is the only module in src/ that may use a node:fs write API
 // (test/repo/hygiene.test.ts): every write, read and delete the kit makes in a repo resolves through here to a
-// real path inside the root. `..`, absolute paths and symlinks that point outside are refused, and a write or delete
-// never goes through a symlink.
+// real path inside the root. `rel` is `/`-separated; `..`, `\`, absolute paths and symlinks that point outside are
+// refused, and a write or delete never goes through a symlink.
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -35,10 +35,16 @@ async function lstatOrNull(p: string): Promise<Stats | null> {
   }
 }
 
-// `rel` against the real root, lexically. Refuses NUL, absolute paths and `..` escapes before touching the disk.
+// `rel` against the real root, lexically, before touching the disk. `rel` is `/`-separated on every host. Refused:
+// NUL, absolute paths (POSIX or Windows), a drive prefix, any `\`, and any `..` segment, even one that stays
+// inside: `..` would be collapsed here before symlinks resolve, so the kit could act on a different file than the OS.
 async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: string; target: string }> {
   if (typeof rel !== 'string' || rel.includes('\0')) throw new UnsafePathError(String(rel), `${q(String(rel))} is not a valid path`);
-  if (path.isAbsolute(rel)) throw new UnsafePathError(rel, `${q(rel)} is absolute; expected a path relative to the root`);
+  if (path.isAbsolute(rel) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))
+    throw new UnsafePathError(rel, `${q(rel)} is absolute; expected a path relative to the root`);
+  if (/^[A-Za-z]:/.test(rel)) throw new UnsafePathError(rel, `${q(rel)} has a drive prefix; expected a path relative to the root`);
+  if (rel.includes('\\')) throw new UnsafePathError(rel, `${q(rel)} contains '\\'; expected '/' separators`);
+  if (rel.split('/').includes('..')) throw new UnsafePathError(rel, `${q(rel)} has a '..' segment`);
   const realRoot = await fsp.realpath(root);
   const target = path.resolve(realRoot, rel);
   if (!isInside(realRoot, target)) throw new UnsafePathError(rel, `${q(rel)} resolves outside the root`);
@@ -84,7 +90,8 @@ async function locate(root: string, rel: string): Promise<{ dir: string; dest: s
   return { dir, dest: path.join(dir, path.basename(target)) };
 }
 
-// Re-checked just before the rename or unlink: a parent swapped for a symlink after `locate` is refused.
+// Re-checked after mkdir and again just before the rename or unlink: a parent swapped for a symlink after
+// `locate` is refused.
 async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
   const now = await fsp.realpath(dir);
   if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
@@ -92,9 +99,11 @@ async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
 
 export async function readTextSafe(root: string, rel: string): Promise<string> {
   const abs = await resolveInside(root, rel);
-  // `abs` is fully resolved. O_NOFOLLOW refuses it if its last component was swapped for a symlink since then
-  // (the flag doesn't exist on Windows).
-  const fh = await fsp.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  // `abs` is fully resolved. O_NOFOLLOW refuses it (ELOOP) if its last component was swapped for a symlink since
+  // then (the flag doesn't exist on Windows).
+  const fh = await fsp.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((err: unknown) => {
+    throw codeOf(err) === 'ELOOP' ? new UnsafePathError(rel, `${q(rel)} turned into a symlink while being read`) : err;
+  });
   try {
     return await fh.readFile({ encoding: 'utf8' });
   } finally {
@@ -105,14 +114,17 @@ export async function readTextSafe(root: string, rel: string): Promise<string> {
 export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void> {
   const { dir, dest } = await locate(root, rel);
   await fsp.mkdir(dir, { recursive: true });
+  await assertDirUnchanged(dir, rel);
   const existing = await lstatOrNull(dest);
   if (existing?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
+  // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly.
+  const mode = existing?.isFile() ? existing.mode & 0o777 : 0o666;
   const tmp = `${dest}.izzy-tmp-${randomBytes(8).toString('hex')}`;
-  const fh = await fsp.open(tmp, 'wx'); // O_EXCL: never opens an existing file or a planted symlink
+  const fh = await fsp.open(tmp, 'wx', mode); // O_EXCL: never opens an existing file or a planted symlink
   try {
     try {
       await fh.writeFile(data);
-      if (existing?.isFile()) await fh.chmod(existing.mode & 0o777); // a replaced file keeps its permission bits
+      if (existing?.isFile()) await fh.chmod(mode); // undoes any umask narrowing
       await fh.sync();
     } finally {
       await fh.close();

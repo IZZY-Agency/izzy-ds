@@ -39,25 +39,32 @@ async function expectUnsafe(p: Promise<unknown>, rel: string): Promise<void> {
 const tmpFiles = (dir: string) => fs.readdirSync(dir).filter((f) => f.includes('.izzy-tmp-'));
 const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8');
 
-// Runs `fn` while fs.promises[name] also runs `after` once its real call returns: a stand-in for a concurrent
-// process changing the tree between safe-fs's check and its use. syncBuiltinESMExports carries the patch to
-// `import * as fsp from 'node:fs/promises'` in safe-fs.
-async function withRace(name: 'mkdir' | 'lstat', after: (p: string) => void, fn: () => Promise<void>): Promise<void> {
-  const fsp = fs.promises as unknown as Record<string, (p: string, ...rest: unknown[]) => Promise<unknown>>;
-  const real = fsp[name];
-  fsp[name] = async (p, ...rest) => {
-    const result = await real(p, ...rest);
-    after(String(p));
-    return result;
-  };
+// Runs `fn` while each hooked fs.promises function also runs its hook once its real call returns: a stand-in for
+// a concurrent process changing the tree between safe-fs's check and its use. syncBuiltinESMExports carries the
+// patch to `import * as fsp from 'node:fs/promises'` in safe-fs.
+type Hooked = 'mkdir' | 'lstat' | 'open' | 'realpath';
+type FsCall = (p: string, ...rest: unknown[]) => Promise<unknown>;
+async function withRace(hooks: Partial<Record<Hooked, (p: string) => void>>, fn: () => Promise<void>): Promise<void> {
+  const fsp = fs.promises as unknown as Record<Hooked, FsCall>;
+  const saved = new Map<Hooked, FsCall>();
+  for (const [name, after] of Object.entries(hooks) as [Hooked, (p: string) => void][]) {
+    const real = fsp[name];
+    saved.set(name, real);
+    fsp[name] = async (p, ...rest) => {
+      const result = await real(p, ...rest);
+      after(String(p));
+      return result;
+    };
+  }
   syncBuiltinESMExports();
   try {
     await fn();
   } finally {
-    fsp[name] = real;
+    for (const [name, real] of saved) fsp[name] = real;
     syncBuiltinESMExports();
   }
 }
+const isTmp = (p: string) => p.includes('.izzy-tmp-');
 // Moves root/sub aside and puts a symlink to `outside` in its place.
 const swapForSymlink = (outside: string) => {
   fs.renameSync(path.join(root, 'sub'), path.join(root, 'sub-moved'));
@@ -65,7 +72,8 @@ const swapForSymlink = (outside: string) => {
 };
 
 describe('containment', () => {
-  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x']) {
+  // Windows forms are refused on every host; any `..` segment is refused, even one that stays inside root.
+  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x', 'a/../b', '..', 'C:\\Windows\\x', 'C:a', '..\\..\\x', 'a\\b']) {
     it(`rejects '${rel}'`, async () => {
       await expectUnsafe(resolveInside(root, rel), rel);
       await expectUnsafe(readTextSafe(root, rel), rel);
@@ -114,6 +122,18 @@ describe('containment', () => {
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
     }
     expect(fs.existsSync(path.join(tmp, 'nowhere'))).toBe(false);
+  });
+
+  it.skipIf(noSymlinks)('rejects a symlink loop', async () => {
+    fs.symlinkSync('l2', path.join(root, 'l1'));
+    fs.symlinkSync('l1', path.join(root, 'l2'));
+    for (const rel of ['l1', 'l1/x.txt']) {
+      await expectUnsafe(resolveInside(root, rel), rel);
+      await expectUnsafe(readTextSafe(root, rel), rel);
+      await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
+      await expectUnsafe(removeFileSafe(root, rel), rel);
+    }
+    expect(fs.readdirSync(root).sort()).toEqual(['l1', 'l2']);
   });
 
   it.skipIf(noSymlinks)('follows a directory symlink that stays inside root', async () => {
@@ -169,6 +189,18 @@ describe('writeFileSafe', () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o755);
   });
 
+  it.skipIf(process.platform === 'win32')('replacing a 0600 file never exposes a temp file wider than 0600', async () => {
+    const file = path.join(root, 'secret.json');
+    fs.writeFileSync(file, 'old');
+    fs.chmodSync(file, 0o600);
+    const tmpModes: number[] = [];
+    await withRace({ open: (p) => { if (isTmp(p)) tmpModes.push(fs.statSync(p).mode & 0o777); } }, async () => {
+      await writeFileSafe(root, 'secret.json', 'new');
+    });
+    expect(tmpModes).toEqual([0o600]); // the mode right after the temp file was created
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
   it('write cleans up its temp file when the rename fails', async () => {
     fs.mkdirSync(path.join(root, 't'));
     await expect(writeFileSafe(root, 't', 'x')).rejects.toThrow();
@@ -176,16 +208,35 @@ describe('writeFileSafe', () => {
     expect(fs.readdirSync(path.join(root, 't'))).toEqual([]);
   });
 
-  it.skipIf(noSymlinks)('refuses to rename into a parent swapped for an outside symlink mid-write', async () => {
+  it.skipIf(noSymlinks)('refuses, before any temp file, a parent swapped for an outside symlink during mkdir', async () => {
     const outside = path.join(tmp, 'outside');
     fs.mkdirSync(outside);
     fs.mkdirSync(path.join(root, 'sub'));
     let swapped = false;
-    await withRace('mkdir', () => { if (!swapped) { swapped = true; swapForSymlink(outside); } }, async () => {
+    const tmpOpens: string[] = [];
+    const hooks = {
+      mkdir: () => { if (!swapped) { swapped = true; swapForSymlink(outside); } },
+      open: (p: string) => { if (isTmp(p)) tmpOpens.push(p); },
+    };
+    await withRace(hooks, async () => {
       await expectUnsafe(writeFileSafe(root, 'sub/f.txt', 'x'), 'sub/f.txt');
     });
     expect(swapped).toBe(true);
-    expect(fs.readdirSync(outside)).toEqual([]); // nothing renamed there, and the temp file was cleaned up
+    expect(tmpOpens).toEqual([]); // refused right after mkdir: no temp file was ever created outside
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.skipIf(noSymlinks)('refuses to rename into a parent swapped for an outside symlink after the temp file opens', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(root, 'sub'));
+    let swapped = false;
+    await withRace({ open: (p) => { if (!swapped && isTmp(p)) { swapped = true; swapForSymlink(outside); } } }, async () => {
+      await expectUnsafe(writeFileSafe(root, 'sub/f.txt', 'x'), 'sub/f.txt');
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(outside)).toEqual([]); // the rename never happened
+    expect(fs.existsSync(path.join(root, 'sub-moved', 'f.txt'))).toBe(false);
   });
 
   it('refuses to write or remove the root itself', async () => {
@@ -214,6 +265,22 @@ describe('readTextSafe', () => {
     fs.writeFileSync(path.join(root, 'real.txt'), 'inside');
     fs.symlinkSync('real.txt', path.join(root, 'link.txt'));
     expect(await readTextSafe(root, 'link.txt')).toBe('inside');
+  });
+
+  it.skipIf(noSymlinks)('refuses a read whose file was swapped for an outside symlink after it resolved', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.txt'), 'outside');
+    fs.writeFileSync(path.join(root, 'f.txt'), 'inside');
+    let swapped = false;
+    const onRealpath = (p: string) => {
+      if (swapped || !p.endsWith(`${path.sep}f.txt`)) return;
+      swapped = true;
+      fs.renameSync(path.join(root, 'f.txt'), path.join(root, 'f-moved.txt'));
+      fs.symlinkSync(path.join(tmp, 'secret.txt'), path.join(root, 'f.txt'));
+    };
+    await withRace({ realpath: onRealpath }, async () => {
+      await expectUnsafe(readTextSafe(root, 'f.txt'), 'f.txt');
+    });
+    expect(swapped).toBe(true);
   });
 
   it("rejects a missing file with code 'ENOENT'", async () => {
@@ -255,7 +322,7 @@ describe('removeFileSafe', () => {
     const onLstat = (p: string) => {
       if (!swapped && p.endsWith(path.join('sub', 'f.txt'))) { swapped = true; swapForSymlink(outside); }
     };
-    await withRace('lstat', onLstat, async () => {
+    await withRace({ lstat: onLstat }, async () => {
       await expectUnsafe(removeFileSafe(root, 'sub/f.txt'), 'sub/f.txt');
     });
     expect(swapped).toBe(true);
