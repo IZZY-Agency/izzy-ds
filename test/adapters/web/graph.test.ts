@@ -88,6 +88,19 @@ describe('per-block style lang in Astro, Svelte and HTML', () => {
   });
 });
 
+describe('non-code files', () => {
+  it('map to an empty closure (an HTML head fragment follows its style imports)', async () => {
+    const files = ['.storybook/preview-head.html', 'assets/pixel.png', 'assets/icon.svg', 'assets/font.woff2', 'assets/data.json'];
+    expect(await webDependencies(ctxOf(fixture), files)).toEqual({
+      '.storybook/preview-head.html': ['src/base.css'],
+      'assets/pixel.png': [],
+      'assets/icon.svg': [],
+      'assets/font.woff2': [],
+      'assets/data.json': [],
+    });
+  });
+});
+
 describe('importsOf', () => {
   const p = projectOf(fixture);
   it('lists specifiers, glob patterns and dynamic-ness', async () => {

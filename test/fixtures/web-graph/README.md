@@ -7,3 +7,4 @@ Test inputs for `test/adapters/web/graph.test.ts` (Plan 4 Task 10). None of it i
 `S.vue` has a `<style lang="scss">` that `@use`s `sass-vars` (the partial `_sass-vars.scss`).
 `M.vue` has a plain `<style>` that imports `plain-only` and a `<style lang="scss">` that `@use`s `sass-vars`; only the scss block gets the Sass partial lookup.
 `L.astro`, `SvScss.svelte`, `SvPlain.svelte` and `L.html` pin per-block style lang the way `M.vue` does.
+Also `.storybook/preview-head.html` and `assets/*` (a png, svg, woff2, json) pin that non-code files map to an empty closure.
