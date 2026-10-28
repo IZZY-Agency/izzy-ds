@@ -106,8 +106,17 @@ describe('selectorsFor', () => {
   it('refuses an appearance outside the resolver profile', () => {
     expect(() => selectorsFor(p('a', 'sepia'), A_LIGHT)).toThrow(/not an appearance/);
   });
-  it('refuses a high-contrast default: a page can force high contrast on, never off', () => {
-    expect(() => selectorsFor(A_LIGHT, p('a', 'high-contrast'))).toThrow(/default appearance/);
+  it('refuses a high-contrast default, naming the resolver default and the fix', () => {
+    for (const def of ['high-contrast', 'dark-high-contrast']) {
+      let message = '';
+      try {
+        selectorsFor(A_LIGHT, p('a', def));
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toContain(`the token resolver's default appearance (modifiers.appearance.default) is "${def}"`);
+      expect(message).toContain('make "light" or "dark" the default');
+    }
   });
   it('returns new arrays on every call', () => {
     const first = selectorsFor(p('a', 'dark'), A_LIGHT);
@@ -378,15 +387,77 @@ describe('webTokenOutput.generate', () => {
     await expect(webTokenOutput.generate(set, TAILWIND)).rejects.toThrow(/color-button-primary-background/);
   });
 
-  it('names the token whose value has no CSS form', async () => {
-    const withGradient = (q: Permutation) => {
+  it('names the token whose value is malformed', async () => {
+    const withBad = (q: Permutation) => {
       const map = tokensFor(q);
-      map.set('gradient.fade', { name: 'gradient.fade', type: 'gradient' as ResolvedToken['type'], tier: 'semantic', value: [{ color: { colorSpace: 'srgb', components: [0, 0, 0] }, position: 0 }] });
+      map.set('size.bad', { name: 'size.bad', type: 'dimension', tier: 'semantic', value: { value: 1, unit: 'em' } });
       return map;
     };
-    const set = makeSet(['a'], ['light'], A_LIGHT, withGradient);
+    const set = makeSet(['a'], ['light'], A_LIGHT, withBad);
     await expect(webTokenOutput.generate(set, config())).rejects.toThrow(EscapeError);
-    await expect(webTokenOutput.generate(set, config())).rejects.toThrow(/gradient\.fade/);
+    await expect(webTokenOutput.generate(set, config())).rejects.toThrow(/size\.bad/);
+  });
+
+  it('gives an alias of a composite byte-identical CSS to its target', async () => {
+    const withAliases = (q: Permutation) => {
+      const map = tokensFor(q);
+      const alias = (name: string, type: ResolvedToken['type'], target: string): ResolvedToken => ({ name, type, tier: 'semantic', value: map.get(target)!.value, aliasOf: target });
+      map.set('typography.button', alias('typography.button', 'typography', 'typography.label'));
+      map.set('shadow.card', alias('shadow.card', 'shadow', 'shadow.raised'));
+      return map;
+    };
+    const decls = blocks(file(await webTokenOutput.generate(makeSet(['a'], ['light'], A_LIGHT, withAliases), config()), 'tokens.css'))[0]!.decls;
+    expect(decls.get('--fx-typography-button')).toBe('700 13px/1.5 "JetBrains Mono", monospace');
+    expect(decls.get('--fx-typography-button')).toBe(decls.get('--fx-typography-label'));
+    expect(decls.get('--fx-shadow-card')).toBe('0 2px 4px 0 rgb(0 0 0 / 0.2)');
+    expect(decls.get('--fx-shadow-card')).toBe(decls.get('--fx-shadow-raised'));
+  });
+
+  // Test inputs: one primitive of every DTCG type (both strokeStyle forms), plus UI tokens for the three CSS forms
+  // that have no single CSS property value: a gradient's stop list, a dash array, and a dash-array border.
+  const black = { colorSpace: 'srgb', components: [0, 0, 0] };
+  const white = { colorSpace: 'srgb', components: [1, 1, 1] };
+  const dashes = { dashArray: [{ value: 2, unit: 'px' }, { value: 4, unit: 'px' }], lineCap: 'round' };
+  const EVERY_TYPE: [string, ResolvedToken['type'], unknown][] = [
+    ['color', 'color', black],
+    ['dimension', 'dimension', { value: 8, unit: 'px' }],
+    ['font-family', 'fontFamily', ['Inter', 'sans-serif']],
+    ['font-weight', 'fontWeight', 'bold'],
+    ['duration', 'duration', { value: 150, unit: 'ms' }],
+    ['cubic-bezier', 'cubicBezier', [0, 0, 1, 1]],
+    ['number', 'number', 2],
+    ['stroke-name', 'strokeStyle', 'dotted'],
+    ['stroke-dashes', 'strokeStyle', dashes],
+    ['border', 'border', { color: black, width: { value: 1, unit: 'px' }, style: dashes }],
+    ['transition', 'transition', { duration: { value: 200, unit: 'ms' }, delay: { value: 0, unit: 'ms' }, timingFunction: [0.16, 1, 0.3, 1] }],
+    ['shadow', 'shadow', [{ color: black, offsetX: { value: 0, unit: 'px' }, offsetY: { value: 1, unit: 'px' }, blur: { value: 2, unit: 'px' }, spread: { value: 0, unit: 'px' }, inset: true }]],
+    ['gradient', 'gradient', [{ color: black, position: 0 }, { color: white, position: 1 }]],
+    ['typography', 'typography', { fontFamily: 'Inter', fontSize: { value: 1, unit: 'rem' }, fontWeight: 400, letterSpacing: { value: 0, unit: 'px' }, lineHeight: 1.4 }],
+  ];
+  const withEveryType = (q: Permutation) => {
+    const map = tokensFor(q);
+    for (const [leaf, type, value] of EVERY_TYPE) map.set(`base.${leaf}`, { name: `base.${leaf}`, type, tier: 'primitive', value });
+    map.set('gradient.brand', { name: 'gradient.brand', type: 'gradient', tier: 'semantic', value: [{ color: black, position: 0 }, { color: white, position: 1 }] });
+    map.set('stroke.dash', { name: 'stroke.dash', type: 'strokeStyle', tier: 'semantic', value: dashes, aliasOf: 'base.stroke-dashes' });
+    map.set('border.dashed', { name: 'border.dashed', type: 'border', tier: 'semantic', value: { color: black, width: { value: 1, unit: 'px' }, style: dashes } });
+    return map;
+  };
+
+  it('writes a primitive of every DTCG type without throwing, and keeps primitives out of the output', async () => {
+    const set = makeSet(['a', 'b'], ['light', 'dark'], A_LIGHT, withEveryType);
+    const files = await webTokenOutput.generate(set, TAILWIND);
+    for (const f of files) expect(text(f)).not.toContain('base-');
+    const ui = [...set.permutations[0]!.tokens.values()].filter((t) => t.tier !== 'primitive');
+    for (const block of blocks(file(files, 'tokens.css'))) {
+      expect([...block.decls.keys()].sort()).toEqual(ui.map((t) => platformNames(t.name, t.type, 'fx').web).sort());
+    }
+  });
+
+  it('writes a gradient stop list, a dash array, and a dash-array border as dashed', async () => {
+    const decls = blocks(file(await webTokenOutput.generate(makeSet(['a'], ['light'], A_LIGHT, withEveryType), config()), 'tokens.css'))[0]!.decls;
+    expect(decls.get('--fx-gradient-brand')).toBe('#000000 0%, #ffffff 100%');
+    expect(decls.get('--fx-stroke-dash')).toBe('2px 4px');
+    expect(decls.get('--fx-border-dashed')).toBe('1px dashed #000000');
   });
 
   it('refuses a set whose default permutation is missing', async () => {

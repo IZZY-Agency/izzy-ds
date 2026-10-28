@@ -50,8 +50,8 @@ function conditionsOf(p: Permutation, def: Permutation): Condition[] {
   if (base.contrast !== null) {
     // appearanceAttributes can set data-contrast="more" but never turn it off, so no other appearance could be forced.
     throw new Error(
-      `the default appearance ${JSON.stringify(def.appearance)} is high contrast; web output needs a default appearance ` +
-        'without it ("light" or "dark"): a page can force high contrast on with data-contrast="more", never off',
+      `the token resolver's default appearance (modifiers.appearance.default) is ${JSON.stringify(def.appearance)}; ` +
+        'make "light" or "dark" the default: web pages can force high contrast on with data-contrast="more", never off',
     );
   }
   const want = appearanceAxes(p.appearance);

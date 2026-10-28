@@ -83,10 +83,14 @@ describe('cssValue: scalar types', () => {
     expect(cssValue('number', 1.5)).toBe('1.5');
     expect(() => cssValue('number', '1.5')).toThrow(EscapeError);
   });
-  it('writes a stroke style name, and refuses a dash array (CSS has no such border style)', () => {
+  it('writes a stroke style name as is', () => {
     expect(cssValue('strokeStyle', 'dashed')).toBe('dashed');
     expect(() => cssValue('strokeStyle', 'wavy')).toThrow(EscapeError);
-    expect(() => cssValue('strokeStyle', { dashArray: [px(2)], lineCap: 'round' })).toThrow(EscapeError);
+  });
+  it('writes a dash-array stroke style as its lengths, space-joined, for SVG stroke-dasharray', () => {
+    expect(cssValue('strokeStyle', { dashArray: [px(2), px(4)], lineCap: 'round' })).toBe('2px 4px');
+    expect(cssValue('strokeStyle', { dashArray: [px(0), { value: 0.5, unit: 'rem' }], lineCap: 'butt' })).toBe('0 0.5rem');
+    expect(() => cssValue('strokeStyle', { dashArray: [], lineCap: 'butt' })).toThrow(EscapeError);
   });
 });
 
@@ -113,15 +117,25 @@ describe('cssValue: composites', () => {
   });
   it('writes a border as width, style and colour', () => {
     expect(cssValue('border', { color: srgb([0, 0, 0]), width: px(1), style: 'solid' })).toBe('1px solid #000000');
-    expect(() => cssValue('border', { color: srgb([0, 0, 0]), width: px(1), style: { dashArray: [px(2)], lineCap: 'butt' } })).toThrow(EscapeError);
+  });
+  it('writes a dash-array style inside a border as dashed, the nearest CSS border-style', () => {
+    expect(cssValue('border', { color: srgb([0, 0, 0]), width: px(1), style: { dashArray: [px(2)], lineCap: 'butt' } })).toBe('1px dashed #000000');
   });
   it('writes a transition as duration, timing function and delay', () => {
     expect(cssValue('transition', { duration: { value: 200, unit: 'ms' }, delay: { value: 0, unit: 'ms' }, timingFunction: [0.16, 1, 0.3, 1] })).toBe(
       '200ms cubic-bezier(0.16, 1, 0.3, 1) 0ms',
     );
   });
-  it('refuses a gradient: DTCG gives it no gradient type or angle', () => {
-    expect(() => cssValue('gradient', [{ color: srgb([0, 0, 0]), position: 0 }])).toThrow(EscapeError);
+  it('writes a gradient as its stop list, so the project supplies the gradient function and direction', () => {
+    const stops = [{ color: srgb([0, 0, 0]), position: 0 }, { color: srgb([1, 1, 1]), position: 1 }];
+    expect(cssValue('gradient', stops)).toBe('#000000 0%, #ffffff 100%');
+    expect(cssValue('gradient', [{ color: srgb([0, 0, 0], 0.2), position: 0.07 }, { color: srgb([1, 1, 1]), position: 0.5 }])).toBe(
+      'rgb(0 0 0 / 0.2) 7%, #ffffff 50%',
+    );
+  });
+  it('clamps a gradient stop position to [0, 1], as DTCG Format §9.7 says', () => {
+    expect(cssValue('gradient', [{ color: srgb([0, 0, 0]), position: -0.25 }, { color: srgb([1, 1, 1]), position: 1.5 }])).toBe('#000000 0%, #ffffff 100%');
+    expect(() => cssValue('gradient', [])).toThrow(EscapeError);
   });
   it('refuses a type it does not know', () => {
     expect(() => cssValue('wobble' as never, 1)).toThrow(EscapeError);

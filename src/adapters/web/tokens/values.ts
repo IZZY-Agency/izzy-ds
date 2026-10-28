@@ -116,9 +116,15 @@ function cubicBezier(v: unknown): string {
 // The DTCG stroke-style names are all CSS border-style keywords.
 const STROKE_STYLES = new Set(['solid', 'dashed', 'dotted', 'double', 'groove', 'ridge', 'outset', 'inset']);
 
+// A name is its border-style keyword. A `{ dashArray, lineCap }` object is its dash lengths, space-joined, which is
+// what SVG `stroke-dasharray` takes; `lineCap` has no place in that value and is dropped.
 function strokeStyle(v: unknown): string {
   if (typeof v === 'string' && STROKE_STYLES.has(v)) return v;
-  if (isRecord(v)) throw unsupported('strokeStyle', 'a dashArray stroke style has no CSS border-style');
+  if (isRecord(v)) {
+    const dashes = v.dashArray;
+    if (!Array.isArray(dashes) || dashes.length === 0) throw unsupported('strokeStyle', 'needs a non-empty dashArray');
+    return dashes.map(dimension).join(' ');
+  }
   throw unsupported('strokeStyle', 'is not a DTCG stroke style name');
 }
 
@@ -156,8 +162,27 @@ function typography(v: unknown): string {
   return `${weight} ${size}/${lineHeight} ${fontFamily(field(v, 'typography', 'fontFamily'))}`;
 }
 
-const border = (v: unknown) =>
-  `${dimension(field(v, 'border', 'width'))} ${strokeStyle(field(v, 'border', 'style'))} ${color(field(v, 'border', 'color'))}`;
+// Lossy: CSS border-style has no dash lengths, so a dashArray style becomes `dashed`, the nearest keyword; the
+// lengths and lineCap are dropped.
+function border(v: unknown): string {
+  const style = field(v, 'border', 'style');
+  const written = strokeStyle(style); // validates either form
+  return `${dimension(field(v, 'border', 'width'))} ${isRecord(style) ? 'dashed' : written} ${color(field(v, 'border', 'color'))}`;
+}
+
+// A gradient is its stop list, `<color> <position×100>%`, comma-joined. DTCG gives a gradient no type or angle, so the
+// project supplies the function and direction: `linear-gradient(90deg, var(--fx-gradient-brand))`. A position outside
+// [0, 1] is clamped (DTCG Format §9.7); percentages are rounded to 4 decimals, so 0.07 is 7%, not 7.000000000000001%.
+function gradient(v: unknown): string {
+  if (!Array.isArray(v) || v.length === 0) throw unsupported('gradient', 'needs a non-empty list of stops');
+  return v
+    .map((stop) => {
+      num(field(stop, 'gradient', 'position'), 'gradient', 'position');
+      const position = Math.min(1, Math.max(0, (stop as Json).position as number));
+      return `${color(field(stop, 'gradient', 'color'))} ${Math.round(position * 1000000) / 10000}%`;
+    })
+    .join(', ');
+}
 
 const transition = (v: unknown) =>
   `${duration(field(v, 'transition', 'duration'))} ${cubicBezier(field(v, 'transition', 'timingFunction'))} ${duration(field(v, 'transition', 'delay'))}`;
@@ -175,9 +200,7 @@ const WRITERS: Readonly<Record<DtcgType, (v: unknown) => string>> = Object.freez
     border,
     transition,
     shadow,
-    gradient: () => {
-      throw unsupported('gradient', 'has no CSS value: DTCG gives a gradient no type or angle');
-    },
+    gradient,
     typography,
   } satisfies Record<DtcgType, (v: unknown) => string>),
 );
