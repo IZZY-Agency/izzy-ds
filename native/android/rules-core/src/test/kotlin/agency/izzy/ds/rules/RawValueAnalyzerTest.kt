@@ -1,0 +1,151 @@
+package agency.izzy.ds.rules
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class RawValueAnalyzerTest {
+    private fun flagged(code: String): List<String> = RawValueAnalyzer.analyze(parse(code)).map { it.element.text }
+
+    @Test
+    fun `flags raw literals`() {
+        // test input
+        val code = """
+            val a = 13.dp
+            val b = g.dp
+            val c = 14.sp
+            val d = 1.5.em
+            val e = Dp(4f)
+            val f = Color(0xFF0A0B10)
+            val h = Color(red = 1f, green = 0f, blue = 0f)
+            val i = Color.Red
+            val j = FontWeight.Bold
+            val k = FontWeight(600)
+            val l = FontFamily.Monospace
+            val m = TextStyle(fontSize = DsFont.sizeBody)
+            val n = RoundedCornerShape(50)
+            val o = tween(300)
+            val p = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+            val q = base.copy(alpha = 0.5f)
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "13.dp", "g.dp", "14.sp", "1.5.em", "Dp(4f)", "Color(0xFF0A0B10)",
+                "Color(red = 1f, green = 0f, blue = 0f)", "Color.Red", "FontWeight.Bold", "FontWeight(600)",
+                "FontFamily.Monospace", "TextStyle(fontSize = DsFont.sizeBody)", "50", "300",
+                "CubicBezierEasing(0.2f, 0f, 0f, 1f)", "alpha = 0.5f",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `flags the remaining constructs`() {
+        // test input
+        val code = """
+            val a = TextUnit(14f, TextUnitType.Sp)
+            val b = SpanStyle(color = DsColor.textDefault)
+            val c = FontFamily(Font(R.font.brand))
+            val d = CutCornerShape(6)
+            val e = spring(stiffness = 200f)
+            val f = snap(120)
+            val g = keyframes { durationMillis = 450 }
+            val h = c.copy(red = 0.5f, green = 0.5f, blue = 0.5f)
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                "TextUnit(14f, TextUnitType.Sp)", "SpanStyle(color = DsColor.textDefault)",
+                "FontFamily(Font(R.font.brand))", "6", "200f", "120", "450",
+                "red = 0.5f", "green = 0.5f", "blue = 0.5f",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `allows neutral and token values`() {
+        // test input
+        val code = """
+            val a = 0.dp
+            val b = Dp.Unspecified
+            val c = Dp.Hairline
+            val d = Color.Transparent
+            val e = TextUnit.Unspecified
+            val f = CircleShape
+            val g = RoundedCornerShape(DsRadius.control)
+            val h = tween(DsMotion.durationShort)
+            val i = DsTypography.bodyMd.copy(color = DsColor.textMuted)
+            val j = Modifier.weight(1f)
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `allows every neutral zero receiver and Color Unspecified`() {
+        // test input
+        val code = """
+            val a = 0f.sp
+            val b = 0.0.em
+            val c = Color.Unspecified
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `ignores the package directive and imports`() {
+        // test input
+        val code = """
+            package agency.example.dp
+
+            import androidx.compose.ui.unit.dp
+            import androidx.compose.ui.unit.sp as fontUnit
+            import androidx.compose.ui.unit.em
+
+            val a = DsSpace.inlineMd
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags keyframes timings only inside a keyframes lambda`() {
+        // test input
+        val code = """
+            val a = keyframes {
+                durationMillis = 450
+                delayMillis = 20
+                0.5f at 100
+            }
+            val b = other { durationMillis = 450 }
+            fun c() { durationMillis = 450 }
+        """.trimIndent()
+
+        assertEquals(listOf("450", "20"), flagged(code))
+    }
+
+    @Test
+    fun `reports each violation with its rule, enclosing symbol and snippet`() {
+        // test input
+        val code = """
+            @file:Annotated(1.dp)
+            val top = 13.dp
+            class Outer {
+                fun inner() {
+                    Box(Modifier.padding(14.dp))
+                }
+            }
+        """.trimIndent()
+
+        assertEquals(
+            listOf(
+                Triple(RuleIds.RAW_VALUE, null, "1.dp"),
+                Triple(RuleIds.RAW_VALUE, "top", "13.dp"),
+                Triple(RuleIds.RAW_VALUE, "Outer.inner", "14.dp"),
+            ),
+            RawValueAnalyzer.analyze(parse(code)).map { Triple(it.ruleId, it.symbol, it.snippet) },
+        )
+    }
+}
