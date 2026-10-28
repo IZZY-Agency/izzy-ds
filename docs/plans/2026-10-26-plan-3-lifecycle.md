@@ -1264,7 +1264,7 @@ export interface ProposalCluster {
   kind: 'color' | 'dimension' | 'fontFamily' | 'fontWeight' | 'typography' | 'other';
   section: ProposalSection; representative: string; members: ProposalMember[];
   proposedName: string | null;         // colours: a palette slot 'palette.*'; others: any token name
-  standardName: string | null;         // the standard name (Plan 0 standardMatch: a STANDARD_TOKENS name, or a STANDARD_GROUPS prefix + one segment)
+  standardName: string | null;         // the standard name (Plan 0 standardMatch: a STANDARD_TOKENS name, or a STANDARD_GROUPS prefix + its separator + one segment)
                                        // the members' own names clearly point to; null when none or ambiguous
   tier: 'primitive' | 'semantic';      // colours are always 'primitive'; others default to 'semantic'
   approved: boolean; skip: boolean;
@@ -1314,7 +1314,8 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null;   
   - The result is `null` when it is invalid, has fewer than two segments, or contains a `RESERVED_SEGMENTS` entry.
 - **Standard names** (Plan 0's `STANDARD_TOKENS` and `STANDARD_GROUPS`, the kit's vocabulary, matched only through Plan 0's `standardMatch`):
   - `standardNameFor` splits each member's `name` into lowercase segments at `-`, `_`, `/`, `.` and camelCase boundaries, so `--izzy-color-text-default` gives `izzy,color,text,default`, `Color.textDefault` gives `color,text,default` and `DsColor.textDefault` gives `ds,color,text,default`.
-  - The member's candidates, tried in this order until `standardMatch` returns non-`null`: its segments joined with `.`; the same with the last two segments joined with `-` instead (a hyphenated size variant: `typography,body,lg` gives `typography.body-lg`); then both again without the first segment, once, for a one-segment project prefix such as `izzy` or `ds`. So `--izzy-typography-body` gives `typography.body` and `--izzy-typography-body-lg` gives `typography.body-lg`. Nothing shorter is tried, so there is no suffix matching.
+  - The member's candidates, tried in this order until one gives a match that counts: its segments joined with `.`; the same with the last two segments joined with `-` instead (a hyphenated size variant: `typography,body,lg` gives `typography.body-lg`); then both again without the first segment, once, for a one-segment project prefix such as `izzy` or `ds`. So `--izzy-typography-body` gives `typography.body` and `--izzy-typography-body-lg` gives `typography.body-lg`. Nothing shorter is tried, so there is no suffix matching.
+  - A match from a hyphen-joined candidate counts only when it is a `STANDARD_TOKENS` token (`color.text.on-action`) or a group whose `separator` is `-` (`typography.body-lg`). So `--space-inline-md-x` matches nothing: its hyphen-joined candidate `space.inline.md-x` would be a member of `space.inline`, whose separator is `.`.
   - `standardMatch` takes an exact `STANDARD_TOKENS` name first, then a `STANDARD_GROUPS` prefix plus its `separator` plus exactly one segment (`.` for `space.inline.md`, `-` for `typography.body-lg`). A token match gives the token's name. A group match gives the candidate itself, e.g. `space.inline.md` from the group `space.inline`.
   - A match counts only when its `type` (the token's or the group's) fits the cluster: `color` for kind `color`, `typography` for kind `typography`, `dimension` for kind `dimension`. No other kind ever matches.
   - The result is the single name matched across all members, or `null` when there is none or more than one. That is what "the role is clear" means; nothing is guessed from values.
@@ -1368,7 +1369,7 @@ Test inputs are labelled. Colours use IZZY's real `#0a0b10` and `#f5c542` (spec 
   - A colour cluster with members `--izzy-color-text-default` and `Color.textDefault` gets `standardName: 'color.text.default'`, and its `proposedName` still starts with `palette.`.
   - A colour cluster with members `--color-text-default` and `--color-focus-ring` gets `standardName: null` (ambiguous), and so does a member `--brand-teal`.
   - A dimension member named `--color-text-default` gets `null`, because the type doesn't fit.
-  - Group matches: a dimension member `--space-inline-md` gets `standardName: 'space.inline.md'` (group `space.inline`), and a typography member `--izzy-typography-body-lg` gets `typography.body-lg` (group `typography.body`, separator `-`, with the prefix `izzy` dropped). `--space-inline-md-x` gets `null`, because a group takes exactly one more segment.
+  - Group matches: a dimension member `--space-inline-md` gets `standardName: 'space.inline.md'` (group `space.inline`), and a typography member `--izzy-typography-body-lg` gets `typography.body-lg` (group `typography.body`, separator `-`, with the prefix `izzy` dropped). `--space-inline-md-x` gets `null`: the dotted candidate `space.inline.md.x` has one segment too many, and the hyphen-joined `space.inline.md-x` doesn't count, because `space.inline`'s separator is `.`.
   - No suffix matching: a colour member `--app-izzy-color-text-default` gets `null`, since only one leading segment is ever dropped.
 - `unmappedRequired`, on a proposal whose `light` appearance maps `color.text.default` and which has a `radius.control` cluster, with platforms `['web']`, returns the other 6 required colours, `typography.body` and `size.target.web`. Skipping the `radius.control` cluster adds `radius.control`.
 - The page shows each cluster's `standardName`, and its `Required standard names not mapped yet` section lists exactly `unmappedRequired`'s names. With every required name mapped, it shows `All required standard names are mapped.`
@@ -1498,7 +1499,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
 - **The foundations scaffold** (spec §6.1, §9.1 step 4) names Plan 0's standard tokens and never carries a value:
   - `foundationSteps` plans a project-owned `create` of `specs/foundations/<f>.md` for each foundation whose file is absent; an existing file is left out of the plan, not reported as a conflict.
   - Each file is `templates/foundations/<f>.md` with its line `<!-- izzy-ds:standard-tokens -->` replaced by one line per `standardTokensFor(f, config.outputs)` entry: ``- `<name>` (<type>, required|optional): <markdownInline(purpose)>``. With no entries, the line reads `No standard tokens for this foundation; list the project's own here.`
-  - Groups are listed in prose only, never as entry lines. When `standardGroupsFor(f)` is non-empty, one sentence follows the entries: ``Open groups, where any one more segment is a standard name: `<prefix><separator>*`, `<prefix><separator>*`.`` For spacing that is `space.inline.*`, `space.stack.*` and `space.inset.*`; for typography it is `typography.display-*`, `typography.headline-*`, `typography.title-*`, `typography.body-*`, `typography.label-*` and `typography.eyebrow-*`.
+  - Groups are listed in prose only, never as entry lines. When `standardGroupsFor(f)` is non-empty, one sentence follows the entries: ``Open groups, where the prefix, its separator and any one more segment make a standard name: `<prefix><separator>*`, `<prefix><separator>*`.`` For spacing that is `space.inline.*`, `space.stack.*` and `space.inset.*`; for typography it is `typography.display-*`, `typography.headline-*`, `typography.title-*`, `typography.body-*`, `typography.label-*` and `typography.eyebrow-*`.
   - The templates hold a title and a `## Decisions` section that says the decisions are written with the developer. They hold no values, so the values are left for the design step.
   - `FOUNDATION_PREFIXES` decides where each standard name and each group prefix goes, by whole-segment prefix: color `['color']`, typography `['typography']`, spacing `['space', 'radius', 'size.control', 'size.nav']`, motion `['motion']`, elevation `[]`, accessibility `['focus', 'size.target']`, i18n `[]`. A name goes to the first foundation in `FOUNDATIONS` order whose prefix matches, so `color.focus.ring` is listed under color.
   - `standardTokensFor` keeps `size.target.<p>` only for `p` in `outputs` (Plan 0's rule).
@@ -2250,13 +2251,15 @@ export async function runHook(req: HookRequest, deps: HookDeps): Promise<{ stdou
      - Every executable this run can reach has been digested at step 5: the package's native files, and through Plan 0's `trustExecutables` Plan 5's SwiftLint and both of Plan 6's detekt engines. Plan 6's v2 engine runs only for files v1 can't parse.
      - Missing tools, such as an unfetched JAR or no JDK 21 (`compat.json` `java: "21"`), come back as Plan 6's `error` units. The hook shows them in the `systemMessage`.
 - **Output** is the same JSON for both agents. Both shapes are verified: Claude Code PostToolUse, and Codex, which accepts `hookSpecificOutput.additionalContext` and `systemMessage` but ignores plain stdout. The exit code is always 0.
-  - **Findings** (`evaluation.newFindings` and `observed`) go in `{ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": "<text>" } }`. The text has:
+  - **Findings and blocking units** (`evaluation.newFindings`, `observed`, `blockingFails` and `blockingNotRun`) go in `{ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": "<text>" } }`. The text has:
     - the header `izzy-ds edit-tier check (advisory; CI is authoritative): <n> findings`
     - one line per finding, `<file>:<line> <rule> <message>`, up to 20
+    - one line per `evaluation.blockingFails` unit, `FAIL <unit> <detail>` (a blocking fail with no findings; `detail` is the unit's `detail`, or `-` when absent)
+    - one line per `evaluation.blockingNotRun` unit, `NOT-RUN <unit> <detail>`
     - the last line `Use registry tokens (specs/index.md) or propose a token change.`
   - `evaluation.errors` go in a `systemMessage`.
-  - When `evaluation.skippedLocally` is non-empty and findings are printed, a final line `<n> checks run in CI only` is added. It is information only.
-  - A clean run prints nothing.
+  - When `evaluation.skippedLocally` is non-empty and `additionalContext` is printed, a final line `<n> checks run in CI only` is added. It is information only.
+  - A run is clean only when `evaluation.exitCode === 0` and `newFindings`, `blockingFails`, `errors` and `blockingNotRun` are all empty. A clean run with no `observed` findings prints nothing.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2265,6 +2268,7 @@ The stdin fixtures are test inputs shaped like the verified examples.
 - A Windows `file_path` such as `C:\\repo\\Sources\\A.swift` (a test input) resolves inside a root of `C:\\repo` and reaches `runCheck` as the POSIX `Sources/A.swift`. This case is `it.skipIf(process.platform !== 'win32')`, because elsewhere it is a relative path; the `windows-latest` leg runs it.
 - A `.tsx` edit doesn't call `runCheck` and prints nothing.
 - A `.swift` edit in a trusted repo calls `runCheck` once, with `tier: 'edit'`, `stages: ['source']` and `readOnly: true`. It prints `additionalContext` listing the stub report's finding.
+- A stub report with exit code 1, one `blockingFails` unit and no findings prints `additionalContext` with its `FAIL <unit> <detail>` line. A stub report with exit code 0 and every list empty prints nothing.
 - In an untrusted repo (a native digest changed after trust, Review Focus 5), `runCheck` isn't called, and `systemMessage` names the changed file.
 - A version range in `package.json` gives the pin problem as `systemMessage`, and neither `verifyTrust` nor `runCheck` is called.
 - The suspended message names `<cliCommand(...)> trust`, and no hook output matches `/npx izzy-ds(?!@\d)/`.
@@ -2333,8 +2337,8 @@ export async function runDoctor(root: string, opts: { rendered: boolean; offline
   - **ci-only:** each `evaluation.skippedLocally` unit as `info`: `<unit> runs in CI only`
 - **Readiness rules** (spec §9.2 step 5):
   - `observe → baseline` is ready when `BASELINE_PATH` exists, the scope has no `observed` or `newFindings`, and every `not-run` unit is listed in `gaps`.
-  - `baseline → strict` is ready when the scope has no `fail` unit and no `not-run` unit, apart from `skippedLocally` units. Those are listed as `verify in CI`, not as blockers. For a platform scope it also needs `renderedBlockers(renderedEvidence, scope)` to be empty, because spec §9.2 step 5 asks for galleries that exist and render.
-  - Blocker texts: `<n> failing unit` (or `units`), and `not-run: <unit>` for each blocking not-run unit. They are de-duplicated, so a unit two rules see is listed once.
+  - `baseline → strict` is ready when the scope's `Evaluation` at `strict` has `exitCode` 0, not when its raw outcomes look clean. That `Evaluation` is Plan 0's `evaluate` of the scope's units in `report.results`, with the policy `{ level: 'strict', gaps: [] }`, the report's baseline (a finding counts as baselined when no finding with its `id` is in `report.evaluation.newFindings` or `observed`) and `{ ci: isCI() }`. So a `pass` unit carrying findings blocks, and a `not-run` unit blocks even when it carries findings. Its `skippedLocally` units don't block; they are listed as `verify in CI`. For a platform scope it also needs `renderedBlockers(renderedEvidence, scope)` to be empty, because spec §9.2 step 5 asks for galleries that exist and render.
+  - Blocker texts: `<n> failing unit` (or `units`), counting the units with a finding in `newFindings` and the `blockingFails` units; `error: <unit>` for each `errors` unit; and `not-run: <unit>` for each `blockingNotRun` unit. They are de-duplicated, so a unit two rules see is listed once.
   - **`renderedBlockers(evidence, p)`:**
     - `evidence` is `null`, its `tier` is `edit`, `evidence.scope.all` is false, or `evidence.stages` lacks `'rendered'`: `['rendered checks not run (run a full izzy-ds check, or doctor --rendered)']`.
     - Otherwise one `not-run: <unit>` for each result with `scope === p`, `stage === 'rendered'` and outcome `not-run` that isn't in `evidence.evaluation.skippedLocally`. At `strict` every such unit blocks, whatever the scope's `gaps` say.
@@ -2358,6 +2362,7 @@ On a set-up repo with a stub `runCheck` returning literal `CheckReport`s:
 - changing `locales` without updating the product-facts block gives a `product` problem
 - a `skippedLocally` unit gives an `info` item under `ci-only`, does not block strict readiness, and leaves the return code at 0
 - `readiness` passes each rule above, and fails with the named blocker
+- `baseline → strict` is not ready, with blocker `1 failing unit`, when the scope's only unit is a `pass` unit carrying a finding; and not ready, with `not-run: <unit>`, when it is a `not-run` unit whose finding is baselined
 - `renderedBlockers`: `null` gives the `rendered checks not run` blocker, and so does a report without the `rendered` stage. A whole-repo report with a `not-run` `web:coverage:Button/disabled` (stage `rendered`) gives `not-run: web:coverage:Button/disabled`, even when `gaps` lists it. The same unit in `evaluation.skippedLocally` gives `[]`.
 - **exit codes:** `doctorCommand` returns 1 when one item is a `problem`, and 2 when the stub `runCheck` throws `new ConfigError('platforms.web.level', 'invalid level')` (a test input)
 - **kit:** a kit file edited after apply gives the `kit` problem `<path> modified locally`, and a pending journal transaction gives a `kit` problem

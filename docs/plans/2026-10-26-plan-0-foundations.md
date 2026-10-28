@@ -109,6 +109,7 @@ git commit -m "feat: scaffold izzy-ds package and CLI entry"
 
 **Files:**
 - Create: `LICENSE`, `CREDITS.md`, `README.md`, `.github/workflows/ci.yml`
+- Modify: `package.json`, `package-lock.json` (`rolldown` 1.2.15 as an exact devDependency, for the write scan's parser)
 - Test: `test/repo/hygiene.test.ts`
 
 **Interfaces:**
@@ -120,41 +121,36 @@ git commit -m "feat: scaffold izzy-ds package and CLI entry"
 ```ts
 // test/repo/hygiene.test.ts
 import { readdirSync, readFileSync } from 'node:fs';
+import { parseAst } from 'rolldown/parseAst';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const raw = readFileSync('.github/workflows/ci.yml', 'utf8');
-const wf = parse(raw);
-const jobs = Object.values<any>(wf.jobs);
+// Every workflow file, parsed: the pin and checkout rules hold for each one, not only ci.yml.
+const workflows = readdirSync('.github/workflows').filter((f) => /\.ya?ml$/.test(f)).sort().map((file) => {
+  const raw = readFileSync(`.github/workflows/${file}`, 'utf8');
+  const wf = parse(raw);
+  return { file, raw, wf, jobs: Object.values<any>(wf.jobs ?? {}) };
+});
+const ci = workflows.find((w) => w.file === 'ci.yml')!;
 const isLocal = (u: string) => u.startsWith('./');
-const uses = (JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? []).map((u) => u.slice(8, -1)).filter((u) => !isLocal(u));
+const usesOf = (wf: unknown) =>
+  (JSON.stringify(wf).match(/"uses":"[^"]+"/g) ?? []).map((u) => u.slice(8, -1)).filter((u) => !isLocal(u));
 
 // Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
 ];
-const WRITE_APIS = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink'];
-const FS_IMPORT = /import\s+([^;]+?)\s+from\s+['"](?:node:)?fs(?:\/promises)?['"]/g;
+// Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
+// outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
+const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
+  'cp', 'rmdir', 'mkdtemp', 'symlink', 'link', 'truncate', 'chmod', 'chown', 'utimes', 'write', 'open', 'writev',
+  'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'];
+const WRITE_APIS = [...WRITE_BASE.flatMap((n) => [n, `${n}Sync`]), 'WriteStream'];
 
-// True when the source imports a write API (with or without the `Sync` suffix) from node:fs or node:fs/promises,
-// by name, or through a namespace/default binding (or `promises`) that is then used as `<binding>.<api>`.
-function importsWriteApi(src: string): boolean {
-  const isWrite = (name: string) => WRITE_APIS.includes(name.replace(/Sync$/, ''));
-  for (const [, clause] of src.matchAll(FS_IMPORT)) {
-    const bindings: string[] = [];
-    const named = clause.match(/\{([^}]*)\}/);
-    for (const part of named ? named[1].split(',') : []) {
-      const [imported, local = imported] = part.trim().split(/\s+as\s+/);
-      if (imported && isWrite(imported)) return true;
-      if (imported === 'promises') bindings.push(local);
-    }
-    const ns = clause.replace(/\{[^}]*\}/, '').match(/(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)/);
-    if (ns) bindings.push(ns[1]);
-    for (const b of bindings)
-      for (const m of src.matchAll(new RegExp(`\\b${b.replace('$', '\\$')}\\.(?:promises\\.)?([A-Za-z]+)`, 'g')))
-        if (isWrite(m[1])) return true;
-  }
-  return false;
+// The write scan, on the syntax tree: the rules are listed under this block. `lang` is 'tsx' for .tsx, 'ts' for
+// .ts/.mts/.cts and 'js' otherwise.
+function importsWriteApi(code: string, lang: 'js' | 'jsx' | 'ts' | 'tsx' = 'ts'): boolean {
+  // parseAst(code, { lang, sourceType: 'module' }), then the rules below
 }
 
 const CREDITED = ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'Google Labs', 'DESIGN.md', 'W3C Design Tokens Community Group',
@@ -162,22 +158,25 @@ const CREDITED = ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'Google 
   'awesome-design-md', 'Open Design', 'Apache-2.0'];
 
 describe('repo hygiene', () => {
-  it('pins every action to a full commit SHA, with the tag in a trailing comment', () => {
-    expect(uses.length).toBeGreaterThan(0);
-    for (const u of uses) expect(u).toMatch(/@[0-9a-f]{40}$/);
-    for (const line of raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l) && !/uses:\s*\.\//.test(l)))
-      expect(line).toMatch(/uses: \S+@[0-9a-f]{40} # \S+/);
+  it('pins every action in every workflow to a full commit SHA, with the tag in a trailing comment', () => {
+    expect(workflows.flatMap((w) => usesOf(w.wf)).length).toBeGreaterThan(0);
+    for (const { file, raw, wf } of workflows) {
+      for (const u of usesOf(wf)) expect(u, file).toMatch(/@[0-9a-f]{40}$/);
+      for (const line of raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l) && !/uses:\s*\.\//.test(l)))
+        expect(line, file).toMatch(/uses: \S+@[0-9a-f]{40} # \S+/);
+    }
   });
   it('runs PR checks read-only, on pull_request only', () => {
-    expect(Object.keys(wf.on)).toContain('pull_request');
-    expect(Object.keys(wf.on)).not.toContain('pull_request_target');
-    expect(wf.permissions).toEqual({ contents: 'read' });
-    for (const job of jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
+    expect(Object.keys(ci.wf.on)).toContain('pull_request');
+    expect(Object.keys(ci.wf.on)).not.toContain('pull_request_target');
+    expect(ci.wf.permissions).toEqual({ contents: 'read' });
+    for (const job of ci.jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
   });
-  it('never persists checkout credentials', () => {
-    for (const job of jobs)
-      for (const step of job.steps ?? [])   // a reusable-workflow job has no steps
-        if (String(step.uses ?? '').startsWith('actions/checkout@')) expect(step.with?.['persist-credentials']).toBe(false);
+  it('never persists checkout credentials, in any workflow', () => {
+    for (const { file, jobs } of workflows)
+      for (const job of jobs)
+        for (const step of job.steps ?? [])   // a reusable-workflow job has no steps
+          if (String(step.uses ?? '').startsWith('actions/checkout@')) expect(step.with?.['persist-credentials'], file).toBe(false);
   });
   it('pins every package.json dependency exactly', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -185,16 +184,17 @@ describe('repo hygiene', () => {
       for (const [name, v] of Object.entries<string>(deps ?? {})) expect(`${name}@${v}`).not.toMatch(/@[\^~]/);
   });
   it('imports node:fs write APIs only in allowlisted files', () => {
-    // test inputs for the scanner itself
+    // test inputs for the scanner itself: the full lists are under this block
     expect(importsWriteApi("import { writeFile } from 'node:fs/promises';")).toBe(true);
-    expect(importsWriteApi("import { mkdirSync as m } from 'node:fs';")).toBe(true);
-    expect(importsWriteApi("import * as fs from 'node:fs';\nfs.renameSync(a, b);")).toBe(true);
-    expect(importsWriteApi("import { promises as p } from 'node:fs';\np.rm(a);")).toBe(true);
+    expect(importsWriteApi("import fs from 'node:fs';\nReflect.get(fs, 'rmSync')(a);")).toBe(true);
+    expect(importsWriteApi("import type { WriteStream } from 'node:fs';")).toBe(false);
     expect(importsWriteApi("import { readFile, lstat } from 'node:fs/promises';")).toBe(false);
     const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
-      .filter((f) => f.endsWith('.ts'))
-      .map((f) => `src/${f.split('\\').join('/')}`);
-    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8')))).toEqual([]);
+      .map((f) => `src/${f.split('\\').join('/')}`)
+      .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f));
+    const langOf = (f: string) => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
+    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8'), langOf(f)))).toEqual([]);
+    expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);   // the one real writer is still seen
   });
   it('credits every project named in the spec, in CREDITS.md and the README', () => {
     for (const file of ['CREDITS.md', 'README.md']) {
@@ -207,6 +207,16 @@ describe('repo hygiene', () => {
   });
 });
 ```
+
+**The write scan** (`importsWriteApi`) works on the syntax tree, not the text. It parses the file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`). TypeScript type positions (annotations, type arguments, `interface` and `type` declarations) are skipped. The rules are a whitelist:
+1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, `process.getBuiltinModule(<fs>)` (or any `.getBuiltinModule`, or a bare `getBuiltinModule`), and `createRequire(…)(<fs>)`. `createRequire` is tracked through its imports, renames included (`import { createRequire as makeRequire }`, or `.createRequire` on a namespace or default import of `node:module`), and through `const` aliases of it and of everything it returns (`const req = createRequire(…)`, `const r = req`). Parentheses and `?.` are unwrapped.
+2. **Named imports.** A named import, or a named re-export from an fs module, is fine unless it is a write API (`WRITE_APIS`). `import type` and `type X` specifiers are skipped. Re-exporting `promises` or `default`, and `export * from <fs>`, fail.
+3. **Where a binding may appear.** A binding, a load, or `<value>.promises`/`<value>.default` of one may appear only as `<value>.<name>` where `<name>` isn't a write API, or as the value of a declaration: a load declared as a binding, or a destructuring. Anywhere else the scan fails, because the module can't be followed from there: passed as an argument, assigned (`g = fs`, `const g = fs`), a computed member (`fs[k]`, even `fs.promises['readFile']`), spread, `Reflect.*`, returned or exported.
+4. **Dynamic imports.** Any dynamic `import()` of an fs module fails, whatever it reads. Static imports are the house style.
+5. **Destructuring** is judged like named imports, at any depth. A write API as a key fails, and so does a computed key. `promises`, `default` and `...rest` taken from an fs module become bindings.
+6. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
+
+The scanner's test inputs keep every case from the lexical scanner it replaced. They also include, as cases that must fail, the bypasses that scanner missed: a regex literal after `)` that looked like a comment, a comment inside `${}`, an aliased `createRequire`, `g = fs`, `fs[k]` and `Reflect.get(fs, …)`. As cases that must pass, they include its false failures: `(process.getBuiltinModule('fs')).readFileSync` and `import type { WriteStream }`.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -227,8 +237,10 @@ Expected: FAIL, files not found.
 - `README.md`: the opening paragraph of the spec (the untitled paragraph under the title, starting "izzy-ds is an open-source kit"), a "Status: pre-release, not yet published" line, links to the design doc and `CREDITS.md`, and a "Credits" section with the same list as `CREDITS.md` (spec §13: "`CREDITS.md` and the README credit"). Don't add install instructions until Plan 3 ships `init`.
 - `.github/workflows/ci.yml`:
   - Triggers: `pull_request`, and `push` to `main`. Top-level `permissions: contents: read`.
-  - One job, `node`, on `ubuntu-latest`. Steps: checkout (`persist-credentials: false`), setup-node with `node-version-file: .nvmrc` and `cache: npm`, then `npm ci`, `npm run typecheck`, `npm test`, `npm run build`.
+  - Job `node`, on `ubuntu-latest`. Steps: checkout (`persist-credentials: false`), setup-node with `node-version-file: .nvmrc` and `cache: npm`, then `npm ci`, `npm run typecheck`, `npm test`, `npm run build`.
+  - Job `node-min`, on `ubuntu-latest`, tests on the engines floor. Steps: the same checkout (`persist-credentials: false`), setup-node with `node-version: 22.20.0` and `cache: npm`, then `npm ci` and `npm test`. It is a separate job, not a matrix, so a later plan's matrix on `node` doesn't change it.
   - Pin `actions/checkout` v7.0.1 and `actions/setup-node` v7.1.0 to their commit SHAs, looked up with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha` (e.g. `gh api repos/actions/checkout/commits/v7.0.1 --jq .sha`; the commits endpoint resolves annotated tags to the commit). Write each as `uses: <owner>/<repo>@<sha> # <tag>`.
+  - The test checks the SHA pins and `persist-credentials: false` in every `.yml` and `.yaml` file under `.github/workflows`, not only `ci.yml`. The read-only and trigger rules are checked on `ci.yml`.
 
 - [ ] **Step 4: Run the tests**
 
@@ -238,7 +250,7 @@ Expected: PASS (7 tests).
 - [ ] **Step 5: Commit**
 
 ```bash
-git add LICENSE CREDITS.md README.md .github/workflows/ci.yml test/repo
+git add LICENSE CREDITS.md README.md .github/workflows/ci.yml package.json package-lock.json test/repo
 git commit -m "chore: add licence, credits, readme and pinned CI"
 ```
 
@@ -318,7 +330,9 @@ export interface Evaluation {
 - `error wins over fail when both present → exitCode 2`
 - `fail with no findings at baseline → exitCode 1, newFindings [] and the unit listed in blockingFails`
 - `fail with no findings at observe → exitCode 0, blockingFails []`
-- `a unit whose outcome is not 'fail' but carries findings is evaluated as fail`: an `ok`-outcome unit with one finding in a baseline scope → exitCode 1 and the finding is in newFindings (never dropped)
+- `a pass unit that carries findings is judged as fail for its findings`: a `pass` unit with one finding → exitCode 1 and the finding in newFindings at strict; in observed at observe; exitCode 0 when the finding is baselined (findings are never dropped)
+- `a not-run unit that carries findings is still enforced as not-run, and its findings are judged too`: a `not-run` unit whose one finding is baselined → exitCode 1 and the unit in blockingNotRun at strict and at baseline (not in gaps), exitCode 0 with the unit in gaps or at observe; with `requires: 'ci-environment'` and `env.ci` false at baseline, a finding that isn't baselined → the unit in skippedLocally, the finding in newFindings, exitCode 1
+- `an error unit that carries findings stays an error`: exitCode 2, the unit in errors, and its finding in newFindings (strict) or observed (observe)
 - `not-run with requires 'ci-environment', env.ci false → exitCode 0 and listed in skippedLocally`, both at baseline (not in gaps) and at strict
 - `not-run with requires 'ci-environment' at strict, env.ci true → exitCode 1`
 - `isCI: 'true', '1' and 'yes' → true; unset, '', '0', 'false' and 'FALSE' → false`
@@ -336,7 +350,11 @@ Expected: FAIL, module not found.
 - A scope with a policy but no results gets one synthetic `{ unit: '<scope>:none', outcome: 'not-run', detail: 'no results' }`.
 - `newFindings` excludes observe-scope findings; those go to `observed` only.
 - A gap matches a unit by exact `unit` string.
-- A unit whose outcome is not `fail` but whose `findings` is non-empty is evaluated as `fail`; findings are never dropped.
+- Each unit's outcome is enforced first, and its findings are judged after, whatever the outcome:
+  - An `error` unit goes to `errors`, so exit code 2 wins over 1.
+  - A `not-run` unit is judged as `not-run` under its policy: gaps, `skippedLocally`, `blockingNotRun`. Findings on it don't change that.
+  - A `fail` unit with no findings may go to `blockingFails` (below).
+  - Then every finding on the unit is judged: a baselined one is left out, and the rest go to `observed` in an observe scope and to `newFindings` otherwise. No finding is ignored because of its unit's outcome, so a `pass` or `not-run` unit carrying findings is judged as `fail` for its findings, and an `error` unit's findings are judged too.
 - `blockingFails` holds every blocking `fail` unit that has no findings (blocking follows the same scope-policy rules as for findings), so a failing exit code always has something in the `Evaluation` that explains it.
 - A not-run unit with `requires: 'ci-environment'` while `env.ci === false` goes to `skippedLocally` at every level and never blocks. With `env.ci === true` the normal level rules apply.
 - A `fail` with no findings counts as one blocking item at baseline and strict (nothing in it can be baselined).
@@ -477,7 +495,7 @@ export class UnsafePathError extends Error {           // name = 'UnsafePathErro
   constructor(path: string, message?: string);
   readonly path: string;
 }
-export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError; '.' → the real root
+export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError; '.' → the real root, '' is refused
 export function readTextSafe(root: string, rel: string): Promise<string>;       // UTF-8; same containment; a missing file rejects with the raw ENOENT error
 export function readBytesSafe(root: string, rel: string): Promise<Uint8Array>;  // raw bytes; same resolve + O_RDONLY|O_NOFOLLOW open path as readTextSafe (one shared helper); use for anything hashed or non-text
 export function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void>;
@@ -490,7 +508,7 @@ export function sha256(data: string | Uint8Array): string;                      
 - [ ] **Step 1: Write the failing tests** (each test makes its own temp dir under `os.tmpdir()` and removes it in `afterEach`; tests that create symlinks use `it.skipIf(process.platform === 'win32')`, because creating symlinks needs elevated rights there)
 
 - `rejects '../outside.txt'`, `rejects '/etc/hosts'`, `rejects 'a/../../x'`, each with `UnsafePathError` whose `name === 'UnsafePathError'` and whose `path` is the given `rel`
-- `resolveInside(root, '.') returns the real root` (equals `fs.realpathSync(root)`)
+- `resolveInside(root, '.') returns the real root` (equals `fs.realpathSync.native(root)`)
 - `rejects a path through a directory symlink that points outside root` (symlink)
 - `refuses to write when the target file is a symlink, even one pointing inside root` (symlink)
 - `creates missing parent directories inside root`
@@ -499,7 +517,8 @@ export function sha256(data: string | Uint8Array): string;                      
 - `removeFileSafe refuses '../x' and symlinks, and succeeds silently on a missing file` (the symlink case is skipped on win32)
 - `write replaces a pre-existing file via temp file + rename`: the content is the new data, and no `.izzy-tmp-*` file is left in the directory
 - `write cleans up its temp file when the rename fails`: target `t` is an existing directory; `writeFileSafe(root, 't', 'x')` rejects, and no `.izzy-tmp-*` file is left in `root`
-- `writeFileSafe refuses empty segments`: `'a/'`, `'/a'` and `'a//b'` reject with `UnsafePathError` and nothing is created
+- `every function refuses empty and '.' segments`: `''`, `'a/'`, `'a//b'`, `'a/b/'`, `'a/.'`, `'./a'`, `'a/./b'` and `'./.'` reject with `UnsafePathError` in all five functions, and nothing is created; `'a/.'` and `'./a'` never write, read or remove an existing file `a`
+- `refuses a symlink leaf in an existing directory before any mkdir` (symlink): `writeFileSafe` into `d/link.txt`, where `d` exists and `link.txt` is a symlink, rejects with `UnsafePathError` and `fs.promises.mkdir` is never called
 - `write works for a destination name over 229 bytes`: the temp name does not depend on the destination's name
 - `toRepoPath(root, path.join(root, 'a', 'b.css'))` === `'a/b.css'`
 - `toRepoPath with path.win32`: `toRepoPath('C:\\r', 'C:\\r\\a\\b.css', path.win32)` === `'a/b.css'`
@@ -515,10 +534,20 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-- `resolveInside` takes `realpath` of the root and of the deepest existing ancestor of the target, then checks containment with `path.relative` (no leading `..`, not absolute).
+- All five functions share the lexical checks on `rel`, before touching the disk. They refuse NUL, an absolute path (POSIX or Windows), a drive prefix, any `\`, `''`, an empty segment (a trailing or doubled `/`), a `.` segment unless `rel` is `.` itself (`a/.` would name `a`), and any `..` segment, even one that stays inside.
+- `resolveInside` takes `realpath` of the root and of the deepest existing ancestor of the target, then checks containment with `path.relative` (no leading `..`, not absolute). `resolveInside(root, '.')` gives the real root.
 - `readTextSafe` and `readBytesSafe` share one helper: it resolves through `resolveInside`, so symlinks inside root are followed and anything resolving outside is refused, then opens the resolved path with `O_RDONLY | O_NOFOLLOW` so a symlink swapped in after the check is refused. `readTextSafe` decodes the bytes as UTF-8.
-- `writeFileSafe` first refuses empty segments in `rel` (leading, trailing or doubled `/`). It `lstat`s an existing target and refuses symlinks. It writes `<dir>/.izzy-tmp-<16 hex>` (flag `wx`; independent of the destination's name, so long names cannot hit `ENAMETOOLONG`) and `rename`s it into place. On any failure after the temp file exists, it removes the temp file before rethrowing.
-- `toRepoPath`: when `pathImpl` is the host `path`, both `root` and `abs` are first replaced by `realpathSync` of their deepest existing ancestor with the non-existing tail re-appended, so a symlinked root (macOS `/var` → `/private/var`) gives the same result as its target. Then `pathImpl.relative(root, abs)` is split on `pathImpl.sep` and joined with `/`. A result that fails `isRepoPath` throws `UnsafePathError`.
+- `writeFileSafe`, in this order:
+  1. the lexical checks;
+  2. the real path of the deepest existing ancestor must be inside the root;
+  3. when the destination's directory already exists, it `lstat`s the leaf and refuses a symlink there, before any `mkdir`;
+  4. `mkdir -p` of the directory, then the directory is re-checked;
+  5. it `lstat`s the leaf again: a symlink is refused, and a regular file's permission bits are kept;
+  6. it writes `<dir>/.izzy-tmp-<16 hex>` (flag `wx`; independent of the destination's name, so long names cannot hit `ENAMETOOLONG`) and syncs it;
+  7. the directory is re-checked, and the temp file is `rename`d into place.
+
+  On any failure after the temp file exists, it removes the temp file before rethrowing. `removeFileSafe` runs steps 1 and 2, `lstat`s the leaf (a symlink is refused, a missing file is not an error), re-checks the directory and unlinks.
+- `toRepoPath`: when `pathImpl` is the host `path`, both `root` and `abs` are first replaced by `realpathSync.native` of their deepest existing ancestor with the non-existing tail re-appended, so a symlinked root (macOS `/var` → `/private/var`) gives the same result as its target. Then `pathImpl.relative(root, abs)` is split on `pathImpl.sep` and joined with `/`. A result that fails `isRepoPath` throws `UnsafePathError`.
 - `isRepoPath(p)` is false when `p` is empty, absolute by `path.posix.isAbsolute` or `path.win32.isAbsolute`, contains `\`, has a `..`, `.` or empty segment (`a//b`, trailing `/`), starts with `./`, or contains a control character (U+0000–U+001F, U+007F). Later plans call it at every point where they store a path.
 
 - [ ] **Step 4: Run them to verify they pass**
@@ -671,7 +700,7 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
   export const STANDARD_GROUPS: readonly StandardGroup[];   // the 10 groups below, in table order
   export function standardMatch(name: string): { kind: 'token'; token: StandardToken } | { kind: 'group'; group: StandardGroup } | null;
   // exact STANDARD_TOKENS match first; otherwise a group match when name === prefix + separator + <one segment>,
-  // the segment matching [a-z0-9]+ for separator '-' and [a-z0-9-]+ for '.'
+  // the segment matching ^[a-z0-9]+$ for separator '-' and ^[a-z0-9]+(-[a-z0-9]+)*$ for '.'
   export function requiredStandardTokens(outputs: Platform[]): StandardToken[];
   // required tokens whose `platform` is unset or in `outputs`, in STANDARD_TOKENS order
   ```
@@ -770,7 +799,7 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
 - `designMdSection`: `('button.primary.background','color','component')` → `'components'`; `('color.text.default','color','semantic')` → `'colors'`; `('typography.body','typography')` → `'typography'`; `('radius.control','dimension')` → `'rounded'`; `('space.inline.md','dimension')` → `'spacing'`; `('letter-spacing.label','dimension')` → `null`.
 - `STANDARD_TOKENS` has 40 entries and `STANDARD_GROUPS` 10; every name and prefix is a valid token name; names are unique; every entry has a non-empty `purpose`. `STANDARD_TOKENS.filter((t) => t.required).map((t) => t.name).sort()` deep-equals `['color.action.primary', 'color.border.control', 'color.focus.ring', 'color.status.error', 'color.surface.page', 'color.text.default', 'color.text.on-action', 'radius.control', 'size.target.android', 'size.target.ios', 'size.target.web', 'typography.body']`. Exactly the three `size.target.<p>` entries have a `platform`, equal to `<p>`.
 - `requiredStandardTokens`: `([])` gives the 9 required names without `size.target.*`; `(['web'])` adds only `size.target.web`; `(['web','ios','android'])` gives all 12.
-- `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match, `standardMatch('typography.body-lg')` is a group match (prefix `typography.body`, separator `'-'`) and `standardMatch('typography.body.lg')` is `null`.
+- `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match, `standardMatch('typography.body-lg')` is a group match (prefix `typography.body`, separator `'-'`) and `standardMatch('typography.body.lg')` is `null`. A group segment has no stray hyphen: `standardMatch('space.inline.-')` and `standardMatch('space.inline.md-')` are `null`.
 - The literal tables test also checks `separator`: `'-'` for the six `typography.*` groups, `'.'` for `space.inline`, `space.stack`, `space.inset` and `motion.duration`; every typography group `purpose` contains `-lg`, `-md`, `-sm`.
 
 `test/core/registry.test.ts` (temp dir per test; the registry is a test input):
@@ -1035,10 +1064,10 @@ export class NativeIntegrityError extends Error {      // name = 'NativeIntegrit
   constructor(path: string, message?: string);
   readonly path: string;
 }
-export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json, read with readTextSafe (contained, no-follow); pkgRoot defaults to packageRoot()
+export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json: lstat (no symlink, regular file only), then readTextSafe (contained, no-follow); pkgRoot defaults to packageRoot()
 export function verifiedNativePath(rel: string, pkgRoot?: string): Promise<string>;
   // absolute path; throws NativeIntegrityError when `rel` is missing from the manifest, missing on disk, a symlink,
-  // or its digest differs. Callers must run the returned path immediately: the hook re-verifies before every run (spec §9.6).
+  // not a regular file, or its digest differs. Callers must run the returned path immediately: the hook re-verifies before every run (spec §9.6).
 
 // trust-executables.ts — Plans 5 and 6 append; Plan 3's trust store and hook read it
 export interface TrustedExecutable { path: string; expected?: string }   // expected = pinned 'sha256:<hex>' when known (cached tool JARs)
@@ -1052,8 +1081,8 @@ export const trustExecutables: TrustExecutableResolver[] = [];
   - Platform token outputs live under `<registryRoot>/dist/` (each adapter documents its own subpath).
   - `loadRegistry` (Task 7) takes `join(repoRoot, homeLayout(config).registryRoot)`.
 - `trustExecutables` is the fifth registry (Task 8's rule applies). Plan 0 has no emptiness test for it, or for any registry.
-- `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. The file is read with `readTextSafe(pkgRoot, 'native-dist/manifest.json')`, so a manifest that is a symlink or escapes the package is refused. A symlink, an escape, a read failure, invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.
-- `verifiedNativePath` order: look `rel` up in the manifest; `lstat` `join(pkgRoot, rel)` (missing or a symlink → `NativeIntegrityError`); read the bytes with `readBytesSafe(pkgRoot, rel)`, which resolves with `resolveInside` and opens `O_RDONLY | O_NOFOLLOW` (a `rel` escaping the package rejects with `UnsafePathError`, unwrapped; a symlink swapped in after the `lstat` is refused); compare `sha256` of those bytes with the manifest digest. Hashing never goes through a plain `readFile`. The verify-then-exec gap stays documented.
+- `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. It first `lstat`s `native-dist/manifest.json`. That refuses any symlinked manifest, even one pointing inside the package, and anything that isn't a regular file (a FIFO would block the read). `readTextSafe(pkgRoot, 'native-dist/manifest.json')` then reads it contained, so a manifest reached through a `native-dist` symlink that leaves the package is refused too. A symlink, a non-regular file, an escape, a read failure, invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.
+- `verifiedNativePath` order: look `rel` up in the manifest; `lstat` `join(pkgRoot, rel)` (missing, a symlink, or not a regular file → `NativeIntegrityError`, so a FIFO is never opened); read the bytes with `readBytesSafe(pkgRoot, rel)`, which resolves with `resolveInside` and opens `O_RDONLY | O_NOFOLLOW` (a `rel` escaping the package rejects with `UnsafePathError`, unwrapped; a symlink swapped in after the `lstat` is refused); compare `sha256` of those bytes with the manifest digest. Hashing never goes through a plain `readFile`. The verify-then-exec gap stays documented.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1061,8 +1090,10 @@ export const trustExecutables: TrustExecutableResolver[] = [];
 - `verifiedNativePath` returns the absolute path for a manifest entry whose digest matches (temp package dir with a test-input file and manifest).
 - It throws `NativeIntegrityError` with `path === rel` and `name === 'NativeIntegrityError'` when the file is not in the manifest, when it's missing on disk, and when one byte changes.
 - It throws `NativeIntegrityError` when the listed file is a symlink, even to a file with the right digest (`it.skipIf(process.platform === 'win32')`).
+- It throws `NativeIntegrityError` with the message `"<rel>" is not a regular file` when the listed file is a directory, and when it is a FIFO (made with `mkfifo`; `it.skipIf(process.platform === 'win32')`), without opening it.
 - `loadNativeManifest` throws `NativeIntegrityError` with path `native-dist/manifest.json` for invalid JSON and for `{ "version": 2, "files": {} }`.
-- It throws the same error when `native-dist/manifest.json` is a symlink to a valid manifest outside the package (`it.skipIf(process.platform === 'win32')`).
+- It throws the same error when `native-dist/manifest.json` is a symlink to a valid manifest outside the package, or to one inside it (`it.skipIf(process.platform === 'win32')`).
+- It throws the same error, with the message `native-dist/manifest.json is not a regular file`, when the manifest is a directory or a FIFO (the FIFO case skipped on win32).
 
 - [ ] **Step 2: Run them to verify they fail**
 
