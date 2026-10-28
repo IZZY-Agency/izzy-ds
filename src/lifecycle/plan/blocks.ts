@@ -47,28 +47,54 @@ function styleOf(path: string, marker: string): { begin: string; end: string } {
   };
 }
 
+// C0 controls except LF and TAB, DEL, C1 controls and bidi controls: never allowed in block text.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_BLOCK_CHAR = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+export const MARKER_PATTERN = MARKER;
+// Returns a description of the problem with block text, or null. CRLF counts as LF.
+export function blockTextProblem(block: string): string | null {
+  const m = UNSAFE_BLOCK_CHAR.exec(block.replace(/\r\n/g, '\n'));
+  return m ? `block text contains the control or bidi character U+${m[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}` : null;
+}
+
 interface Line {
   start: number;
   next: number;
   text: string;
+  fenced: boolean; // inside (or opening/closing) a fenced code block
 }
-function lines(text: string): Line[] {
+// CommonMark fences: up to 3 spaces of indent, 3+ backticks (no backtick in the info string) or tildes; the closing
+// fence uses the same character, is at least as long and carries nothing but whitespace.
+function scan(text: string, fences: boolean): { lines: Line[]; unclosed: boolean } {
   const out: Line[] = [];
+  let open: { ch: string; len: number } | null = null;
   let pos = 0;
   while (pos < text.length) {
     const nl = text.indexOf('\n', pos);
     const next = nl === -1 ? text.length : nl + 1;
-    out.push({ start: pos, next, text: text.slice(pos, nl === -1 ? text.length : nl).replace(/\r$/, '') });
+    const lineText = text.slice(pos, nl === -1 ? text.length : nl).replace(/\r$/, '');
+    let fenced = open !== null;
+    if (fences) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lineText);
+      if (open) {
+        if (m && m[1]![0] === open.ch && m[1]!.length >= open.len && m[2]!.trim() === '') open = null;
+      } else if (m && !(m[1]![0] === '`' && m[2]!.includes('`'))) {
+        open = { ch: m[1]![0]!, len: m[1]!.length };
+        fenced = true;
+      }
+    }
+    out.push({ start: pos, next, text: lineText, fenced });
     pos = next;
   }
-  return out;
+  return { lines: out, unclosed: open !== null };
 }
+const hasFences = (path: string): boolean => commentStyleFor(path) === HTML;
 
 export function findBlock(text: string, path: string, marker: string): FoundBlock | null {
   const { begin, end } = styleOf(path, marker);
-  const all = lines(text);
-  const begins = all.flatMap((l, i) => (l.text.trimEnd() === begin ? [i] : []));
-  const ends = all.flatMap((l, i) => (l.text.trimEnd() === end ? [i] : []));
+  const all = scan(text, hasFences(path)).lines;
+  const begins = all.flatMap((l, i) => (!l.fenced && l.text.trimEnd() === begin ? [i] : []));
+  const ends = all.flatMap((l, i) => (!l.fenced && l.text.trimEnd() === end ? [i] : []));
   if (begins.length === 0 && ends.length === 0) return null;
   if (begins.length > 1) throw new BlockError(path, `more than one "${begin}" line`);
   if (ends.length > 1) throw new BlockError(path, `more than one "${end}" line`);
@@ -99,6 +125,8 @@ export function upsertBlock(text: string, path: string, marker: string, block: s
     return head + tail;
   }
 
+  const problem = blockTextProblem(block);
+  if (problem) throw new BlockError(path, problem);
   const body = block.replace(/\r\n/g, '\n').replace(/\n$/, '');
   const bodyLines = body.split('\n');
   for (const l of bodyLines) {
@@ -111,6 +139,7 @@ export function upsertBlock(text: string, path: string, marker: string, block: s
     return text.slice(0, found.start) + rendered + text.slice(found.end);
   }
   if (text === '') return rendered;
+  if (scan(text, hasFences(path)).unclosed) throw new BlockError(path, 'the file ends inside an unclosed fenced code block; close it first');
   const terminated = text.endsWith('\n') ? text : text + eol;
   return terminated + eol + rendered;
 }

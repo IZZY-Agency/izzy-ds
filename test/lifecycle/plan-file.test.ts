@@ -42,6 +42,14 @@ describe('prettyJson', () => {
   });
 });
 
+describe('prettyJson with __proto__', () => {
+  it('prints and hashes an own __proto__ key', () => {
+    const evil = JSON.parse('{"a":1,"__proto__":{"x":1}}');
+    expect(prettyJson(evil)).toContain('"__proto__"');
+    expect(prettyJson(evil)).not.toBe(prettyJson({ a: 1 }));
+  });
+});
+
 describe('mergePlatformPatch', () => {
   it('changes only the patched keys of the platform', () => {
     const before = webConfig();
@@ -66,6 +74,21 @@ describe('planDigest', () => {
     const reordered = Object.fromEntries(Object.entries(rest).reverse()) as Omit<Plan, 'digest'>;
     expect(planDigest(reordered)).toBe(planDigest(rest));
     expect(planDigest(rest)).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+});
+
+describe('planDigest and stale digests', () => {
+  it('changes when a __proto__ key is added', () => {
+    const plan = basePlan();
+    const { digest: _d, ...rest } = plan;
+    const evil = JSON.parse(JSON.stringify(rest).replace('{', '{"__proto__":{"x":1},')) as Omit<Plan, 'digest'>;
+    expect(Object.keys(evil)).toContain('__proto__');
+    expect(planDigest(evil)).not.toBe(planDigest(rest));
+  });
+  it('ignores a stale digest field', () => {
+    const plan = basePlan();
+    const { digest: _d, ...rest } = plan;
+    expect(planDigest({ ...rest, digest: 'sha256:stale' } as Plan)).toBe(planDigest(rest));
   });
 });
 
@@ -115,6 +138,41 @@ describe('writePlan and readPlan', () => {
     const badBase = withDigest({ ...basePlan(), base: { '../x': null } });
     await writeFileSafe(root, PLAN_PATH, prettyJson(badBase));
     await expect(readPlan(root)).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it("throws 'tampered' when the stored digest is wrong", async () => {
+    const plan = { ...basePlan([{ kind: 'create', path: 'a.txt', contents: 'A\n', owner: 'kit' }]), digest: 'sha256:' + '0'.repeat(64) };
+    await writeFileSafe(root, PLAN_PATH, prettyJson(plan));
+    await expect(readPlan(root)).rejects.toMatchObject({ code: 'tampered' });
+  });
+
+  it('refuses __proto__, constructor and prototype keys anywhere, naming the path', async () => {
+    const plan = basePlan([{ kind: 'run', command: ['npm', 'install'], description: 'x' }]);
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      const text = prettyJson(plan).replace('"description": "x"', `"description": "x", "${key}": 1`);
+      expect(text).toContain(key);
+      await writeFileSafe(root, PLAN_PATH, text);
+      const err = await readPlan(root).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as PlanError).message).toContain(key);
+      expect((err as PlanError).message).toContain('steps.0');
+    }
+  });
+
+  it('refuses a bad managed-block marker and control or bidi characters in block text', async () => {
+    const bad: ApplyStep[] = [
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'Bad Marker', block: 'x' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\u001b[2Jb' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\u202eb' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\rb' },
+    ];
+    for (const b of bad) {
+      await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([b]))));
+      await expect(readPlan(root)).rejects.toMatchObject({ code: 'invalid' });
+    }
+    await writeFileSafe(root, PLAN_PATH, prettyJson(withDigest(basePlan([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'ok', block: 'a\tb\nc' }]))));
+    await expect(readPlan(root)).resolves.toBeDefined();
   });
 
   it("throws 'tampered' after a step's contents are edited", async () => {
@@ -174,6 +232,31 @@ describe('renderPlanDiff', () => {
     const out = await renderPlanDiff(root, basePlan([{ kind: 'integrate', path: 'fresh.json', before: '', after: '{}\n', description: 'x' }]));
     expect(out).toContain('--- /dev/null');
     expect(out).toContain('+++ b/fresh.json');
+  });
+
+  it('escapes control and bidi characters everywhere, one per line', async () => {
+    const plan = withDigest({
+      ...basePlan([
+        { kind: 'create', path: 'new.txt', contents: 'a\u001b[2Jb\rc\u202ed\nline2\n', owner: 'kit' },
+        { kind: 'run', command: ['echo', 'x\u001b[1Ay\u202ez\rw'], description: 'd\u001b' },
+        { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'ok' },
+      ]),
+      notes: ['n\u001b[2J'],
+      next: ['go\u202e'],
+      hooks: [{ agent: 'codex', owner: 'izzy-ds', file: '.codex/hooks.json', event: 'E\u001b', matcher: null, command: 'cmd\rx\u202e', timeout: 1 }],
+      conflicts: [{ path: 'C\u001bODEOWNERS', reason: 'r\u0085' }],
+    });
+    const out = await renderPlanDiff(root, plan);
+    // eslint-disable-next-line no-control-regex
+    expect(out).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    expect(out).toContain('a\\u001b[2Jb\\u000dc\\u202ed');
+    expect(out).toContain('$ echo x\\u001b[1Ay\\u202ez\\u000dw');
+    expect(out).toContain('n\\u001b[2J');
+    expect(out).toContain('go\\u202e');
+    expect(out).toContain('cmd\\u000dx\\u202e');
+    expect(out).toContain('C\\u001bODEOWNERS: r\\u0085');
+    // the injected text stays on its own diff line
+    expect(out.split('\n').filter((l) => l.startsWith('+a\\u001b'))).toHaveLength(1);
   });
 
   it('lists hooks and conflicts', async () => {

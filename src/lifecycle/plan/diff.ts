@@ -5,6 +5,14 @@ import { upsertBlock } from './blocks.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { Plan } from './types.js';
 
+// Visible escapes for C0 controls except LF and TAB, DEL, C1 and bidi controls, so plan text can't move the
+// cursor, erase lines or reorder what the reader sees.
+// eslint-disable-next-line no-control-regex
+const UNSAFE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+export function escapeControls(s: string): string {
+  return s.replace(UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 function lineCount(s: string): number {
   return s.split('\n').length;
 }
@@ -13,7 +21,7 @@ function filePatch(path: string, before: string | null, after: string | null, fu
   const oldName = before === null ? '/dev/null' : `a/${path}`;
   const newName = after === null ? '/dev/null' : `b/${path}`;
   const context = full ? Math.max(lineCount(before ?? ''), lineCount(after ?? '')) + 1 : 3;
-  const patch = createTwoFilesPatch(oldName, newName, before ?? '', after ?? '', undefined, undefined, { context });
+  const patch = createTwoFilesPatch(escapeControls(oldName), escapeControls(newName), escapeControls(before ?? ''), escapeControls(after ?? ''), undefined, undefined, { context });
   return patch.replace(/^=+\n/, '').replace(/^Index: .*\n/, '').replace(/^=+\n/, '');
 }
 
@@ -90,5 +98,5 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     out.push('## Conflicts (not applied)', '', ...plan.conflicts.map((c) => `${c.path}: ${c.reason}`), '');
   }
   if (plan.next.length > 0) out.push('## After apply', ...plan.next.map((n) => `- ${n}`), '');
-  return out.join('\n');
+  return escapeControls(out.join('\n'));
 }

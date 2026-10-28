@@ -82,6 +82,36 @@ describe('findBlock', () => {
   });
 });
 
+describe('fenced code', () => {
+  const example = '```md\n' + BEGIN + '\nquoted\n' + END + '\n```\n';
+  it('ignores marker lines inside a fenced code block', () => {
+    expect(findBlock(example, 'AGENTS.md', 'izzy-ds')).toBeNull();
+    const out = upsertBlock(example, 'AGENTS.md', 'izzy-ds', 'real');
+    expect(out).toBe(`${example}\n${BEGIN}\nreal\n${END}\n`);
+    expect(findBlock(out, 'AGENTS.md', 'izzy-ds')!.content).toBe('real');
+    expect(upsertBlock(out, 'AGENTS.md', 'izzy-ds', 'again')).toBe(`${example}\n${BEGIN}\nagain\n${END}\n`);
+    expect(upsertBlock(out, 'AGENTS.md', 'izzy-ds', '')).toBe(example);
+  });
+  it('handles ~~~ fences, longer closing fences, and an unclosed fence', () => {
+    const tilde = `~~~\n${BEGIN}\n${END}\n~~~\n`;
+    expect(findBlock(tilde, 'AGENTS.md', 'izzy-ds')).toBeNull();
+    const nested = `\`\`\`\`\n\`\`\`\n${BEGIN}\n\`\`\`\`\`\n${BEGIN}\nx\n${END}\n`;
+    expect(findBlock(nested, 'AGENTS.md', 'izzy-ds')!.content).toBe('x');
+    const unclosed = `\`\`\`\n${BEGIN}\n${END}\n`;
+    expect(findBlock(unclosed, 'AGENTS.md', 'izzy-ds')).toBeNull();
+    expect(() => upsertBlock(unclosed, 'AGENTS.md', 'izzy-ds', 'x')).toThrow(BlockError);
+  });
+});
+
+describe('block text safety', () => {
+  it('refuses C0 (except LF and TAB), DEL and bidi characters', () => {
+    for (const bad of ['a\u001b[2Jb', 'a\u0000b', 'a\u202eb', 'a\u2066b', 'a\u200fb', 'a\u007fb']) {
+      expect(() => upsertBlock('', 'AGENTS.md', 'izzy-ds', bad)).toThrow(BlockError);
+    }
+    expect(upsertBlock('', 'AGENTS.md', 'izzy-ds', 'a\tb\r\nc')).toBe(`${BEGIN}\na\tb\nc\n${END}\n`);
+  });
+});
+
 describe('BlockError', () => {
   const bad: Record<string, string> = {
     'two begin markers': `${BEGIN}\na\n${BEGIN}\nb\n${END}\n`,

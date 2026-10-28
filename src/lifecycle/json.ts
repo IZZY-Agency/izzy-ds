@@ -13,8 +13,11 @@ function cmp(a: string, b: string): number {
 function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(value).sort(cmp)) out[k] = sortKeys((value as Record<string, unknown>)[k]);
+    // null prototype: an own "__proto__" key is a plain property here, so it is hashed and printed like any other
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const k of Object.keys(value).sort(cmp)) {
+      Object.defineProperty(out, k, { value: sortKeys((value as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
+    }
     return out;
   }
   return value;
