@@ -23,6 +23,9 @@ const usesOf = (wf: unknown) =>
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
 ];
+// Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
+// waives only that rule: every other rule of the scan still applies to the file.
+const LOADER_ALLOWLIST: string[] = [];
 // Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
 // outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
@@ -118,7 +121,8 @@ const boundNames = (t: Node | null): string[] =>
 
 // Why the source fails the scan (it reaches a write API of node:fs or node:fs/promises, or holds an fs module or a
 // loader somewhere the scan can't follow; see the rules above), or null when it passes.
-function scanWrites(code: string, lang: Lang = 'ts'): string | null {
+// `computedImport` is LOADER_ALLOWLIST's waiver: an import() may take a computed specifier. Nothing else is waived.
+function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } = {}): string | null {
   let program: Node;
   try {
     program = parseAst(code, { lang, sourceType: 'module' }) as unknown as Node;
@@ -361,7 +365,8 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
     if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source))
       return fail(n, 're-exports an fs module whole');
     if (n.type === 'ImportExpression' && isFsModule(n.source)) return fail(n, 'imports an fs module dynamically');
-    if (n.type === 'ImportExpression' && !isStatic(n.source)) return fail(n, "import() with a specifier that isn't a literal");
+    if (n.type === 'ImportExpression' && !isStatic(n.source) && !computedImport)
+      return fail(n, "import() with a specifier that isn't a literal (only files in LOADER_ALLOWLIST may)");
     // a loader called with a specifier that isn't a literal
     if (n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) && !isStatic(n.arguments[0]))
       return fail(n, "a loader called with a specifier that isn't a literal");
@@ -805,6 +810,14 @@ describe('repo hygiene', () => {
       'literal without flag, flags, mode, fs or spread');
     expect(scanWrites("export const fs = process.getBuiltinModule('node:fs');")).toBe(
       'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
+    // LOADER_ALLOWLIST waives only the literal-specifier rule for import(), and nothing else
+    const waived = { computedImport: true };
+    expect(scanWrites('const m = await import(spec);', 'ts', waived)).toBe(null);
+    expect(scanWrites('const m = await import(`./${x}.js`);\nm.default;', 'ts', waived)).toBe(null);
+    for (const src of ["const m = await import(spec);\nimport { rmSync } from 'node:fs';", 'require(name);',
+      "await import('node:fs');", "import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });", 'eval(spec);'])
+      expect(scanWrites(src, 'ts', waived), src).not.toBe(null);
+    expect(scanWrites('const m = await import(spec);')).not.toBe(null); // not waived
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
@@ -813,8 +826,9 @@ describe('repo hygiene', () => {
       .map((f) => `src/${f.split('\\').join('/')}`)
       .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
     const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
+    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST]) expect(files, f).toContain(f);
     const failures = files.filter((f) => !WRITE_ALLOWLIST.includes(f))
-      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f))] as const)
+      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f) })] as const)
       .filter(([, why]) => why !== null)
       .map(([f, why]) => `${f}: ${why}`);
     expect(failures).toEqual([]);
