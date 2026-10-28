@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="izzy_bg">#FF0A0B10</color>
+    <color name="scrim_test_input">#800A0B10</color>
+    <color name="short_test_input">#fa0</color>
+    <color name="alias_test_input">@color/izzy_bg</color>
+    <!-- <color name="commented_test_input">#FFFFFFFF</color> -->
+</resources>

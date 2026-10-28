@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="gap_test_input">16dp</dimen>
+    <dimen name="body_test_input">14sp</dimen>
+    <dimen name="hairline_test_input">1px</dimen>
+</resources>
