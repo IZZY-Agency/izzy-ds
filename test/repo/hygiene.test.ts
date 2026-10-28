@@ -404,6 +404,16 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     return !isDeclared(n);
   };
 
+  // A name imported from fs and declared again: the scan matches names, so the second one would be judged as fs.
+  const fsImportLocals = new Set(all.filter((n) => n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source))
+    .flatMap((n) => n.specifiers.filter((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type').map((s: Node) => s.local.name)));
+  for (const n of all) {
+    if (n.type !== 'Identifier' || !fsImportLocals.has(n.name) || !up.has(n)) continue;
+    const step = `${up.get(n)!.parent.type}:${up.get(n)!.key}`;
+    if (step !== 'ImportSpecifier:local' && (DECLARATION_NAMES.includes(step) || isDeclared(n)))
+      return fail(n, `\`${n.name}\` is imported from node:fs and declared again here; rename one`);
+  }
+
   for (const n of all) {
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source)) {
       const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !fsMemberOk(nameOf(s.imported)));
@@ -970,6 +980,11 @@ describe('repo hygiene', () => {
       'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
     expect(scanWrites('function f(fs) {}')).toBe(
       "line 1: `fs` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here");
+    // A10: a name imported from fs and declared again says so
+    expect(scanWrites("import { stat } from 'node:fs/promises';\nrows.map(({ stat }) => stat.size);")).toBe(
+      'line 2: `stat` is imported from node:fs and declared again here; rename one');
+    expect(scanWrites("import { readFile } from 'node:fs/promises';\nfunction f() { const readFile = 1; return readFile; }")).toBe(
+      'line 2: `readFile` is imported from node:fs and declared again here; rename one');
     // LOADER_ALLOWLIST waives only the literal-specifier rule for import(), and nothing else
     const waived = { computedImport: true };
     expect(scanWrites('const m = await import(spec);', 'ts', waived)).toBe(null);
