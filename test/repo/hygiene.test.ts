@@ -25,7 +25,7 @@ const FS_REQUIRE = new RegExp(String.raw`\brequire\s*\(\s*${FS_MOD}\s*\)`, 'g');
 // Banned outright outside WRITE_ALLOWLIST, even for a read API: static imports are the house style, and what a
 // dynamically imported module is used for can't be followed.
 const FS_DYNAMIC = new RegExp(String.raw`\bimport\s*\(\s*${FS_MOD}\s*\)`);
-const esc = (s: string) => s.replace(/[$]/g, '\\$&');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for use inside a RegExp
 
 // Index of the quote that closes the string literal opening at `src[at]`.
 function endOfString(src: string, at: number): number {
@@ -190,7 +190,7 @@ const phrases = (item: string) =>
   plain(item).replace(/\.$/, '').split(/\s*(?:—|,|:|\(|\)|\band\b)\s*/).filter((p) => p !== '');
 // True when `text` contains `phrase` as whole words, in any letter case.
 const mentions = (text: string, phrase: string) =>
-  new RegExp(`(?<!\\w)${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'i').test(text);
+  new RegExp(`(?<!\\w)${esc(phrase)}(?!\\w)`, 'i').test(text);
 
 // The MIT License as choosealicense.com publishes it (_licenses/mit.txt in github/choosealicense.com), with this
 // repo's copyright line.
@@ -344,8 +344,8 @@ describe('repo hygiene', () => {
     for (const [i, item] of credits.entries()) expect(item, `CREDITS.md item ${i + 1}`).toMatch(/\]\(https:\/\/[^)]+\)/);
     expect(credits.join('\n')).toContain('(Apache-2.0');
     const readme = readFileSync('README.md', 'utf8');
-    const section = readme.slice(readme.indexOf('\n## Credits\n')).split(/\n## (?!Credits\n)/)[0]!;
     expect(readme).toContain('\n## Credits\n');
+    const section = readme.slice(readme.indexOf('\n## Credits\n') + 1).split('\n## ')[0]!;
     expect(listItems(section)).toEqual(credits);
   });
   it('is MIT licensed to IZZY Agency', () => {
