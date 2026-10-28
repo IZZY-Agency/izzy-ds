@@ -17,26 +17,34 @@ export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic
 
 type Lang = 'ts' | 'tsx' | 'js' | 'jsx';
 const SCRIPT_LANG: Record<string, Lang> = {
-  '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx',
+  '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'jsx', '.mjs': 'jsx', '.cjs': 'jsx', '.jsx': 'jsx', // JSX is legal in .js under Next, Vite and webpack
 };
 const MARKUP_EXT = new Set(['.astro', '.vue', '.svelte', '.html']);
-const CSS_EXT = new Set(['.css', '.scss', '.less']);
+const CSS_EXT = new Set(['.css', '.scss', '.sass', '.less']);
+const SASS_EXT = new Set(['.scss', '.sass', '.less']);
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // ---- resolver ----
 
-// One resolver for the process, like tools.ts: it caches the filesystem, so a long-lived caller must start afresh after installs.
-let resolver: ResolverFactory | undefined;
-function resolverOf(): ResolverFactory {
-  resolver ??= new ResolverFactory({
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.astro', '.vue', '.svelte', '.css', '.scss', '.less', '.json'],
-    extensionAlias: { '.js': ['.ts', '.tsx', '.js'], '.jsx': ['.tsx', '.jsx'], '.mjs': ['.mts', '.mjs'], '.cjs': ['.cts', '.cjs'] },
-    conditionNames: ['import', 'browser', 'default'],
-    tsconfig: 'auto', // finds the nearest tsconfig.json per file, so `paths` aliases resolve
-    symlinks: false,
-  });
-  return resolver;
+// Resolvers for the process, like tools.ts: they cache the filesystem, so a long-lived caller must start afresh after installs.
+// The default one finds the nearest tsconfig.json per file; a project that has only a jsconfig.json gets a resolver pinned to it.
+const resolvers = new Map<string, ResolverFactory>();
+const OPTIONS = {
+  extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.astro', '.vue', '.svelte', '.css', '.scss', '.sass', '.less', '.json'],
+  extensionAlias: { '.js': ['.ts', '.tsx', '.js'], '.jsx': ['.tsx', '.jsx'], '.mjs': ['.mts', '.mjs'], '.cjs': ['.cts', '.cjs'] },
+  conditionNames: ['import', 'browser', 'default'],
+  mainFiles: ['index', '_index'], // `@use 'folder'` loads folder/_index.scss
+  symlinks: false,
+};
+function resolverOf(jsconfig: string | null = null): ResolverFactory {
+  const key = jsconfig ?? '';
+  let r = resolvers.get(key);
+  if (r === undefined) {
+    r = new ResolverFactory({ ...OPTIONS, tsconfig: jsconfig === null ? 'auto' : { configFile: jsconfig } });
+    resolvers.set(key, r);
+  }
+  return r;
 }
 
 // ---- tsconfig (for glob aliases and for telling an alias from a package) ----
@@ -46,6 +54,7 @@ interface AliasConfig {
   paths: { map: Record<string, string[]>; base: string } | null; // base: absolute directory the targets resolve against
   baseUrl: string | null; // absolute
   incomplete: boolean; // some config in the chain could not be read
+  jsconfig: string | null; // absolute path when the nearest config is a jsconfig.json (oxc only finds tsconfig.json by itself)
 }
 
 // JSON with comments and trailing commas, as tsconfig allows.
@@ -135,24 +144,27 @@ class Graph {
     if (hit !== undefined) return hit;
     const job = (async (): Promise<AliasConfig> => {
       for (let cur = dirAbs; ; cur = path.dirname(cur)) {
-        const candidate = path.join(cur, 'tsconfig.json');
-        try {
-          await readTextSafe(this.root, path.relative(this.root, candidate).split(path.sep).join('/'));
-          return this.fromConfig(candidate);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { paths: null, baseUrl: null, incomplete: true };
+        for (const name of ['tsconfig.json', 'jsconfig.json']) {
+          const candidate = path.join(cur, name);
+          try {
+            await readTextSafe(this.root, path.relative(this.root, candidate).split(path.sep).join('/'));
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            return { paths: null, baseUrl: null, incomplete: true, jsconfig: null };
+          }
+          return this.fromConfig(candidate, name === 'jsconfig.json');
         }
         if (cur === this.root || path.dirname(cur) === cur) break;
       }
-      return { paths: null, baseUrl: null, incomplete: false };
+      return { paths: null, baseUrl: null, incomplete: false, jsconfig: null };
     })();
     this.aliasCache.set(dirAbs, job);
     return job;
   }
 
-  private async fromConfig(configAbs: string): Promise<AliasConfig> {
+  private async fromConfig(configAbs: string, isJsconfig: boolean): Promise<AliasConfig> {
     const levels = await this.levels(configAbs);
-    if (levels === null) return { paths: null, baseUrl: null, incomplete: true };
+    if (levels === null) return { paths: null, baseUrl: null, incomplete: true, jsconfig: isJsconfig ? configAbs : null };
     const withPaths = levels.find((l) => l.paths !== undefined);
     const withBase = levels.find((l) => l.baseUrl !== undefined);
     const baseUrl = withBase?.baseUrl ?? null;
@@ -160,6 +172,7 @@ class Graph {
       paths: withPaths === undefined ? null : { map: withPaths.paths!, base: baseUrl ?? withPaths.dir },
       baseUrl,
       incomplete: false,
+      jsconfig: isJsconfig ? configAbs : null,
     };
   }
 }
@@ -204,6 +217,13 @@ function literalOf(n: unknown): string | undefined {
 
 const isImportMeta = (n: unknown): boolean =>
   isNode(n) && n.type === 'MetaProperty' && (n.meta as Node | undefined)?.name === 'import' && (n.property as Node | undefined)?.name === 'meta';
+// require.context(...) and import.meta.webpackContext(...) load whole directories (webpack, Storybook).
+const isContextMember = (n: unknown): boolean =>
+  isNode(n) && n.type === 'MemberExpression' && !n.computed
+  && ((isNode(n.object) && n.object.type === 'Identifier' && n.object.name === 'require' && (n.property as Node | undefined)?.name === 'context')
+    || (isImportMeta(n.object) && (n.property as Node | undefined)?.name === 'webpackContext'));
+const isImportMetaUrl = (n: unknown): boolean =>
+  isNode(n) && n.type === 'MemberExpression' && !n.computed && isImportMeta(n.object) && (n.property as Node | undefined)?.name === 'url';
 const isGlobMember = (n: unknown): boolean =>
   isNode(n) && n.type === 'MemberExpression' && isImportMeta(n.object)
   && ((!n.computed && /^glob(Eager)?$/.test(String((n.property as Node | undefined)?.name ?? '')))
@@ -254,8 +274,17 @@ function scanScript(code: string, lang: Lang, out: Imports): void {
         break;
       }
       case 'MemberExpression':
-        if (isGlobMember(n)) { out.unknownDynamic = true; return; } // import.meta.glob not called directly
+        if (isGlobMember(n) || isContextMember(n)) { out.unknownDynamic = true; return; } // import.meta.glob not called directly, or a directory load
         break;
+      case 'NewExpression': {
+        // new URL('./worker.ts', import.meta.url): a literal relative URL is an edge
+        const args = n.arguments as unknown[];
+        if (isNode(n.callee) && n.callee.type === 'Identifier' && n.callee.name === 'URL' && isImportMetaUrl(args[1])) {
+          const lit = literalOf(args[0]);
+          if (lit !== undefined && /^\.{1,2}\//.test(lit)) out.specifiers.push(lit);
+        }
+        break;
+      }
       case 'TSExternalModuleReference': {
         const lit = literalOf(n.expression);
         if (lit === undefined) out.unknownDynamic = true;
@@ -275,15 +304,20 @@ function scanScript(code: string, lang: Lang, out: Imports): void {
   walk(result.program);
 }
 
-const CSS_FILE_LIKE = /\.(css|scss|less)$/i;
+const CSS_FILE_LIKE = /\.(css|scss|sass|less)$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
 
-/** The `@import`, `@use`, `@forward`, `@config` and `@plugin` specifiers of a stylesheet. `url()` values are not imports. */
-function cssSpecifiers(text: string, line: boolean): string[] {
+/**
+ * The `@import`, `@use`, `@forward`, `@config` and `@plugin` specifiers of a stylesheet. `url()` values are not imports.
+ * `sassy` stylesheets (SCSS, Sass, Less) keep their names as written, for Sass-style lookup; in plain CSS a bare name
+ * that is a stylesheet file is relative.
+ */
+function cssSpecifiers(text: string, line: boolean, indented: boolean, sassy: boolean): string[] {
   let src = text.replace(/\/\*[\s\S]*?\*\//g, '');
   if (line) src = src.replace(/^\s*\/\/.*$/gm, '');
   const found: string[] = [];
-  for (const m of src.matchAll(/@(import|use|forward|config|plugin)\b([^;{}]*)/g)) {
+  const statement = indented ? /@(import|use|forward|config|plugin)\b([^;{}\n]*)/g : /@(import|use|forward|config|plugin)\b([^;{}]*)/g;
+  for (const m of src.matchAll(statement)) {
     const rule = m[1]!;
     const body = m[2]!;
     const specs: string[] = [];
@@ -293,26 +327,66 @@ function cssSpecifiers(text: string, line: boolean): string[] {
     }
     found.push(...(rule === 'import' ? specs : specs.slice(0, 1)));
   }
-  // A bare name that is a stylesheet file is relative in CSS.
-  return found.filter((s) => s !== '').map((s) => (!/^[./~@]/.test(s) && !SCHEME.test(s) && CSS_FILE_LIKE.test(s) ? `./${s}` : s.replace(/^~/, '')));
+  return found.filter((s) => s !== '').map((s) => {
+    if (sassy) return s;
+    return !/^[./~@]/.test(s) && !SCHEME.test(s) && CSS_FILE_LIKE.test(s) ? `./${s}` : s.replace(/^~/, '');
+  });
 }
 
-export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
+// The import statements of an MDX file: ESM blocks (consecutive lines starting with import/export, outside code fences).
+function mdxEsm(text: string): string[] {
+  const blocks: string[] = [];
+  let cur: string[] = [];
+  let fence: string | null = null;
+  const flush = () => { if (cur.length > 0) blocks.push(cur.join('\n')); cur = []; };
+  for (const l of text.split(/\r?\n/)) {
+    const f = /^\s*(```+|~~~+)/.exec(l);
+    if (f) {
+      flush();
+      if (fence === null) fence = f[1]!; else if (l.trim().startsWith(fence)) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    if (cur.length > 0 ? l.trim() !== '' : /^(import|export)\s/.test(l)) cur.push(l);
+    else flush();
+  }
+  flush();
+  return blocks;
+}
+
+/** What `importsOf` found, plus the specifiers that came from Sass-style stylesheets (looked up as partials and folders). */
+interface Scan { imports: Imports; sass: Set<string> }
+
+async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
+  const sass = new Set<string>();
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
-    out.specifiers.push(...cssSpecifiers(text, ext !== '.css'));
+    const specs = cssSpecifiers(text, ext !== '.css', ext === '.sass', SASS_EXT.has(ext));
+    out.specifiers.push(...specs);
+    if (SASS_EXT.has(ext)) for (const s of specs) sass.add(s);
+  } else if (ext === '.mdx') {
+    for (const block of mdxEsm(text)) scanScript(block, 'jsx', out);
   } else {
     const lang = SCRIPT_LANG[ext];
     const blocks = lang !== undefined ? [{ code: text, lang }] : await scriptBlocks(file, text, p);
     for (const b of blocks) scanScript(b.code, b.lang, out);
     if (MARKUP_EXT.has(ext)) {
-      for (const css of await styleBlocks(file, text, p)) out.specifiers.push(...cssSpecifiers(css, true));
+      const styleLang = /<style\b[^>]*\blang\s*=\s*["']?(scss|sass|less)\b/i.exec(text)?.[1]?.toLowerCase();
+      for (const css of await styleBlocks(file, text, p)) {
+        const specs = cssSpecifiers(css, true, styleLang === 'sass', styleLang !== undefined);
+        out.specifiers.push(...specs);
+        if (styleLang !== undefined) for (const s of specs) sass.add(s);
+      }
     }
   }
   out.specifiers = [...new Set(out.specifiers)];
   out.globs = [...new Set(out.globs)];
-  return out;
+  return { imports: out, sass };
+}
+
+export async function importsOf(file: string, text: string, p: WebProject): Promise<Imports> {
+  return (await scan(file, text, p)).imports;
 }
 
 // ---- resolution ----
@@ -320,10 +394,21 @@ export async function importsOf(file: string, text: string, p: WebProject): Prom
 const UNKNOWN = Symbol('unknown');
 type Edge = string | null | typeof UNKNOWN; // a repo file, null to skip, UNKNOWN to give up
 
-async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string): Promise<Edge> {
+// Names that cannot be an npm package (`@/x`, `~/x`, `$lib/x`): alias-looking.
+const PACKAGE_LIKE = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*(\/|$)/;
+
+// Where Sass looks for `@use 'a/b'`: as written, the `_` partial, `.scss`, `.css`, then a folder's `_index`/`index`.
+function sassVariants(spec: string): string[] {
+  const dir = path.posix.dirname(spec);
+  const partial = `${dir === '.' ? './' : `${dir}/`}_${path.posix.basename(spec)}`;
+  return [spec, partial, `${spec}.scss`, `${spec}.css`, `${partial}.scss`, `${spec}/_index`, `${spec}/index`, `${spec}/_index.scss`, `${spec}/index.scss`];
+}
+
+async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string, sass: boolean): Promise<Edge> {
   const spec = specIn.startsWith('#') ? specIn : specIn.replace(/[?#].*$/, '');
-  if (spec === '' || SCHEME.test(spec) || spec.startsWith('//') || spec.includes('\0')) return null;
-  const r = resolverOf();
+  if (spec === '' || SCHEME.test(spec) || spec.startsWith('//') || spec.includes('\0')) return null; // includes sass:*
+  const alias = await g.aliasConfig(path.dirname(fileAbs));
+  const r = resolverOf(alias.jsconfig);
   const finish = (abs: string): Edge => {
     if (abs.split(path.sep).includes('node_modules')) return null;
     let rel: string;
@@ -334,15 +419,17 @@ async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string): Prom
     }
     return rel;
   };
-  const tryResolve = (from: string, request: string): string | undefined => {
+  const one = (from: string, request: string): string | undefined => {
     const hit = r.resolveFileSync(from, request);
-    if (hit.path !== undefined && hit.error === undefined) return hit.path;
+    return hit.path !== undefined && hit.error === undefined ? hit.path : undefined;
+  };
+  const tryResolve = (from: string, request: string): string | undefined => {
+    const hit = one(from, request);
+    if (hit !== undefined) return hit;
     // a Sass partial: `./vars` may be `./_vars.scss`
     if (/^\.{1,2}\//.test(request) && !SCRIPT_LANG[extOf(request)]) {
       const dir = path.posix.dirname(request);
-      const partial = `${dir === '.' ? './' : `${dir}/`}_${path.posix.basename(request)}`;
-      const second = r.resolveFileSync(from, partial);
-      if (second.path !== undefined && second.error === undefined) return second.path;
+      return one(from, `${dir === '.' ? './' : `${dir}/`}_${path.posix.basename(request)}`);
     }
     return undefined;
   };
@@ -351,18 +438,32 @@ async function resolveSpecifier(g: Graph, fileAbs: string, specIn: string): Prom
     const hit = tryResolve(path.join(g.p.dir, 'index.ts'), `./${spec.slice(1)}`); // Vite: root-relative
     return hit === undefined ? UNKNOWN : finish(hit);
   }
-  if (spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')) {
+  const relative = spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
+  if (sass && !spec.startsWith('~')) {
+    // Sass-style stylesheets: a bare name is tried relative to the file first. Next's `includePaths` are invisible,
+    // so a name that is neither a file nor a package is an unknown edge.
+    const base = relative ? spec : `./${spec}`;
+    for (const v of sassVariants(base)) {
+      const hit = one(fileAbs, v);
+      if (hit !== undefined) return finish(hit);
+    }
+    if (relative) return UNKNOWN;
+    const pkg = one(fileAbs, spec);
+    return pkg === undefined ? UNKNOWN : finish(pkg);
+  }
+  if (relative) {
     const hit = tryResolve(fileAbs, spec);
     return hit === undefined ? UNKNOWN : finish(hit);
   }
-  const hit = tryResolve(fileAbs, spec);
+  const bare = spec.startsWith('~') && sass ? spec.slice(1) : spec;
+  const hit = tryResolve(fileAbs, bare);
   if (hit !== undefined) return finish(hit);
   // Unresolved bare specifier: an alias is an unknown edge, a missing package is not.
-  if (spec.startsWith('#')) return UNKNOWN;
-  const alias = await g.aliasConfig(path.dirname(fileAbs));
-  if (alias.paths !== null && matchPaths(alias.paths.map, spec) !== null) return UNKNOWN;
+  if (bare.startsWith('#')) return UNKNOWN;
+  if (alias.paths !== null && matchPaths(alias.paths.map, bare) !== null) return UNKNOWN;
+  if (alias.incomplete && !PACKAGE_LIKE.test(bare)) return UNKNOWN; // the config that might map it could not be read
   if (alias.baseUrl !== null) {
-    const first = spec.split('/')[0]!;
+    const first = bare.split('/')[0]!;
     try {
       const names = await readdir(alias.baseUrl);
       if (names.some((n) => n === first || n.replace(/\.[^.]+$/, '') === first)) return UNKNOWN;
@@ -395,7 +496,7 @@ async function repoGlob(g: Graph, fileRel: string, fileAbs: string, pattern: str
 
 async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> {
   const ext = extOf(fileRel);
-  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext)) return [];
+  if (!(ext in SCRIPT_LANG) && !MARKUP_EXT.has(ext) && !CSS_EXT.has(ext) && ext !== '.mdx') return [];
   let text: string;
   try {
     text = await readTextSafe(g.root, fileRel);
@@ -403,12 +504,12 @@ async function directEdges(g: Graph, fileRel: string): Promise<string[] | null> 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; // gone: it imports nothing
     throw err;
   }
-  const imports = await importsOf(fileRel, text, g.p);
+  const { imports, sass } = await scan(fileRel, text, g.p);
   if (imports.unknownDynamic) return null;
   const fileAbs = path.join(g.root, ...fileRel.split('/'));
   const edges = new Set<string>();
   for (const spec of imports.specifiers) {
-    const e = await resolveSpecifier(g, fileAbs, spec);
+    const e = await resolveSpecifier(g, fileAbs, spec, sass.has(spec));
     if (e === UNKNOWN) return null;
     if (e !== null) edges.add(e);
   }

@@ -60,6 +60,12 @@ describe('webDependencies on the fixture', () => {
   });
 });
 
+describe('Vue <style lang="scss">', () => {
+  it('uses the Sass lookup rules', async () => {
+    expect(await webDependencies(ctxOf(fixture), ['src/S.vue'])).toEqual({ 'src/S.vue': ['src/_sass-vars.scss'] });
+  });
+});
+
 describe('importsOf', () => {
   const p = projectOf(fixture);
   it('lists specifiers, glob patterns and dynamic-ness', async () => {
@@ -170,5 +176,85 @@ describe('aliases and globs in a temp project', () => {
   it('an unresolvable relative CSS import is null', async () => {
     await put({ 'src/s.css': "@import './gone.css';\n" });
     expect(await webDependencies(ctxOf(root), ['src/s.css'])).toBeNull();
+  });
+
+  // ---- fix round 1 ----
+  const depsOf = (...files: string[]) => webDependencies(ctxOf(root), files);
+
+  it('SCSS bare names: partials, extensions, folders, "as", sass: built-ins', async () => {
+    await put({
+      'src/a.scss': [
+        "@use 'vars';", "@import 'abstracts/mix';", "@use 'x' as o;", "@use 'folder';", "@use 'plain';",
+        "@use 'sass:math';", "@use 'with-cfg' with ($a: 'str');",
+      ].join('\n'),
+      'src/_vars.scss': '', 'src/abstracts/_mix.scss': '', 'src/x.scss': '', 'src/folder/_index.scss': '',
+      'src/plain.css': '', 'src/_with-cfg.scss': '',
+    });
+    expect(await depsOf('src/a.scss')).toEqual({
+      'src/a.scss': ['src/_vars.scss', 'src/_with-cfg.scss', 'src/abstracts/_mix.scss', 'src/folder/_index.scss', 'src/plain.css', 'src/x.scss'],
+    });
+  });
+  it('SCSS: an unresolvable bare name is null; a package in node_modules is skipped', async () => {
+    await put({
+      'node_modules/sasspkg/package.json': '{ "name": "sasspkg", "sass": "index.scss", "main": "index.scss" }',
+      'node_modules/sasspkg/index.scss': '',
+      'src/b.scss': "@use 'nowhere';\n",
+      'src/c.scss': "@use 'sasspkg';\n",
+    });
+    expect(await depsOf('src/b.scss')).toBeNull();
+    expect(await depsOf('src/c.scss')).toEqual({ 'src/c.scss': [] });
+  });
+  it('indented .sass files', async () => {
+    await put({ 'src/d.sass': '@use "vars"\n@import "other"\n.a\n  color: red\n', 'src/_vars.sass': '', 'src/other.sass': '' });
+    expect(await depsOf('src/d.sass')).toEqual({ 'src/d.sass': ['src/_vars.sass', 'src/other.sass'] });
+  });
+  it('jsconfig.json paths are the alias config when there is no tsconfig.json', async () => {
+    await put({
+      'jsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }',
+      'src/m.js': "import '@/b';\nexport const g = import.meta.glob('@/parts/*.js');\n",
+      'src/b.js': '', 'src/parts/p.js': '',
+    });
+    expect(await depsOf('src/m.js')).toEqual({ 'src/m.js': ['src/b.js', 'src/parts/p.js'] });
+    await put({ 'src/n.js': "import '@/missing';\n" });
+    expect(await depsOf('src/n.js')).toBeNull();
+  });
+  it('an unreadable alias config makes an alias-looking specifier null, not a package name', async () => {
+    await put({
+      'tsconfig.json': '{ "extends": "./gone.json" }',
+      'src/e.ts': "import 'lodash';\nimport '@scope/pkg';\n",
+      'src/f.ts': "import '@/x';\n",
+    });
+    expect(await depsOf('src/e.ts')).toEqual({ 'src/e.ts': [] });
+    expect(await depsOf('src/f.ts')).toBeNull();
+  });
+  it('parses JSX in .js and .mjs', async () => {
+    await put({ 'src/j.js': 'export default () => <div/>;\n', 'src/k.mjs': 'export const k = () => <p/>;\n' });
+    expect(await depsOf('src/j.js', 'src/k.mjs')).toEqual({ 'src/j.js': [], 'src/k.mjs': [] });
+  });
+  it('directory loads are unknown', async () => {
+    await put({
+      'src/r.js': "export const c = require.context('./x', true, /\\.js$/);\n",
+      'src/w.js': "export const c = import.meta.webpackContext('./x');\n",
+    });
+    expect(await depsOf('src/r.js')).toBeNull();
+    expect(await depsOf('src/w.js')).toBeNull();
+  });
+  it('.mdx imports are edges; an unparsable ESM block is null', async () => {
+    await put({
+      'src/Doc.mdx': "import { Meta } from '@storybook/blocks';\nimport * as S from './b';\n\n# Title\n\n<Meta of={S} />\n\n```js\nimport './fenced';\n```\n",
+      'src/b.ts': '',
+    });
+    expect(await depsOf('src/Doc.mdx')).toEqual({ 'src/Doc.mdx': ['src/b.ts'] });
+    await put({ 'src/Bad.mdx': 'import {{\n\ntext\n' });
+    expect(await depsOf('src/Bad.mdx')).toBeNull();
+  });
+  it('new URL(literal, import.meta.url) is an edge', async () => {
+    await put({
+      'src/u.ts': "new Worker(new URL('./w.ts', import.meta.url));\nnew URL('https://x.test/a', import.meta.url);\n",
+      'src/w.ts': '',
+    });
+    expect(await depsOf('src/u.ts')).toEqual({ 'src/u.ts': ['src/w.ts'] });
+    await put({ 'src/u2.ts': "new URL('./gone.ts', import.meta.url);\n" });
+    expect(await depsOf('src/u2.ts')).toBeNull();
   });
 });
