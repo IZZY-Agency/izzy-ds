@@ -58,7 +58,35 @@ describe('scanAndroid', () => {
     expect(md).toContain('android/app/detekt.yml');
     expect(md).toContain('android/app/lint.xml');
     expect(md).toContain('JDK 21');
-    expect(s.unsupported).toEqual([]);
+  });
+
+  it('lists skipped colours with a reason instead of importing or dropping them', async () => {
+    const s = await scanAndroid(fixture('adopt-app'));
+    expect(s.unsupported).toContain(`${KT}/Edge.kt:3 Color(0x0A0B10): not an 8-digit ARGB literal (alpha 0 in Compose); not imported`);
+    expect(s.unsupported).toContain(`${KT}/Edge.kt:4 Color(0xFF0A0B10.toInt()): wrapped colour literal, not a plain 8-digit ARGB literal; not imported`);
+    expect(s.values.some((v) => v.file === `${KT}/Edge.kt` && v.line !== undefined && v.line <= 4)).toBe(false);
+  });
+
+  it('imports dip as dp and lists px and mm dimens as unsupported', async () => {
+    const s = await scanAndroid(fixture('adopt-app'));
+    expect(s.values).toContainEqual({ type: 'dimension', value: '8px', name: 'legacy_test_input', file: `${RES}/dimens.xml`, line: 6 });
+    expect(s.values.some((v) => v.name === 'hairline_test_input' || v.name === 'mm_test_input')).toBe(false);
+    expect(s.unsupported).toContain(`${RES}/dimens.xml:5 hairline_test_input (1px): px is density-dependent; not imported`);
+    expect(s.unsupported).toContain(`${RES}/dimens.xml:7 mm_test_input (2mm): mm is a physical unit; not imported`);
+  });
+
+  it('counts only CurrentIssues in a detekt baseline and notes manual suppressions separately', async () => {
+    const s = await scanAndroid(fixture('adopt-app'));
+    expect(s.markdown).toContain('detekt-baseline.xml (2 entries)');
+    expect(s.markdown).toContain('1 manually suppressed (not recorded)');
+  });
+
+  it('leaves a literal unnamed when an operator or call follows it', async () => {
+    const s = await scanAndroid(fixture('adopt-app'));
+    expect(s.values).toContainEqual({ type: 'dimension', value: '16px', file: `${KT}/Edge.kt`, line: 5 });
+    expect(s.values).toContainEqual({ type: 'dimension', value: '4px', file: `${KT}/Edge.kt`, line: 6 });
+    expect(s.values).toContainEqual({ type: 'color', value: '#112233', file: `${KT}/Edge.kt`, line: 7 });
+    expect(s.values.some((v) => v.name === 'Gap2' || v.name === 'Sum' || v.name === 'Faded')).toBe(false);
   });
 
   it('flags Android Views when there are layouts and no Compose', async () => {

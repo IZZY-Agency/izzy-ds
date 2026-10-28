@@ -1,6 +1,8 @@
 <?xml version="1.0" ?>
 <SmellBaseline>
-  <ManuallySuppressedIssues/>
+  <ManuallySuppressedIssues>
+    <ID>MagicNumber:Old.kt$1</ID>
+  </ManuallySuppressedIssues>
   <CurrentIssues>
     <ID>MagicNumber:Screen.kt$13</ID>
     <ID>LongMethod:Theme.kt$fun x()</ID>

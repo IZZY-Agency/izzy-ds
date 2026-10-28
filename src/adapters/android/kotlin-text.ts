@@ -5,6 +5,25 @@ export function kotlinSymbolKey(symbol: string): string {
   return symbol.replaceAll('`', '');
 }
 
+/** Offsets at which each line starts (line 1 first). */
+export function lineStartsOf(src: string): number[] {
+  const starts = [0];
+  for (let k = 0; k < src.length; k++) if (src[k] === '\n') starts.push(k + 1);
+  return starts;
+}
+
+/** The 1-based line holding `offset`, given `lineStartsOf` of the same text. */
+export function lineAt(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid]! <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
 type Frame = { kind: 'code'; depth: number } | { kind: 'str'; raw: boolean };
 
 /**
@@ -16,18 +35,8 @@ export function splitKotlin(src: string): { code: string; comments: { text: stri
   const out = src.split('');
   const comments: { text: string; line: number }[] = [];
   const n = src.length;
-  const lineStarts = [0];
-  for (let k = 0; k < n; k++) if (src[k] === '\n') lineStarts.push(k + 1);
-  const lineAt = (offset: number): number => {
-    let lo = 0;
-    let hi = lineStarts.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (lineStarts[mid]! <= offset) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo + 1;
-  };
+  const lineStarts = lineStartsOf(src);
+  const lineAt1 = (offset: number): number => lineAt(lineStarts, offset);
   const blank = (from: number, to: number): void => {
     for (let k = from; k < to; k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
   };
@@ -42,7 +51,7 @@ export function splitKotlin(src: string): { code: string; comments: { text: stri
       if (c === '/' && next === '/') {
         let end = src.indexOf('\n', i);
         if (end === -1) end = n;
-        comments.push({ text: src.slice(i, end).replace(/\r$/, ''), line: lineAt(i) });
+        comments.push({ text: src.slice(i, end).replace(/\r$/, ''), line: lineAt1(i) });
         blank(i, end);
         i = end;
       } else if (c === '/' && next === '*') {
@@ -57,7 +66,7 @@ export function splitKotlin(src: string): { code: string; comments: { text: stri
             k += 2;
           } else k++;
         }
-        comments.push({ text: src.slice(i, k), line: lineAt(i) });
+        comments.push({ text: src.slice(i, k), line: lineAt1(i) });
         blank(i, k);
         i = k;
       } else if (c === '"') {

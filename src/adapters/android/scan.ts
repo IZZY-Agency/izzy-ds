@@ -2,7 +2,7 @@
 import { expandRepoGlobs } from '../../core/glob.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import { readTextSafe } from '../../core/safe-fs.js';
-import { splitKotlin } from './kotlin-text.js';
+import { lineAt, lineStartsOf, splitKotlin } from './kotlin-text.js';
 import { M3_COLOR_ROLES } from './m3-roles.js';
 
 const GLOBS = [
@@ -48,43 +48,53 @@ function xmlColorToCss(text: string): string | null {
   }
 }
 
-const lineStartsOf = (src: string): number[] => {
-  const starts = [0];
-  for (let k = 0; k < src.length; k++) if (src[k] === '\n') starts.push(k + 1);
-  return starts;
-};
-function lineAt(starts: number[], offset: number): number {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (starts[mid]! <= offset) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo + 1;
-}
-
 const blankXmlComments = (src: string): string => src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n\r]/g, ' '));
 
-function scanColorsXml(file: string, src: string): ImportedValue[] {
+type Scanned = { values: ImportedValue[]; unsupported: string[] };
+
+function scanColorsXml(file: string, src: string): Scanned {
   const text = blankXmlComments(src);
   const starts = lineStartsOf(text);
-  const out: ImportedValue[] = [];
+  const values: ImportedValue[] = [];
   for (const m of text.matchAll(/<color\s+[^>]*?name\s*=\s*"([^"]+)"[^>]*>([^<]*)<\/color>/g)) {
     const value = xmlColorToCss(m[2]!);
-    if (value !== null) out.push({ type: 'color', value, name: m[1]!, file, line: lineAt(starts, m.index) });
+    if (value !== null) values.push({ type: 'color', value, name: m[1]!, file, line: lineAt(starts, m.index) });
   }
-  return out;
+  return { values, unsupported: [] };
 }
 
-function scanDimensXml(file: string, src: string): ImportedValue[] {
+const UNIT_REASON: Record<string, string> = {
+  px: 'px is density-dependent',
+  mm: 'mm is a physical unit',
+  in: 'in is a physical unit',
+  pt: 'pt is a physical unit',
+};
+
+function scanDimensXml(file: string, src: string): Scanned {
   const text = blankXmlComments(src);
   const starts = lineStartsOf(text);
-  const out: ImportedValue[] = [];
-  for (const m of text.matchAll(/<dimen\s+[^>]*?name\s*=\s*"([^"]+)"[^>]*>\s*(\d+(?:\.\d+)?)(dp|sp)\s*<\/dimen>/g)) {
-    out.push({ type: 'dimension', value: `${Number(m[2])}px`, name: m[1]!, file, line: lineAt(starts, m.index) });
+  const values: ImportedValue[] = [];
+  const unsupported: string[] = [];
+  for (const m of text.matchAll(/<dimen\s+[^>]*?name\s*=\s*"([^"]+)"[^>]*>\s*(-?\d+(?:\.\d+)?)([a-z]+)\s*<\/dimen>/g)) {
+    const line = lineAt(starts, m.index);
+    const unit = m[3]!;
+    if (unit === 'dp' || unit === 'dip' || unit === 'sp') {
+      values.push({ type: 'dimension', value: `${Number(m[2])}px`, name: m[1]!, file, line });
+    } else {
+      unsupported.push(`${file}:${line} ${m[1]!} (${m[2]!}${unit}): ${UNIT_REASON[unit] ?? `${unit} is not a dp/sp unit`}; not imported`);
+    }
   }
-  return out;
+  return { values, unsupported };
+}
+
+/** Offset of the `)` closing the `(` at `open`, or -1. */
+function matchParen(code: string, open: number): number {
+  let depth = 0;
+  for (let k = open; k < code.length; k++) {
+    if (code[k] === '(') depth++;
+    else if (code[k] === ')' && --depth === 0) return k;
+  }
+  return -1;
 }
 
 /** [open, close] offsets of the argument list of every lightColorScheme( / darkColorScheme( call in lexed `code`. */
@@ -92,23 +102,19 @@ function colorSchemeArgs(code: string): [number, number][] {
   const ranges: [number, number][] = [];
   for (const m of code.matchAll(/\b(?:light|dark)ColorScheme\s*\(/g)) {
     const open = m.index + m[0].length - 1;
-    let depth = 0;
-    for (let k = open; k < code.length; k++) {
-      if (code[k] === '(') depth++;
-      else if (code[k] === ')' && --depth === 0) {
-        ranges.push([open, k]);
-        break;
-      }
-    }
+    const close = matchParen(code, open);
+    if (close !== -1) ranges.push([open, close]);
   }
   return ranges;
 }
 
 const COLOR_ROLES: ReadonlySet<string> = new Set(M3_COLOR_ROLES);
-const KT_COLOR = /\bColor\s*\(\s*0[xX]([0-9a-fA-F_]+)[uU]?[lL]?\s*\)/g;
+const KT_COLOR = /\bColor\s*\(\s*0[xX]([0-9a-fA-F_]+)[uU]?[lL]?(?=[\s).])/g;
 const KT_DIMENSION = /(?<![\w.])(\d+(?:\.\d+)?)\.(dp|sp)\b/g;
+// an operator or member call after a literal means the declared value is not the literal itself
+const CONTINUES = /^\s*(?:[*/+\-%]|\.\s*[A-Za-z_])/;
 
-function scanKotlin(file: string, src: string): { values: ImportedValue[]; compose: boolean } {
+function scanKotlin(file: string, src: string): Scanned & { compose: boolean } {
   const { code } = splitKotlin(src);
   const starts = lineStartsOf(code);
   const schemes = colorSchemeArgs(code);
@@ -118,23 +124,38 @@ function scanKotlin(file: string, src: string): { values: ImportedValue[]; compo
     const inScheme = schemes.some(([open, close]) => offset > open && offset < close);
     return arg && inScheme && COLOR_ROLES.has(arg[1]!) ? arg[1] : undefined;
   };
-  const declared = (offset: number): string | undefined => {
+  const declared = (offset: number, end: number): string | undefined => {
+    if (CONTINUES.test(code.slice(end, end + 40))) return undefined;
     const before = code.slice(Math.max(0, offset - 160), offset);
     return /\b(?:val|var)\s+(`[^`\n]+`|[A-Za-z_]\w*)\s*(?::\s*[\w.<>?]+\s*)?=\s*$/.exec(before)?.[1]?.replaceAll('`', '');
   };
   const values: ImportedValue[] = [];
+  const unsupported: string[] = [];
   for (const m of code.matchAll(KT_COLOR)) {
+    const line = lineAt(starts, m.index);
+    const open = code.indexOf('(', m.index);
+    const close = matchParen(code, open);
     const digits = m[1]!.replaceAll('_', '');
-    if (digits.length !== 8) continue; // Color(Long) is ARGB; any other width is not a full colour
-    const name = declared(m.index) ?? roleArg(m.index);
-    values.push({ type: 'color', value: argbToCss(digits), ...(name === undefined ? {} : { name }), file, line: lineAt(starts, m.index) });
+    const literalEnd = m.index + m[0].length;
+    if (close === -1 || code.slice(literalEnd, close).trim() !== '') {
+      const text = close === -1 ? m[0] : code.slice(m.index, close + 1);
+      unsupported.push(`${file}:${line} ${text.replace(/\s+/g, '')}: wrapped colour literal, not a plain 8-digit ARGB literal; not imported`);
+      continue;
+    }
+    if (digits.length !== 8) {
+      const alpha = digits.length === 6 ? ' (alpha 0 in Compose)' : '';
+      unsupported.push(`${file}:${line} ${code.slice(m.index, close + 1).replace(/\s+/g, '')}: not an 8-digit ARGB literal${alpha}; not imported`);
+      continue;
+    }
+    const name = declared(m.index, close + 1) ?? (CONTINUES.test(code.slice(close + 1, close + 41)) ? undefined : roleArg(m.index));
+    values.push({ type: 'color', value: argbToCss(digits), ...(name === undefined ? {} : { name }), file, line });
   }
   for (const m of code.matchAll(KT_DIMENSION)) {
-    const name = declared(m.index);
+    const name = declared(m.index, m.index + m[0].length);
     values.push({ type: 'dimension', value: `${Number(m[1])}px`, ...(name === undefined ? {} : { name }), file, line: lineAt(starts, m.index) });
   }
   values.sort((a, b) => a.line! - b.line!);
-  return { values, compose: /\bimport\s+androidx\.compose\./.test(code) };
+  return { values, unsupported, compose: /\bimport\s+androidx\.compose\./.test(code) };
 }
 
 const countMatches = (src: string, re: RegExp): number => [...src.matchAll(re)].length;
@@ -143,9 +164,10 @@ export async function scanAndroid(root: string): Promise<ScanSection> {
   const files = await expandRepoGlobs(root, GLOBS, EXCLUDE);
   const values: ImportedValue[] = [];
   const literalCounts: [string, number][] = [];
-  const baselines: string[] = [];
+  const baselines: { text: string; notes: string[] }[] = [];
   const configs: string[] = [];
   const skipped: string[] = [];
+  const unsupported: string[] = [];
   let compose = false;
   let layouts = 0;
 
@@ -158,27 +180,30 @@ export async function scanAndroid(root: string): Promise<ScanSection> {
       continue;
     }
     const name = base(file);
-    let found: ImportedValue[] | null = null;
+    let found: Scanned | null = null;
     if (file.endsWith('.kt')) {
       const r = scanKotlin(file, src);
-      found = r.values;
+      found = r;
       compose ||= r.compose;
     } else if (name === 'colors.xml') found = scanColorsXml(file, src);
     else if (name === 'dimens.xml') found = scanDimensXml(file, src);
     else if (/^detekt-baseline.*\.xml$/.test(name)) {
-      const n = countMatches(src, /<ID>/g);
-      baselines.push(`${file} (${n} ${n === 1 ? 'entry' : 'entries'})`);
+      const section = (tag: string): string => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(src)?.[1] ?? '';
+      const n = countMatches(section('CurrentIssues'), /<ID>/g);
+      const manual = countMatches(section('ManuallySuppressedIssues'), /<ID>/g);
+      baselines.push({ text: `${file} (${n} ${n === 1 ? 'entry' : 'entries'})`, notes: manual > 0 ? [`${manual} manually suppressed (not recorded)`] : [] });
     } else if (name === 'lint-baseline.xml') {
       const perId = new Map<string, number>();
       for (const m of src.matchAll(/<issue\s[^>]*?\bid\s*=\s*"([^"]+)"/g)) perId.set(m[1]!, (perId.get(m[1]!) ?? 0) + 1);
       const counts = [...perId].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, n]) => `${id}: ${n}`);
-      baselines.push(`${file} (${counts.join(', ') || 'no issues'})`);
+      baselines.push({ text: `${file} (${counts.join(', ') || 'no issues'})`, notes: [] });
     } else if (name === 'detekt.yml' || name === 'lint.xml') configs.push(file);
     else if (/\/res\/layout[^/]*\/[^/]+\.xml$/.test(`/${file}`)) layouts++;
 
     if (found !== null) {
-      values.push(...found);
-      if (found.length > 0) literalCounts.push([file, found.length]);
+      values.push(...found.values);
+      unsupported.push(...found.unsupported);
+      if (found.values.length > 0) literalCounts.push([file, found.values.length]);
     }
   }
 
@@ -187,7 +212,7 @@ export async function scanAndroid(root: string): Promise<ScanSection> {
     lines.push('- Raw literals (colours and dimensions) per file:');
     for (const [file, n] of literalCounts) lines.push(`  - ${file}: ${n} raw ${n === 1 ? 'literal' : 'literals'}`);
   } else lines.push('- Raw literals: none found');
-  for (const b of baselines) lines.push(`- ${b}`, `  - ${SUPERSEDED}`);
+  for (const b of baselines) lines.push(`- ${b.text}`, ...b.notes.map((n) => `  - ${n}`), `  - ${SUPERSEDED}`);
   for (const c of configs) lines.push(`- Existing config: ${c}`);
   for (const s of skipped) lines.push(`- Skipped (unreadable): ${s}`);
   lines.push('- Running detekt and Lint through izzy-ds requires JDK 21.');
@@ -196,6 +221,6 @@ export async function scanAndroid(root: string): Promise<ScanSection> {
     platform: 'android',
     markdown: `${lines.join('\n')}\n`,
     values,
-    unsupported: layouts > 0 && !compose ? [VIEWS_UNSUPPORTED] : [],
+    unsupported: layouts > 0 && !compose ? [...unsupported, VIEWS_UNSUPPORTED] : unsupported,
   };
 }

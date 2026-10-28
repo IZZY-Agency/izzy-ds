@@ -3,4 +3,6 @@
     <dimen name="gap_test_input">16dp</dimen>
     <dimen name="body_test_input">14sp</dimen>
     <dimen name="hairline_test_input">1px</dimen>
+    <dimen name="legacy_test_input">8dip</dimen>
+    <dimen name="mm_test_input">2mm</dimen>
 </resources>
