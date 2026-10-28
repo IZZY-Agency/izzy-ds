@@ -72,6 +72,22 @@ describe('Vue SFC with a scss block and a plain block', () => {
   });
 });
 
+describe('per-block style lang in Astro, Svelte and HTML', () => {
+  const deps = (...files: string[]) => webDependencies(ctxOf(fixture), files);
+  it('Astro: is:global and define:vars blocks keep their own lang', async () => {
+    expect(await deps('src/L.astro')).toEqual({ 'src/L.astro': ['src/_sass-vars.scss'] });
+  });
+  it('Svelte: a scss block gets the lookup, a plain one does not', async () => {
+    expect(await deps('src/SvScss.svelte', 'src/SvPlain.svelte')).toEqual({
+      'src/SvScss.svelte': ['src/_sass-vars.scss'],
+      'src/SvPlain.svelte': [],
+    });
+  });
+  it('HTML: each style element keeps its own lang', async () => {
+    expect(await deps('src/L.html')).toEqual({ 'src/L.html': ['src/_sass-vars.scss'] });
+  });
+});
+
 describe('importsOf', () => {
   const p = projectOf(fixture);
   it('lists specifiers, glob patterns and dynamic-ness', async () => {
