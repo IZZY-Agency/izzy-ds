@@ -66,20 +66,26 @@ export function parseDetektSarif(sarif: string, root: string, realRoot: string):
     if (!isRecord(run)) continue;
     for (const result of asArray(run.results)) {
       if (!isRecord(result) || typeof result.ruleId !== 'string') continue;
+      const ruleId = result.ruleId.replace(/^detekt\./, '');
+      // Rules that are not ours (a stray detekt rule) are dropped, so they can't abort mapping.
+      if (!ruleId.startsWith('IzzyDs.') && !ruleId.startsWith('Compose.')) continue;
       const physical = asArray(result.locations).map((l) => (isRecord(l) ? l.physicalLocation : undefined)).find(isRecord);
       const artifact = physical && isRecord(physical.artifactLocation) ? physical.artifactLocation : undefined;
       const uri = artifact && typeof artifact.uri === 'string' ? artifact.uri : undefined;
-      if (uri === undefined) continue;
-      const file = toolPathToRepo(root, realRoot, uri);
+      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
+      if (uri === undefined) {
+        out.outsideRoot.push(`${ruleId}: ${text} (no location)`);
+        continue;
+      }
+      const file = toolPathToRepo(root, realRoot, uri, { uri: true });
       if (file === null) {
         out.outsideRoot.push(uri);
         continue;
       }
       const region = physical && isRecord(physical.region) ? physical.region : undefined;
-      const text = isRecord(result.message) && typeof result.message.text === 'string' ? result.message.text : '';
       const finding: ToolFinding = {
         tool: 'detekt',
-        ruleId: result.ruleId.replace(/^detekt\./, ''),
+        ruleId,
         file,
         ...decodeIzzySuffix(text),
       };

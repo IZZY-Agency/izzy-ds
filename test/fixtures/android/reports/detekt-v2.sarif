@@ -18,7 +18,7 @@
           "locations": [ { "physicalLocation": { "artifactLocation": { "uri": "app/src/B.kt", "uriBaseId": "%SRCROOT%" }, "region": { "startLine": 3, "startColumn": 1 } } } ]
         },
         {
-          "ruleId": "detekt.style.MagicNumber",
+          "ruleId": "detekt.IzzyDs.DsRawValue",
           "level": "warning",
           "message": { "text": "Outside the repo" },
           "locations": [ { "physicalLocation": { "artifactLocation": { "uri": "../outside/Other.kt", "uriBaseId": "%SRCROOT%" }, "region": { "startLine": 1, "startColumn": 1 } } } ]
