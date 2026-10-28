@@ -5,10 +5,15 @@
 //   RenderConfig fields + element (`''` when absent). Anything else is *source*: rule + file + symbol + the hash of
 //   the normalised snippet (each `''` when absent) + its occurrence index within that group.
 // - Line numbers are never part of an identity, so unrelated edits that move a finding keep its id. The occurrence
-//   index (findings of one group ordered by `(line ?? 0, message)`) keeps repeated identical violations apart.
+//   index keeps repeated identical violations apart. A group is ordered by `line ?? 0`, then `message`, then
+//   `suppression?.marker`, then `suppression?.reason`, then a canonical serialisation of the whole finding, so the
+//   numbering never depends on the order an adapter reported the findings in.
 // - `id` = `sha256(JSON.stringify(tuple))`, where the source tuple is
 //   `['source', rule, file, symbol, snippetHash, occurrence]` and the rendered tuple is
 //   `['rendered', rule, platform, component, state, brand, appearance, direction, textSize, locale, element]`.
+// - A rendered identity has no occurrence index, so only its element tells two findings at one state and config
+//   apart. A rendered finding without an element is still reported (its element is `''`) but can never be
+//   accepted: `withAccepted` refuses it and the file requires a non-empty element. It fails closed.
 //
 // The file is read and written only through Plan 0's contained `readTextSafe` / `writeFileSafe`, and written only
 // after `parseBaseline` accepts the exact text, in one canonical form (entries sorted by id, keys in a fixed order).
@@ -17,8 +22,12 @@ import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../core/safe-fs
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../core/types.js';
 
 export const BASELINE_PATH = '.izzy-ds/baseline.json';
-// '<who decided>: <why>', one line (no newline after the colon either)
-export const REASON = /^[^:\n]*[^:\s][^:\n]*:[ \t]*\S[^\n]*$/;
+// '<who decided>: <why>' on one line. No character anywhere may be a control character or a line separator
+// (U+0000-U+001F, U+007F: the isRepoPath rule, plus U+2028 and U+2029), so a tab is refused too. After that
+// lookahead, the who part is non-colon text with at least one non-space character, then the colon, optional spaces,
+// and a why that starts with a non-space character. Every quantifier is followed by a disjoint class, so the match
+// runs in linear time even on a long hostile reason in the baseline file.
+export const REASON = /^(?![\s\S]*[\u0000-\u001f\u007f\u2028\u2029])\s*[^:\s][^:]*: *\S.*$/;
 
 export type FindingIdentity =
   | { kind: 'source'; rule: string; file: string; symbol: string; snippetHash: string; occurrence: number }
@@ -61,6 +70,22 @@ const isPlatform = (s: Scope): s is Platform => (PLATFORMS as readonly string[])
 
 // Code-unit order, so the result never depends on the host's locale.
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+// JSON with every object's keys sorted, so two findings with equal content always serialise equally.
+const canonicalJson = (value: unknown): string =>
+  JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => compare(a, b)))
+      : v,
+  );
+
+// The occurrence order within a source group (see the header): never the input order.
+const byOccurrence = (a: Finding, b: Finding): number =>
+  (a.line ?? 0) - (b.line ?? 0) ||
+  compare(a.message, b.message) ||
+  compare(a.suppression?.marker ?? '', b.suppression?.marker ?? '') ||
+  compare(a.suppression?.reason ?? '', b.suppression?.reason ?? '') ||
+  compare(canonicalJson(a), canonicalJson(b));
 
 export function normaliseSnippet(s: string): string {
   return s.normalize('NFC').replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
@@ -135,8 +160,8 @@ export function fingerprintAll(findings: readonly Finding[]): Map<Finding, { id:
     else groups.set(key, [{ finding: f, base }]);
   }
   for (const group of groups.values()) {
-    // Array.prototype.sort is stable: findings equal in (line, message) keep their input order.
-    group.sort((a, b) => (a.finding.line ?? 0) - (b.finding.line ?? 0) || compare(a.finding.message, b.finding.message));
+    // Only findings equal in content still tie here; they are interchangeable, so which gets which index is moot.
+    group.sort((a, b) => byOccurrence(a.finding, b.finding));
     group.forEach(({ finding, base }, occurrence) => {
       const identity: FindingIdentity = { ...base, occurrence };
       out.set(finding, { id: idOf(identity), identity });
@@ -195,7 +220,7 @@ const identitySchema = z.discriminatedUnion('kind', [
       textSize: z.enum(['default', 'largest']),
       locale: z.string(),
     }),
-    element: z.string(),
+    element: z.string().min(1, 'a rendered identity needs an element; one without it can never be accepted'),
   }),
 ]);
 
@@ -207,6 +232,15 @@ const entrySchema = z.strictObject({
   message: z.string(),
   reason: z.string().regex(REASON, 'must be "<who decided>: <why>" on one line'),
   added: z.iso.date('must be a YYYY-MM-DD date'),
+}).superRefine((e, ctx) => {
+  // A rendered identity is found only in its platform's rendered stage; pruning trusts scope and stage.
+  if (e.identity.kind !== 'rendered') return;
+  if (e.stage !== 'rendered') {
+    ctx.addIssue({ code: 'custom', path: ['stage'], message: `must be "rendered" for a rendered identity, not "${e.stage}"` });
+  }
+  if (e.scope !== e.identity.platform) {
+    ctx.addIssue({ code: 'custom', path: ['scope'], message: `must be "${e.identity.platform}", the platform of its rendered identity, not "${e.scope}"` });
+  }
 });
 
 const baselineSchema = z.strictObject({
@@ -274,10 +308,23 @@ export function serializeBaseline(b: Baseline): string {
   return `${JSON.stringify({ version: b.version, entries }, null, 2)}\n`;
 }
 
-/** Adds an entry per finding whose id is not yet in `b`; never removes one. Throws for a reason that fails REASON. */
+/**
+ * Adds an entry per finding whose id is not yet in `b`; never removes one. Throws for a reason that fails REASON,
+ * and (field `element`) for a rendered finding without `render.element`: its id would cover every other
+ * element-less finding of that rule at that state and config.
+ */
 export function withAccepted(b: Baseline, findings: readonly FingerprintedFinding[], reason: string, date: string): Baseline {
   if (!REASON.test(reason)) {
     throw new BaselineError('reason', `${JSON.stringify(reason)} must be "<who decided>: <why>" on one line`);
+  }
+  for (const f of findings) {
+    if (f.identity.kind === 'rendered' && (!f.render?.element || f.identity.element === '')) {
+      const { component, state } = f.identity;
+      throw new BaselineError(
+        'element',
+        `${f.rule} at ${component}/${state} names no element, so it can't be accepted: its id would also cover every other element-less ${f.rule} finding there`,
+      );
+    }
   }
   const ids = new Set(b.entries.map((e) => e.id));
   const added: BaselineEntry[] = [];

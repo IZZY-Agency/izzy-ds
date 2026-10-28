@@ -143,6 +143,37 @@ describe('identity', () => {
     expect([occ(noLine), occ(lineOneA), occ(lineOneB)]).toEqual([0, 1, 2]);
   });
 
+  it('twins that differ only by a reasoned suppression get the same ids whatever their input order', () => {
+    const plain = source({ line: 3 });
+    const suppressed = source({ line: 3, suppression: { marker: 'stylelint-disable-next-line', reason: 'legacy brand colour' } });
+    const ab = fingerprintAll([plain, suppressed]);
+    const ba = fingerprintAll([suppressed, plain]);
+    expect(ba.get(plain)).toEqual(ab.get(plain));
+    expect(ba.get(suppressed)).toEqual(ab.get(suppressed));
+    expect(ab.get(plain)?.id).not.toBe(ab.get(suppressed)?.id);
+  });
+
+  it('ties after the message are broken by suppression marker, then reason, then the whole finding, never by input order', () => {
+    const occ = (m: ReturnType<typeof fingerprintAll>, f: Finding) => (m.get(f)?.identity as { occurrence: number }).occurrence;
+    const eslint = source({ line: 3, suppression: { marker: 'eslint-disable-line', reason: 'zzz' } });
+    const stylelint = source({ line: 3, suppression: { marker: 'stylelint-disable-line', reason: 'aaa' } });
+    for (const m of [fingerprintAll([stylelint, eslint]), fingerprintAll([eslint, stylelint])]) {
+      expect([occ(m, eslint), occ(m, stylelint)]).toEqual([0, 1]);
+    }
+    const alpha = source({ line: 3, suppression: { marker: 'eslint-disable-line', reason: 'alpha' } });
+    const beta = source({ line: 3, suppression: { marker: 'eslint-disable-line', reason: 'beta' } });
+    for (const m of [fingerprintAll([beta, alpha]), fingerprintAll([alpha, beta])]) {
+      expect([occ(m, alpha), occ(m, beta)]).toEqual([0, 1]);
+    }
+    // equal in everything above; only the stage differs
+    const asSource = source({ line: 3 });
+    const asSpec = source({ line: 3, stage: 'spec' });
+    const forward = fingerprintAll([asSource, asSpec]);
+    const backward = fingerprintAll([asSpec, asSource]);
+    expect(backward.get(asSource)).toEqual(forward.get(asSource));
+    expect(backward.get(asSpec)).toEqual(forward.get(asSpec));
+  });
+
   it('a Finding object passed twice is counted once, so occurrences stay 0..n-1', () => {
     const first = source({ line: 3 });
     const second = source({ line: 7 });
@@ -160,7 +191,7 @@ describe('identity', () => {
   });
 
   it('normaliseSnippet applies NFC, turns CRLF into LF, collapses whitespace runs and trims', () => {
-    expect(normaliseSnippet('  café \r\n\t  x  ')).toBe('café x');
+    expect(normaliseSnippet('  cafe\u0301 \r\n\t  x  ')).toBe('caf\u00e9 x');
     expect(normaliseSnippet('a\r\nb')).toBe('a b');
     expect(normaliseSnippet('')).toBe('');
   });
@@ -260,9 +291,50 @@ describe('parseBaseline', () => {
 
   it('REASON accepts "<who decided>: <why>" on one line only', () => {
     expect(REASON.test(REASON_OK)).toBe(true);
+    expect(REASON.test('Jane: why: because the brand says so')).toBe(true);
     for (const bad of ['because', ': why', 'Jane:', 'Jane:   ', 'Jane:\nreason', 'Jane: a\nb', 'Ja\nne: a']) {
       expect(REASON.test(bad), bad).toBe(false);
     }
+  });
+
+  it('REASON rejects control characters and line separators anywhere, the isRepoPath rule plus U+2028/U+2029', () => {
+    const bad = [
+      'Jane: ok\r',
+      'Jane: ok\u2028x',
+      'Jane: ok\u2029x',
+      'Jane:\treason',
+      'Jane: a\tb',
+      'Ja\u0000ne: x',
+      'Jane\u001b: x',
+      'Jane: x\u007f',
+    ];
+    for (const r of bad) expect(REASON.test(r), JSON.stringify(r)).toBe(false);
+    expect(rejection(withEntry((e) => (e.reason = 'Jane: ok\r'))).field).toBe('entries.0.reason');
+    expect(rejection(withEntry((e) => (e.reason = 'Jane: ok\u2028x'))).field).toBe('entries.0.reason');
+  });
+
+  it('REASON rejects a 100 000-character reason without a colon in linear time', () => {
+    const start = performance.now();
+    expect(REASON.test('a'.repeat(100_000))).toBe(false);
+    expect(REASON.test(`${' '.repeat(100_000)}a`)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it("a rendered identity needs stage 'rendered' and the scope of its platform", () => {
+    const e = entryOf(rendered());
+    expect(e.scope).toBe('ios');
+    expect(rejection(json({ version: 1, entries: [{ ...e, stage: 'source' }] })).field).toBe('entries.0.stage');
+    expect(rejection(json({ version: 1, entries: [{ ...e, scope: 'web' }] })).field).toBe('entries.0.scope');
+    expect(rejection(json({ version: 1, entries: [{ ...e, scope: 'core' }] })).field).toBe('entries.0.scope');
+    // only rendered identities are tied to a scope and stage
+    const s = entryOf(source());
+    expect(parseBaseline(json({ version: 1, entries: [{ ...s, scope: 'core', stage: 'spec' }] })).entries).toHaveLength(1);
+  });
+
+  it('a rendered identity needs a non-empty element', () => {
+    // its id matches its identity, so the element rule alone refuses it
+    const noElement = entryOf(rendered({}, { element: undefined }));
+    expect(rejection(json({ version: 1, entries: [noElement] })).field).toBe('entries.0.identity.element');
   });
 });
 
@@ -270,6 +342,11 @@ describe('loadBaseline / serializeBaseline / saveBaseline', () => {
   it('loadBaseline on a repo without the file returns { version: 1, entries: [] }', async () => {
     const root = await repo();
     expect(await loadBaseline(root)).toEqual({ version: 1, entries: [] });
+  });
+
+  it('loadBaseline rejects when .izzy-ds is a regular file (ENOTDIR): only a missing file is an empty baseline', async () => {
+    const root = await repo({ '.izzy-ds': 'not a directory\n' });
+    await expect(loadBaseline(root)).rejects.toMatchObject({ code: 'ENOTDIR' });
   });
 
   it('loadBaseline reads and validates the file', async () => {
@@ -365,6 +442,30 @@ describe('withAccepted / pruned', () => {
     expect(parseBaseline(serializeBaseline(out))).toEqual({ version: 1, entries: [...out.entries].sort((x, y) => (x.id < y.id ? -1 : 1)) });
   });
 
+  it('an element-less rendered finding cannot be accepted, so it never covers a later finding with the same rule, state and config', async () => {
+    const first = rendered({}, { element: undefined });
+    const later = rendered({ message: 'another control has no accessibility label' }, { element: undefined });
+    expect(one(later).id).toBe(one(first).id); // accepting `first` would also accept `later`
+    const b: Baseline = { version: 1, entries: [] };
+    for (const f of [first, rendered({}, { element: '' })]) {
+      let caught: unknown;
+      try {
+        withAccepted(b, [fingerprinted(source()), fingerprinted(f)], REASON_OK, DATE);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BaselineError);
+      expect((caught as BaselineError).field).toBe('element');
+    }
+    // nor can it reach the file by hand
+    const root = await repo();
+    await expect(saveBaseline(root, { version: 1, entries: [entryOf(first)] })).rejects.toMatchObject({
+      name: 'BaselineError',
+      field: 'entries.0.identity.element',
+    });
+    await expect(access(path.join(root, BASELINE_PATH))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it("withAccepted with reason 'because' throws BaselineError with field 'reason'", () => {
     const b: Baseline = { version: 1, entries: [] };
     let caught: unknown;
@@ -426,6 +527,25 @@ describe('splitSuppressions', () => {
     // the input units are not changed
     expect(input[0]?.outcome).toBe('fail');
     expect(input[0]?.findings).toEqual([reasoned]);
+  });
+
+  it('a unit with one reasoned suppression and one plain finding stays fail and keeps only the plain one', () => {
+    const reasoned = source({ suppression: { marker: 'stylelint-disable-next-line', reason: 'legacy brand colour' } });
+    const plain = source({ line: 9 });
+    const { results, suppressed } = splitSuppressions([unit('web:source:src/button.css', [reasoned, plain])]);
+    expect(results[0]?.outcome).toBe('fail');
+    expect(results[0]?.findings).toHaveLength(1);
+    expect(results[0]?.findings[0]).toBe(plain);
+    expect(suppressed).toEqual([reasoned]);
+    expect(suppressed[0]).toBe(reasoned);
+  });
+
+  it('an error unit holding a reasoned finding stays error', () => {
+    const reasoned = source({ suppression: { marker: 'stylelint-disable-next-line', reason: 'legacy brand colour' } });
+    const { results, suppressed } = splitSuppressions([unit('web:source:src/button.css', [reasoned], 'error')]);
+    expect(results[0]?.outcome).toBe('error');
+    expect(results[0]?.findings).toEqual([]);
+    expect(suppressed[0]).toBe(reasoned);
   });
 
   it('a unit that had no findings, or one that is not a fail, keeps its outcome', () => {
