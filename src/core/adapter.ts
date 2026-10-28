@@ -1,0 +1,38 @@
+import type { ZodType } from 'zod';
+import type { Config } from './config.js';
+import type { Registry } from './registry.js';
+import type { CheckScope, InstallContext, PlanStep, PlatformTokenOutput, ScanSection, Spec } from './seams.js';
+import type { CheckUnitResult, Platform, Tier } from './types.js';
+
+// One-way: seams.ts never imports adapter.ts.
+export interface AdapterContext<O> {
+  root: string;
+  config: Config;
+  options: O;
+  registry: Registry;
+  specs: Spec[];
+  tier: Tier;
+  scope: CheckScope;
+}
+
+export interface Adapter<O = unknown> {
+  platform: Platform;
+  optionsSchema: ZodType<O>; // validates platforms.<p>.options (per-app settings)
+  outputOptionsSchema: ZodType<unknown>; // validates outputOptions.<p> (token-generation settings, read in a home)
+  // host OSes where its source/rendered stages can run (e.g. ['darwin'] for iOS);
+  // elsewhere runCheck reports its units as not-run with requires 'ci-environment'
+  hosts?: NodeJS.Platform[];
+  tokenOutput: PlatformTokenOutput;
+  detect(root: string): Promise<boolean>; // read-only
+  toolVersions(root: string): Promise<Record<string, string | null>>; // a key for EVERY tool it drives; null = not installed
+  run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
+  tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
+  dependencies(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]> | null>; // file -> import closure; null = can't resolve (spec §7.1)
+  scan(root: string): Promise<ScanSection>; // read-only, for `adopt`
+  installSteps(ctx: InstallContext): Promise<PlanStep[]>;
+}
+
+// Identity helper for type inference.
+export function defineAdapter<O>(a: Adapter<O>): Adapter<O> {
+  return a;
+}
