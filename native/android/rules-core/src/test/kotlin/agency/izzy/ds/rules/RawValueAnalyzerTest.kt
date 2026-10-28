@@ -204,17 +204,79 @@ class RawValueAnalyzerTest {
             val d = other.Color.Red.copy(0.5f)
             val e = DsSpace.inlineMd.copy(0.5f)
             val f = MaterialTheme.typography.bodyMedium.copy(0.5f)
-            fun g(tint: Color) = tint.copy(0.5f)
-            val shade = DsColor.textMuted
-            fun h(shade: Color) = shade.copy(0.5f)
+            fun g(position: Offset) = position.copy(4f)
+            val mixed = DsColor.textMuted
+            fun h(mixed: Offset) = mixed.copy(4f)
             val p = q
             val q = p
             val r = p.copy(0.5f)
-            val s by animateColorAsState(DsColor.textMuted)
-            val t = s.copy(0.5f)
+            fun s(level: State<Float>) = level.value.copy(0.5f)
+            val t by animateFloatAsState(1f)
+            val u = t.copy(0.5f)
+            fun v(anything: Any) = anything.copy(0.5f)
         """.trimIndent()
 
         assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags positional copy channels on typed colour declarations`() {
+        // test input
+        val code = """
+            fun a(tint: Color) = tint.copy(0.5f)
+            fun b(tintOrNull: androidx.compose.ui.graphics.Color?) = tintOrNull?.copy(0.5f)
+            fun c(state: State<Color>) = state.value.copy(0.5f)
+            val brand: Color = brandColor()
+            val d = brand.copy(0.5f)
+            val animated by animateColorAsState(DsColor.textMuted)
+            val e = animated.copy(0.5f)
+            val read = animateColorAsState(DsColor.textMuted).value
+            val f = read.copy(0.5f)
+            val g = animateColorAsState(DsColor.textMuted).value.copy(0.5f)
+            val holder = animateColorAsState(DsColor.textMuted)
+            val h = holder.value.copy(0.5f)
+        """.trimIndent()
+
+        assertEquals(List(8) { "0.5f" }, flagged(code))
+    }
+
+    @Test
+    fun `allows constructors that build a zero value`() {
+        // test input
+        val code = """
+            val a = Dp(0f)
+            val b = Dp(0)
+            val c = Dp(value = 0.0f)
+            val d = TextUnit(0f, TextUnitType.Sp)
+            val e = TextUnit(type = TextUnitType.Em, value = 0f)
+            val f = Color(0)
+            val g = Color(0x00000000)
+            val h = Color(0f, 0f, 0f, 0f)
+            val i = Color(red = 0f, green = 0f, blue = 0f, alpha = 0f)
+            val j = androidx.compose.ui.graphics.Color(0L)
+            val k = CubicBezierEasing(0f, 0f, 0f, 0f)
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags constructors that build a non-zero value`() {
+        // test input
+        val code = """
+            val a = Dp(13f)
+            val b = Dp(gap)
+            val c = Color(0f, 0f, 0f)
+            val d = Color(red = 0, green = 0, blue = 0)
+            val e = Color(0f, 0f, 0f, level)
+            val f = TextStyle()
+        """.trimIndent()
+
+        assertEquals(
+            listOf("Dp(13f)", "Dp(gap)", "Color(0f, 0f, 0f)", "Color(red = 0, green = 0, blue = 0)",
+                "Color(0f, 0f, 0f, level)", "TextStyle()"),
+            flagged(code),
+        )
     }
 
     @Test

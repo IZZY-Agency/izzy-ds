@@ -7,10 +7,25 @@ package agency.izzy.ds.rules
 /** Unit extension properties that turn a number into a design value: `13.dp`, `14.sp`, `1.5.em`. */
 val RAW_UNIT_PROPERTIES = setOf("dp", "sp", "em")
 
-/** Constructors that build a design value from raw parts. */
+/** Constructors that build a design value from raw parts. One that builds a zero value is neutral: `Dp(0f)`. */
 val RAW_VALUE_CONSTRUCTORS = setOf(
     "Dp", "TextUnit", "Color", "FontWeight", "FontFamily", "TextStyle", "SpanStyle", "CubicBezierEasing",
 )
+
+/**
+ * Constructor parameters that carry no amount, as (position, name), so a zero construction may set them to anything:
+ * `TextUnit(0f, TextUnitType.Sp)`, `Color(0f, 0f, 0f, 0f, ColorSpaces.Srgb)`.
+ */
+val CONSTRUCTOR_UNIT_PARAMETERS = mapOf(
+    "TextUnit" to listOf(1 to "type"),
+    "Color" to listOf(4 to "colorSpace"),
+)
+
+/**
+ * A parameter, as (position, name), that a several-argument construction must set to be zero. `Color(r, g, b)`
+ * defaults `alpha` to opaque, so `Color(0f, 0f, 0f)` is black; `Color(0f, 0f, 0f, 0f)` and `Color(0)` are zero.
+ */
+val CONSTRUCTOR_ZERO_REQUIRES = mapOf("Color" to (3 to "alpha"))
 
 /** Owners of named design values (`Color.Red`, `FontWeight.Bold`), each with the members that stay neutral. */
 val NAMED_VALUE_OWNERS = mapOf(
@@ -59,3 +74,17 @@ val COLOR_SOURCE_PREFIXES = listOf("MaterialTheme.colorScheme.")
 
 /** Dotted names that are colour sources by themselves. */
 val COLOR_SOURCE_NAMES = setOf("LocalContentColor.current")
+
+/** Declared types that make a parameter or property a colour source: `tint: Color`, `tint: Color?`. */
+val COLOR_TYPE_NAMES = setOf("Color", "androidx.compose.ui.graphics.Color")
+
+/** State holders whose `.value` is their type argument: `state: State<Color>` makes `state.value` a colour. */
+val STATE_TYPE_NAMES = setOf(
+    "State", "MutableState", "androidx.compose.runtime.State", "androidx.compose.runtime.MutableState",
+)
+
+/** Calls that return a `State<Color>`: `val c by animateColorAsState(…)`, `animateColorAsState(…).value`. */
+val COLOR_STATE_FACTORIES = setOf("animateColorAsState")
+
+/** The member that reads a state holder. */
+const val STATE_VALUE = "value"

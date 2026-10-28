@@ -1417,7 +1417,7 @@ git commit -m "feat(android): add install steps, the trusted-executables resolve
 
 **Files:**
 - Create: `native/android/{settings.gradle.kts,build.gradle.kts,gradle.properties,gradle/libs.versions.toml}`, plus the wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`)
-- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ParseHealthAnalyzer.kt}`
+- Create: `native/android/rules-core/src/main/kotlin/agency/izzy/ds/rules/{Violation.kt,Vocabulary.kt,Messages.kt,RawValueAnalyzer.kt,ColorSources.kt,ParseHealthAnalyzer.kt}`
 - Create: `native/android/rules-core/psi-embeddable/agency/izzy/ds/rules/psi/Psi.kt`
 - Create: `native/android/detekt-v1/build.gradle.kts`, `native/android/detekt-v1/src/test/kotlin/agency/izzy/ds/rules/TestPsi.kt`
 - Test: `native/android/rules-core/src/test/kotlin/agency/izzy/ds/rules/{RawValueAnalyzerTest.kt,ParseHealthAnalyzerTest.kt,MessagesTest.kt}`, `test/native/rules-core-boundary.test.ts`
@@ -1454,10 +1454,13 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
 - Dependency verification: `native/android/gradle/verification-metadata.xml` pins the sha256 of every dependency and plugin (`mavenCentral()` is the only repository), and Gradle fails on any unlisted or changed artifact. Any task that adds or bumps a dependency (Tasks 13–16) regenerates it with `native/android/gradlew -p native/android --write-verification-metadata sha256 help build` and commits it.
 
 **`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`) and never in the package directive or imports (rulings from Task 12's review are folded in):
-- **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
+- **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, constructors, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
 - `.dp`, `.sp` and `.em` on any receiver except a zero literal.
-- The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`).
-  - A constructor call is a construction, not a literal, so it is flagged whatever its arguments, `Dp(0f)` included; write `0.dp`.
+- The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`), unless they build a zero value.
+  - A construction is zero when it has at least one argument and every amount argument is a zero literal. `TextUnit`'s `type` and `Color`'s `colorSpace` carry no amount and may be anything.
+  - A `Color` with several arguments must also set `alpha`, because the channel forms default it to opaque.
+  - So `Dp(0f)`, `Dp(0)`, `TextUnit(0f, TextUnitType.Sp)`, `Color(0)`, `Color(0x00000000)` and `Color(0f, 0f, 0f, 0f)` pass.
+  - `Dp(13f)`, `Dp(gap)`, `Color(0f, 0f, 0f)` (opaque black), `Color(0f, 0f, 0f, level)` and `TextStyle()` stay flagged.
 - `Color.hsv(…)` and `Color.hsl(…)`, which are raw colours.
 - `Color.<Named>` except `Transparent`/`Unspecified`, plus `FontWeight.<Named>` and `FontFamily.<Named>`.
   - The owner may be written bare or fully qualified in its own package: `androidx.compose.ui.graphics.Color`, `androidx.compose.ui.text.font.FontWeight`/`FontFamily`. An owner under any other qualifier (`other.Color.Red`) isn't one.
@@ -1470,9 +1473,13 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
     - a `Ds…Color.*` token (`DsColor.textDefault`, `DsBrandColor.accent`);
     - `MaterialTheme.colorScheme.*`;
     - `LocalContentColor.current`;
-    - a name whose every same-file declaration is a non-delegated property initialised with one of these (cycle-safe).
+    - `<state>.value` of a `State<Color>`: `animateColorAsState(…).value`, or a name declared `: State<Color>`/`MutableState<Color>` or initialised with `animateColorAsState(…)`;
+    - a name whose every same-file declaration (cycle-safe) is one of:
+      - a parameter or property declared `: Color`, including `Color?` and `androidx.compose.ui.graphics.Color`;
+      - a property delegated `by animateColorAsState(…)`;
+      - a property initialised with one of these sources.
 
-    Anything else isn't flagged: `Offset.copy(4f)`, a parameter `tint: Color`, or a `val … by animateColorAsState(…)`.
+    So `fun A(tint: Color) { tint.copy(0.5f) }` is flagged. Anything else isn't, for example `Offset.copy(4f)`, an `offset: Offset` parameter's `offset.copy(4f)`, or a name that also has a non-colour declaration in the file.
   - A token or runtime value passes: `copy(DsAlpha.disabled)`, `copy(alpha = DsAlpha.disabled)`.
 
 - [ ] **Step 1: Write the failing tests** (snippets are `// test input`; `analyze` returns each violation's `element.text`)

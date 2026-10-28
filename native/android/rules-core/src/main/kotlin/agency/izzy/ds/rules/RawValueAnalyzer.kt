@@ -15,7 +15,6 @@ import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtPrefixExpression
-import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtValueArgument
@@ -31,7 +30,7 @@ object RawValueAnalyzer {
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))
         }
-        val declarations by lazy { namedDeclarations(file) }
+        val colors by lazy { ColorSources(namedDeclarations(file)) }
 
         file.accept(object : CodeVisitor() {
             override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
@@ -42,14 +41,16 @@ object RawValueAnalyzer {
             override fun visitCallExpression(expression: KtCallExpression) {
                 val name = calleeName(expression)
                 when {
-                    name in RAW_VALUE_CONSTRUCTORS -> flag(expression)
+                    name != null && name in RAW_VALUE_CONSTRUCTORS -> {
+                        if (!isZeroConstruction(expression, name)) flag(expression)
+                    }
                     name in LITERAL_ARGUMENT_CALLS -> expression.valueArguments
                         .mapNotNull { it.getArgumentExpression() }
                         .filter(::isRawNumber)
                         .forEach(::flag)
                     name == "copy" && isMemberCall(expression) -> {
                         val receiver = (expression.parent as KtQualifiedExpression).receiverExpression
-                        val colorReceiver by lazy { isColorSource(receiver, declarations, emptySet()) }
+                        val colorReceiver by lazy { colors.isColor(receiver) }
                         expression.valueArguments
                             .filterIndexed { index, argument ->
                                 val parameter = argument.getArgumentName()?.asName?.asString()
@@ -98,49 +99,24 @@ object RawValueAnalyzer {
     }
 
     /**
-     * The owner a receiver names (`Color`), written bare or fully qualified, optionally followed by `.Companion`;
-     * null for anything else, such as `other.Color`.
+     * True when a raw-value constructor call builds a zero value, which is neutral: `Dp(0f)`, `TextUnit(0f, …)`,
+     * `Color(0)`, `Color(0f, 0f, 0f, 0f)`. Every amount argument must be a zero literal ([CONSTRUCTOR_UNIT_PARAMETERS]
+     * carry none), and [CONSTRUCTOR_ZERO_REQUIRES] must be set when there are several arguments.
      */
-    private fun valueOwner(receiver: KtExpression): String? {
-        val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
-        val owner = name.substringAfterLast('.')
-        if (owner !in NAMED_VALUE_OWNERS) return null
-        return owner.takeIf { name == owner || name == "${VALUE_OWNER_PACKAGES[owner]}.$owner" }
+    private fun isZeroConstruction(call: KtCallExpression, constructor: String): Boolean {
+        val arguments = call.valueArguments
+        val units = CONSTRUCTOR_UNIT_PARAMETERS[constructor].orEmpty()
+        val amounts = arguments.filterIndexed { index, argument -> units.none { isParameter(index, argument, it) } }
+        if (amounts.isEmpty() || !amounts.all { isZeroLiteral(it.getArgumentExpression()) }) return false
+        val required = CONSTRUCTOR_ZERO_REQUIRES[constructor] ?: return true
+        return arguments.size == 1 ||
+            arguments.withIndex().any { (index, argument) -> isParameter(index, argument, required) }
     }
 
-    /**
-     * True when [expression] is syntactically a colour: a `Color(…)` constructor or `Color.*` member (bare, through
-     * `Companion` or fully qualified), a `Ds…Color.*` token, `MaterialTheme.colorScheme.*`,
-     * `LocalContentColor.current`, or a name whose every same-file declaration is a property initialised with one of
-     * these (cycle-safe).
-     */
-    private fun isColorSource(
-        expression: KtExpression?,
-        declarations: Map<String, List<KtNamedDeclaration>>,
-        visited: Set<String>,
-    ): Boolean {
-        when (expression) {
-            is KtCallExpression -> return calleeName(expression) == COLOR_OWNER
-            is KtNameReferenceExpression -> {
-                val name = expression.getReferencedName()
-                val found = declarations[name].orEmpty()
-                return name !in visited && found.isNotEmpty() && found.all {
-                    it is KtProperty && !it.hasDelegate() && isColorSource(it.initializer, declarations, visited + name)
-                }
-            }
-            is KtDotQualifiedExpression -> {
-                val selector = expression.selectorExpression
-                if (selector is KtCallExpression && calleeName(selector) == COLOR_OWNER) {
-                    return qualifiedName(expression.receiverExpression) == VALUE_OWNER_PACKAGES[COLOR_OWNER]
-                }
-                if (valueOwner(expression.receiverExpression) == COLOR_OWNER) return true
-                val name = qualifiedName(expression) ?: return false
-                return COLOR_TOKEN_OWNER.matches(name.substringBefore('.')) ||
-                    COLOR_SOURCE_PREFIXES.any { name.startsWith(it) } ||
-                    name in COLOR_SOURCE_NAMES
-            }
-            else -> return false
-        }
+    /** True when [argument], at [index], sets [parameter] (position, name): by its name, or by position if unnamed. */
+    private fun isParameter(index: Int, argument: KtValueArgument, parameter: Pair<Int, String>): Boolean {
+        val name = argument.getArgumentName()?.asName?.asString()
+        return if (name != null) name == parameter.second else index == parameter.first
     }
 
     /** Every named declaration in [file], by name, for resolving a receiver by its same-file declarations. */
@@ -196,6 +172,17 @@ internal fun qualifiedName(expression: KtExpression?): String? = when (expressio
         if (selector == null || receiver == null) null else "$receiver.${selector.getReferencedName()}"
     }
     else -> null
+}
+
+/**
+ * The owner a receiver names (`Color`), written bare or fully qualified, optionally followed by `.Companion`;
+ * null for anything else, such as `other.Color`.
+ */
+internal fun valueOwner(receiver: KtExpression?): String? {
+    val name = qualifiedName(receiver)?.removeSuffix(".$COMPANION") ?: return null
+    val owner = name.substringAfterLast('.')
+    if (owner !in NAMED_VALUE_OWNERS) return null
+    return owner.takeIf { name == owner || name == "${VALUE_OWNER_PACKAGES[owner]}.$owner" }
 }
 
 /** True when [call] is the selector of a qualified expression: `c.copy(…)`, not a bare `copy(…)`. */
