@@ -65,6 +65,7 @@ describe('rendered-result cache', () => {
     const cases: string[] = [
       '{not json',
       '',
+      JSON.stringify(good).slice(0, 40), // a real entry cut off mid-way
       JSON.stringify({ ...good, key: 'other' }),
       JSON.stringify({ ...good, version: 2 }),
       JSON.stringify({ ...good, results: [{ unit: 'x' }] }),

@@ -60,6 +60,7 @@ const unitResult = z
 const entry = z.object({ version: z.literal(1), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
 
 /** A deep copy of JSON-shaped data into null-prototype objects, or null when any object has a forbidden key. */
+const REFUSED = Symbol('refused');
 function plain(value: unknown): unknown {
   if (Array.isArray(value)) {
     const out: unknown[] = [];
@@ -82,7 +83,6 @@ function plain(value: unknown): unknown {
   }
   return value;
 }
-const REFUSED = Symbol('refused');
 
 /** `subject` is a component name, or '@platform' for the platform-wide rendered work. */
 export function cacheKey(platform: Platform, subject: string, tier: Tier): string {
