@@ -30,6 +30,13 @@ const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 
   'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'];
 const WRITE_APIS = [...WRITE_BASE.flatMap((n) => [n, `${n}Sync`]), 'WriteStream'];
 const isWrite = (name: string) => WRITE_APIS.includes(name);
+// The only fs members code outside WRITE_ALLOWLIST may take: a named import, a destructured key or `<fs>.<name>`.
+// Anything else fails, writes or not (`fs.valueOf()`, `mkdtempDisposable`, a write API added in a later Node).
+// `realpathSync.native` is a member of realpathSync. WRITE_APIS only words the failure.
+const READ_APIS = ['readFile', 'readFileSync', 'readdir', 'readdirSync', 'stat', 'statSync', 'lstat', 'lstatSync',
+  'realpath', 'realpathSync', 'existsSync', 'access', 'accessSync', 'opendir', 'opendirSync', 'createReadStream',
+  'constants', 'promises', 'Dirent', 'Stats'];
+const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${isWrite(name) ? ': it writes' : ''}`;
 // The write scan reads the syntax tree (rolldown's oxc parser, ESTree output), so comments, strings and template
 // literals can neither hide an fs use nor fake one. Whitelist semantics:
 // - fs bindings are the namespace, default, `promises` and `default` imports of an fs module, `import x =
@@ -54,6 +61,7 @@ const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const MODULE_MODULES = ['module', 'node:module'];
 const PROCESS_MODULES = ['process', 'node:process'];
 const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
+const fsMemberOk = (name: string) => READ_APIS.includes(name) || FS_HOLDERS.includes(name);
 type Lang = 'js' | 'jsx' | 'ts' | 'tsx';
 type Node = { type: string; [key: string]: any };
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as Node).type === 'string';
@@ -189,24 +197,36 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
     }
   }
 
-  // A pattern judged like named imports: no write API as a key at any depth, and no computed key.
-  const patternOk = (p: Node): boolean =>
-    p.properties.every((prop: Node) => {
-      if (prop.type === 'RestElement') return true;
-      if (prop.computed || isWrite(nameOf(prop.key))) return false;
+  // Why a destructuring of an fs module fails, judged like named imports: every key taken from the module (and from
+  // `promises`/`default` in it, at any depth) must be in READ_APIS, and no key may be computed. null when it passes.
+  const patternFault = (p: Node): string | null => {
+    for (const prop of p.properties) {
+      if (prop.type === 'RestElement') continue;
+      if (prop.computed) return 'a computed key destructured from an fs module';
+      const key = nameOf(prop.key);
+      if (!fsMemberOk(key)) return notRead(key);
       const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-      return target.type === 'Identifier' || (target.type === 'ObjectPattern' && patternOk(target));
-    });
-  // Where a value that holds an fs module may appear: `<value>.<non-write name>`, or as a declaration's value.
-  const usedSafely = (n: Node): boolean => {
+      if (target.type === 'ObjectPattern') {
+        const inner = FS_HOLDERS.includes(key) ? patternFault(target) : null; // under `constants`, any key
+        if (inner) return inner;
+      } else if (target.type !== 'Identifier') return 'an fs member destructured into something other than a name';
+    }
+    return null;
+  };
+  // Why a value that holds an fs module fails where it sits, or null: it may appear only as `<value>.<READ_APIS
+  // name>` or as a declaration's value (a load, or a destructuring judged like named imports).
+  const usageFault = (n: Node): string | null => {
     const at = placeOf(n);
-    if (at?.key === 'object' && at.parent.type === 'MemberExpression')
-      return !at.parent.computed && !isWrite(at.parent.property.name);
+    if (at?.key === 'object' && at.parent.type === 'MemberExpression') {
+      if (at.parent.computed) return 'a computed member of an fs module';
+      return fsMemberOk(at.parent.property.name) ? null : notRead(at.parent.property.name);
+    }
     if (at?.key === 'init' && at.parent.type === 'VariableDeclarator') {
       const { id } = at.parent;
-      return id.type === 'Identifier' ? isFsLoad(n) : id.type === 'ObjectPattern' && patternOk(id);
+      if (id.type === 'Identifier') return isFsLoad(n) ? null : 'an fs module assigned to another name';
+      if (id.type === 'ObjectPattern') return patternFault(id);
     }
-    return false;
+    return "an fs module used where the scan can't follow it (passed on, assigned, spread, returned or exported)";
   };
   // Where a loader may appear: as the callee of a call (whose specifier the call check proves literal; createRequire
   // itself takes any argument), and a createRequire result also as the value of a declaration (`const req = …`).
@@ -237,12 +257,13 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   };
 
   for (const n of all) {
-    if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source) && n.specifiers.some((s: Node) =>
-      s.type === 'ImportSpecifier' && s.importKind !== 'type' && isWrite(nameOf(s.imported))))
-      return fail(n, 'imports a write API of node:fs');
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source)) {
+      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !fsMemberOk(nameOf(s.imported)));
+      if (bad) return fail(bad, notRead(nameOf(bad.imported)));
+    }
     // re-exporting a write API, or an fs module whole
     if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined) &&
-      n.specifiers.some((s: Node) => s.exportKind !== 'type' && (isWrite(nameOf(s.local)) || FS_HOLDERS.includes(nameOf(s.local)))))
+      n.specifiers.some((s: Node) => s.exportKind !== 'type' && (!READ_APIS.includes(nameOf(s.local)) || FS_HOLDERS.includes(nameOf(s.local)))))
       return fail(n, 're-exports a write API or an fs module');
     if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source))
       return fail(n, 're-exports an fs module whole');
@@ -278,7 +299,8 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
     const holder = n.type === 'Identifier' ? fsBindings.has(n.name) && isReference(n)
       : n.type === 'CallExpression' ? isFsLoad(n)
         : n.type === 'MemberExpression' && holdsFs(n);
-    if (holder && !usedSafely(n)) return fail(n, 'an fs module used where the scan cannot follow it, or a write API reached through it');
+    const fault = holder ? usageFault(n) : null;
+    if (fault) return fail(n, fault);
   }
   return null;
 }
@@ -510,6 +532,13 @@ describe('repo hygiene', () => {
       "global.process.getBuiltinModule('node:fs').rmSync(a);",
       "globalThis['process'].getBuiltinModule('node:fs').rmSync(a);",
       "const g = globalThis;\ng.process.getBuiltinModule('node:fs').rmSync(a);",
+      // S1: only READ_APIS: a member that isn't a write can still reach fs, and new write exports appear
+      "import fs from 'node:fs';\nfs.valueOf();",
+      "import { FileWriteStream } from 'node:fs';",
+      "import { mkdtempDisposable } from 'node:fs/promises';",
+      "import fs from 'node:fs';\nfs.mkdtempDisposableSync(p);",
+      "const { watch } = require('node:fs');",
+      "import fs from 'node:fs';\nconst { promises: { glob } } = fs;",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -558,6 +587,10 @@ describe('repo hygiene', () => {
       // `process.<identifier>`, also through an import of node:process
       "process.env.CI;\nprocess.exitCode = 2;\nprocess.stderr.write('x');\nprocess.getBuiltinModule?.('node:path');",
       "import proc from 'node:process';\nproc.argv;",
+      // every READ_APIS name, and realpathSync.native
+      "import { readFile, readFileSync, readdir, readdirSync, stat, statSync, lstat, lstatSync, realpath, realpathSync, existsSync, " +
+        "access, accessSync, opendir, opendirSync, createReadStream, constants, promises, Dirent, Stats } from 'node:fs';",
+      "import fs from 'node:fs';\nfs.realpathSync.native(p);\nfs.constants.R_OK;\nfs.promises.opendir(p);",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
@@ -576,6 +609,10 @@ describe('repo hygiene', () => {
     ];
     for (const src of [...yes, ...dynamic]) expect(importsWriteApi(src), src).toBe(true);
     for (const src of no) expect(importsWriteApi(src), src).toBe(false);
+    // the reason names the API and the list
+    expect(scanWrites("import { mkdtempDisposable } from 'node:fs/promises';")).toBe(
+      "line 1: `mkdtempDisposable` from node:fs isn't in READ_APIS");
+    expect(scanWrites("import fs from 'node:fs';\nfs.rmSync(a);")).toBe("line 2: `rmSync` from node:fs isn't in READ_APIS: it writes");
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
