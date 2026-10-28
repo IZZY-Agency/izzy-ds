@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -89,6 +89,23 @@ describe('on disk', () => {
     await put('dist/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
     await put('.git/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
     expect(await findWebPackageDirs(root)).toEqual(['.', 'apps/web']);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'findWebPackageDirs skips a subdirectory it cannot read', async () => {
+      await put('package.json', JSON.stringify({ dependencies: { astro: '7.0.0' } }));
+      await put('apps/web/package.json', JSON.stringify({ devDependencies: { react: '19.0.0' } }));
+      await put('locked/x/package.json', JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+      await chmod(path.join(root, 'locked'), 0o000);
+      try {
+        expect(await findWebPackageDirs(root)).toEqual(['.', 'apps/web']);
+      } finally {
+        await chmod(path.join(root, 'locked'), 0o755);
+      }
+    });
+
+  it('findWebPackageDirs rethrows other readdir errors', async () => {
+    await expect(findWebPackageDirs(path.join(root, 'missing'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('readWebProject reads the package in packageDir', async () => {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ProjectTraits } from '../../../src/adapters/web/project.js';
+import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
   binOf, importFromProject, installedVersion, requiredTools, resolveFromProject, ToolMissingError, webToolVersions,
   type ToolNeeds,
@@ -92,7 +92,9 @@ describe('webToolVersions', () => {
     const v = await webToolVersions(repoRoot, lookup);
     expect(v.impeccable).toBeNull();
     expect(v.stylelint).toBe('1.0.0');
-    expect(Object.keys(v)).toEqual(expect.arrayContaining(['stylelint', 'stylelint-declaration-strict-value', 'impeccable']));
+    // No .izzy-ds/config.json at the repo root, so packageDir is '.' and no need is on.
+    const expected = requiredTools(await readWebProject(repoRoot, '.'), none);
+    expect(Object.keys(v).sort()).toEqual([...expected].sort());
     expect(Object.hasOwn(v, 'impeccable')).toBe(true);
   });
 });

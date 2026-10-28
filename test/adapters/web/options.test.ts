@@ -64,6 +64,12 @@ describe('webOptionsSchema', () => {
     expect(issuesOf(webOptionsSchema, { rendered: rendered({ gallery: g, serve: null, baseUrl: null }) })).toEqual([]);
   });
 
+  it('rejects a baseUrl under a storybook gallery, naming the field', () => {
+    const g = { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' };
+    const issues = issuesOf(webOptionsSchema, { rendered: rendered({ gallery: g, serve: null, baseUrl: 'http://localhost:6006' }) });
+    expect(issues.some((i) => i.startsWith('rendered.baseUrl'))).toBe(true);
+  });
+
   it('rejects a storybook directory with .., naming the field', () => {
     const g = { kind: 'storybook', configDir: '../.storybook', staticDir: 'storybook-static' };
     const issues = issuesOf(webOptionsSchema, { rendered: rendered({ gallery: g, serve: null, baseUrl: null }) });

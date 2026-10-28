@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { expandRepoGlobs } from '../../core/glob.js';
 import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
-import { installedVersion } from './tools.js';
+import { installedVersion } from './packages.js';
 
 export type WebFramework = 'astro' | 'react' | 'preact' | 'solid' | 'vue' | 'svelte';
 export interface PackageJson {
@@ -94,7 +94,14 @@ export async function findWebPackageDirs(root: string): Promise<string[]> {
     }
     if (pkg !== null && classifyProject(pkg, {}).frameworks.length > 0) found.push(rel);
     if (depth === 2) return;
-    const entries = await readdir(abs, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await readdir(abs, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (depth > 0 && (code === 'EACCES' || code === 'EPERM')) return; // unreadable subdirectory: skip, as expandRepoGlobs does
+      throw err;
+    }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue; // a symlink is not a directory here
       await visit(rel === '.' ? e.name : `${rel}/${e.name}`, depth + 1);

@@ -50,7 +50,12 @@ const rendered = z
     routes: z.array(z.string()).default([]),
   })
   .superRefine((r, ctx) => {
-    if (r.gallery.kind !== 'states-route') return;
+    if (r.gallery.kind === 'storybook') {
+      if (r.baseUrl !== null) {
+        ctx.addIssue({ code: 'custom', path: ['baseUrl'], message: 'must be null for a storybook gallery: the static server picks a port' });
+      }
+      return;
+    }
     if (r.serve === null || r.serve.length === 0) {
       ctx.addIssue({ code: 'custom', path: ['serve'], message: 'is required for a states-route gallery: give the argv that serves the app' });
     }
