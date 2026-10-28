@@ -149,12 +149,12 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - Copy comes only from izzy.agency commit `b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7`:
   - `src/i18n/{en,fr}.json` and `src/content/services/{en,fr}.json`;
   - the `EN`/`FR` labels in `src/components/LangSwitcher.astro`.
-- **Claude's calls, pending IZZY's confirmation:**
-  - The services list shows **all 16** services, including 004 "n8n AI Automation" and 005 "AI Visibility Audit". The no-third-parties rule is about client names, and naming tools IZZY works with is factual.
+- **Confirmed by IZZY on 2026-10-28:**
+  - The services list shows a curated **12** services, not all 16, in site order and with the site's own numbers (001 `ai-training`, 002 `agent-readiness-audit`, 003 `ai-security`, 004 `automatisation-ia-n8n`, 005 `ai-visibility-audit`, 006 `ai-integration`, 007 `product-engineering`, 008 `rescue-scale`, 009 `product-design`, 012 `fractional-cto`, 014 `branding`, 016 `long-term-support`). Left out: 010 `platform-infra`, 011 `web3`, 013 `due-diligence`, 015 `content-strategy`. It includes 004 "n8n AI Automation" and 005 "AI Visibility Audit". The no-third-parties rule is about client names, and naming tools IZZY works with is factual.
   - Case studies, testimonials and the client ticker (`caseStudies.*`, `testimonials.*`, `ticker.*`) are never used, because they name clients.
-  - The CTA "Book a Scoping Call" (`hero.ctaPrimary`) opens the contact page, not the booking calendar: EN `https://izzy.agency/en/contact/`, FR `https://izzy.agency/fr/contactez-nous/` (both verified 200 by the coordinator).
+  - The CTA "Book a Scoping Call" (`hero.ctaPrimary`) opens the contact page, not the booking calendar (confirmed): EN `https://izzy.agency/en/contact/`, FR `https://izzy.agency/fr/contactez-nous/` (both verified 200 by the coordinator).
   - The empty state uses the site's real 404 copy.
-  - If impeccable's `overused-font` fires on Android, record exactly one baseline acceptance, with reason `Claude (pending IZZY confirmation): Space Grotesk is IZZY's brand typeface`. Android keeps the brand fonts through the Material 3 type scale.
+  - If impeccable's `overused-font` fires on Android, record exactly one baseline acceptance, with reason `IZZY (2026-10-28): Space Grotesk is IZZY's brand typeface`. Android keeps the brand fonts through the Material 3 type scale.
 - Test inputs that aren't real copy live only in test code, with a `// test input` comment.
 - Fonts are OFL-1.1, not IZZY brand assets. The example uses the shared files Plan 4 creates in `examples/izzy/fonts/`: Space Grotesk and JetBrains Mono variable TTFs and their OFL texts, from google/fonts at `e7db6ca603fd4862010383ff17ffd6cc4ffac1c0`, each pinned by SHA-256 in `examples/izzy/fonts/fonts.lock.json`. Android's resource naming needs lowercase file names, so Task 18 copies the two TTFs into `res/font/` after checking each against the lock. It downloads nothing, and it keeps no second OFL copy.
 
@@ -1901,7 +1901,7 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
 | `cta_book_scoping_call` | `hero.ctaPrimary` ("Book a Scoping Call" / "Réserver un appel de cadrage") |
 | `service_<en slug, '-'→'_'>_title` / `_subtitle` | `title` / `subtitle` |
 
-- **Services:** all 16, in site order, from `ai-training` (001) to `long-term-support` (016). This is Claude's call, pending IZZY's confirmation.
+- **Services:** the curated 12 (IZZY, 2026-10-28), in site order, from `ai-training` (001) to `long-term-support` (016): 001 `ai-training`, 002 `agent-readiness-audit`, 003 `ai-security`, 004 `automatisation-ia-n8n`, 005 `ai-visibility-audit`, 006 `ai-integration`, 007 `product-engineering`, 008 `rescue-scale`, 009 `product-design`, 012 `fractional-cto`, 014 `branding`, 016 `long-term-support`. Left out: 010 `platform-infra`, 011 `web3`, 013 `due-diligence`, 015 `content-strategy`.
 - `content-source.json` records the commit, the source files and the exact list of i18n keys used. That list contains no `caseStudies.*`, `testimonials.*` or `ticker.*` key.
 - **Config `platforms.android`:**
   - `level` `strict`, `gaps` `[]`.
@@ -1934,7 +1934,7 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
   - `?x` → `\?x`
   - `a & b <c>` → `a &amp; b &lt;c&gt;`
   - `l1\nl2` → `l1\\nl2`
-- EN and FR `strings_services.xml` declare the same 32 names (16 services × 2).
+- EN and FR `strings_services.xml` declare the same 24 names (12 services × 2).
 - `content-source.json.keys` contains no key starting with `caseStudies.`, `testimonials.` or `ticker.`.
 - `content-source.json.commit` is `b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7`.
 - Each `res/font` file's SHA-256 equals the `examples/izzy/fonts/fonts.lock.json` entry of the file it was copied from.
@@ -2334,14 +2334,14 @@ git commit -m "feat(native-android): run the gallery accessibility pass on the e
   - `"fr"` → `"https://izzy.agency/fr/contactez-nous/"`;
   - anything else → `"https://izzy.agency/en/contact/"`.
 
-  These are URLs, not UI text, so no text rule applies. Claude's call, pending IZZY's confirmation: the CTA opens the contact page, not the booking calendar.
+  These are URLs, not UI text, so no text rule applies. Confirmed by IZZY on 2026-10-28: the CTA opens the contact page, not the booking calendar.
 
 - [ ] **Step 1: Write the failing test**
 
 `ServicesScreenTest` (Robolectric):
 A `LazyColumn` composes only the items near the viewport, so the test scrolls to each item instead of counting all of them at once:
 - under `+fr`, a node with text `Expertises` exists;
-- `serviceCatalog.size == 16`, and for each entry, `onNodeWithTag("services.list").performScrollToNode(hasText(<its French title>))` makes a `services.card` node with that title exist; the titles include `Formation IA en entreprise` and `Automatisation IA n8n`;
+- `serviceCatalog.size == 12`, and for each entry, `onNodeWithTag("services.list").performScrollToNode(hasText(<its French title>))` makes a `services.card` node with that title exist; the titles include `Formation IA en entreprise` and `Automatisation IA n8n`;
 - after scrolling to it, `onAllNodes(hasText("Formation IA en entreprise")).assertCountEquals(1)`;
 - `performScrollToNode(hasText("Réserver un appel de cadrage"))`, then clicking it with a fake `LocalUriHandler` provided around `ServicesScreen`, records `https://izzy.agency/fr/contactez-nous/`;
 - under `+en`, the same click records `https://izzy.agency/en/contact/`.
@@ -2422,7 +2422,7 @@ For each spec this plan edits (`Button`, `TextField`, `Card`, `Navigation`, `Emp
 Expected: each `attest` exits 0.
 
 If impeccable's `overused-font` fires for Space Grotesk, record exactly one acceptance:
-`izzy-ds check --accept <finding> --reason "Claude (pending IZZY confirmation): Space Grotesk is IZZY's brand typeface"`.
+`izzy-ds check --accept <finding> --reason "IZZY (2026-10-28): Space Grotesk is IZZY's brand typeface"`.
 Never change the brand fonts.
 
 Run: `(cd examples/izzy && node ../../dist/cli/index.js check --platform android --tier pr); echo $?`, then push and let the `android-example` job run.

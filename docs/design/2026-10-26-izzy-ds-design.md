@@ -627,10 +627,10 @@ The example shows:
     - Every listed pair passes AA. The light palette exists for the native apps: Apple's HIG asks apps to look good in both appearances and reserves dark-only for rare cases. The izzy.agency website stays dark-only unless IZZY decides otherwise.
 - `examples/izzy/web` (**Astro**, matching IZZY's real web stack), `examples/izzy/ios` (SwiftUI) and `examples/izzy/android` (Compose) — the same small set of components (Button, Text field, Card, Navigation, Empty state) and one real screen on each platform, all passing `izzy-ds check`. The kit's own test fixtures cover React/TSX separately, so the web adapter is proven on both.
 - The real screen is the **services list** from the site's EN/FR content: IZZY's own words, with no client names. Case studies are not used, because they name third-party clients and their figures.
-- **Pending IZZY's confirmation.** IZZY was away when asked on 2026-10-26, so Claude made these four calls; any can be reversed:
-  - All 16 services are shown, including those naming tools IZZY works with (n8n, Google, ChatGPT). The restriction is on client names.
+- **Confirmed by IZZY on 2026-10-28:**
+  - The example shows a curated subset of 12 services, not all 16, in site order and keeping the site's own `num` and `slug` (so `service.004.*` stays traceable to `src/content/services/{en,fr}.json`, and the numbering has gaps): 001 `ai-training`, 002 `agent-readiness-audit`, 003 `ai-security`, 004 `automatisation-ia-n8n`, 005 `ai-visibility-audit`, 006 `ai-integration`, 007 `product-engineering`, 008 `rescue-scale`, 009 `product-design`, 012 `fractional-cto`, 014 `branding`, 016 `long-term-support`. Left out: 010 `platform-infra`, 011 `web3`, 013 `due-diligence`, 015 `content-strategy`. Services naming tools IZZY works with (004 n8n, 005 AI Visibility) are in. The restriction is on client names.
   - "Book a Scoping Call" opens the contact page (`/en/contact/`, `/fr/contactez-nous/`), not the booking calendar.
-  - One reasoned exception records Space Grotesk as the brand typeface where impeccable flags it as overused.
+  - One recorded exception (waiver) keeps Space Grotesk as the brand typeface where impeccable flags it as overused. Its reason text is `IZZY (2026-10-28): Space Grotesk is IZZY's brand typeface`.
   - The iOS app uses typography option B: Space Grotesk titles, JetBrains Mono section labels, San Francisco body, rows and buttons. Android keeps the brand fonts through the Material 3 type scale.
 - RTL and text expansion are proven with platform pseudo-locales and `dir="rtl"`, since IZZY has no right-to-left content. No fake translations.
 
