@@ -6,7 +6,7 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { HOME_DIR } from '../../core/layout.js';
-import { RegistryError } from '../../core/registry.js';
+import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
 import { cliCommand, kitVersion } from '../package.js';
@@ -14,6 +14,7 @@ import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
 import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, loadOwnership, type Ownership } from './ownership.js';
+import { isPortablePath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
@@ -26,6 +27,8 @@ interface DiskFile {
 
 const SYMLINK = 'is a symlink; izzy-ds never writes through one';
 const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+const isDirectory = (e: unknown) => (e as NodeJS.ErrnoException).code === 'EISDIR';
+const FOREIGN_REGISTRY = "dist/registry.json is in the way and isn't izzy-ds's";
 
 function sameJson(a: string, b: string): boolean {
   try {
@@ -60,11 +63,13 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   try {
     diskConfig = await readTextSafe(root, CONFIG_PATH);
   } catch (e) {
+    if (isDirectory(e)) throw new PlanError('invalid', `${CONFIG_PATH} is a directory, not a file; fix or delete ${CONFIG_PATH}, then re-run ${await cli()} init`);
     if (!isMissing(e)) throw e;
   }
+  let homeOnDisk = false;
   if (diskConfig !== null) {
     try {
-      parseConfig(diskConfig);
+      homeOnDisk = parseConfig(diskConfig).role !== 'consumer';
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;
       throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}; fix or delete ${CONFIG_PATH}, then re-run ${await cli()} init`);
@@ -73,7 +78,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 
   let plan: Omit<Plan, 'digest'>;
   try {
-    plan = await buildPlan(root, draft, version, packageDir, journal);
+    plan = await buildPlan(root, draft, version, packageDir, journal, homeOnDisk);
   } catch (e) {
     if (e instanceof RegistryError) throw new PlanError('invalid', `${e.message}; run ${await cli()} build to rewrite it, then plan again`);
     if (e instanceof ConfigError) throw new PlanError('invalid', `the plan's ${CONFIG_PATH} is not valid: ${e.message}`);
@@ -90,6 +95,7 @@ async function buildPlan(
   version: string,
   packageDir: string,
   journal: Awaited<ReturnType<typeof loadJournal>>,
+  homeOnDisk: boolean,
 ): Promise<Omit<Plan, 'digest'>> {
   const manifest = await loadManifest(root);
   const command = draft.command;
@@ -103,6 +109,7 @@ async function buildPlan(
       const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
       file = { text, digest: sha256(bytes), utf8: Buffer.from(text, 'utf8').equals(bytes) };
     } catch (e) {
+      if (isDirectory(e)) throw new PlanError('invalid', `${p} is a directory, not a file; a plan step needs a file there`);
       if (!isMissing(e)) throw e;
     }
     disk.set(p, file);
@@ -156,7 +163,7 @@ async function buildPlan(
     const own = await ownershipNow();
     const keep = () => kept.push(step);
     const conflict = (p: string, reason: string) => conflicts.push({ path: p, reason });
-    if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isRepoPath(step.path)) {
+    if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isPortablePath(step.path)) {
       assertAllowed(command, step, own, journal); // refuses with rule 'repo-path' before anything is read
     }
     const target = stepPath(step);
@@ -278,6 +285,18 @@ async function buildPlan(
         virtual.set(step.path, null);
         break;
       }
+    }
+  }
+
+  // A home or both config this plan creates over a dist/registry.json that isn't izzy-ds's: a conflict, whatever the
+  // step order (an existing home's broken registry is the plan error finalizePlan names `build` for).
+  const plannedConfig = virtual.get(CONFIG_PATH);
+  if (!homeOnDisk && typeof plannedConfig === 'string' && parseConfig(plannedConfig).role !== 'consumer') {
+    try {
+      await loadRegistry(root);
+    } catch (e) {
+      if (e instanceof RegistryError) conflicts.push({ path: REGISTRY_PATH, reason: FOREIGN_REGISTRY });
+      else if (!isMissing(e)) throw e;
     }
   }
 

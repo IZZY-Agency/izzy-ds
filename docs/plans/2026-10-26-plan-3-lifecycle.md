@@ -325,6 +325,17 @@ export function applyReversal(text: string, r: Reversal): string | null;
   // a journal edit's reversal applied to text, keeping indent, line endings and final newline; null when it no longer applies.
   // json-hook-strip requires marker === IZZY_HOOK_MARKER. Task 16 imports it to plan reversals
 export const CONSUMER_ROOT_COPIES: readonly string[];   // ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json']
+export function isStrictSubtraction(before: string, after: string): boolean;
+  // going from after back to before only removes content: JSON by structure (object members, array elements as an ordered
+  // subsequence), other text by lines (an ordered subsequence); an empty before always is. Task 16 plans an exact inverse only then
+export const JOURNAL_ADDS_CONTENT = 'journal edit would add content; remove it by hand';   // Task 16's conflict reason
+
+// paths.ts
+export function isPortablePath(p: string): boolean;
+  // isRepoPath, and each segment matches ^[A-Za-z0-9._\-[\]]+$, ends in neither '.' nor ' ', has no '~<digit>', and no ':' anywhere.
+  // Manifest keys, journal paths and every step path must pass it (rule 'repo-path'). '[' and ']' are interim: Plan 4's
+  // Astro states route needs them, and the fix-round-2 ruling named the bare portable charset (pending a ruling)
+export const fold: (s: string) => string;   // s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase(): full case folding
 export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's hook entry path (Task 5)
 export function isIzzyHookEntry(entry: unknown): boolean;
   // true for a hook entry whose `command`, any `args` element or `commandWindows` contains IZZY_HOOK_MARKER.
@@ -342,10 +353,12 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   2. Depending on `config.role`. `finalizePlan` builds the ownership from the virtual tree's config, so a plan that creates a consumer config classifies the root copies as generated. With no config at all, the role is treated as `both`:
      - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are `generated`. They are the home's root copies, and only `sync` writes them.
      - In home or both, `DESIGN.md` and `.impeccable/design.json` are `build-only`. Only `izzy-ds build` writes them (Plan 1), because they mix generated parts with the project-owned DESIGN.md prose and the impeccable-owned sidecar `components` and `narrative`.
-  3. `kit`: `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`.
-  4. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`; with such a config a broken registry is a plan error naming `<cliCommand> build`.
+  3. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`. With a home or both config already on disk, a broken registry is a plan error naming `<cliCommand> build`. When only the plan creates that config, a registry that isn't izzy-ds's is ignored for classing, and `finalizePlan` reports the conflict `dist/registry.json is in the way and isn't izzy-ds's`, whatever the step order.
+  4. `kit`: `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`. These come after generated, so `dist/.izzy-ds/web/x` is generated.
   5. `kit`: every exact `manifest.files` key, after the generated class so the manifest never overrides it, and never a protected project file: `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. `loadManifest` refuses keys at state paths.
   6. `project`: everything else.
+  - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isPortablePath`.
+  - `assertPlanAllowed` checks each step's spelled path and its real path through any symlinked directory, and both must permit the step. So with `docs-cache -> .git`, a step on `docs-cache/HEAD` is a `state` step and is refused.
   - For a `create`, the class is the step's declared `owner`, so an adapter's new kit file at an unlisted path, such as Plan 4's states route, counts as kit. If the path already classifies as `state`, `build-only`, `generated` or `kit` and that differs from the declared owner, the step is refused.
 - **The mutation table, as rules** (spec §9.3). Any step on a `state` or `build-only` path is refused for every command.
 
@@ -354,7 +367,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 | `create` on a project path | `init`, `adopt` |
 | `create` on a generated path | `init`, `adopt`; `sync` only under `.izzy-ds/home/` and for a consumer's three root copies |
 | `create` on a kit path | `init`, `adopt`, `update` |
-| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, or that edit's `reverse` applied to `before` |
+| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction) |
 | `set-platform-config` | `init`, `adopt` |
 | `managed-block` (only when the host classifies as `project`, rule `managed-block-class`) | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
 | `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16) |
@@ -373,6 +386,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   - `delete`: if the file is absent, drop the step. A kit `delete` whose `digest` isn't `manifest.files[path].digest` (or that the manifest doesn't list) is the conflict `modified locally`. If the file's digest differs from the step's, it is a conflict: `modified since izzy-ds wrote it`. A `delete` of a project path is kept only when its virtual content is empty apart from whitespace; otherwise it is the conflict `holds content izzy-ds didn't write; kept`.
 - The kept steps then go through `assertPlanAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches. `createdAt` is copied from the draft, and `kitVersion` is `kitVersion(pkgRoot)`. The plan, without its digest, must pass `planBodySchema` (exported from `plan-file.ts` with `planSchema` and `planShapeProblem`) before the digest is computed, so `finalizePlan` never returns a plan `readPlan` would refuse.
 - A config on disk that doesn't parse fails closed: `PlanError('invalid')` naming `.izzy-ds/config.json`, the field, and ``fix or delete .izzy-ds/config.json, then re-run <cliCommand> init``. Planning commands exit 2 with it.
+- A directory where `.izzy-ds/config.json` or a step's target should be gives a `PlanError('invalid')` naming that path (`… is a directory, not a file`), never a bare EISDIR.
 - If `journal.pending` is set, `finalizePlan` throws `PlanError('pending')`: ``an interrupted apply is pending; run `izzy-ds apply` to finish it or `izzy-ds apply --rollback` ``.
 
 - [ ] **Step 1: Write the failing tests**
@@ -418,6 +432,14 @@ Fix round 1 (rulings C1, I1–I3, M1–M6), across `ownership.test.ts`, `finaliz
 - Symlinked targets are conflicts.
 - A broken config and a broken registry each give a plan error naming the fixing command.
 - `userStateDir` and `pendingRecordPath` follow the trust-file rules.
+
+Fix round 2:
+- Each of `ſ`, `ﬁ`, `ß`, `ẞ`, a trailing dot, a trailing space, `::$DATA` and `GIT~1` is refused in the manifest, in the journal (as `created` and as `edits` paths) and as a step path. The states route passes `isPortablePath`, and a folded alias such as `.izzy-dſ/journal.json` classifies as `state`.
+- With `docs-cache -> .git`, `assertPlanAllowed` and `finalizePlan` refuse a delete and a kit create through it (rule `state`). A step through a symlinked directory whose real path is permitted passes.
+- The reviewer's probe, a planted `before` that adds a command hook to `.claude/settings.json`, is refused with `remove-adds-content`. So is a line-based `before` with a changed line. An add-only edit's exact inverse is allowed.
+- A foreign `dist/registry.json` under a planned home or both config is the conflict `dist/registry.json is in the way and isn't izzy-ds's`, with the same plan whichever order the steps come in.
+- A directory at `.izzy-ds/config.json` or at a step's target gives a `PlanError` naming the path.
+- `dist/.izzy-ds/web/x` classifies as generated.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1809,12 +1831,12 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 - Test: `test/lifecycle/remove.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`upsertBlock`, `Reversal`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `applyReversal`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
+- Consumes: Task 1 (`upsertBlock`, `Reversal`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `applyReversal`, `isStrictSubtraction`, `JOURNAL_ADDS_CONTENT`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
 - Produces: `export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;`
 
 - **Steps, in order** (spec §9.5):
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
-     - When the current content equals the edit's `after`, plan its exact inverse.
+     - When the current content equals the edit's `after` and `isStrictSubtraction(edit.before, edit.after)` (Task 2) holds, plan its exact inverse. A reversal never adds content: when the exact inverse would add any (a planted or hand-edited journal), it is the conflict `journal edit would add content; remove it by hand` (Task 2's `JOURNAL_ADDS_CONTENT`), and `assertAllowed` refuses that step with rule `remove-adds-content`.
      - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
      - Otherwise it's a conflict: `changed since izzy-ds edited it; not reverted`.
   2. A `delete` for every `manifest.files` entry, at its recorded digest.

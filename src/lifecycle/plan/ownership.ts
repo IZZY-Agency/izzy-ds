@@ -1,16 +1,16 @@
 // File ownership (spec §9.3): which class a path is in, and which plan steps each command may make on it. This is
 // the gate between a planner (or a hand-edited plan.json) and the user's files: finalizePlan and applyPlan (Task 3)
 // both check a plan's steps with assertPlanAllowed, so the two can never drift.
-import { CONFIG_PATH, parseConfig, type Config } from '../../core/config.js';
+import { CONFIG_PATH, ConfigError, parseConfig, type Config } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
-import { loadRegistry } from '../../core/registry.js';
-import { UnsafePathError, isRepoPath, readTextSafe } from '../../core/safe-fs.js';
+import { RegistryError, loadRegistry } from '../../core/registry.js';
+import { UnsafePathError, isRepoPath, readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
 import { prettyJson } from '../json.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { fold, inClassGlob, isStatePath } from './paths.js';
+import { fold, inClassGlob, isPortablePath, isStatePath } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
 
@@ -72,10 +72,10 @@ function isProtectedProjectPath(p: string): boolean {
   return f === 'package.json' || f.endsWith('/package.json') || f === 'gradle/libs.versions.toml' || f.endsWith('/gradle/libs.versions.toml');
 }
 
-// Classes in order: state, the role's root files, the fixed kit list, generated, the manifest's kit files, project.
+// Classes in order: state, the role's root files, generated, the fixed kit list, the manifest's kit files, project.
 // Letter case is ignored only where a match tightens (state, build-only, the role files, generated); the kit class
-// grants update and remove their writes, so it needs an exact-case match. A manifest entry never overrides the
-// generated class or a protected project file.
+// grants update and remove their writes, so it needs an exact-case match. Neither the kit list nor a manifest entry
+// overrides the generated class, and a manifest entry never claims a protected project file.
 function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[]): Ownership {
   const role = config?.role ?? 'both';
   const roleFiles = new Set((role === 'consumer' ? CONSUMER_ROOT_COPIES : BUILD_ONLY).map(fold));
@@ -89,8 +89,8 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
       if (!isRepoPath(p)) throw new UnsafePathError(p, `${JSON.stringify(p)} is not a repo-relative POSIX path`);
       if (isStatePath(p)) return 'state';
       if (roleFiles.has(fold(p))) return roleClass;
-      if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
       if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
+      if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
       if (Object.hasOwn(manifest.files, p) && !isProtectedProjectPath(p)) return 'kit';
       return 'project';
     },
@@ -102,18 +102,33 @@ async function configTextOnDisk(root: string): Promise<string | null> {
   try {
     return await readTextSafe(root, CONFIG_PATH);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (code === 'EISDIR') throw new ConfigError('(file)', `${CONFIG_PATH} is a directory, not a file`);
     throw e;
   }
 }
 
-async function registryGenerated(root: string): Promise<string[]> {
+function isHomeConfig(text: string | null): boolean {
+  if (text === null) return false;
+  try {
+    return parseConfig(text).role !== 'consumer';
+  } catch {
+    return false;
+  }
+}
+
+// The registry's generated paths. A dist/registry.json that isn't a valid registry throws RegistryError only when the
+// config on disk already makes this a home or both repo (`izzy-ds build` rewrites it). When only a planned config does,
+// the file isn't izzy-ds's: it is ignored here, and finalizePlan reports it as a conflict.
+async function registryGenerated(root: string, homeOnDisk: boolean): Promise<string[]> {
   try {
     const registry = await loadRegistry(root);
     return [...registry.generated.web, ...registry.generated.ios, ...registry.generated.android];
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (e instanceof RegistryError && !homeOnDisk) return [];
     throw e;
   }
 }
@@ -122,12 +137,14 @@ async function registryGenerated(root: string): Promise<string[]> {
  * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and, for a home or both config only,
  * `dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
  * creates or changes it ('' when the plan removes it); otherwise the config on disk is read. With no config at all
- * the role is `both`. A config that doesn't parse throws ConfigError, and a broken registry RegistryError.
+ * the role is `both`. A config that doesn't parse throws ConfigError, and a broken registry in a repo whose config on
+ * disk is home or both throws RegistryError.
  */
 export async function loadOwnership(root: string, configText?: string): Promise<Ownership> {
-  const text = configText === undefined ? await configTextOnDisk(root) : configText;
+  const disk = await configTextOnDisk(root);
+  const text = configText === undefined ? disk : configText;
   const config = text === null || text === '' ? null : parseConfig(text);
-  const registry = config !== null && config.role !== 'consumer' ? await registryGenerated(root) : [];
+  const registry = config !== null && config.role !== 'consumer' ? await registryGenerated(root, isHomeConfig(disk)) : [];
   return makeOwnership(config, await loadManifest(root), registry);
 }
 
@@ -147,9 +164,43 @@ function configAfter(step: ApplyStep, config: string | null): string | null {
   }
 }
 
+// `p` with its directory resolved through symlinks (inside the repo; one pointing outside throws UnsafePathError).
+// The leaf is left as spelled: a symlinked target is finalizePlan's conflict, and writeFileSafe refuses it.
+async function realRepoPath(root: string, p: string): Promise<string> {
+  const slash = p.lastIndexOf('/');
+  if (slash === -1) return p;
+  const realRoot = await resolveInside(root, '.');
+  const dir = await resolveInside(root, p.slice(0, slash));
+  return dir === realRoot ? p.slice(slash + 1) : `${toRepoPath(realRoot, dir)}/${p.slice(slash + 1)}`;
+}
+
+// The step's real path must permit it as well as its spelled path, so a symlinked directory can't reach .git,
+// node_modules or any other class the spelling hides.
+async function assertRealPathAllowed(root: string, command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal): Promise<void> {
+  if (step.kind === 'run') return;
+  const spelled = step.kind === 'set-platform-config' ? CONFIG_PATH : step.path;
+  if (!isRepoPath(spelled)) return; // assertAllowed has refused it already
+  const real = await realRepoPath(root, spelled);
+  if (real === spelled) return;
+  const why = `${spelled} resolves to ${real} through a symlinked directory`;
+  if (step.kind === 'set-platform-config') {
+    const cls = own.classify(real);
+    if (cls === 'project') return;
+    const rule = cls === 'state' || cls === 'build-only' ? cls : 'set-platform-config';
+    throw new OwnershipError(CONFIG_PATH, command, rule, `${command} may not set-platform-config ${escapeControls(CONFIG_PATH)}: ${escapeControls(why)}, a ${cls} path (rule ${rule})`);
+  }
+  try {
+    assertAllowed(command, { ...step, path: real }, own, journal);
+  } catch (e) {
+    if (!(e instanceof OwnershipError)) throw e;
+    throw new OwnershipError(spelled, command, e.rule, `${e.message}; ${escapeControls(why)}`);
+  }
+}
+
 /**
  * assertAllowed for each step in order, each classified with the config the steps before it leave (the disk's config
- * first). finalizePlan checks its kept steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
+ * first), for its spelled path and for its real path through any symlinked directory. finalizePlan checks its kept
+ * steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
  */
 export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal): Promise<void> {
   let config = await configTextOnDisk(root);
@@ -161,6 +212,7 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
       ownConfig = config;
     }
     assertAllowed(command, step, own, journal);
+    await assertRealPathAllowed(root, command, step, own, journal);
     config = configAfter(step, config);
   }
 }
@@ -241,7 +293,7 @@ function renderLike(value: unknown, original: string): string {
  * `text` with a journal edit's reversal applied, or null when it no longer applies (Tasks 2 and 16):
  * - `json-unset` removes the key at `pointer` while it still deep-equals `value`;
  * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches. Its marker must be IZZY_HOOK_MARKER.
- * The result keeps the file's indent, line endings and final newline.
+ * The result keeps the file's indent, line endings and final newline, and is always a strict subtraction of `text`.
  */
 export function applyReversal(text: string, r: Reversal): string | null {
   const parsed = parseJson(text);
@@ -249,7 +301,9 @@ export function applyReversal(text: string, r: Reversal): string | null {
   if (r.kind === 'json-hook-strip') {
     if (r.marker !== IZZY_HOOK_MARKER) return null;
     const { value, changed } = stripIzzyHooks(parsed.value);
-    return changed ? renderLike(value, text) : text;
+    if (!changed) return text;
+    const out = renderLike(value, text);
+    return isStrictSubtraction(out, text) ? out : null;
   }
   if (r.pointer.length === 0) return null;
   let parent: unknown = parsed.value;
@@ -260,7 +314,8 @@ export function applyReversal(text: string, r: Reversal): string | null {
   const last = r.pointer[r.pointer.length - 1]!;
   if (!isObject(parent) || !Object.hasOwn(parent, last) || prettyJson(parent[last]) !== prettyJson(r.value)) return null;
   delete parent[last];
-  return renderLike(parsed.value, text);
+  const out = renderLike(parsed.value, text);
+  return isStrictSubtraction(out, text) ? out : null;
 }
 
 // '' is an absent file, the same as an empty object.
@@ -290,15 +345,54 @@ function differsOnlyInIzzyHooks(before: string, after: string): boolean {
   return prettyJson(stripIzzyHooks(a.value).value) === prettyJson(stripIzzyHooks(b.value).value);
 }
 
-function undoesJournalEdit(step: { path: string; before: string; after: string }, journal: Journal): boolean {
-  return journal.entries.some((e) =>
-    e.edits.some(
-      (edit) =>
-        edit.path === step.path &&
-        ((step.before === edit.after && step.after === edit.before) ||
-          (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after)),
-    ),
-  );
+export const JOURNAL_ADDS_CONTENT = 'journal edit would add content; remove it by hand';
+
+function isSubsequence<T>(xs: readonly T[], ys: readonly T[], match: (x: T, y: T) => boolean): boolean {
+  let j = 0;
+  for (const x of xs) {
+    while (j < ys.length && !match(x, ys[j]!)) j++;
+    if (j === ys.length) return false;
+    j++;
+  }
+  return true;
+}
+
+// Every member of `a` is in `b`: object keys with subset values, array elements as an ordered subsequence of subset
+// elements, anything else equal.
+function jsonSubset(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a)) return Array.isArray(b) && isSubsequence(a, b, jsonSubset);
+  if (isObject(a)) return isObject(b) && Object.keys(a).every((k) => Object.hasOwn(b, k) && jsonSubset(a[k], b[k]));
+  return !Array.isArray(b) && !isObject(b) && prettyJson(a) === prettyJson(b);
+}
+
+/**
+ * True when going from `after` back to `before` only removes content: every structural member of `before` is in
+ * `after` when both are JSON, and otherwise every line of `before` is in `after`, in order. An empty `before` (the
+ * file was absent) is always one. A reversal never adds content (Task 16 plans only these).
+ */
+export function isStrictSubtraction(before: string, after: string): boolean {
+  if (before === '') return true;
+  const a = parseJson(before);
+  const b = parseJson(after);
+  if (a && b) return jsonSubset(a.value, b.value);
+  return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
+}
+
+// Whether `step` undoes a journal edit: 'ok', 'adds' when its only match is an exact inverse that would add content,
+// or 'none'.
+function journalUndo(step: { path: string; before: string; after: string }, journal: Journal): 'ok' | 'adds' | 'none' {
+  let adds = false;
+  for (const entry of journal.entries) {
+    for (const edit of entry.edits) {
+      if (edit.path !== step.path) continue;
+      if (step.before === edit.after && step.after === edit.before) {
+        if (isStrictSubtraction(edit.before, edit.after)) return 'ok';
+        adds = true;
+      }
+      if (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after) return 'ok';
+    }
+  }
+  return adds ? 'adds' : 'none';
 }
 
 // [rule, why] when `command` may not make this integration edit in a project file, else null.
@@ -326,10 +420,12 @@ function integrateRefusal(
       return SCHEMA_BEARING.some((g) => inClassGlob(step.path, g, false))
         ? null
         : ['migrate-schema', `migrate edits only schema-bearing files (${SCHEMA_BEARING.join(', ')})`];
-    case 'remove':
-      return undoesJournalEdit(step, journal)
-        ? null
-        : ['remove-journal', "remove only undoes a journaled edit: its exact inverse, or its reversal applied to the file's content"];
+    case 'remove': {
+      const undo = journalUndo(step, journal);
+      if (undo === 'ok') return null;
+      if (undo === 'adds') return ['remove-adds-content', JOURNAL_ADDS_CONTENT];
+      return ['remove-journal', "remove only undoes a journaled edit: its exact inverse, or its reversal applied to the file's content"];
+    }
   }
 }
 
@@ -360,7 +456,9 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
     return;
   }
 
-  if (!isRepoPath(step.path)) refuse(command, step, 'repo-path', 'not a repo-relative POSIX path');
+  if (!isPortablePath(step.path)) {
+    refuse(command, step, 'repo-path', "not a portable repo-relative path (ASCII letters, digits, '.', '_', '-', '[', ']'; no segment ending in '.' or ' ', no '~<digit>', no ':')");
+  }
   const cls = own.classify(step.path);
   if (cls === 'state') refuse(command, step, 'state', 'izzy-ds state files are never plan steps');
   if (cls === 'build-only') refuse(command, step, 'build-only', 'only izzy-ds build writes this file');

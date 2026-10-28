@@ -24,7 +24,22 @@ export function backupPath(planId: string, p: string): string {
   return `${stagingDir(planId)}/${p}`;
 }
 
-export const fold = (s: string): string => s.toLowerCase();
+// Full case folding after NFC, close to what a case-insensitive APFS or NTFS volume treats as the same name:
+// 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Defence in depth behind isPortablePath.
+export const fold = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
+
+// The per-segment charset of every path izzy-ds stores or plans: the portable POSIX filename characters, plus '[' and
+// ']' for framework route files such as Plan 4's Astro states route. (Interim: fix round 2 ruled the bare portable
+// charset; the brackets are pending a ruling, since that route is a kit create the brief requires.)
+const PORTABLE_SEGMENT = /^[A-Za-z0-9._\-[\]]+$/;
+/**
+ * True for a repo path every supported file system names only one way: each segment uses PORTABLE_SEGMENT's ASCII
+ * characters (so nothing a case-insensitive or Unicode-folding volume could alias, no ':' or alternate data stream),
+ * and none ends in '.' or ' ' (Windows strips them) or looks like an 8.3 short name ('~' and a digit).
+ */
+export function isPortablePath(p: string): boolean {
+  return isRepoPath(p) && !p.includes(':') && p.split('/').every((s) => PORTABLE_SEGMENT.test(s) && !/[. ]$/.test(s) && !/~\d/.test(s));
+}
 const MAGIC = /[*?[\]{}()!+@\\]/;
 const isLiteral = (s: string) => s !== '' && !MAGIC.test(s);
 

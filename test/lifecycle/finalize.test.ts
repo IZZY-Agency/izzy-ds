@@ -367,6 +367,50 @@ describe('finalizePlan', () => {
     await expect(finalizePlan(root, draft('update', [{ kind: 'create', path: 'src/app.tsx', contents: 'x', owner: 'project' }]))).resolves.toBeDefined();
   });
 
+  it("reports a foreign dist/registry.json as a conflict when the plan creates a home or both config, in any step order (item 4)", async () => {
+    await writeRepoFile(root, 'dist/registry.json', '{ a foreign file, not a registry');
+    const config: ApplyStep = { kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' };
+    const agents: ApplyStep = { kind: 'create', path: 'AGENTS.md', contents: '# Agents\n', owner: 'project' };
+    const expected = { path: 'dist/registry.json', reason: "dist/registry.json is in the way and isn't izzy-ds's" };
+    const configFirst = await finalizePlan(root, draft('init', [config, agents]));
+    const configLast = await finalizePlan(root, draft('init', [agents, config]));
+    for (const plan of [configFirst, configLast]) {
+      expect(plan.conflicts).toEqual([expected]);
+      expect(plan.steps).toHaveLength(2);
+    }
+    // a consumer config never reads it
+    const consumer = await finalizePlan(root, draft('init', [{ ...config, contents: consumerText() }]));
+    expect(consumer.conflicts).toEqual([]);
+  });
+
+  it('names the path when a step target or the config is a directory (item 5)', async () => {
+    await writeRepoFile(root, 'AGENTS.md/inner.txt', 'x');
+    const step = await finalizePlan(root, draft('init', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'x' }])).catch((e: unknown) => e);
+    expect(step).toBeInstanceOf(PlanError);
+    expect((step as PlanError).message).toContain('AGENTS.md');
+    expect((step as PlanError).message).toMatch(/directory/);
+    await writeRepoFile(root, `${CONFIG_PATH}/inner.json`, '{}');
+    const config = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);
+    expect(config).toBeInstanceOf(PlanError);
+    expect((config as PlanError).message).toContain(CONFIG_PATH);
+    expect((config as PlanError).message).toMatch(/directory/);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses steps that reach .git through a symlinked directory (item 2)', async () => {
+    await writeRepoFile(root, '.git/HEAD', 'ref: refs/heads/main\n');
+    await writeRepoFile(root, '.git/info/exclude', '\n');
+    await symlink('.git', path.join(root, 'docs-cache'));
+    await saveJournal(root, { version: 1, entries: [journalEntry({ created: [{ path: 'docs-cache/info/exclude', digest: sha256('\n') }] })], pending: null });
+    const before = await readTree(root);
+    const del = await finalizePlan(root, draft('remove', [{ kind: 'delete', path: 'docs-cache/info/exclude', digest: sha256('\n'), description: 'd' }])).catch((e: unknown) => e);
+    expect(del).toBeInstanceOf(OwnershipError);
+    expect((del as OwnershipError).rule).toBe('state');
+    const hook = await finalizePlan(root, draft('init', [{ kind: 'create', path: 'docs-cache/hooks/pre-commit', contents: '#!/bin/sh\n', owner: 'kit' }])).catch((e: unknown) => e);
+    expect(hook).toBeInstanceOf(OwnershipError);
+    expect((hook as OwnershipError).rule).toBe('state');
+    expect(await readTree(root)).toEqual(before);
+  });
+
   it("throws PlanError('pending') while an interrupted apply is pending", async () => {
     await saveJournal(root, { version: 1, entries: [], pending: { id: 'sha256:' + 'e'.repeat(64), startedAt: '2026-10-26', done: [], backups: {} } });
     const err = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);

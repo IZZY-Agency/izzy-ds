@@ -2,9 +2,9 @@
 // ran and the files it created or deleted, so `remove` can undo them (spec §9.3); plus the pending transaction an
 // interrupted apply resumes or rolls back (Task 3).
 import { z } from 'zod';
-import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isPortablePath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -42,7 +42,7 @@ export interface Journal {
   pending: PendingTransaction | null;
 }
 
-const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
+const repoPath = z.string().refine(isPortablePath, { message: 'must be a portable repo-relative POSIX path' });
 const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
 const fileRecord = z.strictObject({ path: repoPath, digest });
 

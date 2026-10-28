@@ -3,6 +3,7 @@ import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../../core/safe
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { renderPlanDiff } from './diff.js';
+import { isPortablePath } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
@@ -11,6 +12,8 @@ export function planDigest(plan: Omit<Plan, 'digest'>): string {
 }
 
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
+// every path a step names: portable as well (Task 2's isPortablePath)
+const stepPath = z.string().refine(isPortablePath, { message: 'must be a portable repo-relative POSIX path' });
 const platform = z.enum(['web', 'ios', 'android']);
 const level = z.enum(['observe', 'baseline', 'strict']);
 const globList = z.array(z.string());
@@ -25,7 +28,7 @@ const reversal = reversalSchema;
 const step = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('create'),
-    path: repoPath,
+    path: stepPath,
     contents: z.string(),
     owner: z.enum(['project', 'generated', 'kit']),
     source: z.string().optional(),
@@ -33,7 +36,7 @@ const step = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     kind: z.literal('integrate'),
-    path: repoPath,
+    path: stepPath,
     before: z.string(),
     after: z.string(),
     description: z.string(),
@@ -42,7 +45,7 @@ const step = z.discriminatedUnion('kind', [
   z
     .strictObject({
       kind: z.literal('managed-block'),
-      path: repoPath,
+      path: stepPath,
       marker: z.string().regex(MARKER_PATTERN, { message: `must match ${MARKER_PATTERN.source}` }),
       block: z.string(),
       reverse: reversal.optional(),
@@ -65,7 +68,7 @@ const step = z.discriminatedUnion('kind', [
     }),
     reverse: reversal.optional(),
   }),
-  z.strictObject({ kind: z.literal('delete'), path: repoPath, digest: z.string(), description: z.string() }),
+  z.strictObject({ kind: z.literal('delete'), path: stepPath, digest: z.string(), description: z.string() }),
 ]);
 
 const planFields = {
