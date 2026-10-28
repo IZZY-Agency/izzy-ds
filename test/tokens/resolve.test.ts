@@ -2,14 +2,21 @@
 // test/fixtures/tokens/basic fixture (see test/helpers/tokens-fixture.ts). None of them is a real brand.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/core/config.js';
+import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { ResolvedSet, ResolvedToken } from '../../src/core/seams.js';
 import { tokenResolvers } from '../../src/core/token-resolvers.js';
 import { TokenSourceError } from '../../src/tokens/errors.js';
 import { loadTokenSource, tokenSourceResolver } from '../../src/tokens/resolve.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+
+// readTextSafe is wrapped, not replaced, so a test can count the reads.
+vi.mock(import('../../src/core/safe-fs.js'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, readTextSafe: vi.fn(actual.readTextSafe) };
+});
 
 type Json = Record<string, any>;
 
@@ -226,6 +233,108 @@ describe('loadTokenSource', () => {
       expect([e.file, e.path]).toEqual([SCALE, 'a.x']);
       expect(e.permutation).toEqual({ brand: 'fixture-a', appearance: 'light' });
     });
+
+    it('an indirect cycle, or one through a shadow color or a dashArray item, lists the chain', async () => {
+      const cases: [(d: Json) => void, string][] = [
+        [
+          (d) => {
+            d.a = { $type: 'dimension', $extensions: tier('semantic'), x: { $value: '{a.y}' }, y: { $value: '{a.z}' }, z: { $value: '{a.x}' } };
+          },
+          'a.x → a.y → a.z → a.x',
+        ],
+        [
+          (d) => {
+            d.loop = {
+              $extensions: tier('semantic'),
+              shadow: {
+                $type: 'shadow',
+                $value: { color: '{loop.tint}', offsetX: px(0), offsetY: px(1), blur: px(2), spread: px(0) },
+              },
+              tint: { $value: '{loop.shadow}' },
+            };
+          },
+          'loop.shadow → loop.tint → loop.shadow',
+        ],
+        [
+          (d) => {
+            d.loop = {
+              $extensions: tier('semantic'),
+              dash: { $value: '{loop.stroke}' },
+              stroke: { $type: 'strokeStyle', $value: { dashArray: [px(1), '{loop.dash}'], lineCap: 'round' } },
+            };
+          },
+          'loop.dash → loop.stroke → loop.dash',
+        ],
+      ];
+      for (const [edit, chain] of cases) {
+        editJson(SCALE, (d) => {
+          delete d.a;
+          delete d.loop;
+          edit(d);
+        });
+        const e = await failure();
+        expect(e.message).toContain(`alias cycle: ${chain}`);
+        expect(e.file).toBe(SCALE);
+      }
+    });
+  });
+
+  describe('overridden declarations', () => {
+    // A foundation declaration of color.text.default that both appearances replace, so it wins in no permutation.
+    const shadowed = (decl: Json) =>
+      editJson(SCALE, (d) => {
+        d.color = { $type: 'color', $extensions: tier('semantic'), text: { default: decl } };
+      });
+
+    it('a declaration that wins in no permutation still needs its references to exist', async () => {
+      shadowed({ $value: '{palette.missing}' });
+      const e = await failure();
+      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', { brand: 'fixture-a', appearance: 'light' }]);
+      expect(e.message).toContain('{palette.missing}');
+      expect(e.message).toContain('fixture-a/light');
+
+      shadowed({ $value: '{palette.neutral}' });
+      expect((await failure()).message).toContain('names a group');
+    });
+
+    it('a declaration that wins in no permutation still needs the right types and a valid value', async () => {
+      shadowed({ $type: 'dimension', $value: '{palette.neutral.50}' });
+      const e = await failure();
+      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', { brand: 'fixture-a', appearance: 'light' }]);
+      expect(e.message).toContain('color');
+      expect(e.message).toContain('dimension');
+
+      shadowed({ $value: srgb(2, 0, 0) });
+      const f = await failure();
+      expect([f.file, f.path]).toEqual([SCALE, 'color.text.default']);
+      expect(f.message).toContain('components[0]');
+
+      editJson(SCALE, (d) => {
+        delete d.color;
+        d.stroke = {
+          $type: 'strokeStyle',
+          $extensions: tier('semantic'),
+          dashed: { $value: { dashArray: ['{palette.neutral.50}'], lineCap: 'round' } },
+        };
+      });
+      editJson(LIGHT, (d) => {
+        d.stroke = { $type: 'strokeStyle', $extensions: tier('semantic'), dashed: { $value: 'dashed' } };
+      });
+      editJson(DARK, (d) => {
+        d.stroke = { $type: 'strokeStyle', $extensions: tier('semantic'), dashed: { $value: 'dashed' } };
+      });
+      const g = await failure();
+      expect([g.file, g.path]).toEqual([SCALE, 'stroke.dashed']);
+      expect(g.message).toContain('dashArray[0]');
+    });
+
+    it('a valid declaration that wins in no permutation passes and is not output', async () => {
+      const before = (await loadTokenSource(root)).set;
+      shadowed({ $value: '{palette.neutral.50}' });
+      const { set } = await loadTokenSource(root);
+      expect(set).toEqual(before);
+      expect(tokenIn(set, 'fixture-a', 'light', 'color.text.default').aliasOf).toBe('palette.neutral.950');
+    });
   });
 
   it('a reference to a group fails', async () => {
@@ -395,6 +504,19 @@ describe('loadTokenSource', () => {
     expect(e.message).toContain(LIGHT);
   });
 
+  it('a token in one brand and a group in another fails, though the two never merge', async () => {
+    editJson(BRAND_A, (d) => {
+      d.palette.x = { $value: srgb(0, 0, 0) };
+    });
+    editJson(BRAND_B, (d) => {
+      d.palette.x = { y: { $value: srgb(0, 0, 0) } };
+    });
+    const e = await failure();
+    expect([e.file, e.path]).toEqual([BRAND_A, 'palette.x']);
+    expect(e.message).toContain(BRAND_B);
+    expect(e.message).toContain('palette.x.y');
+  });
+
   it('a token file that is not valid JSON fails naming the file', async () => {
     fs.writeFileSync(path.join(root, BRAND_B), '{ "palette": ');
     const e = await failure();
@@ -419,7 +541,17 @@ describe('loadTokenSource', () => {
     editJson(RESOLVER_PATH, (d) => {
       d.modifiers.appearance.contexts['dark-high-contrast'] = [{ $ref: 'appearance/dark.tokens.json' }];
     });
+    const reads = vi.mocked(readTextSafe);
+    reads.mockClear();
     const { set, files } = await loadTokenSource(root);
+    // Every read is relative to the tokens dir: the resolver, then each token file.
+    expect(reads.mock.calls.map(([dir, rel]) => [path.relative(root, dir), rel]).sort()).toEqual(
+      [
+        ['tokens', 'izzy-ds.resolver.json'],
+        ...files.filter((f) => f !== RESOLVER_PATH).map((f) => ['tokens', f.slice('tokens/'.length)]),
+      ].sort(),
+    );
+    expect(reads.mock.calls.filter(([, rel]) => rel === 'appearance/dark.tokens.json')).toHaveLength(1);
     expect(files).toHaveLength(8);
     expect(set.appearances).toEqual(['light', 'dark', 'dark-high-contrast']);
     expect(set.permutations).toHaveLength(6);
@@ -510,7 +642,11 @@ describe('loadTokenSource', () => {
     const text = tokenIn(set, 'fixture-a', 'light', 'color.text.default');
     const palette = tokenIn(set, 'fixture-a', 'light', 'palette.neutral.950');
     expect(text.value).not.toBe(palette.value);
+    expect(componentsOf(text)).not.toBe(componentsOf(palette));
     expect(tokenIn(set, 'fixture-a', 'dark', 'space.2').value).not.toBe(tokenIn(set, 'fixture-a', 'light', 'space.2').value);
+    const fontFamily = (appearance: string) => (tokenIn(set, 'fixture-a', appearance, 'typography.body').value as Json).fontFamily;
+    expect(fontFamily('light')).toEqual(fontFamily('dark'));
+    expect(fontFamily('light')).not.toBe(fontFamily('dark'));
   });
 
   it('reads a consumer’s tokens from the home layout', async () => {

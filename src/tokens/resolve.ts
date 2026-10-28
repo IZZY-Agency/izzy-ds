@@ -1,17 +1,22 @@
 // Composition and alias resolution (spec §5.3): every brand × appearance permutation of the resolver document,
 // merged and resolved into Plan 0's ResolvedSet.
 //
-// Resolver Module facts this relies on (designtokens.org/TR/2025.10/resolver §6.4): sources apply in
-// `resolutionOrder`, only the selected context's sources take part, the last declaration of a token wins, and aliases
-// resolve after that merge. A later declaration replaces a token whole. Type precedence is Format §5: a token's own
-// `$type`, then the type of the token its whole value references, then its nearest group's `$type`.
+// Resolver Module facts this relies on (designtokens.org/TR/2025.10/resolver): sources apply in `resolutionOrder`,
+// only the selected context's sources take part, and the most recent declaration of a token wins (§6.2 Ordering);
+// aliases resolve only after that merge, may chain but not loop, and must point to the right `$type` (§6.3 Aliases).
+// A later declaration replaces a token whole. Type precedence is Format §5: a token's own `$type`, then the type of
+// the token its whole value references, then its nearest group's `$type`.
 //
 // izzy-ds adds these rules, and refuses a source that breaks one:
+// - a token inherits `$type` and tier only from groups above it in its own file (or inline group). The spec merges
+//   groups across sources, so a group in one file could type or tier the tokens of another; izzy-ds never does that;
 // - every token has a tier, and semantic and component tokens have at least two name segments;
 // - no name is a token in one file and a group in another;
 // - a reference names a token of the expected type: the token's own type for a whole-value reference, or the
 //   `SUB_TYPES` entry for a composite property or a `dashArray` item;
 // - every resolved value passes `validateValue`;
+// - every declaration is checked, including one a later source replaces: in each permutation whose sources include
+//   it, its references, types and value are checked against that permutation's winning tokens. It is never output;
 // - a token has one tier and one type in every permutation, and a semantic or component token is in all of them;
 // - an alias chain is at most MAX_ALIAS_CHAIN references long, so resolution recurses a bounded depth.
 //
@@ -126,7 +131,7 @@ function checkRawTokens(tokens: readonly RawToken[]): void {
     const fail = (reason: string) => new TokenSourceError(t.file, reason, { path: t.name });
     if (t.tier === undefined)
       throw fail(
-        'has no tier; set $extensions["agency.izzy.ds"].tier to "primitive", "semantic" or "component" on the token or a group above it',
+        'has no tier; set $extensions["agency.izzy.ds"].tier to "primitive", "semantic" or "component" on the token or a group above it in this file',
       );
     if (t.tier !== 'primitive' && !t.name.includes('.'))
       throw fail(`is a ${t.tier} token with a one-segment name; semantic and component tokens need at least two segments, such as "color.text"`);
@@ -159,8 +164,13 @@ interface Resolved {
   depth: number; // the longest chain of references from this token
 }
 
-// One permutation's merged tokens, resolved, in code-point name order.
-function resolvePermutation(merged: ReadonlyMap<string, RawToken>, input: Permutation): Map<string, ResolvedToken> {
+// One permutation's merged tokens, resolved, in code-point name order. `declarations` is every declaration its
+// sources make, in resolution order; those that lose to a later one are checked against the winners and dropped.
+function resolvePermutation(
+  merged: ReadonlyMap<string, RawToken>,
+  declarations: readonly RawToken[],
+  input: Permutation,
+): Map<string, ResolvedToken> {
   const groups = new Set<string>();
   for (const name of merged.keys()) {
     const segments = name.split('.');
@@ -169,11 +179,13 @@ function resolvePermutation(merged: ReadonlyMap<string, RawToken>, input: Permut
   const done = new Map<string, Resolved>();
   const stack: string[] = []; // the tokens being resolved; each references the next
 
+  const fail = (t: RawToken, reason: string) => new TokenSourceError(t.file, reason, { path: t.name, permutation: input });
+
+  // A winning token, resolved once; its references resolve first, on `stack`.
   const resolveToken = (name: string): Resolved => {
     const hit = done.get(name);
     if (hit !== undefined) return hit;
     const raw = merged.get(name)!;
-    const fail = (t: RawToken, reason: string) => new TokenSourceError(t.file, reason, { path: t.name, permutation: input });
     const cycle = stack.indexOf(name);
     if (cycle !== -1) throw fail(raw, `alias cycle: ${[...stack.slice(cycle), name].join(' → ')}`);
     if (stack.length > MAX_ALIAS_CHAIN)
@@ -183,7 +195,16 @@ function resolvePermutation(merged: ReadonlyMap<string, RawToken>, input: Permut
           `izzy-ds follows at most ${MAX_ALIAS_CHAIN}`,
       );
     stack.push(name);
+    const resolved = evaluate(raw);
+    stack.pop();
+    done.set(name, resolved);
+    return resolved;
+  };
 
+  // One declaration's type and value, its references resolved against the winning tokens and every check applied.
+  // Throws TokenSourceError naming the declaration's file and name and this permutation.
+  const evaluate = (raw: RawToken): Resolved => {
+    const name = raw.name;
     let depth = 0;
     let deepest: string | undefined;
     const prefix = (where: string) => (where === '' ? '' : `${where}: `);
@@ -258,7 +279,8 @@ function resolvePermutation(merged: ReadonlyMap<string, RawToken>, input: Permut
       value = clone(target.value);
     } else {
       const declared = raw.type ?? raw.groupType;
-      if (declared === undefined) throw fail(raw, 'has no $type; set one on the token or a group above it, or reference a token');
+      if (declared === undefined)
+        throw fail(raw, 'has no $type; set one on the token or a group above it in this file, or reference a token');
       type = declared;
       value = resolveValue(raw.value, type, '');
     }
@@ -276,14 +298,14 @@ function resolvePermutation(merged: ReadonlyMap<string, RawToken>, input: Permut
     token.tier = raw.tier!; // checkRawTokens
     token.value = value;
     if (whole !== null) token.aliasOf = whole;
-    stack.pop();
-    const resolved: Resolved = { token, depth };
-    done.set(name, resolved);
-    return resolved;
+    return { token, depth };
   };
 
   const tokens = new Map<string, ResolvedToken>();
   for (const name of [...merged.keys()].sort(byCodePoint)) tokens.set(name, resolveToken(name).token);
+  // A declaration a later source replaces: checked here, never memoised or output. Every winner is resolved by now,
+  // so its references only read `done`.
+  for (const decl of declarations) if (merged.get(decl.name) !== decl) evaluate(decl);
   return tokens;
 }
 
@@ -347,9 +369,10 @@ export async function loadTokenSource(root: string, tokensDir: string = TOKENS_D
       ...(override !== undefined && Object.hasOwn(doc.overrides, override) ? doc.overrides[override]! : []),
     ];
     // The last declaration wins whole.
+    const declarations = sources.flatMap((source) => parsed.get(source)!);
     const merged = new Map<string, RawToken>();
-    for (const source of sources) for (const t of parsed.get(source)!) merged.set(t.name, t);
-    return { input: permutation(input), merged, tokens: resolvePermutation(merged, input) };
+    for (const t of declarations) merged.set(t.name, t);
+    return { input: permutation(input), merged, tokens: resolvePermutation(merged, declarations, input) };
   });
   checkAcrossPermutations(results);
 
