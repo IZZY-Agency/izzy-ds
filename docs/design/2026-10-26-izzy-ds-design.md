@@ -619,7 +619,7 @@ Source: the IZZY Agency website (Astro, `izzy.agency`), which today has a `token
 The example shows:
 
 - `examples/izzy/tokens`: IZZY's brand in DTCG, with two appearances.
-  - **Dark** is the site's existing palette, plus one fix. The site's field border `#2e3148` is 1.54:1 against the page, below WCAG 1.4.11's 3:1, so a control-border token `#626a8a` (3.52:1) is added. `#2e3148` stays the divider colour.
+  - **Dark** is the site's existing palette, plus one fix. The site's field border `#2e3148` is 1.54:1 against the page, below WCAG 1.4.11's 3:1, so a control-border token `#626a8a` (3.70:1 on the page, 3.52:1 on raised surfaces) is added. `#2e3148` stays the divider colour.
   - **Light** is option "B · Daylight terminal", chosen by IZZY on 2026-10-26:
     - page `#eceef5`, card `#ffffff`, divider `#cfd3e3`
     - text `#101219`, body `#2e3148`, muted `#555c76`, link `#7d5800`
