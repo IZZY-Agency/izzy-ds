@@ -1,5 +1,6 @@
 // The check report (spec §7.1): every unit, every finding with its baseline id, the evaluation, and the coverage
-// that says what actually ran.
+// that says what actually ran. `CheckReport` is also the JSON shape: `check --json` prints it and LAST_REPORT_PATH
+// (Task 10) stores it, field for field.
 import type { CheckScope } from '../core/seams.js';
 import type { CheckUnitResult, Evaluation, Platform, Stage, Tier } from '../core/types.js';
 import type { FingerprintedFinding } from './baseline.js';
@@ -30,6 +31,10 @@ export interface CheckReport {
   evaluation: Evaluation;
   coverage: Coverage;
   complete: string[]; // '<scope>:<stage>' pairs that ran fully; pruning uses them
+  // Sorted, unique ids of the findings evaluation dropped, because their unit became an error under the path rule
+  // (a file that isn't repo-relative POSIX) or the shared-id rule. Each one existed, so --update-baseline counts it as
+  // seen: seen = ids of `findings` ∪ `withheld` (Task 12), and an entry whose finding was found is never pruned.
+  withheld: string[];
 }
 
 // Code-unit order, so the report never depends on the host's locale.

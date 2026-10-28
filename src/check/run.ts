@@ -12,7 +12,13 @@
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment).
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
-// another finding: an adapter must set a distinct render.element).
+// another finding: an adapter must set a distinct render.element). A dropped finding still existed: its id goes to
+// `withheld`, which --update-baseline counts as seen.
+//
+// `complete` lists the '<scope>:<stage>' pairs --update-baseline may prune, so a pair this run didn't compute in full
+// never enters it: the spec, source and rendered pairs of a platform that isn't ready; the spec pair of a closure
+// platform left unresolved; every spec pair when the specs or the registry couldn't be read; and the pair of every
+// finding dropped above (its own scope and stage, whichever unit held it).
 import { adapters as registeredAdapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
@@ -95,19 +101,22 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (err instanceof BaselineError) throw err;
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
-  const done = (state: { config: Config | null; selection: Platform[]; noSpecClosure: Platform[] }) =>
+  const done = (state: { config: Config | null; selection: Platform[]; unrun: string[] }) =>
     finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly: extras.readOnly ?? false, ...state });
-  if (config === null) return done({ config, selection: [], noSpecClosure: [] });
+  if (config === null) return done({ config, selection: [], unrun: [] });
 
   const layout = homeLayout(config);
   const { registry, error: registryError } = await readRegistry(root, layout.registryRoot);
   if (registryError) results.push(registryError);
+  // false once core:registry or core:specs is reported: no spec check saw the inputs it checks
+  let specInputsRead = registryError === undefined;
   let specs: Spec[] = [];
   try {
     const loaded = await loadSpecs(root, layout.specs);
     specs = loaded.specs;
     if (has('spec')) results.push(...specFileUnits(loaded.problems));
   } catch (err) {
+    specInputsRead = false;
     results.push(errorUnit('core:specs', 'core', 'spec', messageOf(err)));
   }
 
@@ -190,7 +199,17 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     }
   }
 
-  return done({ config, selection, noSpecClosure: unresolved.filter((p) => CLOSURE_PLATFORMS.includes(p)) });
+  // Pairs this run didn't compute in full: never complete, so --update-baseline never prunes their entries.
+  const unrun: string[] = [];
+  for (const p of PLATFORM_ORDER) {
+    // Not ready (no adapter, no registry, invalid options), so it's skipped by every adapter stage and by Task 7's
+    // allowlist; a stray unit can't make it complete either.
+    if (!ready.some((pa) => pa.platform === p)) unrun.push(`${p}:spec`, `${p}:source`, `${p}:rendered`);
+    // its spec-stage findings were computed without the import closure
+    else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
+  }
+  if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
+  return done({ config, selection, unrun });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -271,7 +290,7 @@ interface FinishInput {
   baseline: Baseline;
   config: Config | null;
   selection: Platform[];
-  noSpecClosure: Platform[]; // closure platforms (CLOSURE_PLATFORMS) left unresolved: their spec stage is never complete
+  unrun: string[]; // '<scope>:<stage>' pairs runCheck knows it didn't compute in full: never complete
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
 }
@@ -281,22 +300,36 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   const { opts, stages, config, selection } = input;
   const { tier, scope } = opts;
 
+  // Every original finding is fingerprinted first: before suppressions move out, so a suppression gaining a reason
+  // never shifts another finding's occurrence index; and before the rules below drop any, so a dropped finding has the
+  // id its baseline entry carries, and a kept one keeps the id it has once the dropping adapter is fixed.
+  const ids = fingerprintAll(input.results.flatMap((r) => r.findings));
+  const idOf = (f: Finding) => ids.get(f)!.id;
+
+  // A unit whose findings are dropped becomes an error. Each dropped finding existed: its id is withheld (pruning
+  // counts it as seen), and its own scope and stage, whichever unit held it, never count as complete.
+  const withheld = new Set<string>();
+  const unrun = new Set(input.unrun);
+  const dropped = (r: CheckUnitResult, detail: string): CheckUnitResult => {
+    for (const f of r.findings) {
+      withheld.add(idOf(f));
+      unrun.add(`${f.scope}:${f.stage}`);
+    }
+    return errorUnit(r.unit, r.scope, r.stage, detail);
+  };
+
   // A finding path that isn't repo-relative POSIX is never stored: its unit becomes an error.
   const checked = input.results.map((r) => {
     const bad = r.findings.find((f) => f.file !== undefined && !isRepoPath(f.file));
-    return bad ? errorUnit(r.unit, r.scope, r.stage, `finding path is not repo-relative POSIX: ${bad.file}`) : r;
+    return bad ? dropped(r, `finding path is not repo-relative POSIX: ${bad.file}`) : r;
   });
 
-  // Every finding is fingerprinted before suppressions move out, so a suppression gaining a reason never shifts
-  // another finding's occurrence index.
-  const ids = fingerprintAll(checked.flatMap((r) => r.findings));
-  const idOf = (f: Finding) => ids.get(f)!.id;
   const uses = new Map<string, number>();
   for (const r of checked) for (const f of r.findings) uses.set(idOf(f), (uses.get(idOf(f)) ?? 0) + 1);
   const distinct = checked.map((r) => {
     const shared = r.findings.find((f) => uses.get(idOf(f))! > 1);
     if (!shared) return r;
-    return errorUnit(r.unit, r.scope, r.stage, sharedIdDetail(shared, ids.get(shared)!.identity, idOf(shared), uses.get(idOf(shared))!));
+    return dropped(r, sharedIdDetail(shared, ids.get(shared)!.identity, idOf(shared), uses.get(idOf(shared))!));
   });
   const split = splitSuppressions(distinct);
 
@@ -335,9 +368,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     for (const s of SCOPE_ORDER) {
       if (!active.has(s)) continue;
       for (const stage of COMPLETE_STAGES) {
-        if (!has(stage)) continue;
-        // its spec-stage findings were computed without the import closure
-        if (stage === 'spec' && s !== 'core' && input.noSpecClosure.includes(s)) continue;
+        if (!has(stage) || unrun.has(`${s}:${stage}`)) continue;
         const at = results.filter((r) => r.scope === s && r.stage === stage);
         if (at.length > 0 && at.every(ran)) complete.push(`${s}:${stage}`);
       }
@@ -346,6 +377,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
 
   const report: CheckReport = {
     version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages), complete,
+    withheld: [...withheld].sort(compare),
   };
   if (!input.readOnly) await writeFileSafe(opts.root, LAST_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
   return report;

@@ -11,6 +11,7 @@ import { getGraph } from '../../src/check/graph.js';
 import { prepareAdapters, selectionOf, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import { buildCoverage, type CheckReport } from '../../src/check/report.js';
 import { LAST_REPORT_PATH, runCheck, stagesFor, type RunCheckExtras } from '../../src/check/run.js';
+import { parseRenderedUnitId, renderedUnitId } from '../../src/check/units.js';
 import { loadCompat, type Compat } from '../../src/core/compat.js';
 import { ConfigError } from '../../src/core/config.js';
 import { loadRegistry, RegistryError } from '../../src/core/registry.js';
@@ -117,12 +118,33 @@ async function accept(root: string, findings: Finding[]): Promise<void> {
   const fps = findings.map((f) => ({ ...f, ...ids.get(f)!, baselined: false }));
   await saveBaseline(root, withAccepted({ version: 1, entries: [] }, fps, REASON_OK, DATE));
 }
-// What --update-baseline removes: Task 8's `pruned` with Task 12's rule for source-kind entries (`<scope>:<stage>` in
-// report.complete), and seen = the ids of report.findings.
+// Task 12's ranSuccessfullyIn: a source-kind entry needs `<scope>:<stage>` in report.complete. A rendered entry needs at
+// least one unit at its platform, component, state and configuration (any check), and every such unit pass or fail.
+function ranIn(report: CheckReport): (e: BaselineEntry) => boolean {
+  return (e) => {
+    if (e.identity.kind !== 'rendered') return report.complete.includes(`${e.scope}:${e.stage}`);
+    const { platform, component, state, config } = e.identity;
+    const { configKey } = parseRenderedUnitId(renderedUnitId(platform, component, state, config))!;
+    const at = report.results.filter((r) => {
+      const u = parseRenderedUnitId(r.unit);
+      return u !== null && u.platform === platform && u.component === component && u.state === state && u.configKey === configKey;
+    });
+    return at.length > 0 && at.every((r) => r.outcome === 'pass' || r.outcome === 'fail');
+  };
+}
+// What --update-baseline removes: Task 8's `pruned` with Task 12's rule above, and seen = the ids of report.findings
+// and report.withheld (findings that existed but were dropped from the report).
 async function prunedBy(root: string, report: CheckReport): Promise<BaselineEntry[]> {
   const b = await loadBaseline(root);
-  return pruned(b, new Set(report.findings.map((f) => f.id)), (e) => report.complete.includes(`${e.scope}:${e.stage}`)).removed;
+  return pruned(b, new Set([...report.findings.map((f) => f.id), ...report.withheld]), ranIn(report)).removed;
 }
+// A stale allowlist entry (Task 7) on platform p.
+const staleSpec = (p: Platform): Finding => ({
+  rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', message: 'space.inline.md is allowlisted but unused',
+  file: 'specs/components/button.md', symbol: `tokens.${p}`, snippet: 'space.inline.md',
+});
+// A spec check whose Button unit passes in each scope given.
+const passingSpecs = (...scopes: Scope[]): CoreCheck => coreCheck('specs', 'spec', scopes.map((s) => unit(`${s}:spec:Button`, s, 'spec')));
 
 describe('stagesFor', () => {
   it('edit is source only; pr and nightly run all four in order; a request narrows without reordering', () => {
@@ -558,6 +580,7 @@ describe('runCheck: complete, pruning and the last report', () => {
     const root = await repo();
     const clean = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: checks() } });
     expect(clean.complete).toEqual(['core:freshness', 'core:spec', 'web:source']);
+    expect(clean.withheld).toEqual([]);
 
     const failingRun = await go(root, {}, { deps: { adapters: [passing('web', { run: withSource([failing([sourceFinding()])]) })], coreChecks: checks() } });
     expect(failingRun.complete).toContain('web:source');
@@ -603,11 +626,8 @@ describe('runCheck: complete, pruning and the last report', () => {
   });
 
   it("dependencies() returning null for web in a clean pr run → complete lacks 'web:spec' and keeps 'web:source', so --update-baseline keeps web's spec-stage entries", async () => {
-    const stale: Finding = {
-      rule: 'web/spec-token-stale', scope: 'web', stage: 'spec', message: 'space.inline.md is allowlisted but unused',
-      file: 'specs/components/button.md', symbol: 'tokens.web', snippet: 'space.inline.md',
-    };
-    const specs = coreCheck('specs', 'spec', [unit('core:spec:Button', 'core', 'spec'), unit('web:spec:Button', 'web', 'spec')]);
+    const stale = staleSpec('web');
+    const specs = passingSpecs('core', 'web');
 
     const resolved = await repo();
     await accept(resolved, [stale]);
@@ -624,14 +644,8 @@ describe('runCheck: complete, pruning and the last report', () => {
 
   it("ios dependencies() returning null (its v1 design) in a clean pr run on a web+ios repo → complete has 'ios:spec', and a stale ios spec-stage entry is pruned", async () => {
     const root = await repo(WEB_IOS);
-    const stale: Finding = {
-      rule: 'ios/spec-token-stale', scope: 'ios', stage: 'spec', message: 'space.inline.md is allowlisted but unused',
-      file: 'specs/components/button.md', symbol: 'tokens.ios', snippet: 'space.inline.md',
-    };
-    await accept(root, [stale]);
-    const specs = coreCheck('specs', 'spec', [
-      unit('core:spec:Button', 'core', 'spec'), unit('web:spec:Button', 'web', 'spec'), unit('ios:spec:Button', 'ios', 'spec'),
-    ]);
+    await accept(root, [staleSpec('ios')]);
+    const specs = passingSpecs('core', 'web', 'ios');
     const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios', { dependencies: null })], coreChecks: [specs] } });
     expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source', 'ios:spec', 'ios:source']);
     expect((await prunedBy(root, r)).map((e) => e.identity.rule)).toEqual(['ios/spec-token-stale']);
@@ -645,6 +659,116 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(byUnit(r, 'core:graph')).toMatchObject({ scope: 'core', outcome: 'error', detail: 'EMFILE: too many open files' });
     expect(r.complete).not.toContain('web:spec');
     expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  // F1: a platform that isn't ready gets its allowlist skipped (Task 7) and runs no adapter stage, so its spec units
+  // can pass with the allowlist findings never computed. Its spec, source and rendered pairs are never complete.
+  describe("a selected platform that isn't ready never has its spec or source stage complete", () => {
+    it('ios:options (options its schema refuses) → complete lacks ios:spec and ios:source; the stale ios entry is kept', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { web: WEB, ios: { ...IOS, options: { simulator: 'iPhone 17' } } } });
+      await accept(root, [staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toContain('ios:options');
+      expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+
+    it('ios:adapter (no ios adapter registered) → complete lacks ios:spec and ios:source; the stale ios entry is kept', async () => {
+      const root = await repo(WEB_IOS);
+      await accept(root, [staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toContain('ios:adapter');
+      expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+
+    it('no registry file (every platform gets <p>:registry) → no platform spec or source pair is complete; stale entries are kept', async () => {
+      const root = await tracked({ '.izzy-ds/config.json': configText(WEB_IOS) });
+      await accept(root, [staleSpec('web'), staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toEqual(expect.arrayContaining(['web:registry', 'ios:registry']));
+      expect(r.complete).toEqual(['core:spec']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+  });
+
+  // F2: no spec check saw the specs or the registry, so no spec stage is complete in any scope.
+  it('loadSpecs rejecting (core:specs) → no <scope>:spec pair is complete; the stale web spec-stage entry is kept', async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    await accept(root, [staleSpec('web')]);
+    vi.mocked(loadSpecs).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:specs');
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it('an unreadable registry (core:registry) → no <scope>:spec pair is complete; the stale core spec-stage entry is kept', async () => {
+    const root = await repo({}, { 'dist/registry.json': '{ not json' });
+    const unknown: Finding = {
+      rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', message: 'color.action.secondary is not in the registry',
+      file: 'specs/components/button.md', symbol: 'tokens.web', snippet: 'color.action.secondary',
+    };
+    await accept(root, [unknown]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:registry');
+    expect(r.complete).toEqual([]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // F3: a finding dropped by the shared-id or path rule existed. Its id is withheld (pruning counts it as seen), and its
+  // own scope's stage is never complete, whichever unit held it.
+  it('a duplicated web spec finding held by a core unit (P3b) → web:spec is not complete, its id is withheld, and its entry is kept', async () => {
+    const root = await repo();
+    const stale = staleSpec('web');
+    await accept(root, [stale]);
+    // the spec check reports one finding object twice, under the core unit
+    const specs = coreCheck('specs', 'spec', [
+      unit('core:spec:Button', 'core', 'spec', { outcome: 'fail', findings: [stale, stale] }), unit('web:spec:Button', 'web', 'spec'),
+    ]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(byUnit(r, 'core:spec:Button')).toMatchObject({ outcome: 'error', findings: [] });
+    expect(r.complete).toEqual(['web:source']);
+    expect(r.withheld).toEqual([fingerprintAll([stale]).get(stale)!.id]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it("a duplicated Button rendered finding held by a Card unit (P3d) → its id is withheld, so its entry is kept though Button's units passed", async () => {
+    const root = await repo();
+    const contrast = (): Finding => ({
+      rule: 'web/a11y-contrast', scope: 'web', stage: 'rendered', message: 'contrast 3.1:1 is below 4.5:1',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'a11y', element: '#save' },
+    });
+    const accepted = contrast();
+    await accept(root, [accepted]);
+    const card = unit('web:rendered:Card/default@izzy,light,ltr,default,en#a11y', 'web', 'rendered', {
+      outcome: 'fail', findings: [contrast(), contrast()],
+    });
+    // renderedUnit('web') is Button/default in the same configuration, and it passes
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web'), card]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, card.unit)).toMatchObject({ outcome: 'error', findings: [] });
+    expect(r.withheld).toEqual([fingerprintAll([accepted]).get(accepted)!.id]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it("a unit dropped by the path rule → every one of its findings' ids is withheld, and their scopes' stages are not complete", async () => {
+    const root = await repo();
+    const stale = staleSpec('web');
+    await accept(root, [stale]);
+    const outside: Finding = {
+      rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', message: 'color.action.secondary is not in the registry',
+      file: '/abs/specs/components/button.md', symbol: 'tokens.web', snippet: 'color.action.secondary',
+    };
+    const specs = coreCheck('specs', 'spec', [
+      unit('core:spec:Button', 'core', 'spec', { outcome: 'fail', findings: [stale, outside] }), unit('web:spec:Button', 'web', 'spec'),
+    ]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(byUnit(r, 'core:spec:Button')).toMatchObject({ outcome: 'error', detail: 'finding path is not repo-relative POSIX: /abs/specs/components/button.md' });
+    const ids = fingerprintAll([stale, outside]);
+    expect(r.withheld).toEqual([ids.get(stale)!.id, ids.get(outside)!.id].sort());
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
   });
 });
 
@@ -665,6 +789,8 @@ describe('runCheck: platform selection and hosts', () => {
     expect((seen[0] as SelectedCoreCheckContext).selection).toEqual({ platforms: ['ios'], host: 'darwin' });
     expect(units(r)).toContain('ios:spec:Button');
     expect(r.coverage.platforms.web).toBeUndefined();
+    // no web:* pair: --update-baseline --platform ios never prunes a web entry
+    expect(r.complete).toEqual(['core:spec', 'ios:spec', 'ios:source']);
     expect(r.evaluation.exitCode).toBe(0);
   });
 
@@ -724,6 +850,8 @@ describe('runCheck: platform selection and hosts', () => {
       });
       expect(units(r).filter((u) => u.startsWith('ios:compat'))).toEqual([]);
       expect(runCalls(web).map((c) => c.stage)).toEqual(['source', 'rendered']);
+      // no ios:source: it didn't run here, so --update-baseline keeps every ios source entry
+      expect(r.complete).toEqual(['web:source']);
     });
 
     it("with CI 'true' and ios strict → exit 1, never 2; locally → 0 with both ios units skipped; with platforms ['web'] → 0 and no ios unit", async () => {
