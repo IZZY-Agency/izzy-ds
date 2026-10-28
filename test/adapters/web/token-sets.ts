@@ -22,6 +22,8 @@ export const INK: Record<string, { components: Srgb; css: string }> = {
   'a/dark-high-contrast': { components: [1, 1, 1], css: '#ffffff' },
   'b/light': { components: [0.2, 0.4, 0.6], css: '#336699' },
   'b/dark': { components: [0.6, 0.8, 1], css: '#99ccff' },
+  'b/high-contrast': { components: [0, 0, 0.2], css: '#000033' },
+  'b/dark-high-contrast': { components: [0.8, 1, 1], css: '#ccffff' },
 };
 
 const MONO = ['JetBrains Mono', 'monospace'];

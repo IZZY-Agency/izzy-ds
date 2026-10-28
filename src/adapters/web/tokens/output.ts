@@ -103,9 +103,27 @@ function defaultEntry(set: ResolvedSet): Entry {
   return entry;
 }
 
+// A page can meet both one-condition appearances' conditions at once (a dark scheme and more contrast, under a light
+// default). Without the two-condition appearance that covers it, block order decides, and that differs by brand: the
+// default brand falls back to one side, another brand to the other. So whenever both sides exist, it is required.
+function requireCombined(set: ResolvedSet): void {
+  const def = set.defaultPermutation;
+  const count = (appearance: string) => conditionsOf({ brand: def.brand, appearance }, def).length;
+  const sides = APPEARANCE_ORDER.filter((a) => count(a) === 1);
+  const combined = APPEARANCE_ORDER.find((a) => count(a) === 2)!;
+  if (!sides.every((a) => set.appearances.includes(a)) || set.appearances.includes(combined)) return;
+  const [one, two] = sides.map((a) => JSON.stringify(a));
+  const missing = JSON.stringify(combined);
+  throw new Error(
+    `the token resolver defines ${one} and ${two} but not ${missing}: a browser can ask for both at once, ` +
+      `so define ${missing} too (its tokens can alias either side)`,
+  );
+}
+
 function blockOrder(set: ResolvedSet): Entry[] {
   const def = set.defaultPermutation;
   defaultEntry(set);
+  requireCombined(set);
   const brands = [def.brand, ...set.brands.filter((b) => b !== def.brand)];
   const rank = (q: Permutation): number[] => {
     const brand = brands.indexOf(q.brand);

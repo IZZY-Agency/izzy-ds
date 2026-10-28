@@ -460,6 +460,32 @@ describe('webTokenOutput.generate', () => {
     expect(decls.get('--fx-border-dashed')).toBe('1px dashed #000000');
   });
 
+  // Without the two-condition appearance, a page that meets both conditions at once falls back per brand: the default
+  // brand to one single-condition block, another brand to the other (block order differs by brand).
+  it('refuses dark and high-contrast without dark-high-contrast, naming it and saying it can alias either side', async () => {
+    const set = makeSet(['a', 'b'], ['light', 'dark', 'high-contrast'], A_LIGHT);
+    await expect(webTokenOutput.generate(set, config())).rejects.toThrow(
+      'the token resolver defines "dark" and "high-contrast" but not "dark-high-contrast": a browser can ask for both at once, ' +
+        'so define "dark-high-contrast" too (its tokens can alias either side)',
+    );
+  });
+
+  it('refuses light and dark-high-contrast without high-contrast under a dark default', async () => {
+    const set = makeSet(['a'], ['light', 'dark', 'dark-high-contrast'], p('a', 'dark'));
+    await expect(webTokenOutput.generate(set, config())).rejects.toThrow(
+      'the token resolver defines "light" and "dark-high-contrast" but not "high-contrast": a browser can ask for both at once, ' +
+        'so define "high-contrast" too (its tokens can alias either side)',
+    );
+  });
+
+  it('generates any set that defines all four appearances, or only one of the two single-condition ones', async () => {
+    await expect(webTokenOutput.generate(fourAppearanceSet(), config())).resolves.toHaveLength(2);
+    const four = makeSet(['a', 'b'], ['light', 'dark', 'high-contrast', 'dark-high-contrast'], p('b', 'dark'));
+    await expect(webTokenOutput.generate(four, config())).resolves.toHaveLength(2);
+    await expect(webTokenOutput.generate(makeSet(['a'], ['light', 'high-contrast', 'dark-high-contrast'], A_LIGHT), config())).resolves.toHaveLength(2);
+    await expect(webTokenOutput.generate(makeSet(['a'], ['dark', 'high-contrast'], p('a', 'dark')), config())).resolves.toHaveLength(2);
+  });
+
   it('refuses a set whose default permutation is missing', async () => {
     const set = twoBrandSet();
     set.permutations = set.permutations.filter((q) => !(q.input.brand === 'a' && q.input.appearance === 'light'));
