@@ -246,7 +246,7 @@ Other fixture files:
 ```
 
   The `resolverInput` for fixture-a/light is `{ brand: 'fixture-a', appearance: 'light', 'brand-appearance': 'none' }`, and for fixture-b/dark it carries `'brand-appearance': 'fixture-b.dark'`.
-- `omits the brand-appearance input when the modifier is absent`.
+- `omits the brand-appearance input when the modifier is absent`, and when it is present with only the `none` context (DTCG lets an input leave out a modifier whose default is fixed).
 - `defaults the appearance when the modifier has no default`: with `default` removed, contexts `light` and `dark` give `defaultAppearance === 'light'`, and contexts `dark` and `high-contrast` give `'dark'` (the first in `APPEARANCES` order).
 - Rejections. Each throws `TokenSourceError` whose `path` names the offending location:
   - `version '2025.07'`
@@ -259,7 +259,7 @@ Other fixture files:
   - brand without `default`, or with a `default` that isn't a context
   - brand context `Fixture_A`
   - a modifier with zero contexts
-  - a `brand-appearance` default that is missing or isn't `none`, or a non-empty `none`
+  - a `brand-appearance` default that is missing or isn't `none`, a missing `none` context, or a non-empty `none`
   - `brand-appearance` contexts `fixture-c.dark` and `fixture-a.sepia`
 - `accepts a one-context appearance modifier` (e.g. dark-only, `default: 'dark'`): the kit never requires a light appearance (spec §10; native guidance about supporting both is impeccable's audit concern, not a token-structure rule).
 - `accepts a dark-high-contrast appearance` (spec §7.3, §7.4): add appearance context `dark-high-contrast` (source `appearance/dark.tokens.json`) and brand-appearance context `fixture-a.dark-high-contrast`. Each brand's permutations are `light`, `dark`, `dark-high-contrast` in that order, and fixture-a/dark-high-contrast's `resolverInput` carries `'brand-appearance': 'fixture-a.dark-high-contrast'`.
