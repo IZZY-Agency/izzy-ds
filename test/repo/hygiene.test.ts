@@ -67,6 +67,10 @@ const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${
 const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const MODULE_MODULES = ['module', 'node:module'];
 const PROCESS_MODULES = ['process', 'node:process'];
+// What code may take from node:module, and the process members that load native code or modules.
+const MODULE_OK = ['createRequire', 'isBuiltin', 'builtinModules'];
+const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule'];
+const MEMBER_LOADERS = ['require', '_load']; // `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
 const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
 const fsMemberOk = (name: string) => READ_APIS.includes(name) || FS_HOLDERS.includes(name);
 type Lang = 'js' | 'jsx' | 'ts' | 'tsx';
@@ -142,6 +146,8 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   const makers = new Set<string>(); // createRequire, under any name
   const requirers = new Set<string>(['require']); // require, and what createRequire returns, under any name
   const processNames = new Set<string>(['process']); // the process global, and imports of node:process
+  const getBuiltins = new Set<string>(['getBuiltinModule']); // getBuiltinModule, and named imports of it from node:process
+  const moduleNs = new Set<string>(); // namespace and default imports of node:module, and declared loads of it
   const readLocals = new Map<string, string>(); // a local name of a READ_FUNCS function -> the function
   // `<name>` or `<anything>.<name>` (`['<name>']` too) for a member name
   const memberName = (n: Node): string => (n.computed ? specifierOf(n.property) : n.property.name ?? '');
@@ -155,13 +161,19 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   };
   const isGetBuiltin = (n: Node): boolean => {
     n = unwrap(n);
-    return n.type === 'Identifier' ? n.name === 'getBuiltinModule'
+    return n.type === 'Identifier' ? getBuiltins.has(n.name)
       : n.type === 'MemberExpression' && memberName(n) === 'getBuiltinModule';
   };
   // `require(<fs>)`, `process.getBuiltinModule(<fs>)`, `createRequire(…)(<fs>)`, `req(<fs>)`
   const isFsLoad = (n: Node): boolean => {
     n = unwrap(n);
     return n.type === 'CallExpression' && isFsModule(n.arguments[0]) && (isRequirer(n.callee) || isGetBuiltin(n.callee));
+  };
+  // A load of node:module: `require('node:module')`, `getBuiltinModule('module')`, …
+  const isModuleLoad = (n: Node): boolean => {
+    n = unwrap(n);
+    return n.type === 'CallExpression' && MODULE_MODULES.includes(specifierOf(n.arguments[0])) &&
+      (isRequirer(n.callee) || isGetBuiltin(n.callee));
   };
   const holdsFs = (n: Node): boolean => {
     n = unwrap(n);
@@ -201,6 +213,9 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
           makers.add(s.local.name);
         if (PROCESS_MODULES.includes(specifierOf(n.source)) && (whole || nameOf(s.imported) === 'default'))
           processNames.add(s.local.name);
+        if (PROCESS_MODULES.includes(specifierOf(n.source)) && nameOf(s.imported) === 'getBuiltinModule')
+          getBuiltins.add(s.local.name);
+        if (MODULE_MODULES.includes(specifierOf(n.source)) && whole) moduleNs.add(s.local.name);
       }
     }
     if (n.type === 'TSImportEqualsDeclaration' && n.importKind !== 'type' &&
@@ -216,6 +231,7 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
         if (isMaker(d.init)) makers.add(d.id.name);
         if (isRequirer(d.init)) requirers.add(d.id.name);
         if (isFsLoad(d.init)) fsBindings.add(d.id.name);
+        if (isModuleLoad(d.init)) moduleNs.add(d.id.name);
       } else if (d.id.type === 'ObjectPattern' && holdsFs(d.init)) bindPattern(d.id);
     }
   }
@@ -253,8 +269,11 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   };
   // True when the local `name` holds fs, a loader, or a function taken from fs.
   const holdsCapability = (name: string) => fsBindings.has(name) || readLocals.has(name) || requirers.has(name) ||
-    makers.has(name) || processNames.has(name);
+    makers.has(name) || processNames.has(name) || getBuiltins.has(name) || moduleNs.has(name);
   const exportsCapability = (name: string) => `exports \`${name}\`, which holds fs, a loader or a function taken from fs`;
+  // `process`, an import of node:process, or `P.default` on a namespace import of it.
+  const processLike = (m: Node): boolean => (m.type === 'Identifier' && processNames.has(m.name) && isReference(m)) ||
+    (m.type === 'MemberExpression' && !m.computed && m.property.name === 'default' && processLike(unwrap(m.object)));
   // The READ_FUNCS function `n` names (`<fs>.readFile`, or a local from a named import or a destructuring), or ''.
   const readFnOf = (n: Node): string => {
     if (n.type === 'Identifier') return isReference(n) ? readLocals.get(n.name) ?? '' : '';
@@ -343,17 +362,36 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
       return fail(n, "a loader called with a specifier that isn't a literal");
     // a loader anywhere but where loaderUsedSafely allows it, or taken by destructuring
     const loader = n.type === 'Identifier'
-      ? isReference(n) && (requirers.has(n.name) || makers.has(n.name) || n.name === 'getBuiltinModule')
+      ? isReference(n) && (requirers.has(n.name) || makers.has(n.name) || getBuiltins.has(n.name))
       : n.type === 'MemberExpression' ? isGetBuiltin(n) || isMaker(n)
         : n.type === 'CallExpression' && isMaker(n.callee);
     if (loader && !loaderUsedSafely(n)) return fail(n, 'a loader used other than as a direct call with a literal specifier');
     if (n.type === 'Property' && !n.computed && up.get(n)?.parent.type === 'ObjectPattern' && LOADER_KEYS.includes(nameOf(n.key)))
       return fail(n, `destructures the loader ${nameOf(n.key)}`);
-    // `process` only as `process.<identifier>`
-    if (n.type === 'Identifier' && processNames.has(n.name) && isReference(n)) {
+    // a member loader: `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
+    if (n.type === 'CallExpression' && unwrap(n.callee).type === 'MemberExpression' &&
+      MEMBER_LOADERS.includes(memberName(unwrap(n.callee)))) return fail(n, `calls a member loader \`.${memberName(unwrap(n.callee))}\``);
+    // node:module: only the named imports MODULE_OK, and only `<module>.<MODULE_OK name>` on a namespace, default or load
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
+      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !MODULE_OK.includes(nameOf(s.imported)));
+      if (bad) return fail(bad, `\`${nameOf(bad.imported)}\` from node:module isn't one of ${MODULE_OK.join(', ')}`);
+    }
+    if (n.type === 'ImportExpression' && MODULE_MODULES.includes(specifierOf(n.source))) return fail(n, 'imports node:module dynamically');
+    if ((n.type === 'Identifier' && moduleNs.has(n.name) && isReference(n)) || (n.type === 'CallExpression' && isModuleLoad(n))) {
+      const at = placeOf(n);
+      const declared = n.type === 'CallExpression' && at?.key === 'init' && at.parent.type === 'VariableDeclarator' &&
+        at.parent.id.type === 'Identifier';
+      const member = at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed;
+      if (!declared && !(member && MODULE_OK.includes(at.parent.property.name)))
+        return fail(n, `node:module used other than as \`<module>.${MODULE_OK.join('|')}\``);
+    }
+    // `process` (and `P.default` on a namespace import of node:process) only as `process.<identifier>`, never one of
+    // the members that load native code or modules
+    if (processLike(n)) {
       const at = placeOf(n);
       if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed))
         return fail(n, '`process` used other than as `process.<identifier>`');
+      if (PROCESS_DENY.includes(at.parent.property.name)) return fail(n, `\`process.${at.parent.property.name}\` loads code`);
     }
     // the global object only as `<global>.<identifier>`, and never `.process`, which the rule above can't see through
     if (n.type === 'Identifier' && (n.name === 'globalThis' || n.name === 'global') && isReference(n)) {
@@ -632,6 +670,22 @@ describe('repo hygiene', () => {
       "import { readFile } from 'node:fs/promises';\nexport { readFile as read };",
       "const fs = require('node:fs');\nexport default fs;",
       "export { readFile } from 'node:fs/promises';", // a read API re-exported: its callers' options can't be checked
+      // S4: loader aliases and member loaders
+      "import { getBuiltinModule as get } from 'node:process';\nget(m).readFileSync(a);",
+      "import { getBuiltinModule as get } from 'node:process';\nget('node:fs').rmSync(a);",
+      "module.require('node:fs');",
+      "import { Module } from 'node:module';",
+      "import mod from 'node:module';\nnew mod.Module().require('node:fs');",
+      "import mod from 'node:module';\nmod._load('node:fs');",
+      "import mod from 'node:module';\nmod.findSourceMap(x);",
+      "import mod from 'node:module';\nrun(mod);",
+      "const m = require('node:module');\nm.Module;",
+      "process.binding('fs');",
+      "process._linkedBinding('fs');",
+      "process.dlopen(m, p);",
+      "process.mainModule.require('node:fs');",
+      "import * as P from 'node:process';\nP.default[k]('node:fs');",
+      "import * as P from 'node:process';\nP.default.binding('fs');",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -690,6 +744,10 @@ describe('repo hygiene', () => {
       "import { readFile } from 'node:fs/promises';\nawait readFile(p, `utf8`);\nawait readFile(p);",
       // exporting data read through fs is fine
       "import { readFile } from 'node:fs/promises';\nexport const text = await readFile(p, 'utf8');",
+      // node:module's allowed members, and node:process's default through a namespace import
+      "import { createRequire, isBuiltin, builtinModules } from 'node:module';\nisBuiltin('fs');\nbuiltinModules.length;",
+      "import mod from 'node:module';\nmod.isBuiltin('x');\nmod.builtinModules;\nmod.createRequire(import.meta.url)('./x.js');",
+      "import * as P from 'node:process';\nP.default.env.CI;",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
