@@ -36,6 +36,13 @@ const isWrite = (name: string) => WRITE_APIS.includes(name);
 const READ_APIS = ['readFile', 'readFileSync', 'readdir', 'readdirSync', 'stat', 'statSync', 'lstat', 'lstatSync',
   'realpath', 'realpathSync', 'existsSync', 'access', 'accessSync', 'opendir', 'opendirSync', 'createReadStream',
   'constants', 'promises', 'Dirent', 'Stats'];
+// The READ_APIS that are functions, and how their calls are checked (S2): the second argument is the options, which
+// may only be absent, an encoding or an object literal without these keys. access* take a mode and existsSync
+// nothing; the callback forms may take the callback in place of the options.
+const READ_FUNCS = READ_APIS.filter((n) => !['constants', 'promises', 'Dirent', 'Stats'].includes(n));
+const NO_OPTIONS = ['access', 'accessSync', 'existsSync'];
+const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'opendir'];
+const WRITE_OPTIONS = ['flag', 'flags', 'mode', 'fs'];
 const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${isWrite(name) ? ': it writes' : ''}`;
 // The write scan reads the syntax tree (rolldown's oxc parser, ESTree output), so comments, strings and template
 // literals can neither hide an fs use nor fake one. Whitelist semantics:
@@ -127,6 +134,7 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   const makers = new Set<string>(); // createRequire, under any name
   const requirers = new Set<string>(['require']); // require, and what createRequire returns, under any name
   const processNames = new Set<string>(['process']); // the process global, and imports of node:process
+  const readLocals = new Map<string, string>(); // a local name of a READ_FUNCS function -> the function
   // `<name>` or `<anything>.<name>` (`['<name>']` too) for a member name
   const memberName = (n: Node): string => (n.computed ? specifierOf(n.property) : n.property.name ?? '');
   const isMaker = (n: Node): boolean => {
@@ -165,6 +173,12 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
       if (target.type === 'Identifier') fsBindings.add(target.name);
       else if (target.type === 'ObjectPattern') bindPattern(target);
     }
+    // and the read functions it takes, under their local names
+    for (const prop of p.properties) {
+      if (prop.type !== 'Property' || prop.computed || !READ_FUNCS.includes(nameOf(prop.key))) continue;
+      const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+      if (target.type === 'Identifier') readLocals.set(target.name, nameOf(prop.key));
+    }
   };
 
   for (const n of all) {
@@ -173,6 +187,7 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
         if (s.importKind === 'type') continue;
         const whole = s.type !== 'ImportSpecifier'; // a namespace or default import
         if (isFsModule(n.source) && (whole || FS_HOLDERS.includes(nameOf(s.imported)))) fsBindings.add(s.local.name);
+        if (isFsModule(n.source) && !whole && READ_FUNCS.includes(nameOf(s.imported))) readLocals.set(s.local.name, nameOf(s.imported));
         // `.createRequire` on a namespace or default import is a maker through isMaker's member rule
         if (MODULE_MODULES.includes(specifierOf(n.source)) && !whole && nameOf(s.imported) === 'createRequire')
           makers.add(s.local.name);
@@ -227,6 +242,40 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
       if (id.type === 'ObjectPattern') return patternFault(id);
     }
     return "an fs module used where the scan can't follow it (passed on, assigned, spread, returned or exported)";
+  };
+  // The READ_FUNCS function `n` names (`<fs>.readFile`, or a local from a named import or a destructuring), or ''.
+  const readFnOf = (n: Node): string => {
+    if (n.type === 'Identifier') return isReference(n) ? readLocals.get(n.name) ?? '' : '';
+    if (n.type === 'MemberExpression' && !n.computed && READ_FUNCS.includes(n.property.name) && holdsFs(n.object))
+      return n.property.name;
+    return '';
+  };
+  // Why the options a read call passes could write, or null.
+  const optionsFault = (o: Node | undefined, callbackOk: boolean): string | null => {
+    if (!o) return null;
+    o = unwrap(o);
+    if (isStatic(o)) return null;
+    if (callbackOk && (o.type === 'ArrowFunctionExpression' || o.type === 'FunctionExpression')) return null;
+    if (o.type !== 'ObjectExpression') return "options that aren't a literal";
+    for (const prop of o.properties) {
+      if (prop.type !== 'Property') return 'spread options';
+      if (prop.computed) return 'a computed option key';
+      if (WRITE_OPTIONS.includes(nameOf(prop.key))) return `the option \`${nameOf(prop.key)}\``;
+    }
+    return null;
+  };
+  // Why a read function used at `n` fails, or null: it must be called directly (realpathSync also as
+  // `realpathSync.native(…)`), with read-only options.
+  const readCallFault = (n: Node, api: string): string | null => {
+    let at = placeOf(n);
+    if (api === 'realpathSync' && at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed &&
+      at.parent.property.name === 'native') at = placeOf(at.parent);
+    if (!(at?.key === 'callee' && at.parent.type === 'CallExpression'))
+      return `\`${api}\` from node:fs used other than as a direct call, so its options can't be checked`;
+    if (NO_OPTIONS.includes(api)) return null;
+    const why = optionsFault(at.parent.arguments[1], CALLBACK_APIS.includes(api));
+    return why ? `\`${api}\` from node:fs called with ${why}: options may only be an encoding, or an object literal ` +
+      `without ${WRITE_OPTIONS.join(', ')} or spread` : null;
   };
   // Where a loader may appear: as the callee of a call (whose specifier the call check proves literal; createRequire
   // itself takes any argument), and a createRequire result also as the value of a declaration (`const req = …`).
@@ -301,6 +350,9 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
         : n.type === 'MemberExpression' && holdsFs(n);
     const fault = holder ? usageFault(n) : null;
     if (fault) return fail(n, fault);
+    const api = readFnOf(n);
+    const readFault = api ? readCallFault(n, api) : null;
+    if (readFault) return fail(n, readFault);
   }
   return null;
 }
@@ -539,6 +591,19 @@ describe('repo hygiene', () => {
       "import fs from 'node:fs';\nfs.mkdtempDisposableSync(p);",
       "const { watch } = require('node:fs');",
       "import fs from 'node:fs';\nconst { promises: { glob } } = fs;",
+      // S2: a read call may take only read-only options: absent, an encoding, or an object literal without
+      // flag, flags, mode or fs and without spread
+      "import { readFileSync } from 'node:fs';\nreadFileSync(p, { flag: 'w' });",
+      "import fs from 'node:fs';\nfs.createReadStream(p, { flags: 'w' });",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, { encoding: 'utf8', mode: 0o600 });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { fs: custom });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, opts);",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { ...opts });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { [k]: 'w' });",
+      "const { readFileSync } = require('node:fs');\nreadFileSync(p, { flag: 'a' });",
+      // ... and a read API used other than as a direct call, whose options can't be checked
+      "import fs from 'node:fs';\nconst r = fs.readFileSync;\nr(p, { flag: 'w' });",
+      "import { createReadStream } from 'node:fs';\nrun(createReadStream);",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -591,6 +656,11 @@ describe('repo hygiene', () => {
       "import { readFile, readFileSync, readdir, readdirSync, stat, statSync, lstat, lstatSync, realpath, realpathSync, existsSync, " +
         "access, accessSync, opendir, opendirSync, createReadStream, constants, promises, Dirent, Stats } from 'node:fs';",
       "import fs from 'node:fs';\nfs.realpathSync.native(p);\nfs.constants.R_OK;\nfs.promises.opendir(p);",
+      // read calls with read-only options
+      "import fs from 'node:fs';\nfs.readFileSync(p, 'utf8');\nfs.readFileSync(p, { encoding: 'utf8' });\n" +
+        "fs.readdirSync(p, { withFileTypes: true });\nfs.realpathSync.native(p);\nfs.accessSync(p, fs.constants.R_OK);",
+      "import { readFile } from 'node:fs';\nreadFile(p, (err, d) => d);",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, `utf8`);\nawait readFile(p);",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
@@ -613,6 +683,9 @@ describe('repo hygiene', () => {
     expect(scanWrites("import { mkdtempDisposable } from 'node:fs/promises';")).toBe(
       "line 1: `mkdtempDisposable` from node:fs isn't in READ_APIS");
     expect(scanWrites("import fs from 'node:fs';\nfs.rmSync(a);")).toBe("line 2: `rmSync` from node:fs isn't in READ_APIS: it writes");
+    expect(scanWrites("import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });")).toBe(
+      'line 2: `readFileSync` from node:fs called with the option `flag`: options may only be an encoding, or an object ' +
+      'literal without flag, flags, mode, fs or spread');
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
