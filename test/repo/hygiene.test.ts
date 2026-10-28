@@ -72,6 +72,8 @@ const PATTERN_STEPS = ['ObjectPattern:properties', 'ArrayPattern:elements', 'Pro
 const DECLARES = ['VariableDeclarator:id', 'FunctionDeclaration:params', 'FunctionExpression:params',
   'ArrowFunctionExpression:params', 'CatchClause:param'];
 const LOADER_KEYS = ['require', 'getBuiltinModule', 'createRequire']; // a loader taken by destructuring
+const WRAPPERS = ['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression',
+  'TSSatisfiesExpression', 'TSTypeAssertion'];
 const nameOf = (n: Node | null | undefined): string =>
   n?.type === 'Identifier' ? n.name : n?.type === 'Literal' && typeof n.value === 'string' ? n.value : '';
 // A static module specifier: a string literal, or a template literal without `${}`.
@@ -101,8 +103,8 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
       if (!TYPE_KEYS.includes(k)) for (const child of Array.isArray(v) ? v : [v]) if (isNode(child)) visit(child, node, k);
   };
   visit(program);
-  // `(x)` and `x?.y` wrap a value without changing it
-  const isWrapper = (n: Node) => n.type === 'ParenthesizedExpression' || n.type === 'ChainExpression';
+  // `(x)`, `x?.y` and the TypeScript wrappers (`x as T`, `x!`, `x satisfies T`, `<T>x`) wrap a value without changing it
+  const isWrapper = (n: Node) => WRAPPERS.includes(n.type);
   const unwrap = (n: Node): Node => (isWrapper(n) ? unwrap(n.expression) : n);
   // Where `n` sits, seen through any wrappers around it.
   const placeOf = (n: Node) => {
@@ -499,6 +501,10 @@ describe('repo hygiene', () => {
       "global.process.getBuiltinModule('node:fs').rmSync(a);",
       "globalThis['process'].getBuiltinModule('node:fs').rmSync(a);",
       "const g = globalThis;\ng.process.getBuiltinModule('node:fs').rmSync(a);",
+      // ... and seen through for writes too
+      "import fs from 'node:fs';\n(fs as any).rmSync(a);",
+      "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
+      "const fs = require('node:fs') as typeof import('node:fs');\nfs.rmSync(a);",
     ];
     const no = [
       "globalThis.structuredClone(x);",
@@ -543,6 +549,12 @@ describe('repo hygiene', () => {
       // `process.<identifier>`, also through an import of node:process
       "process.env.CI;\nprocess.exitCode = 2;\nprocess.stderr.write('x');\nprocess.getBuiltinModule?.('node:path');",
       "import proc from 'node:process';\nproc.argv;",
+      // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
+      "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
+      "import fs from 'node:fs';\nfs!.readFileSync(a);",
+      "import fs from 'node:fs';\n(fs satisfies object).readFileSync(a);",
+      "import fs from 'node:fs';\n(<typeof fs>fs).readFileSync(a);",
+      "(process as NodeJS.Process).env.CI;",
     ];
     // a dynamic import() of an fs module fails the scan whatever it reads: static imports are the house style
     const dynamic = [
