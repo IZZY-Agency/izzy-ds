@@ -17,6 +17,11 @@
     "color": [".clear", "Color.clear", "UIColor.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],
     "shadow": [".clear", "Color.clear"]
   },
+  "assignments": [
+    { "names": ["cornerRadius"], "category": "radius" },
+    { "names": ["borderWidth"], "category": "size" },
+    { "names": ["spacing", "layoutMargins", "directionalLayoutMargins", "contentInset", "constant"], "category": "spacing" }
+  ],
   "constrained": [
     { "kind": "modifier", "names": ["padding"], "arguments": [
       { "unlabeled": "length", "category": "spacing" }
@@ -62,6 +67,15 @@
     { "kind": "modifier", "names": ["cornerRadius"], "arguments": [
       { "unlabeled": "first", "category": "radius" }
     ] },
+    { "kind": "modifier", "names": ["safeAreaPadding", "contentMargins"], "arguments": [
+      { "unlabeled": "length", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["listRowSpacing"], "arguments": [
+      { "unlabeled": "first", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["presentationCornerRadius"], "arguments": [
+      { "unlabeled": "first", "category": "radius" }
+    ] },
     { "kind": "modifier", "names": ["lineSpacing", "tracking", "kerning"], "arguments": [
       { "unlabeled": "first", "category": "typography" }
     ] },
@@ -77,6 +91,12 @@
     ] },
     { "kind": "call", "names": ["RoundedRectangle", ".rect"], "arguments": [
       { "label": "cornerRadius", "category": "radius" }
+    ] },
+    { "kind": "call", "names": ["UnevenRoundedRectangle", ".rect"], "arguments": [
+      { "label": "topLeadingRadius", "category": "radius" },
+      { "label": "bottomLeadingRadius", "category": "radius" },
+      { "label": "bottomTrailingRadius", "category": "radius" },
+      { "label": "topTrailingRadius", "category": "radius" }
     ] },
     { "kind": "call", "names": ["StrokeStyle"], "arguments": [
       { "label": "lineWidth", "category": "size" }

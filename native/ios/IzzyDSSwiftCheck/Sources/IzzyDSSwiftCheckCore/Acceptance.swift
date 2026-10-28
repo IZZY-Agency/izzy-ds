@@ -26,6 +26,12 @@ final class Acceptance {
         let expr = unwrapped(expr)
         // Zero, in any form, isn't a design value in a numeric position (rulings R3, G10).
         if context.acceptsZero, isZero(expr) { return true }
+        // The negation of an accepted value (`-DS.Space.inlineMd`, H2).
+        if let prefix = expr.as(PrefixOperatorExprSyntax.self), prefix.operator.text == "-" {
+            return accepts(prefix.expression, context, path: path)
+        }
+        // A subscript's result is a runtime value (`self[FadeKey.self]`); what it reads is judged where declared.
+        if expr.is(SubscriptCallExprSyntax.self) { return true }
         // 1. a registry symbol; 2. an allowed literal for the category; `nil`, the absence of a value (G8).
         let text = withoutModule(compactText(expr))
         if text == "nil" || registry.contains(text) || context.literals.contains(text) { return true }
@@ -37,9 +43,9 @@ final class Acceptance {
         if let branches = branchExpressions(expr) {
             return branches.allSatisfy { $0.map { accepts($0, context, path: path) } ?? false }
         }
-        // `a ?? b` with both sides accepted (G8).
-        if let operands = nilCoalescingOperands(expr) {
-            return operands.allSatisfy { accepts($0, context, path: path) }
+        // `a ?? b` with both sides accepted (G8); arithmetic with a runtime operand (H2).
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return acceptsOperation(Array(sequence.elements), context, path: path)
         }
         // A bridge of an accepted value: `UIColor(Color.ds.x)`, `Color(uiColor: …)`, `Font(uiFont)` (G9).
         if let call = expr.as(FunctionCallExprSyntax.self), bridgedArgument(call) != nil {
@@ -79,6 +85,58 @@ final class Acceptance {
         return false
     }
 
+    /// An operator sequence (`a ?? b`, `w / 3`) is accepted when it is a `??` chain of accepted operands (G8)
+    /// or arithmetic with a runtime operand (`proxy.size.width / 3`, H2). Other arithmetic, a token with a
+    /// literal (`DS.Space.inlineMd * 2`) or literals alone, makes a value outside the token set.
+    func acceptsOperation(_ elements: [ExprSyntax], _ context: ValueContext) -> Bool {
+        acceptsOperation(elements, context, path: ResolutionPath())
+    }
+
+    private func acceptsOperation(_ elements: [ExprSyntax], _ context: ValueContext, path: ResolutionPath) -> Bool {
+        if elements.count == 1 { return accepts(elements[0], context, path: path) }
+        if let operands = operands(elements, joinedBy: ["??"]) {
+            return operands.allSatisfy { accepts($0, context, path: path) }
+        }
+        if let operands = operands(elements, joinedBy: arithmeticOperators) {
+            return operands.contains { isRuntimeValue($0) }
+        }
+        return false
+    }
+
+    /// A value only known at run time (H2): a name resolving only to runtime declarations or declared nowhere,
+    /// a chain rooted in one, a subscript or function result, or arithmetic with such an operand.
+    func isRuntimeValue(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
+        let expr = unwrapped(value)
+        if isNumberLiteral(expr) { return false }
+        if let prefix = expr.as(PrefixOperatorExprSyntax.self) { return isRuntimeValue(prefix.expression, resolving: resolving) }
+        if expr.is(SubscriptCallExprSyntax.self) { return true }
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return operands(Array(sequence.elements), joinedBy: arithmeticOperators)?.contains { isRuntimeValue($0, resolving: resolving) } ?? false
+        }
+        if let resolution = names.resolve(expr, rawTypes: rules.rawTypes) {
+            return resolution.candidates.allSatisfy { declaration in
+                switch declaration.value {
+                case .runtime: return true
+                case .expressions(let values):
+                    return !resolving.contains(declaration.id)
+                        && values.allSatisfy { isRuntimeValue($0, resolving: resolving.union([declaration.id])) }
+                }
+            }
+        }
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            if let type = constructedType(call) {
+                if numericConstructorTypes.contains(type), call.arguments.count == 1, let only = call.arguments.first {
+                    return isRuntimeValue(only.expression, resolving: resolving)
+                }
+                // A function's result (`max(a, b)`) is runtime; a constructor (`EdgeInsets(…)`) isn't a number.
+                return type.first?.isUppercase != true
+            }
+            // A method's result (`value.rounded()`) is runtime; an implicit member call (`.init(…)`) isn't.
+            return implicitCallee(expr) == nil
+        }
+        return false
+    }
+
     private enum ChainVerdict { case clean, raw }
 
     /// For a registry colour followed by argument-less reads and calls: `.raw` when a chained call has a raw
@@ -88,7 +146,9 @@ final class Acceptance {
         var steps = 0
         var raw = false
         while true {
-            if steps > 0, registry.contains(withoutModule(compactText(current))) { return raw ? .raw : .clean }
+            // A registry colour, or `.clear` in any form (H9), as the chain's root.
+            let text = withoutModule(compactText(current))
+            if steps > 0, registry.contains(text) || rules.colorValueLiterals.contains(text) { return raw ? .raw : .clean }
             if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
                let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
                 raw = raw || call.trailingClosure != nil || call.arguments.contains { isRawChainArgument($0.expression) }
@@ -118,14 +178,15 @@ final class Acceptance {
         return accepts(argument, context)
     }
 
-    /// Whether an unannotated value is a number built by `CGFloat(…)`, `Double(…)` or `Float(…)` (or an
-    /// operation, branch or chain of one), which the declaration rule gates on reaching a constrained position (G12).
+    /// Whether an unannotated value is a number built by `Double(…)` or `Float(…)` (or an operation, branch or
+    /// chain of one), which the declaration rule gates on reaching a constrained position (G12, H1). A
+    /// `CGFloat(…)` is always judged.
     func isNumericRooted(_ value: ExprSyntax) -> Bool {
         let expr = unwrapped(value)
         if let branches = branchExpressions(expr) { return branches.contains { $0.map(isNumericRooted) ?? false } }
         if let sequence = expr.as(SequenceExprSyntax.self) { return sequence.elements.contains(where: isNumericRooted) }
         if let call = expr.as(FunctionCallExprSyntax.self) {
-            if let type = constructedType(call) { return numericConstructorTypes.contains(type) }
+            if let type = constructedType(call) { return ["Double", "Float"].contains(type) }
             return call.calledExpression.as(MemberAccessExprSyntax.self)?.base.map(isNumericRooted) ?? false
         }
         return expr.as(MemberAccessExprSyntax.self)?.base.map(isNumericRooted) ?? false
@@ -141,6 +202,7 @@ final class Acceptance {
             return branches.contains { $0.map { isRawChainArgument($0, resolving: resolving) } ?? false }
         }
         if let sequence = expr.as(SequenceExprSyntax.self) {
+            if isRuntimeOperation(sequence) { return false }
             return sequence.elements.contains { isRawChainArgument($0, resolving: resolving) }
         }
         if isNumberLiteral(expr) { return !isZero(expr) }
@@ -163,7 +225,7 @@ final class Acceptance {
         // A view in a colour position (`.overlay(host.badge)`): its insides are checked where they stand.
         if context.skipsShapeRoots, declarations.allSatisfy(\.isView) { return true }
         // The key holds the resolved declarations, i.e. the scope the name resolved in.
-        let key = ResolutionKey(name: resolution.name, isChain: resolution.isChain, context: context.key, candidates: declarations.map(\.id))
+        let key = ResolutionKey(name: resolution.name, isChain: resolution.isChain, context: context.key, scope: resolution.scopeKey)
         if path.isEmpty, let cached = cache[key] { return cached }
         resolutionCount += 1
 
@@ -236,8 +298,11 @@ final class Acceptance {
             return branches.contains { $0.map(isRawRooted) ?? false }
         }
         if let sequence = expr.as(SequenceExprSyntax.self) {
+            if isRuntimeOperation(sequence) { return false }
             return sequence.elements.contains(where: isRawRooted)
         }
+        // A registry colour chain with a raw argument (`Color.ds.x.opacity(0.5)`, H10).
+        if registryChain(expr) == .raw { return true }
         if let call = expr.as(FunctionCallExprSyntax.self) {
             if let type = constructedType(call) {
                 // `CGFloat(13)`, `Double(0.5)`, `Float(2)`: a number literal in disguise (G4).
@@ -268,10 +333,13 @@ final class Acceptance {
     /// implicit member the type doesn't allow (`.red` for `Color`; `.primary` too, outside `ShapeStyle`, F6).
     func isRawArgument(_ value: ExprSyntax, types: Set<String>) -> Bool {
         let expr = unwrapped(value)
+        // `.constant(x)` / `Binding.constant(x)` into a `Binding<T>` is `x` passed as a `T` (H11).
+        if let inner = constantBindingValue(expr) { return isRawArgument(inner, types: types) }
         if let branches = branchExpressions(expr) {
             return branches.contains { $0.map { isRawArgument($0, types: types) } ?? false }
         }
         if let sequence = expr.as(SequenceExprSyntax.self) {
+            if isRuntimeOperation(sequence) { return false }
             return sequence.elements.contains { isRawArgument($0, types: types) }
         }
         if isNumberLiteral(expr) { return !isZero(expr) }
@@ -326,21 +394,38 @@ private struct ResolutionKey: Hashable {
     let name: String
     let isChain: Bool
     let context: String
-    let candidates: [Int]
+    /// The scope the name resolved in (`Resolution.scopeKey`), which fixes the candidate set.
+    let scope: String
 }
 
 let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
 /// Number types whose one-literal constructor (`Double(0.5)`) is a raw number (G4).
 let numericConstructorTypes: Set<String> = ["CGFloat", "Double", "Float"]
 
-/// The operands of `a ?? b ?? c`, or nil for any other sequence.
-private func nilCoalescingOperands(_ expr: ExprSyntax) -> [ExprSyntax]? {
-    guard let sequence = expr.as(SequenceExprSyntax.self) else { return nil }
-    let elements = Array(sequence.elements)
+let arithmeticOperators: Set<String> = ["+", "-", "*", "/", "%"]
+
+/// The operands of a sequence whose every operator is in `operators` (`a ?? b ?? c`, `w / 3 * 2`), or nil.
+func operands(_ elements: [ExprSyntax], joinedBy operators: Set<String>) -> [ExprSyntax]? {
     guard elements.count >= 3, elements.count % 2 == 1 else { return nil }
-    let operators = stride(from: 1, to: elements.count, by: 2).map { elements[$0] }
-    guard operators.allSatisfy({ $0.as(BinaryOperatorExprSyntax.self)?.operator.text == "??" }) else { return nil }
+    let joins = stride(from: 1, to: elements.count, by: 2).map { elements[$0] }
+    guard joins.allSatisfy({ $0.as(BinaryOperatorExprSyntax.self).map { operators.contains($0.operator.text) } ?? false }) else { return nil }
     return stride(from: 0, to: elements.count, by: 2).map { elements[$0] }
+}
+
+extension Acceptance {
+    /// Arithmetic with a runtime operand: a runtime value everywhere (H2).
+    func isRuntimeOperation(_ sequence: SequenceExprSyntax) -> Bool {
+        operands(Array(sequence.elements), joinedBy: arithmeticOperators)?.contains { isRuntimeValue($0) } ?? false
+    }
+}
+
+/// The `x` of `.constant(x)` or `Binding.constant(x)`.
+func constantBindingValue(_ expr: ExprSyntax) -> ExprSyntax? {
+    guard let call = expr.as(FunctionCallExprSyntax.self), call.calleeName == "constant", call.arguments.count == 1,
+          let only = call.arguments.first, only.label == nil,
+          let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+          member.base.map({ compactText($0) == "Binding" }) ?? true else { return nil }
+    return only.expression
 }
 
 // MARK: - Syntax helpers shared by the rules
@@ -436,6 +521,10 @@ func unwrapped(_ expr: ExprSyntax) -> ExprSyntax {
             expr = tryExpr.expression
         } else if let awaitExpr = expr.as(AwaitExprSyntax.self) {
             expr = awaitExpr.expression
+        } else if let optional = expr.as(OptionalChainingExprSyntax.self) {
+            expr = optional.expression   // `theme?` in `theme?.gap` (H8)
+        } else if let forced = expr.as(ForceUnwrapExprSyntax.self) {
+            expr = forced.expression     // `model!` (H8)
         } else {
             return expr
         }
@@ -445,8 +534,12 @@ func unwrapped(_ expr: ExprSyntax) -> ExprSyntax {
 /// The names of a pure name chain (`a`, `a.b.c`, `self.x`, `SwiftUI.Color.red`), or nil for anything
 /// with a call, subscript or implicit member in it.
 func nameChain(_ expr: ExprSyntax) -> [String]? {
+    let expr = unwrapped(expr)
     if let ref = expr.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil {
-        return [bareName(ref.baseName.text)]
+        var name = bareName(ref.baseName.text)
+        // `$level` is the binding to `level` (H1).
+        if name.hasPrefix("$"), name.dropFirst().first?.isLetter == true { name.removeFirst() }
+        return [name]
     }
     guard let member = expr.as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil,
           let base = member.base, let chain = nameChain(base) else { return nil }
@@ -488,7 +581,7 @@ func initializedType(_ call: FunctionCallExprSyntax) -> String? {
 
 /// `EdgeInsets(…)`, `EdgeInsets.init(…)` or, in a length position, `.init(…)`.
 func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
-    if constructedType(call) == "EdgeInsets" { return true }
+    if ["EdgeInsets", "UIEdgeInsets", "NSDirectionalEdgeInsets"].contains(constructedType(call)) { return true }
     guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
     return member.base == nil && member.declName.baseName.text == "init"
 }

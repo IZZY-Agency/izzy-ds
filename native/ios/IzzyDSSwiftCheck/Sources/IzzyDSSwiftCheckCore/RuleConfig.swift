@@ -40,7 +40,14 @@ struct RuleConfig: Decodable {
         let arguments: [ArgumentRule]
     }
 
+    /// UIKit properties whose assigned value is constrained like a modifier argument (H1): `layer.cornerRadius = …`.
+    struct AssignmentRule: Decodable {
+        let names: [String]
+        let category: Category
+    }
+
     let version: Int
+    let assignments: [AssignmentRule]
     /// Types whose `let`/`var` declarations the declaration rule checks. Calls rooted in any other
     /// capitalised type (shapes, views) are skipped in colour arguments.
     let rawTypes: [String]
@@ -81,6 +88,7 @@ struct Rules {
     private let literals: [Category: Set<String>]
     private let declarationLiterals: Set<String>
     private let argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]]
+    private let assignmentCategories: [String: Category]
 
     init(_ config: RuleConfig) throws {
         guard config.version == 1 else {
@@ -110,6 +118,14 @@ struct Rules {
         self.literals = literals
         self.declarationLiterals = literals.values.reduce(into: Set()) { $0.formUnion($1) }
         self.argumentsByName = argumentsByName
+        var assignmentCategories: [String: Category] = [:]
+        for rule in config.assignments { for name in rule.names { assignmentCategories[name] = rule.category } }
+        self.assignmentCategories = assignmentCategories
+    }
+
+    /// The category of a UIKit property whose assigned value is constrained, by the property's name.
+    func assignmentCategory(for name: String) -> Category? {
+        assignmentCategories[name]
     }
 
     static func load(path: String) throws -> Rules {

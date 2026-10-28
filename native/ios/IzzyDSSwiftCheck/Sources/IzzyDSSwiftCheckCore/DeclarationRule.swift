@@ -21,13 +21,21 @@ private final class DeclarationRuleVisitor: SyntaxVisitor {
         // A number is a design value only once it reaches a constrained position (rulings F9, G1, G12).
         let marked = context.names.declarationID(at: node).map(context.constrained.contains) ?? false
         let raw: Bool
-        if let annotation = node.typeAnnotation.map({ annotationName($0.type) }) {
-            // Annotated: its initializer, or its getter's every result, must be accepted. An array of a raw
-            // type (`[Color]`) is judged element by element (ruling F3).
-            let type = arrayElement(annotation) ?? annotation
-            let valueContext = context.rules.declarationContext(type: type)
-            let judged = ["CGFloat", "Double"].contains(type) ? marked : context.rules.rawTypes.contains(type)
-            raw = judged && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }
+        if let annotated = node.typeAnnotation?.type {
+            let annotation = annotationName(annotated)
+            // An array of a raw type (`[Color]`) is judged element by element (F3). `[CGFloat]`, `[Double]` and
+            // `Double`/`Float` scalars are design values only once they reach a constrained position; a scalar
+            // `CGFloat` is always judged (G12, H1).
+            let element = arrayElement(annotation)
+            let type = element ?? annotation
+            let gated = element != nil ? ["CGFloat", "Double"].contains(type) : ["Double", "Float"].contains(type)
+            if let tuple = tupleElementTypes(annotated) {
+                raw = rawTupleElement(tuple, node.initializer?.value, marked: marked)
+            } else {
+                let judged = gated ? marked : context.rules.rawTypes.contains(type)
+                let valueContext = context.rules.declarationContext(type: type)
+                raw = judged && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }
+            }
         } else {
             raw = node.initializer.map { initializer in
                 context.acceptance.isRawRooted(initializer.value) && (marked || !context.acceptance.isNumericRooted(initializer.value))
@@ -43,4 +51,27 @@ private final class DeclarationRuleVisitor: SyntaxVisitor {
         }
         return .visitChildren
     }
+
+    /// A tuple constant whose annotation names raw types, judged element by element by position (H11).
+    private func rawTupleElement(_ types: [String], _ value: ExprSyntax?, marked: Bool) -> Bool {
+        guard let tuple = value.map(unwrappedTuple) ?? nil, tuple.count == types.count else { return false }
+        return zip(types, tuple).contains { type, element in
+            let judged = ["Double", "Float"].contains(type) ? marked : context.rules.rawTypes.contains(type)
+            return judged && !context.acceptance.accepts(element, context.rules.declarationContext(type: type))
+        }
+    }
+}
+
+/// The element types of a tuple annotation (`(gap: CGFloat, radius: CGFloat)`), or nil for any other type.
+private func tupleElementTypes(_ type: TypeSyntax) -> [String]? {
+    var type = type
+    while let optional = type.as(OptionalTypeSyntax.self) { type = optional.wrappedType }
+    guard let tuple = type.as(TupleTypeSyntax.self), tuple.elements.count > 1 else { return nil }
+    return tuple.elements.map { annotationName($0.type) }
+}
+
+/// The elements of a tuple literal (`(13, 8)`).
+private func unwrappedTuple(_ value: ExprSyntax) -> [ExprSyntax]? {
+    guard let tuple = value.as(TupleExprSyntax.self), tuple.elements.count > 1 else { return nil }
+    return tuple.elements.map(\.expression)
 }

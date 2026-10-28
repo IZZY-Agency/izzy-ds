@@ -12,6 +12,11 @@ import SwiftSyntax
 ///   members, then members of the type a chain's prefix names. Where none of those applies, every
 ///   declaration of the name in `contextFiles` must be accepted (the conservative by-name fallback), so an
 ///   unrelated raw declaration of the same name can flag a use.
+/// - A global is preferred over a member inherited through a protocol extension: lookup through conformances
+///   isn't modelled (H6).
+/// - A hand-written dynamic colour provider (`UIColor { traits in … }`) is flagged even when built from tokens:
+///   tokens already adapt to appearance, so such a provider should use the token directly (H7).
+/// - A free-function call resolved by name to an unrelated overload can still mark an argument (H3).
 /// - The only way to accept a finding is the izzy-ds baseline: `izzy-ds check --accept <finding> --reason
 ///   "<why>"` (spec §7.5). The checker doesn't honour `swiftlint:disable`; it reports every such comment as an
 ///   `ios/inline-suppression` finding (G6).

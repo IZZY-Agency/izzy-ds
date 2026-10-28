@@ -103,6 +103,13 @@ private final class UseRuleVisitor: SyntaxVisitor {
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
         guard elements.count >= 3, elements[1].is(AssignmentExprSyntax.self) else { return .visitChildren }
+        // A UIKit property in rules.json `assignments` takes its value like a modifier argument (H1).
+        if let target = assignedName(elements[0]), let category = rules.assignmentCategory(for: target) {
+            let assigned = Array(elements[2...])
+            if !acceptance.acceptsOperation(assigned, rules.context(for: category)) {
+                if assigned.count == 1 { report(assigned[0]) } else { report(node) }
+            }
+        }
         let values = assignedValues(Array(elements[2...]))
         if let target = assignedName(elements[0]), target.count > 5, target.hasSuffix("Color") {
             let allowed = rules.implicitMembersAllowed(forParameter: "UIColor") ?? []
@@ -187,14 +194,17 @@ private func isMarked(_ parameter: Parameter, _ marked: Set<Int>, _ names: NameT
     return names.members(of: owner, named: parameter.name).contains { marked.contains($0.id) }
 }
 
-/// Collects the seeds (constrained arguments) and the edges (arguments to parameters, assignments) of the
-/// marking, then propagates it to a fixed point (G1).
+/// Collects the seeds (constrained arguments and UIKit assignments) and the edges of the marking, then
+/// propagates it with a worklist (G1, H4). An edge fires once, when the first of its trigger declarations is
+/// marked, and marks the names in its values and its target declarations:
+/// - an argument, triggered by the parameters (or same-named properties) it can bind to;
+/// - an assignment's value, triggered by its target;
+/// - `@Environment(\.k) var x`, triggered by `x`, targets `EnvironmentValues.k` (H1).
 private final class FlowCollector: SyntaxVisitor {
     let names: NameTable
     let rules: Rules
     private var seeds: [ExprSyntax] = []
-    private var forwards: [(value: ExprSyntax, parameters: [Parameter])] = []
-    private var assignments: [(values: [ExprSyntax], targets: [Int])] = []
+    private var edges: [(values: [ExprSyntax], triggers: [Int], targets: [Int])] = []
 
     init(names: NameTable, rules: Rules) {
         self.names = names
@@ -209,52 +219,101 @@ private final class FlowCollector: SyntaxVisitor {
         }
         let candidates = names.parameterLists(for: node, type: implicitType)
         for (argument, parameters) in matchedArguments(node, candidates) where !parameters.isEmpty {
-            forwards.append((argument.expression, parameters))
+            let triggers = parameters.flatMap { parameter -> [Int] in
+                let own = parameter.declaration.map { [$0] } ?? []
+                let property = parameter.owner.map { names.members(of: $0, named: parameter.name).map(\.id) } ?? []
+                return own + property
+            }
+            edges.append(([argument.expression], triggers, []))
         }
         return .visitChildren
     }
 
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
-        if elements.count >= 3, elements[1].is(AssignmentExprSyntax.self),
-           let targets = names.resolve(elements[0], rawTypes: rules.rawTypes)?.candidates, !targets.isEmpty {
-            assignments.append((Array(elements[2...]), targets.map(\.id)))
+        guard elements.count >= 3, elements[1].is(AssignmentExprSyntax.self) else { return .visitChildren }
+        if let target = assignedName(elements[0]), rules.assignmentCategory(for: target) != nil {
+            seeds += elements[2...]
+        }
+        if let targets = names.resolve(elements[0], rawTypes: rules.rawTypes)?.candidates, !targets.isEmpty {
+            edges.append((Array(elements[2...]), targets.map(\.id), []))
+        }
+        return .visitChildren
+    }
+
+    override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        if let key = environmentKey(node.attributes) {
+            let properties = node.bindings.compactMap { names.declarationID(at: $0) }
+            let targets = names.members(of: "EnvironmentValues", named: key).map(\.id)
+            if !targets.isEmpty { edges.append(([], properties, targets)) }
         }
         return .visitChildren
     }
 
     func fixedPoint() -> Set<Int> {
+        var byTrigger: [Int: [Int]] = [:]
+        for (index, edge) in edges.enumerated() {
+            for trigger in Set(edge.triggers) { byTrigger[trigger, default: []].append(index) }
+        }
         var marked: Set<Int> = []
+        var queue: [Int] = []
+        var fired: Set<Int> = []
+        func markDeclaration(_ id: Int) {
+            if marked.insert(id).inserted { queue.append(id) }
+        }
         func mark(_ expr: ExprSyntax) {
             let finder = NameChainFinder()
             finder.walk(expr)
             for chain in finder.chains {
-                for declaration in names.resolve(chain, rawTypes: rules.rawTypes)?.candidates ?? [] where marked.insert(declaration.id).inserted {
-                    if case .expressions(let values) = declaration.value { values.forEach(mark) }
-                }
+                for declaration in names.resolve(chain, rawTypes: rules.rawTypes)?.candidates ?? [] { markDeclaration(declaration.id) }
             }
         }
         seeds.forEach(mark)
-        var pendingForwards = forwards
-        var pendingAssignments = assignments
-        var changed = true
-        while changed {
-            changed = false
-            pendingForwards.removeAll { edge in
-                guard edge.parameters.contains(where: { isMarked($0, marked, names) }) else { return false }
-                mark(edge.value)
-                changed = true
-                return true
+        while let id = queue.popLast() {
+            if let declaration = names.declaration(id: id), case .expressions(let values) = declaration.value {
+                // A declaration's value carries the marking to the names it is derived from.
+                values.forEach(mark)
+                // `EnvironmentValues.k { self[Key.self] }` reaches `Key.defaultValue` (H1).
+                if declaration.owner == "EnvironmentValues" {
+                    for key in values.flatMap(selfTypeReferences) {
+                        names.members(of: key, named: "defaultValue").forEach { markDeclaration($0.id) }
+                    }
+                }
             }
-            pendingAssignments.removeAll { edge in
-                guard edge.targets.contains(where: marked.contains) else { return false }
-                edge.values.forEach(mark)
-                changed = true
-                return true
+            for index in byTrigger[id] ?? [] where fired.insert(index).inserted {
+                edges[index].values.forEach(mark)
+                edges[index].targets.forEach(markDeclaration)
             }
         }
         return marked
     }
+}
+
+/// The key `k` of an `@Environment(\.k)` attribute.
+private func environmentKey(_ attributes: AttributeListSyntax) -> String? {
+    for element in attributes {
+        guard case .attribute(let attribute) = element, withoutModule(compactText(attribute.attributeName)) == "Environment",
+              case .argumentList(let arguments)? = attribute.arguments, let first = arguments.first?.expression,
+              first.is(KeyPathExprSyntax.self) else { continue }
+        return compactText(first).split(separator: ".").last.map(String.init)
+    }
+    return nil
+}
+
+/// The types `X` named as `X.self` in an expression (`self[FadeKey.self]`).
+private func selfTypeReferences(_ expr: ExprSyntax) -> [String] {
+    final class Finder: SyntaxVisitor {
+        var types: [String] = []
+        override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+            if node.declName.baseName.tokenKind == .keyword(.self), let base = node.base?.as(DeclReferenceExprSyntax.self) {
+                types.append(base.baseName.text)
+            }
+            return .visitChildren
+        }
+    }
+    let finder = Finder(viewMode: .sourceAccurate)
+    finder.walk(expr)
+    return finder.types
 }
 
 /// The maximal name chains in an expression (`gap`, `self.theme.spacing`, `proxy.size.width`).

@@ -51,7 +51,18 @@ struct FunctionSignature {
 struct Resolution {
     let name: String
     let isChain: Bool
+    /// Empty for a runtime value: a name declared nowhere, or a chain rooted in a runtime value (H3).
     let candidates: [Declaration]
+    /// Identifies the candidate set for memoisation: `local:<ids>`, `member:<type>`, `global`, `members`, `all`.
+    let scopeKey: String
+}
+
+extension Declaration {
+    /// Known only at run time (ruling R1).
+    var isRuntime: Bool {
+        if case .runtime = value { return true }
+        return false
+    }
 }
 
 /// Every declaration and signature in one file. Ids are local until `NameTable` offsets them.
@@ -83,6 +94,12 @@ struct FileDeclarations {
 /// Every declaration across `contextFiles`, and the signatures calls resolve to.
 struct NameTable {
     private var byName: [String: [Declaration]] = [:]
+    private var byID: [Int: Declaration] = [:]
+    /// Members by owner type, then name; every member by name; globals by name; locals by scope node, then name.
+    private var membersByOwner: [String: [String: [Declaration]]] = [:]
+    private var membersByName: [String: [Declaration]] = [:]
+    private var globalsByName: [String: [Declaration]] = [:]
+    private var localsByScope: [SyntaxIdentifier: [String: [Declaration]]] = [:]
     private var byNode: [SyntaxIdentifier: Int] = [:]
     private var parameters: [SyntaxIdentifier: Parameter] = [:]
     private var functions: [String: [FunctionSignature]] = [:]
@@ -96,7 +113,17 @@ struct NameTable {
         for file in files {
             for local in file.declarations {
                 let declaration = local.offset(by: offset)
-                byName[file.names[local.id], default: []].append(declaration)
+                let name = file.names[local.id]
+                byName[name, default: []].append(declaration)
+                byID[declaration.id] = declaration
+                if let owner = declaration.owner {
+                    membersByOwner[owner, default: [:]][name, default: []].append(declaration)
+                    membersByName[name, default: []].append(declaration)
+                } else if declaration.isGlobal {
+                    globalsByName[name, default: []].append(declaration)
+                } else if let scope = declaration.scope {
+                    localsByScope[scope, default: [:]][name, default: []].append(declaration)
+                }
             }
             for (node, id) in file.byNode { byNode[node] = id + offset }
             for (node, parameter) in file.parameters { parameters[node] = parameter.offset(by: offset) }
@@ -116,6 +143,10 @@ struct NameTable {
         byName[name] ?? []
     }
 
+    func declaration(id: Int) -> Declaration? {
+        byID[id]
+    }
+
     /// The id of the declaration a binding makes.
     func declarationID(at binding: PatternBindingSyntax) -> Int? {
         byNode[binding.id]
@@ -127,7 +158,7 @@ struct NameTable {
     }
 
     func members(of type: String, named name: String) -> [Declaration] {
-        declarations(of: name).filter { $0.owner == type }
+        membersByOwner[type]?[name] ?? []
     }
 
     /// True when `name` is declared, and only ever with one of `types` as its annotation.
@@ -145,60 +176,92 @@ struct NameTable {
     /// The candidate parameter lists of a call: the initializers of a type declared in `contextFiles`
     /// (`Card(…)`, `Card.init(…)`, or `.init(…)` whose type is `type`), or the functions with the callee's name.
     func parameterLists(for call: FunctionCallExprSyntax, type: String? = nil) -> [[Parameter]] {
-        if let type = type ?? initializedType(call) { return initializers[simpleName(type)] ?? [] }
+        if let type = type ?? initializedType(call) ?? delegatedInitializerType(call) { return initializers[simpleName(type)] ?? [] }
         return call.calleeName.flatMap { functions[$0] }?.map(\.parameters) ?? []
     }
 
-    /// Scope-first resolution (ruling F12). A bare name resolves to the locals and parameters visible where
-    /// it is used, then to the members of the enclosing type. `self.x`, `Self.x`, `Type.x` and `a.b.x`
-    /// resolve within the type the chain's prefix names (by annotations, context types and enum cases).
-    /// When neither applies, every declaration of the final name decides (the conservative by-name rule).
-    /// Chains rooted in a raw type (`Color.red`) or `DS` aren't names: nil.
+    /// `self.init(…)` / `Self.init(…)` inside a type's initializer: that type (H11).
+    private func delegatedInitializerType(_ call: FunctionCallExprSyntax) -> String? {
+        guard let member = call.calledExpression.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init",
+              let base = member.base?.as(DeclReferenceExprSyntax.self), ["self", "Self"].contains(base.baseName.text) else { return nil }
+        return UseSite(Syntax(call)).enclosingType
+    }
+
+    /// Scope-first resolution (rulings F12, G2, H3). A bare name resolves to the locals and parameters visible
+    /// where it is used, then to the enclosing type's members, then to globals, else to every declaration of the
+    /// name (the conservative by-name fallback). A chain (`self.x`, `Self.x`, `Type.x`, `a.b.x`) resolves within
+    /// the type its prefix names; a chain rooted in a runtime value (a parameter, a stored property without a
+    /// value, a name declared nowhere) is runtime; otherwise it can reach only type members, never a local,
+    /// parameter or global. Chains rooted in a raw type (`Color.red`) or `DS` aren't names: nil.
     func resolve(_ expr: ExprSyntax, rawTypes: Set<String>) -> Resolution? {
         guard let reference = referencedName(expr, rawTypes: rawTypes), var chain = nameChain(expr) else { return nil }
         if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
-        let all = declarations(of: reference.name)
-        guard !all.isEmpty else { return Resolution(name: reference.name, isChain: reference.isChain, candidates: []) }
+        let name = reference.name
+        func resolution(_ candidates: [Declaration], _ scopeKey: String) -> Resolution {
+            Resolution(name: name, isChain: reference.isChain, candidates: candidates, scopeKey: scopeKey)
+        }
+        guard byName[name] != nil else { return resolution([], "none") }
         let site = UseSite(Syntax(expr))
-        let scoped: [Declaration]
         if chain.count == 1 {
-            scoped = bareCandidates(reference.name, all, site)
-        } else if let type = typeOf(Array(chain.dropLast()), site) {
-            scoped = all.filter { $0.owner == type }
-        } else {
-            scoped = []
+            let (scoped, key) = bareCandidates(name, site)
+            return scoped.isEmpty ? resolution(declarations(of: name), "all") : resolution(scoped, key)
         }
-        return Resolution(name: reference.name, isChain: reference.isChain, candidates: scoped.isEmpty ? all : scoped)
+        switch prefixKind(Array(chain.dropLast()), site) {
+        case .runtime:
+            return resolution([], "runtime")
+        case .type(let type):
+            let members = members(of: type, named: name)
+            if !members.isEmpty { return resolution(members, "member:\(type)") }
+        case .unknown:
+            break
+        }
+        return resolution(membersByName[name] ?? [], "members")
     }
 
-    /// Locals and parameters visible at the use, then the enclosing type's members, then file-scope globals.
-    private func bareCandidates(_ name: String, _ all: [Declaration], _ site: UseSite) -> [Declaration] {
-        let locals = all.filter { $0.scope.map(site.ancestors.contains) ?? false }
-        if !locals.isEmpty { return locals }
+    /// Locals and parameters visible at the use, then the enclosing type's members, then globals.
+    private func bareCandidates(_ name: String, _ site: UseSite) -> (declarations: [Declaration], key: String) {
+        let locals = site.ancestors.flatMap { localsByScope[$0]?[name] ?? [] }
+        if !locals.isEmpty { return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ",")) }
         if let type = site.enclosingType {
-            let members = all.filter { $0.owner == type }
-            if !members.isEmpty { return members }
+            let members = members(of: type, named: name)
+            if !members.isEmpty { return (members, "member:\(type)") }
         }
-        return all.filter(\.isGlobal)
+        return (globalsByName[name] ?? [], "global")
     }
 
-    /// The context type a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`) denotes, if it can be told.
-    private func typeOf(_ prefix: [String], _ site: UseSite) -> String? {
-        guard let first = prefix.first else { return nil }
-        var type: String?
+    private enum PrefixKind { case type(String), runtime, unknown }
+
+    /// What a chain prefix (`self`, `theme`, `self.theme`, `Tone.primary`, `proxy.size`) denotes: a context
+    /// type, a runtime value, or something the checker can't tell.
+    private func prefixKind(_ prefix: [String], _ site: UseSite) -> PrefixKind {
+        guard let first = prefix.first else { return .unknown }
+        var current: String
         if first == "self" || first == "Self" {
-            type = site.enclosingType
+            guard let type = site.enclosingType else { return .unknown }
+            current = type
         } else if types.contains(first) {
-            type = first
+            current = first
         } else {
-            type = uniqueType(bareCandidates(first, declarations(of: first), site))
+            let scoped = bareCandidates(first, site).declarations
+            let declarations = scoped.isEmpty ? self.declarations(of: first) : scoped
+            if declarations.isEmpty { return .runtime }
+            if let type = uniqueType(declarations) {
+                current = type
+            } else {
+                return declarations.allSatisfy(\.isRuntime) ? .runtime : .unknown
+            }
         }
         for component in prefix.dropFirst() {
-            guard let current = type else { return nil }
             if enumCases[current]?.contains(component) == true { continue }
-            type = uniqueType(members(of: current, named: component))
+            let members = members(of: current, named: component)
+            guard !members.isEmpty else { return .unknown }
+            if let type = uniqueType(members) {
+                current = type
+            } else {
+                return members.allSatisfy(\.isRuntime) ? .runtime : .unknown
+            }
         }
-        return type
+        return .type(current)
     }
 
     /// The one context type every declaration is annotated with.
@@ -212,15 +275,15 @@ struct NameTable {
 
 /// Where a name is used: its ancestors (which locals it can see) and the type it sits in.
 private struct UseSite {
-    let ancestors: Set<SyntaxIdentifier>
+    let ancestors: [SyntaxIdentifier]
     let enclosingType: String?
 
     init(_ node: Syntax) {
-        var ancestors: Set<SyntaxIdentifier> = []
+        var ancestors: [SyntaxIdentifier] = []
         var enclosingType: String?
         var current = node.parent
         while let ancestor = current {
-            ancestors.insert(ancestor.id)
+            ancestors.append(ancestor.id)
             if enclosingType == nil { enclosingType = typeName(ancestor) }
             current = ancestor.parent
         }
@@ -430,8 +493,9 @@ private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifi
     while let ancestor = current {
         switch ancestor.as(SyntaxEnum.self) {
         case .memberBlockItemList:
-            return (ancestor.parent?.parent.flatMap(typeName), nil, false)
-        case .codeBlockItemList where ancestor.parent?.is(SourceFileSyntax.self) == true:
+            // Also inside a type's `#if`: the owner is the type around it.
+            return (enclosingTypeName(ancestor), nil, false)
+        case .codeBlockItemList where isFileLevel(ancestor):
             return (nil, nil, true)
         case .codeBlockItemList, .functionDecl, .initializerDecl, .subscriptDecl, .closureExpr, .forStmt,
              .switchCase, .catchClause, .ifExpr, .whileStmt, .macroDecl:
@@ -443,6 +507,15 @@ private func placement(_ node: Syntax) -> (owner: String?, scope: SyntaxIdentifi
         current = ancestor.parent
     }
     return (nil, nil, false)
+}
+
+/// A statement list at file scope: the file's own, or a file-level `#if` clause's (H5).
+private func isFileLevel(_ list: Syntax) -> Bool {
+    guard let parent = list.parent else { return false }
+    if parent.is(SourceFileSyntax.self) { return true }
+    guard parent.is(IfConfigClauseSyntax.self),
+          let outer = parent.parent?.parent?.parent?.parent, outer.is(CodeBlockItemListSyntax.self) else { return false }
+    return isFileLevel(outer)
 }
 
 /// The simple name of the type or extension a declaration sits in.
@@ -485,7 +558,9 @@ private func parameterType(_ type: TypeSyntax, _ generics: Set<String>) -> Strin
     var base = type
     while let optional = base.as(OptionalTypeSyntax.self) { base = optional.wrappedType }
     if let opaque = base.as(SomeOrAnyTypeSyntax.self), withoutModule(compactText(opaque.constraint)) == "ShapeStyle" { return "ShapeStyle" }
-    let name = annotationName(type)
+    var name = annotationName(type)
+    // A `Binding<T>` parameter takes `.constant(x)` as `x` for a `T` (H11).
+    if name.hasPrefix("Binding<"), name.hasSuffix(">") { name = withoutModule(String(name.dropFirst("Binding<".count).dropLast())) }
     if name == "AnyShapeStyle" || generics.contains(name) { return "ShapeStyle" }
     if let element = arrayElement(name), element == "AnyShapeStyle" || generics.contains(element) { return "[ShapeStyle]" }
     return name
