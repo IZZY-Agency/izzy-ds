@@ -134,11 +134,32 @@ describe('parseConfig', () => {
     expect(fieldOf(() => parseConfig(consumer({ url })))).toBe('home.url');
   });
 
-  it.each(['izzy-ds-home@1.2.0', 'main', 'release/1.x'])('accepts home.ref %s', (ref) => {
+  it.each([
+    // no host
+    'https://', 'https:///home.git', 'https://:443/home.git', 'https://?x', 'https://#x',
+    // raw newlines and other control characters
+    'https://example.com/home.git\n', 'https://example.com/\nhome.git', '../home\r', 'home\u0000', 'home\u001b[0m', 'home\u007f',
+    // credentials: config files are committed
+    'https://user:secret@example.com/home.git', 'https://token@example.com/home.git', 'https://@example.com/home.git',
+    // backslashes and UNC paths
+    '..\\home', '\\\\server\\share\\home', 'home\\x', '//server/share/home', 'https://example.com\\@evil.example/home.git',
+  ])('rejects home.url %j', (url) => {
+    expect(fieldOf(() => parseConfig(consumer({ url })))).toBe('home.url');
+  });
+
+  it.each(['izzy-ds-home@1.2.0', 'main', 'release/1.x', 'v1.2.3'])('accepts home.ref %s', (ref) => {
     expect(parseConfig(consumer({ ref })).home!.ref).toBe(ref);
   });
 
   it.each(['-x', '.x', 'a b', 'a;b'])('rejects home.ref %s', (ref) => {
+    expect(fieldOf(() => parseConfig(consumer({ ref })))).toBe('home.ref');
+  });
+
+  // Each of these is refused by `git check-ref-format --allow-onelevel`.
+  it.each([
+    'a..b', 'a//b', 'a/', '/a', 'x.lock', 'x.', '@', 'a@{b', 'a\u0001b', 'a\tb',
+    'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', 'a/.b', 'a.lock/b', 'release/x.lock',
+  ])('rejects home.ref %j, which git refuses', (ref) => {
     expect(fieldOf(() => parseConfig(consumer({ ref })))).toBe('home.ref');
   });
 
@@ -157,10 +178,12 @@ describe('parseConfig', () => {
     ['globalStyles', (g: string) => cfg({ globalStyles: [g] })] as const,
   ];
   it.each(cases)('rejects a glob that escapes or is not POSIX in %s', (field, make) => {
-    for (const g of ['../x/**', '/abs/**', 'a\\b']) {
-      expect(fieldOf(() => parseConfig(make(g)))).toBe(`${field}.0`);
+    // '..' anywhere, as braces and extglobs can make a '..' segment out of it
+    for (const g of ['../x/**', '/abs/**', 'a\\b', '{..,src}/x/**', '@(..)/x', 'src/{a,..}/**', 'a..b/**']) {
+      expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
     }
     expect(() => parseConfig(make('src/**/*.css'))).not.toThrow();
+    expect(() => parseConfig(make('src/**/*.{ts,tsx}'))).not.toThrow();
   });
 
   it("accepts '<component>' in galleries and rejects it in components and translations", () => {
@@ -182,6 +205,41 @@ describe('parseConfig', () => {
     expect(fieldOf(() => parseConfig(cfg({ packageDir: '../x' })))).toBe('packageDir');
     expect(fieldOf(() => parseConfig(cfg({ packageDir: '/abs' })))).toBe('packageDir');
     expect(parseConfig(cfg({ packageDir: 'packages/ds' })).packageDir).toBe('packages/ds');
+    expect(parseConfig(cfg({ packageDir: '.' })).packageDir).toBe('.');
+  });
+
+  it('rejects a packageDir that isRepoPath refuses: control characters, backslashes, empty or dot segments', () => {
+    for (const p of ['foo\n\\..\\..\\outside', 'a\u0001b', 'a\u007f', 'a\\b', '', 'a/', 'a//b', './a', 'a/./b', 'C:x']) {
+      expect(fieldOf(() => parseConfig(cfg({ packageDir: p }))), JSON.stringify(p)).toBe('packageDir');
+    }
+  });
+
+  it('rejects an empty or blank reason on a gap or a level change', () => {
+    const lc = (reason: string) => cfg({ levelChanges: [{ scope: 'core', from: 'observe', to: 'strict', reason, date: '2026-10-27' }] });
+    for (const reason of ['', ' ', '\t\n']) {
+      expect(fieldOf(() => parseConfig(cfg({ core: { level: 'strict', gaps: [{ unit: 'core:x', reason }] } }))), JSON.stringify(reason)).toBe('core.gaps.0.reason');
+      expect(fieldOf(() => parseConfig(web({ gaps: [{ unit: 'web:rendered', reason }] }))), JSON.stringify(reason)).toBe('platforms.web.gaps.0.reason');
+      expect(fieldOf(() => parseConfig(lc(reason))), JSON.stringify(reason)).toBe('levelChanges.0.reason');
+    }
+    expect(parseConfig(lc('moving to strict after the cleanup')).levelChanges[0]!.reason).toBe('moving to strict after the cleanup');
+  });
+
+  it('rejects a duplicate locale or output, naming the entry and the value', () => {
+    const err = (json: string) => {
+      try {
+        parseConfig(json);
+      } catch (e) {
+        return e as ConfigError;
+      }
+      throw new Error('expected parseConfig to throw');
+    };
+    const loc = err(cfg({ locales: ['en', 'fr', 'en'] }));
+    expect(loc).toBeInstanceOf(ConfigError);
+    expect(loc.field).toBe('locales.2');
+    expect(loc.message).toContain('"en"');
+    const out = err(cfg({ platforms: { web: { level: 'baseline' } }, outputs: ['web', 'web'] }));
+    expect(out.field).toBe('outputs.1');
+    expect(out.message).toContain('"web"');
   });
 
   it("rejects prefix 'Izzy-1'", () => {

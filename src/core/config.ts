@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readTextSafe } from './safe-fs.js';
+import { isRepoPath, readTextSafe } from './safe-fs.js';
 import type { Gap, Level, Platform, Scope, ScopePolicy } from './types.js';
 
 export const CONFIG_PATH = '.izzy-ds/config.json';
@@ -55,7 +55,17 @@ export class ConfigError extends Error {
 
 const level = z.enum(['observe', 'baseline', 'strict']);
 const platform = z.enum(['web', 'ios', 'android']);
-const gap = z.strictObject({ unit: z.string(), reason: z.string() });
+// Spec §7.1: every gap and level change says why.
+const reason = z.string().refine((r) => r.trim() !== '', { message: 'must give a reason' });
+const gap = z.strictObject({ unit: z.string(), reason });
+
+// An array whose entries are all different: a repeat is reported at its own index, with its value.
+const unique = <T extends z.ZodType<string>>(item: T) =>
+  z.array(item).superRefine((xs, ctx) => {
+    xs.forEach((x, i) => {
+      if (xs.indexOf(x) !== i) ctx.addIssue({ code: 'custom', path: [i], message: `duplicate value ${JSON.stringify(x)}` });
+    });
+  });
 
 const bcp47 = z.string().refine(
   (v) => {
@@ -69,10 +79,11 @@ const bcp47 = z.string().refine(
   { message: 'must be a BCP 47 language tag' },
 );
 
-// A glob is repo-relative POSIX: no absolute form, no drive prefix, no '\', no '..' segment.
+// A glob is repo-relative POSIX: no absolute form, no drive prefix, no '\', and no '..' anywhere: braces and
+// extglobs (`{..,src}/x`, `@(..)/x`) can make a '..' segment out of one that isn't a segment as written.
 function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (g === '' || g.startsWith('/') || /^[A-Za-z]:/.test(g) || g.includes('\\') || /[\u0000-\u001f\u007f]/.test(g)) return false;
-  if (g.split('/').some((s) => s === '..')) return false;
+  if (g.includes('..')) return false;
   return allowComponent || !g.includes('<component>');
 }
 const globs = (allowComponent = false) =>
@@ -80,8 +91,8 @@ const globs = (allowComponent = false) =>
     .array(
       z.string().refine((g) => isPosixGlob(g, allowComponent), {
         message: allowComponent
-          ? 'must be a repo-relative POSIX glob (no leading "/", no "..", no "\\")'
-          : 'must be a repo-relative POSIX glob (no leading "/", no "..", no "\\", no "<component>")',
+          ? 'must be a repo-relative POSIX glob (no leading "/", no ".." anywhere, no "\\")'
+          : 'must be a repo-relative POSIX glob (no leading "/", no ".." anywhere, no "\\", no "<component>")',
       }),
     )
     .default([]);
@@ -99,20 +110,41 @@ const platformConfig = z.strictObject({
 
 function isHomeUrl(u: string): boolean {
   if (u === '' || u.startsWith('-')) return false;
+  // Raw control characters (a newline splits a log line or an argument) and '\' (Windows and UNC paths).
+  if (/[\u0000-\u001f\u007f\\]/.test(u)) return false;
   // git transport-helper syntax `<transport>::<address>` (ext::, fd::) has '::' before any '/'. A '::' after one,
   // as in an https URL's IPv6 host (https://[::1]/x.git), is not that syntax.
   const helper = u.indexOf('::');
   if (helper !== -1 && (u.indexOf('/') === -1 || helper < u.indexOf('/'))) return false;
-  if (u.startsWith('https://')) return true;
+  if (u.startsWith('https://')) {
+    // A host, and no `userinfo@`: config files are committed, so credentials don't belong in them.
+    const authority = u.slice('https://'.length).split(/[/?#]/, 1)[0]!;
+    if (authority === '' || authority.includes('@')) return false;
+    try {
+      return new URL(u).hostname !== '';
+    } catch {
+      return false;
+    }
+  }
   if (u.includes('://')) return false;
+  if (u.startsWith('//')) return false; // //server/share is a UNC path on Windows
   const colon = u.indexOf(':');
   if (colon !== -1 && (u.indexOf('/') === -1 || colon < u.indexOf('/'))) return false; // scp-style host:path, drive letters
   return true;
 }
 
+// A branch or tag name that `git check-ref-format --allow-onelevel` accepts, from a narrower character set. The
+// regex already refuses a leading '-', '.' or '/', space, control characters and each of ~ ^ : ? * [ \ and '{'.
+function isGitRef(r: string): boolean {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/@-]*$/.test(r)) return false;
+  if (r.includes('..') || r.includes('@{') || r === '@' || r.endsWith('/') || r.endsWith('.')) return false;
+  // no empty component ('//'), and no component that starts with '.' or ends with '.lock'
+  return r.split('/').every((c) => c !== '' && !c.startsWith('.') && !c.endsWith('.lock'));
+}
+
 const homePin = z.strictObject({
-  url: z.string().refine(isHomeUrl, { message: 'must be an https:// URL or a local path' }),
-  ref: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/@-]*$/, 'must be a git ref name'),
+  url: z.string().refine(isHomeUrl, { message: 'must be an https:// URL with a host and no credentials, or a local POSIX path' }),
+  ref: z.string().refine(isGitRef, { message: 'must be a git ref name' }),
   commit: z.string().regex(/^[0-9a-f]{40}$/, 'must be 40 lowercase hex characters'),
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/, 'must be sha256:<64 lowercase hex characters>'),
 });
@@ -129,7 +161,7 @@ const levelChange = z.strictObject({
   scope: z.enum(['core', 'web', 'ios', 'android']),
   from: level,
   to: level,
-  reason: z.string(),
+  reason,
   date: z.string().refine(isRealDate, { message: 'must be a real date written YYYY-MM-DD' }),
 });
 
@@ -139,17 +171,17 @@ const schema = z
     role: z.enum(['home', 'consumer', 'both']),
     prefix: z.string().regex(/^[a-z][a-z0-9]*$/, 'must match /^[a-z][a-z0-9]*$/'),
     sourceLocale: bcp47,
-    locales: z.array(bcp47),
+    locales: unique(bcp47),
     a11yLevel: z.enum(['AA', 'AAA']),
     core: z.strictObject({ level, gaps: z.array(gap).default([]) }),
     platforms: z.strictObject({ web: platformConfig.optional(), ios: platformConfig.optional(), android: platformConfig.optional() }).default({}),
-    outputs: z.array(platform).default([]),
+    outputs: unique(platform).default([]),
     outputOptions: z.strictObject({ web: z.unknown().optional(), ios: z.unknown().optional(), android: z.unknown().optional() }).default({}),
     packageDir: z
       .string()
       .default('.')
-      .refine((p) => p === '.' || /^(?!.*\\)(?![A-Za-z]:)(?!\/)(?:(?!\.\.?(?:\/|$))[^/]+)(?:\/(?!\.\.?(?:\/|$))[^/]+)*$/.test(p), {
-        message: 'must be "." or a repo-relative POSIX directory without ".." segments',
+      .refine((p) => p === '.' || isRepoPath(p), {
+        message: 'must be "." or a repo-relative POSIX directory (no "..", ".", or empty segment, no "\\", no control characters)',
       }),
     globalStyles: globs(),
     home: homePin.optional(),
@@ -195,7 +227,7 @@ export function parseConfig(json: string): Config {
     }
     throw new ConfigError(fieldOf(issue.path), issue.message);
   }
-  return result.data as Config;
+  return result.data;
 }
 
 export async function loadConfig(root: string): Promise<Config> {
