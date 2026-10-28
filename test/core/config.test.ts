@@ -104,7 +104,7 @@ describe('parseConfig', () => {
     expect(fieldOf(() => parseConfig(consumer({ digest: `sha256:${'b'.repeat(63)}` })))).toBe('home.digest');
   });
 
-  it.each(['https://example.com/home.git', '../home', '/srv/home', 'home'])('accepts home.url %s', (url) => {
+  it.each(['https://example.com/home.git', '../home', '/srv/home', 'home', './x'])('accepts home.url %s', (url) => {
     expect(parseConfig(consumer({ url })).home!.url).toBe(url);
   });
 
@@ -115,6 +115,11 @@ describe('parseConfig', () => {
     'git@example.com:home.git',
     '-uhttps://example.com',
     '--upload-pack=x',
+    'ext::sh -c id',
+    'fd::3',
+    'example.com:home.git',
+    'C:/x',
+    '',
   ])('rejects home.url %s', (url) => {
     expect(fieldOf(() => parseConfig(consumer({ url })))).toBe('home.url');
   });

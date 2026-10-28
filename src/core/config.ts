@@ -98,10 +98,11 @@ const platformConfig = z.strictObject({
 });
 
 function isHomeUrl(u: string): boolean {
-  if (u === '' || u.startsWith('-')) return false;
+  if (u === '' || u.startsWith('-') || u.includes('::')) return false; // '::' = git transport helpers (ext::, fd::)
   if (u.startsWith('https://')) return true;
   if (u.includes('://')) return false;
-  if (/^[^/\\]*@[^/\\]*:/.test(u)) return false; // scp form user@host:path
+  const colon = u.indexOf(':');
+  if (colon !== -1 && (u.indexOf('/') === -1 || colon < u.indexOf('/'))) return false; // scp-style host:path, drive letters
   return true;
 }
 
