@@ -6,7 +6,7 @@
 
 **Architecture:** `src/spec/` turns spec Markdown into Plan 0's `Spec` and validates it against the registry, the repo and each adapter's token usage. `src/check/` holds the orchestrator `runCheck`, the dependency graph, the rendered-result cache, the baseline and attestations. Adapters, core checks, generators and the token resolver are reached only through registry arrays (`adapters`, `coreChecks` and `generators` from Plan 0, plus `tokenResolvers`, also from Plan 0). Tests therefore run on stub adapters and stub core checks, and nothing here imports Plan 1 or a real adapter.
 
-**Tech Stack:** Node ≥ 22.20, with `fs.promises.glob` (stable since 22.17) and `path.posix.matchesGlob` (stable since 22.20). TypeScript 7.0.2, Vitest 5.0.5, zod 4.6.7 (`z.strictObject`, `z.partialRecord`), yaml 2.9.1 (`parse` with `maxAliasCount: 0` and `uniqueKeys: true`), commander 15.0.0. The `git` CLI is used only for `--changed` and `--base`. No new dependencies.
+**Tech Stack:** Node ≥ 22.20, with `path.posix.matchesGlob` (stable since 22.20); config globs expand through Plan 0's `expandRepoGlobs`, never `fs.promises.glob`. TypeScript 7.0.2, Vitest 5.0.5, zod 4.6.7 (`z.strictObject`, `z.partialRecord`), yaml 2.9.1 (`parse` with `maxAliasCount: 0` and `uniqueKeys: true`), commander 15.0.0. The `git` CLI is used only for `--changed` and `--base`. No new dependencies.
 
 **Spec:** `docs/design/2026-10-26-izzy-ds-design.md` (§6.1–6.4, §7.1 except the platform rules, §7.5, and the CI half of §7.6). Builds on `docs/plans/2026-10-26-plan-0-foundations.md`.
 
@@ -380,7 +380,7 @@ git commit -m "feat(check): rendered unit ids, adapter preparation, command IO a
 - Test: `test/check/files.test.ts`, `test/check/graph.test.ts`
 
 **Interfaces:**
-- Consumes: `PreparedAdapter`, `builtPlatforms` (Task 4); Plan 0 `homeLayout`, `HOME_DIR` (`src/core/layout.ts`), the `PlatformConfig` globs, `resolveInside`, `toRepoPath`, `sha256`, `REGISTRY_PATH`, `CONFIG_PATH`.
+- Consumes: `PreparedAdapter`, `builtPlatforms` (Task 4); Plan 0 `homeLayout`, `HOME_DIR` (`src/core/layout.ts`), the `PlatformConfig` globs, `expandRepoGlobs` (`src/core/glob.ts`), `resolveInside`, `toRepoPath`, `sha256`, `REGISTRY_PATH`, `CONFIG_PATH`.
 - Produces:
 
 ```ts
@@ -415,7 +415,7 @@ export function platformDigest(g: DependencyGraph, d: Digester, platform: Platfo
 ```
 
 Graph rules (§7.1):
-- **`expandGlobs`** uses `fs.promises.glob(globs, { cwd: root, withFileTypes: true, exclude })`. It keeps `isFile()` entries, always excludes `**/node_modules/**` and `.git/**`, drops anything that `resolveInside` rejects or for which `toRepoPath` throws `UnsafePathError`, and returns sorted `toRepoPath` values.
+- **`expandGlobs(root, globs, exclude)`** is Plan 0's `expandRepoGlobs(root, globs, exclude)`. It walks the repo itself, one directory at a time, and matches the files it finds against the config globs with `path.posix.matchesGlob`. So config patterns never reach `fs.promises.glob`, and nothing outside the root, or behind a symlinked directory, is traversed. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch:**

@@ -209,14 +209,15 @@ describe('repo hygiene', () => {
 ```
 
 **The write scan** (`importsWriteApi`) works on the syntax tree, not the text. It parses the file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`). TypeScript type positions (annotations, type arguments, `interface` and `type` declarations) are skipped. The rules are a whitelist:
-1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, `process.getBuiltinModule(<fs>)` (or any `.getBuiltinModule`, or a bare `getBuiltinModule`), and `createRequire(…)(<fs>)`. `createRequire` is tracked through its imports, renames included (`import { createRequire as makeRequire }`, or `.createRequire` on a namespace or default import of `node:module`), and through `const` aliases of it and of everything it returns (`const req = createRequire(…)`, `const r = req`). Parentheses and `?.` are unwrapped.
+1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, `process.getBuiltinModule(<fs>)` (or any `.getBuiltinModule`, or a bare `getBuiltinModule`), and `createRequire(…)(<fs>)`. `createRequire` is tracked through its imports, renames included (`import { createRequire as makeRequire }`), and `.createRequire` on any object counts as `createRequire`. What it returns is tracked through declarations (`const req = createRequire(…)`). Parentheses and `?.` are unwrapped.
 2. **Named imports.** A named import, or a named re-export from an fs module, is fine unless it is a write API (`WRITE_APIS`). `import type` and `type X` specifiers are skipped. Re-exporting `promises` or `default`, and `export * from <fs>`, fail.
 3. **Where a binding may appear.** A binding, a load, or `<value>.promises`/`<value>.default` of one may appear only as `<value>.<name>` where `<name>` isn't a write API, or as the value of a declaration: a load declared as a binding, or a destructuring. Anywhere else the scan fails, because the module can't be followed from there: passed as an argument, assigned (`g = fs`, `const g = fs`), a computed member (`fs[k]`, even `fs.promises['readFile']`), spread, `Reflect.*`, returned or exported.
 4. **Dynamic imports.** Any dynamic `import()` of an fs module fails, whatever it reads. Static imports are the house style.
-5. **Destructuring** is judged like named imports, at any depth. A write API as a key fails, and so does a computed key. `promises`, `default` and `...rest` taken from an fs module become bindings.
-6. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
+5. **Loaders** are whitelisted too. `require`, `getBuiltinModule` (bare, or as any `.getBuiltinModule`) and what createRequire returns may appear only as the callee of a call whose specifier is a literal: a string, or a template literal without `${}`. A createRequire result may also be the value of a declaration (`const req = createRequire(…)`), and `createRequire` itself may be the callee of any call. A dynamic `import()` needs a literal specifier too. Anything else fails, because it can't be proved not to load fs: a computed specifier (`require(name)`, ``import(`node:${m}`)``), an alias (`const r = require`), `require.resolve`, `req.resolve`, passing a loader along, or destructuring `require`, `getBuiltinModule` or `createRequire` out of an object.
+6. **Destructuring** is judged like named imports, at any depth. A write API as a key fails, and so does a computed key. `promises`, `default` and `...rest` taken from an fs module become bindings.
+7. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
 
-The scanner's test inputs keep every case from the lexical scanner it replaced. They also include, as cases that must fail, the bypasses that scanner missed: a regex literal after `)` that looked like a comment, a comment inside `${}`, an aliased `createRequire`, `g = fs`, `fs[k]` and `Reflect.get(fs, …)`. As cases that must pass, they include its false failures: `(process.getBuiltinModule('fs')).readFileSync` and `import type { WriteStream }`.
+The scanner's test inputs keep every case from the lexical scanner it replaced. They also include, as cases that must fail, the bypasses that scanner missed: a regex literal after `)` that looked like a comment, a comment inside `${}`, an aliased `createRequire`, `g = fs`, `fs[k]` and `Reflect.get(fs, …)`. As cases that must pass, they include its false failures: `(process.getBuiltinModule('fs')).readFileSync` and `import type { WriteStream }`. For rule 5 there is one must-fail case for each loader called with a computed specifier (`require`, `process.getBuiltinModule`, a createRequire result, `import()`) and for each loader used other than as a direct call (`const r = require`, `run(require)`, `require.resolve`, `const g = process.getBuiltinModule`, destructured `getBuiltinModule`, a createRequire result passed along or used as `req.resolve`, `run(createRequire)`, and `.createRequire` on `getBuiltinModule('node:module')`).
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -560,6 +561,43 @@ Expected: PASS.
 ```bash
 git add src/core/safe-fs.ts test/core/safe-fs.test.ts
 git commit -m "feat(core): add contained, atomic file access"
+```
+
+#### Contained glob expansion (`src/core/glob.ts`)
+
+Every plan that expands config globs calls this, so config patterns never reach `fs.glob`. Plan 2's `expandGlobs` delegates to it, and Plan 4's `fileKinds` uses it. `fs.glob` walks wherever a pattern points: `{/etc,src}/**` lists `/etc`, and `out/**` enters a symlinked `out`.
+
+**Files:**
+- Create: `src/core/glob.ts`
+- Test: `test/core/glob.test.ts`
+
+**Interfaces:**
+- Consumes: `resolveInside`, `isRepoPath`, `UnsafePathError` (Task 5).
+- Produces:
+
+```ts
+export function expandRepoGlobs(root: string, globs: string[], exclude?: string[]): Promise<string[]>;
+  // the repo's regular files that match one of `globs` and none of `exclude`, as sorted repo-relative POSIX paths
+```
+
+- **The walk is fixed.** It reads one directory at a time from `root` with `fs.promises.readdir(dir, { withFileTypes: true })`. It enters only real directories: never a symlink, never a directory named `node_modules` (at any depth), and never the root's `.git`. It keeps regular files only (`isFile()`), so a symlink is neither followed nor returned. A directory that is gone when it is read, or a missing `root`, is skipped. Any other read error propagates.
+- **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
+- **Matching.** Each walked path is matched with `path.posix.matchesGlob`, and kept when it matches one of `globs` and none of `exclude`. A wildcard doesn't match a dot segment it doesn't name, as with `fs.glob`: `src/**/*.css` misses `src/.hidden/b.css`, and `.storybook/**` finds `.storybook/main.ts`. This behaves the same on Node 22.20 and later.
+- **Output.** A path that fails `isRepoPath`, or that `resolveInside` refuses, is dropped. The result is sorted, and each path appears once.
+
+**Tests** (temp dir per test; the symlink cases are `it.skipIf(process.platform === 'win32')`):
+- `.storybook/**` finds `.storybook/main.ts` and `.storybook/sub/preview.tsx`; `.env` finds `.env`; `src/.hidden/*.css` finds `src/.hidden/b.css`; and `src/**/*.css` gives only `src/a.css`.
+- With a real `/etc/hosts` (skipped where there is none), `{/etc,src}/hosts`, `/etc/*` and `../*/**` give exactly `['src/hosts']`. Every directory read is inside the root (`fs.promises.readdir` calls are recorded).
+- A symlinked directory pointing outside, and one pointing inside, are never entered. The recorded reads are the root and `real` only, and the result is `['real/a.txt']`.
+- Only regular files are returned: no directories, no symlinks.
+- The result is sorted: `['B.css', 'a.css', 'b/0.css', 'b/a.css', 'z.css']`.
+- `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`dist/**`) removes its matches, and `src/.git/kept.js` is still found.
+- A missing root gives `[]`.
+- The hygiene test (Task 2) pins that `glob.ts` imports no write API.
+
+```bash
+git add src/core/glob.ts test/core/glob.test.ts test/repo/hygiene.test.ts
+git commit -m "feat(core): add expandRepoGlobs, glob expansion that never leaves the repo"
 ```
 
 ### Task 6: Escaping for every output language
