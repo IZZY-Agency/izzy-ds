@@ -55,17 +55,10 @@ function codePoint(cp: number): string {
   return `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 }
 
-/**
- * Every string function calls this first. It refuses a C0 control other than tab, LF and CR, and DEL
- * (U+0000–U+001F, U+007F), and a lone surrogate, which no UTF-8 file can hold. The message names the code
- * point, never the raw text.
- */
-function assertText(s: string, where: string): void {
+/** Refuses a lone surrogate, which no UTF-8 file can hold. The message names the code point, never the raw text. */
+function assertWellFormed(s: string, where: string): void {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0x7f) {
-      throw new EscapeError(`${where}: control character ${codePoint(c)} at index ${i} is not allowed`);
-    }
     if (c >= 0xd800 && c <= 0xdfff) {
       const next = s.charCodeAt(i + 1);
       if (c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
@@ -75,6 +68,36 @@ function assertText(s: string, where: string): void {
       throw new EscapeError(`${where}: lone surrogate ${codePoint(c)} at index ${i} is not allowed`);
     }
   }
+}
+
+/**
+ * Every string function calls this first. It refuses a C0 control other than tab, LF and CR, and DEL
+ * (U+0000–U+001F, U+007F), and a lone surrogate. The message names the code point, never the raw text.
+ */
+function assertText(s: string, where: string): void {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if ((c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0x7f) {
+      throw new EscapeError(`${where}: control character ${codePoint(c)} at index ${i} is not allowed`);
+    }
+  }
+  assertWellFormed(s, where);
+}
+
+/**
+ * The identifier error: the input's length and its first bad character as a code point, never the raw text,
+ * which may hold controls or bidi characters.
+ */
+function identifierError(lang: string, s: string): EscapeError {
+  if (s.length === 0) return new EscapeError(`not a ${lang} identifier: the name is empty`);
+  let i = 0;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (!(c === 0x5f || isAsciiLetter(c) || (i > 0 && isDigit(c)))) break;
+    i++;
+  }
+  const bad = i < s.length ? `${codePoint(s.codePointAt(i)!)} at index ${i}` : 'none found';
+  return new EscapeError(`not a ${lang} identifier: length ${s.length}, first bad character ${bad}`);
 }
 
 /** XML 1.0 `Char` also excludes U+FFFE and U+FFFF, even as character references. */
@@ -116,8 +139,12 @@ function isAsciiLetter(cp: number): boolean {
   return (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a);
 }
 
-/** CSS.escape: CSSOM "serialize an identifier". Not a string function, so it follows CSSOM even for U+0000. */
+/**
+ * CSS.escape: CSSOM "serialize an identifier". Not a string function, so it follows CSSOM even for U+0000 and
+ * the C0 controls; only a lone surrogate, which no UTF-8 file can hold, throws.
+ */
 export function cssIdent(s: string): string {
+  assertWellFormed(s, 'cssIdent');
   const chars = Array.from(s);
   let out = '';
   chars.forEach((ch, i) => {
@@ -161,7 +188,7 @@ export function cssString(s: string): string {
 
 /** Validates an ASCII identifier and backticks a Swift reserved word. */
 export function swiftIdentifier(s: string): string {
-  if (!IDENTIFIER.test(s)) throw new EscapeError(`not a Swift identifier: ${JSON.stringify(s)}`);
+  if (!IDENTIFIER.test(s)) throw identifierError('Swift', s);
   return SWIFT_RESERVED.has(s) ? `\`${s}\`` : s;
 }
 
@@ -186,7 +213,7 @@ export function swiftString(s: string): string {
 
 /** Validates an ASCII identifier and backticks a Kotlin hard keyword or an underscore-only name. */
 export function kotlinIdentifier(s: string): string {
-  if (!IDENTIFIER.test(s)) throw new EscapeError(`not a Kotlin identifier: ${JSON.stringify(s)}`);
+  if (!IDENTIFIER.test(s)) throw identifierError('Kotlin', s);
   return KOTLIN_HARD.has(s) || UNDERSCORES.test(s) ? `\`${s}\`` : s;
 }
 
@@ -247,6 +274,26 @@ export function jsonString(s: string): string {
 }
 
 /**
+ * The yaml package writes these raw inside double quotes. YAML's c-printable excludes U+0080–U+009F (but NEL)
+ * and U+FFFE/U+FFFF, so libyaml rejects them; YAML 1.1 parsers, libyaml among them, read NEL, LS and PS as line
+ * breaks, which folds them to a space or drops the space before them. Each becomes a double-quoted escape:
+ * `\N`, `\L`, `\P`, `\xNN` or `\uNNNN`. The escapes are ASCII, so a raw one can't follow a lone backslash.
+ */
+function yamlEscapeRaw(line: string): string {
+  let out = '';
+  for (const ch of line) {
+    const cp = ch.codePointAt(0)!;
+    if (cp === 0x85) out += '\\N';
+    else if (cp === 0x2028) out += '\\L';
+    else if (cp === 0x2029) out += '\\P';
+    else if (cp >= 0x80 && cp <= 0x9f) out += `\\x${cp.toString(16).toUpperCase()}`;
+    else if (cp === 0xfffe || cp === 0xffff) out += `\\u${hex4(cp)}`;
+    else out += ch;
+  }
+  return out;
+}
+
+/**
  * One double-quoted YAML scalar on one line, via the yaml package. `lineWidth: 0` turns off folding, and an
  * infinite `doubleQuotedMinMultiLineLength` keeps newlines as `\n` escapes, so the result can sit after a key.
  */
@@ -255,7 +302,7 @@ export function yamlScalar(s: string): string {
   const node = new Scalar(s);
   node.type = Scalar.QUOTE_DOUBLE;
   const out = stringify(node, { lineWidth: 0, doubleQuotedMinMultiLineLength: Number.POSITIVE_INFINITY });
-  const line = out.endsWith('\n') ? out.slice(0, -1) : out;
+  const line = yamlEscapeRaw(out.endsWith('\n') ? out.slice(0, -1) : out);
   if (!line.startsWith('"') || !line.endsWith('"') || /[\n\r]/.test(line)) {
     throw new EscapeError('yamlScalar: the yaml package did not return one double-quoted line');
   }
@@ -264,16 +311,25 @@ export function yamlScalar(s: string): string {
 
 const MARKDOWN_SPECIAL = /[\\`*_[\]()<>#|&!~]/g;
 
+/** Drops leading and trailing spaces and tabs, in linear time (an unanchored `[ \t]+$` regex is quadratic). */
+function trimSpaceTab(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (start < end && (s[start] === ' ' || s[start] === '\t')) start++;
+  while (end > start && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  return s.slice(start, end);
+}
+
 /**
- * One line of inline Markdown. Each line break (`\r\n`, `\n`, `\r`) becomes one space; every
+ * One line of inline Markdown. Each line break (`\r\n`, `\n`, `\r`) becomes one space; leading and trailing
+ * spaces and tabs go, so the text can't open an indented code block or end in a hard break; every
  * `` \ ` * _ [ ] ( ) < > # | & ! ~ `` gets a backslash; and a leading `-`, `+` or `=`, or the `.` or `)` after
  * leading digits, gets one too, so the text can't start a list, a heading underline or a thematic break.
  */
 export function markdownInline(s: string): string {
   assertText(s, 'markdownInline');
-  return s
-    .replace(/\r\n|\r|\n/g, ' ')
+  return trimSpaceTab(s.replace(/\r\n|\r|\n/g, ' '))
     .replace(MARKDOWN_SPECIAL, '\\$&')
-    .replace(/^([ \t]*)([-+=])/, '$1\\$2')
-    .replace(/^([ \t]*\d+)([.)])/, '$1\\$2');
+    .replace(/^([-+=])/, '\\$1')
+    .replace(/^(\d+)([.)])/, '$1\\$2');
 }

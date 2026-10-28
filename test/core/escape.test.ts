@@ -192,6 +192,27 @@ describe('round trips', () => {
       expect(yamlParse(out)).toBe(input);
     }
   });
+
+  it('yamlScalar never writes a non-printable or YAML 1.1 line-break character raw', () => {
+    // U+0080–U+009F (NEL among them), U+FFFE, U+FFFF, LS U+2028 and PS U+2029
+    const cps = [...Array.from({ length: 0x20 }, (_v, i) => 0x80 + i), 0xfffe, 0xffff, 0x2028, 0x2029];
+    for (const cp of cps) {
+      const ch = String.fromCharCode(cp);
+      // test input: the character alone, between letters, and after a space (which LS would drop in YAML 1.1)
+      for (const input of [ch, `a${ch}b`, `a ${ch} b`, `\\${ch}`]) {
+        const out = yamlScalar(input);
+        expect(out.includes(ch), `raw ${cp.toString(16)} in ${JSON.stringify(out)}`).toBe(false);
+        expect(yamlParse(out)).toBe(input);
+      }
+    }
+    const bs = '\\';
+    expect(yamlScalar(`a${String.fromCharCode(0x85)}b`)).toBe(`"a${bs}Nb"`);
+    expect(yamlScalar(`a${String.fromCharCode(0x2028)}b`)).toBe(`"a${bs}Lb"`);
+    expect(yamlScalar(`a${String.fromCharCode(0x2029)}b`)).toBe(`"a${bs}Pb"`);
+    expect(yamlScalar(`a${String.fromCharCode(0x80)}b`)).toBe(`"a${bs}x80b"`);
+    expect(yamlScalar(`a${String.fromCharCode(0x9f)}b`)).toBe(`"a${bs}x9Fb"`);
+    expect(yamlScalar(`a${String.fromCharCode(0xfffe)}b`)).toBe(`"a${bs}uFFFEb"`);
+  });
 });
 
 describe('exact outputs', () => {
@@ -300,7 +321,20 @@ describe('markdownInline', () => {
     expect(markdownInline('a-b')).toBe('a-b');
     expect(markdownInline('a 1. b')).toBe('a 1. b');
     expect(markdownInline('---')).toBe('\\---');
-    expect(markdownInline('  - x')).toBe('  \\- x');
+    expect(markdownInline('  - x')).toBe('\\- x');
+    expect(markdownInline('    - x')).toBe('\\- x');
+    expect(markdownInline(' 1. x')).toBe('1\\. x');
+  });
+
+  it('can never open an indented code block or end in a hard break', () => {
+    expect(markdownInline('    x')).toBe('x');
+    expect(markdownInline('\tx')).toBe('x');
+    expect(markdownInline('\n\n\n\nx')).toBe('x');
+    expect(markdownInline(' \t x \t ')).toBe('x');
+    expect(markdownInline('x  ')).toBe('x');
+    expect(markdownInline('x\n')).toBe('x');
+    expect(markdownInline('a    b')).toBe('a    b');
+    expect(markdownInline(' \n\t')).toBe('');
   });
 
   it('keeps one line', () => {
@@ -368,6 +402,31 @@ describe('identifiers', () => {
     // test input
     for (const bad of ['', '1abc', 'a-b', 'a b', 'a.b', '`a`', 'é', 'a\n', 'a\u0000', 'a$b', 'class`']) {
       const err = thrown(() => fn(bad));
+      expect(err).toBeInstanceOf(EscapeError);
+      expect((err as Error).name).toBe('EscapeError');
+    }
+  });
+
+  it.each([
+    ['swiftIdentifier', swiftIdentifier],
+    ['kotlinIdentifier', kotlinIdentifier],
+  ] as const)('%s error names the length and first bad code point, never the raw input', (_name, fn) => {
+    const rlo = String.fromCharCode(0x202e);
+    // test input
+    const msg = (thrown(() => fn(`a${rlo}b`)) as Error).message;
+    expect(msg).not.toContain(rlo);
+    expect(msg).toContain('length 3');
+    expect(msg).toContain('U+202E at index 1');
+    expect((thrown(() => fn('1abc')) as Error).message).toContain('U+0031 at index 0');
+    expect((thrown(() => fn('a\u0000')) as Error).message).toContain('U+0000 at index 1');
+    expect((thrown(() => fn('ab🙂')) as Error).message).toContain('U+1F642 at index 2');
+    expect((thrown(() => fn('')) as Error).message).toContain('empty');
+  });
+
+  it('cssIdent throws EscapeError on a lone surrogate', () => {
+    // test input
+    for (const bad of [`a${String.fromCharCode(0xd800)}b`, String.fromCharCode(0xdc00), `x${String.fromCharCode(0xd83d)}`]) {
+      const err = thrown(() => cssIdent(bad));
       expect(err).toBeInstanceOf(EscapeError);
       expect((err as Error).name).toBe('EscapeError');
     }
