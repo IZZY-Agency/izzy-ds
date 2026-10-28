@@ -3,8 +3,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { pseudoCatalog } from '../../../src/adapters/web/pseudo/catalogs.js';
-import { pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
+import { pseudoCatalog, pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
 import { pseudoString } from '../../../src/adapters/web/pseudo/transform.js';
 import { ConfigError, loadConfig } from '../../../src/core/config.js';
 
@@ -48,6 +47,11 @@ describe('pseudoFiles', () => {
     await cp(path.join(tmp, 'src'), path.join(tmp, 'app/src'), { recursive: true });
     const files = await pseudoFiles(tmp, config);
     expect(files.map((f) => f.path)).toEqual(['app/src/i18n/en-XA.json', 'app/src/content/items/en-XA.json']);
+  });
+
+  it('is deterministic', async () => {
+    const config = await loadConfig(tmp);
+    expect(await pseudoFiles(tmp, config)).toEqual(await pseudoFiles(tmp, config));
   });
 
   it('is [] without web or without catalogs', async () => {

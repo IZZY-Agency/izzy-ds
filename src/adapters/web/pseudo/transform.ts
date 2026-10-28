@@ -14,10 +14,24 @@ const ENTITY = /^&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);/;
 const PRINTF = /^(?:%%|%(?:\d+\$)?[sdif@])/;
 const BRANCH_TYPES = new Set(['plural', 'select', 'selectordinal']);
 
-/** Index of the `}` that closes the `{` at `start`, or -1. */
+/** End (exclusive) of the ICU quoted span starting at `i` (`'{'`, `'}'`, `'…'`, or `''`), or -1 when none starts there. */
+function quotedEnd(s: string, i: number): number {
+  if (s[i] !== "'") return -1;
+  if (s[i + 1] === "'") return i + 2;
+  if (s[i + 1] !== '{' && s[i + 1] !== '}') return -1;
+  const end = s.indexOf("'", i + 2);
+  return end === -1 ? s.length : end + 1;
+}
+
+/** Index of the `}` that closes the `{` at `start`, or -1. Quoted braces don't count. */
 function closing(s: string, start: number): number {
   let depth = 0;
   for (let i = start; i < s.length; i++) {
+    const q = quotedEnd(s, i);
+    if (q !== -1) {
+      i = q - 1;
+      continue;
+    }
     if (s[i] === '{') depth++;
     else if (s[i] === '}' && --depth === 0) return i;
   }
@@ -30,6 +44,12 @@ function run(s: string, seq: string[], count: { n: number }, hash = false): stri
   let i = 0;
   while (i < s.length) {
     const rest = s.slice(i);
+    const q = quotedEnd(s, i);
+    if (q !== -1) {
+      out += s.slice(i, q);
+      i = q;
+      continue;
+    }
     if (rest.startsWith('{{')) {
       const end = s.indexOf('}}', i + 2);
       if (end !== -1) {
@@ -61,7 +81,7 @@ function run(s: string, seq: string[], count: { n: number }, hash = false): stri
     const mapped = MAP.get(ch) ?? ch;
     out += mapped;
     count.n++;
-    if (!/\s/u.test(ch)) seq.push(mapped);
+    if (/\p{L}/u.test(mapped)) seq.push(mapped);
     i += ch.length;
   }
   return out;

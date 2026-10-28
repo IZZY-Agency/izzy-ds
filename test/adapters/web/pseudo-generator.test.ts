@@ -1,6 +1,6 @@
 // Inputs are test inputs (see test/fixtures/web-pseudo/README.md).
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { webPseudoGenerator } from '../../../src/adapters/web/pseudo/generator.js';
 import { generators } from '../../../src/build/generators.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -11,6 +11,14 @@ describe('webPseudoGenerator', () => {
   it('is registered exactly once', () => {
     expect(generators.filter((g) => g === webPseudoGenerator)).toHaveLength(1);
     expect(generators.filter((g) => g.name === 'web-pseudo-locale')).toHaveLength(1);
+  });
+  it('importing generator.ts on its own leaves generators unchanged', async () => {
+    vi.resetModules();
+    const fresh = await import('../../../src/adapters/web/pseudo/generator.js');
+    const registry = await import('../../../src/build/generators.js');
+    // generator.ts pushed nothing: the registry's array literal holds the generator exactly once
+    expect(registry.generators).toEqual([fresh.webPseudoGenerator]);
+    expect(registry.generators.map((g) => g.name)).toEqual(['web-pseudo-locale']);
   });
   it('runs in a home and in a consumer', () => expect(webPseudoGenerator.roles).toEqual(['home', 'consumer']));
   it('is checked by web/pseudo-locale-stale', () => expect(webPseudoGenerator.checkedElsewhere).toBe(true));
