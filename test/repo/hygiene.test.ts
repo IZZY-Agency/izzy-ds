@@ -168,9 +168,54 @@ const unpinned = (pkg: Record<string, unknown>): string[] =>
 const triggersOf = (on: unknown): string[] =>
   typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on ?? {}) as object);
 
-const CREDITED = ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'Google Labs', 'DESIGN.md', 'W3C Design Tokens Community Group',
-  'Design Tokens Format Module 2025.10', 'Design Tokens Resolver Module 2025.10', 'Style Dictionary', 'Buoy', 'VoltAgent',
-  'awesome-design-md', 'Open Design', 'Apache-2.0'];
+// Spec §13's credits list: the items under its "`CREDITS.md` and the README credit" bullet.
+function specCredits(): string[] {
+  const spec = readFileSync('docs/design/2026-10-26-izzy-ds-design.md', 'utf8').split('\n');
+  const head = spec.findIndex((l, i) => l.startsWith('- `CREDITS.md` and the README credit') &&
+    spec.slice(0, i).reverse().find((h) => h.startsWith('## ')) === '## 13. Licensing and credits');
+  const items: string[] = [];
+  for (const line of head === -1 ? [] : spec.slice(head + 1)) {
+    if (!line.startsWith('  - ')) break;
+    items.push(line.slice(4));
+  }
+  return items;
+}
+// The top-level list items of a Markdown text, without their `- `.
+const listItems = (md: string) => md.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+// Markdown reduced to its text: link targets, emphasis and code ticks dropped.
+const plain = (md: string) => md.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`]/g, '');
+// The phrases a spec credit is made of, split where the spec itself separates them (an em dash, a comma, a colon,
+// parentheses, 'and'), e.g. 'Google Labs — DESIGN.md format and CLI.' -> ['Google Labs', 'DESIGN.md format', 'CLI'].
+const phrases = (item: string) =>
+  plain(item).replace(/\.$/, '').split(/\s*(?:—|,|:|\(|\)|\band\b)\s*/).filter((p) => p !== '');
+// True when `text` contains `phrase` as whole words, in any letter case.
+const mentions = (text: string, phrase: string) =>
+  new RegExp(`(?<!\\w)${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'i').test(text);
+
+// The MIT License as choosealicense.com publishes it (_licenses/mit.txt in github/choosealicense.com), with this
+// repo's copyright line.
+const MIT = `MIT License
+
+Copyright (c) 2026 IZZY Agency
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`;
 
 describe('repo hygiene', () => {
   it('pins every action to a full commit SHA, with the tag in a trailing comment', () => {
@@ -283,13 +328,27 @@ describe('repo hygiene', () => {
     // the scan still sees the one real writer, which the allowlist exempts
     expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
   });
-  it('credits every project named in the spec, in CREDITS.md and the README', () => {
-    for (const file of ['CREDITS.md', 'README.md']) {
-      const text = readFileSync(file, 'utf8');
-      for (const name of CREDITED) expect(text, `${file}: ${name}`).toContain(name);
-    }
+  it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
+    // test inputs for the phrase splitter
+    expect(phrases('Google Labs — DESIGN.md format and CLI.')).toEqual(['Google Labs', 'DESIGN.md format', 'CLI']);
+    expect(phrases('Prior art: Buoy, VoltAgent/awesome-design-md, Open Design.')).toEqual(['Prior art', 'Buoy', 'VoltAgent/awesome-design-md', 'Open Design']);
+    const spec = specCredits();
+    const credits = listItems(readFileSync('CREDITS.md', 'utf8'));
+    expect(spec.length).toBeGreaterThan(0);
+    expect(credits).toHaveLength(spec.length);
+    spec.forEach((item, i) => {
+      for (const phrase of phrases(item))
+        expect(mentions(plain(credits[i]!), phrase), `CREDITS.md item ${i + 1} lacks ${JSON.stringify(phrase)}`).toBe(true);
+    });
+    // §13: 'with links and licences'
+    for (const [i, item] of credits.entries()) expect(item, `CREDITS.md item ${i + 1}`).toMatch(/\]\(https:\/\/[^)]+\)/);
+    expect(credits.join('\n')).toContain('(Apache-2.0');
+    const readme = readFileSync('README.md', 'utf8');
+    const section = readme.slice(readme.indexOf('\n## Credits\n')).split(/\n## (?!Credits\n)/)[0]!;
+    expect(readme).toContain('\n## Credits\n');
+    expect(listItems(section)).toEqual(credits);
   });
   it('is MIT licensed to IZZY Agency', () => {
-    expect(readFileSync('LICENSE', 'utf8')).toMatch(/MIT License[\s\S]*Copyright \(c\) 2026 IZZY Agency/);
+    expect(readFileSync('LICENSE', 'utf8')).toBe(MIT);
   });
 });
