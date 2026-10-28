@@ -47,25 +47,34 @@ const NO_OPTIONS = ['access', 'accessSync', 'existsSync'];
 const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'opendir'];
 const WRITE_OPTIONS = ['flag', 'flags', 'mode', 'fs'];
 const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${isWrite(name) ? ': it writes' : ''}`;
-// The write scan reads the syntax tree (rolldown's oxc parser, ESTree output), so comments, strings and template
-// literals can neither hide an fs use nor fake one. Whitelist semantics:
-// - fs bindings are the namespace, default, `promises` and `default` imports of an fs module, `import x =
-//   require(<fs>)`, a declared require-like load of one (`require`, `getBuiltinModule`, `createRequire(…)(…)` or any
-//   alias of what createRequire returns), and `promises`, `default` or `...rest` destructured from any of those;
-// - a named import, re-export or destructured key is fine unless it is a write API (type-only ones are skipped);
-// - an fs binding, load or `<binding>.promises`/`.default` may appear only as `<value>.<name>` with a non-write
-//   <name>, as the value of a declaration (a load, or a destructuring judged like named imports). Anywhere else (an
-//   argument, an assignment, a computed member, a spread, `Reflect.*`, a return, an export) it can't be followed,
-//   so it fails;
+// The write scan. Threat model: it guards against accidental or careless writes by contributors, AI agents included:
+// code that reaches a write API by an ordinary or semi-ordinary route. It is not a sandbox against deliberately
+// obfuscated code (prototype-chain tricks, `eval` built from strings, `Function.prototype` gymnastics); review is the
+// control for that. Within that model it works by whitelist: what it can't prove read-only fails. It reads the syntax
+// tree (rolldown's oxc parser, ESTree output), so comments, strings and template literals can neither hide an fs use
+// nor fake one. `(x)`, `x?.y` and the TypeScript wrappers (`as`, `!`, `satisfies`, `<T>x`) are seen through.
+// - fs bindings are the namespace and default imports of an fs module, its named imports `promises` and `default`,
+//   `import x = require(<fs>)`, a declared load of one (`require`, `getBuiltinModule`, `createRequire(…)(…)` or a
+//   createRequire result), and `promises`, `default` or `...rest` destructured from any of those;
+// - a named import, a destructured key and `<binding>.<name>` must be in READ_APIS; a read function may only be called
+//   directly, with options that are absent, an encoding, or an object literal without flag, flags, mode, fs or spread;
+// - an fs binding, load or `<binding>.promises`/`.default` may appear only as `<value>.<READ_APIS name>` or as a
+//   declaration's value (a load, or a destructuring judged like named imports). Anywhere else (an argument, an
+//   assignment, a computed member, a spread, `Reflect.*`, a return) it can't be followed, so it fails;
+// - nothing that holds fs, a loader or a function taken from fs is exported, and nothing is re-exported from fs;
 // - any dynamic `import()` of an fs module fails, whatever it reads: static imports are the house style;
-// - loaders are whitelisted too: `require`, `getBuiltinModule` and createRequire's results may appear only as the
-//   callee of a call whose specifier is a literal, a createRequire result also as a declaration's value, and
-//   createRequire itself only as a callee. A dynamic `import()` needs a literal specifier as well. Anything else (a
-//   computed specifier, an alias, `require.resolve`, passing a loader along, destructuring one) can't be proved not
-//   to load fs, so it fails;
-// - `process` (or a namespace or default import of node:process) may appear only as `process.<identifier>`: a computed
-//   member, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` could reach getBuiltinModule;
-// - `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `<global>.process`;
+// - loaders: `require`, `getBuiltinModule` (also imported from node:process under any name) and createRequire's results
+//   may appear only as the callee of a call whose specifier is a literal, a createRequire result also as a
+//   declaration's value, and createRequire itself only as a callee. A dynamic `import()` needs a literal specifier too
+//   (LOADER_ALLOWLIST waives that one rule per file). A call of any member named `require` or `_load` fails, and
+//   node:module gives only createRequire, isBuiltin and builtinModules;
+// - `process` (an import of node:process, or `P.default` on a namespace import) may appear only as
+//   `process.<identifier>`, never `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`; `globalThis` and `global`
+//   only as `<global>.<identifier>`, never `.process`, `.eval` or `.Function`;
+// - code as data fails: a `data:` or `blob:` specifier, `eval`, `Function`, vm, worker_threads and node:sqlite.
+//   child_process isn't scanned: spawning belongs to Plan 2's runner and Plan 3's run allowlist;
+// - fs, process, require, global and globalThis are reserved: the scan matches them by name, not scope, so src/ may
+//   not declare them as locals, parameters or other names (fs only as an fs module, process only from node:process);
 // - source the parser refuses fails: it can't be checked.
 const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const MODULE_MODULES = ['module', 'node:module'];
@@ -95,7 +104,14 @@ const NAMES = ['ImportSpecifier:imported', 'ImportSpecifier:local', 'ImportDefau
   'TSImportEqualsDeclaration:id', 'TSEnumMember:id', 'TSModuleDeclaration:id'];
 // Steps from a pattern target up to the declaration it belongs to.
 const PATTERN_STEPS = ['ObjectPattern:properties', 'ArrayPattern:elements', 'Property:value', 'RestElement:argument',
-  'AssignmentPattern:left'];
+  'AssignmentPattern:left', 'TSParameterProperty:parameter'];
+// `<parent type>:<key>` places where an Identifier declares a name (besides the pattern targets above).
+const DECLARATION_NAMES = ['ImportSpecifier:local', 'ImportDefaultSpecifier:local', 'ImportNamespaceSpecifier:local',
+  'FunctionDeclaration:id', 'FunctionExpression:id', 'ClassDeclaration:id', 'ClassExpression:id',
+  'TSImportEqualsDeclaration:id', 'TSModuleDeclaration:id', 'TSEnumDeclaration:id'];
+// Names the scan matches by name, not scope, so src/ may not declare them: a local `process` or a parameter `fs` would
+// be judged as the real one. `fs` may still be declared as an fs module, and `process` as an import of node:process.
+const RESERVED = ['fs', 'process', 'require', 'global', 'globalThis'];
 const DECLARES = ['VariableDeclarator:id', 'FunctionDeclaration:params', 'FunctionExpression:params',
   'ArrowFunctionExpression:params', 'CatchClause:param'];
 const LOADER_KEYS = ['require', 'getBuiltinModule', 'createRequire']; // a loader taken by destructuring
@@ -334,6 +350,20 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     }
     return false;
   };
+  // True when the reserved name declared at `n` is declared as what it already is.
+  const reservedOk = (n: Node): boolean => {
+    const { parent: p, key } = up.get(n)!;
+    const source = ['ImportSpecifier', 'ImportDefaultSpecifier', 'ImportNamespaceSpecifier'].includes(p.type)
+      ? up.get(p)!.parent.source : undefined;
+    const whole = p.type === 'ImportDefaultSpecifier' || p.type === 'ImportNamespaceSpecifier';
+    if (n.name === 'fs') {
+      if (source) return isFsModule(source) && (whole || FS_HOLDERS.includes(nameOf(p.imported)));
+      if (p.type === 'TSImportEqualsDeclaration') return isFsModule(p.moduleReference.expression);
+      return p.type === 'VariableDeclarator' && key === 'id' && !!p.init && isFsLoad(p.init);
+    }
+    if (n.name === 'process') return !!source && PROCESS_MODULES.includes(specifierOf(source)) && (whole || nameOf(p.imported) === 'default');
+    return false;
+  };
   const isReference = (n: Node): boolean => {
     const at = up.get(n)!;
     const step = `${at.parent.type}:${at.key}`;
@@ -378,6 +408,10 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     if (loader && !loaderUsedSafely(n)) return fail(n, 'a loader used other than as a direct call with a literal specifier');
     if (n.type === 'Property' && !n.computed && up.get(n)?.parent.type === 'ObjectPattern' && LOADER_KEYS.includes(nameOf(n.key)))
       return fail(n, `destructures the loader ${nameOf(n.key)}`);
+    // a reserved name declared as anything but what it already is
+    if (n.type === 'Identifier' && RESERVED.includes(n.name) && up.has(n) &&
+      (DECLARATION_NAMES.includes(`${up.get(n)!.parent.type}:${up.get(n)!.key}`) || isDeclared(n)) && !reservedOk(n))
+      return fail(n, `\`${n.name}\` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here`);
     // code as data: a `data:`/`blob:` specifier or a module that runs code, static or dynamic; `eval` and `Function`
     const source = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(n.type)
       ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0] : undefined;
@@ -718,6 +752,16 @@ describe('repo hygiene', () => {
       "require('vm');",
       "await import('node:worker_threads');",
       "export { Script } from 'vm';",
+      // S8: fs, process, require, global and globalThis are reserved names: the scan matches them by name, not scope
+      "function f(fs) { return fs.x; }",
+      "const process = spawn('x');",
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);",
+      "try { x(); } catch (global) { y(); }",
+      "const globalThis = {};",
+      "import fs from './my-fs.js';",
+      "const { fs } = deps;",
+      "class process {}",
+      "const f = (require) => 1;",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -783,6 +827,10 @@ describe('repo hygiene', () => {
       // `eval` and `Function` as property names, and child_process, which the scan leaves to Plan 2's runner
       "const o = { eval: 1, Function: 2 };\no.eval;\nclass A { Function() {} }",
       "import { spawn } from 'node:child_process';",
+      // a reserved name declared as what it already is: fs from an fs module, process from node:process
+      "import process from 'node:process';\nprocess.env.CI;",
+      "import { promises as fs } from 'node:fs';\nawait fs.readFile(p);",
+      "const fs = process.getBuiltinModule('node:fs');\nfs.existsSync(p);",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
@@ -810,6 +858,8 @@ describe('repo hygiene', () => {
       'literal without flag, flags, mode, fs or spread');
     expect(scanWrites("export const fs = process.getBuiltinModule('node:fs');")).toBe(
       'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
+    expect(scanWrites('function f(fs) {}')).toBe(
+      "line 1: `fs` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here");
     // LOADER_ALLOWLIST waives only the literal-specifier rule for import(), and nothing else
     const waived = { computedImport: true };
     expect(scanWrites('const m = await import(spec);', 'ts', waived)).toBe(null);
