@@ -70,6 +70,11 @@ const PROCESS_MODULES = ['process', 'node:process'];
 // What code may take from node:module, and the process members that load native code or modules.
 const MODULE_OK = ['createRequire', 'isBuiltin', 'builtinModules'];
 const PROCESS_DENY = ['binding', '_linkedBinding', 'dlopen', 'mainModule'];
+// Modules that run code the scan can't see. child_process isn't scanned: spawning belongs to Plan 2's runner and
+// Plan 3's run allowlist.
+const CODE_MODULES = ['vm', 'node:vm', 'worker_threads', 'node:worker_threads', 'node:sqlite'];
+const isCodeSpecifier = (spec: string) => /^(?:data|blob):/i.test(spec) || CODE_MODULES.includes(spec);
+const CODE_GLOBALS = ['eval', 'Function'];
 const MEMBER_LOADERS = ['require', '_load']; // `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
 const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
 const fsMemberOk = (name: string) => READ_APIS.includes(name) || FS_HOLDERS.includes(name);
@@ -368,6 +373,11 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
     if (loader && !loaderUsedSafely(n)) return fail(n, 'a loader used other than as a direct call with a literal specifier');
     if (n.type === 'Property' && !n.computed && up.get(n)?.parent.type === 'ObjectPattern' && LOADER_KEYS.includes(nameOf(n.key)))
       return fail(n, `destructures the loader ${nameOf(n.key)}`);
+    // code as data: a `data:`/`blob:` specifier or a module that runs code, static or dynamic; `eval` and `Function`
+    const source = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(n.type)
+      ? n.source : n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) ? n.arguments[0] : undefined;
+    if (source && isCodeSpecifier(specifierOf(source))) return fail(n, `loads ${JSON.stringify(specifierOf(source))}, which runs code the scan can't see`);
+    if (n.type === 'Identifier' && CODE_GLOBALS.includes(n.name) && isReference(n)) return fail(n, `\`${n.name}\` runs code the scan can't see`);
     // a member loader: `module.require(…)`, `new Module().require(…)`, `Module._load(…)`
     if (n.type === 'CallExpression' && unwrap(n.callee).type === 'MemberExpression' &&
       MEMBER_LOADERS.includes(memberName(unwrap(n.callee)))) return fail(n, `calls a member loader \`.${memberName(unwrap(n.callee))}\``);
@@ -399,6 +409,7 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
       if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed))
         return fail(n, `\`${n.name}\` used other than as \`${n.name}.<identifier>\``);
       if (nameOf(at.parent.property) === 'process') return fail(n, `reaches \`process\` through \`${n.name}\``);
+      if (CODE_GLOBALS.includes(nameOf(at.parent.property))) return fail(n, `\`${n.name}.${nameOf(at.parent.property)}\` runs code the scan can't see`);
     }
     // `export import fs = require('fs')`
     if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
@@ -686,6 +697,22 @@ describe('repo hygiene', () => {
       "process.mainModule.require('node:fs');",
       "import * as P from 'node:process';\nP.default[k]('node:fs');",
       "import * as P from 'node:process';\nP.default.binding('fs');",
+      // S5: code as data, and modules that run code the scan can't see
+      "import x from 'data:text/javascript,export default 1';",
+      "await import('data:text/javascript,1');",
+      "await import(`blob:nodedata:abc`);",
+      "export * from 'data:text/javascript,1';",
+      "eval('1');",
+      "const e = eval;",
+      "new Function('return 1')();",
+      "Function('return 1')();",
+      "globalThis.eval('1');",
+      "import vm from 'node:vm';",
+      "import { Worker } from 'worker_threads';",
+      "import { DatabaseSync } from 'node:sqlite';",
+      "require('vm');",
+      "await import('node:worker_threads');",
+      "export { Script } from 'vm';",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -748,6 +775,9 @@ describe('repo hygiene', () => {
       "import { createRequire, isBuiltin, builtinModules } from 'node:module';\nisBuiltin('fs');\nbuiltinModules.length;",
       "import mod from 'node:module';\nmod.isBuiltin('x');\nmod.builtinModules;\nmod.createRequire(import.meta.url)('./x.js');",
       "import * as P from 'node:process';\nP.default.env.CI;",
+      // `eval` and `Function` as property names, and child_process, which the scan leaves to Plan 2's runner
+      "const o = { eval: 1, Function: 2 };\no.eval;\nclass A { Function() {} }",
+      "import { spawn } from 'node:child_process';",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
