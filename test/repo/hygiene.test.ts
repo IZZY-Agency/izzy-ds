@@ -46,9 +46,12 @@ const isWrite = (name: string) => WRITE_APIS.includes(name);
 //   createRequire itself only as a callee. A dynamic `import()` needs a literal specifier as well. Anything else (a
 //   computed specifier, an alias, `require.resolve`, passing a loader along, destructuring one) can't be proved not
 //   to load fs, so it fails;
+// - `process` (or a namespace or default import of node:process) may appear only as `process.<identifier>`: a computed
+//   member, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` could reach getBuiltinModule;
 // - source the parser refuses fails: it can't be checked.
 const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
 const MODULE_MODULES = ['module', 'node:module'];
+const PROCESS_MODULES = ['process', 'node:process'];
 const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
 type Lang = 'js' | 'jsx' | 'ts' | 'tsx';
 type Node = { type: string; [key: string]: any };
@@ -110,6 +113,7 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
   const fsBindings = new Set<string>();
   const makers = new Set<string>(); // createRequire, under any name
   const requirers = new Set<string>(['require']); // require, and what createRequire returns, under any name
+  const processNames = new Set<string>(['process']); // the process global, and imports of node:process
   // `<name>` or `<anything>.<name>` (`['<name>']` too) for a member name
   const memberName = (n: Node): string => (n.computed ? specifierOf(n.property) : n.property.name ?? '');
   const isMaker = (n: Node): boolean => {
@@ -159,6 +163,8 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
         // `.createRequire` on a namespace or default import is a maker through isMaker's member rule
         if (MODULE_MODULES.includes(specifierOf(n.source)) && !whole && nameOf(s.imported) === 'createRequire')
           makers.add(s.local.name);
+        if (PROCESS_MODULES.includes(specifierOf(n.source)) && (whole || nameOf(s.imported) === 'default'))
+          processNames.add(s.local.name);
       }
     }
     if (n.type === 'TSImportEqualsDeclaration' && n.importKind !== 'type' &&
@@ -244,6 +250,11 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
     if (loader && !loaderUsedSafely(n)) return true;
     if (n.type === 'Property' && !n.computed && up.get(n)?.parent.type === 'ObjectPattern' && LOADER_KEYS.includes(nameOf(n.key)))
       return true;
+    // `process` only as `process.<identifier>`
+    if (n.type === 'Identifier' && processNames.has(n.name) && isReference(n)) {
+      const at = placeOf(n);
+      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed)) return true;
+    }
     // `export import fs = require('fs')`
     if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
       up.get(n)?.parent.type === 'ExportNamedDeclaration') return true;
@@ -466,6 +477,16 @@ describe('repo hygiene', () => {
       "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq.resolve('pkg');",
       "import { createRequire } from 'node:module';\nrun(createRequire);",
       "process.getBuiltinModule('node:module').createRequire(import.meta.url)('node:fs').rmSync(a);",
+      // `process` anywhere but `process.<identifier>`: getBuiltinModule could be reached through it
+      "process[k]('node:fs').readFileSync(a);",
+      "process['getBuiltinModule']('node:fs').readFileSync(a);",
+      "Reflect.get(process, 'getBuiltinModule')('node:fs').readFileSync(a);",
+      "run(process);",
+      "const p = process;\np.getBuiltinModule('node:fs').readFileSync(a);",
+      "let p;\np = process;",
+      "const { getBuiltinModule: g } = process;",
+      "const { env } = process;",
+      "import proc from 'node:process';\nproc[k]('node:fs').readFileSync(a);",
     ];
     const no = [
       "import { readFile, lstat } from 'node:fs/promises';",
@@ -506,6 +527,9 @@ describe('repo hygiene', () => {
       // loaders called directly with a literal specifier (a template literal without `${}` is one)
       "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('./x.js');",
       "require('./x.js');\nconst p = await import(`node:path`);",
+      // `process.<identifier>`, also through an import of node:process
+      "process.env.CI;\nprocess.exitCode = 2;\nprocess.stderr.write('x');\nprocess.getBuiltinModule?.('node:path');",
+      "import proc from 'node:process';\nproc.argv;",
     ];
     // a dynamic import() of an fs module fails the scan whatever it reads: static imports are the house style
     const dynamic = [
