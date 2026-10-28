@@ -3,12 +3,18 @@
 // digest also selects that component when it changes. A wrong digest means a stale pass.
 //
 // Nodes:
-// - global inputs: every file under the tokens, the registry, the config, the foundations specs and (in a consumer)
-//   everything else synced under HOME_DIR except component and pattern specs: every built platform. globalStyles
-//   matches: the platforms whose source globs match the file, or every platform. A platform's translations and
-//   shared gallery files: that platform.
-// - per component and platform it lists that's built here: its spec, its implementation file with the adapter's
-//   import closure, its gallery files. Then its built-from children, transitively.
+// - global inputs, each touching some built platforms:
+//   - every platform: the registry, the config, every file under the tokens and the foundations specs, and (in a
+//     consumer) everything else synced under HOME_DIR except component and pattern specs;
+//   - platform p: its kit files `.izzy-ds/<p>/**` (except `.izzy-ds/android/build/**`, Gradle's output), its
+//     translations, its shared gallery files (gallery globs without the placeholder) and their import closure;
+//   - web: the lockfiles and build configs at the repo root and in packageDir;
+//   - globalStyles matches: the platforms whose source globs match the file, or every platform.
+// - per component and platform it lists that's built here: its spec, its implementation file with its import closure,
+//   and its gallery files with their import closure. Then its built-from children, transitively.
+// Dot segments: Plan 0's matcher never lets `*` or `**` match one a glob doesn't name, so `tokens/**` leaves out
+// `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar. Walk and classifier share the
+// globs, so they agree.
 import path from 'node:path';
 import { CONFIG_PATH, type Config } from '../core/config.js';
 import { HOME_DIR, homeLayout } from '../core/layout.js';
@@ -23,7 +29,7 @@ import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.
 export interface ComponentInputs {
   spec: string;
   implementation: string[]; // the implementation file and its import closure (the file alone on an unresolved platform)
-  galleries: string[];
+  galleries: string[]; // its gallery files and their import closure (the files alone on an unresolved platform)
 }
 export interface GraphComponent {
   name: string;
@@ -41,7 +47,7 @@ export interface DependencyGraph {
   platforms: Platform[]; // built here
   globals: GlobalInput[];
   sourceFiles: Partial<Record<Platform, string[]>>;
-  unresolved: Platform[]; // dependencies() null or threw, no ready adapter, or adapter off-host
+  unresolved: Platform[]; // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
 }
@@ -50,31 +56,84 @@ const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort()
 const own = <T>(rec: Record<string, T>, key: string): T | undefined => (Object.hasOwn(rec, key) ? rec[key] : undefined);
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+// A dependency or build-config bump changes what renders, so these invalidate every web result. They're read at the
+// repo root and in packageDir (the same directory when it's '.'): a workspace keeps its lockfile and base tsconfig at
+// the root.
+const WEB_LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+const WEB_BUILD_CONFIGS = ['next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*'];
+const webBuildGlobs = (packageDir: string): string[] =>
+  [...new Set(['.', packageDir])].flatMap((dir) => [...WEB_LOCKFILES, ...WEB_BUILD_CONFIGS].map((name) => path.posix.join(dir, name)));
+
+// Files that match `globs` and no `exclude` touch `platforms`.
+interface GlobRule {
+  globs: string[];
+  exclude: string[];
+  platforms: Platform[];
+}
+
 // The global-input rules for one config: the globs that find the global files, and the platforms any path touches.
-// Classification is by path and glob, so a deleted file classifies like an existing one.
+// Classification is by path and glob, so a deleted file classifies like an existing one. (Gallery closures are
+// global inputs too; they come from the adapter, so they classify by list membership, in affectedComponents.)
 function globalRules(config: Config) {
   const platforms = builtPlatforms(config);
   const layout = homeLayout(config);
   const consumer = config.role === 'consumer';
   const fixed = [path.posix.join(layout.registryRoot, REGISTRY_PATH), CONFIG_PATH];
-  const everyGlobs = [`${layout.tokens}/**`, `${layout.foundations}/**`, ...(consumer ? [`${HOME_DIR}/**`] : [])];
-  // in a consumer, the synced specs follow the spec rule, not the global one
-  const everyExclude = consumer ? [`${layout.specs}/components/**`, `${layout.specs}/patterns/**`] : [];
-  const perPlatform = platforms.map((p) => {
-    const pc = config.platforms[p]!;
-    return { p, source: pc.source, globs: [...pc.translations, ...galleryGlobs(pc.galleries, null)] };
-  });
+  const every: GlobRule = {
+    globs: [`${layout.tokens}/**`, `${layout.foundations}/**`, ...(consumer ? [`${HOME_DIR}/**`] : [])],
+    // in a consumer, the synced specs follow the spec rule, not the global one
+    exclude: consumer ? [`${layout.specs}/components/**`, `${layout.specs}/patterns/**`] : [],
+    platforms,
+  };
+  // .izzy-ds/cache/ is never an input: the cache can't invalidate itself
+  const kit: GlobRule[] = platforms.map((p) => ({
+    globs: [`.izzy-ds/${p}/**`],
+    exclude: p === 'android' ? ['.izzy-ds/android/build/**'] : [],
+    platforms: [p],
+  }));
+  const configured: GlobRule[] = [
+    ...(platforms.includes('web') ? [{ globs: webBuildGlobs(config.packageDir), exclude: [], platforms: ['web' as const] }] : []),
+    ...platforms.map((p) => {
+      const pc = config.platforms[p]!;
+      return { globs: [...pc.translations, ...galleryGlobs(pc.galleries, null)], exclude: [], platforms: [p] };
+    }),
+  ];
+  const rules = [every, ...kit, ...configured];
   const touch = (file: string): Platform[] => {
-    if (fixed.includes(file) || (matchesAny(file, everyGlobs) && !matchesAny(file, everyExclude))) return platforms;
+    if (fixed.includes(file)) return platforms;
     const hit = new Set<Platform>();
+    for (const r of rules) if (matchesAny(file, r.globs) && !matchesAny(file, r.exclude)) for (const p of r.platforms) hit.add(p);
     if (matchesAny(file, config.globalStyles)) {
-      const bySource = perPlatform.filter((x) => matchesAny(file, x.source)).map((x) => x.p);
+      const bySource = platforms.filter((p) => matchesAny(file, config.platforms[p]!.source));
       for (const p of bySource.length > 0 ? bySource : platforms) hit.add(p);
     }
-    for (const x of perPlatform) if (matchesAny(file, x.globs)) hit.add(x.p);
     return platforms.filter((p) => hit.has(p));
   };
-  return { fixed, everyGlobs, everyExclude, configuredGlobs: [...config.globalStyles, ...perPlatform.flatMap((x) => x.globs)], touch };
+  // Three walks find the candidates; `touch` decides. (The shared gallery files come from each platform's gallery walk.)
+  const walks = [
+    { globs: every.globs, exclude: every.exclude },
+    { globs: kit.flatMap((r) => r.globs), exclude: kit.flatMap((r) => r.exclude) },
+    { globs: [...config.globalStyles, ...configured.flatMap((r) => r.globs)], exclude: [] },
+  ];
+  return { fixed, walks, touch };
+}
+
+// The adapter's answer, kept only when every requested file it answers for maps to an array of repo paths. Anything
+// else (a Map, a Set, a string, null, an absolute or `./` or `\` path) is an adapter bug or a closure reaching outside
+// the repo: no closure to trust, so the platform is unresolved like null, its entries are never read, and its cache
+// is never used. Treating it as "no imports" would let a cached result outlive a change the closure should have listed.
+function usableClosure(deps: unknown, files: string[]): Record<string, string[]> | null {
+  if (typeof deps !== 'object' || deps === null) return null;
+  const proto: unknown = Object.getPrototypeOf(deps);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const out: Record<string, string[]> = {};
+  for (const f of files) {
+    if (!Object.hasOwn(deps, f)) continue; // no key: no imports (the adapter contract)
+    const v: unknown = (deps as Record<string, unknown>)[f];
+    if (!Array.isArray(v) || !v.every(isRepoPath)) return null;
+    out[f] = v as string[];
+  }
+  return out;
 }
 
 // One graph per Config object (runCheck loads a fresh Config each run) and per set of on-host prepared platforms, so a
@@ -107,57 +166,69 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     return impl !== undefined && isRepoPath(impl) ? impl : undefined;
   };
 
-  // One dependencies() call per ready, on-host platform; every other built platform is unresolved.
+  // One dependencies() call per ready, on-host platform, for its implementation and gallery files; every other built
+  // platform is unresolved.
   const onHost = new Map(prepared.filter((pa) => pa.onHost).map((pa) => [pa.platform, pa]));
-  const closureOf = async (p: Platform): Promise<{ deps: Record<string, string[]> | null; error?: CheckUnitResult }> => {
+  const closureOf = async (p: Platform, files: string[]): Promise<{ deps: Record<string, string[]> | null; error?: CheckUnitResult }> => {
     const pa = onHost.get(p);
     if (!pa) return { deps: null };
-    const files = sortedUnique(list.filter((s) => listedOn(s).includes(p)).flatMap((s) => implOf(s, p) ?? []));
     try {
-      const deps: unknown = await pa.adapter.dependencies(pa.ctx, files);
-      // Anything but a record (an adapter bug) is no closure to trust: unresolved, like null. Read as "no imports",
-      // it would let a cached result outlive a change to a file the closure should have listed.
-      const isRecord = typeof deps === 'object' && deps !== null && !Array.isArray(deps);
-      return { deps: isRecord ? (deps as Record<string, string[]>) : null };
+      return { deps: usableClosure(await pa.adapter.dependencies(pa.ctx, files), files) };
     } catch (err) {
       return { deps: null, error: { unit: `${p}:dependencies`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) } };
     }
   };
 
-  const [every, configured, perPlatform] = await Promise.all([
-    expandGlobs(root, rules.everyGlobs, rules.everyExclude),
-    expandGlobs(root, rules.configuredGlobs),
-    Promise.all(
-      platforms.map(async (p) => {
-        const pc = config.platforms[p]!;
-        // every component's gallery files in one walk, with the placeholder as '*'; each component then filters them
-        const [source, galleries, closure] = await Promise.all([
-          expandGlobs(root, pc.source, pc.generated),
-          expandGlobs(root, galleryGlobs(pc.galleries, '*')),
-          closureOf(p),
-        ]);
-        return { p, source, galleries, closure };
-      }),
-    ),
-  ]);
+  const perPlatform = async (p: Platform) => {
+    const pc = config.platforms[p]!;
+    const on = list.filter((s) => listedOn(s).includes(p));
+    const sharedGlobs = galleryGlobs(pc.galleries, null);
+    const componentGlobs = galleryGlobs(pc.galleries, '*');
+    // every gallery file in one walk, with the placeholder as '*'; each component then filters them
+    const galleries = expandGlobs(root, [...componentGlobs, ...sharedGlobs]).then(async (found) => {
+      const shared = found.filter((f) => matchesAny(f, sharedGlobs));
+      const candidates = found.filter((f) => matchesAny(f, componentGlobs));
+      const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
+      const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared]);
+      return { shared, galleriesOf, closure: await closureOf(p, requested) };
+    });
+    const [source, rest] = await Promise.all([expandGlobs(root, pc.source, pc.generated), galleries]);
+    return { p, source, ...rest };
+  };
 
-  const globals: GlobalInput[] = [];
-  for (const file of sortedUnique([...rules.fixed, ...every, ...configured])) {
-    const touched = rules.touch(file);
-    if (touched.length > 0) globals.push({ file, platforms: touched });
-  }
+  const [walked, platformData] = await Promise.all([
+    Promise.all(rules.walks.map((w) => expandGlobs(root, w.globs, w.exclude))),
+    Promise.all(platforms.map(perPlatform)),
+  ]);
 
   const sourceFiles: Partial<Record<Platform, string[]>> = {};
   const unresolved: Platform[] = [];
   const errors: CheckUnitResult[] = [];
   const closures = new Map<Platform, Record<string, string[]>>();
-  const galleryFiles = new Map<Platform, string[]>();
-  for (const { p, source, galleries, closure } of perPlatform) {
+  const galleryFiles = new Map<Platform, Map<string, string[]>>();
+  const globalTouch = new Map<string, Set<Platform>>();
+  const touchGlobal = (file: string, ps: Iterable<Platform>) => {
+    const at = globalTouch.get(file) ?? new Set<Platform>();
+    for (const p of ps) at.add(p);
+    globalTouch.set(file, at);
+  };
+  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...platformData.flatMap((x) => x.shared)])) touchGlobal(file, rules.touch(file));
+  for (const { p, source, shared, galleriesOf, closure } of platformData) {
     sourceFiles[p] = source;
-    galleryFiles.set(p, galleries);
+    galleryFiles.set(p, galleriesOf);
     if (closure.error) errors.push(closure.error);
-    if (closure.deps === null) unresolved.push(p);
-    else closures.set(p, closure.deps);
+    if (closure.deps === null) {
+      unresolved.push(p);
+      continue;
+    }
+    closures.set(p, closure.deps);
+    // what the shared gallery files import renders every component on p
+    for (const f of shared) for (const dep of own(closure.deps, f) ?? []) touchGlobal(dep, [p]);
+  }
+  const globals: GlobalInput[] = [];
+  for (const file of sortedUnique(globalTouch.keys())) {
+    const touched = platforms.filter((p) => globalTouch.get(file)!.has(p));
+    if (touched.length > 0) globals.push({ file, platforms: touched });
   }
 
   const components: Record<string, GraphComponent> = {};
@@ -165,13 +236,13 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const inputs: Partial<Record<Platform, ComponentInputs>> = {};
     for (const p of listedOn(s)) {
       const impl = implOf(s, p);
-      const deps = closures.get(p);
-      const imported = impl !== undefined && deps && Object.hasOwn(deps, impl) && Array.isArray(deps[impl]) ? deps[impl] : [];
-      const ownGlobs = galleryGlobs(config.platforms[p]!.galleries, s.name);
+      const deps = closures.get(p) ?? {};
+      const closureOfFiles = (files: string[]) => files.flatMap((f) => own(deps, f) ?? []);
+      const galleries = galleryFiles.get(p)!.get(s.name)!;
       inputs[p] = {
         spec: s.file,
-        implementation: impl === undefined ? [] : sortedUnique([impl, ...imported.filter(isRepoPath)]),
-        galleries: galleryFiles.get(p)!.filter((f) => matchesAny(f, ownGlobs)),
+        implementation: impl === undefined ? [] : sortedUnique([impl, ...closureOfFiles([impl])]),
+        galleries: sortedUnique([...galleries, ...closureOfFiles(galleries)]),
       };
     }
     components[s.name] = { name: s.name, platforms: listedOn(s), inputs, builtFrom: [...new Set(s.builtFrom)], usedBy: [] };
@@ -212,9 +283,12 @@ export function affectedComponents(g: DependencyGraph, changed: string[]): Parti
     }
   }
   const galleries = g.platforms.map((p) => ({ p, globs: g.config.platforms[p]!.galleries }));
+  // globals the adapter found (a shared gallery file's closure) classify by list membership
+  const globalsListed = new Map(g.globals.map((x) => [x.file, x.platforms]));
 
   for (const f of changed) {
     for (const p of touch(f)) all(p);
+    for (const p of globalsListed.get(f) ?? []) all(p);
     for (const [p, name] of listed.get(f) ?? []) add(p, name);
     for (const { p, globs } of galleries) {
       if (!matchesAny(f, galleryGlobs(globs, '*'))) continue;
@@ -277,13 +351,24 @@ async function digestOver(files: string[], d: Digester, x: DigestExtras): Promis
   return sha256(canonicalJson({ v: 1, inputs, tier: x.tier, tools: x.tools, compat: x.compat }));
 }
 
-/** The digest of every input reachable from `component` on `platform`, with the tier, tool versions and compat digest. */
-export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string> {
+// An unresolved platform's inputs are unknown (no import closure), so no digest can cover them: refused, never cached.
+function assertDigestible(g: DependencyGraph, platform: Platform): void {
+  if (!g.platforms.includes(platform)) throw new Error(`${platform} is not built here`);
+  if (g.unresolved.includes(platform)) throw new Error(`${platform} is unresolved: its import closures are unknown, so no digest covers its inputs`);
+}
+
+/**
+ * The digest of every input reachable from `component` on `platform`, with the tier, tool versions and compat digest.
+ * Rejects for a platform that is unresolved or not built here.
+ */
+export async function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string> {
+  assertDigestible(g, platform);
   return digestOver(reachableInputs(g, platform, component), d, x);
 }
 
-/** The digest of every global touching `platform`, its source files and every component's inputs on it. */
-export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string> {
+/** The digest of every global touching `platform`, its source files and every component's inputs on it. Rejects as componentDigest does. */
+export async function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string> {
+  assertDigestible(g, platform);
   const files = [...globalsOn(g, platform), ...(g.sourceFiles[platform] ?? [])];
   for (const c of Object.values(g.components)) files.push(...filesOf(c.inputs[platform]));
   return digestOver(sortedUnique(files), d, x);

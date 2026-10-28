@@ -25,7 +25,8 @@ const WEB = {
   source: ['src/**/*.{ts,tsx,css}'],
   generated: ['src/generated/**'],
   components: ['src/components/*.tsx'],
-  galleries: ['src/components/<component>.stories.tsx', 'src/gallery/index.ts'],
+  // shared gallery files: the gallery entry and the Storybook config dir (Plan 3 / Plan 4 propose `.storybook/**`)
+  galleries: ['src/components/<component>.stories.tsx', 'src/gallery/index.ts', '.storybook/**'],
   translations: ['src/locales/*.json'],
 };
 const IOS = {
@@ -46,6 +47,13 @@ const consumerConfig = (): Config =>
 
 const FILES: Record<string, string> = {
   '.izzy-ds/config.json': '{"version":1}\n',
+  '.izzy-ds/web/playwright.config.mjs': 'export default {};\n',
+  '.izzy-ds/ios/swiftlint.yml': 'only_rules: []\n',
+  '.izzy-ds/cache/web/last.json': '{}\n',
+  '.storybook/preview.tsx': 'export default {};\n',
+  'package-lock.json': '{"lockfileVersion":3}\n',
+  'next.config.mjs': 'export default {};\n',
+  'tsconfig.json': '{}\n',
   'dist/registry.json': '{"version":1}\n',
   'tokens/color.tokens.json': '{"color":{}}\n',
   'specs/foundations/color.md': '# Color\n',
@@ -63,6 +71,8 @@ const FILES: Record<string, string> = {
   'src/components/Card.stories.tsx': 'Card stories\n',
   'src/components/FormRow.stories.tsx': 'FormRow stories\n',
   'src/gallery/index.ts': 'gallery root\n',
+  'src/gallery/theme.tsx': 'gallery theme\n',
+  'src/stories/fixtures.ts': 'export const longLabel = 1;\n',
   'src/styles/button.css': '.button {}\n',
   'src/styles/global.css': ':root {}\n',
   'src/locales/en.json': '{"ok":"OK"}\n',
@@ -92,7 +102,13 @@ const SPECS: Spec[] = [
     file: 'specs/patterns/form-row.md',
   }),
 ];
-const WEB_DEPS = { 'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/styles/button.css'] };
+const WEB_DEPS = {
+  'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/styles/button.css'],
+  // gallery closures: Button's stories, and the shared gallery entry and Storybook preview
+  'src/components/Button.stories.tsx': ['src/components/Button.tsx', 'src/components/Icon.tsx', 'src/stories/fixtures.ts', 'src/styles/button.css'],
+  'src/gallery/index.ts': ['src/gallery/theme.tsx'],
+  '.storybook/preview.tsx': ['src/gallery/theme.tsx'],
+};
 const ALL_WEB = ['Button', 'Card', 'FormRow', 'Icon'];
 const ALL_IOS = ['Button', 'Card', 'Icon'];
 const REGISTRY = testRegistry(['color.action.primary']);
@@ -144,21 +160,30 @@ describe('getGraph', () => {
     expect(g.errors).toEqual([]);
     expect(g.globals).toEqual([
       { file: '.izzy-ds/config.json', platforms: ['web', 'ios'] },
+      { file: '.izzy-ds/ios/swiftlint.yml', platforms: ['ios'] }, // kit files: .izzy-ds/<p>/**
+      { file: '.izzy-ds/web/playwright.config.mjs', platforms: ['web'] },
+      { file: '.storybook/preview.tsx', platforms: ['web'] }, // a shared gallery file
       { file: 'dist/registry.json', platforms: ['web', 'ios'] },
       { file: 'ios/Localizable.xcstrings', platforms: ['ios'] },
+      { file: 'next.config.mjs', platforms: ['web'] }, // web build config
+      { file: 'package-lock.json', platforms: ['web'] }, // web lockfile
       { file: 'specs/foundations/color.md', platforms: ['web', 'ios'] },
       { file: 'src/gallery/index.ts', platforms: ['web'] },
+      { file: 'src/gallery/theme.tsx', platforms: ['web'] }, // the closure of the shared gallery files
       { file: 'src/locales/en.json', platforms: ['web'] },
       { file: 'src/locales/fr.json', platforms: ['web'] },
       { file: 'src/styles/global.css', platforms: ['web'] },
       { file: 'styles/shared.css', platforms: ['web', 'ios'] },
       { file: 'tokens/color.tokens.json', platforms: ['web', 'ios'] },
+      { file: 'tsconfig.json', platforms: ['web'] },
     ]);
+    expect(g.globals.map((x) => x.file)).not.toContain('.izzy-ds/cache/web/last.json'); // the cache is never an input
     expect(g.sourceFiles).toEqual({
       web: [
         'src/components/Button.stories.tsx', 'src/components/Button.tsx', 'src/components/Card.stories.tsx', 'src/components/Card.tsx',
         'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx', 'src/components/Icon.tsx', 'src/gallery/index.ts',
-        'src/patterns/FormRow.tsx', 'src/styles/button.css', 'src/styles/global.css', 'src/util/format.ts',
+        'src/gallery/theme.tsx', 'src/patterns/FormRow.tsx', 'src/stories/fixtures.ts', 'src/styles/button.css', 'src/styles/global.css',
+        'src/util/format.ts',
       ],
       ios: [
         'ios/Components/Button.swift', 'ios/Components/Card.swift', 'ios/Components/Icon.swift', 'ios/Gallery/ButtonGallery.swift',
@@ -174,7 +199,11 @@ describe('getGraph', () => {
         web: {
           spec: 'specs/components/button.md',
           implementation: ['src/components/Button.tsx', 'src/components/Icon.tsx', 'src/styles/button.css'],
-          galleries: ['src/components/Button.stories.tsx'],
+          // the gallery file and its import closure
+          galleries: [
+            'src/components/Button.stories.tsx', 'src/components/Button.tsx', 'src/components/Icon.tsx', 'src/stories/fixtures.ts',
+            'src/styles/button.css',
+          ],
         },
         // ios is unresolved: the implementation file alone
         ios: { spec: 'specs/components/button.md', implementation: ['ios/Components/Button.swift'], galleries: ['ios/Gallery/ButtonGallery.swift'] },
@@ -184,20 +213,60 @@ describe('getGraph', () => {
     expect(g.components.FormRow).toMatchObject({ platforms: ['web'], builtFrom: ['Button'], usedBy: [] });
     expect(Object.keys(g.components.FormRow!.inputs)).toEqual(['web']);
     expect(g.components.Card!.inputs.ios!.galleries).toEqual([]);
-    // one dependencies() call per ready, on-host platform, with every implementation file on it
+    // one dependencies() call per ready, on-host platform, with every implementation and gallery file on it
     expect(web.calls).toEqual([
-      { method: 'dependencies', files: ['src/components/Button.tsx', 'src/components/Card.tsx', 'src/components/Icon.tsx', 'src/patterns/FormRow.tsx'] },
+      {
+        method: 'dependencies',
+        files: [
+          '.storybook/preview.tsx', 'src/components/Button.stories.tsx', 'src/components/Button.tsx', 'src/components/Card.stories.tsx',
+          'src/components/Card.tsx', 'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx', 'src/components/Icon.tsx',
+          'src/gallery/index.ts', 'src/patterns/FormRow.tsx',
+        ],
+      },
     ]);
     expect(ios.calls).toEqual([
-      { method: 'dependencies', files: ['ios/Components/Button.swift', 'ios/Components/Card.swift', 'ios/Components/Icon.swift'] },
+      {
+        method: 'dependencies',
+        files: ['ios/Components/Button.swift', 'ios/Components/Card.swift', 'ios/Components/Icon.swift', 'ios/Gallery/ButtonGallery.swift', 'ios/Gallery/IconGallery.swift'],
+      },
     ]);
   });
 
-  it('keeps only repo paths from an import closure, unique and sorted', async () => {
+  it('keeps an import closure unique and sorted', async () => {
     const root = await repo();
-    const closure = ['src/styles/button.css', '../outside/x.ts', '/etc/hosts', 'C:/x.ts', 'src/./a.ts', 'src\\b.ts', 'src/components/Icon.tsx', 'src/styles/button.css'];
+    const closure = ['src/styles/button.css', 'src/components/Icon.tsx', 'src/styles/button.css'];
     const { graph: g } = await build(root, { web: { dependencies: { 'src/components/Button.tsx': closure } } });
+    expect(g.unresolved).toEqual(['ios']);
     expect(g.components.Button!.inputs.web!.implementation).toEqual(['src/components/Button.tsx', 'src/components/Icon.tsx', 'src/styles/button.css']);
+  });
+
+  it("a closure entry that isn't a repo path marks the platform unresolved, and is never an input", async () => {
+    const root = await repo();
+    for (const bad of ['../outside/x.ts', '/etc/hosts', 'C:/x.ts', 'src/./a.ts', 'src\\b.ts']) {
+      for (const key of ['src/components/Button.tsx', 'src/components/Button.stories.tsx', 'src/gallery/index.ts']) {
+        const { graph: g } = await build(root, { web: { dependencies: { ...WEB_DEPS, [key]: ['src/components/Icon.tsx', bad] } } });
+        expect(g.unresolved, `${key}: ${bad}`).toEqual(['web', 'ios']);
+        expect(g.components.Button!.inputs.web!.implementation).toEqual(['src/components/Button.tsx']);
+        expect(g.components.Button!.inputs.web!.galleries).toEqual(['src/components/Button.stories.tsx']);
+        expect(reachableInputs(g, 'web', 'Button')).not.toContain(bad);
+      }
+    }
+  });
+
+  it("a requested key whose value isn't an array of strings marks the platform unresolved", async () => {
+    const root = await repo();
+    for (const bad of [new Set(['src/components/Icon.tsx']), 'src/components/Icon.tsx', null, [42], ['src/components/Icon.tsx', null]]) {
+      const { graph: g } = await build(root, { web: { dependencies: { ...WEB_DEPS, 'src/components/Button.tsx': bad as never } } });
+      expect(g.unresolved, String(bad)).toEqual(['web', 'ios']);
+      expect(g.errors, String(bad)).toEqual([]); // unusable, not a crash: no error unit
+      expect(g.components.Button!.inputs.web!.implementation).toEqual(['src/components/Button.tsx']);
+    }
+    // a key nobody asked for is ignored
+    const cfg = config();
+    const web = stubAdapter('web');
+    web.dependencies = async () => ({ ...WEB_DEPS, 'src/not-requested.ts': null as never }); // test input
+    const g = await getGraph({ root, config: cfg, specs: SPECS, prepared: prepare(root, cfg, SPECS, [web, stubAdapter('ios', { dependencies: null })]) });
+    expect(g.unresolved).toEqual(['ios']);
   });
 
   it('drops an implementation path that is not a repo path: never passed to dependencies(), never read', async () => {
@@ -205,12 +274,12 @@ describe('getGraph', () => {
     const specs = [testSpec({ name: 'Card', implementations: { web: '../../outside/Card.tsx' }, file: 'specs/components/card.md' })];
     const { graph: g, web } = await build(root, { specs });
     expect(g.components.Card!.inputs.web!.implementation).toEqual([]);
-    expect(web.calls).toEqual([{ method: 'dependencies', files: [] }]);
+    expect(web.calls).toEqual([{ method: 'dependencies', files: ['.storybook/preview.tsx', 'src/components/Card.stories.tsx', 'src/gallery/index.ts'] }]);
   });
 
   it('treats a dependencies() result that is not a record as unresolved, like null', async () => {
     const root = await repo();
-    for (const bad of [undefined, ['src/components/Icon.tsx'], 'src/components/Icon.tsx']) {
+    for (const bad of [undefined, ['src/components/Icon.tsx'], 'src/components/Icon.tsx', new Map(Object.entries(WEB_DEPS))]) {
       const cfg = config();
       const web = stubAdapter('web');
       web.dependencies = async () => bad as never; // an adapter bug: test input
@@ -358,6 +427,7 @@ describe('affectedComponents', () => {
       [home('specs/components/button.md')]: 'Button spec\n',
       [home('dist/registry.json')]: '{"version":1}\n',
       [home('DESIGN.md')]: '# Design\n',
+      [home('.impeccable/design.json')]: '{}\n',
     });
     const specs = SPECS.map((s) => ({ ...s, file: home(s.file) }));
     const { graph: g } = await build(root, { config: consumerConfig(), specs });
@@ -374,6 +444,56 @@ describe('affectedComponents', () => {
     expect(globals).toContain(home('dist/registry.json'));
     expect(globals).not.toContain(home('specs/components/button.md'));
     expect(globals).not.toContain('tokens/color.tokens.json');
+    // Not a global input: Plan 0's matcher never lets '**' match a dot segment, and the walk and the classifier share
+    // that glob, so selection and digests agree. The impeccable sidecar is agent-facing design data, not a render
+    // input, and isn't a global in a home either (.impeccable/design.json at the root).
+    expect(globals).not.toContain(home('.impeccable/design.json'));
+    expect(affectedComponents(g, [home('.impeccable/design.json')])).toEqual({});
+  });
+
+  it("a gallery's import closure: a component gallery's → that component; a shared gallery file's → every component on the platform", async () => {
+    const { graph: g } = await build(await repo());
+    expect(affectedComponents(g, ['src/stories/fixtures.ts'])).toEqual({ web: ['Button', 'FormRow'] });
+    expect(affectedComponents(g, ['src/gallery/theme.tsx'])).toEqual({ web: ALL_WEB });
+    // the Storybook config dir is a shared gallery glob: an existing, a deleted or a new file there affects all of web
+    expect(affectedComponents(g, ['.storybook/preview.tsx'])).toEqual({ web: ALL_WEB });
+    expect(affectedComponents(g, ['.storybook/main.ts'])).toEqual({ web: ALL_WEB });
+  });
+
+  it('kit files under .izzy-ds/<p>/ touch that platform, except .izzy-ds/android/build/; the cache touches nothing', async () => {
+    const ANDROID = { level: 'baseline', source: ['android/**/src/main/**/*.kt'], galleries: ['android/app/src/debug/kotlin/**/<component>Previews.kt'] };
+    const cfg = config({ platforms: { web: WEB, ios: IOS, android: ANDROID }, outputs: ['web', 'ios', 'android'] });
+    const specs = [testSpec({ name: 'Card', platforms: ['web', 'ios', 'android'], implementations: { web: 'src/components/Card.tsx' } })];
+    const root = await repo({ '.izzy-ds/android/settings.gradle.kts': 'kit\n', '.izzy-ds/android/build/tmp/out.txt': 'build output\n' });
+    const { graph: g } = await build(root, { config: cfg, specs });
+    expect(affectedComponents(g, ['.izzy-ds/web/rendered.spec.mjs'])).toEqual({ web: ['Card'] });
+    expect(affectedComponents(g, ['.izzy-ds/ios/IzzyDSTestKit/Sources/Kit.swift'])).toEqual({ ios: ['Card'] });
+    expect(affectedComponents(g, ['.izzy-ds/android/settings.gradle.kts'])).toEqual({ android: ['Card'] });
+    expect(affectedComponents(g, ['.izzy-ds/android/build/tmp/out.txt'])).toEqual({});
+    expect(affectedComponents(g, ['.izzy-ds/cache/web/last.json', '.izzy-ds/cache/rendered/x.json', '.izzy-ds/baseline.json'])).toEqual({});
+    const globals = g.globals.map((x) => x.file);
+    expect(globals).toContain('.izzy-ds/android/settings.gradle.kts');
+    expect(globals).not.toContain('.izzy-ds/android/build/tmp/out.txt');
+    // a platform not built here gets no kit rule
+    const { graph: webIos } = await build(root, { specs });
+    expect(affectedComponents(webIos, ['.izzy-ds/android/settings.gradle.kts'])).toEqual({});
+  });
+
+  it('web lockfiles and build configs, at the repo root and in packageDir, are web global inputs', async () => {
+    const { graph: g } = await build(await repo());
+    for (const f of [
+      'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'next.config.mjs', 'next.config.ts', 'tailwind.config.ts',
+      'postcss.config.cjs', 'tsconfig.json', 'tsconfig.app.json', 'babel.config.js',
+    ])
+      expect(affectedComponents(g, [f]), f).toEqual({ web: ALL_WEB });
+    expect(affectedComponents(g, ['package.json', 'src/components/tsconfig.json', 'Package.resolved'])).toEqual({});
+    const root = await repo({ 'site/pnpm-lock.yaml': 'lockfileVersion: 9\n', 'site/tailwind.config.ts': 'export default {};\n' });
+    const { graph: site } = await build(root, { config: config({ packageDir: 'site' }) });
+    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'site/tsconfig.base.json', 'package-lock.json', 'tsconfig.json'])
+      expect(affectedComponents(site, [f]), f).toEqual({ web: ALL_WEB });
+    expect(affectedComponents(site, ['site/src/tsconfig.json', 'other/next.config.mjs'])).toEqual({});
+    const globals = site.globals.map((x) => x.file);
+    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'package-lock.json', 'next.config.mjs', 'tsconfig.json']) expect(globals).toContain(f);
   });
 
   it('src/styles/button.css (in Button\'s closure) → Button and FormRow', async () => {
@@ -428,7 +548,11 @@ describe('reachableInputs', () => {
     const { graph: g } = await build(await repo());
     expect(reachableInputs(g, 'web', 'Button')).toEqual([
       '.izzy-ds/config.json',
+      '.izzy-ds/web/playwright.config.mjs',
+      '.storybook/preview.tsx',
       'dist/registry.json',
+      'next.config.mjs',
+      'package-lock.json',
       'specs/components/button.md',
       'specs/components/icon.md',
       'specs/foundations/color.md',
@@ -437,15 +561,19 @@ describe('reachableInputs', () => {
       'src/components/Icon.stories.tsx',
       'src/components/Icon.tsx',
       'src/gallery/index.ts',
+      'src/gallery/theme.tsx',
       'src/locales/en.json',
       'src/locales/fr.json',
+      'src/stories/fixtures.ts',
       'src/styles/button.css',
       'src/styles/global.css',
       'styles/shared.css',
       'tokens/color.tokens.json',
+      'tsconfig.json',
     ]);
     expect(reachableInputs(g, 'ios', 'Button')).toEqual([
       '.izzy-ds/config.json',
+      '.izzy-ds/ios/swiftlint.yml',
       'dist/registry.json',
       'ios/Components/Button.swift',
       'ios/Components/Icon.swift',
@@ -483,7 +611,8 @@ describe('componentDigest', () => {
     let previous = base;
     for (const file of [
       'src/components/Icon.tsx', 'src/components/Button.stories.tsx', 'specs/components/icon.md', 'src/locales/en.json',
-      'tokens/color.tokens.json', 'dist/registry.json', 'src/gallery/index.ts',
+      'tokens/color.tokens.json', 'dist/registry.json', 'src/gallery/index.ts', 'src/stories/fixtures.ts', 'src/gallery/theme.tsx',
+      '.storybook/preview.tsx', '.izzy-ds/web/playwright.config.mjs', 'package-lock.json', 'next.config.mjs', 'tsconfig.json',
     ]) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       const next = await webDigest(root);
@@ -504,10 +633,25 @@ describe('componentDigest', () => {
     await expect(webDigest(root)).rejects.toBeInstanceOf(UnsafePathError);
   });
 
+  it('rejects for an unresolved platform or one not built here, as platformDigest does', async () => {
+    const root = await repo();
+    const { graph: g } = await build(root);
+    const d = createDigester(root);
+    await expect(componentDigest(g, d, 'ios', 'Button', X)).rejects.toThrow('ios is unresolved');
+    await expect(platformDigest(g, d, 'ios', X)).rejects.toThrow('ios is unresolved');
+    await expect(componentDigest(g, d, 'android', 'Button', X)).rejects.toThrow('android is not built here');
+    await expect(platformDigest(g, d, 'android', X)).rejects.toThrow('android is not built here');
+    const { graph: none } = await build(root, { web: { dependencies: null } });
+    await expect(componentDigest(none, d, 'web', 'Button', X)).rejects.toThrow('web is unresolved');
+  });
+
   it('stays the same when Card.tsx changes', async () => {
     const root = await repo();
     const base = await webDigest(root);
-    for (const file of ['src/components/Card.tsx', 'src/patterns/FormRow.tsx', 'specs/patterns/form-row.md', 'ios/Components/Button.swift', 'README.md', 'src/util/format.ts']) {
+    for (const file of [
+      'src/components/Card.tsx', 'src/patterns/FormRow.tsx', 'specs/patterns/form-row.md', 'ios/Components/Button.swift', 'README.md',
+      'src/util/format.ts', '.izzy-ds/cache/web/last.json', '.izzy-ds/ios/swiftlint.yml', 'package.json',
+    ]) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       expect(await webDigest(root), file).toBe(base);
     }
@@ -523,19 +667,17 @@ describe('platformDigest', () => {
   it('covers the globals, every source file and every component input on the platform', async () => {
     const root = await repo();
     const base = await digest(root, 'web');
-    const ios = await digest(root, 'ios');
     expect(await digest(root, 'web', { ...X, tier: 'nightly' })).not.toBe(base);
     let previous = base;
-    for (const file of ['src/util/format.ts', 'specs/patterns/form-row.md', 'src/locales/fr.json', 'tokens/color.tokens.json']) {
+    for (const file of ['src/util/format.ts', 'specs/patterns/form-row.md', 'src/locales/fr.json', 'tokens/color.tokens.json', 'tsconfig.json']) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       const next = await digest(root, 'web');
       expect(next, file).not.toBe(previous);
       previous = next;
     }
-    for (const file of ['README.md', 'ios/Components/Button.swift', 'src/generated/tokens.css']) {
+    for (const file of ['README.md', 'ios/Components/Button.swift', 'src/generated/tokens.css', '.izzy-ds/cache/web/last.json']) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       expect(await digest(root, 'web'), file).toBe(previous);
     }
-    expect(await digest(root, 'ios')).not.toBe(ios); // ios/Components/Button.swift and the tokens changed
   });
 });
