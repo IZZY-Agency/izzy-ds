@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "root": "/test-input/root",
+  "files": ["contract/ContractScreen.swift"],
+  "contextFiles": ["contract/ContractGallery.swift", "contract/ContractScreen.swift"],
+  "registry": ["Color.ds.textDefault", "DS.Space.inlineMd"],
+  "rules": "/test-input/rules.json"
+}

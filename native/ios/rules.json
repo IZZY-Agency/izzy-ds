@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
+  "allowedLiterals": {
+    "size": ["nil", ".infinity", "CGFloat.infinity"],
+    "color": [".clear", "Color.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar"]
+  },
+  "constrained": [
+    { "kind": "modifier", "names": ["padding"], "arguments": [
+      { "unlabeled": "length", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["frame"], "arguments": [
+      { "label": "width", "category": "size" },
+      { "label": "height", "category": "size" },
+      { "label": "minWidth", "category": "size" },
+      { "label": "idealWidth", "category": "size" },
+      { "label": "maxWidth", "category": "size" },
+      { "label": "minHeight", "category": "size" },
+      { "label": "idealHeight", "category": "size" },
+      { "label": "maxHeight", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["offset"], "arguments": [
+      { "label": "x", "category": "spacing" },
+      { "label": "y", "category": "spacing" },
+      { "unlabeled": "first", "category": "spacing" }
+    ] },
+    { "kind": "modifier", "names": ["font"], "arguments": [
+      { "unlabeled": "first", "category": "typography" }
+    ] },
+    { "kind": "modifier", "names": ["foregroundStyle", "foregroundColor", "background", "tint", "fill", "listRowBackground", "toolbarBackground"], "arguments": [
+      { "unlabeled": "first", "category": "color" }
+    ] },
+    { "kind": "modifier", "names": ["border", "stroke"], "arguments": [
+      { "unlabeled": "first", "category": "color" },
+      { "label": "width", "category": "size" },
+      { "label": "lineWidth", "category": "size" }
+    ] },
+    { "kind": "modifier", "names": ["shadow"], "arguments": [
+      { "label": "color", "category": "shadow" },
+      { "label": "radius", "category": "shadow" },
+      { "label": "x", "category": "shadow" },
+      { "label": "y", "category": "shadow" }
+    ] },
+    { "kind": "modifier", "names": ["cornerRadius"], "arguments": [
+      { "unlabeled": "first", "category": "radius" }
+    ] },
+    { "kind": "modifier", "names": ["lineSpacing", "tracking", "kerning"], "arguments": [
+      { "unlabeled": "first", "category": "typography" }
+    ] },
+    { "kind": "call", "names": ["VStack", "HStack", "LazyVStack", "LazyHStack", "LazyVGrid", "LazyHGrid", "GridItem"], "arguments": [
+      { "label": "spacing", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["Grid"], "arguments": [
+      { "label": "horizontalSpacing", "category": "spacing" },
+      { "label": "verticalSpacing", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["Spacer"], "arguments": [
+      { "label": "minLength", "category": "spacing" }
+    ] },
+    { "kind": "call", "names": ["RoundedRectangle", ".rect"], "arguments": [
+      { "label": "cornerRadius", "category": "radius" }
+    ] },
+    { "kind": "call", "names": ["easeIn", "easeOut", "easeInOut", "linear", "spring", "bouncy", "smooth", "snappy"], "arguments": [
+      { "label": "duration", "category": "motion" }
+    ] }
+  ]
+}
