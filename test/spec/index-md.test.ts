@@ -59,9 +59,38 @@ describe('renderSpecIndex', () => {
     expect(out.split('\n').filter((l) => /^\| [A-Z]/.test(l)).slice(1).map((l) => l.split(' | ')[0])).toEqual(['| Aaa', '| Beta', '| Alpha', '| Zed']);
   });
 
-  it('escapes Markdown in cell text', () => {
-    const out = renderSpecIndex([testSpec({ name: 'Card', tokens: { web: ['a|b*c'] } })], 'specs');
-    expect(out).toContain('a\\|b\\*c');
+  const HOSTILE = ['a|b', 'a\nb', 'a b', 'a(b)', 'a<b>', 'a‮b', 'a\u0001b', 'a]b[c'];
+  it.each(HOSTILE)('a hostile file %j keeps the row on one line with six cells and never throws', (bad) => {
+    const spec = testSpec({ name: 'Card', file: `specs/components/${bad}.md` });
+    let out = '';
+    expect(() => {
+      out = renderSpecIndex([spec], 'specs');
+    }).not.toThrow();
+    const rows = out.split('\n').filter((l) => l.startsWith('| Card'));
+    expect(rows).toHaveLength(1);
+    // six cells = seven unescaped pipes
+    expect((rows[0] as string).match(/(?<!\\)\|/g)).toHaveLength(7);
+    expect(rows[0]).toContain('[components/card.md](components/');
+    expect(out.endsWith('|\n')).toBe(true);
+    expect(out.split('\n')).toHaveLength(7);
+  });
+
+  it('percent-encodes each segment of the link destination', () => {
+    const out = renderSpecIndex([testSpec({ name: 'Card', file: 'specs/components/a b(c)|d.md' })], 'specs');
+    expect(out).toContain('](components/a%20b%28c%29%7Cd.md)');
+  });
+
+  it('skips a row whose name cannot be escaped instead of throwing', () => {
+    const good = testSpec({ name: 'Good' });
+    const bad = testSpec({ name: 'Bad\u0001', file: 'specs/components/bad.md' });
+    const out = renderSpecIndex([bad, good], 'specs');
+    expect(out).toContain('| Good |');
+    expect(out).not.toContain('Bad');
+  });
+
+  it('skips a row whose token cannot be escaped instead of throwing', () => {
+    const out = renderSpecIndex([testSpec({ name: 'Bad', tokens: { web: ['x\u0001y'] } })], 'specs');
+    expect(out).not.toContain('Bad');
   });
 });
 
@@ -93,6 +122,16 @@ describe('specIndexGenerator', () => {
     const text = String(files[0]?.contents);
     expect(text).toContain('| Button |');
     expect(text).not.toContain('broken');
+  });
+  it('a hostile filename on disk is rejected by loadSpecs and never reaches the index', async () => {
+    const root = await makeRepo({ 'specs/components/button.md': BUTTON, 'specs/components/a|b (c).md': BUTTON });
+    cleanup.push(root);
+    const files = await specIndexGenerator.generate(root, testConfig());
+    const text = String(files[0]?.contents);
+    expect(text).toContain('| Button |');
+    expect(text).not.toContain('a|b');
+    expect(text).not.toContain('a%7Cb');
+    expect(text.split('\n').filter((l) => l.startsWith('| ')).length).toBe(2);
   });
 });
 

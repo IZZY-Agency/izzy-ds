@@ -22,7 +22,7 @@ const SUBDIRS = [
 
 const OUTSIDE = 'resolves outside the repo';
 const PER_FILE_CODES = new Set(['ENOENT', 'EISDIR', 'EACCES', 'EPERM']);
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+export const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 // Plan 0's UnsafePathError has no code, so its message tells the outside case apart from a dangling symlink or a loop.
 function unsafeMessage(err: UnsafePathError): string {
