@@ -193,8 +193,8 @@ function guardPlatform(capture: Capture, platform: SdPlatformConfig): SdPlatform
 }
 
 // Style Dictionary collects warnings in a process-wide store, so two runs at once could report each other's. Runs are
-// queued, and a run started from inside a hook would wait for itself forever, so it is refused. The store has no
-// public reset; a failed run flushes it before throwing (StyleDictionary.js), and a test covers that.
+// queued, and a run started from inside a hook would wait for itself forever, so it is refused. A run that doesn't
+// end cleanly is followed by drain(), so it leaves the store empty for the next one.
 let queue: Promise<unknown> = Promise.resolve();
 const inRun = new AsyncLocalStorage<true>();
 
@@ -224,6 +224,29 @@ async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | unde
     platforms: { p: guarded },
   });
   return sd.formatPlatform('p');
+}
+
+// The store (GroupMessages, lib/utils/groupMessages.js) has no export path, so it can't be cleared directly. Style
+// Dictionary flushes each kind of warning itself when a run reaches the line that counts it: reference, transform and
+// font-shorthand warnings after the transforms (getPlatformTokens), filtered-out references after each format
+// (formatFile). A run that ends before one of those lines (a hook throws, or Style Dictionary throws for an earlier
+// kind) leaves that kind for the next run to report as its own. drain() is a run of Style Dictionary's own code alone:
+// one token, no caller hooks, warnings neither thrown nor printed. It reaches every counting line, so it flushes all.
+const DRAIN_LOG = { verbosity: 'silent', warnings: 'disabled', errors: { brokenReferences: 'console' } } as const;
+async function drain(): Promise<void> {
+  const token = Object.create(null) as Json;
+  token.$type = 'dimension';
+  token.$value = { value: 0, unit: 'px' };
+  const tree = Object.create(null) as Json;
+  tree.drain = token;
+  const sd = new StyleDictionary({
+    tokens: tree as DesignTokens,
+    usesDtcg: true,
+    log: DRAIN_LOG,
+    hooks: { formats: { 'izzy-ds/drain': () => '' } },
+    platforms: { p: { log: DRAIN_LOG, files: [{ destination: 'drain', format: 'izzy-ds/drain' }] } },
+  });
+  await sd.formatPlatform('p');
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -262,15 +285,21 @@ async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPl
   const tree = buildTree(tokens);
   const capture: Capture = {};
   let results: { output: unknown; destination: string | undefined }[];
+  let clean = false;
   try {
     results = await sdRun(tree, platform, hooks, capture, false);
     // A guarded transform filter returned false instead of throwing, so the run may have finished.
     if (capture.first) throw capture.first.error;
+    clean = true;
   } catch (err) {
     if (capture.first) throw capture.first.error;
     if (err instanceof HarnessError || (err instanceof Error && err.constructor !== Error)) throw err;
     const message = err instanceof Error ? err.message : String(err);
     throw new HarnessError(await explain(tree, platform, hooks, message), { cause: err });
+  } finally {
+    // Whatever ended the run (a caller error, Style Dictionary's own, the diagnostic re-run), its warnings go now, and
+    // the exception on its way out stays the one it was: a failed drain doesn't replace it.
+    if (!clean) await drain().catch(() => undefined);
   }
   return results.map(({ output, destination }) => {
     const filePath = checkPath(destination);

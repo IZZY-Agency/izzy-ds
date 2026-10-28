@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Hooks, PlatformConfig as SdPlatformConfig } from 'style-dictionary/types';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import StyleDictionary from 'style-dictionary';
+import type { FormatFn, Hooks, PlatformConfig as SdPlatformConfig } from 'style-dictionary/types';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/core/config.js';
 import type { GeneratedFile, ResolvedToken } from '../../src/core/seams.js';
 import { toHex, toSrgb } from '../../src/tokens/color.js';
@@ -386,3 +387,49 @@ describe('fixture output', () => {
     }
   });
 });
+
+// The built-in css/variables format, for hooks that run it and then do something else.
+const cssVariables = StyleDictionary.hooks.formats['css/variables'] as FormatFn;
+// A file whose references point at filtered-out primitives: css/variables records them in Style Dictionary's warning
+// store, and with warnings as errors the run fails after the format returns.
+const filteredRefs = (format: string) => ({ destination: 'a.css', format, filter: isUiToken, options: { outputReferences: true } });
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+};
+const ticks = async (n: number) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 1));
+};
+
+describe('warning store cleanup', () => {
+  it('a format that leaves warnings and throws does not fail the next run', async () => {
+    // The format records filtered-out references, then throws before Style Dictionary counts them.
+    const hooks = {
+      formats: {
+        'fx/leaky': async function (this: unknown, args: Parameters<FormatFn>[0]) {
+          await cssVariables.call(this, args);
+          throw new CustomError('after the warnings');
+        },
+      },
+    } as unknown as Hooks;
+    const err = await runStyleDictionary(tokens, base({ files: [filteredRefs('fx/leaky')] }), hooks).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CustomError);
+    expect((err as Error).message).toBe('after the warnings');
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+
+  it('a run that stops at its reference errors does not leave its transform errors behind', async () => {
+    // Test inputs: a value Style Dictionary reads as a broken reference, and a hook transform that throws. Style
+    // Dictionary throws for the references before it counts the transform errors.
+    const broken = only(tok('space.a'), tok('font.x', { type: 'fontFamily', value: '{nope.nope}' }));
+    const hooks = {
+      transforms: { 'fx/boom': { type: 'value', filter: (t: { path: string[] }) => t.path.join('.') === 'space.a', transform: () => { throw new CustomError('boom'); } } },
+    } as unknown as Hooks;
+    const platform = base({ transformGroup: undefined, transforms: ['attribute/cti', 'name/kebab', 'fx/boom'] } as never);
+    expect(await runStyleDictionary(broken, platform, hooks).catch((e: unknown) => e)).toBeInstanceOf(CustomError);
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+});
+
