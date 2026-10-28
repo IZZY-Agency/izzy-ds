@@ -16,8 +16,18 @@ describe('contrastRatio', () => {
   it('never rounds up: 4.478 stays below 4.5', () => {
     expect(contrastRatio(hex('#777777'), hex('#ffffff'))).toBeLessThan(4.5);
   });
-  it('dark control border on the page surface is 3.6957 (Plan 4 table: 3.70; 3.52 is on surface.raised)', () => {
-    expect(contrastRatio(hex('#626a8a'), hex('#0a0b10'))).toBeCloseTo(3.6956570218955127, 10);
+  it('black on white is exactly 21', () => {
+    expect(contrastRatio(hex('#000000'), hex('#ffffff'))).toBeCloseTo(21, 10);
+  });
+  it('mid grey #808080 on white is about 3.95 (hand-checkable: (1.05)/(0.2159+0.05))', () => {
+    expect(contrastRatio(hex('#808080'), hex('#ffffff'))).toBeCloseTo(3.949, 2);
+  });
+  it('is decided unrounded: #575757 on #cccccc at 4.4996 fails AA body 4.5', () => {
+    // Test input: grey 87 on grey 204, ratio 4.49961 (displays as 4.50 when rounded).
+    const r = contrastRatio(hex('#575757'), hex('#cccccc'));
+    expect(r).toBeGreaterThan(4.4995);
+    expect(r).toBeLessThan(4.5);
+    expect(r >= 4.5).toBe(false);
   });
 });
 
