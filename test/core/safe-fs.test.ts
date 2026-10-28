@@ -78,8 +78,10 @@ const swapForSymlink = (outside: string) => {
 // the plain realpathSync can keep an 8.3 short name that the native one expands.
 describe('containment', () => {
   // Windows forms are refused on every host; any `..` segment is refused, even one that stays inside root; so is
-  // an empty segment (a trailing or doubled '/'), which would otherwise name a different entry ('a/' -> 'a').
-  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x', 'a/../b', '..', 'C:\\Windows\\x', 'C:a', '..\\..\\x', 'a\\b', 'a/', 'a//b', 'a/b/']) {
+  // an empty segment (a trailing or doubled '/') or a '.' segment, which would otherwise name a different entry
+  // ('a/' and 'a/.' -> 'a'). Only '.' itself names the root.
+  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x', 'a/../b', '..', 'C:\\Windows\\x', 'C:a', '..\\..\\x', 'a\\b', 'a/', 'a//b', 'a/b/',
+    'a/.', './a', 'a/./b', './.']) {
     it(`rejects '${rel}'`, async () => {
       await expectUnsafe(resolveInside(root, rel), rel);
       await expectUnsafe(readTextSafe(root, rel), rel);
@@ -290,6 +292,31 @@ describe('writeFileSafe', () => {
     fs.writeFileSync(path.join(root, 'a'), 'kept');
     await expectUnsafe(removeFileSafe(root, 'a/'), 'a/');
     expect(read(root, 'a')).toBe('kept');
+  });
+
+  it("refuses 'a/.' and './a' instead of acting on 'a'", async () => {
+    fs.writeFileSync(path.join(root, 'a'), 'kept');
+    for (const rel of ['a/.', './a']) {
+      await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
+      await expectUnsafe(removeFileSafe(root, rel), rel);
+      await expectUnsafe(readTextSafe(root, rel), rel);
+    }
+    expect(read(root, 'a')).toBe('kept');
+    expect(fs.readdirSync(root)).toEqual(['a']);
+  });
+
+  it.skipIf(noSymlinks)('refuses a symlink leaf in an existing directory before any mkdir', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'd', 'real.txt'), 'orig');
+    fs.symlinkSync('real.txt', path.join(root, 'd', 'link.txt'));
+    fs.symlinkSync(path.join('d', 'real.txt'), path.join(root, 'top.txt'));
+    const mkdirs: string[] = [];
+    await withRace({ mkdir: (p) => mkdirs.push(p) }, async () => {
+      await expectUnsafe(writeFileSafe(root, 'd/link.txt', 'new'), 'd/link.txt');
+      await expectUnsafe(writeFileSafe(root, 'top.txt', 'new'), 'top.txt');
+    });
+    expect(mkdirs).toEqual([]);
+    expect(read(root, 'd', 'real.txt')).toBe('orig');
   });
 
   it('writes a file whose name is 255 bytes, the usual limit, with the temp file named apart from it', async () => {

@@ -1,7 +1,16 @@
 // Contained, atomic file access (spec §9.6). This is the only module in src/ that may use a node:fs write API
 // (test/repo/hygiene.test.ts): every write, read and delete the kit makes in a repo resolves through here to a
-// real path inside the root. `rel` is `/`-separated; `..`, `\`, empty segments, absolute paths and symlinks that
-// point outside are refused, and a write or delete never goes through a symlink.
+// real path inside the root. `rel` is `/`-separated; `..`, `\`, empty segments, `.` segments (only `.` itself
+// names the root), absolute paths and symlinks that point outside are refused, and a write or delete never goes
+// through a symlink.
+//
+// A write, in order: (1) the lexical checks on `rel`; (2) `locate`: the real path of the deepest existing ancestor
+// must be inside the root; (3) when the destination's directory already exists, the leaf is `lstat`ed and a symlink
+// there is refused, before any `mkdir`; (4) `mkdir -p` of the directory, then the directory is re-checked; (5) the
+// leaf is `lstat`ed again: a symlink is refused, a regular file's permission bits are kept; (6) a temp file
+// `.izzy-tmp-<16 hex>` is opened `wx` in the directory, written and synced; (7) the directory is re-checked;
+// (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
+// directory re-check and the `unlink`.
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -45,8 +54,9 @@ async function lstatOrNull(p: string): Promise<Stats | null> {
 
 // `rel` against the real root, lexically, before touching the disk. `rel` is `/`-separated on every host. Refused:
 // NUL, absolute paths (POSIX or Windows), a drive prefix, any `\`, an empty segment (a trailing or doubled `/`,
-// or `''` itself: `a/` would otherwise name `a`), and any `..` segment, even one that stays inside: `..` would be
-// collapsed here before symlinks resolve, so the kit could act on a different file than the OS.
+// or `''` itself: `a/` would otherwise name `a`), a `.` segment unless `rel` is `.` itself (`a/.` would also name
+// `a`), and any `..` segment, even one that stays inside: `..` would be collapsed here before symlinks resolve, so
+// the kit could act on a different file than the OS.
 async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: string; target: string }> {
   if (typeof rel !== 'string' || rel.includes('\0')) throw new UnsafePathError(String(rel), `${q(String(rel))} is not a valid path`);
   if (path.isAbsolute(rel) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))
@@ -54,6 +64,7 @@ async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: str
   if (/^[A-Za-z]:/.test(rel)) throw new UnsafePathError(rel, `${q(rel)} has a drive prefix; expected a path relative to the root`);
   if (rel.includes('\\')) throw new UnsafePathError(rel, `${q(rel)} contains '\\'; expected '/' separators`);
   if (rel.split('/').includes('')) throw new UnsafePathError(rel, `${q(rel)} has an empty segment (a trailing or doubled '/', or nothing at all)`);
+  if (rel !== '.' && rel.split('/').includes('.')) throw new UnsafePathError(rel, `${q(rel)} has a '.' segment; only '.' itself names the root`);
   if (rel.split('/').includes('..')) throw new UnsafePathError(rel, `${q(rel)} has a '..' segment`);
   const realRoot = await fsp.realpath(root);
   const target = path.resolve(realRoot, rel);
@@ -133,6 +144,9 @@ export async function readBytesSafe(root: string, rel: string): Promise<Uint8Arr
 
 export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void> {
   const { dir, dest } = await locate(root, rel);
+  // The leaf before any mkdir: in a directory that already exists, a symlink there is refused before anything is
+  // created. (Where the directory doesn't exist yet, this lstat finds nothing.)
+  if ((await lstatOrNull(dest))?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
   await fsp.mkdir(dir, { recursive: true });
   await assertDirUnchanged(dir, rel);
   const existing = await lstatOrNull(dest);
