@@ -3,6 +3,15 @@
   "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
   "rawParameterTypes": ["CGFloat", "Double", "Color", "UIColor", "Font", "UIFont", "EdgeInsets", "ShapeStyle"],
   "colorValueLiterals": [".clear", "Color.clear", "UIColor.clear"],
+  "rawImplicitMembers": [
+    ".black", ".blue", ".brown", ".cyan", ".gray", ".green", ".indigo", ".mint", ".orange", ".pink", ".purple", ".red", ".teal", ".white", ".yellow", ".accentColor",
+    ".systemRed", ".systemOrange", ".systemYellow", ".systemGreen", ".systemMint", ".systemTeal", ".systemCyan", ".systemBlue", ".systemIndigo", ".systemPurple", ".systemPink", ".systemBrown",
+    ".systemGray", ".systemGray2", ".systemGray3", ".systemGray4", ".systemGray5", ".systemGray6", ".darkGray", ".lightGray", ".magenta", ".tintColor", ".link",
+    ".label", ".secondaryLabel", ".tertiaryLabel", ".quaternaryLabel", ".placeholderText", ".separator", ".opaqueSeparator",
+    ".systemBackground", ".secondarySystemBackground", ".tertiarySystemBackground", ".systemGroupedBackground", ".secondarySystemGroupedBackground", ".tertiarySystemGroupedBackground",
+    ".systemFill", ".secondarySystemFill", ".tertiarySystemFill", ".quaternarySystemFill",
+    ".largeTitle", ".title", ".title2", ".title3", ".headline", ".subheadline", ".body", ".callout", ".footnote", ".caption", ".caption2", ".system", ".custom"
+  ],
   "allowedLiterals": {
     "size": ["nil", ".infinity", "CGFloat.infinity"],
     "color": [".clear", "Color.clear", "UIColor.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],

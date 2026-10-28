@@ -51,6 +51,9 @@ struct RuleConfig: Decodable {
     /// in all its forms. Hierarchical styles and materials are `ShapeStyle`s, allowed only in ShapeStyle
     /// positions (ruling F6).
     let colorValueLiterals: [String]
+    /// Implicit members that name a raw colour or font (SwiftUI colours, UIKit system colours, `Font` text
+    /// styles, `.system(…)`/`.custom(…)`), for arguments whose parameter type isn't known (ruling R6).
+    let rawImplicitMembers: [String]
     /// Literal texts accepted in a category's arguments, keyed by `Category` raw value.
     let allowedLiterals: [String: [String]]
     let constrained: [Constraint]
@@ -72,6 +75,7 @@ struct Rules {
     let rawTypes: Set<String>
     let rawParameterTypes: Set<String>
     let colorValueLiterals: Set<String>
+    let rawImplicitMembers: Set<String>
     private let literals: [Category: Set<String>]
     private let declarationLiterals: Set<String>
     private let argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]]
@@ -100,6 +104,7 @@ struct Rules {
         self.rawTypes = Set(config.rawTypes)
         self.rawParameterTypes = Set(config.rawParameterTypes)
         self.colorValueLiterals = Set(config.colorValueLiterals)
+        self.rawImplicitMembers = Set(config.rawImplicitMembers)
         self.literals = literals
         self.declarationLiterals = literals.values.reduce(into: Set()) { $0.formUnion($1) }
         self.argumentsByName = argumentsByName

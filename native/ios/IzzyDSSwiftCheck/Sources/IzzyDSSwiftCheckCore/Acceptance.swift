@@ -46,8 +46,8 @@ final class Acceptance {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         if context.skipsShapeRoots {
-            // A registry colour followed by argument-less reads and calls whose every argument is accepted:
-            // `Color.ds.x.ignoresSafeArea()`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
+            // A registry colour followed by argument-less reads and by calls without a raw argument:
+            // `Color.ds.x.ignoresSafeArea(edges: .bottom)`, `.opacity(0)`, `.gradient` (rulings R4, R6, R6b).
             if registryChainAccepted(expr, context, path: path) { return true }
             let chain = callChainRoot(expr)
             if let root = chain.root.as(FunctionCallExprSyntax.self) {
@@ -72,7 +72,7 @@ final class Acceptance {
             if steps > 0, registry.contains(withoutModule(compactText(current))) { return true }
             if let call = current.as(FunctionCallExprSyntax.self), constructedType(call) == nil,
                let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
-                guard call.trailingClosure == nil, call.arguments.allSatisfy({ accepts($0.expression, context, path: path) }) else { return false }
+                guard call.trailingClosure == nil, !call.arguments.contains(where: { isRawChainArgument($0.expression) }) else { return false }
                 current = base
             } else if let member = current.as(MemberAccessExprSyntax.self), let base = member.base {
                 current = base
@@ -80,6 +80,31 @@ final class Acceptance {
                 return false
             }
             steps += 1
+        }
+    }
+
+    /// Ruling R6 (round 4): an argument of a call chained on a registry colour fails only when it is itself
+    /// a raw constrained value: a non-zero number, a raw-rooted value (`CGFloat(13)`, `Color(red: …)`,
+    /// `Color.red`, `Font.title`), an implicit member naming a raw colour or font (`.red`, `.title`), or a
+    /// name whose value is one of those. Enum-like values (`.bottom`, `.all`, `Edge.Set.top`) pass.
+    private func isRawChainArgument(_ value: ExprSyntax, resolving: Set<Int> = []) -> Bool {
+        let expr = unwrapped(value)
+        if let branches = branchExpressions(expr) {
+            return branches.contains { $0.map { isRawChainArgument($0, resolving: resolving) } ?? false }
+        }
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return sequence.elements.contains { isRawChainArgument($0, resolving: resolving) }
+        }
+        if isNumberLiteral(expr) { return !isZero(expr) }
+        if isRawRooted(expr) { return true }
+        let root = callChainRoot(expr).root
+        if let member = root.as(MemberAccessExprSyntax.self) ?? implicitCallee(root), member.base == nil {
+            return rules.rawImplicitMembers.contains(compactText(member))
+        }
+        guard let resolution = names.resolve(expr, rawTypes: rules.rawTypes) else { return false }
+        return resolution.candidates.contains { declaration in
+            guard !resolving.contains(declaration.id), case .expressions(let values) = declaration.value else { return false }
+            return values.contains { isRawChainArgument($0, resolving: resolving.union([declaration.id])) }
         }
     }
 
@@ -247,6 +272,13 @@ private struct ResolutionKey: Hashable {
 let colorAndFontTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
 
 // MARK: - Syntax helpers shared by the rules
+
+/// The implicit member a call is made on: `.system` in `.system(size: 13)`.
+private func implicitCallee(_ expr: ExprSyntax) -> MemberAccessExprSyntax? {
+    guard let member = expr.as(FunctionCallExprSyntax.self)?.calledExpression.as(MemberAccessExprSyntax.self),
+          member.base == nil else { return nil }
+    return member
+}
 
 /// Zero in any form: `0`, `0.0`, `-0`, `.zero`, `CGFloat.zero`, `CGFloat(0)` (ruling R3).
 func isZero(_ value: ExprSyntax) -> Bool {
