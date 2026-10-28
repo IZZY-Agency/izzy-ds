@@ -4,7 +4,7 @@
 import { stat } from 'node:fs/promises';
 import { adapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
-import { getGraph, type DependencyGraph } from '../check/graph.js';
+import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph } from '../check/graph.js';
 import { expandGlobs, galleryGlobs } from '../check/files.js';
 import { offHostUnit, prepareAdapters, selectionOf } from '../check/prepare.js';
 import { homeLayout } from '../core/layout.js';
@@ -210,6 +210,10 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
                 units.push({ unit: `${p}:spec:token-usage`, scope: p, stage: 'spec', outcome: 'error', findings: [], detail: messageOf(err) });
               }
             }
+            // Ownership is complete only with a graph and, on a closure platform, a resolved closure. Otherwise a token
+            // used by a helper the spec owns would look unused, so stale is withheld; not-allowed stays (a smaller
+            // owned set can't make it wrong).
+            const complete = graph !== undefined && !(CLOSURE_PLATFORMS.includes(p) && graph.unresolved.includes(p));
             if (usage) {
               for (const e of perSpec) {
                 const owned = ownedOf.get(e.spec.name);
@@ -222,7 +226,7 @@ export function createSpecIntegrityCheck(deps: SpecCheckDeps): CoreCheck {
                     message: `${n.file} uses ${n.token}, which tokens.${p} in ${e.spec.file} does not list`,
                   });
                 }
-                for (const token of stale) {
+                for (const token of complete ? stale : []) {
                   e.findings.push({
                     rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', file: e.spec.file, snippet: token, symbol: `tokens.${p}`,
                     message: `${e.spec.name} lists ${token} for ${p}, but no ${p} file it owns uses it`,

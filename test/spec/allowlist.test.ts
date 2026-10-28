@@ -1,5 +1,6 @@
 // Repos, specs, configs, registries and adapter answers below are test inputs.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as graphModule from '../../src/check/graph.js';
 import { getGraph } from '../../src/check/graph.js';
 import { prepareAdapters, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import type { Adapter } from '../../src/core/adapter.js';
@@ -11,6 +12,13 @@ import { createSpecIntegrityCheck } from '../../src/spec/integrity.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+
+// lets one test make the graph build fail; every other test gets the real getGraph
+const graphControl = vi.hoisted(() => ({ fail: false }));
+vi.mock('../../src/check/graph.js', async (orig) => {
+  const actual = await orig<typeof graphModule>();
+  return { ...actual, getGraph: (...a: Parameters<typeof actual.getGraph>) => (graphControl.fail ? Promise.reject(new Error('graph failed')) : actual.getGraph(...a)) };
+});
 
 const WEB = {
   level: 'baseline',
@@ -147,6 +155,59 @@ describe('per-platform token allowlist', () => {
     });
     const f = unitOf(units, 'web:spec:Button').findings;
     expect(f.map((x) => [x.rule, x.file, x.snippet])).toEqual([['web/spec-token-not-allowed', helper, 'radius.control']]);
+  });
+
+  it('unresolved web (dependencies null): no stale finding, not-allowed is kept', async () => {
+    const helper = 'src/components/helper.ts';
+    const { units } = await run({
+      files: [BTN, ICO, helper],
+      specs: [button(['space.inline.md'])],
+      adapters: [web({ dependencies: null, tokenUsage: { [BTN]: [], [helper]: ['space.inline.md', 'radius.control'] } })],
+    });
+    // helper.ts isn't owned (no closure), so space.inline.md looks unused; that must not be reported as stale
+    expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+    const { units: u2 } = await run({
+      specs: [button([])],
+      adapters: [web({ dependencies: null, tokenUsage: { [BTN]: ['radius.control'] } })],
+    });
+    expect(unitOf(u2, 'web:spec:Button').findings.map((f) => f.rule)).toEqual(['web/spec-token-not-allowed']);
+  });
+
+  it('a failed graph build: falls back to the implementation file, no stale finding', async () => {
+    graphControl.fail = true;
+    try {
+      const { units } = await run({ specs: [button(['space.inline.md'])], adapters: [web({ tokenUsage: { [BTN]: [] } })] });
+      expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+      const { units: u2 } = await run({ specs: [button([])], adapters: [web({ tokenUsage: { [BTN]: ['radius.control'] } })] });
+      expect(unitOf(u2, 'web:spec:Button').findings.map((f) => f.rule)).toEqual(['web/spec-token-not-allowed']);
+    } finally {
+      graphControl.fail = false;
+    }
+  });
+
+  it('a file shared by two components, neither built from the other, is owned by both', async () => {
+    const shared = 'src/components/shared.ts';
+    const adapter = web({ tokenUsage: { [shared]: ['radius.control'] }, dependencies: { [BTN]: [shared], [ICO]: [shared] } });
+    const { units } = await run({
+      files: [BTN, ICO, shared],
+      specs: [button([]), icon([])],
+      adapters: [adapter],
+    });
+    for (const name of ['Button', 'Icon']) {
+      expect(unitOf(units, `web:spec:${name}`).findings.map((f) => [f.rule, f.file])).toEqual([['web/spec-token-not-allowed', shared]]);
+    }
+  });
+
+  it('a file shared by a parent and the child it is built from goes to the child only', async () => {
+    const shared = 'src/components/shared.ts';
+    const adapter = web({ tokenUsage: { [shared]: ['radius.control'] }, dependencies: { [BTN]: [ICO, shared], [ICO]: [shared] } });
+    const { units } = await run({
+      files: [BTN, ICO, shared],
+      specs: [button([], ['Icon']), icon(['radius.control'])],
+      adapters: [adapter],
+    });
+    expect(unitOf(units, 'web:spec:Button').findings).toEqual([]);
+    expect(unitOf(units, 'web:spec:Icon').findings).toEqual([]);
   });
 
   it('cycle Button <-> Icon: each spec owns only its own file', async () => {
