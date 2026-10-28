@@ -1,9 +1,11 @@
 // Resolver documents, refs, brand and file names in this suite are test inputs, edited on a copy of the
 // test/fixtures/tokens/basic fixture (see test/helpers/tokens-fixture.ts). None of them is a real brand.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseConfig } from '../../src/core/config.js';
+import { UnsafePathError } from '../../src/core/safe-fs.js';
 import { KitFileError, TokenSourceError } from '../../src/tokens/errors.js';
 import {
   APPEARANCES,
@@ -136,6 +138,16 @@ describe('loadResolver', () => {
     for (const p of perms) expect(p.resolverInput).toEqual({ brand: p.input.brand, appearance: p.input.appearance });
   });
 
+  it('omits the brand-appearance input when the modifier has only none', async () => {
+    // The modifier's default is always "none", so a DTCG input may leave it out.
+    editResolver((d) => void delete d.modifiers['brand-appearance'].contexts['fixture-b.dark']);
+    const doc = await loadResolver(root);
+    expect(doc.overrides).toEqual({});
+    const perms = permutationsOf(doc);
+    expect(perms).toHaveLength(4);
+    for (const p of perms) expect(p.resolverInput).toEqual({ brand: p.input.brand, appearance: p.input.appearance });
+  });
+
   it('defaults the appearance when the modifier has no default', async () => {
     editResolver((d) => {
       delete d.modifiers.appearance.default;
@@ -157,6 +169,46 @@ describe('loadResolver', () => {
     expect((await rejection()).message).toBe(`${RESOLVER_PATH}: not found`);
     fs.writeFileSync(path.join(root, RESOLVER_PATH), '{ "version": ');
     expect((await rejection()).message).toContain(`${RESOLVER_PATH}: not valid JSON`);
+  });
+
+  // A committed tokens/ symlink is repo content, so it is a TokenSourceError. Creating symlinks needs elevated
+  // rights on Windows.
+  describe.skipIf(process.platform === 'win32')('refuses a tokens/ symlink that does not stay a directory inside the repo', () => {
+    let outside: string; // a directory outside the copy, holding the moved tokens/
+    beforeEach(() => {
+      outside = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-tokens-outside-'));
+    });
+    afterEach(() => {
+      fs.rmSync(outside, { recursive: true, force: true });
+    });
+    async function expectTokensDirRefused(): Promise<void> {
+      const e = await rejection();
+      expect(e.path).toBeUndefined();
+      expect(e.message.startsWith(`${RESOLVER_PATH}: tokens/ is not a directory inside the repo: `), e.message).toBe(true);
+    }
+
+    it('pointing outside the repo', async () => {
+      fs.renameSync(path.join(root, 'tokens'), path.join(outside, 'tokens'));
+      fs.symlinkSync(path.join(outside, 'tokens'), path.join(root, 'tokens'));
+      await expectTokensDirRefused();
+    });
+    it('dangling', async () => {
+      fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+      fs.symlinkSync(path.join(root, 'nowhere'), path.join(root, 'tokens'));
+      await expectTokensDirRefused();
+    });
+    it('looping', async () => {
+      fs.rmSync(path.join(root, 'tokens'), { recursive: true });
+      fs.symlinkSync('tokens-loop', path.join(root, 'tokens'));
+      fs.symlinkSync('tokens', path.join(root, 'tokens-loop'));
+      await expectTokensDirRefused();
+    });
+  });
+
+  it('throws UnsafePathError for a tokensDir argument that is not a repo-relative POSIX path', async () => {
+    // A caller bug, not repo content: homeLayout never produces one.
+    for (const bad of ['../tokens', '/tokens', 'tokens/', 'a\\tokens'])
+      await expect(loadResolver(root, bad), bad).rejects.toBeInstanceOf(UnsafePathError);
   });
 
   describe('rejects a document outside the izzy-ds profile', () => {
@@ -225,6 +277,18 @@ describe('loadResolver', () => {
         'a brand-appearance default other than none',
         (d) => void (d.modifiers['brand-appearance'].default = 'fixture-b.dark'),
         'modifiers.brand-appearance.default',
+        '"none"',
+      ],
+      [
+        'a brand-appearance without a default',
+        (d) => void delete d.modifiers['brand-appearance'].default,
+        'modifiers.brand-appearance.default',
+        '"none"',
+      ],
+      [
+        'a brand-appearance without a none context',
+        (d) => void delete d.modifiers['brand-appearance'].contexts.none,
+        'modifiers.brand-appearance.contexts',
         '"none"',
       ],
       [

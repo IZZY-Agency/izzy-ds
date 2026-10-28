@@ -13,7 +13,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { readTextSafe, resolveInside, UnsafePathError } from '../core/safe-fs.js';
+import { isRepoPath, readTextSafe, resolveInside, UnsafePathError } from '../core/safe-fs.js';
 import type { Permutation } from '../core/seams.js';
 import { TokenSourceError } from './errors.js';
 
@@ -97,12 +97,20 @@ function refProblem(ref: string): string | null {
 }
 
 export async function loadResolver(root: string, tokensDir: string = TOKENS_DIR): Promise<ResolverDoc> {
-  // `tokensDir` comes from the caller (homeLayout), not from the repo's content: one that leaves the repo is a
-  // programming error, and its UnsafePathError propagates as is.
-  await resolveInside(root, tokensDir);
+  // `tokensDir` comes from the caller (homeLayout), not from the repo's content: one that isn't a repo-relative POSIX
+  // path is a programming error, and throws UnsafePathError.
+  if (!isRepoPath(tokensDir)) throw new UnsafePathError(tokensDir, `tokens dir ${q(tokensDir)} is not a repo-relative POSIX path`);
   const tokensRoot = path.join(root, tokensDir);
   const file = `${tokensDir}/${RESOLVER_FILE}`;
   const fail = (at: string | undefined, reason: string) => new TokenSourceError(file, reason, at === undefined ? undefined : { path: at });
+
+  // A committed tokens/ symlink that points outside the repo, dangles or loops is the repo's content.
+  try {
+    await resolveInside(root, tokensDir);
+  } catch (err) {
+    if (err instanceof UnsafePathError) throw fail(undefined, `${tokensDir}/ is not a directory inside the repo: ${err.message}`);
+    throw err;
+  }
 
   let text: string;
   try {
