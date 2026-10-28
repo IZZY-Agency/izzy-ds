@@ -17,7 +17,8 @@ export function evaluate(
   const all = [...results];
   const seen = new Set(results.map((r) => r.scope));
   for (const scope of Object.keys(policies) as Scope[]) {
-    if (!seen.has(scope)) {
+    // `{ web: undefined }` declares no policy for web, the same as leaving the key out.
+    if (policies[scope] !== undefined && !seen.has(scope)) {
       all.push({
         unit: `${scope}:none`,
         scope,
