@@ -403,6 +403,7 @@ export interface DependencyGraph {
   platforms: Platform[];                                // built here
   globals: GlobalInput[];
   sourceFiles: Partial<Record<Platform, string[]>>;
+  sourceClosures: Partial<Record<Platform, Record<string, string[]>>>;   // each source file's import closure, resolved platforms only
   unresolved: Platform[];                               // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
@@ -410,8 +411,9 @@ export interface DependencyGraph {
 export function getGraph(input: { root: string; config: Config; specs: Spec[]; prepared: PreparedAdapter[] }): Promise<DependencyGraph>;
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>>;
 export function reachableInputs(g: DependencyGraph, platform: Platform, component: string): string[];
+export function globalInputPlatforms(g: DependencyGraph, files: string[]): Platform[];   // the built platforms on which one of `files` is a global input
 export const CLOSURE_PLATFORMS: readonly Platform[];   // ['web'] in v1: the platforms whose adapters resolve import closures
-export interface DigestExtras { tier: Tier; tools: Record<string, string | null>; compat: string }   // tools = the adapter's toolVersions result
+export interface DigestExtras { tier: Tier; tools: Record<string, string | null>; compat: string; host?: { platform: string; arch: string } }   // tools = the adapter's toolVersions result; host: the rendered stage only (Task 11)
 export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string>;   // rejects for an unresolved or unbuilt platform
 export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string>;                        // rejects likewise
 ```
@@ -430,9 +432,11 @@ Graph rules (§7.1):
   - **Web build inputs:** directly in the repo root and in `config.packageDir` (one directory when it is `.`), these files touch `web`, when web is built:
     - the lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`;
     - `package.json` (browserslist, and its `postcss` and `babel` keys);
-    - the files matching `next.config.*`, `tailwind.config.*`, `postcss.config.*`, `tsconfig*.json`, `babel.config.*`, `.babelrc`, `.babelrc.json` and `.postcssrc*`.
+    - the build configs matching `next.config.*`, `tailwind.config.*`, `postcss.config.*`, `vite.config.*`, `vitest.config.*`, `astro.config.*`, `svelte.config.*`, `nuxt.config.*` and `vue.config.*`;
+    - the files matching `tsconfig*.json`, `babel.config.*`, `.babelrc`, `.babelrc.json`, `.postcssrc*` and `.browserslistrc`;
+    - the build-time environment `.env*`. Only a hash of its content enters a digest; the content is never stored.
 
-    The listed `next.config.*`, `tailwind.config.*` and `postcss.config.*` files also go to web's `dependencies()` (below), and their import closure (a Tailwind preset, a PostCSS plugin file) touches `web` too. A dependency or build-config bump therefore invalidates every web result: correctness wins over cache hits. The root is included because a workspace keeps its lockfile and base tsconfig there. Only those two directories count: a nested `src/tsconfig.json` does not. They're found with one `filesInDir` listing per directory, never with `expandGlobs`. A glob such as `next.config.*` has a wildcard in its first segment, so `expandRepoGlobs` would start it at the root and walk the whole tree, including a Next.js `.next/` cache, on every graph build. The classifier still matches the same names as globs (`posix.join(dir, name)`), so a deleted lockfile classifies too.
+    The listed build configs (the first list above) also go to web's `dependencies()` (below), and their import closure (a Tailwind preset, a PostCSS plugin file, the `locales.mjs` an `astro.config.mjs` imports) touches `web` too. A dependency or build-config bump therefore invalidates every web result: correctness wins over cache hits. The root is included because a workspace keeps its lockfile and base tsconfig there. Only those two directories count: a nested `src/tsconfig.json` does not. They're found with one `filesInDir` listing per directory, never with `expandGlobs`. A glob such as `next.config.*` has a wildcard in its first segment, so `expandRepoGlobs` would start it at the root and walk the whole tree, including a Next.js `.next/` cache, on every graph build. The classifier still matches the same names as globs (`posix.join(dir, name)`), so a deleted lockfile classifies too.
   - **`<packageDir>/public/**`** touches `web`: fonts and images reached through `url()`, `next/font/local` and Storybook `staticDirs`. It's walked with `expandGlobs` from `<packageDir>/public` (`public/**` when `packageDir` is `.`), never from the root.
   - The iOS and Android equivalents are recorded here and not yet graph rules: `Package.resolved` (the app's and the test kit's) for iOS, and the Gradle files (`settings.gradle(.kts)`, `build.gradle(.kts)`, `gradle.properties`) plus `gradle/libs.versions.toml` for Android. Both platforms are unresolved until their adapters resolve closures, so their cache is never read. The rules land when a Swift or Kotlin `dependencies()` does.
   - `config.globalStyles` matches touch the platforms whose `source` globs match the file, or all platforms when none match.
@@ -444,11 +448,12 @@ Graph rules (§7.1):
     Being shared makes them globals, which Task 13's attestation context doesn't read, so re-recording snapshots never makes a review stale. Per-component globs would put the images in a component's `galleries`, which it does read. Shared gallery files are walked once, in each platform's gallery walk, and never again with the other configured globals. The **import closure of the shared gallery files** (from `dependencies()`, below) touches that platform too. Those files come from the adapter, so they classify by list membership, not by glob.
   - Dot segments: Plan 0's matcher never lets `*` or `**` match a dot segment the glob doesn't name. So `tokens/**` leaves out `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar `.izzy-ds/home/.impeccable/design.json`, which is agent-facing data, not a render input, and isn't a global in a home either. A glob that names the dot segment (`.storybook/**`) matches it.
 - **`sourceFiles[p]`** is `expandGlobs(source, generated)`.
+- **`sourceClosures[p]`** maps each source file with imports to its import closure (sorted, unique), on a resolved `p`. The platform-wide rendered work (routes, pages) renders the source files, so their closure (a page's `src/data/home.json`) is an input of `platformDigest`, and Task 11 routes a changed closure file to the source files that import it.
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
   - `implementation` is `[impl, ...closure(impl)]`, unique and sorted. An `impl` that isn't a repo path is dropped (never requested, never read).
   - `galleries` is the gallery files of `name` plus their import closure, unique and sorted. The gallery globs are expanded once per `getGraph` call, not once per component: one `expandGlobs([...galleryGlobs(cfg.galleries, '*'), ...galleryGlobs(cfg.galleries, null)])` per platform, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. The shared files are those matching `galleryGlobs(cfg.galleries, null)`. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again). A gallery's closure lives in `galleries`, never in `implementation`, so Task 7's allowlist attribution (`ownedFiles`) never counts tokens a story or fixture uses.
-- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, `p`'s shared gallery files, and for web the listed `next.config.*`, `tailwind.config.*` and `postcss.config.*` files.
+- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, `p`'s shared gallery files, `sourceFiles[p]`, and for web the listed build configs (`next.config.*`, `tailwind.config.*`, `postcss.config.*`, `vite.config.*`, `vitest.config.*`, `astro.config.*`, `svelte.config.*`, `nuxt.config.*`, `vue.config.*`).
   - A component gallery file's closure joins that component's `galleries`. The closure of a shared gallery file or a web build config becomes global inputs touching `p`.
   - Plans 4–6 adapters return a key for every requested file, and map a file that isn't script, style or markup (an image, a font, `.storybook/preview-head.html`) to `[]`, never `null` or a throw. The graph now passes whole gallery directories, and one such file mustn't make the platform unresolved.
   - A file with no key in the result has no imports (the adapter contract; Plans 4–6 adapters return a key for every file they're asked about).
@@ -464,8 +469,9 @@ Graph rules (§7.1):
   - Then add `usedBy` ancestors on the same platform, using a visited set.
   - Matching is by glob and by list membership, so deleted files classify too. Each list is sorted.
 - **`reachableInputs(p, S)`** is the globals touching `p` plus the spec, implementation and gallery files of `S` and of every transitive `builtFrom` child listing `p`, using a visited set. Sorted and unique.
-- **`componentDigest`** is `sha256(canonicalJson({ v: 1, inputs: [[file, await d(file)], …], tier, tools, compat }))` over `reachableInputs`.
-- **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]`, and every component's inputs on `p`.
+- **`componentDigest`** is `sha256(canonicalJson({ v: 1, inputs: [[file, await d(file)], …], tier, tools, compat, host }))` over `reachableInputs`. `host` is absent except in the rendered stage, and `canonicalJson` drops it then, so other digests are unchanged by it.
+- **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]` and their import closure (`sourceClosures[p]`), and every component's inputs on `p`.
+- **`globalInputPlatforms(g, files)`** uses the classifier `affectedComponents` uses for globals (the glob rules, so a deleted path classifies, plus membership in `g.globals`).
 - **`CLOSURE_PLATFORMS`** is `['web']` in v1: the platforms whose adapters resolve import closures. On these, `unresolved` means this run lost the closure. Task 10 then keeps `<p>:spec` out of `complete`. On the others (ios and android in v1), `unresolved` is the normal state, and pruning proceeds. Plans 5 and 6 add their platform when their adapter's `dependencies()` gains closures.
 - Both **reject** for a platform in `unresolved` (`<p> is unresolved: …`) or not built here (`<p> is not built here`). An unresolved platform's inputs are unknown, so no digest can cover them, and its cache is never read or written (Task 11).
 - **`getGraph`** is memoised in a `WeakMap` keyed by the `Config` object, because `runCheck` and the core checks share one `Config` per run. Within a `Config`, entries are keyed by the sorted on-host platforms of `prepared`, so a `--platform` run's narrowed graph and the attestation check's full graph (Task 14) never share an entry. `runCheck` loads a fresh `Config` each run. Tests that change files between runs pass a fresh `Config` too.
@@ -961,7 +967,7 @@ git commit -m "feat(check): runCheck orchestrator with stages, tiers, compat err
 export interface RenderedStageInput {
   root: string; tier: Tier; scope: CheckScope; graph: DependencyGraph; specs: Spec[];
   prepared: PreparedAdapter[]; digester: Digester;
-  extras: Partial<Record<Platform, DigestExtras>>;   // tools = the toolVersions result from runCheck's compat step; compat = sha256(canonicalJson(compat))
+  extras: Partial<Record<Platform, DigestExtras>>;   // tools = the toolVersions result from runCheck's compat step; compat = sha256(canonicalJson(compat)); host = { platform, arch } of the run (RunCheckExtras.host/arch)
   readOnly: boolean;
 }
 export interface RenderedStageOutput { results: CheckUnitResult[]; affected: 'all' | Partial<Record<Platform, string[]>>; cached: Partial<Record<Platform, string[]>> }
@@ -974,14 +980,22 @@ Per platform `p` in `prepared` (`runCheck` passes only selected, on-host platfor
 - **Cache lookup (resolved `p` only, and never on `nightly`):** read `cacheKey(p, name, tier)` with `componentDigest` for each target, and `cacheKey(p, '@platform', tier)` with `platformDigest`. A platform in `graph.unresolved` never reads or writes the cache. On `nightly` the cache is written but never read, so `toRun` is every target and the adapter's `{ all: true }` results are never mixed with cached ones.
 - **Adapter scope.** `toRun = targets − hits`.
   - `{ all: true }` when the tier is `nightly`, or when `scope.all` and there are no hits.
-  - Otherwise `{ all: false, files, components: toRun }`, where `files` is `[]` on a `@platform` hit, `sourceFiles[p]` when `scope.all`, and the scope files matching `p`'s globs otherwise.
+  - Otherwise `{ all: false, files, components: toRun }`, where `files` is:
+    - `[]` on a `@platform` hit;
+    - `sourceFiles[p]` when `scope.all`, or when a scope file is a global input of `p` (`globalInputPlatforms`), so the routes re-run and are re-cached;
+    - otherwise the scope files matching any of `p`'s glob lists (`source`, `generated`, `components`, `galleries`, `translations`), plus the source files whose import closure (`sourceClosures[p]`) holds a scope file.
   - When `toRun` and `files` are both empty, the adapter isn't called.
+  - **The `@platform` contract (Plans 4–6):** a call with `all` or non-empty `files` renders every route (all platform-wide work), so its non-component units are the whole platform-wide result. A call with empty `files` renders none.
 - **Storing results.**
-  - Component units (`parseRenderedUnitId` not null) are grouped by component. Each component in `toRun` is written to the cache when all its units are `pass` or `fail`.
+  - Component units (`parseRenderedUnitId` not null) are grouped by component. Each component in `toRun` is written to the cache when it returned at least one unit and all its units are `pass` or `fail`.
   - Other units are written under `@platform` when the call included files or `all`.
+  - **A platform-wide gap stores nothing:** when the call returned any non-component unit whose outcome isn't `pass` or `fail` (e.g. `web:rendered:storybook-a11y` not-run), nothing is written for that platform in that run, neither components nor `@platform`. Served from the cache, the components would pass while the gap disappeared.
+  - An entry is written only when its inputs digest the same after the render as before (a fresh digester), so a file saved mid-render never leaves a result keyed to inputs it may not have seen.
   - Nothing is written when `readOnly`.
-- **Errors:** a throw gives `<p>:rendered`. Components requested but no units returned gives not-run `<p>:rendered:none`.
-- **`stateCoverage`:** for every rendered component (`toRun` plus hits) and every spec state with no unit for that `(component, state)`, emit `{ unit: '<p>:coverage:<Name>/<state>', scope: p, stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no rendered unit for this state' }`. A state is covered when `parseRenderedUnitId` finds **any** unit for that `(component, state)`, whatever its check, outcome or `requires`, since the unit's existence proves the gallery entry exists. Skip the whole platform when it returned a non-component unit (one `parseRenderedUnitId` rejects) that is `not-run` or `error` **and has no `requires: 'ci-environment'`**, because that unit already explains the gap.
+  - A unit of a component that wasn't asked for (a gallery entry with no spec) is never written.
+- **Errors:** a throw, or a digest that rejects (a refused path), gives `<p>:rendered`. Components requested but no units returned gives not-run `<p>:rendered:none`.
+- **Unaffected:** a platform whose stage ends with no unit at all (the adapter not called and nothing reused, or a files-only call that returned `[]`) gets `{ unit: '<p>:rendered:unaffected', scope: p, stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change' }`.
+- **`stateCoverage`:** for every rendered component (`toRun` plus hits) and every spec state with no unit for that `(component, state)`, emit `{ unit: '<p>:coverage:<Name>/<state>', scope: p, stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no rendered unit for this state' }`. A state is covered when `parseRenderedUnitId` finds **any** unit for that `(component, state)`, whatever its check, outcome or `requires`, since the unit's existence proves the gallery entry exists. Skip the whole platform only when it has **no component unit at all** in this run (fresh or cached) and returned a non-component unit (one `parseRenderedUnitId` rejects) that is `not-run` or `error` **and has no `requires: 'ci-environment'`**, because that unit already explains the gap. Beside any component unit, a missing state is a real gap.
 - **Matrix:** the render matrix per tier (§7.1 table) is the adapters' job, since they receive `tier`. The tier is part of the cache key, so matrices never mix.
 
 - [ ] **Step 1: Write the failing tests**

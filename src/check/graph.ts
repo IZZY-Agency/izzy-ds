@@ -13,6 +13,8 @@
 //   - globalStyles matches: the platforms whose source globs match the file, or every platform.
 // - per component and platform it lists that's built here: its spec, its implementation file with its import closure,
 //   and its gallery files with their import closure. Then its built-from children, transitively.
+// - per platform: its source files and their import closure (`sourceClosures`), which the platform-wide work (routes)
+//   renders, so `platformDigest` covers them (a page's data file is an input of its route).
 // Dot segments: Plan 0's matcher never lets `*` or `**` match one a glob doesn't name, so `tokens/**` leaves out
 // `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar. Walk and classifier share the
 // globs, so they agree.
@@ -49,6 +51,9 @@ export interface DependencyGraph {
   platforms: Platform[]; // built here
   globals: GlobalInput[];
   sourceFiles: Partial<Record<Platform, string[]>>;
+  // each source file's import closure, on resolved platforms (a file with no imports has no entry): the platform-wide
+  // work's inputs beyond the source globs, and the source files a narrowed run's changed file reaches
+  sourceClosures: Partial<Record<Platform, Record<string, string[]>>>;
   unresolved: Platform[]; // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
@@ -62,14 +67,19 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 // repo root and in packageDir (the same directory when it's '.'): a workspace keeps its lockfile and base tsconfig at
 // the root. Each directory is listed once, never walked: as globs they would start at the root and walk the whole
 // tree (`.next/`, build output) on every graph build.
+// The build configs whose own imports shape the build (a Tailwind preset, a PostCSS plugin file, an Astro config's
+// locales module): they go to the web adapter's dependencies() with the gallery files, and their closure is a web global.
+const WEB_CONFIGS_WITH_IMPORTS = [
+  'next.config.*', 'tailwind.config.*', 'postcss.config.*', 'vite.config.*', 'vitest.config.*', 'astro.config.*', 'svelte.config.*',
+  'nuxt.config.*', 'vue.config.*',
+];
+// `.env*` is the build-time environment: only a hash of its content ever enters a digest, never the content.
 const WEB_BUILD_NAMES = [
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', // lockfiles
   'package.json', // browserslist, and the postcss and babel keys
-  'next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*', '.babelrc', '.babelrc.json', '.postcssrc*',
+  ...WEB_CONFIGS_WITH_IMPORTS,
+  'tsconfig*.json', 'babel.config.*', '.babelrc', '.babelrc.json', '.postcssrc*', '.browserslistrc', '.env*',
 ];
-// The build configs whose own imports shape the build (a Tailwind preset, a PostCSS plugin file): they go to the web
-// adapter's dependencies() with the gallery files, and their closure is a web global.
-const WEB_CONFIGS_WITH_IMPORTS = ['next.config.*', 'tailwind.config.*', 'postcss.config.*'];
 const webBuildDirs = (packageDir: string): string[] => [...new Set(['.', packageDir])];
 
 /**
@@ -212,17 +222,19 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const sharedGlobs = galleryGlobs(pc.galleries, null);
     const componentGlobs = galleryGlobs(pc.galleries, '*');
     // every gallery file in one walk, with the placeholder as '*'; each component then filters them
-    const galleries = expandGlobs(root, [...componentGlobs, ...sharedGlobs]).then(async (found) => {
-      const shared = found.filter((f) => matchesAny(f, sharedGlobs));
-      const candidates = found.filter((f) => matchesAny(f, componentGlobs));
-      const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
-      const configs = p === 'web' ? (await listedP).filter((f) => matchesAny(path.posix.basename(f), WEB_CONFIGS_WITH_IMPORTS)) : [];
-      const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared, ...configs]);
-      // the shared gallery files and the build configs render every component on p: their closure is global
-      return { shared, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
-    });
-    const [source, rest] = await Promise.all([expandGlobs(root, pc.source, pc.generated), galleries]);
-    return { p, source, ...rest };
+    const [source, found, listed] = await Promise.all([
+      expandGlobs(root, pc.source, pc.generated),
+      expandGlobs(root, [...componentGlobs, ...sharedGlobs]),
+      p === 'web' ? listedP : Promise.resolve<string[]>([]),
+    ]);
+    const shared = found.filter((f) => matchesAny(f, sharedGlobs));
+    const candidates = found.filter((f) => matchesAny(f, componentGlobs));
+    const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
+    const configs = listed.filter((f) => matchesAny(path.posix.basename(f), WEB_CONFIGS_WITH_IMPORTS));
+    // the source files too: their closure (a page's data file) is an input of the platform-wide work
+    const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared, ...configs, ...source]);
+    // the shared gallery files and the build configs render every component on p: their closure is global
+    return { p, source, shared, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
   };
 
   const [walked, listed, platformData] = await Promise.all([
@@ -232,6 +244,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   ]);
 
   const sourceFiles: Partial<Record<Platform, string[]>> = {};
+  const sourceClosures: Partial<Record<Platform, Record<string, string[]>>> = {};
   const unresolved: Platform[] = [];
   const errors: CheckUnitResult[] = [];
   const closures = new Map<Platform, Record<string, string[]>>();
@@ -253,8 +266,11 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       unresolved.push(p);
       continue;
     }
-    closures.set(p, closure.deps);
-    for (const f of platformWide) for (const dep of own(closure.deps, f) ?? []) touchGlobal(dep, [p]);
+    const deps = closure.deps;
+    closures.set(p, deps);
+    for (const f of platformWide) for (const dep of own(deps, f) ?? []) touchGlobal(dep, [p]);
+    // fromEntries defines own properties, so a path such as `__proto__` is a key like any other
+    sourceClosures[p] = Object.fromEntries(source.flatMap((f) => (own(deps, f)?.length ? [[f, sortedUnique(own(deps, f)!)]] : [])));
   }
   const globals: GlobalInput[] = [];
   for (const file of sortedUnique(globalTouch.keys())) {
@@ -284,7 +300,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   }
   for (const c of Object.values(components)) c.usedBy = sortedUnique(c.usedBy);
 
-  return { config, platforms, globals, sourceFiles, unresolved, components, errors };
+  return { config, platforms, globals, sourceFiles, sourceClosures, unresolved, components, errors };
 }
 
 const componentsOn = (g: DependencyGraph, p: Platform): string[] =>
@@ -416,10 +432,13 @@ export async function componentDigest(g: DependencyGraph, d: Digester, platform:
   return digestOver(reachableInputs(g, platform, component), d, x);
 }
 
-/** The digest of every global touching `platform`, its source files and every component's inputs on it. Rejects as componentDigest does. */
+/**
+ * The digest of every global touching `platform`, its source files and their import closure, and every component's
+ * inputs on it. Rejects as componentDigest does.
+ */
 export async function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string> {
   assertDigestible(g, platform);
-  const files = [...globalsOn(g, platform), ...(g.sourceFiles[platform] ?? [])];
+  const files = [...globalsOn(g, platform), ...(g.sourceFiles[platform] ?? []), ...Object.values(g.sourceClosures[platform] ?? {}).flat()];
   for (const c of Object.values(g.components)) files.push(...filesOf(c.inputs[platform]));
   return digestOver(sortedUnique(files), d, x);
 }

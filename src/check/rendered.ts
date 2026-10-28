@@ -11,11 +11,17 @@
 //   versions and compat.json, so it's reported exactly as a fresh unit would be;
 // - the adapter renders the rest: `{ all: true }` when nothing is reused, else the components left and the files that
 //   start the platform-wide work (none when '@platform' hit; every source file when the change reaches every
-//   component: `scope.all`, or a scope file that is a global input of the platform);
+//   component: `scope.all`, or a scope file that is a global input of the platform; otherwise the scope files matching
+//   the platform's globs, plus the source files whose import closure holds a scope file);
+// - the '@platform' contract with the adapters (Plans 4-6): a call with `all` or non-empty `files` renders every route
+//   (all platform-wide work), so its non-component units are the whole platform-wide result, and that is what
+//   '@platform' stores; a call with empty `files` renders none;
 // - no unit at all (nothing to render and nothing reused, or a files-only call where the adapter found no route to
 //   render): the platform passes as `<p>:rendered:unaffected`, so a narrowed run that doesn't reach it never reads as
 //   missing coverage. Components requested and none returned stays `<p>:rendered:none`.
-// Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. An
+// Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. A
+// platform-wide gap (a non-component unit that is neither, e.g. a Storybook a11y run that didn't start) stores nothing
+// for the platform in that run: served from the cache, the components would pass while the gap disappeared. An
 // entry is stored only when its inputs digest the same after the render as before it, so a file saved mid-render
 // never leaves a result keyed to inputs it may not have seen.
 import type { CheckScope, Spec } from '../core/seams.js';
@@ -124,7 +130,11 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     let files: string[];
     if (platformHit !== null) files = [];
     else if (scope.all || globalChange) files = graph.sourceFiles[p] ?? [];
-    else files = scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p)));
+    else {
+      const changed = new Set(scope.files);
+      const importers = Object.entries(graph.sourceClosures[p] ?? {}).filter(([, deps]) => deps.some((d) => changed.has(d)));
+      files = sortedUnique([...scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p))), ...importers.map(([f]) => f)]);
+    }
     call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
   }
 
@@ -179,6 +189,8 @@ async function store(
   extras: DigestExtras,
 ): Promise<void> {
   const { root, tier, graph } = input;
+  // a platform-wide gap: this run's results aren't complete for the platform, so none of them is stored
+  if (fresh.some((u) => componentOf(u, p) === null && !ran(u))) return;
   const after = createDigester(root);
   // false when an input changed, or can no longer be read, since the digest before the render
   const unchanged = (digest: () => Promise<string>, before: string) => digest().then((d) => d === before, () => false);
@@ -208,16 +220,18 @@ async function store(
 /**
  * A not-run unit `<p>:coverage:<Name>/<state>` for each spec state of each rendered component that no unit covers.
  * Any unit `parseRenderedUnitId` reads as that component and state covers it, whatever its check, outcome or
- * `requires`: its existence proves the gallery entry exists. The platform is skipped when one of its rendered units
- * that isn't a component unit is not-run or an error without `requires: 'ci-environment'`: that unit (no gallery, a
- * setup failure, a crashed adapter) already explains the gap. Coverage units themselves count for neither.
+ * `requires`: its existence proves the gallery entry exists. The platform is skipped only when it has no component
+ * unit at all in this run (fresh or cached) and one of its rendered units that isn't a component unit is not-run or an
+ * error without `requires: 'ci-environment'`: that unit (no gallery, a setup failure, a crashed adapter) explains the
+ * gap. Beside any component unit, a missing state is a real gap. Coverage units themselves count for neither.
  */
 export function stateCoverage(specs: Spec[], platform: Platform, components: string[], results: CheckUnitResult[]): CheckUnitResult[] {
   const coveragePrefix = `${platform}:coverage:`;
   const mine = results.filter((r) => r.scope === platform && r.stage === 'rendered' && !r.unit.startsWith(coveragePrefix));
-  const explained = mine.some(
-    (r) => parseRenderedUnitId(r.unit) === null && (r.outcome === 'not-run' || r.outcome === 'error') && r.requires !== 'ci-environment',
-  );
+  const isComponentUnit = (r: CheckUnitResult) => parseRenderedUnitId(r.unit)?.platform === platform;
+  const explained =
+    !mine.some(isComponentUnit) &&
+    mine.some((r) => parseRenderedUnitId(r.unit) === null && (r.outcome === 'not-run' || r.outcome === 'error') && r.requires !== 'ci-environment');
   if (explained) return [];
   const covered = new Set<string>();
   for (const r of mine) {

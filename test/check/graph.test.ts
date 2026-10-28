@@ -248,14 +248,15 @@ describe('getGraph', () => {
     expect(g.components.FormRow).toMatchObject({ platforms: ['web'], builtFrom: ['Button'], usedBy: [] });
     expect(Object.keys(g.components.FormRow!.inputs)).toEqual(['web']);
     expect(g.components.Card!.inputs.ios!.galleries).toEqual([]);
-    // one dependencies() call per ready, on-host platform, with every implementation and gallery file on it
+    // one dependencies() call per ready, on-host platform, with every implementation, gallery and source file on it
     expect(web.calls).toEqual([
       {
         method: 'dependencies',
         files: [
           '.storybook/preview.tsx', 'next.config.mjs', 'src/components/Button.stories.tsx', 'src/components/Button.tsx',
           'src/components/Card.stories.tsx', 'src/components/Card.tsx', 'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx',
-          'src/components/Icon.tsx', 'src/gallery/index.ts', 'src/patterns/FormRow.tsx', 'tailwind.config.ts',
+          'src/components/Icon.tsx', 'src/gallery/index.ts', 'src/gallery/theme.tsx', 'src/patterns/FormRow.tsx', 'src/stories/fixtures.ts',
+          'src/styles/button.css', 'src/styles/global.css', 'src/util/format.ts', 'tailwind.config.ts',
         ],
       },
     ]);
@@ -309,9 +310,19 @@ describe('getGraph', () => {
     const specs = [testSpec({ name: 'Card', implementations: { web: '../../outside/Card.tsx' }, file: 'specs/components/card.md' })];
     const { graph: g, web } = await build(root, { specs });
     expect(g.components.Card!.inputs.web!.implementation).toEqual([]);
+    // the source files are requested too (their closure is a platform-wide input); the bad path never is
     expect(web.calls).toEqual([
-      { method: 'dependencies', files: ['.storybook/preview.tsx', 'next.config.mjs', 'src/components/Card.stories.tsx', 'src/gallery/index.ts', 'tailwind.config.ts'] },
+      {
+        method: 'dependencies',
+        files: [
+          '.storybook/preview.tsx', 'next.config.mjs', 'src/components/Button.stories.tsx', 'src/components/Button.tsx',
+          'src/components/Card.stories.tsx', 'src/components/Card.tsx', 'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx',
+          'src/components/Icon.tsx', 'src/gallery/index.ts', 'src/gallery/theme.tsx', 'src/patterns/FormRow.tsx', 'src/stories/fixtures.ts',
+          'src/styles/button.css', 'src/styles/global.css', 'src/util/format.ts', 'tailwind.config.ts',
+        ],
+      },
     ]);
+    expect(web.calls[0]!.files).not.toContain('../../outside/Card.tsx');
   });
 
   it('treats a dependencies() result that is not a record as unresolved, like null', async () => {

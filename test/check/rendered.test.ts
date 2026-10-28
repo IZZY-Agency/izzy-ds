@@ -1,6 +1,6 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
 import { writeFileSync } from 'node:fs';
-import { mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,8 +39,8 @@ const STATES = ['default', 'disabled'];
 const ALL_WEB = ['Button', 'Card', 'FormRow', 'Icon'];
 const ALL_IOS = ['Card', 'Icon'];
 const ROUTE = 'web:rendered:route-home';
-// the web stub's dependencies(): Button imports Icon
-const WEB_DEPS = { 'src/components/Button.tsx': ['src/components/Icon.tsx'] };
+// the web stub's dependencies(): Button imports Icon; the home page (the route) imports its data file
+const WEB_DEPS = { 'src/components/Button.tsx': ['src/components/Icon.tsx'], 'src/app/page.tsx': ['src/data/home.json'] };
 // every web source file (sourceFiles.web): what a scope-all call passes when some component came from the cache
 const WEB_SOURCES = ['src/app/page.tsx', 'src/components/Button.tsx', 'src/components/Card.tsx', 'src/components/Icon.tsx', 'src/patterns/FormRow.tsx'];
 
@@ -107,6 +107,7 @@ const FILES: Record<string, string> = {
   'src/components/Card.tsx': 'export const Card = 1;\n',
   'src/patterns/FormRow.tsx': 'import { Button } from "../components/Button";\n',
   'src/app/page.tsx': 'export default function Home() { return null; }\n',
+  'src/data/home.json': '{"title":"Home"}\n',
   'src/locales/en.json': '{"ok":"OK"}\n',
   'src/locales/fr.json': '{"ok":"D\'accord"}\n',
   'tokens/color.tokens.json': '{"color":{"action":{"primary":{"$type":"color","$value":"#0a5cff"}}}}\n',
@@ -195,7 +196,10 @@ describe('runRenderedStage through runCheck: targets and the adapter scope', () 
     const root = await repo();
     const web = webStub();
     const r = await go(root, { scope: { all: false, files: ['src/components/Icon.tsx'], components: [] } }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/components/Icon.tsx'], components: ['Button', 'FormRow', 'Icon'] }]);
+    // Button.tsx imports Icon.tsx, so it's a source file the change reaches (its closure holds a scope file)
+    expect(renderedCalls(web)).toEqual([
+      { all: false, files: ['src/components/Button.tsx', 'src/components/Icon.tsx'], components: ['Button', 'FormRow', 'Icon'] },
+    ]);
     expect(units(r)).toEqual(expectedUnits('web', ['Button', 'FormRow', 'Icon']));
     expect(r.coverage.affected).toEqual({ web: ['Button', 'FormRow', 'Icon'] });
   });
@@ -204,7 +208,9 @@ describe('runRenderedStage through runCheck: targets and the adapter scope', () 
     const root = await repo();
     const web = webStub();
     await go(root, { scope: { all: false, files: ['src/components/Icon.tsx'], components: ['Icon', 'Card'] } }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/components/Icon.tsx'], components: ['Button', 'Card', 'FormRow', 'Icon'] }]);
+    expect(renderedCalls(web)).toEqual([
+      { all: false, files: ['src/components/Button.tsx', 'src/components/Icon.tsx'], components: ['Button', 'Card', 'FormRow', 'Icon'] },
+    ]);
   });
 
   it('a scope component that does not list the platform, or has no spec, is not a target', async () => {
@@ -628,6 +634,120 @@ describe('runRenderedStage through runCheck: the cache', () => {
   });
 });
 
+describe('runRenderedStage through runCheck: platform-wide gaps and inputs', () => {
+  const a11yGap = pass('web:rendered:storybook-a11y', 'web', { outcome: 'not-run', detail: 'the Storybook a11y run did not start' });
+  // the gallery stub, plus a platform-wide not-run unit on every call
+  const withGap = (): StubInit['run'] => (stage, scope) =>
+    stage === 'source' ? [] : [...(gallery('web')!(stage, scope) as CheckUnitResult[]), a11yGap];
+
+  it('a platform-wide not-run unit → nothing is cached; an identical second run renders again, reports it and exits 1', async () => {
+    const root = await repo();
+    const web = webStub({ run: withGap() });
+    const first = await go(root, {}, { deps: { adapters: [web] } });
+    expect(first.evaluation.exitCode).toBe(1);
+    expect(await cacheKeys(root)).toEqual([]);
+    const second = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: true }]);
+    expect(units(second)).toContain(a11yGap.unit);
+    expect(second.evaluation.exitCode).toBe(1);
+  });
+
+  it('the same with a narrowed scope (Card only): nothing cached, Card renders again, the unit stays, exit 1', async () => {
+    const root = await repo();
+    const web = webStub({ run: withGap() });
+    const scope: CheckScope = { all: false, files: [], components: ['Card'] };
+    await go(root, { scope }, { deps: { adapters: [web] } });
+    expect(await cacheKeys(root)).toEqual([]);
+    const second = await go(root, { scope }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: false, files: [], components: ['Card'] }, { all: false, files: [], components: ['Card'] }]);
+    expect(units(second)).toEqual([...expectedUnits('web', ['Card'], false), a11yGap.unit].sort());
+    expect(second.evaluation.exitCode).toBe(1);
+  });
+
+  it('a state missing beside a platform-wide not-run unit still gets its coverage unit', async () => {
+    const root = await repo();
+    const missing = renderedUnitId('web', 'Button', 'disabled', LIGHT);
+    const web = webStub({ run: (stage, scope) => (withGap()!(stage, scope) as CheckUnitResult[]).filter((u) => u.unit !== missing) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(coverageUnits(r)).toEqual(['web:coverage:Button/disabled']);
+  });
+
+  it("a page data file (in a source file's import closure) changing → @platform misses and the route re-runs", async () => {
+    const root = await repo();
+    const web = webStub();
+    await go(root, {}, { deps: { adapters: [web] } });
+    await writeRepoFile(root, 'src/data/home.json', '{"title":"Welcome"}\n');
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: [] }]);
+    expect(units(r)).toEqual(expectedUnits('web', ALL_WEB));
+    expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+  });
+
+  it('a narrowed PR touching only that data file → the adapter gets the source files importing it, not unaffected', async () => {
+    const root = await repo();
+    const web = webStub();
+    const r = await go(root, { scope: { all: false, files: ['src/data/home.json'], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/app/page.tsx'], components: [] }]);
+    expect(units(r)).toEqual([ROUTE]);
+  });
+
+  it('editing vite.config.ts, astro.config.mjs, .env or a file astro.config.mjs imports → every web result misses', async () => {
+    const root = await repo({
+      'vite.config.ts': 'export default {};\n',
+      'astro.config.mjs': 'import { locales } from "./src/i18n/locales.mjs";\nexport default { i18n: { locales } };\n',
+      'src/i18n/locales.mjs': 'export const locales = ["en", "fr"];\n',
+      '.env': 'PUBLIC_SITE_URL=https://example.com\n',
+    });
+    const web = webStub({ dependencies: { ...WEB_DEPS, 'astro.config.mjs': ['src/i18n/locales.mjs'] } });
+    await go(root, {}, { deps: { adapters: [web] } });
+    for (const [file, text] of [
+      ['vite.config.ts', 'export default { base: "/app/" };\n'],
+      ['astro.config.mjs', 'import { locales } from "./src/i18n/locales.mjs";\nexport default { i18n: { locales, defaultLocale: "en" } };\n'],
+      ['.env', 'PUBLIC_SITE_URL=https://example.org\n'],
+      ['src/i18n/locales.mjs', 'export const locales = ["en", "fr", "de"];\n'],
+    ]) {
+      const before = renderedCalls(web).length;
+      await writeRepoFile(root, file!, text!);
+      await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web).slice(before), file).toEqual([{ all: true }]);
+    }
+  });
+
+  it('guards: a Storybook preview edit, an edit in its import closure, and a two-hop import edit or delete each miss', async () => {
+    const galleries = ['src/components/<component>.stories.tsx', '.storybook/**'];
+    const root = await repo({
+      '.izzy-ds/config.json': configText({ web: { ...WEB, galleries } }),
+      '.storybook/preview.tsx': 'import "../src/gallery/theme";\n',
+      'src/gallery/theme.tsx': 'export const theme = 1;\n',
+      'src/components/Icon.tsx': 'import { format } from "../util/format";\n',
+      'src/util/format.ts': 'export const format = 1;\n',
+    });
+    // Button imports Icon, which imports format (two hops); the preview imports the gallery theme
+    const deps = {
+      ...WEB_DEPS,
+      'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/util/format.ts'],
+      'src/components/Icon.tsx': ['src/util/format.ts'],
+      '.storybook/preview.tsx': ['src/gallery/theme.tsx'],
+    };
+    const web = webStub({ dependencies: deps });
+    await go(root, {}, { deps: { adapters: [web] } });
+    // what the run after `edit` asked the adapter for: 'all', the components, or 'no call' (served from the cache)
+    const scopes = async (edit: () => Promise<void>) => {
+      const before = renderedCalls(web).length;
+      await edit();
+      await go(root, {}, { deps: { adapters: [web] } });
+      const calls = renderedCalls(web).slice(before);
+      if (calls.length === 0) return 'no call';
+      return calls[0]!.all ? 'all' : calls[0]!.components;
+    };
+    expect(await scopes(() => writeRepoFile(root, '.storybook/preview.tsx', 'import "../src/gallery/theme";\nexport const p = 1;\n'))).toBe('all');
+    expect(await scopes(() => writeRepoFile(root, 'src/gallery/theme.tsx', 'export const theme = 2;\n'))).toBe('all');
+    expect(await scopes(() => writeRepoFile(root, 'src/util/format.ts', 'export const format = 2;\n'))).toEqual(['Button', 'FormRow', 'Icon']);
+    expect(await scopes(() => rm(path.join(root, 'src/util/format.ts')))).toEqual(['Button', 'FormRow', 'Icon']);
+    expect(renderedCalls(web)).toHaveLength(5);
+  });
+});
+
 describe('runRenderedStage: digest extras', () => {
   const EXTRAS: DigestExtras = { tier: 'pr', tools: TOOLS, compat: sha256(canonicalJson(COMPAT)) };
   async function input(root: string, web: StubAdapter, over: Partial<RenderedStageInput> = {}): Promise<RenderedStageInput> {
@@ -711,6 +831,18 @@ describe('stateCoverage', () => {
     expect(stateCoverage(SPECS, 'web', ['Icon'], [ci, route]).map((u) => u.unit)).toEqual(['web:coverage:Icon/default', 'web:coverage:Icon/disabled']);
   });
 
+  it('a non-component not-run unit beside a component unit → a missing state is still a gap (no skip)', () => {
+    const a11y = pass('web:rendered:storybook-a11y', 'web', { outcome: 'not-run', detail: 'the Storybook a11y run did not start' });
+    expect(stateCoverage(SPECS, 'web', ['Button'], [a11y, at('Button', 'default')]).map((u) => u.unit)).toEqual(['web:coverage:Button/disabled']);
+  });
+
+  it('a non-component not-run unit with no component unit at all, fresh or cached → the platform is skipped', () => {
+    const a11y = pass('web:rendered:storybook-a11y', 'web', { outcome: 'not-run', detail: 'the Storybook a11y run did not start' });
+    expect(stateCoverage(SPECS, 'web', ['Button'], [a11y, pass(ROUTE, 'web')])).toEqual([]);
+    // a component unit of another platform doesn't count
+    expect(stateCoverage(SPECS, 'web', ['Button'], [a11y, stateUnit('ios', 'Card', 'default')])).toEqual([]);
+  });
+
   it('coverage units already in the results neither cover a state nor skip the platform', () => {
     const earlier = stateCoverage(SPECS, 'web', ['Icon'], []);
     expect(stateCoverage(SPECS, 'web', ['Icon'], earlier)).toEqual(earlier);
@@ -748,9 +880,11 @@ describe('stateCoverage through runCheck', () => {
     expect(second.results).toEqual(first.results);
   });
 });
-it('the test specs load without problems', async () => {
-  const root = await repo();
-  const r = await loadSpecs(root);
-  expect(r.problems).toEqual([]);
-  expect(r.specs.map((s) => s.name).sort()).toEqual(ALL_WEB);
+describe('test fixtures', () => {
+  it('the test specs load without problems', async () => {
+    const root = await repo();
+    const r = await loadSpecs(root);
+    expect(r.problems).toEqual([]);
+    expect(r.specs.map((s) => s.name).sort()).toEqual(ALL_WEB);
+  });
 });
