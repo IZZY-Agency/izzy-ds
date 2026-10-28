@@ -1,5 +1,6 @@
+import Color from 'colorjs.io';
 import { describe, expect, it } from 'vitest';
-import { composite, contrastRatio, cssColor, toHex, toSrgb } from '../../src/tokens/color.js';
+import { composite, contrastRatio, cssColor, toHex, toSrgb, type DtcgColor } from '../../src/tokens/color.js';
 
 // Expected numbers measured with colorjs.io 0.7.1; colours here are test inputs.
 const hex = (h: string) =>
@@ -79,5 +80,69 @@ describe('colour validation', () => {
   it('accepts every DTCG 2025.10 space', () => {
     for (const s of ['srgb','srgb-linear','hsl','hwb','lab','lch','oklab','oklch','display-p3','a98-rgb','prophoto-rgb','rec2020','xyz-d65','xyz-d50'])
       expect(() => toSrgb({ colorSpace: s, components: [0.5, 0.1, 0.1] })).not.toThrow();
+  });
+});
+
+describe('the 8-bit grid', () => {
+  // Every platform ships a colour as 8 bits per channel (hex, Android ARGB ints, the browser's rasteriser), so the
+  // colour that is checked must be that colour. Colours here are test inputs.
+  const white = hex('#ffffff');
+  const SPACES = ['srgb', 'srgb-linear', 'hsl', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'display-p3', 'a98-rgb', 'prophoto-rgb', 'rec2020', 'xyz-d65', 'xyz-d50'];
+  const onGrid = (x: number) => Math.abs(x * 255 - Math.round(x * 255)) < 1e-9;
+  const expectOnGrid = (c: DtcgColor) => {
+    const s = toSrgb(c);
+    for (const [k, v] of Object.entries(s)) expect(onGrid(v), `${JSON.stringify(c)} ${k} = ${v}`).toBe(true);
+  };
+  // The unquantised WCAG ratio against white, straight from colorjs, as toSrgb computed it before the grid.
+  const rawRatio = (space: string, coords: [number, number, number]) =>
+    new Color(space, coords).to('srgb').toGamut({ space: 'srgb' }).contrast(new Color('srgb', [1, 1, 1]), 'WCAG21');
+
+  it('measures the grey that ships: srgb 0.465 is #777777 and has its ratio', () => {
+    const grey: DtcgColor = { colorSpace: 'srgb', components: [0.465, 0.465, 0.465] };
+    expect(rawRatio('srgb', [0.465, 0.465, 0.465])).toBeGreaterThan(4.5); // 4.505 before quantising
+    expect(toHex(grey)).toBe('#777777');
+    expect(contrastRatio(toSrgb(grey), white)).toBe(contrastRatio(hex('#777777'), white));
+    expect(contrastRatio(toSrgb(grey), white)).toBeCloseTo(4.478089453577214, 10);
+    expect(contrastRatio(toSrgb(grey), white)).toBeLessThan(4.5);
+  });
+
+  it('a colour just above 4.5:1 before quantising is below it after', () => {
+    const c: DtcgColor = { colorSpace: 'oklch', components: [0.5742, 0.05, 0] };
+    expect(rawRatio('oklch', [0.5742, 0.05, 0])).toBeGreaterThan(4.5); // 4.5054
+    const ratio = contrastRatio(toSrgb(c), white);
+    expect(ratio).toBeLessThan(4.5); // 4.4909
+    expect(ratio).toBe(contrastRatio(hex(toHex(c)), white));
+  });
+
+  it('puts alpha on the grid: 0.5 becomes 128/255', () => {
+    expect(toSrgb({ colorSpace: 'srgb', components: [0, 0, 0], alpha: 0.5 }).alpha).toBe(128 / 255);
+  });
+
+  it('returns every channel and alpha on the grid, for each space', () => {
+    for (const s of SPACES) expectOnGrid({ colorSpace: s, components: [0.5, 0.1, 0.1] });
+    expectOnGrid({ colorSpace: 'display-p3', components: [0, 1, 0] }); // out of gamut
+    expectOnGrid({ colorSpace: 'oklch', components: [0.8, 0.4, 150] }); // out of gamut
+    expectOnGrid({ colorSpace: 'srgb', components: [0.5, 'none', 0.25], alpha: 0.3 });
+  });
+
+  it('returns every channel and alpha on the grid, fuzzed', () => {
+    // A fixed-seed generator, so the fuzz is the same on every run. Ranges per space cover and exceed the sRGB gamut.
+    let seed = 0x12345678;
+    const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+    const between = (lo: number, hi: number) => lo + rand() * (hi - lo);
+    const RANGES: Record<string, [number, number][]> = {
+      hsl: [[0, 360], [0, 100], [0, 100]],
+      hwb: [[0, 360], [0, 100], [0, 100]],
+      lab: [[0, 100], [-125, 125], [-125, 125]],
+      lch: [[0, 100], [0, 150], [0, 360]],
+      oklab: [[0, 1], [-0.4, 0.4], [-0.4, 0.4]],
+      oklch: [[0, 1], [0, 0.4], [0, 360]],
+    };
+    for (const s of SPACES)
+      for (let i = 0; i < 60; i++) {
+        const ranges = RANGES[s] ?? [[0, 1], [0, 1], [0, 1]];
+        const components = ranges.map(([lo, hi]) => between(lo, hi));
+        expectOnGrid({ colorSpace: s, components, ...(i % 3 === 0 ? { alpha: rand() } : {}) });
+      }
   });
 });

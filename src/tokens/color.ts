@@ -6,7 +6,7 @@ export interface DtcgColor {
   alpha?: number;
   hex?: string;
 }
-/** 0-1 channels, gamut-mapped to sRGB. */
+/** 0-1 channels, gamut-mapped to sRGB. From toSrgb, every channel and alpha is on the 8-bit grid (k / 255). */
 export interface Srgb {
   r: number;
   g: number;
@@ -55,11 +55,18 @@ function toColor(c: DtcgColor): Color {
 }
 
 const num = (v: number | null | undefined): number => (typeof v === 'number' && !Number.isNaN(v) ? v : 0);
+// The nearest of the 256 values an 8-bit channel can hold.
+const onGrid = (v: number): number => Math.round(Math.min(1, Math.max(0, v)) * 255) / 255;
 
+/**
+ * The colour as it ships: gamut-mapped to sRGB, then every channel and alpha rounded to the 8-bit grid, the way hex,
+ * Android ARGB ints and the browser's rasteriser store it. Contrast is measured on this value, so the colour that is
+ * checked is the colour that ships, and toHex of it is exact.
+ */
 export function toSrgb(c: DtcgColor): Srgb {
   const mapped = toColor(c).to('srgb').toGamut({ space: 'srgb' });
   const [r, g, b] = mapped.coords;
-  return { r: num(r), g: num(g), b: num(b), alpha: num(mapped.alpha ?? 1) };
+  return { r: onGrid(num(r)), g: onGrid(num(g)), b: onGrid(num(b)), alpha: onGrid(num(mapped.alpha ?? 1)) };
 }
 
 const isDtcg = (c: DtcgColor | Srgb): c is DtcgColor => 'colorSpace' in c;

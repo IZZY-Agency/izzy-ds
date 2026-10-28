@@ -186,6 +186,17 @@ describe('colour fidelity', () => {
     expect(out).toContain(`--fx-color-probe: ${expected};`);
   });
 
+  it('ships the checked 8-bit colour: the grey and the alpha a platform stores', async () => {
+    const ship = async (value: Record<string, unknown>) =>
+      text((await runStyleDictionary(only(tok('color.probe', { type: 'color', value })), base({ files: [{ destination: 'c.css', format: 'css/variables' }] })))[0]!);
+    // srgb 0.465 measures 4.505:1 unquantised but ships as #777777 (4.478:1); toSrgb now checks #777777.
+    const grey = { colorSpace: 'srgb', components: [0.465, 0.465, 0.465] };
+    expect(await ship(grey)).toContain(`--fx-color-probe: ${toHex(toSrgb(grey as never))};`);
+    expect(toHex(toSrgb(grey as never))).toBe('#777777');
+    // Alpha 0.5 is stored as 128/255, and that is what is checked and written.
+    expect(await ship({ colorSpace: 'srgb', components: [0.1, 0.2, 0.3], alpha: 0.5 })).toContain('--fx-color-probe: rgba(26, 51, 77, 0.5019607843137255);');
+  });
+
   it('also normalises colours inside composites', async () => {
     const shadow = tok('shadow.probe', {
       type: 'shadow',
