@@ -27,12 +27,12 @@ const files = (rels: string[], base = root) => {
   }
 };
 
-// Runs `fn` while every fs.promises.readdir call is recorded: the directories the walk entered.
-async function recordingReaddir(fn: () => Promise<void>): Promise<string[]> {
-  const fsp = fs.promises as unknown as { readdir: (p: string, ...rest: unknown[]) => Promise<unknown> };
-  const real = fsp.readdir;
+// Runs `fn` while every call of fs.promises.<name> is recorded, by its first argument.
+async function recording(name: 'readdir' | 'realpath', fn: () => Promise<void>): Promise<string[]> {
+  const fsp = fs.promises as unknown as Record<string, (p: string, ...rest: unknown[]) => Promise<unknown>>;
+  const real = fsp[name]!;
   const seen: string[] = [];
-  fsp.readdir = async (p, ...rest) => {
+  fsp[name] = async (p, ...rest) => {
     seen.push(String(p));
     return real(p, ...rest);
   };
@@ -40,11 +40,15 @@ async function recordingReaddir(fn: () => Promise<void>): Promise<string[]> {
   try {
     await fn();
   } finally {
-    fsp.readdir = real;
+    fsp[name] = real;
     syncBuiltinESMExports();
   }
   return seen;
 }
+// The directories the walk read during `fn`, repo-relative ('' for the root).
+const recordingReaddir = async (fn: () => Promise<void>) =>
+  (await recording('readdir', fn)).map((d) => path.relative(root, d).split(path.sep).join('/'));
+const asUser = process.platform !== 'win32' && process.getuid?.() !== 0; // chmod 000 keeps a non-root user out
 
 describe('expandRepoGlobs', () => {
   it('finds paths with a dot segment when a glob names them', async () => {
@@ -62,7 +66,7 @@ describe('expandRepoGlobs', () => {
       expect(await expandRepoGlobs(root, ['{/etc,src}/hosts', '/etc/*', '../*/**'])).toEqual(['src/hosts']);
     });
     expect(dirs.length).toBeGreaterThan(0);
-    for (const d of dirs) expect(path.relative(root, d).startsWith('..'), d).toBe(false);
+    for (const d of dirs) expect(d.startsWith('..') || path.isAbsolute(d), d).toBe(false);
   });
 
   it.skipIf(noSymlinks)('never enters a symlinked directory, inside or pointing outside', async () => {
@@ -75,8 +79,7 @@ describe('expandRepoGlobs', () => {
       result = await expandRepoGlobs(root, ['**', 'out/**', 'alias/**', '**/*.txt']);
     });
     expect(result).toEqual(['real/a.txt']);
-    const entered = dirs.map((d) => path.relative(root, d).split(path.sep).join('/')).sort();
-    expect(entered).toEqual(['', 'real']);
+    expect(dirs.sort()).toEqual(['', 'real']);
   });
 
   it('keeps regular files only: no directories, no symlinks', async () => {
@@ -103,13 +106,77 @@ describe('expandRepoGlobs', () => {
     const dirs = await recordingReaddir(async () => {
       await expandRepoGlobs(root, ['**']);
     });
-    const entered = dirs.map((d) => path.relative(root, d).split(path.sep).join('/'));
-    expect(entered.filter((d) => d.split('/').includes('node_modules') || d === '.git' || d.startsWith('.git/'))).toEqual([]);
+    expect(dirs.filter((d) => d.split('/').includes('node_modules') || d === '.git' || d.startsWith('.git/'))).toEqual([]);
   });
 
   it("leaves out the root's .git when it is a file, as in a git worktree", async () => {
     files(['.git', '.env', 'src/.git']);
     expect(await expandRepoGlobs(root, ['.git', '.*', '**/.git'])).toEqual(['.env', 'src/.git']);
+  });
+
+  it("walks each glob from its literal start, once per start, and the start's ancestors are only listed", async () => {
+    files(['src/components/A/a.tsx', 'src/components/A/a.css', 'src/other/b.tsx', 'lib/c.tsx', 'top.tsx']);
+    let dirs = await recordingReaddir(async () => {
+      expect(await expandRepoGlobs(root, ['src/components/**/*.tsx'])).toEqual(['src/components/A/a.tsx']);
+    });
+    expect(dirs.sort()).toEqual(['', 'src', 'src/components', 'src/components/A']);
+    dirs = await recordingReaddir(async () => {
+      expect(await expandRepoGlobs(root, ['src/**/*.tsx', 'src/components/**/*.css', 'src/components/A/*'])).toEqual([
+        'src/components/A/a.css', 'src/components/A/a.tsx', 'src/other/b.tsx']);
+    });
+    expect(dirs.sort()).toEqual(['', 'src', 'src/components', 'src/components/A', 'src/other']); // each read once
+    // a literal start segment matches exactly, as path.posix.matchesGlob matches literal segments
+    expect(await expandRepoGlobs(root, ['SRC/**/*.tsx'])).toEqual([]);
+  });
+
+  it('never enters a directory an exclude names as <literal>/**, and checks other excludes per file', async () => {
+    files(['src/a.ts', 'src/gen/g.ts', 'dist/d.ts', 'src/b.test.ts']);
+    const dirs = await recordingReaddir(async () => {
+      expect(await expandRepoGlobs(root, ['**/*.ts'], ['dist/**', 'src/gen/**', '**/*.test.ts'])).toEqual(['src/a.ts']);
+    });
+    expect(dirs.sort()).toEqual(['', 'src']);
+  });
+
+  it('resolves each start directory once, not each file', async () => {
+    files(Array.from({ length: 50 }, (_, i) => `src/f${i}.ts`)); // test inputs
+    const real = await recording('realpath', async () => {
+      expect(await expandRepoGlobs(root, ['src/*.ts'])).toHaveLength(50);
+    });
+    expect(real.length).toBeLessThanOrEqual(2);
+  });
+
+  it.skipIf(!asUser)('skips an unreadable directory below a start, and throws for a start that cannot be read', async () => {
+    files(['src/a.ts', 'src/locked/b.ts']);
+    fs.chmodSync(path.join(root, 'src', 'locked'), 0o000);
+    try {
+      expect(await expandRepoGlobs(root, ['src/**/*.ts'])).toEqual(['src/a.ts']);
+      const err = await expandRepoGlobs(root, ['src/locked/**']).then(() => undefined, (e: unknown) => e);
+      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
+    } finally {
+      fs.chmodSync(path.join(root, 'src', 'locked'), 0o755);
+    }
+  });
+
+  it('expands 10 globs over 20k files in under 2 s', { timeout: 60_000 }, async () => {
+    // test inputs: a source tree shaped like a web app, with a generated folder the exclude prunes
+    const rels: string[] = [];
+    for (let c = 0; c < 200; c++)
+      for (const f of [`C${c}.tsx`, `C${c}.stories.tsx`, `C${c}.css`, 'index.ts', 'C.test.ts']) rels.push(`src/components/C${c}/${f}`);
+    for (let a = 0; a < 45; a++)
+      for (let b = 0; b < 10; b++)
+        for (let f = 0; f < 40; f++) rels.push(`src/features/f${a}/s${b}/file${f}.${['ts', 'tsx', 'css', 'json'][f % 4]}`);
+    for (let d = 0; d < 1000; d++) rels.push(`dist/chunk${d}.js`);
+    for (let l = 0; l < 40; l++) rels.push(`locales/l${l}.json`);
+    files(rels);
+    expect(rels.length).toBeGreaterThanOrEqual(20_000);
+    const globs = ['src/**/*.{ts,tsx}', 'src/**/*.css', 'src/components/**/*.tsx', 'src/**/*.stories.{ts,tsx}',
+      'src/i18n/**/*.json', 'locales/**/*.json', '**/*.swift', '**/src/main/**/*.kt', 'src/**/C1.stories.tsx',
+      'src/**/C2.stories.tsx'];
+    const t0 = performance.now();
+    const got = await expandRepoGlobs(root, globs, ['dist/**']);
+    const ms = performance.now() - t0;
+    expect(got).toHaveLength(rels.length - 1000 - 4500); // everything but dist and the features' .json files
+    expect(ms).toBeLessThan(2000);
   });
 
   it('returns [] for a root that does not exist', async () => {
