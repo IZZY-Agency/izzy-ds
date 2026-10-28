@@ -5,9 +5,10 @@
 // engines floor, so a fixed fs.glob walk would miss every dot path there.)
 //
 // Cost. Each glob is walked from its literal leading segments (`src/components/**/*.tsx` from `src/components`), each
-// distinct start directory once per call. A directory an exclude names as `<literal>/**` is never entered. A cheap
-// suffix test runs before each `path.posix.matchesGlob`, and resolveInside runs once per start directory, not per
-// file: below a start the walk never follows a link.
+// distinct start directory once per call. A directory an exclude names as `<literal>/**` is never entered, so the whole
+// folder is excluded, dot entries included. A cheap suffix test runs before each `path.posix.matchesGlob` (only for
+// a final brace group with two or more plain alternatives, or a literal ending), and resolveInside runs once per
+// start directory, not per file: below a start the walk never follows a link.
 import type { Dirent } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -56,8 +57,11 @@ function suffixesOf(glob: string): string[] {
 
 /**
  * The repo's regular files that match one of `globs` and none of `exclude` (`path.posix.matchesGlob`), as sorted
- * repo-relative POSIX paths. `node_modules` and the root's `.git` are always left out. A start directory that can't
- * be read throws; a directory below it that can't be read (EACCES, EPERM) or is gone is skipped.
+ * repo-relative POSIX paths. Excludes win over includes. An exclude of the form `<literal>/**` removes that whole
+ * directory, dot entries included (`dist/**` also removes `dist/.cache/x`, which matchesGlob alone would keep):
+ * excluding a folder means the folder. `node_modules` and the root's `.git` are always left out. A start directory
+ * that can't be read throws, however the walk reaches it (a start nested in another start too); any other directory
+ * that can't be read (EACCES, EPERM), or is gone, is skipped.
  */
 export async function expandRepoGlobs(root: string, globs: string[], exclude: string[] = []): Promise<string[]> {
   // `<literal>/**` excludes prune their directory; the others are matched per file

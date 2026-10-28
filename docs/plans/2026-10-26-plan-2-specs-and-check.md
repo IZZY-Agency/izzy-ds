@@ -415,7 +415,10 @@ export function platformDigest(g: DependencyGraph, d: Digester, platform: Platfo
 ```
 
 Graph rules (§7.1):
-- **`expandGlobs(root, globs, exclude)`** is Plan 0's `expandRepoGlobs(root, globs, exclude)`. It walks the repo itself, one directory at a time with `fs.promises.readdir`, and matches the files it finds against the config globs with `path.posix.matchesGlob`. So config patterns never reach `fs.promises.glob`, and nothing outside the root, or behind a symlinked directory, is traversed. A symlinked folder inside the repo isn't followed either: a file reached only through it is not returned, though its real path is. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
+- **`expandGlobs(root, globs, exclude)`** is Plan 0's `expandRepoGlobs(root, globs, exclude)`. It walks the repo itself, one directory at a time with `fs.promises.readdir`, starting each glob at its literal leading segments (`src/components/**/*.tsx` from `src/components`). It matches the files it finds against the config globs with `path.posix.matchesGlob`.
+  - Config patterns never reach `fs.promises.glob`, and nothing outside the root, or behind a symlinked directory, is traversed. A symlinked folder inside the repo isn't followed either: a file reached only through it is not returned, though its real path is.
+  - `resolveInside` runs once per start directory, not per file.
+  - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch:**

@@ -161,9 +161,10 @@ const isWrite = (name: string) => WRITE_APIS.includes(name);
 const READ_APIS = ['readFile', 'readFileSync', 'readdir', 'readdirSync', 'stat', 'statSync', 'lstat', 'lstatSync',
   'realpath', 'realpathSync', 'existsSync', 'access', 'accessSync', 'opendir', 'opendirSync', 'createReadStream',
   'constants', 'promises', 'Dirent', 'Stats'];
-// The READ_APIS that are functions, and how their calls are checked (S2): the second argument is the options, which
-// may only be absent, an encoding or an object literal without these keys. access* take a mode and existsSync
-// nothing; the callback forms may take the callback in place of the options.
+// The READ_APIS that are functions, and how their calls are checked: no spread argument, and the second argument, the
+// options, may only be absent, null, undefined, an encoding or an object literal without these keys. access* take a
+// mode and existsSync nothing; the callback forms may take, in place of the options, an inline function or a name the
+// file declares once as a function (a function declaration, or a `const` holding an arrow or function expression).
 const READ_FUNCS = READ_APIS.filter((n) => !['constants', 'promises', 'Dirent', 'Stats'].includes(n));
 const NO_OPTIONS = ['access', 'accessSync', 'existsSync'];
 const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'opendir'];
@@ -439,6 +440,8 @@ describe('repo hygiene', () => {
       "import { Module } from 'node:module';",
       "import mod from 'node:module';\nnew mod.Module().require('node:fs');",
       "import mod from 'node:module';\nmod._load('node:fs');",
+      "const r = module.require;\nr('node:fs');",
+      "import { Module } from 'node:module';\nconst l = Module._load;",
       "import mod from 'node:module';\nmod.findSourceMap(x);",
       "import mod from 'node:module';\nrun(mod);",
       "const m = require('node:module');\nm.Module;",
@@ -474,6 +477,51 @@ describe('repo hygiene', () => {
       "const { fs } = deps;",
       "class process {}",
       "const f = (require) => 1;",
+      // A1: a member loader named by a static bracket key
+      "module['require']('node:fs');",
+      "module?.['require']('node:fs');",
+      "getModule()[`_load`]('node:fs');",
+      // A2: a spread argument can carry options the scan can't see
+      "import fs from 'node:fs';\nconst args = [p, { flag: 'w' }];\nfs.readFileSync(...args);",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, ...rest);",
+      "import fs from 'node:fs';\nfs.existsSync(...a);",
+      // A3: a loader re-exported to another file
+      "export { createRequire } from 'node:module';",
+      "export { createRequire as cr } from 'module';",
+      "export { default as M } from 'node:module';",
+      "export { getBuiltinModule } from 'node:process';",
+      "export { default as proc } from 'node:process';",
+      "export { binding } from 'node:process';",
+      "export * from 'node:module';",
+      "export * as p from 'node:process';",
+      "export { require };",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nexport { req };",
+      // A4: every module rule applies to TypeScript's `import X = require('…')`
+      "import W = require('node:worker_threads');",
+      "import V = require('vm');",
+      "import D = require('data:text/javascript,1');",
+      "import M = require('node:module');\nM.Module;",
+      "import P = require('node:process');\nP.binding('fs');",
+      "import M = require('node:module');\nexport { M };",
+      "export import M = require('node:module');",
+      // a type-only specifier still imports a data: module under verbatimModuleSyntax (`import {} from 'data:…'`)
+      "import { type X } from 'data:text/javascript,1';",
+      // A6: an identifier in the options position must be a function the file declares once, for a callback API
+      "import { readFile } from 'node:fs';\nlet done = opts;\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nconst done = { flag: 'w' };\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nreadFile(p, opts, cb);",
+      "import fs from 'node:fs';\nfunction done() {}\nfs.readFileSync(p, done);", // readFileSync takes no callback
+      "import { readFile } from 'node:fs';\nfunction done() {}\nconst done2 = 1;\nfunction f(done) { readFile(p, done); }",
+      "import fs from 'node:fs';\nfs.realpath.native(p, { flag: 'w' });",
+      // A11: built-ins outside fs that write files
+      "process.report.writeReport('x');",
+      "import P from 'node:process';\nP.report.writeReport();",
+      "import v8 from 'node:v8';\nv8.writeHeapSnapshot();",
+      "import { writeHeapSnapshot } from 'v8';",
+      "await import('node:v8');",
+      "require('v8');",
+      "import V = require('node:v8');",
+      "export * from 'node:v8';",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -543,6 +591,29 @@ describe('repo hygiene', () => {
       "import process from 'node:process';\nprocess.env.CI;",
       "import { promises as fs } from 'node:fs';\nawait fs.readFile(p);",
       "const fs = process.getBuiltinModule('node:fs');\nfs.existsSync(p);",
+      // re-exports that carry no loader
+      "export { isBuiltin, builtinModules } from 'node:module';\nexport { env } from 'node:process';",
+      "import M = require('node:module');\nM.isBuiltin('fs');\nimport P = require('node:process');\nP.env.CI;",
+      // A5: type-only declarations and specifiers carry no runtime value
+      "export { type Dirent } from 'node:fs';",
+      "export type { Dirent, Stats } from 'node:fs';",
+      "import type { Context } from 'node:vm';",
+      "import { type Context } from 'node:vm';",
+      "import type * as V from 'node:worker_threads';",
+      "import type { Module } from 'node:module';\nexport type { Module };",
+      "export type * from 'node:module';",
+      "import fs from 'node:fs';\nexport type { fs };",
+      "import * as fsp from 'node:fs/promises';\nexport { type fsp };",
+      "import { readFile } from 'node:fs/promises';\nexport type { readFile };",
+      "import type { X } from 'data:text/javascript,1';",
+      "import type T = require('node:vm');",
+      // A6: the safe read overloads: null or undefined options, a declared callback, async realpath.native
+      "import fs from 'node:fs';\nfs.readFileSync(p, null);\nfs.readFileSync(p, undefined);",
+      "import { readFile } from 'node:fs';\nfunction done(err, d) {}\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nconst done = (err, d) => d;\nreadFile(p, 'utf8', done);\nreadFile(p, done);",
+      "import fs from 'node:fs';\nfs.realpath.native(p, 'utf8', done);\nfunction done() {}",
+      "import { realpath } from 'node:fs';\nrealpath.native(p, (e, r) => r);",
+      "import type { HeapInfo } from 'node:v8';",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
@@ -572,6 +643,11 @@ describe('repo hygiene', () => {
       'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
     expect(scanWrites('function f(fs) {}')).toBe(
       "line 1: `fs` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here");
+    // A10: a name imported from fs and declared again says so
+    expect(scanWrites("import { stat } from 'node:fs/promises';\nrows.map(({ stat }) => stat.size);")).toBe(
+      'line 2: `stat` is imported from node:fs and declared again here; rename one');
+    expect(scanWrites("import { readFile } from 'node:fs/promises';\nfunction f() { const readFile = 1; return readFile; }")).toBe(
+      'line 2: `readFile` is imported from node:fs and declared again here; rename one');
     // LOADER_ALLOWLIST waives only the literal-specifier rule for import(), and nothing else
     const waived = { computedImport: true };
     expect(scanWrites('const m = await import(spec);', 'ts', waived)).toBe(null);
@@ -631,24 +707,46 @@ describe('repo hygiene', () => {
 
 *Threat model.* The scan guards against **accidental or careless** writes by contributors, AI agents included: code that reaches a write API by an ordinary or semi-ordinary route. It is **not** a sandbox against deliberately obfuscated code, such as prototype-chain tricks, `eval` built from string concatenation or `Function.prototype` gymnastics. Review is the control for that. Within that model the scan works by **whitelist**: anything it can't prove read-only fails. A new bypass counts as a finding only when it uses an ordinary language feature that a contributor might write without meaning to evade.
 
-*How it reads code.* It parses each file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`). TypeScript type positions are skipped: annotations, type arguments, and `interface` and `type` declarations. Parentheses, `?.` and the TypeScript wrappers (`x as T`, `x!`, `x satisfies T`, `<T>x`) are seen through before every check. A failure reads `line <n>: <reason>`, and the `src/` check lists `<file>: <reason>`.
+*How it reads code.* It parses each file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`).
+- TypeScript type positions are skipped: annotations, type arguments, and `interface` and `type` declarations.
+- Type-only imports and exports carry no runtime value, so they pass every runtime check: `import type`, `export type`, `import type X = require(…)`, and `type X` specifiers. A declaration whose every specifier is type-only binds nothing. The one exception is a `data:`/`blob:` specifier, which still fails, because `verbatimModuleSyntax` keeps such an import as `import {} from '…'` and so runs the module.
+- Parentheses, `?.` and the TypeScript wrappers (`x as T`, `x!`, `x satisfies T`, `<T>x`) are seen through before every check.
+- A failure reads `line <n>: <reason>`, and the `src/` check lists `<file>: <reason>`.
+
+*What it covers.* The fs modules, and the routes listed below around them: loaders, `node:module`, `process` and its loading or writing members, the global object, the code-running modules, and `node:v8`. Other built-ins are not scanned.
 
 *The rules.*
 1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, any `.getBuiltinModule(<fs>)` or `getBuiltinModule(<fs>)`, and `createRequire(…)(<fs>)` or a declared createRequire result. Finally, `promises`, `default` and `...rest` destructured from any of those.
-2. **Read APIs only.** A named import from an fs module, a key destructured from one, and `<binding>.<name>` must be in `READ_APIS`: `readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir` and `access` with their `Sync` forms, `existsSync`, `createReadStream`, `constants`, `promises`, `Dirent` and `Stats`. `realpathSync.native` is a member of `realpathSync`. Type-only names are skipped. Anything else fails, writes or not: `fs.valueOf()`, `FileWriteStream`, `mkdtempDisposable`. `WRITE_APIS` only words the failure.
-3. **Read calls.** A read function may only be called directly, so its options can always be checked. `realpathSync` may also be called as `realpathSync.native(…)`. Its second argument, the options, must be absent, a string literal (an encoding), or an object literal without `flag`, `flags`, `mode` or `fs` keys, spread or computed keys. The callback forms (`readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir`) may take an inline function in its place. `access*` take a mode, and `existsSync` takes nothing.
+2. **Read APIs only.** A named import from an fs module, a key destructured from one, and `<binding>.<name>` must be in `READ_APIS`: `readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir` and `access` with their `Sync` forms, `existsSync`, `createReadStream`, `constants`, `promises`, `Dirent` and `Stats`. `realpath.native` and `realpathSync.native` are members of `realpath` and `realpathSync`. Anything else fails, writes or not: `fs.valueOf()`, `FileWriteStream`, `mkdtempDisposable`. `WRITE_APIS` only words the failure.
+3. **Read calls.** A read function may only be called directly, so its arguments can always be checked; `realpath` and `realpathSync` may also be called as `.native(…)`.
+   - A spread argument fails, because it can carry options.
+   - The second argument, the options, must be one of: absent; `null` or `undefined`; a string literal (an encoding); or an object literal without `flag`, `flags`, `mode` or `fs` keys, spread or computed keys.
+   - The callback forms (`readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir`) may instead take a callback there: an inline function, or a name the file declares exactly once as a function declaration or as a `const` holding an arrow or function expression. Any other identifier in that position fails, since it could hold `{ flag: 'w' }`.
+   - `access*` take a mode, and `existsSync` takes nothing.
 4. **Where a binding may appear.** A binding, a load, or `<value>.promises`/`<value>.default` of one may appear only as `<value>.<READ_APIS name>`, or as the value of a declaration: a load declared as a binding, or a destructuring judged like named imports. Anywhere else it fails, because the module can't be followed from there: passed as an argument, assigned (`g = fs`, `const g = fs`), a computed member (`fs[k]`, even `fs.promises['readFile']`), spread, `Reflect.*` or returned.
-5. **Exports.** Nothing that holds fs, a loader or a function taken from fs is exported. That covers exported declarations and destructurings, `export { x }`, default exports, and any re-export from an fs module, including `export { readFile } from 'node:fs/promises'`, whose callers' options couldn't be checked.
+5. **Exports.** Nothing that holds fs, a loader or a function taken from fs is exported. That covers exported declarations and destructurings, `export { x }`, default exports, `export import X = require(…)`, and any value re-export from an fs module, including `export { readFile } from 'node:fs/promises'`, whose callers' options couldn't be checked. A loader can't be re-exported either:
+   - from `node:module`, anything but `isBuiltin` and `builtinModules`;
+   - from `node:process`, `getBuiltinModule`, `default` and the denied members of rule 8;
+   - `export *` of `node:module` or `node:process`.
 6. **Dynamic imports.** Any dynamic `import()` of an fs module fails, whatever it reads. Static imports are the house style.
 7. **Loaders.**
    - `require`, `getBuiltinModule` (bare, as any `.getBuiltinModule`, or imported from `node:process` under any name) and createRequire's results may appear only as the callee of a call whose specifier is a literal: a string, or a template literal without `${}`. A createRequire result may also be the value of a declaration (`const req = createRequire(…)`), and `createRequire` itself may be the callee of any call. `.createRequire` on any object counts as createRequire.
    - A dynamic `import()` needs a literal specifier too. `LOADER_ALLOWLIST` (path plus reason, empty in Plan 0) waives that one rule for the listed files and nothing else.
    - Anything else fails: a computed specifier, an alias (`const r = require`), `require.resolve`, `req.resolve`, passing a loader along, or destructuring `require`, `getBuiltinModule` or `createRequire`.
-   - Any use of a member named `require` or `_load` fails, called or not (`module.require`, `new Module().require`, `Module._load`, `const r = module.require`).
-   - From `node:module`, only the named imports `createRequire`, `isBuiltin` and `builtinModules` are allowed. A namespace import, default import or load of it may only be used as `<module>.createRequire`, `.isBuiltin` or `.builtinModules`.
-8. **`process` and the global object.** `process`, a namespace or default import of `node:process`, and `P.default` on a namespace import of it may appear only as `process.<identifier>`. It may never be `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`. A computed `process[k]`, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails. `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `.process`, `.eval` or `.Function`.
-9. **Code as data.** A `data:` or `blob:` specifier fails, static or dynamic. So do `eval`, `Function`, and any import or load of `vm`, `worker_threads` and `node:sqlite`. `child_process` is not scanned: spawning processes belongs to Plan 2's runner and Plan 3's run allowlist.
-10. **Reserved names.** The scan matches names, not scopes, so `fs`, `process`, `require`, `global` and `globalThis` are reserved in `src/`. None of them may be declared as a local, a parameter, a function, a class or an import, and each such declaration fails with a message saying the name is reserved. The two exceptions are `fs` declared as an fs module, and `process` imported from `node:process`. No plan text declares them otherwise.
+   - Any use of a member named `require` or `_load` fails, called or not, whether it is written `.require` or with a static bracket key `['require']`: `module.require`, `module['require']`, `new Module().require`, `Module._load`, `const r = module.require`.
+   - From `node:module`, only the named imports `createRequire`, `isBuiltin` and `builtinModules` are allowed. A namespace import, a default import, an `import M = require('node:module')`, or a load of it may only be used as `<module>.createRequire`, `.isBuiltin` or `.builtinModules`.
+8. **`process` and the global object.**
+   - `process` may appear only as `process.<identifier>`. The same goes for a namespace, default or import-equals import of `node:process`, and for `P.default` on a namespace import of it.
+   - It may never be `.binding`, `._linkedBinding`, `.dlopen`, `.mainModule` or `.report`; `report.writeReport()` writes a file.
+   - A computed `process[k]`, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails.
+   - `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `.process`, `.eval` or `.Function`.
+9. **Code as data, and modules that write.**
+   - A `data:` or `blob:` specifier fails, static or dynamic, `import X = require(…)` included. So do `eval`, `Function`, and any value import or load of `vm`, `worker_threads` and `node:sqlite`.
+   - `node:v8` fails the same way, because `v8.writeHeapSnapshot()` writes files.
+   - `child_process` is not scanned: spawning processes belongs to Plan 2's runner and Plan 3's run allowlist.
+10. **Reserved and shadowed names.** The scan matches names, not scopes.
+    - `fs`, `process`, `require`, `global` and `globalThis` are reserved in `src/`. None of them may be declared as a local, a parameter, a function, a class or an import, and each such declaration fails with a message saying the name is reserved. The two exceptions are `fs` declared as an fs module, and `process` imported from `node:process`.
+    - A name imported from an fs module and declared again anywhere in the file fails with "`<name>` is imported from node:fs and declared again here; rename one", for example `rows.map(({ stat }) => stat.size)` after `import { stat }`.
 11. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
 
 *Test inputs.* The scan's test inputs keep every case from the lexical scanner it replaced. They add one must-fail case for each bypass and each rule above. For example:
@@ -657,9 +755,14 @@ describe('repo hygiene', () => {
 - `export const fs = process.getBuiltinModule('node:fs')`;
 - `require(name)`, `module.require`, `process.binding` and `P.default[k]`;
 - `eval` and a `data:` import;
-- a parameter named `fs`.
+- a parameter named `fs`;
+- `module['require']`, `readFileSync(...args)`, `export { createRequire } from 'node:module'`, `import W = require('node:worker_threads')`, `process.report.writeReport()` and `node:v8`.
 
-They also include must-pass cases for the false failures: `(fs as typeof fs).readFileSync`, `import type { WriteStream }`, and an fs module or `process` declared as what it is. Exact reasons are pinned for a few of them. The waiver is tested as narrow: with it, a computed `import()` passes, but an fs write, a destructive read option, `require(name)`, `import('node:fs')` and `eval` still fail.
+They also include must-pass cases for the false failures:
+- `(fs as typeof fs).readFileSync` and `import type { WriteStream }`;
+- an fs module or `process` declared as what it is;
+- `export { type Dirent } from 'node:fs'`, `import type { Context } from 'node:vm'` and `export type { fs }`;
+- `readFileSync(p, null)`, `readFile(p, done)` with a declared `done`, and `realpath.native(p, 'utf8', done)`. Exact reasons are pinned for a few of them. The waiver is tested as narrow: with it, a computed `import()` passes, but an fs write, a destructive read option, `require(name)`, `import('node:fs')` and `eval` still fail.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -892,6 +995,7 @@ Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError
   - `[.][.]/*`, `.[.]/*`, `[.]./*`, `src/[.][.]/x` and `[.]{.,x}/*`;
   - `.{.,x}/*`, `src/.(.|x)/*`, `src/.{a,b}/x` and `.(x)/*`;
   - `./src/**`, `src/./x/*`, `.` and `src/.`;
+  - `src//components/**`, `src/` and `a//b/*.ts`;
   - `{,x}/etc/**`, `src/{a,}/x` and `{,}/**`.
 
   It accepts `src/{a,b}/**`, `+(src|lib)/**/*.ts`, `src/[ab]*/x.ts`, `src/[.]x/*`, `.[a-z]*/*`, `src/**/*.{ts,tsx}`, `*.{css,scss}`, `src/a.(b)`, `.storybook/*.{ts,tsx}`, `src/*.{,m}js` and `.env`.
@@ -926,7 +1030,7 @@ Expected: FAIL.
   - a `/` or a drive prefix straight after `{`, `,`, `(` or `|`;
   - a character class in a segment that can match `..` (`path.posix.matchesGlob('..', segment)`);
   - a `.` that starts a segment followed by `{` or `(`;
-  - any `.` segment, as in `isRepoPath` (walked paths never contain one);
+  - any `.` or empty segment (`src//x/**`, a trailing `/`), as in `isRepoPath`: walked paths never contain one;
   - a `{…}` group with an empty alternative followed by `/` (`{,x}/etc/**`);
   - `<component>` anywhere but `galleries`.
 
@@ -1041,7 +1145,8 @@ Every plan that expands config globs calls this, so config patterns never reach 
 
 ```ts
 export function expandRepoGlobs(root: string, globs: string[], exclude?: string[]): Promise<string[]>;
-  // the repo's regular files that match one of `globs` and none of `exclude`, as sorted repo-relative POSIX paths
+  // the repo's regular files that match one of `globs` and none of `exclude`, as sorted repo-relative POSIX paths.
+  // Excludes win over includes; a `<literal>/**` exclude removes that whole directory, dot entries included.
 ```
 
 - **The walk is the boundary.** It reads one directory at a time with `fs.promises.readdir(dir, { withFileTypes: true })`. It enters only real directories: never a symlink, never a directory named `node_modules` (at any depth), and never the root's `.git` entry, whatever its type (in a git worktree it is a file). A symlinked folder inside the repo isn't followed either, so a file reached only through it (`alias/a.ts`, with `alias → real`) is not returned; its real path (`real/a.ts`) is. It keeps regular files only (`isFile()`), so a symlinked file is neither followed nor returned.
@@ -1051,9 +1156,13 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
   - Each distinct start directory is walked once per call, and a start inside another start isn't walked again. The start's ancestors are listed only to find it.
   - `resolveInside` runs once per start directory. It doesn't run per file, because below a start the walk never follows a link.
 - **Pruning.** A directory that an exclude names as `<literal>/**` (`dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
-- **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. A directory below a start that can't be read (`EACCES`, `EPERM`) or is gone is skipped. A missing `root` gives `[]`.
+  - Such an exclude removes that whole directory, dot entries included: `dist/**` also removes `dist/.cache/x`, which `path.posix.matchesGlob('dist/.cache/x', 'dist/**')` alone would keep. Excluding a folder means the folder.
+  - Excludes win over includes.
+- **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. That holds however the walk reaches it: with `src/**` and `src/locked/**`, an unreadable `src/locked` throws `EACCES`, though the walk from `src` reaches it first. Any other directory that can't be read (`EACCES`, `EPERM`), or is gone, is skipped. A missing `root` gives `[]`.
 - **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
-- **Matching.** Each walked file is matched with `path.posix.matchesGlob`. It is kept when it matches one of `globs` whose start contains it, and none of the remaining `exclude` globs. A cheap test runs first: the file's lowercased name must end with the glob's literal ending, for example `.ts` or `.tsx` for `*.{ts,tsx}`. That test is only a necessary condition.
+- **Matching.** Each walked file is matched with `path.posix.matchesGlob`. It is kept when it matches one of `globs` whose start contains it, and none of the remaining `exclude` globs. A cheap test runs first: the file's lowercased name must end with the glob's literal ending, for example `.ts` or `.tsx` for `*.{ts,tsx}`.
+  - The test is taken only where it is safe: a literal ending, or a final brace group with two or more plain alternatives and no nested or escaped braces. Any other brace (`x.{ts}` and `a{b}`, which are literal for `matchesGlob`), or a `\` in the last segment, skips it, and `matchesGlob` alone decides.
+  - Where it is taken, it is a necessary condition, so it never drops a file `matchesGlob` would keep.
   - A wildcard doesn't match a dot segment it doesn't name, as with `fs.glob`: `src/**/*.css` misses `src/.hidden/b.css`, and `.storybook/**` finds `.storybook/main.ts`.
   - `path.posix.matchesGlob` follows the platform. On macOS and Windows, a segment with a wildcard matches case-insensitively (`src/*.ts` matches `src/A.TS`). A literal segment matches exactly on every platform (`src/**` doesn't match `SRC/a.ts`). Literal start directories are looked up by their exact names to match.
 - **Containment is structural.** Config validation (Task 4) is defence in depth, not the boundary. Composed alternatives can still pass it (`{.,x}{.,y}/**`, `@(.|x)@(.|y)/**`), but this walk never leaves the root, so they match nothing outside it.
@@ -1070,7 +1179,8 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
 - `src/components/**/*.tsx` reads exactly the root, `src` (both listed to find the start), `src/components` and `src/components/A`. Three globs under `src` read each directory once. `SRC/**/*.tsx` gives `[]`.
 - `**/*.ts` with the excludes `dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
 - 50 files under one start cost at most 2 `fs.promises.realpath` calls.
-- An unreadable `src/locked` is skipped under `src/**/*.ts`, and `src/locked/**` rejects with `EACCES`.
+- An unreadable `src/locked` is skipped under `src/**/*.ts`. `src/locked/**` rejects with `EACCES`, and so do `src/**` and `src/locked/**` together.
+- For `a{b}`, `x.{ts}`, `x.{ts,tsx}`, `x\{a,b}`, `x{a,b}` and `x.{t{s,sx}}`, over files with literal braces in their names, the result equals the files `path.posix.matchesGlob` matches.
 - 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s locally and under 6 s when `isCI()` (shared runners are slower). On this Mac it takes about 140 ms on Node 22.20 and later.
 - A missing root gives `[]`.
 - The hygiene test (Task 2) pins that `glob.ts` imports no write API.
