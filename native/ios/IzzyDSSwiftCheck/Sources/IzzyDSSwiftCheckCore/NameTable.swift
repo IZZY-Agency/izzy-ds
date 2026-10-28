@@ -82,6 +82,7 @@ struct FileDeclarations {
     fileprivate let initializers: [String: [[Parameter]]]
     fileprivate let types: Set<String>
     fileprivate let enumCases: [String: Set<String>]
+    fileprivate let superclasses: [String: String]
 
     init(_ tree: SourceFileSyntax) {
         let collector = DeclarationCollector()
@@ -94,6 +95,7 @@ struct FileDeclarations {
         initializers = collector.initializers
         types = collector.types
         enumCases = collector.enumCases
+        superclasses = collector.superclasses
     }
 }
 
@@ -113,6 +115,8 @@ struct NameTable {
     private var initializers: [String: [[Parameter]]] = [:]
     private var types: Set<String> = []
     private var enumCases: [String: Set<String>] = [:]
+    /// Each class's first inherited type, by simple name (K2).
+    private var superclasses: [String: String] = [:]
 
     init(_ files: [FileDeclarations]) {
         var offset = 0
@@ -143,6 +147,7 @@ struct NameTable {
             }
             types.formUnion(file.types)
             enumCases.merge(file.enumCases) { $0.union($1) }
+            superclasses.merge(file.superclasses) { first, _ in first }
             offset += file.declarations.count
         }
     }
@@ -237,7 +242,7 @@ struct NameTable {
         let locals = site.ancestors.flatMap { localsByScope[$0]?[name] ?? [] }
         if !locals.isEmpty { return (locals, "local:" + locals.map { String($0.id) }.joined(separator: ",")) }
         if let type = site.enclosingType {
-            let members = members(of: type, named: name)
+            let members = inheritedMembers(of: type, named: name)
             if !members.isEmpty { return (members, "member:\(type)") }
         }
         return (globalsByName[name] ?? [], "global")
@@ -248,9 +253,21 @@ struct NameTable {
     /// A context type's own members named `name`, else those declared in extensions of types or protocols that
     /// aren't declared in `contextFiles` (`extension View { var cardGap … }`), which it may inherit.
     private func memberCandidates(of type: String, named name: String) -> [Declaration] {
-        let own = members(of: type, named: name)
+        let own = inheritedMembers(of: type, named: name)
         if !own.isEmpty { return own }
         return (membersByName[name] ?? []).filter { $0.owner.map { !types.contains($0) } ?? false }
+    }
+
+    /// A type's members named `name`, else those of its superclasses declared in `contextFiles` (K2).
+    private func inheritedMembers(of type: String, named name: String) -> [Declaration] {
+        var current: String? = type
+        var seen: Set<String> = []
+        while let type = current, seen.insert(type).inserted {
+            let found = members(of: type, named: name)
+            if !found.isEmpty { return found }
+            current = superclasses[type].flatMap { types.contains($0) ? $0 : nil }
+        }
+        return []
     }
 
     /// The type a set of declarations agrees on: an annotation, a type inferred from `T(…)` or
@@ -260,8 +277,9 @@ struct NameTable {
             if let annotation = declaration.annotation { return simpleName(annotation) }
             if let inferred = declaration.inferredType { return inferred }
             if let key = declaration.environmentKey {
-                let entries = members(of: "EnvironmentValues", named: key).compactMap { $0.annotation.map(simpleName) }
-                return Set(entries).count == 1 ? entries.first : nil
+                // The key's own type, annotated or inferred (`@Entry var themeA = ThemeA()`, K5).
+                let entries = members(of: "EnvironmentValues", named: key).filter { $0.environmentKey == nil }
+                return entries.isEmpty ? nil : commonType(entries)
             }
             return nil
         }
@@ -292,6 +310,8 @@ struct NameTable {
             current = type
         }
         for component in prefix.dropFirst() {
+            // A nested type (`Constants.Motion`, `Self.Metrics`) names the next type to look in (K1).
+            if types.contains(component) { current = component; continue }
             if enumCases[current]?.contains(component) == true { continue }
             let members = memberCandidates(of: current, named: component)
             guard !members.isEmpty else { return .runtime }
@@ -378,6 +398,7 @@ private final class DeclarationCollector: SyntaxVisitor {
     var initializers: [String: [[Parameter]]] = [:]
     var types: Set<String> = []
     var enumCases: [String: Set<String>] = [:]
+    var superclasses: [String: String] = [:]
 
     init() { super.init(viewMode: .sourceAccurate) }
 
@@ -404,6 +425,9 @@ private final class DeclarationCollector: SyntaxVisitor {
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         types.insert(bareName(node.name.text))
+        if let inherited = node.inheritanceClause?.inheritedTypes.first?.type {
+            superclasses[bareName(node.name.text)] = simpleName(annotationName(inherited))
+        }
         return .visitChildren
     }
 

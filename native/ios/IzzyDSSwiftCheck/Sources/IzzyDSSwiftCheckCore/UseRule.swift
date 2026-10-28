@@ -105,6 +105,8 @@ private final class UseRuleVisitor: SyntaxVisitor {
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
         guard elements.count >= 3, isAssignment(elements[1]) else { return .visitChildren }
+        // `t *= v` and `t /= v` scale the runtime target, like `t * v` (K7).
+        if let op = elements[1].as(BinaryOperatorExprSyntax.self), ["*=", "/="].contains(op.operator.text) { return .visitChildren }
         let assigned = Array(elements[2...])
         let values = assignedValues(assigned)
         if let target = assignedName(elements[0]), target.count > 5, target.hasSuffix("Color") {
@@ -313,10 +315,24 @@ private final class FlowCollector: SyntaxVisitor {
 private func iteration(_ call: FunctionCallExprSyntax) -> (collection: ExprSyntax, closure: ClosureExprSyntax)? {
     let closure = call.trailingClosure ?? call.arguments.last?.expression.as(ClosureExprSyntax.self)
     guard let closure, let name = call.calleeName else { return nil }
-    if name == "ForEach", let data = call.firstUnlabeled?.expression { return (data, closure) }
-    guard ["map", "forEach", "compactMap", "flatMap"].contains(name),
-          let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return nil }
-    return (base, closure)
+    let collection: ExprSyntax
+    if name == "ForEach", let data = call.firstUnlabeled?.expression {
+        collection = data
+    } else if ["map", "forEach", "compactMap", "flatMap"].contains(name),
+              let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
+        collection = base
+    } else {
+        return nil
+    }
+    // Iterating `x.indices` or a range over `x.count` yields positions, not `x`'s values (K6).
+    let unwrappedCollection = unwrapped(collection)
+    if unwrappedCollection.as(MemberAccessExprSyntax.self)?.declName.baseName.text == "indices" { return nil }
+    if let range = unwrappedCollection.as(SequenceExprSyntax.self),
+       range.elements.contains(where: { $0.as(BinaryOperatorExprSyntax.self).map { ["..<", "..."].contains($0.operator.text) } ?? false }),
+       compactText(range).contains(".count") {
+        return nil
+    }
+    return (collection, closure)
 }
 
 /// The parameter nodes a closure declares (`item in`, `(item: T) in`).
@@ -363,7 +379,45 @@ private final class NameChainFinder: SyntaxVisitor {
             top = ExprSyntax(member)
         }
         chains.append(top)
-        if top.id != node.id { chains.append(ExprSyntax(node)) }
+        // `gaps.first` marks `gaps`; `items.count`, `.isEmpty`, `.indices`, … don't (K8).
+        let next = node.parent?.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+        if top.id != node.id, !["count", "isEmpty", "indices", "startIndex", "endIndex"].contains(next ?? "") {
+            chains.append(ExprSyntax(node))
+        }
+        return .skipChildren
+    }
+
+    // Names are seeded from a branch's values, never from its condition (K6).
+    override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
+        let elements = Array(node.elements)
+        guard elements.contains(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) else { return .visitChildren }
+        walkValues(elements)
+        return .skipChildren
+    }
+
+    private func walkValues(_ elements: [ExprSyntax]) {
+        guard let index = elements.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) else {
+            elements.forEach { walk($0) }
+            return
+        }
+        walk(elements[index].cast(UnresolvedTernaryExprSyntax.self).thenExpression)
+        walkValues(Array(elements[(index + 1)...]))
+    }
+
+    override func visit(_ node: TernaryExprSyntax) -> SyntaxVisitorContinueKind {
+        walk(node.thenExpression)
+        walk(node.elseExpression)
+        return .skipChildren
+    }
+
+    override func visit(_ node: IfExprSyntax) -> SyntaxVisitorContinueKind {
+        walk(node.body)
+        if let elseBody = node.elseBody { walk(elseBody) }
+        return .skipChildren
+    }
+
+    override func visit(_ node: SwitchExprSyntax) -> SyntaxVisitorContinueKind {
+        walk(node.cases)
         return .skipChildren
     }
 }

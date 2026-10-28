@@ -14,6 +14,8 @@ final class Acceptance {
     /// `isRuntimeValue` per declaration id and per function name (J4).
     private var runtimeDeclarations: [Int: Bool] = [:]
     private var runtimeFunctions: [String: Bool] = [:]
+    /// Local functions being judged by `acceptsNumericCall`, so a recursive one isn't accepted.
+    private var numericCallsInProgress: Set<String> = []
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
         self.registry = registry
@@ -67,6 +69,10 @@ final class Acceptance {
         // Length positions: `EdgeInsets(…)` / `.init(…)` built from accepted values.
         if context.acceptsInsets, let call = expr.as(FunctionCallExprSyntax.self), isInsetsConstructor(call) {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
+        }
+        // In a numeric position, a call whose result is accepted (K4).
+        if context.numeric, let call = expr.as(FunctionCallExprSyntax.self), acceptsNumericCall(call, context, path: path) {
+            return true
         }
         if context.skipsShapeRoots {
             // A registry colour followed by argument-less reads and by calls without a raw argument:
@@ -162,7 +168,14 @@ final class Acceptance {
         if let call = expr.as(FunctionCallExprSyntax.self) {
             if let type = constructedType(call) {
                 if numericConstructorTypes.contains(type) {
-                    return call.arguments.count == 1 && call.arguments.first.map { isRuntimeValue($0.expression, resolving: resolving) } == true
+                    guard call.arguments.count == 1, let only = call.arguments.first else { return false }
+                    // A conversion's argument is judged by H2: any runtime operand makes it runtime, so
+                    // `CGFloat(depth + 1)` is runtime although `depth + 1` has an additive literal (K3).
+                    if let sequence = unwrapped(only.expression).as(SequenceExprSyntax.self),
+                       let parts = operands(Array(sequence.elements), joinedBy: arithmeticOperators) {
+                        return parts.contains { isRuntimeValue($0, resolving: resolving) }
+                    }
+                    return isRuntimeValue(only.expression, resolving: resolving)
                 }
                 if type.first?.isUppercase == true { return false }   // a constructor isn't a runtime number
                 if names.functionResults(type) != nil { return functionIsRuntime(type, resolving: resolving) }
@@ -170,9 +183,46 @@ final class Acceptance {
                 return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
             }
             guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
+            // A static function on a type is judged like a free function (`CardLayout.padding(13)`).
+            if isTypeReference(base), let name = call.calleeName {
+                if names.functionResults(name) != nil { return functionIsRuntime(name, resolving: resolving) }
+                return call.arguments.allSatisfy { accepts($0.expression, rules.declarationContext(type: nil)) }
+            }
             return isRuntimeValue(base, resolving: resolving)   // a method on a runtime value
         }
         return false
+    }
+
+    /// K4, in a numeric position: a conversion of an accepted or runtime value (`CGFloat(index)`); a local
+    /// function every result of which is accepted in context (a result from a parameter is runtime); a function
+    /// declared nowhere (`min`, `max`) every argument of which is accepted, so a non-zero literal argument makes
+    /// it raw; or a method on a runtime value (`proxy.size.width.rounded()`).
+    private func acceptsNumericCall(_ call: FunctionCallExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
+        if let type = constructedType(call) {
+            if numericConstructorTypes.contains(type) {
+                guard call.arguments.count == 1, let only = call.arguments.first else { return false }
+                return accepts(only.expression, context, path: path) || isRuntimeValue(ExprSyntax(call))
+            }
+            if type.first?.isUppercase == true { return false }
+            if let signatures = names.functionResults(type) {
+                guard numericCallsInProgress.insert(type).inserted else { return false }
+                defer { numericCallsInProgress.remove(type) }
+                return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
+            }
+            return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
+        }
+        if implicitCallee(ExprSyntax(call)) != nil { return false }
+        guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
+        // `CardLayout.padding(13)`: a static function, judged like a free one, not a method on a value.
+        if isTypeReference(base), let name = call.calleeName {
+            if let signatures = names.functionResults(name) {
+                guard numericCallsInProgress.insert(name).inserted else { return false }
+                defer { numericCallsInProgress.remove(name) }
+                return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
+            }
+            return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
+        }
+        return isRuntimeValue(base)
     }
 
     /// A local function is judged by its body, as a declaration is: runtime when every result is (J5).
@@ -483,6 +533,12 @@ extension Acceptance {
     func isRuntimeOperation(_ sequence: SequenceExprSyntax) -> Bool {
         arithmeticIsRuntime(Array(sequence.elements)) ?? false
     }
+}
+
+/// A type name used as a value: `CardLayout`, `Theme.Metrics` (its last component is capitalised).
+func isTypeReference(_ expr: ExprSyntax) -> Bool {
+    guard let chain = nameChain(expr), let last = chain.last, last != "Self" else { return false }
+    return last.first?.isUppercase == true
 }
 
 /// The `x` of `.constant(x)` or `Binding.constant(x)`.

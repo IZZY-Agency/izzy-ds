@@ -87,6 +87,8 @@ struct ValueContext {
     let acceptsInsets: Bool
     /// Numeric positions accept zero in any form (R3). Colour positions don't, so `Color(white: 0)` stays raw (G10).
     let acceptsZero: Bool
+    /// A length, size, radius or duration position, where a call with an accepted result is accepted (K4).
+    var numeric: Bool = false
 }
 
 /// `rules.json`, loaded, validated and indexed by callee name.
@@ -174,7 +176,8 @@ struct Rules {
 
     func context(for category: Category) -> ValueContext {
         ValueContext(key: category.rawValue, literals: literals[category] ?? [], skipsShapeRoots: category == .color,
-                     acceptsInsets: category == .spacing, acceptsZero: category != .color)
+                     acceptsInsets: category == .spacing, acceptsZero: category != .color,
+                     numeric: [.spacing, .size, .radius, .motion].contains(category))
     }
 
     /// A declaration of a colour type takes `nil` and the colour-value literals (F6). Any other declaration
@@ -185,8 +188,9 @@ struct Rules {
                                 acceptsInsets: false, acceptsZero: false)
         }
         let acceptsInsets = type == nil || type == "EdgeInsets"
-        return ValueContext(key: "declaration:\(acceptsInsets)", literals: declarationLiterals, skipsShapeRoots: false,
-                            acceptsInsets: acceptsInsets, acceptsZero: true)
+        let numeric = ["CGFloat", "Double", "Float"].contains(type ?? "")
+        return ValueContext(key: "declaration:\(acceptsInsets):\(numeric)", literals: declarationLiterals, skipsShapeRoots: false,
+                            acceptsInsets: acceptsInsets, acceptsZero: true, numeric: numeric)
     }
 
     /// The implicit members a parameter or property of `type` may take, or nil when implicit members of that

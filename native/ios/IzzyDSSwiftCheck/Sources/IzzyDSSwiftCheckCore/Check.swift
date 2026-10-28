@@ -19,6 +19,12 @@ import SwiftSyntax
 /// - A free-function call resolved by name to an unrelated overload can still mark an argument (H3).
 /// - Members reached through a closure parameter (`ForEach(rows) { row in row.duration }`) are runtime: the
 ///   parameter's type isn't inferred (J2).
+/// - Results inside a declaration cycle (`var a = b + c; var b = a`) depend on the order they are judged in;
+///   Swift rejects most such cycles itself (K9).
+/// - A local function whose result comes from its parameter is runtime, so a literal passed to it
+///   (`pt(16) * 1`) isn't seen: the function-parameter flow isn't followed into calls (K10).
+/// - A literal `[Double]` of proportions iterated by `ForEach` into a constrained position is flagged at its
+///   declaration, as intended: proportions that drive layout belong in tokens, or the baseline (K11).
 /// - The only way to accept a finding is the izzy-ds baseline: `izzy-ds check --accept <finding> --reason
 ///   "<why>"` (spec §7.5). The checker doesn't honour `swiftlint:disable`; it reports every such comment as an
 ///   `ios/inline-suppression` finding (G6).
