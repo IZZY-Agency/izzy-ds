@@ -45,6 +45,9 @@ describe('toolPathToRepo', () => {
     expect(toolPathToRepo(ROOT, REAL, `file://host${REAL}/app/A.kt`)).toBeNull();
     expect(toolPathToRepo(ROOT, REAL, `file://localhostfoo${REAL}/app/A.kt`)).toBeNull();
     expect(toolPathToRepo(ROOT, REAL, `file://localhost${REAL}/app/A.kt`)).toBe('app/A.kt');
+    // the authority is REAL's first segment, so the path alone would land inside the root
+    expect(toolPathToRepo(ROOT, REAL, `file:/${REAL}/app/A.kt`)).toBeNull();
+    expect(toolPathToRepo(ROOT, REAL, `file:${REAL}/app/A.kt`)).toBe('app/A.kt');
   });
   it('strips fragments and queries from URIs', () => {
     expect(toolPathToRepo(ROOT, REAL, `file://${REAL}/app/A.kt#L3`)).toBe('app/A.kt');

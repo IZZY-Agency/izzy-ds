@@ -19,7 +19,8 @@ function toSlashPath(reported: string, asUri: boolean): string | null {
   let p = reported.trim();
   let uri = asUri;
   if (/^file:/i.test(p)) {
-    const m = /^file:(\/\/(localhost)?)?(?=\/)/i.exec(p);
+    // `file:///p` and `file://localhost/p`, or `file:/p`; any other authority (`file://host/p`) is refused
+    const m = /^file:(?:\/\/(?:localhost)?(?=\/)|(?=\/(?!\/)))/i.exec(p);
     if (!m) return null;
     p = p.slice(m[0].length);
     uri = true;
