@@ -52,11 +52,13 @@ export interface RunCheckDeps {
   coreChecks: readonly CoreCheck[];
   compat: Compat;
 }
-// host defaults to process.platform, env to process.env
+// host defaults to process.platform, arch to process.arch, env to process.env. Host and arch are also part of every
+// rendered cache digest: renders differ by OS and architecture, so a cache restored on another host misses.
 export interface RunCheckExtras {
   readOnly?: boolean;
   deps?: Partial<RunCheckDeps>;
   host?: NodeJS.Platform;
+  arch?: NodeJS.Architecture;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -209,7 +211,8 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   if (renders.length > 0 && graph !== null) {
     const compatDigest = sha256(canonicalJson(await compat()));
     const digestExtras: Partial<Record<Platform, DigestExtras>> = {};
-    for (const { pa, tools } of renders) digestExtras[pa.platform] = { tier, tools, compat: compatDigest };
+    const renderHost = { platform: host, arch: extras.arch ?? process.arch };
+    for (const { pa, tools } of renders) digestExtras[pa.platform] = { tier, tools, compat: compatDigest, host: renderHost };
     const out = await runRenderedStage({
       root, tier, scope, graph, specs, prepared: renders.map((x) => x.pa), digester: createDigester(root), extras: digestExtras, readOnly,
     });

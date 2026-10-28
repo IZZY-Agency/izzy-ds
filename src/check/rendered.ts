@@ -10,7 +10,10 @@
 //   (routes), digested over every input of the platform. A hit is a real result of identical inputs, tier, tool
 //   versions and compat.json, so it's reported exactly as a fresh unit would be;
 // - the adapter renders the rest: `{ all: true }` when nothing is reused, else the components left and the files that
-//   start the platform-wide work (none when '@platform' hit).
+//   start the platform-wide work (none when '@platform' hit; every source file when the change reaches every
+//   component: `scope.all`, or a scope file that is a global input of the platform);
+// - nothing to render and nothing reused: the adapter isn't called and the platform passes as `<p>:rendered:unaffected`,
+//   so a narrowed run that doesn't reach it never reads as missing coverage.
 // Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. An
 // entry is stored only when its inputs digest the same after the render as before it, so a file saved mid-render
 // never leaves a result keyed to inputs it may not have seen.
@@ -19,7 +22,9 @@ import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { cacheKey, readCache, writeCache } from './cache.js';
 import { createDigester, type Digester } from './digest.js';
 import { galleryGlobs, matchesAny } from './files.js';
-import { affectedComponents, componentDigest, platformDigest, type DependencyGraph, type DigestExtras } from './graph.js';
+import {
+  affectedComponents, componentDigest, globalInputPlatforms, platformDigest, type DependencyGraph, type DigestExtras,
+} from './graph.js';
 import type { PreparedAdapter } from './prepare.js';
 import { parseRenderedUnitId } from './units.js';
 
@@ -53,12 +58,13 @@ const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome =
 export async function runRenderedStage(input: RenderedStageInput): Promise<RenderedStageOutput> {
   const everything = input.tier === 'nightly' || input.scope.all;
   const changed = input.scope.all ? {} : affectedComponents(input.graph, input.scope.files);
+  const globalChange = input.scope.all ? [] : globalInputPlatforms(input.graph, input.scope.files);
   const results: CheckUnitResult[] = [];
   const affected: Partial<Record<Platform, string[]>> = {};
   const cached: Partial<Record<Platform, string[]>> = {};
   // One platform at a time: each render boots its own browser, simulator or emulator.
   for (const pa of input.prepared) {
-    const out = await renderPlatform(input, pa, changed[pa.platform] ?? []);
+    const out = await renderPlatform(input, pa, changed[pa.platform] ?? [], globalChange.includes(pa.platform));
     results.push(...out.results);
     affected[pa.platform] = out.targets;
     cached[pa.platform] = out.cached;
@@ -72,7 +78,7 @@ interface PlatformOutput {
   cached: string[];
 }
 
-async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, changed: string[]): Promise<PlatformOutput> {
+async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, changed: string[], globalChange: boolean): Promise<PlatformOutput> {
   const { root, tier, scope, graph } = input;
   const p = pa.platform;
   const nightly = tier === 'nightly';
@@ -114,8 +120,18 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   let call: CheckScope | null;
   if (nightly || (scope.all && hits.size === 0 && platformHit === null)) call = { all: true };
   else {
-    const files = platformHit !== null ? [] : scope.all ? (graph.sourceFiles[p] ?? []) : scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p)));
+    let files: string[];
+    if (platformHit !== null) files = [];
+    else if (scope.all || globalChange) files = graph.sourceFiles[p] ?? [];
+    else files = scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p)));
     call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
+  }
+  if (call === null && hits.size === 0 && platformHit === null) {
+    const unaffected: CheckUnitResult = {
+      unit: `${p}:rendered:unaffected`, scope: p, stage: 'rendered', outcome: 'pass', findings: [],
+      detail: 'no component or route is affected by this change',
+    };
+    return { results: [unaffected], targets, cached: [] };
   }
 
   let fresh: CheckUnitResult[] = [];

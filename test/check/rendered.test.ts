@@ -109,6 +109,7 @@ const FILES: Record<string, string> = {
   'src/app/page.tsx': 'export default function Home() { return null; }\n',
   'src/locales/en.json': '{"ok":"OK"}\n',
   'src/locales/fr.json': '{"ok":"D\'accord"}\n',
+  'tokens/color.tokens.json': '{"color":{"action":{"primary":{"$type":"color","$value":"#0a5cff"}}}}\n',
   'ios/Components/Icon.swift': 'struct Icon {}\n',
   'ios/Components/Card.swift': 'struct Card {}\n',
   ...Object.fromEntries(SPECS.map((s) => [s.file, specText(s)])),
@@ -210,18 +211,67 @@ describe('runRenderedStage through runCheck: targets and the adapter scope', () 
     const root = await repo({ '.izzy-ds/config.json': configText({ web: WEB, ios: IOS }) });
     const web = webStub();
     const ios = stubAdapter('ios', { dependencies: null, run: gallery('ios') });
-    await go(root, { scope: { all: false, files: [], components: ['Button', 'Nope'] } }, { deps: { adapters: [web, ios] } });
+    const r = await go(root, { scope: { all: false, files: [], components: ['Button', 'Nope'] } }, { deps: { adapters: [web, ios] } });
     expect(renderedCalls(web)).toEqual([{ all: false, files: [], components: ['Button'] }]);
     expect(renderedCalls(ios)).toEqual([]); // Button doesn't list ios: nothing to render, no call
+    expect(units(r).filter((u) => u.startsWith('ios:'))).toEqual(['ios:rendered:unaffected']);
   });
 
-  it('a scope file outside every glob of the platform is not passed; with nothing to render the adapter is not called', async () => {
+  it("nothing affected (no target, no file, no hit) → the adapter isn't called; pass 'web:rendered:unaffected'; exit 0 at strict", async () => {
     const root = await repo({ 'README.md': '# Readme\n' });
     const web = webStub();
     const r = await go(root, { scope: { all: false, files: ['README.md'], components: [] } }, { deps: { adapters: [web] } });
     expect(renderedCalls(web)).toEqual([]);
-    expect(r.results).toEqual([]);
+    expect(r.results).toEqual([
+      { unit: 'web:rendered:unaffected', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change' },
+    ]);
     expect(r.coverage.affected).toEqual({ web: [] });
+    expect(r.evaluation.exitCode).toBe(0);
+    expect(await cacheKeys(root)).toEqual([]);
+  });
+
+  it('nothing affected but @platform served from the cache → the cached units stand, no unaffected unit', async () => {
+    const root = await repo({ 'README.md': '# Readme\n' });
+    const web = webStub();
+    await go(root, {}, { deps: { adapters: [web] } });
+    const r = await go(root, { scope: { all: false, files: ['README.md'], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(units(r)).toEqual([ROUTE]);
+  });
+
+  it('every target served from the cache, @platform missed and no file → the cached units stand, no unaffected unit', async () => {
+    const root = await repo();
+    const web = webStub();
+    await go(root, {}, { deps: { adapters: [web] } });
+    await writeRepoFile(root, 'src/app/page.tsx', 'export default function Home() { return 1; }\n'); // reaches @platform only
+    const r = await go(root, { scope: { all: false, files: [], components: ['Card'] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(units(r)).toEqual(expectedUnits('web', ['Card'], false));
+    expect(r.coverage.platforms.web!.cached).toEqual(['Card']);
+  });
+
+  it("the adapter called and returning nothing → still not-run 'web:rendered:none', never unaffected; exit 1 at strict", async () => {
+    const root = await repo();
+    const web = webStub({ run: () => [] });
+    const r = await go(root, { scope: { all: false, files: ['src/components/Card.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/components/Card.tsx'], components: ['Card'] }]);
+    expect(units(r)).toEqual(['web:rendered:none']);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('a narrowed run changing a global input (a token file) → the adapter gets every source file; the route re-runs and is re-cached', async () => {
+    const root = await repo();
+    const web = webStub();
+    await go(root, {}, { deps: { adapters: [web] } });
+    await writeRepoFile(root, 'tokens/color.tokens.json', '{"color":{"action":{"primary":{"$type":"color","$value":"#0047cc"}}}}\n');
+    const scope: CheckScope = { all: false, files: ['tokens/color.tokens.json'], components: [] };
+    const r = await go(root, { scope }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: ALL_WEB }]);
+    expect(units(r)).toEqual(expectedUnits('web', ALL_WEB));
+    // re-cached: the same narrowed run again renders nothing
+    const again = await go(root, { scope }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toHaveLength(2);
+    expect(units(again)).toEqual(units(r));
   });
 
   it('nightly with a narrowed scope → run called with { all: true }', async () => {
@@ -376,6 +426,18 @@ describe('runRenderedStage through runCheck: the cache', () => {
     expect(r.coverage.platforms.web!.cached).toEqual([]);
   });
 
+  it('the same inputs on another host OS or architecture → a miss; the same host again → a hit', async () => {
+    const root = await repo();
+    const web = webStub();
+    const deps = { adapters: [web] };
+    await go(root, {}, { host: 'linux', arch: 'x64', deps });
+    await go(root, {}, { host: 'darwin', arch: 'x64', deps });
+    await go(root, {}, { host: 'darwin', arch: 'arm64', deps });
+    const again = await go(root, {}, { host: 'darwin', arch: 'arm64', deps });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: true }, { all: true }]);
+    expect(again.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+  });
+
   it('pr then nightly → nightly reuses nothing; nightly then pr → pr reuses nothing', async () => {
     const root = await repo();
     const web = webStub();
@@ -502,8 +564,8 @@ describe('runRenderedStage through runCheck: the cache', () => {
     expect(units(cached)).toContain(ROUTE);
     await writeRepoFile(root, 'src/locales/fr.json', '{"ok":"Bien"}\n');
     const after = await go(root, { scope: { all: false, files: ['src/locales/fr.json'], components: [] } }, { deps: { adapters: [web] } });
-    // a translation is a global input of web: every component and the platform-wide work re-render
-    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: ['src/locales/fr.json'], components: ALL_WEB }]);
+    // a translation is a global input of web: every component re-renders, and the platform-wide work gets every source file
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: ALL_WEB }]);
     expect(units(after)).toEqual(expectedUnits('web', ALL_WEB));
   });
 

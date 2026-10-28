@@ -290,13 +290,31 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
 const componentsOn = (g: DependencyGraph, p: Platform): string[] =>
   Object.values(g.components).filter((c) => c.platforms.includes(p)).map((c) => c.name);
 
+// The platforms a path touches as a global input: by glob, so a deleted path classifies too, and by list membership
+// for the globals the adapter found (a shared gallery file's closure).
+function globalClassifier(g: DependencyGraph): (file: string) => Platform[] {
+  const { touch } = globalRules(g.config);
+  const listed = new Map(g.globals.map((x) => [x.file, x.platforms]));
+  return (file) => {
+    const hit = new Set<Platform>([...touch(file), ...(listed.get(file) ?? [])]);
+    return g.platforms.filter((p) => hit.has(p));
+  };
+}
+
+/** The built platforms on which some of `files` is a global input (one that affects every component there), in order. */
+export function globalInputPlatforms(g: DependencyGraph, files: string[]): Platform[] {
+  const globalOf = globalClassifier(g);
+  const hit = new Set(files.flatMap(globalOf));
+  return g.platforms.filter((p) => hit.has(p));
+}
+
 /**
  * The components each changed path affects, per platform, each list sorted. Classification is by glob and by list
  * membership, so a deleted path classifies too. Affected components then pull in their `usedBy` ancestors that list
  * the same platform (walking through every spec that lists the component in built-from, transitively).
  */
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>> {
-  const { touch } = globalRules(g.config);
+  const globalOf = globalClassifier(g);
   const hit = new Map<Platform, Set<string>>(g.platforms.map((p) => [p, new Set<string>()]));
   const add = (p: Platform, name: string) => hit.get(p)?.add(name);
   const all = (p: Platform) => componentsOn(g, p).forEach((name) => add(p, name));
@@ -315,12 +333,9 @@ export function affectedComponents(g: DependencyGraph, changed: string[]): Parti
     }
   }
   const galleries = g.platforms.map((p) => ({ p, globs: g.config.platforms[p]!.galleries }));
-  // globals the adapter found (a shared gallery file's closure) classify by list membership
-  const globalsListed = new Map(g.globals.map((x) => [x.file, x.platforms]));
 
   for (const f of changed) {
-    for (const p of touch(f)) all(p);
-    for (const p of globalsListed.get(f) ?? []) all(p);
+    for (const p of globalOf(f)) all(p);
     for (const [p, name] of listed.get(f) ?? []) add(p, name);
     for (const { p, globs } of galleries) {
       if (!matchesAny(f, galleryGlobs(globs, '*'))) continue;
@@ -376,11 +391,14 @@ export interface DigestExtras {
   tier: Tier;
   tools: Record<string, string | null>; // the adapter's toolVersions result
   compat: string; // sha256(canonicalJson(compat.json))
+  // The rendering host: renders differ by OS and architecture (fonts, rasterising), so the rendered cache gives it.
+  // Left out, it changes nothing: canonicalJson drops an undefined value, so the digest is the one without the field.
+  host?: { platform: string; arch: string };
 }
 
 async function digestOver(files: string[], d: Digester, x: DigestExtras): Promise<string> {
   const inputs = await Promise.all(files.map(async (f) => [f, await d(f)]));
-  return sha256(canonicalJson({ v: 1, inputs, tier: x.tier, tools: x.tools, compat: x.compat }));
+  return sha256(canonicalJson({ v: 1, inputs, tier: x.tier, tools: x.tools, compat: x.compat, host: x.host }));
 }
 
 // An unresolved platform's inputs are unknown (no import closure), so no digest can cover them: refused, never cached.
