@@ -15,8 +15,12 @@
 // - a reference names a token of the expected type: the token's own type for a whole-value reference, or the
 //   `SUB_TYPES` entry for a composite property or a `dashArray` item;
 // - every resolved value passes `validateValue`;
-// - every declaration is checked, including one a later source replaces: in each permutation whose sources include
-//   it, its references, types and value are checked against that permutation's winning tokens. It is never output;
+// - a declaration a later source replaces is never output, and is checked as follows. One that wins in some
+//   permutation is resolved only where it wins: where it loses, its references may name tokens that brand or
+//   appearance lacks. One that wins in none is dead, and is resolved against the winning tokens of each permutation
+//   it takes part in; it is an error (a stale declaration) only when it fails in every one of them, and the error
+//   names each. So every declaration is resolved somewhere, and a fault that doesn't depend on the permutation (a
+//   malformed reference, a missing `$type`, an invalid literal) is always an error;
 // - a token has one tier and one type in every permutation, and a semantic or component token is in all of them;
 // - an alias chain is at most MAX_ALIAS_CHAIN references long, so resolution recurses a bounded depth.
 //
@@ -164,13 +168,12 @@ interface Resolved {
   depth: number; // the longest chain of references from this token
 }
 
-// One permutation's merged tokens, resolved, in code-point name order. `declarations` is every declaration its
-// sources make, in resolution order; those that lose to a later one are checked against the winners and dropped.
+// One permutation's merged tokens, resolved, in code-point name order, and `evaluate`, which resolves any other
+// declaration against them (for dead declarations; see checkDeadDeclarations).
 function resolvePermutation(
   merged: ReadonlyMap<string, RawToken>,
-  declarations: readonly RawToken[],
   input: Permutation,
-): Map<string, ResolvedToken> {
+): { tokens: Map<string, ResolvedToken>; evaluate: (raw: RawToken) => void } {
   const groups = new Set<string>();
   for (const name of merged.keys()) {
     const segments = name.split('.');
@@ -303,18 +306,64 @@ function resolvePermutation(
 
   const tokens = new Map<string, ResolvedToken>();
   for (const name of [...merged.keys()].sort(byCodePoint)) tokens.set(name, resolveToken(name).token);
-  // A declaration a later source replaces: checked here, never memoised or output. Every winner is resolved by now,
-  // so its references only read `done`.
-  for (const decl of declarations) if (merged.get(decl.name) !== decl) evaluate(decl);
-  return tokens;
+  // Every winner is resolved by now, so a later evaluate() only reads `done`; its result is never memoised or output.
+  return { tokens, evaluate: (raw) => void evaluate(raw) };
+}
+
+interface PermutationResult {
+  input: Permutation;
+  declarations: readonly RawToken[]; // every declaration its sources make, in resolution order
+  merged: ReadonlyMap<string, RawToken>; // the winning declaration of each name
+  tokens: ReadonlyMap<string, ResolvedToken>;
+  evaluate: (raw: RawToken) => void;
+}
+
+// The reason in a TokenSourceError's message, without its file, path and permutation.
+function reasonOf(err: TokenSourceError): string {
+  const where = [err.file, ...(err.path !== undefined ? [err.path] : []), ...(err.permutation ? [label(err.permutation)] : [])];
+  const prefix = `${where.join(': ')}: `;
+  return err.message.startsWith(prefix) ? err.message.slice(prefix.length) : err.message;
+}
+
+// A declaration that loses to a later one in every permutation it takes part in is dead. It is resolved against each
+// of those permutations' winners, and is an error only when it fails in all of them: it is then stale everywhere.
+// A declaration that wins somewhere was resolved there, and is never resolved where it loses.
+function checkDeadDeclarations(results: readonly PermutationResult[]): void {
+  const winners = new Set<RawToken>();
+  for (const r of results) for (const t of r.merged.values()) winners.add(t);
+  const dead = new Map<RawToken, PermutationResult[]>(); // in order of first appearance
+  for (const r of results)
+    for (const decl of r.declarations) {
+      if (winners.has(decl)) continue;
+      const where = dead.get(decl) ?? [];
+      if (!where.includes(r)) where.push(r); // a file named twice in one permutation's sources
+      dead.set(decl, where);
+    }
+  for (const [decl, where] of dead) {
+    const failures = new Map<string, string[]>(); // reason → the permutations that fail with it
+    let resolves = false;
+    for (const r of where) {
+      try {
+        r.evaluate(decl);
+        resolves = true;
+        break;
+      } catch (err) {
+        if (!(err instanceof TokenSourceError)) throw err;
+        const reason = reasonOf(err);
+        failures.set(reason, [...(failures.get(reason) ?? []), label(r.input)]);
+      }
+    }
+    if (!resolves)
+      throw new TokenSourceError(
+        decl.file,
+        'is replaced by a later declaration in every brand and appearance it takes part in, and fails in each, so it is ' +
+          `stale; fix or delete it. ${[...failures].map(([reason, labels]) => `${labels.join(', ')}: ${reason}`).join('; ')}`,
+        { path: decl.name },
+      );
+  }
 }
 
 // One tier and one type per name in every permutation, and every semantic or component token in all of them.
-interface PermutationResult {
-  input: Permutation;
-  merged: ReadonlyMap<string, RawToken>; // the winning declaration of each name
-  tokens: ReadonlyMap<string, ResolvedToken>;
-}
 function checkAcrossPermutations(results: readonly PermutationResult[]): void {
   const names = new Set<string>();
   for (const r of results) for (const name of r.tokens.keys()) names.add(name);
@@ -372,8 +421,9 @@ export async function loadTokenSource(root: string, tokensDir: string = TOKENS_D
     const declarations = sources.flatMap((source) => parsed.get(source)!);
     const merged = new Map<string, RawToken>();
     for (const t of declarations) merged.set(t.name, t);
-    return { input: permutation(input), merged, tokens: resolvePermutation(merged, declarations, input) };
+    return { input: permutation(input), declarations, merged, ...resolvePermutation(merged, input) };
   });
+  checkDeadDeclarations(results);
   checkAcrossPermutations(results);
 
   const set = Object.create(null) as ResolvedSet;

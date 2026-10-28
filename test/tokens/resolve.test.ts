@@ -286,23 +286,96 @@ describe('loadTokenSource', () => {
         d.color = { $type: 'color', $extensions: tier('semantic'), text: { default: decl } };
       });
 
-    it('a declaration that wins in no permutation still needs its references to exist', async () => {
+    const ALL = PERMUTATIONS.map((p) => `${p.brand}/${p.appearance}`).join(', ');
+
+    it('a declaration that wins in no permutation and whose reference fails in each is stale', async () => {
       shadowed({ $value: '{palette.missing}' });
       const e = await failure();
-      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', { brand: 'fixture-a', appearance: 'light' }]);
-      expect(e.message).toContain('{palette.missing}');
-      expect(e.message).toContain('fixture-a/light');
+      // It fails in several permutations, so the error names them all and carries none.
+      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', undefined]);
+      expect(e.message).toContain('stale');
+      expect(e.message).toContain(`${ALL}: {palette.missing} references palette.missing`);
 
       shadowed({ $value: '{palette.neutral}' });
-      expect((await failure()).message).toContain('names a group');
+      expect((await failure()).message).toContain(`${ALL}: {palette.neutral} names a group`);
+    });
+
+    it('a declaration that wins in no permutation and fails in each for different reasons names each', async () => {
+      // Test inputs: palette.accent.500 exists only in fixture-a, and the appearances no longer reference it.
+      shadowed({ $type: 'dimension', $value: '{palette.accent.500}' });
+      editJson(BRAND_B, (d) => {
+        delete d.palette.accent;
+      });
+      editJson(LIGHT, (d) => {
+        d.color.action.primary = { $value: srgb(0.6, 0, 0) };
+      });
+      editJson(DARK, (d) => {
+        d.color.action.primary = { $value: srgb(0.6, 0, 0) };
+      });
+      const e = await failure();
+      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', undefined]);
+      expect(e.message).toContain("fixture-a/light, fixture-a/dark: {palette.accent.500} references a color token, but this token's $type is dimension");
+      expect(e.message).toContain('fixture-b/light, fixture-b/dark: {palette.accent.500} references palette.accent.500, which no source defines');
+    });
+
+    it('a declaration that wins in no permutation is fine when it resolves in one of them', async () => {
+      const before = (await loadTokenSource(root)).set;
+      // extra.tint exists only in the fixture-b/dark override (test input), so the shadowed alias resolves only there.
+      shadowed({ $value: '{extra.tint}' });
+      editJson(OVERRIDE, (d) => {
+        d.extra = { $type: 'color', $extensions: tier('primitive'), tint: { $value: srgb(0.5, 0.5, 0.5) } };
+      });
+      const { set } = await loadTokenSource(root);
+      expect(set.permutations.map((p) => p.tokens.get('color.text.default')!.aliasOf)).toEqual([
+        'palette.neutral.950',
+        'palette.neutral.50',
+        'palette.neutral.950',
+        'palette.neutral.50',
+      ]);
+      expect(set.permutations[0]!.tokens).toEqual(before.permutations[0]!.tokens);
+    });
+
+    it('a declaration replaced only in some permutations is resolved only where it wins', async () => {
+      // Test inputs: fixture-b has no palette.accent.500, and an override supplies a literal in each fixture-b
+      // permutation, so the appearances' {palette.accent.500} aliases lose there and win only in fixture-a.
+      editJson(BRAND_B, (d) => {
+        delete d.palette.accent;
+      });
+      editJson(RESOLVER_PATH, (d) => {
+        d.modifiers['brand-appearance'].contexts['fixture-b.light'] = [{ $ref: 'overrides/fixture-b.light.tokens.json' }];
+      });
+      fs.writeFileSync(
+        path.join(root, 'tokens/overrides/fixture-b.light.tokens.json'),
+        `${JSON.stringify(
+          {
+            $description: 'Test input for izzy-ds tests. Not a real brand.',
+            color: { $type: 'color', $extensions: tier('semantic'), action: { primary: { $value: srgb(0.6, 0, 0) } } },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      const { set } = await loadTokenSource(root);
+      expect(componentsOf(tokenIn(set, 'fixture-b', 'light', 'color.action.primary'))).toEqual([0.6, 0, 0]);
+      expect(componentsOf(tokenIn(set, 'fixture-b', 'dark', 'color.action.primary'))).toEqual([0.4, 0, 0]);
+      expect(tokenIn(set, 'fixture-a', 'dark', 'color.action.primary').aliasOf).toBe('palette.accent.500');
+    });
+
+    it('a structural fault is an error in a declaration that loses somewhere', async () => {
+      // The dark appearance's alias loses in fixture-b/dark but wins in fixture-a/dark, where it is checked.
+      editJson(DARK, (d) => {
+        d.color.action.primary = { $value: '{palette..accent}' };
+      });
+      const e = await failure();
+      expect([e.file, e.path]).toEqual([DARK, 'color.action.primary']);
+      expect(e.message).toContain('does not reference a token name');
     });
 
     it('a declaration that wins in no permutation still needs the right types and a valid value', async () => {
       shadowed({ $type: 'dimension', $value: '{palette.neutral.50}' });
       const e = await failure();
-      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', { brand: 'fixture-a', appearance: 'light' }]);
-      expect(e.message).toContain('color');
-      expect(e.message).toContain('dimension');
+      expect([e.file, e.path, e.permutation]).toEqual([SCALE, 'color.text.default', undefined]);
+      expect(e.message).toContain(`${ALL}: {palette.neutral.50} references a color token, but this token's $type is dimension`);
 
       shadowed({ $value: srgb(2, 0, 0) });
       const f = await failure();
