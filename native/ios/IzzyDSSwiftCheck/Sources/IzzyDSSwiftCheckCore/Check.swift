@@ -8,11 +8,11 @@ public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
     let rules = try Rules.load(path: request.rules)
     let registry = Set(request.registry)
     let targets = Set(request.files)
-    // `files` is normally a subset of `contextFiles`; a file outside it is still read and reported.
+    // `validate` has checked that `files` is a subset of `contextFiles`.
     var seen: Set<String> = []
-    let analysed = (request.contextFiles + request.files).filter { seen.insert($0).inserted }
-    let sources = try analysed.map { try SourceFile(root: request.root, path: $0) }
+    let sources = try request.contextFiles.filter { seen.insert($0).inserted }.map { try SourceFile(root: request.root, path: $0) }
     let names = NameTable(sources.map(\.declarations))
+    let acceptance = Acceptance(registry: registry, rules: rules, names: names)
 
     var findings: [Finding] = []
     var usage: [String: [String]] = [:]
@@ -21,15 +21,11 @@ public func runCheck(_ request: CheckRequest) throws -> CheckResponse {
         let galleryScan = scanGallery(source)
         gallery += galleryScan.entries
         guard targets.contains(source.path) else { continue }
-        let context = FileContext(
-            source: source,
-            rules: rules,
-            names: names,
-            acceptance: Acceptance(registry: registry, rules: rules, declarations: source.declarations)
-        )
+        let context = FileContext(source: source, rules: rules, names: names, acceptance: acceptance)
+        let reported = useRuleFindings(context) + declarationRuleFindings(context)
         findings += galleryScan.findings
-        findings += useRuleFindings(context)
-        findings += declarationRuleFindings(context)
+        findings += reported.map(\.finding)
+        findings += rawColorFindings(context, covered: reported.map(\.range))
         findings += stringRuleFindings(context)
         findings += suppressionFindings(source)
         usage[source.path] = registrySymbols(in: source, registry: registry)

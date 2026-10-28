@@ -8,10 +8,12 @@ enum Category: String, Decodable, CaseIterable {
 /// `rules.json` as written: the kit data that says which arguments are constrained.
 struct RuleConfig: Decodable {
     struct ArgumentRule: Decodable {
-        /// Which unlabeled argument a rule checks.
+        /// Which unlabeled arguments a rule checks. Closures are never checked.
         enum Unlabeled: String, Decodable {
-            /// The first unlabeled argument, unless it is a closure.
+            /// The first unlabeled argument.
             case first
+            /// Every unlabeled argument.
+            case all
             /// `.padding`'s length: the second unlabeled argument, or the only one unless it is an `Edge.Set`.
             case length
         }
@@ -19,9 +21,17 @@ struct RuleConfig: Decodable {
         let label: String?
         let unlabeled: Unlabeled?
         let category: Category
+        /// For an array-literal argument (`colors: […]`), check each element instead.
+        let elements: Bool?
+        /// For an array-literal argument (`stops: […]`), check each element's argument with this label.
+        let elementLabel: String?
+        /// Argument texts that select an overload outside the category (`.visible` is a `Visibility`).
+        let ignore: [String]?
     }
 
     struct Constraint: Decodable {
+        /// A `modifier` is called on a view or shape (`x.padding(…)`, or `padding(…)` on implicit `self`); a
+        /// `call` is a type, initializer or static member (`VStack(…)`, `.rect(…)`, `Animation.easeOut(…)`).
         enum Kind: String, Decodable { case modifier, call }
 
         let kind: Kind
@@ -44,15 +54,16 @@ struct ValueContext {
     let literals: Set<String>
     /// Colour arguments skip an expression rooted in a call to a non-raw capitalised type (acceptance rule 5).
     let skipsShapeRoots: Bool
+    /// Length positions accept `EdgeInsets(…)` / `.init(…)` whose every argument is accepted.
+    let acceptsInsets: Bool
 }
 
 /// `rules.json`, loaded, validated and indexed by callee name.
 struct Rules {
     let rawTypes: Set<String>
-    /// Declarations take any category's literals: the annotation's type already rules out the others.
-    let declarationContext: ValueContext
     private let literals: [Category: Set<String>]
-    private let argumentsByName: [String: [RuleConfig.ArgumentRule]]
+    private let declarationLiterals: Set<String>
+    private let argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]]
 
     init(_ config: RuleConfig) throws {
         guard config.version == 1 else {
@@ -65,19 +76,19 @@ struct Rules {
             }
             literals[category] = Set(values)
         }
-        var argumentsByName: [String: [RuleConfig.ArgumentRule]] = [:]
+        var argumentsByName: [String: [(kind: RuleConfig.Constraint.Kind, rule: RuleConfig.ArgumentRule)]] = [:]
         for constraint in config.constrained {
             for argument in constraint.arguments where (argument.label == nil) == (argument.unlabeled == nil) {
                 throw CheckError("malformed rules.json: an argument of \(constraint.names) needs exactly one of label and unlabeled")
             }
             for name in constraint.names {
                 let key = name.hasPrefix(".") ? String(name.dropFirst()) : name
-                argumentsByName[key, default: []] += constraint.arguments
+                argumentsByName[key, default: []] += constraint.arguments.map { (constraint.kind, $0) }
             }
         }
         self.rawTypes = Set(config.rawTypes)
-        self.declarationContext = ValueContext(literals: literals.values.reduce(into: Set()) { $0.formUnion($1) }, skipsShapeRoots: false)
         self.literals = literals
+        self.declarationLiterals = literals.values.reduce(into: Set()) { $0.formUnion($1) }
         self.argumentsByName = argumentsByName
     }
 
@@ -95,12 +106,19 @@ struct Rules {
         }
     }
 
-    /// The constrained arguments of a call whose callee is named `name`, if any.
-    func arguments(for name: String) -> [RuleConfig.ArgumentRule]? {
-        argumentsByName[name]
+    /// The constrained arguments of a call whose callee is named `name` and has one of `kinds`.
+    func arguments(for name: String, kinds: Set<RuleConfig.Constraint.Kind>) -> [RuleConfig.ArgumentRule] {
+        (argumentsByName[name] ?? []).filter { kinds.contains($0.kind) }.map(\.rule)
     }
 
     func context(for category: Category) -> ValueContext {
-        ValueContext(literals: literals[category] ?? [], skipsShapeRoots: category == .color)
+        ValueContext(literals: literals[category] ?? [], skipsShapeRoots: category == .color, acceptsInsets: category == .spacing)
     }
+
+    /// Declarations take any category's literals: the annotation's type already rules out the others.
+    func declarationContext(type: String?) -> ValueContext {
+        ValueContext(literals: declarationLiterals, skipsShapeRoots: false, acceptsInsets: type == nil || type == "EdgeInsets")
+    }
+
+    var colorContext: ValueContext { context(for: .color) }
 }

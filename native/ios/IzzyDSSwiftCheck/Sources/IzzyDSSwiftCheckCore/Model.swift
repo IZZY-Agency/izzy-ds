@@ -134,8 +134,13 @@ func validate(_ request: CheckRequest) throws {
     }
     guard request.root.hasPrefix("/") else { throw CheckError("malformed request: root must be an absolute path") }
     guard request.rules.hasPrefix("/") else { throw CheckError("malformed request: rules must be an absolute path") }
-    for file in request.files + request.contextFiles where file.isEmpty || file.hasPrefix("/") {
+    for file in request.files + request.contextFiles
+    where file.isEmpty || file.hasPrefix("/") || file.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
         throw CheckError("malformed request: \"\(file)\" isn't a repo-relative path")
+    }
+    let context = Set(request.contextFiles)
+    if let outside = request.files.first(where: { !context.contains($0) }) {
+        throw CheckError("malformed request: \"\(outside)\" is in files but not in contextFiles")
     }
 }
 

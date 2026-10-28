@@ -3,12 +3,12 @@ import Testing
 import IzzyDSSwiftCheckCore
 
 @Suite struct RequestTests {
-    private func requestJSON(files: [String] = ["PaddingLiteral.swift"], version: Int = 1) throws -> Data {
+    private func requestJSON(files: [String] = ["PaddingLiteral.swift"], context: [String]? = nil, version: Int = 1) throws -> Data {
         try JSONEncoder().encode(CheckRequest(
             version: version,
             root: Fixtures.dir,
             files: files,
-            contextFiles: files,
+            contextFiles: context ?? files,
             registry: Fixtures.registry,
             rules: Fixtures.rules
         ))
@@ -43,5 +43,18 @@ import IzzyDSSwiftCheckCore
         }
         #expect(error.message.hasPrefix("can't read Missing.swift"))
         #expect(!error.message.contains("\n"))
+    }
+
+    @Test(arguments: ["../PaddingLiteral.swift", "review/../PaddingLiteral.swift", "/PaddingLiteral.swift", ""])
+    func pathsOutsideTheRootAreMalformed(path: String) throws {
+        let error = try #require(throws: CheckError.self) { try runCheck(requestData: requestJSON(files: [path])) }
+        #expect(error.message == "malformed request: \"\(path)\" isn't a repo-relative path")
+    }
+
+    @Test func aFileOutsideContextFilesIsMalformed() throws {
+        let error = try #require(throws: CheckError.self) {
+            try runCheck(requestData: requestJSON(files: ["PaddingLiteral.swift"], context: ["Frame.swift"]))
+        }
+        #expect(error.message == "malformed request: \"PaddingLiteral.swift\" is in files but not in contextFiles")
     }
 }

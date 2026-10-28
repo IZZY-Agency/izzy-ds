@@ -34,23 +34,20 @@ private final class StringRuleVisitor: SyntaxVisitor {
             }
         } else if let name, accessibilityStrings.contains(name), let argument = node.firstUnlabeled?.expression {
             // A SwiftUI literal resolves to the `LocalizedStringKey` overload, so it passes. A `Text`
-            // other than `Text(verbatim:)` is checked by the Text rule where it stands.
-            let flagged: Bool
-            if let text = unwrapped(argument).as(FunctionCallExprSyntax.self), text.calleeName == "Text" {
-                flagged = isVerbatimText(text)
-            } else {
-                flagged = !isLocalized(argument)
-            }
-            if flagged { findings.append(accessibilityFinding(argument)) }
+            // argument is checked once, by the Text rule, where it stands.
+            let isText = unwrapped(argument).as(FunctionCallExprSyntax.self)?.calleeName == "Text"
+            if !isText, !isLocalized(argument) { findings.append(accessibilityFinding(argument)) }
         }
         return .visitChildren
     }
 
-    /// UIKit `x.accessibilityLabel = "…"` / `accessibilityHint = "…"`: a plain `String` property.
+    /// UIKit `x.accessibilityLabel = …` / `accessibilityHint = …` is a plain `String` property, so a
+    /// hard-coded string assigned to it (`"Close"`, `on ? "On" : "Off"`, `"Hi " + name`) bypasses the catalog.
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
-        if elements.count == 3, elements[1].is(AssignmentExprSyntax.self), elements[2].is(StringLiteralExprSyntax.self),
-           let target = assignedName(elements[0]), accessibilityStrings.contains(target) {
+        if elements.count >= 3, elements[1].is(AssignmentExprSyntax.self),
+           let target = assignedName(elements[0]), accessibilityStrings.contains(target),
+           isHardCoded(Array(elements[2...])) {
             findings.append(accessibilityFinding(node))
         }
         return .visitChildren
@@ -65,7 +62,19 @@ private final class StringRuleVisitor: SyntaxVisitor {
     /// Whether `Text(expr)` shows a localised string.
     private func isLocalized(_ expr: ExprSyntax) -> Bool {
         let expr = unwrapped(expr)
-        if expr.is(StringLiteralExprSyntax.self) { return true }
+        // A literal is a `LocalizedStringKey`, unless it is only interpolation (`"\(name)"`).
+        if let literal = expr.as(StringLiteralExprSyntax.self) {
+            var hasText = false, hasInterpolation = false
+            for segment in literal.segments {
+                switch segment {
+                case .stringSegment(let text): hasText = hasText || !text.content.text.isEmpty
+                case .expressionSegment: hasInterpolation = true
+                }
+            }
+            return hasText || !hasInterpolation
+        }
+        // `.welcomeTitle`: a String Catalog symbol Xcode generates.
+        if let member = expr.as(MemberAccessExprSyntax.self), member.base == nil { return true }
         // A ternary, `if` or `switch` of literals is a `LocalizedStringKey` too (verified in the macOS 27 SDK).
         if let branches = branchExpressions(expr) {
             return branches.allSatisfy { $0.map(isLocalized) ?? false }
@@ -84,6 +93,22 @@ private final class StringRuleVisitor: SyntaxVisitor {
         }
         return false
     }
+}
+
+/// Whether an assigned value (a sequence's operands) is a string literal, or a ternary or concatenation
+/// with one as a branch or operand. A literal passed to a call (`NSLocalizedString("x", …)`) doesn't count.
+private func isHardCoded(_ elements: [ExprSyntax]) -> Bool {
+    if elements.count == 1 {
+        let expr = unwrapped(elements[0])
+        if expr.is(StringLiteralExprSyntax.self) { return true }
+        if let sequence = expr.as(SequenceExprSyntax.self) { return isHardCoded(Array(sequence.elements)) }
+        return branchExpressions(expr)?.contains { $0.map { isHardCoded([$0]) } ?? false } ?? false
+    }
+    if let index = elements.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) {
+        let then = elements[index].cast(UnresolvedTernaryExprSyntax.self).thenExpression
+        return isHardCoded([then]) || isHardCoded(Array(elements[(index + 1)...]))
+    }
+    return elements.contains { !$0.is(BinaryOperatorExprSyntax.self) && isHardCoded([$0]) }
 }
 
 private func isVerbatimText(_ call: FunctionCallExprSyntax) -> Bool {

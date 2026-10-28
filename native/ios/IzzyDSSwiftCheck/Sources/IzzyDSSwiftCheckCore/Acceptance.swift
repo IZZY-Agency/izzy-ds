@@ -4,7 +4,8 @@ import SwiftSyntax
 struct Acceptance {
     let registry: Set<String>
     let rules: Rules
-    let declarations: FileDeclarations
+    /// Declarations across `contextFiles`, so indirection through another file is resolved.
+    let names: NameTable
 
     func accepts(_ expr: ExprSyntax, _ context: ValueContext) -> Bool {
         accepts(expr, context, resolving: [])
@@ -14,17 +15,22 @@ struct Acceptance {
     private func accepts(_ expr: ExprSyntax, _ context: ValueContext, resolving: Set<String>) -> Bool {
         let expr = unwrapped(expr)
         // 1. a registry symbol; 2. an allowed literal for the category.
-        let text = compactText(expr)
+        let text = withoutModule(compactText(expr))
         if registry.contains(text) || context.literals.contains(text) { return true }
-        // 3. an identifier or `self.x` whose every same-file declaration is accepted.
-        if let name = referencedName(expr) {
+        // 3. a name (`x`, `self.x`, `Self.x`, `Type.x`, `a.b.x`), judged by its declarations in `contextFiles`.
+        if let name = referencedName(expr, rawTypes: rules.rawTypes) {
             return resolves(name, context, resolving: resolving)
         }
         // 4. a ternary, `if` or `switch` expression whose every branch is accepted.
         if let branches = branchExpressions(expr) {
             return branches.allSatisfy { $0.map { accepts($0, context, resolving: resolving) } ?? false }
         }
-        // 5. colour arguments skip shapes and views; their inner calls are checked by their own rules.
+        // Length positions: `EdgeInsets(…)` / `.init(…)` built from accepted values.
+        if context.acceptsInsets, let call = expr.as(FunctionCallExprSyntax.self), isInsetsConstructor(call) {
+            return call.arguments.allSatisfy { accepts($0.expression, context, resolving: resolving) }
+        }
+        // 5. colour arguments skip shapes and views built by a chain of calls; their inner calls are
+        //    checked by their own rules (gradients' colours by theirs).
         if context.skipsShapeRoots, let root = rootCallName(expr), root.first?.isUppercase == true, !rules.rawTypes.contains(root) {
             return true
         }
@@ -32,13 +38,15 @@ struct Acceptance {
     }
 
     private func resolves(_ name: String, _ context: ValueContext, resolving: Set<String>) -> Bool {
-        // `$0` and friends are closure parameters; a name already being resolved is a cycle.
+        // `$0` is a closure parameter; a name already being resolved is a cycle.
         guard !name.hasPrefix("$"), !resolving.contains(name) else { return false }
+        let declarations = names.declarations(of: name)
+        // Declared nowhere in `contextFiles`: a runtime value such as a `GeometryProxy` member.
+        if declarations.isEmpty { return true }
         let path = resolving.union([name])
-        // With no same-file declaration the name comes from another file, where the declaration rule checks it.
-        return (declarations.byName[name] ?? []).allSatisfy { declaration in
+        return declarations.allSatisfy { declaration in
             switch declaration.value {
-            case .expression(let value): accepts(value, context, resolving: path)
+            case .expressions(let values): values.allSatisfy { accepts($0, context, resolving: path) }
             case .parameter, .unknown: false
             }
         }
@@ -109,35 +117,58 @@ func unwrapped(_ expr: ExprSyntax) -> ExprSyntax {
     }
 }
 
-/// The name an identifier or `self.x` refers to.
-func referencedName(_ expr: ExprSyntax) -> String? {
-    if let ref = expr.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil, ref.baseName.tokenKind != .keyword(.self) {
-        return bareName(ref.baseName.text)
+/// The names of a pure name chain (`a`, `a.b.c`, `self.x`, `SwiftUI.Color.red`), or nil for anything
+/// with a call, subscript or implicit member in it.
+func nameChain(_ expr: ExprSyntax) -> [String]? {
+    if let ref = expr.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil {
+        return [bareName(ref.baseName.text)]
     }
-    if let member = expr.as(MemberAccessExprSyntax.self),
-       let base = member.base?.as(DeclReferenceExprSyntax.self), base.baseName.tokenKind == .keyword(.self),
-       member.declName.argumentNames == nil {
-        return bareName(member.declName.baseName.text)
-    }
-    return nil
+    guard let member = expr.as(MemberAccessExprSyntax.self), member.declName.argumentNames == nil,
+          let base = member.base, let chain = nameChain(base) else { return nil }
+    return chain + [bareName(member.declName.baseName.text)]
 }
 
-/// The name of the type whose initializer call roots a call/member chain, e.g. `RoundedRectangle`
-/// for `RoundedRectangle(cornerRadius: r).fill(c)`. Nil when the chain isn't rooted in a call.
+/// The name a name chain resolves by: its final name. Chains rooted in a raw type (`Color.red`) or the
+/// generated `DS` namespace aren't names; only the registry and the allowed literals accept them.
+func referencedName(_ expr: ExprSyntax, rawTypes: Set<String>) -> String? {
+    guard var chain = nameChain(expr) else { return nil }
+    if chain.count > 1, frameworkModules.contains(chain[0]) { chain.removeFirst() }
+    guard let first = chain.first, let last = chain.last else { return nil }
+    if chain.count == 1 { return ["self", "Self"].contains(first) ? nil : last }
+    return rawTypes.contains(first) || first == "DS" ? nil : last
+}
+
+/// The type a call constructs: `X` for `X(…)`, `SwiftUI.X(…)` and `X.init(…)`. Nil for other calls.
+func constructedType(_ call: FunctionCallExprSyntax) -> String? {
+    let callee = withoutGenerics(call.calledExpression)
+    if let ref = callee.as(DeclReferenceExprSyntax.self) { return ref.baseName.text }
+    guard let member = callee.as(MemberAccessExprSyntax.self), let base = member.base,
+          let chain = nameChain(base) else { return nil }
+    let name = member.declName.baseName.text
+    if name == "init" { return withoutModule(chain.joined(separator: ".")) }
+    return chain.count == 1 && frameworkModules.contains(chain[0]) ? name : nil
+}
+
+/// `EdgeInsets(…)`, `EdgeInsets.init(…)` or, in a length position, `.init(…)`.
+func isInsetsConstructor(_ call: FunctionCallExprSyntax) -> Bool {
+    if constructedType(call) == "EdgeInsets" { return true }
+    guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
+    return member.base == nil && member.declName.baseName.text == "init"
+}
+
+/// The type whose initializer roots a chain made only of calls, e.g. `RoundedRectangle` for
+/// `RoundedRectangle(cornerRadius: r).fill(c)`. Nil when a property read (`Palette().accent`) or
+/// anything but a call sits in the chain.
 func rootCallName(_ expr: ExprSyntax) -> String? {
     var current = expr
-    while true {
-        if let call = current.as(FunctionCallExprSyntax.self) {
-            let callee = withoutGenerics(call.calledExpression)
-            if let ref = callee.as(DeclReferenceExprSyntax.self) { return ref.baseName.text }
-            guard let base = callee.as(MemberAccessExprSyntax.self)?.base else { return nil }
-            current = base
-        } else if let base = current.as(MemberAccessExprSyntax.self)?.base {
-            current = base
-        } else {
+    while let call = current.as(FunctionCallExprSyntax.self) {
+        if let type = constructedType(call) { return type }
+        guard let member = withoutGenerics(call.calledExpression).as(MemberAccessExprSyntax.self), let base = member.base else {
             return nil
         }
+        current = base
     }
+    return nil
 }
 
 private func withoutGenerics(_ expr: ExprSyntax) -> ExprSyntax {
@@ -150,6 +181,15 @@ extension FunctionCallExprSyntax {
         let callee = withoutGenerics(calledExpression)
         if let ref = callee.as(DeclReferenceExprSyntax.self) { return ref.baseName.text }
         return callee.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+    }
+
+    /// Which `rules.json` kinds the callee can be: a bare name can be either (`padding(…)` on implicit
+    /// `self`, `VStack(…)`); a member of a type or an implicit member is a call; a member of a value is a modifier.
+    var calleeKinds: Set<RuleConfig.Constraint.Kind> {
+        guard let member = withoutGenerics(calledExpression).as(MemberAccessExprSyntax.self) else { return [.modifier, .call] }
+        guard let base = member.base else { return [.call] }
+        let isType = nameChain(base).map { chain in chain.last?.first?.isUppercase == true && chain.last != "Self" } ?? false
+        return isType ? [.call] : [.modifier]
     }
 
     /// The first argument without a label.

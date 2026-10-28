@@ -1,16 +1,19 @@
 import SwiftSyntax
 
 /// `ios/raw-declaration`: a `let`/`var` at any scope that holds a raw constrained value (spec §5.2
-/// declaration rule). This is what catches indirection across files.
-func declarationRuleFindings(_ context: FileContext) -> [Finding] {
+/// declaration rule). This is what catches indirection at the declaration site.
+func declarationRuleFindings(_ context: FileContext) -> [CoveredFinding] {
     let visitor = DeclarationRuleVisitor(context)
     visitor.walk(context.source.tree)
     return visitor.findings
 }
 
+/// Types whose static members are raw values: `Color.red`, `Font.title`. (`CGFloat.pi` isn't a design value.)
+private let rawStaticMemberTypes: Set<String> = ["Color", "UIColor", "Font", "UIFont"]
+
 private final class DeclarationRuleVisitor: SyntaxVisitor {
     let context: FileContext
-    var findings: [Finding] = []
+    var findings: [CoveredFinding] = []
 
     init(_ context: FileContext) {
         self.context = context
@@ -18,53 +21,55 @@ private final class DeclarationRuleVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
-        guard let value = node.initializer?.value else { return .visitChildren }
         let raw: Bool
-        if let type = node.typeAnnotation?.type {
-            raw = context.rules.rawTypes.contains(annotationName(type)) && !accepts(value)
+        if let type = node.typeAnnotation.map({ annotationName($0.type) }) {
+            // Annotated: its initializer, or its getter's every result, must be accepted.
+            let valueContext = context.rules.declarationContext(type: type)
+            raw = context.rules.rawTypes.contains(type)
+                && (bindingValues(node) ?? []).contains { !context.acceptance.accepts($0, valueContext) }
         } else {
-            raw = isRawConstructor(value)
+            raw = node.initializer.map { isRawRooted($0.value) } ?? false
         }
         if raw {
             // In `let a: CGFloat = 1, b = …` each binding is its own snippet, without the comma.
             let snippet = node.with(\.trailingComma, nil).trimmedDescription
-            findings.append(context.source.finding("ios/raw-declaration", at: node, snippet: snippet) { snippet in
+            let finding = context.source.finding("ios/raw-declaration", at: node, snippet: snippet) { snippet in
                 "\"\(snippet)\" declares a raw constrained value; initialise it from a Color.ds / Font.ds / DS symbol (spec §5.2)"
-            })
+            }
+            findings.append((finding, range(of: node)))
         }
         return .visitChildren
     }
 
-    private func accepts(_ expr: ExprSyntax) -> Bool {
-        context.acceptance.accepts(expr, context.rules.declarationContext)
-    }
-
-    /// `Color(`, `UIColor(` or `EdgeInsets(` with any non-accepted argument, `Font.system(size:` or
-    /// `Font.custom(` with a size, or `CGFloat(<number literal>)`.
-    private func isRawConstructor(_ value: ExprSyntax) -> Bool {
-        guard let call = unwrapped(value).as(FunctionCallExprSyntax.self) else { return false }
-        let callee = call.calledExpression
-        let typeName: String?
-        if let ref = callee.as(DeclReferenceExprSyntax.self) {
-            typeName = ref.baseName.text
-        } else if let member = callee.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init",
-                  let base = member.base?.as(DeclReferenceExprSyntax.self) {
-            typeName = base.baseName.text
-        } else {
-            typeName = nil
+    /// Whether an unannotated value is, or is a chain or operation rooted in, a raw value:
+    /// `Color(…)`/`UIColor(…)`/`Font(…)`/`UIFont(…)`/`EdgeInsets(…)` with a non-accepted argument,
+    /// `CGFloat(<number literal>)`, or a static colour or font member (`Color.red`, `Font.system(size: 13)`).
+    private func isRawRooted(_ value: ExprSyntax) -> Bool {
+        let expr = unwrapped(value)
+        if let branches = branchExpressions(expr) {
+            return branches.contains { $0.map(isRawRooted) ?? false }
         }
-        switch typeName {
-        case "Color"?, "UIColor"?, "EdgeInsets"?:
-            return call.arguments.contains { !accepts($0.expression) }
-        case "CGFloat"?:
-            return call.arguments.count == 1 && call.arguments.first.map { isNumberLiteral($0.expression) } == true
-        default:
-            break
+        if let sequence = expr.as(SequenceExprSyntax.self) {
+            return sequence.elements.contains(where: isRawRooted)
         }
-        guard let member = callee.as(MemberAccessExprSyntax.self),
-              ["system", "custom"].contains(member.declName.baseName.text),
-              member.base.map({ compactText($0) == "Font" }) ?? true else { return false }
-        return call.arguments.contains { ["size", "fixedSize"].contains($0.label?.text) }
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            if let type = constructedType(call), context.rules.rawTypes.contains(type) {
+                if type == "CGFloat" {
+                    return call.arguments.count == 1 && call.arguments.first.map { isNumberLiteral($0.expression) } == true
+                }
+                let valueContext = context.rules.declarationContext(type: type)
+                return call.arguments.contains { !context.acceptance.accepts($0.expression, valueContext) }
+            }
+            guard let member = call.calledExpression.as(MemberAccessExprSyntax.self) else { return false }
+            return isRawRooted(ExprSyntax(member))
+        }
+        if let member = expr.as(MemberAccessExprSyntax.self) {
+            if let text = rawStaticMember(member, of: rawStaticMemberTypes) {
+                return !context.rules.declarationContext(type: nil).literals.contains(text)
+            }
+            return member.base.map(isRawRooted) ?? false
+        }
+        return false
     }
 }
 

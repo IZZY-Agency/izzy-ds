@@ -2,8 +2,11 @@
   "version": 1,
   "rawTypes": ["Color", "UIColor", "CGFloat", "Font", "UIFont", "EdgeInsets"],
   "allowedLiterals": {
-    "size": ["nil", ".infinity", "CGFloat.infinity"],
-    "color": [".clear", "Color.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar"]
+    "spacing": ["0", ".zero"],
+    "size": ["nil", ".infinity", "CGFloat.infinity", "0", ".zero"],
+    "radius": ["0", ".zero"],
+    "color": [".clear", "Color.clear", ".ultraThinMaterial", ".thinMaterial", ".regularMaterial", ".thickMaterial", ".ultraThickMaterial", ".bar", ".primary", ".secondary", ".tertiary", ".quaternary", ".quinary"],
+    "shadow": [".clear", "Color.clear"]
   },
   "constrained": [
     { "kind": "modifier", "names": ["padding"], "arguments": [
@@ -27,8 +30,14 @@
     { "kind": "modifier", "names": ["font"], "arguments": [
       { "unlabeled": "first", "category": "typography" }
     ] },
-    { "kind": "modifier", "names": ["foregroundStyle", "foregroundColor", "background", "tint", "fill", "listRowBackground", "toolbarBackground"], "arguments": [
+    { "kind": "modifier", "names": ["foregroundStyle"], "arguments": [
+      { "unlabeled": "all", "category": "color" }
+    ] },
+    { "kind": "modifier", "names": ["foregroundColor", "background", "tint", "fill", "listRowBackground", "overlay"], "arguments": [
       { "unlabeled": "first", "category": "color" }
+    ] },
+    { "kind": "modifier", "names": ["toolbarBackground"], "arguments": [
+      { "unlabeled": "first", "category": "color", "ignore": [".visible", ".hidden", ".automatic", "Visibility.visible", "Visibility.hidden", "Visibility.automatic"] }
     ] },
     { "kind": "modifier", "names": ["border", "stroke"], "arguments": [
       { "unlabeled": "first", "category": "color" },
@@ -60,8 +69,23 @@
     { "kind": "call", "names": ["RoundedRectangle", ".rect"], "arguments": [
       { "label": "cornerRadius", "category": "radius" }
     ] },
+    { "kind": "call", "names": ["StrokeStyle"], "arguments": [
+      { "label": "lineWidth", "category": "size" }
+    ] },
+    { "kind": "call", "names": [".fixed", ".flexible", ".adaptive"], "arguments": [
+      { "unlabeled": "first", "category": "size" },
+      { "label": "minimum", "category": "size" },
+      { "label": "maximum", "category": "size" }
+    ] },
     { "kind": "call", "names": ["easeIn", "easeOut", "easeInOut", "linear", "spring", "bouncy", "smooth", "snappy"], "arguments": [
       { "label": "duration", "category": "motion" }
+    ] },
+    { "kind": "call", "names": ["spring"], "arguments": [
+      { "label": "response", "category": "motion" }
+    ] },
+    { "kind": "call", "names": ["LinearGradient", "RadialGradient", "AngularGradient", "EllipticalGradient", "MeshGradient", "Gradient"], "arguments": [
+      { "label": "colors", "category": "color", "elements": true },
+      { "label": "stops", "category": "color", "elementLabel": "color" }
     ] }
   ]
 }
