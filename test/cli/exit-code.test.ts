@@ -13,7 +13,8 @@ const run = (...args: string[]) =>
 
 describe('cli exit codes', () => {
   beforeAll(async () => {
-    await build({ config: CONFIG });
+    // Only the CLI config: a full build cleans dist/web while other test files load the stylelint plugin from it.
+    await build({ config: CONFIG, filter: 'cli' });
   }, 60_000);
 
   it('exits 2 with one readable line on an unknown option', () => {

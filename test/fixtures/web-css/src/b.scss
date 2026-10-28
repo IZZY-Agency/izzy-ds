@@ -1,0 +1,8 @@
+// Test input for test/adapters/web/stylelint-run.test.ts (Plan 4 Task 4); not real project code.
+.card {
+  color: var(--fx-color-text-default);
+  // note: a registry token gives no finding; --gap below is not a token
+  .body {
+    padding: var(--gap);
+  }
+}

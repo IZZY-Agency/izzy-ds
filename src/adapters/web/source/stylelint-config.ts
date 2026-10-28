@@ -1,0 +1,105 @@
+// The kit's stylelint config (Plan 4 Task 4, spec §7.2): raw values, hex colours, units, flow-relative layout and the
+// izzy-ds registry rules. Shared by the runner and the editor config; it names the plugins by path and never loads
+// stylelint itself.
+import path from 'node:path';
+import type stylelint from 'stylelint';
+import type { Registry } from '../../../core/registry.js';
+import { resolveFromProject, ToolMissingError } from '../tools.js';
+import { ALLOWED, groupPropertyPatterns, STRICT_VALUE_PROPERTIES } from './constrained.js';
+import { RULES } from './stylelint-rules.js';
+
+export type StylelintConfig = stylelint.Config;
+
+// The project package that parses each style file kind; plain CSS uses postcss itself.
+export const SYNTAX_PACKAGES = { html: 'postcss-html', scss: 'postcss-scss', less: 'postcss-less' } as const;
+export type SyntaxKind = keyof typeof SYNTAX_PACKAGES;
+const MARKUP = new Set(['.astro', '.vue', '.svelte', '.html']);
+
+/** Which syntax parses a source file: 'css', a project syntax package, or null when it holds no stylesheet. */
+export function syntaxKindOf(file: string): 'css' | SyntaxKind | null {
+  const ext = path.posix.extname(file).toLowerCase();
+  if (ext === '.css') return 'css';
+  if (ext === '.scss') return 'scss';
+  if (ext === '.less') return 'less';
+  return MARKUP.has(ext) ? 'html' : null;
+}
+
+export type Syntaxes = Record<SyntaxKind, string | null>;
+
+export interface KitStylelintInput {
+  strictValuePlugin: string; // absolute paths
+  izzyPlugin: string;
+  syntaxes: Syntaxes; // null: not installed, no override
+  registry: Registry;
+  tailwind: Record<string, string>;
+  feeds: string[];
+  generated: string[];
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+const unique = (xs: readonly string[]) => [...new Set(xs)];
+const DIMENSION = /^[-+]?(?:\d+|\d*\.\d+)[a-z%]+$/i;
+
+// What declaration-strict-value lets through besides var() and functions: every group's allowed keywords and numbers
+// in its allowed units (a size may be 50%), case-insensitively. The registry rule judges each group exactly.
+const KEYWORDS = unique(Object.values(ALLOWED).flatMap((g) => g.keywords));
+const UNITS = unique(Object.values(ALLOWED).flatMap((g) => g.units));
+const IGNORE_VALUES = [
+  `/^(?:${KEYWORDS.map(escape).join('|')})$/i`,
+  `/^[-+]?(?:\\d+|\\d*\\.\\d+)(?:${UNITS.map(escape).join('|')})$/i`,
+];
+
+// Units each group's properties may use. A group whose allowed keywords carry a unit (motion's `0s`) is left to the
+// registry rule, because this rule would reject the keyword.
+function unitAllowedList(): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [group, pattern] of groupPropertyPatterns()) {
+    if (ALLOWED[group].keywords.some((k) => DIMENSION.test(k))) continue;
+    out[pattern] = [...ALLOWED[group].units];
+  }
+  return out;
+}
+
+// Each kind's files: the basename form matches a file outside stylelint's cwd, which `**/` (absolutised) would not.
+const FILES: Record<SyntaxKind, string[]> = {
+  html: ['*.{astro,vue,svelte,html}', '**/*.{astro,vue,svelte,html}'],
+  scss: ['*.scss', '**/*.scss'],
+  less: ['*.less', '**/*.less'],
+};
+
+export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
+  const izzy = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, generated: input.generated };
+  const overrides: NonNullable<StylelintConfig['overrides']> = [];
+  for (const kind of ['html', 'scss', 'less'] as const) {
+    const syntax = input.syntaxes[kind];
+    if (syntax !== null) overrides.push({ files: FILES[kind], customSyntax: syntax });
+  }
+  return {
+    plugins: [input.strictValuePlugin, input.izzyPlugin],
+    rules: {
+      'scale-unlimited/declaration-strict-value': [STRICT_VALUE_PROPERTIES, { ignoreValues: IGNORE_VALUES, ignoreFunctions: true }],
+      'color-no-hex': true,
+      'declaration-property-unit-allowed-list': unitAllowedList(),
+      'property-layout-mappings': 'flow-relative',
+      'unit-layout-mappings': 'flow-relative',
+      'value-keyword-layout-mappings': 'flow-relative',
+      [RULES.use]: [true, izzy],
+      [RULES.declaration]: [true, izzy],
+      [RULES.redeclare]: [true, izzy],
+    },
+    overrides,
+  };
+}
+
+/** The absolute path of each syntax package the project has installed under `dir`, else null. */
+export function projectSyntaxes(dir: string): Syntaxes {
+  const find = (spec: string): string | null => {
+    try {
+      return resolveFromProject(dir, spec);
+    } catch (err) {
+      if (err instanceof ToolMissingError) return null;
+      throw err;
+    }
+  };
+  return { html: find(SYNTAX_PACKAGES.html), scss: find(SYNTAX_PACKAGES.scss), less: find(SYNTAX_PACKAGES.less) };
+}

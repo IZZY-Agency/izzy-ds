@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "role": "home",
+  "prefix": "fx",
+  "sourceLocale": "en",
+  "locales": ["en"],
+  "a11yLevel": "AA",
+  "core": { "level": "strict" },
+  "platforms": {
+    "web": {
+      "level": "strict",
+      "source": ["src/**/*"],
+      "generated": ["dist/**"]
+    }
+  },
+  "outputs": ["web"],
+  "packageDir": "."
+}

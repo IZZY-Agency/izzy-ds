@@ -33,6 +33,14 @@ export function groupOf(property: string): Group | null {
   return null;
 }
 
+/**
+ * Each group's properties as a stylelint `/regex/i` string (vendor prefixes allowed), in groupOf's match order: the
+ * same properties groupOf assigns to the group, for rule options keyed by property.
+ */
+export function groupPropertyPatterns(): [Group, string][] {
+  return GROUP_PATTERNS.map(([group, re]) => [group, `/^(-(webkit|moz|ms|o)-)?(?:${re.source.slice(1, -1)})$/i`]);
+}
+
 // Shorthands that carry a colour part and a width part: both are constrained.
 const COLOR_AND_WIDTH = new RegExp(`^(border(-${SIDES})?|outline)$`);
 

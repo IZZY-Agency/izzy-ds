@@ -4,18 +4,14 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Declaration, Root } from 'postcss';
 import stylelint from 'stylelint';
-import { packageRoot } from '../../../core/package-root.js';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import { groupsOf } from './constrained.js';
+import { RULES } from './stylelint-rules.js';
 import { checkCustomProperty, checkUse, type ValueScope, type Violation } from './value-check.js';
 
-const { createPlugin, utils: { report, ruleMessages, validateOptions } } = stylelint;
+export { pluginPath, RULES } from './stylelint-rules.js';
 
-export const RULES = {
-  use: 'izzy-ds/registry-only',
-  declaration: 'izzy-ds/no-raw-custom-property',
-  redeclare: 'izzy-ds/no-token-redeclare',
-} as const;
+const { createPlugin, utils: { report, ruleMessages, validateOptions } } = stylelint;
 
 export interface PluginOptions {
   registry?: Registry;
@@ -23,11 +19,6 @@ export interface PluginOptions {
   tailwind?: Record<string, string>; // Tailwind theme variable -> registry token name
   feeds?: string[];
   generated?: string[]; // globs, repo-relative to process.cwd(): generated files are exempt
-}
-
-/** The built plugin file stylelint loads with import() (it can't load src/*.ts). */
-export function pluginPath(): string {
-  return path.join(packageRoot(), 'dist/web/stylelint-plugin.js');
 }
 
 // An option set to undefined counts as absent.
