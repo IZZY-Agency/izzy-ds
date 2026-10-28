@@ -124,6 +124,16 @@ describe('parseConfig', () => {
     expect(fieldOf(() => parseConfig(consumer({ url })))).toBe('home.url');
   });
 
+  // An IPv6 literal host has '::' after the first '/'; 2001:db8::/32 is the IPv6 documentation range.
+  it.each(['https://[::1]/repo.git', 'https://[2001:db8::1]:8443/home.git'])('accepts an https home.url with an IPv6 host: %s', (url) => {
+    expect(parseConfig(consumer({ url })).home!.url).toBe(url);
+  });
+
+  // git transport-helper syntax '<transport>::<address>': '::' before any '/'
+  it.each(['ext::sh -c touch% /tmp/x', 'fd::17', '::foo'])('rejects git transport-helper syntax in home.url: %s', (url) => {
+    expect(fieldOf(() => parseConfig(consumer({ url })))).toBe('home.url');
+  });
+
   it.each(['izzy-ds-home@1.2.0', 'main', 'release/1.x'])('accepts home.ref %s', (ref) => {
     expect(parseConfig(consumer({ ref })).home!.ref).toBe(ref);
   });

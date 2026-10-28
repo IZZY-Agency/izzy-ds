@@ -98,7 +98,11 @@ const platformConfig = z.strictObject({
 });
 
 function isHomeUrl(u: string): boolean {
-  if (u === '' || u.startsWith('-') || u.includes('::')) return false; // '::' = git transport helpers (ext::, fd::)
+  if (u === '' || u.startsWith('-')) return false;
+  // git transport-helper syntax `<transport>::<address>` (ext::, fd::) has '::' before any '/'. A '::' after one,
+  // as in an https URL's IPv6 host (https://[::1]/x.git), is not that syntax.
+  const helper = u.indexOf('::');
+  if (helper !== -1 && (u.indexOf('/') === -1 || helper < u.indexOf('/'))) return false;
   if (u.startsWith('https://')) return true;
   if (u.includes('://')) return false;
   const colon = u.indexOf(':');
