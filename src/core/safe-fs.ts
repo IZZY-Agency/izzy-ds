@@ -1,10 +1,18 @@
 // Contained, atomic file access (spec §9.6). This is the only module in src/ that may use a node:fs write API
 // (test/repo/hygiene.test.ts): every write, read and delete the kit makes in a repo resolves through here to a
-// real path inside the root. `rel` is `/`-separated; `..`, `\`, absolute paths and symlinks that point outside are
-// refused, and a write or delete never goes through a symlink.
+// real path inside the root. `rel` is `/`-separated; `..`, `\`, empty segments, absolute paths and symlinks that
+// point outside are refused, and a write or delete never goes through a symlink.
+//
+// Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
+// values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
+// it is inside the root first. Out of scope: a concurrent process running as the same user that swaps a parent
+// directory between a check and its use. Such a process already has the user's privileges. Node has no `*at()` or
+// directory-fd APIs, so the re-checks below (after `mkdir`, before `rename`/`unlink`, `O_NOFOLLOW` on reads) only
+// narrow that window, on a best-effort basis; they cannot close it.
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync, type Stats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 
 export class UnsafePathError extends Error {
@@ -36,14 +44,16 @@ async function lstatOrNull(p: string): Promise<Stats | null> {
 }
 
 // `rel` against the real root, lexically, before touching the disk. `rel` is `/`-separated on every host. Refused:
-// NUL, absolute paths (POSIX or Windows), a drive prefix, any `\`, and any `..` segment, even one that stays
-// inside: `..` would be collapsed here before symlinks resolve, so the kit could act on a different file than the OS.
+// NUL, absolute paths (POSIX or Windows), a drive prefix, any `\`, an empty segment (a trailing or doubled `/`,
+// or `''` itself: `a/` would otherwise name `a`), and any `..` segment, even one that stays inside: `..` would be
+// collapsed here before symlinks resolve, so the kit could act on a different file than the OS.
 async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: string; target: string }> {
   if (typeof rel !== 'string' || rel.includes('\0')) throw new UnsafePathError(String(rel), `${q(String(rel))} is not a valid path`);
   if (path.isAbsolute(rel) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))
     throw new UnsafePathError(rel, `${q(rel)} is absolute; expected a path relative to the root`);
   if (/^[A-Za-z]:/.test(rel)) throw new UnsafePathError(rel, `${q(rel)} has a drive prefix; expected a path relative to the root`);
   if (rel.includes('\\')) throw new UnsafePathError(rel, `${q(rel)} contains '\\'; expected '/' separators`);
+  if (rel.split('/').includes('')) throw new UnsafePathError(rel, `${q(rel)} has an empty segment (a trailing or doubled '/', or nothing at all)`);
   if (rel.split('/').includes('..')) throw new UnsafePathError(rel, `${q(rel)} has a '..' segment`);
   const realRoot = await fsp.realpath(root);
   const target = path.resolve(realRoot, rel);
@@ -97,7 +107,8 @@ async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
   if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
 }
 
-export async function readTextSafe(root: string, rel: string): Promise<string> {
+// The one read path: `rel` resolved inside the root, then opened read-only and no-follow, and handed to `read`.
+async function readContained<T>(root: string, rel: string, read: (fh: FileHandle) => Promise<T>): Promise<T> {
   const abs = await resolveInside(root, rel);
   // `abs` is fully resolved. O_NOFOLLOW refuses it (ELOOP) if its last component was swapped for a symlink since
   // then (the flag doesn't exist on Windows).
@@ -105,10 +116,19 @@ export async function readTextSafe(root: string, rel: string): Promise<string> {
     throw codeOf(err) === 'ELOOP' ? new UnsafePathError(rel, `${q(rel)} turned into a symlink while being read`) : err;
   });
   try {
-    return await fh.readFile({ encoding: 'utf8' });
+    return await read(fh);
   } finally {
     await fh.close();
   }
+}
+
+export async function readTextSafe(root: string, rel: string): Promise<string> {
+  return readContained(root, rel, (fh) => fh.readFile({ encoding: 'utf8' }));
+}
+
+/** The file's raw bytes, never decoded: what a digest hashes. */
+export async function readBytesSafe(root: string, rel: string): Promise<Uint8Array> {
+  return readContained(root, rel, (fh) => fh.readFile());
 }
 
 export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void> {
@@ -119,7 +139,8 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
   if (existing?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
   // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly.
   const mode = existing?.isFile() ? existing.mode & 0o777 : 0o666;
-  const tmp = `${dest}.izzy-tmp-${randomBytes(8).toString('hex')}`;
+  // Named apart from `dest`, so a long destination name can't push it over the file-name length limit.
+  const tmp = path.join(dir, `.izzy-tmp-${randomBytes(8).toString('hex')}`);
   const fh = await fsp.open(tmp, 'wx', mode); // O_EXCL: never opens an existing file or a planted symlink
   try {
     try {
@@ -133,7 +154,7 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
     await fsp.rename(tmp, dest); // replaces the entry itself; never follows a symlink at `dest`
   } catch (err) {
     // Every failure or refusal after the temp file exists lands here. Its removal is best effort, by path: if the
-    // directory was moved after the temp file opened, the path may no longer reach it, and a `*.izzy-tmp-*` file
+    // directory was moved after the temp file opened, the path may no longer reach it, and a `.izzy-tmp-*` file
     // stays behind in the moved directory. Accepted: it stays inside the root (unless the directory itself was
     // moved out of it) and holds nothing but the data this write was given.
     await fsp.unlink(tmp).catch(() => undefined);

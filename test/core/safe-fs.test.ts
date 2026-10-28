@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   UnsafePathError,
   isRepoPath,
+  readBytesSafe,
   readTextSafe,
   removeFileSafe,
   resolveInside,
@@ -74,11 +75,13 @@ const swapForSymlink = (outside: string) => {
 };
 
 describe('containment', () => {
-  // Windows forms are refused on every host; any `..` segment is refused, even one that stays inside root.
-  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x', 'a/../b', '..', 'C:\\Windows\\x', 'C:a', '..\\..\\x', 'a\\b']) {
+  // Windows forms are refused on every host; any `..` segment is refused, even one that stays inside root; so is
+  // an empty segment (a trailing or doubled '/'), which would otherwise name a different entry ('a/' -> 'a').
+  for (const rel of ['../outside.txt', '/etc/hosts', 'a/../../x', 'a/../b', '..', 'C:\\Windows\\x', 'C:a', '..\\..\\x', 'a\\b', 'a/', 'a//b', 'a/b/']) {
     it(`rejects '${rel}'`, async () => {
       await expectUnsafe(resolveInside(root, rel), rel);
       await expectUnsafe(readTextSafe(root, rel), rel);
+      await expectUnsafe(readBytesSafe(root, rel), rel);
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
       await expectUnsafe(removeFileSafe(root, rel), rel);
       expect(fs.readdirSync(tmp)).toEqual(['root']);
@@ -110,6 +113,7 @@ describe('containment', () => {
     for (const rel of ['out/keep.txt', 'out/new.txt', 'out/sub/new.txt']) {
       await expectUnsafe(resolveInside(root, rel), rel);
       await expectUnsafe(readTextSafe(root, rel), rel);
+      await expectUnsafe(readBytesSafe(root, rel), rel);
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
       await expectUnsafe(removeFileSafe(root, rel), rel);
     }
@@ -132,6 +136,7 @@ describe('containment', () => {
     for (const rel of ['l1', 'l1/x.txt']) {
       await expectUnsafe(resolveInside(root, rel), rel);
       await expectUnsafe(readTextSafe(root, rel), rel);
+      await expectUnsafe(readBytesSafe(root, rel), rel);
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
       await expectUnsafe(removeFileSafe(root, rel), rel);
     }
@@ -276,12 +281,34 @@ describe('writeFileSafe', () => {
     expect(read(root, 'sub-moved', left[0]!)).toBe('x');
   });
 
+  it("refuses 'a/' and 'a//b' instead of writing 'a' or 'a/b'", async () => {
+    await expectUnsafe(writeFileSafe(root, 'a/', 'x'), 'a/');
+    await expectUnsafe(writeFileSafe(root, 'a//b', 'x'), 'a//b');
+    expect(fs.readdirSync(root)).toEqual([]);
+    fs.writeFileSync(path.join(root, 'a'), 'kept');
+    await expectUnsafe(removeFileSafe(root, 'a/'), 'a/');
+    expect(read(root, 'a')).toBe('kept');
+  });
+
+  it('writes a file whose name is 255 bytes, the usual limit, with the temp file named apart from it', async () => {
+    const name = 'n'.repeat(255); // test input: the longest name APFS and ext4 allow
+    const tmpOpens: string[] = [];
+    await withRace({ open: (p) => { if (isTmp(p)) tmpOpens.push(p); } }, async () => {
+      await writeFileSafe(root, `d/${name}`, 'long');
+    });
+    expect(read(root, 'd', name)).toBe('long');
+    expect(tmpOpens).toHaveLength(1);
+    expect(path.dirname(tmpOpens[0]!)).toBe(fs.realpathSync.native(path.join(root, 'd')));
+    expect(path.basename(tmpOpens[0]!)).toMatch(/^\.izzy-tmp-[0-9a-f]{16}$/);
+    expect(fs.readdirSync(path.join(root, 'd'))).toEqual([name]);
+  });
+
   it('refuses to write or remove the root itself', async () => {
     for (const rel of ['.', '']) {
       await expectUnsafe(writeFileSafe(root, rel, 'x'), rel);
       await expectUnsafe(removeFileSafe(root, rel), rel);
     }
-    expect(fs.readdirSync(tmp)).toEqual(['root']); // no `root.izzy-tmp-*` next to it
+    expect(fs.readdirSync(tmp)).toEqual(['root']); // no `.izzy-tmp-*` file next to it
   });
 });
 
@@ -322,6 +349,54 @@ describe('readTextSafe', () => {
 
   it("rejects a missing file with code 'ENOENT'", async () => {
     const err = await readTextSafe(root, 'missing/f.txt').then(() => undefined, (e: unknown) => e);
+    expect(err).not.toBeInstanceOf(UnsafePathError);
+    expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+  });
+});
+
+describe('readBytesSafe', () => {
+  // test input: bytes that are not valid UTF-8, which a text read would replace with U+FFFD
+  const BYTES = [0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x0a];
+
+  it('reads the bytes of a file inside root as they are', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'd', 'f.bin'), new Uint8Array(BYTES));
+    const got = await readBytesSafe(root, 'd/f.bin');
+    expect(got).toBeInstanceOf(Uint8Array);
+    expect([...got]).toEqual(BYTES);
+    expect(await readTextSafe(root, 'd/f.bin')).toContain('\uFFFD'); // a text read decodes them lossily
+  });
+
+  it.skipIf(noSymlinks)('refuses a symlink pointing outside root', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.bin'), new Uint8Array(BYTES));
+    fs.symlinkSync(path.join(tmp, 'secret.bin'), path.join(root, 's.bin'));
+    await expectUnsafe(readBytesSafe(root, 's.bin'), 's.bin');
+  });
+
+  it.skipIf(noSymlinks)('follows a symlink that stays inside root', async () => {
+    fs.writeFileSync(path.join(root, 'real.bin'), new Uint8Array(BYTES));
+    fs.symlinkSync('real.bin', path.join(root, 'link.bin'));
+    expect([...(await readBytesSafe(root, 'link.bin'))]).toEqual(BYTES);
+  });
+
+  it.skipIf(noSymlinks || noNoFollow)('refuses a read whose file was swapped for an outside symlink after it resolved', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.bin'), 'outside');
+    fs.writeFileSync(path.join(root, 'f.bin'), 'inside');
+    let swapped = false;
+    const onRealpath = (p: string) => {
+      if (swapped || !p.endsWith(`${path.sep}f.bin`)) return;
+      swapped = true;
+      fs.renameSync(path.join(root, 'f.bin'), path.join(root, 'f-moved.bin'));
+      fs.symlinkSync(path.join(tmp, 'secret.bin'), path.join(root, 'f.bin'));
+    };
+    await withRace({ realpath: onRealpath }, async () => {
+      await expectUnsafe(readBytesSafe(root, 'f.bin'), 'f.bin');
+    });
+    expect(swapped).toBe(true);
+  });
+
+  it("rejects a missing file with code 'ENOENT'", async () => {
+    const err = await readBytesSafe(root, 'missing/f.bin').then(() => undefined, (e: unknown) => e);
     expect(err).not.toBeInstanceOf(UnsafePathError);
     expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
   });
