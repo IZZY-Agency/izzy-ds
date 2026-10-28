@@ -14,7 +14,7 @@ final class Acceptance {
     /// `isRuntimeValue` per declaration id and per function name (J4).
     private var runtimeDeclarations: [Int: Bool] = [:]
     private var runtimeFunctions: [String: Bool] = [:]
-    /// Local functions being judged by `acceptsNumericCall`, so a recursive one isn't accepted.
+    /// Local functions being judged by `localFunctionAccepted`, so a recursive one isn't accepted.
     private var numericCallsInProgress: Set<String> = []
 
     init(registry: Set<String>, rules: Rules, names: NameTable) {
@@ -70,9 +70,12 @@ final class Acceptance {
         if context.acceptsInsets, let call = expr.as(FunctionCallExprSyntax.self), isInsetsConstructor(call) {
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
-        // In a numeric position, a call whose result is accepted (K4).
-        if context.numeric, let call = expr.as(FunctionCallExprSyntax.self), acceptsNumericCall(call, context, path: path) {
-            return true
+        if let call = expr.as(FunctionCallExprSyntax.self) {
+            // A local function, in any position, whose every result is accepted there (K4 addendum):
+            // `.font(titleFont(for: sizeClass))` returning tokens.
+            if let name = localFunctionName(call), localFunctionAccepted(name, context, path: path) { return true }
+            // In a numeric position, a conversion, `min`/`max`, or a method on a runtime value (K4).
+            if context.numeric, acceptsNumericCall(call, context, path: path) { return true }
         }
         if context.skipsShapeRoots {
             // A registry colour followed by argument-less reads and by calls without a raw argument:
@@ -193,33 +196,43 @@ final class Acceptance {
         return false
     }
 
-    /// K4, in a numeric position: a conversion of an accepted or runtime value (`CGFloat(index)`); a local
-    /// function every result of which is accepted in context (a result from a parameter is runtime); a function
-    /// declared nowhere (`min`, `max`) every argument of which is accepted, so a non-zero literal argument makes
-    /// it raw; or a method on a runtime value (`proxy.size.width.rounded()`).
+    /// The name of a local function a call makes: a function declared in `contextFiles`, called bare, on
+    /// `self`/`Self`, or statically on a type. A method on some other value isn't one, so a user function named
+    /// like an SDK method (`opacity`) doesn't stand in for it.
+    private func localFunctionName(_ call: FunctionCallExprSyntax) -> String? {
+        guard let name = call.calleeName, names.functionResults(name) != nil else { return nil }
+        if call.calledExpression.is(DeclReferenceExprSyntax.self) { return name.first?.isUppercase == true ? nil : name }
+        guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return nil }
+        if let ref = base.as(DeclReferenceExprSyntax.self), ["self", "Self"].contains(ref.baseName.text) { return name }
+        return isTypeReference(base) ? name : nil
+    }
+
+    /// A local function is judged by its results, the way a declaration is: accepted when every result is
+    /// accepted in the position's context; a result derived from a parameter is runtime. Recursion isn't.
+    private func localFunctionAccepted(_ name: String, _ context: ValueContext, path: ResolutionPath) -> Bool {
+        guard let signatures = names.functionResults(name), numericCallsInProgress.insert(name).inserted else { return false }
+        defer { numericCallsInProgress.remove(name) }
+        return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
+    }
+
+    /// K4, in a numeric position only: a conversion of an accepted or runtime value (`CGFloat(index)`); a function
+    /// declared nowhere (`min`, `max`, or static on an external type), every argument of which is accepted, so a
+    /// non-zero literal argument makes it raw; or a method on a runtime value (`proxy.size.width.rounded()`).
+    /// Local functions are judged in every position by `localFunctionAccepted`.
     private func acceptsNumericCall(_ call: FunctionCallExprSyntax, _ context: ValueContext, path: ResolutionPath) -> Bool {
         if let type = constructedType(call) {
             if numericConstructorTypes.contains(type) {
                 guard call.arguments.count == 1, let only = call.arguments.first else { return false }
                 return accepts(only.expression, context, path: path) || isRuntimeValue(ExprSyntax(call))
             }
-            if type.first?.isUppercase == true { return false }
-            if let signatures = names.functionResults(type) {
-                guard numericCallsInProgress.insert(type).inserted else { return false }
-                defer { numericCallsInProgress.remove(type) }
-                return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
-            }
+            if type.first?.isUppercase == true || names.functionResults(type) != nil { return false }
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         if implicitCallee(ExprSyntax(call)) != nil { return false }
         guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return false }
-        // `CardLayout.padding(13)`: a static function, judged like a free one, not a method on a value.
+        // `CardLayout.padding(13)`: a static function on a type, judged like a free one, not as a method on a value.
         if isTypeReference(base), let name = call.calleeName {
-            if let signatures = names.functionResults(name) {
-                guard numericCallsInProgress.insert(name).inserted else { return false }
-                defer { numericCallsInProgress.remove(name) }
-                return signatures.allSatisfy { results in results.map { $0.allSatisfy { accepts($0, context, path: path) } } ?? true }
-            }
+            if names.functionResults(name) != nil { return false }
             return call.arguments.allSatisfy { accepts($0.expression, context, path: path) }
         }
         return isRuntimeValue(base)

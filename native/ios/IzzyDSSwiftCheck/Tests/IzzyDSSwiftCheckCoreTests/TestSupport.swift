@@ -21,6 +21,8 @@ enum Fixtures {
         "DS.Radius.control",
         "DS.Space.inlineMd",
         "Font.ds.body",
+        "Font.ds.headline",
+        "Font.ds.title",
     ]
 }
 

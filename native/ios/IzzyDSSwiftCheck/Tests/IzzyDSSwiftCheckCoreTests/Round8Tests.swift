@@ -38,6 +38,14 @@ import IzzyDSSwiftCheckCore
         ])
     }
 
+    @Test func localFunctionsAreJudgedByTheirResultsInEveryPosition() throws {
+        // Addendum: `.font(titleFont(for:))` returning tokens (13) and `.tracking(trackingFor(size))` (15) pass;
+        // a branch returning `.system(size: 17)` makes `rawTitleFont(for:)` raw (14).
+        let response = try checkFixtures(["round8/LocalFunctions.swift"])
+        #expect(rule(response) == [RuleLine("ios/registry-only", 14)])
+        #expect(response.findings.map(\.snippet) == ["rawTitleFont(for: sizeClass)"])
+    }
+
     @Test func multiplicativeCompoundAssignmentsAreRuntime() throws {
         // K7: `*= 2` and `/= 2` scale the runtime target; `+= 16` stays raw (J12).
         let response = try checkFixtures(["round8/Compound.swift"])
