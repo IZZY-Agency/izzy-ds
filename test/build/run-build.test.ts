@@ -1,0 +1,446 @@
+// Token documents, names, config and generator stubs in this suite are test inputs: the fixture under
+// test/fixtures/tokens/basic (prefix fx, brands fixture-a and fixture-b) and the stubs below. None is a real brand.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { generators } from '../../src/build/generators.js';
+import { BuildError, runBuild } from '../../src/build/run-build.js';
+import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
+import { NameCollisionError } from '../../src/core/names.js';
+import { loadRegistry, REGISTRY_PATH } from '../../src/core/registry.js';
+import type { Generator } from '../../src/core/seams.js';
+import { createTokensGenerator, tokensGenerator, type TokenOutputAdapter } from '../../src/tokens/generator.js';
+import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+
+const FIXTURE_CSS = [
+  'dist/fixture/fixture-a-dark.css',
+  'dist/fixture/fixture-a-light.css',
+  'dist/fixture/fixture-b-dark.css',
+  'dist/fixture/fixture-b-light.css',
+];
+const EIGHT = [...FIXTURE_CSS, 'dist/css/aliases.css', 'dist/registry.json', 'DESIGN.md', '.impeccable/design.json'];
+
+const roots: string[] = [];
+async function copy(): Promise<string> {
+  const root = await copyFixture('basic');
+  roots.push(root);
+  return root;
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+let root: string;
+let config: Config;
+beforeEach(async () => {
+  root = await copy();
+  config = await loadConfig(root);
+});
+
+const gens = (...adapters: TokenOutputAdapter[]): Generator[] => [createTokensGenerator(() => (adapters.length ? adapters : [fixtureAdapter]))];
+const file = (r: string, rel: string) => path.join(r, rel);
+const readJson = (r: string, rel: string): Record<string, unknown> => JSON.parse(fs.readFileSync(file(r, rel), 'utf8'));
+const writeJson = (r: string, rel: string, v: unknown) => fs.writeFileSync(file(r, rel), `${JSON.stringify(v, null, 2)}\n`);
+
+// Every entry under `r`, recursively: directories as `<path>/`, files as `<path> <sha256>`, symlinks as `<path> -> <target>`.
+function listing(r: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string) => {
+    for (const name of fs.readdirSync(path.join(r, rel)).sort()) {
+      const child = rel === '' ? name : `${rel}/${name}`;
+      const st = fs.lstatSync(path.join(r, child));
+      if (st.isSymbolicLink()) out.push(`${child} -> ${fs.readlinkSync(path.join(r, child))}`);
+      else if (st.isDirectory()) {
+        out.push(`${child}/`);
+        walk(child);
+      } else out.push(`${child} ${createHash('sha256').update(fs.readFileSync(path.join(r, child))).digest('hex')}`);
+    }
+  };
+  walk('');
+  return out;
+}
+
+async function failure(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await run();
+  } catch (e) {
+    return e;
+  }
+  throw new Error('did not throw');
+}
+
+// A semantic colour group added to both appearance files, so it is in every permutation.
+function addToAppearances(r: string, add: (doc: Record<string, any>) => void): void {
+  for (const a of ['light', 'dark']) {
+    const rel = `tokens/appearance/${a}.tokens.json`;
+    const doc = readJson(r, rel);
+    add(doc);
+    writeJson(r, rel, doc);
+  }
+}
+
+// Every object's keys in reverse order, recursively; arrays keep their order.
+function reverseKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(reverseKeys);
+  if (typeof v !== 'object' || v === null) return v;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(v).reverse()) out[key] = reverseKeys((v as Record<string, unknown>)[key]);
+  return out;
+}
+
+describe('runBuild', () => {
+  it('writes every output in order', async () => {
+    const result = await runBuild(root, config, gens());
+    expect(result.written).toEqual(EIGHT);
+    expect(result.removed).toEqual([]);
+    for (const rel of EIGHT) expect(fs.existsSync(file(root, rel))).toBe(true);
+    expect((await loadRegistry(root)).generated.web).toEqual(['dist/css/aliases.css', ...FIXTURE_CSS].sort());
+  });
+
+  describe('keys aliases.css on outputs, not platforms.web', () => {
+    it('ships it from a tokens-only home that builds web output', async () => {
+      const { written } = await runBuild(root, { ...config, role: 'home', platforms: {}, outputs: ['web'] }, gens());
+      expect(written).toEqual(EIGHT);
+      expect(written).toContain('dist/css/aliases.css');
+    });
+
+    it('omits it, and every platform file, without a web output', async () => {
+      const { written } = await runBuild(root, { ...config, role: 'home', platforms: {}, outputs: [] }, gens());
+      expect(written).toEqual(['dist/registry.json', 'DESIGN.md', '.impeccable/design.json']);
+      expect((await loadRegistry(root)).generated.web).toEqual([]);
+    });
+  });
+
+  it('is byte-identical across runs and key orders', async () => {
+    const snapshot = (r: string, paths: string[]) => paths.map((rel) => fs.readFileSync(file(r, rel)));
+    const first = await runBuild(root, config, gens());
+    const once = snapshot(root, first.written);
+    const second = await runBuild(root, config, gens());
+    const twice = snapshot(root, second.written);
+
+    const reversed = await copy();
+    const tokenFiles = (fs.readdirSync(file(reversed, 'tokens'), { recursive: true, encoding: 'utf8' }) as string[])
+      .map((f) => f.split(path.sep).join('/'))
+      .filter((f) => f.endsWith('.tokens.json'));
+    expect(tokenFiles.length).toBe(7);
+    for (const f of tokenFiles) writeJson(reversed, `tokens/${f}`, reverseKeys(readJson(reversed, `tokens/${f}`)));
+    const third = await runBuild(reversed, config, gens());
+    const other = snapshot(reversed, third.written);
+
+    expect(second.written).toEqual(first.written);
+    expect(third.written).toEqual(first.written);
+    first.written.forEach((rel, i) => {
+      expect(Buffer.compare(once[i]!, twice[i]!), rel).toBe(0);
+      expect(Buffer.compare(once[i]!, other[i]!), rel).toBe(0);
+    });
+  });
+
+  it('keeps DESIGN.md prose', async () => {
+    fs.writeFileSync(file(root, 'DESIGN.md'), '## Overview\n\nOur prose.\n');
+    await runBuild(root, config, gens());
+    const text = fs.readFileSync(file(root, 'DESIGN.md'), 'utf8');
+    expect(text.startsWith('---\n')).toBe(true);
+    expect(text.endsWith('---\n## Overview\n\nOur prose.\n')).toBe(true);
+  });
+
+  it('keeps the sidecar components and narrative', async () => {
+    fs.mkdirSync(file(root, '.impeccable'));
+    writeJson(root, '.impeccable/design.json', { components: [{ name: 'Button' }], narrative: 'Ours.', zeta: 1 });
+    await runBuild(root, config, gens());
+    const sidecar = readJson(root, '.impeccable/design.json');
+    expect(Object.keys(sidecar)).toEqual(['schemaVersion', 'title', 'extensions', 'components', 'narrative', 'zeta']);
+    expect(sidecar.title).toBe('Design System: Fixture System');
+    expect(sidecar.components).toEqual([{ name: 'Button' }]);
+    expect(sidecar.narrative).toBe('Ours.');
+  });
+
+  describe('refuses before writing anything', () => {
+    // The tokens generator runs first in every case, so valid output exists and is still never written.
+    async function refuses(run: () => Promise<unknown>): Promise<unknown> {
+      const before = listing(root);
+      const err = await failure(run);
+      expect(listing(root)).toEqual(before);
+      return err;
+    }
+    const stub = (name: string, rel: string): Generator => ({ name, generate: async () => [{ path: rel, contents: 'x\n' }] });
+
+    it('a generator returning ../escape.txt', async () => {
+      const err = await refuses(() => runBuild(root, config, [...gens(), stub('escaper', '../escape.txt')]));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).generator).toBe('escaper');
+      expect(fs.existsSync(path.join(root, '..', 'escape.txt'))).toBe(false);
+    });
+
+    it('a generator path that leaves the repo through a symlink', async () => {
+      const outside = await copy();
+      fs.symlinkSync(outside, file(root, 'linked'));
+      const err = await refuses(() => runBuild(root, config, [...gens(), stub('linker', 'linked/x.txt')]));
+      expect(err).toBeInstanceOf(BuildError);
+      expect(fs.existsSync(file(outside, 'x.txt'))).toBe(false);
+    });
+
+    it('two generators returning dist/x.txt', async () => {
+      const err = await refuses(() => runBuild(root, config, [...gens(), stub('first-stub', 'dist/x.txt'), stub('second-stub', 'dist/x.txt')]));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toContain('first-stub');
+      expect((err as Error).message).toContain('second-stub');
+    });
+
+    it('a generator returning one path twice', async () => {
+      const twice: Generator = {
+        name: 'twice',
+        generate: async () => [
+          { path: 'dist/x.txt', contents: 'a\n' },
+          { path: 'dist/x.txt', contents: 'b\n' },
+        ],
+      };
+      const err = await refuses(() => runBuild(root, config, [...gens(), twice]));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toContain('twice');
+    });
+
+    it('an output path src/x.css', async () => {
+      const leaky: TokenOutputAdapter = {
+        ...fixtureAdapter,
+        tokenOutput: {
+          platform: 'web',
+          generate: async (set, c) => [...(await fixtureOutput.generate(set, c)), { path: 'src/x.css', contents: '' }],
+        },
+      };
+      const err = await refuses(() => runBuild(root, config, gens(leaky)));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toContain('src/x.css');
+    });
+
+    it('an output path izzy-ds build writes itself', async () => {
+      const clash: TokenOutputAdapter = {
+        ...fixtureAdapter,
+        tokenOutput: { platform: 'web', generate: async () => [{ path: 'dist/registry.json', contents: '{}\n' }] },
+      };
+      const err = await refuses(() => runBuild(root, config, gens(clash)));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toContain('dist/registry.json');
+    });
+
+    it('a DESIGN.md name collision', async () => {
+      addToAppearances(root, (doc) => {
+        doc.focus = {
+          $type: 'color',
+          $extensions: { 'agency.izzy.ds': { tier: 'semantic' } },
+          text: { default: { $value: '{palette.neutral.950}' } },
+        };
+      });
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(NameCollisionError);
+      expect((err as NameCollisionError).platform).toBe('design-md');
+      expect([...(err as NameCollisionError).names].sort()).toEqual(['color.text.default', 'focus.text.default']);
+    });
+
+    it('a platform name collision', async () => {
+      addToAppearances(root, (doc) => {
+        doc.color['text-default'] = { $value: '{palette.neutral.950}' };
+      });
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(NameCollisionError);
+      expect([...(err as NameCollisionError).names].sort()).toEqual(['color.text-default', 'color.text.default']);
+    });
+
+    it("outputs: ['web', 'ios'] with no ios output registered", async () => {
+      const err = await refuses(() => runBuild(root, { ...config, outputs: ['web', 'ios'] }, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toBe('no token output registered for platform ios');
+    });
+
+    it('a symlink where an output goes', async () => {
+      fs.writeFileSync(file(root, 'notes.md'), 'ours\n');
+      fs.symlinkSync('notes.md', file(root, 'DESIGN.md'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('DESIGN.md');
+    });
+
+    it('a directory where an output goes', async () => {
+      fs.mkdirSync(file(root, 'DESIGN.md'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('DESIGN.md');
+    });
+
+    it('a file where an output directory goes', async () => {
+      fs.writeFileSync(file(root, 'dist'), 'not a directory\n');
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as Error).message).toContain('dist');
+    });
+
+    it('an orphan that is a symlink', async () => {
+      await runBuild(root, config, gens());
+      const registry = readJson(root, REGISTRY_PATH) as { generated: { web: string[] } };
+      registry.generated.web.push('dist/fixture/fixture-c-light.css');
+      writeJson(root, REGISTRY_PATH, registry);
+      fs.symlinkSync('fixture-a-light.css', file(root, 'dist/fixture/fixture-c-light.css'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('dist/fixture/fixture-c-light.css');
+    });
+  });
+
+  describe('orphans', () => {
+    async function listOrphan(rel: string): Promise<void> {
+      await runBuild(root, config, gens());
+      const registry = readJson(root, REGISTRY_PATH) as { generated: { web: string[] } };
+      registry.generated.web.push(rel);
+      writeJson(root, REGISTRY_PATH, registry);
+    }
+
+    it('removes orphans', async () => {
+      await listOrphan('dist/fixture/fixture-c-light.css');
+      fs.writeFileSync(file(root, 'dist/fixture/fixture-c-light.css'), ':root {}\n');
+      const result = await runBuild(root, config, gens());
+      expect(result.removed).toEqual(['dist/fixture/fixture-c-light.css']);
+      expect(fs.existsSync(file(root, 'dist/fixture/fixture-c-light.css'))).toBe(false);
+      expect((await loadRegistry(root)).generated.web).not.toContain('dist/fixture/fixture-c-light.css');
+    });
+
+    it('skips a listed path that is already gone', async () => {
+      await listOrphan('dist/fixture/fixture-c-light.css');
+      expect((await runBuild(root, config, gens())).removed).toEqual([]);
+    });
+
+    it('never removes a listed path outside dist/', async () => {
+      await listOrphan('src/app.css');
+      fs.mkdirSync(file(root, 'src'));
+      fs.writeFileSync(file(root, 'src/app.css'), 'a {}\n');
+      expect((await runBuild(root, config, gens())).removed).toEqual([]);
+      expect(fs.existsSync(file(root, 'src/app.css'))).toBe(true);
+    });
+
+    it('finds none when the on-disk registry is unreadable', async () => {
+      await listOrphan('dist/fixture/fixture-c-light.css');
+      fs.writeFileSync(file(root, 'dist/fixture/fixture-c-light.css'), ':root {}\n');
+      fs.writeFileSync(file(root, REGISTRY_PATH), '{');
+      expect((await runBuild(root, config, gens())).removed).toEqual([]);
+      expect(fs.existsSync(file(root, 'dist/fixture/fixture-c-light.css'))).toBe(true);
+    });
+  });
+
+  describe('runs only the generators for the role', () => {
+    const consumerStub: Generator = {
+      name: 'consumer-stub',
+      roles: ['consumer'],
+      generate: async () => [{ path: 'dist/consumer.txt', contents: 'x\n' }],
+    };
+    const both = () => [...gens(), consumerStub];
+
+    it('consumer: only consumer generators, and no orphans removed', async () => {
+      await runBuild(root, config, gens()); // a root registry listing files the consumer build doesn't produce
+      fs.rmSync(file(root, 'tokens'), { recursive: true });
+      const result = await runBuild(root, { ...config, role: 'consumer', outputs: [] }, both());
+      expect(result.written).toEqual(['dist/consumer.txt']);
+      expect(result.removed).toEqual([]);
+      for (const rel of FIXTURE_CSS) expect(fs.existsSync(file(root, rel))).toBe(true);
+    });
+
+    it('home: not the consumer-only generator', async () => {
+      const { written } = await runBuild(root, { ...config, role: 'home' }, both());
+      expect(written).not.toContain('dist/consumer.txt');
+    });
+
+    it('both: every generator, in array order', async () => {
+      const { written } = await runBuild(root, { ...config, role: 'both' }, both());
+      expect(written).toEqual([...EIGHT, 'dist/consumer.txt']);
+    });
+  });
+
+  it('validates outputOptions before generating', async () => {
+    const generate = vi.spyOn(fixtureOutput, 'generate');
+    const before = listing(root);
+    const err = await failure(() => runBuild(root, { ...config, outputOptions: { web: { extra: 1 } } }, gens()));
+    expect(err).toBeInstanceOf(ConfigError);
+    expect((err as ConfigError).field).toBe('outputOptions.web');
+    expect((err as Error).message).toContain('outputOptions.web');
+    expect(generate).not.toHaveBeenCalled();
+    expect(listing(root)).toEqual(before);
+  });
+
+  it('names the option path in an outputOptions error', async () => {
+    const strict: TokenOutputAdapter = { ...fixtureAdapter, outputOptionsSchema: z.strictObject({ n: z.number() }) };
+    const err = await failure(() => runBuild(root, { ...config, outputOptions: { web: { n: 'one' } } }, gens(strict)));
+    expect(err).toBeInstanceOf(ConfigError);
+    expect((err as ConfigError).field).toBe('outputOptions.web.n');
+    expect((err as Error).message.startsWith('outputOptions.web.n')).toBe(true);
+  });
+
+  it('passes the parsed outputOptions to generate', async () => {
+    const seen: unknown[] = [];
+    const stub: TokenOutputAdapter = {
+      platform: 'web',
+      outputOptionsSchema: z.strictObject({ n: z.number().default(1) }),
+      tokenOutput: {
+        platform: 'web',
+        generate: async (_set, c) => {
+          seen.push(c.outputOptions.web);
+          return [];
+        },
+      },
+    };
+    await runBuild(root, config, gens(stub));
+    expect(seen).toEqual([{ n: 1 }]);
+  });
+
+  it('names that collide only across DESIGN.md sections build', async () => {
+    const components = readJson(root, 'tokens/foundation/components.tokens.json') as Record<string, any>;
+    components.typography.label = structuredClone(components.typography.body);
+    writeJson(root, 'tokens/foundation/components.tokens.json', components);
+    const scale = readJson(root, 'tokens/foundation/scale.tokens.json');
+    scale['letter-spacing'] = {
+      $type: 'dimension',
+      $extensions: { 'agency.izzy.ds': { tier: 'semantic' } },
+      label: { $value: { value: 0.5, unit: 'px' } },
+    };
+    writeJson(root, 'tokens/foundation/scale.tokens.json', scale);
+    const { written } = await runBuild(root, config, gens());
+    expect(written).toEqual(EIGHT);
+    const names = (await loadRegistry(root)).tokens.map((t) => t.name);
+    expect(names).toContain('typography.label');
+    expect(names).toContain('letter-spacing.label');
+  });
+
+  it('omits aliases.css when the web alias map is empty', async () => {
+    writeJson(root, 'tokens/aliases.json', { version: 1, web: {} });
+    const { written } = await runBuild(root, config, gens());
+    expect(written).not.toContain('dist/css/aliases.css');
+    expect(written).toEqual([...FIXTURE_CSS, 'dist/registry.json', 'DESIGN.md', '.impeccable/design.json']);
+  });
+
+  it('refuses, writing nothing, when the token tools differ from compat.json', async () => {
+    // Test input: an installed Style Dictionary version that compat.json doesn't pin.
+    const issue = { tool: 'style-dictionary', expected: '5.7.1', installed: '5.7.0' };
+    vi.resetModules();
+    vi.doMock('../../src/tokens/tool-versions.js', () => ({ tokenToolIssues: async () => [issue] }));
+    try {
+      const fresh = await import('../../src/tokens/generator.js');
+      const build = await import('../../src/build/run-build.js');
+      const generate = vi.spyOn(fixtureOutput, 'generate');
+      const before = listing(root);
+      const err = await failure(() => build.runBuild(root, config, [fresh.createTokensGenerator(() => [fixtureAdapter])]));
+      expect(err).toBeInstanceOf(build.BuildError);
+      expect((err as Error).message).toContain('style-dictionary is 5.7.0, expected 5.7.1');
+      expect(generate).not.toHaveBeenCalled();
+      expect(listing(root)).toEqual(before);
+    } finally {
+      vi.doUnmock('../../src/tokens/tool-versions.js');
+      vi.resetModules();
+    }
+  });
+
+  it('is listed in generators', () => {
+    expect(generators).toContain(tokensGenerator);
+    expect(tokensGenerator.name).toBe('tokens');
+    expect(tokensGenerator.roles).toBeUndefined();
+  });
+});
