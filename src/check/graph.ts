@@ -6,9 +6,10 @@
 // - global inputs, each touching some built platforms:
 //   - every platform: the registry, the config, every file under the tokens and the foundations specs, and (in a
 //     consumer) everything else synced under HOME_DIR except component and pattern specs;
-//   - platform p: its kit files `.izzy-ds/<p>/**` (except `.izzy-ds/android/build/**`, Gradle's output), its
-//     translations, its shared gallery files (gallery globs without the placeholder) and their import closure;
-//   - web: the lockfiles and build configs directly in the repo root and in packageDir (each listed once, not walked);
+//   - platform p: its kit files `.izzy-ds/<p>/**` (never entering the build output under them), its translations, its
+//     shared gallery files (gallery globs without the placeholder) and their import closure;
+//   - web: the lockfiles, package.json and build configs directly in the repo root and in packageDir (each directory
+//     listed once, not walked), the import closure of next/tailwind/postcss configs, and `<packageDir>/public/**`;
 //   - globalStyles matches: the platforms whose source globs match the file, or every platform.
 // - per component and platform it lists that's built here: its spec, its implementation file with its import closure,
 //   and its gallery files with their import closure. Then its built-from children, transitively.
@@ -62,9 +63,21 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 // tree (`.next/`, build output) on every graph build.
 const WEB_BUILD_NAMES = [
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', // lockfiles
-  'next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*', // build configs
+  'package.json', // browserslist, and the postcss and babel keys
+  'next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*', '.babelrc', '.babelrc.json', '.postcssrc*',
 ];
+// The build configs whose own imports shape the build (a Tailwind preset, a PostCSS plugin file): they go to the web
+// adapter's dependencies() with the gallery files, and their closure is a web global.
+const WEB_CONFIGS_WITH_IMPORTS = ['next.config.*', 'tailwind.config.*', 'postcss.config.*'];
 const webBuildDirs = (packageDir: string): string[] => [...new Set(['.', packageDir])];
+
+/**
+ * The platforms whose adapters resolve import closures (v1: web). On these, `unresolved` means the closure is missing
+ * this run, so runCheck keeps `<p>:spec` out of `complete` and --update-baseline doesn't prune its spec-stage findings
+ * (Plan 2 Task 10). Elsewhere `unresolved` is the platform's normal state and pruning proceeds. Plans 5 and 6 add
+ * 'ios' and 'android' here when their adapters' dependencies() gain closures.
+ */
+export const CLOSURE_PLATFORMS: readonly Platform[] = ['web'];
 
 // Files that match `globs` and no `exclude` touch `platforms`.
 interface GlobRule {
@@ -87,23 +100,26 @@ function globalRules(config: Config) {
     exclude: consumer ? [`${layout.specs}/components/**`, `${layout.specs}/patterns/**`] : [],
     platforms,
   };
-  // .izzy-ds/cache/ is never an input: the cache can't invalidate itself
-  const kit: GlobRule[] = platforms.map((p) => ({
-    globs: [`.izzy-ds/${p}/**`],
-    exclude: p === 'android' ? ['.izzy-ds/android/build/**'] : [],
-    platforms: [p],
-  }));
-  const configured: GlobRule[] = [
-    ...platforms.map((p) => {
-      const pc = config.platforms[p]!;
-      return { globs: [...pc.translations, ...galleryGlobs(pc.galleries, null)], exclude: [], platforms: [p] };
-    }),
+  // .izzy-ds/cache/ is never an input: the cache can't invalidate itself. The excludes are pruned `<literal>/**`
+  // directories, so the walk never enters the SwiftPM and Gradle build output under the kit dirs.
+  const kitBuildOutput: Partial<Record<Platform, string[]>> = {
+    ios: ['.izzy-ds/ios/tools/.build/**', '.izzy-ds/ios/IzzyDSTestKit/.build/**'],
+    android: ['.izzy-ds/android/build/**', '.izzy-ds/android/.gradle/**'],
+  };
+  const kit: GlobRule[] = platforms.map((p) => ({ globs: [`.izzy-ds/${p}/**`], exclude: kitBuildOutput[p] ?? [], platforms: [p] }));
+  const web = platforms.includes('web');
+  const walked: GlobRule[] = [
+    ...platforms.map((p) => ({ globs: config.platforms[p]!.translations, exclude: [], platforms: [p] })),
+    // fonts and images reached through url(), next/font/local and Storybook staticDirs
+    ...(web ? [{ globs: [path.posix.join(config.packageDir, 'public/**')], exclude: [], platforms: ['web' as const] }] : []),
   ];
-  // classified by glob like every rule, but found by listing (webBuildDirs), never by a walk
-  const webBuild: GlobRule[] = platforms.includes('web')
+  // classified by glob like every rule, but found elsewhere: shared gallery files by each platform's gallery walk, and
+  // the web build files by listing (webBuildDirs), never by a walk
+  const sharedGalleries: GlobRule[] = platforms.map((p) => ({ globs: galleryGlobs(config.platforms[p]!.galleries, null), exclude: [], platforms: [p] }));
+  const webBuild: GlobRule[] = web
     ? [{ globs: webBuildDirs(config.packageDir).flatMap((dir) => WEB_BUILD_NAMES.map((n) => path.posix.join(dir, n))), exclude: [], platforms: ['web'] }]
     : [];
-  const rules = [every, ...kit, ...configured, ...webBuild];
+  const rules = [every, ...kit, ...walked, ...sharedGalleries, ...webBuild];
   const touch = (file: string): Platform[] => {
     if (fixed.includes(file)) return platforms;
     const hit = new Set<Platform>();
@@ -114,13 +130,13 @@ function globalRules(config: Config) {
     }
     return platforms.filter((p) => hit.has(p));
   };
-  // Three walks and the web build listings find the candidates; `touch` decides. (The shared gallery files come from each
-  // platform's gallery walk.)
-  const listings = webBuild.length > 0 ? webBuildDirs(config.packageDir) : [];
+  // Three walks and the web build listings find the candidates; `touch` decides. The shared gallery files come only from
+  // each platform's gallery walk, so they're walked once.
+  const listings = web ? webBuildDirs(config.packageDir) : [];
   const walks = [
     { globs: every.globs, exclude: every.exclude },
     { globs: kit.flatMap((r) => r.globs), exclude: kit.flatMap((r) => r.exclude) },
-    { globs: [...config.globalStyles, ...configured.flatMap((r) => r.globs)], exclude: [] },
+    { globs: [...config.globalStyles, ...walked.flatMap((r) => r.globs)], exclude: [] },
   ];
   return { fixed, walks, listings, touch };
 }
@@ -186,6 +202,9 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     }
   };
 
+  // the web build files, listed once each in the root and packageDir
+  const listedP = Promise.all(rules.listings.map((dir) => filesInDir(root, dir, WEB_BUILD_NAMES))).then((xs) => xs.flat());
+
   const perPlatform = async (p: Platform) => {
     const pc = config.platforms[p]!;
     const on = list.filter((s) => listedOn(s).includes(p));
@@ -196,8 +215,10 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       const shared = found.filter((f) => matchesAny(f, sharedGlobs));
       const candidates = found.filter((f) => matchesAny(f, componentGlobs));
       const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
-      const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared]);
-      return { shared, galleriesOf, closure: await closureOf(p, requested) };
+      const configs = p === 'web' ? (await listedP).filter((f) => matchesAny(path.posix.basename(f), WEB_CONFIGS_WITH_IMPORTS)) : [];
+      const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared, ...configs]);
+      // the shared gallery files and the build configs render every component on p: their closure is global
+      return { shared, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
     });
     const [source, rest] = await Promise.all([expandGlobs(root, pc.source, pc.generated), galleries]);
     return { p, source, ...rest };
@@ -205,7 +226,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
 
   const [walked, listed, platformData] = await Promise.all([
     Promise.all(rules.walks.map((w) => expandGlobs(root, w.globs, w.exclude))),
-    Promise.all(rules.listings.map((dir) => filesInDir(root, dir, WEB_BUILD_NAMES))),
+    listedP,
     Promise.all(platforms.map(perPlatform)),
   ]);
 
@@ -220,10 +241,10 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     for (const p of ps) at.add(p);
     globalTouch.set(file, at);
   };
-  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...listed.flat(), ...platformData.flatMap((x) => x.shared)])) {
+  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...listed, ...platformData.flatMap((x) => x.shared)])) {
     touchGlobal(file, rules.touch(file));
   }
-  for (const { p, source, shared, galleriesOf, closure } of platformData) {
+  for (const { p, source, platformWide, galleriesOf, closure } of platformData) {
     sourceFiles[p] = source;
     galleryFiles.set(p, galleriesOf);
     if (closure.error) errors.push(closure.error);
@@ -232,8 +253,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
       continue;
     }
     closures.set(p, closure.deps);
-    // what the shared gallery files import renders every component on p
-    for (const f of shared) for (const dep of own(closure.deps, f) ?? []) touchGlobal(dep, [p]);
+    for (const f of platformWide) for (const dep of own(closure.deps, f) ?? []) touchGlobal(dep, [p]);
   }
   const globals: GlobalInput[] = [];
   for (const file of sortedUnique(globalTouch.keys())) {

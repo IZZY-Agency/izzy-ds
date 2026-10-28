@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDigester } from '../../src/check/digest.js';
 import {
-  affectedComponents, componentDigest, getGraph, platformDigest, reachableInputs, type DigestExtras,
+  affectedComponents, CLOSURE_PLATFORMS, componentDigest, getGraph, platformDigest, reachableInputs, type DigestExtras,
 } from '../../src/check/graph.js';
 import { prepareAdapters } from '../../src/check/prepare.js';
 import type { Config } from '../../src/core/config.js';
@@ -55,6 +55,10 @@ const FILES: Record<string, string> = {
   '.storybook/preview.tsx': 'export default {};\n',
   'package-lock.json': '{"lockfileVersion":3}\n',
   'next.config.mjs': 'export default {};\n',
+  'tailwind.config.ts': 'import preset from "./tailwind.preset.js";\n',
+  'tailwind.preset.js': 'export default {};\n',
+  'package.json': '{"browserslist":["defaults"]}\n',
+  'public/fonts/inter.woff2': 'font bytes\n',
   'tsconfig.json': '{}\n',
   'dist/registry.json': '{"version":1}\n',
   'tokens/color.tokens.json': '{"color":{}}\n',
@@ -110,6 +114,8 @@ const WEB_DEPS = {
   'src/components/Button.stories.tsx': ['src/components/Button.tsx', 'src/components/Icon.tsx', 'src/stories/fixtures.ts', 'src/styles/button.css'],
   'src/gallery/index.ts': ['src/gallery/theme.tsx'],
   '.storybook/preview.tsx': ['src/gallery/theme.tsx'],
+  // a build config's closure: a Tailwind preset
+  'tailwind.config.ts': ['tailwind.preset.js'],
 };
 const ALL_WEB = ['Button', 'Card', 'FormRow', 'Icon'];
 const ALL_IOS = ['Button', 'Card', 'Icon'];
@@ -191,6 +197,8 @@ describe('getGraph', () => {
       { file: 'ios/Localizable.xcstrings', platforms: ['ios'] },
       { file: 'next.config.mjs', platforms: ['web'] }, // web build config
       { file: 'package-lock.json', platforms: ['web'] }, // web lockfile
+      { file: 'package.json', platforms: ['web'] }, // browserslist, postcss and babel keys
+      { file: 'public/fonts/inter.woff2', platforms: ['web'] }, // <packageDir>/public/**
       { file: 'specs/foundations/color.md', platforms: ['web', 'ios'] },
       { file: 'src/gallery/index.ts', platforms: ['web'] },
       { file: 'src/gallery/theme.tsx', platforms: ['web'] }, // the closure of the shared gallery files
@@ -198,6 +206,8 @@ describe('getGraph', () => {
       { file: 'src/locales/fr.json', platforms: ['web'] },
       { file: 'src/styles/global.css', platforms: ['web'] },
       { file: 'styles/shared.css', platforms: ['web', 'ios'] },
+      { file: 'tailwind.config.ts', platforms: ['web'] },
+      { file: 'tailwind.preset.js', platforms: ['web'] }, // a build config's import closure
       { file: 'tokens/color.tokens.json', platforms: ['web', 'ios'] },
       { file: 'tsconfig.json', platforms: ['web'] },
     ]);
@@ -242,9 +252,9 @@ describe('getGraph', () => {
       {
         method: 'dependencies',
         files: [
-          '.storybook/preview.tsx', 'src/components/Button.stories.tsx', 'src/components/Button.tsx', 'src/components/Card.stories.tsx',
-          'src/components/Card.tsx', 'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx', 'src/components/Icon.tsx',
-          'src/gallery/index.ts', 'src/patterns/FormRow.tsx',
+          '.storybook/preview.tsx', 'next.config.mjs', 'src/components/Button.stories.tsx', 'src/components/Button.tsx',
+          'src/components/Card.stories.tsx', 'src/components/Card.tsx', 'src/components/FormRow.stories.tsx', 'src/components/Icon.stories.tsx',
+          'src/components/Icon.tsx', 'src/gallery/index.ts', 'src/patterns/FormRow.tsx', 'tailwind.config.ts',
         ],
       },
     ]);
@@ -298,7 +308,9 @@ describe('getGraph', () => {
     const specs = [testSpec({ name: 'Card', implementations: { web: '../../outside/Card.tsx' }, file: 'specs/components/card.md' })];
     const { graph: g, web } = await build(root, { specs });
     expect(g.components.Card!.inputs.web!.implementation).toEqual([]);
-    expect(web.calls).toEqual([{ method: 'dependencies', files: ['.storybook/preview.tsx', 'src/components/Card.stories.tsx', 'src/gallery/index.ts'] }]);
+    expect(web.calls).toEqual([
+      { method: 'dependencies', files: ['.storybook/preview.tsx', 'next.config.mjs', 'src/components/Card.stories.tsx', 'src/gallery/index.ts', 'tailwind.config.ts'] },
+    ]);
   });
 
   it('treats a dependencies() result that is not a record as unresolved, like null', async () => {
@@ -386,6 +398,13 @@ describe('getGraph', () => {
     expect(many).toHaveLength(few.length);
     expect(many.filter(([, globs]) => globs.includes('src/components/*.stories.tsx'))).toHaveLength(1);
     expect(many.filter(([, globs]) => globs.includes('ios/Gallery/*Gallery.swift'))).toHaveLength(1);
+    // the shared gallery globs too: once, in the gallery walk, not again with the other configured globals
+    expect(many.filter(([, globs]) => globs.includes('src/gallery/index.ts'))).toHaveLength(1);
+    expect(many.filter(([, globs]) => globs.includes('.storybook/**'))).toHaveLength(1);
+  });
+
+  it('CLOSURE_PLATFORMS is web (v1): the platforms whose adapters resolve import closures', () => {
+    expect(CLOSURE_PLATFORMS).toEqual(['web']);
   });
 });
 
@@ -507,17 +526,62 @@ describe('affectedComponents', () => {
     const { graph: g } = await build(await repo());
     for (const f of [
       'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'next.config.mjs', 'next.config.ts', 'tailwind.config.ts',
-      'postcss.config.cjs', 'tsconfig.json', 'tsconfig.app.json', 'babel.config.js',
+      'postcss.config.cjs', 'tsconfig.json', 'tsconfig.app.json', 'babel.config.js', '.babelrc', '.babelrc.json', '.postcssrc',
+      '.postcssrc.json', '.postcssrc.mjs', 'package.json',
     ])
       expect(affectedComponents(g, [f]), f).toEqual({ web: ALL_WEB });
-    expect(affectedComponents(g, ['package.json', 'src/components/tsconfig.json', 'Package.resolved'])).toEqual({});
-    const root = await repo({ 'site/pnpm-lock.yaml': 'lockfileVersion: 9\n', 'site/tailwind.config.ts': 'export default {};\n' });
+    expect(affectedComponents(g, ['src/components/tsconfig.json', 'src/package.json', 'Package.resolved'])).toEqual({});
+    const root = await repo({
+      'site/pnpm-lock.yaml': 'lockfileVersion: 9\n', 'site/tailwind.config.ts': 'export default {};\n', 'site/package.json': '{}\n', 'site/.babelrc': '{}\n',
+    });
     const { graph: site } = await build(root, { config: config({ packageDir: 'site' }) });
-    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'site/tsconfig.base.json', 'package-lock.json', 'tsconfig.json'])
+    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'site/tsconfig.base.json', 'site/package.json', 'site/.babelrc', 'package-lock.json', 'tsconfig.json'])
       expect(affectedComponents(site, [f]), f).toEqual({ web: ALL_WEB });
     expect(affectedComponents(site, ['site/src/tsconfig.json', 'other/next.config.mjs'])).toEqual({});
     const globals = site.globals.map((x) => x.file);
-    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'package-lock.json', 'next.config.mjs', 'tsconfig.json']) expect(globals).toContain(f);
+    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'site/package.json', 'site/.babelrc', 'package-lock.json', 'next.config.mjs', 'tsconfig.json'])
+      expect(globals).toContain(f);
+  });
+
+  it("a build config's import closure is a web global: a Tailwind preset counts", async () => {
+    const { graph: g } = await build(await repo());
+    expect(affectedComponents(g, ['tailwind.preset.js'])).toEqual({ web: ALL_WEB });
+    // a build config that's no longer requested (deleted) still classifies by name
+    expect(affectedComponents(g, ['postcss.config.mjs'])).toEqual({ web: ALL_WEB });
+  });
+
+  it('<packageDir>/public/** is a web global (fonts and images reached through url(), next/font/local, Storybook staticDirs)', async () => {
+    const { graph: g } = await build(await repo());
+    expect(affectedComponents(g, ['public/fonts/inter.woff2'])).toEqual({ web: ALL_WEB });
+    expect(affectedComponents(g, ['public/images/hero.png'])).toEqual({ web: ALL_WEB }); // a new or deleted file
+    const root = await repo({ 'site/public/logo.svg': '<svg/>\n' });
+    const { graph: site } = await build(root, { config: config({ packageDir: 'site' }) });
+    expect(site.globals).toContainEqual({ file: 'site/public/logo.svg', platforms: ['web'] });
+    expect(affectedComponents(site, ['site/public/logo.svg'])).toEqual({ web: ALL_WEB });
+    expect(affectedComponents(site, ['public/fonts/inter.woff2'])).toEqual({}); // not under packageDir
+  });
+
+  it('the kit walk never enters .build, .gradle or the Android kit build output', async () => {
+    const ANDROID = { level: 'baseline', source: ['android/**/src/main/**/*.kt'] };
+    const cfg = () => config({ platforms: { web: WEB, ios: IOS, android: ANDROID }, outputs: ['web', 'ios', 'android'] });
+    const heavy: Record<string, string> = {
+      '.izzy-ds/ios/tools/Package.swift': 'kit\n',
+      '.izzy-ds/ios/IzzyDSTestKit/Package.swift': 'kit\n',
+      '.izzy-ds/android/settings.gradle.kts': 'kit\n',
+    };
+    for (let i = 0; i < 12; i++) {
+      heavy[`.izzy-ds/ios/tools/.build/checkouts/pkg${i}/Sources/F${i}.swift`] = 'build\n';
+      heavy[`.izzy-ds/ios/IzzyDSTestKit/.build/debug/m${i}/o${i}.o`] = 'build\n';
+      heavy[`.izzy-ds/android/.gradle/9.1/c${i}/x${i}.bin`] = 'build\n';
+      heavy[`.izzy-ds/android/build/tmp/t${i}/y${i}.txt`] = 'build\n';
+    }
+    const root = await repo(heavy);
+    const listed = await recordingReaddir(root, () => build(root, { config: cfg() }));
+    for (const dir of ['.izzy-ds/ios/tools/.build', '.izzy-ds/ios/IzzyDSTestKit/.build', '.izzy-ds/android/.gradle', '.izzy-ds/android/build'])
+      expect(listed.filter((d) => d === dir || d.startsWith(`${dir}/`)), dir).toEqual([]);
+    expect(listed).toContain('.izzy-ds/ios/tools'); // the kit dir itself is walked
+    const { graph: g } = await build(root, { config: cfg() });
+    expect(g.globals.map((x) => x.file)).toEqual(expect.arrayContaining(['.izzy-ds/ios/tools/Package.swift', '.izzy-ds/android/settings.gradle.kts']));
   });
 
   it('never walks the tree for the web build inputs: a root .next/ and node_modules/ are not entered', async () => {
@@ -544,8 +608,9 @@ describe('affectedComponents', () => {
     });
     await symlink(path.join(outside, 'next.config.js'), path.join(root, 'site/next.config.js')); // a symlink is never an input
     const listed = await recordingReaddir(root, () => build(root, { config: config({ packageDir: 'site' }) }));
-    expect(listed.filter((d) => d === 'site')).toHaveLength(1);
-    expect(listed.filter((d) => d.startsWith('site/'))).toEqual([]);
+    // one listing for the build inputs, and at most one more where the site/public/** walk checks its start
+    expect(listed.filter((d) => d === 'site').length).toBeLessThanOrEqual(2);
+    expect(listed.filter((d) => d.startsWith('site/') && d !== 'site/public' && !d.startsWith('site/public/'))).toEqual([]);
     const { graph: g } = await build(root, { config: config({ packageDir: 'site' }) });
     const web = g.globals.filter((x) => x.platforms.join() === 'web').map((x) => x.file);
     for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'package-lock.json', 'next.config.mjs', 'tsconfig.json']) expect(web, f).toContain(f);
@@ -615,6 +680,8 @@ describe('reachableInputs', () => {
       'dist/registry.json',
       'next.config.mjs',
       'package-lock.json',
+      'package.json',
+      'public/fonts/inter.woff2',
       'specs/components/button.md',
       'specs/components/icon.md',
       'specs/foundations/color.md',
@@ -630,6 +697,8 @@ describe('reachableInputs', () => {
       'src/styles/button.css',
       'src/styles/global.css',
       'styles/shared.css',
+      'tailwind.config.ts',
+      'tailwind.preset.js',
       'tokens/color.tokens.json',
       'tsconfig.json',
     ]);
@@ -675,6 +744,7 @@ describe('componentDigest', () => {
       'src/components/Icon.tsx', 'src/components/Button.stories.tsx', 'specs/components/icon.md', 'src/locales/en.json',
       'tokens/color.tokens.json', 'dist/registry.json', 'src/gallery/index.ts', 'src/stories/fixtures.ts', 'src/gallery/theme.tsx',
       '.storybook/preview.tsx', '.izzy-ds/web/playwright.config.mjs', 'package-lock.json', 'next.config.mjs', 'tsconfig.json',
+      'package.json', 'tailwind.preset.js', 'public/fonts/inter.woff2',
     ]) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       const next = await webDigest(root);
@@ -712,7 +782,7 @@ describe('componentDigest', () => {
     const base = await webDigest(root);
     for (const file of [
       'src/components/Card.tsx', 'src/patterns/FormRow.tsx', 'specs/patterns/form-row.md', 'ios/Components/Button.swift', 'README.md',
-      'src/util/format.ts', '.izzy-ds/cache/web/last.json', '.izzy-ds/ios/swiftlint.yml', 'package.json',
+      'src/util/format.ts', '.izzy-ds/cache/web/last.json', '.izzy-ds/ios/swiftlint.yml', 'src/package.json',
     ]) {
       await writeRepoFile(root, file, `changed ${file}\n`);
       expect(await webDigest(root), file).toBe(base);
