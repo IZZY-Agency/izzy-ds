@@ -158,6 +158,17 @@ describe('expandRepoGlobs', () => {
     }
   });
 
+  it.skipIf(!asUser)('throws for an unreadable start nested inside another start', async () => {
+    files(['src/a.ts', 'src/locked/b.ts']);
+    fs.chmodSync(path.join(root, 'src', 'locked'), 0o000);
+    try {
+      const err = await expandRepoGlobs(root, ['src/**', 'src/locked/**']).then(() => undefined, (e: unknown) => e);
+      expect((err as NodeJS.ErrnoException).code).toBe('EACCES');
+    } finally {
+      fs.chmodSync(path.join(root, 'src', 'locked'), 0o755);
+    }
+  });
+
   it('expands 10 globs over 20k files in under 2 s', { timeout: 60_000 }, async () => {
     // test inputs: a source tree shaped like a web app, with a generated folder the exclude prunes
     const rels: string[] = [];

@@ -96,6 +96,7 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
   }
   const under = (rel: string, dir: string) => dir === '' || rel === dir || rel.startsWith(`${dir}/`);
   const starts = [...new Set(plans.map((p) => p.start))];
+  const startSet = new Set(starts);
   const walkFrom = starts.filter((s) => !starts.some((o) => o !== s && under(s, o)));
 
   const files: string[] = [];
@@ -104,7 +105,7 @@ export async function expandRepoGlobs(root: string, globs: string[], exclude: st
       const rel = dir === '' ? e.name : `${dir}/${e.name}`;
       if (rel === '.git') continue; // the root's .git, a directory or (in a worktree) a file
       if (e.isDirectory()) {
-        if (!skipDir(rel, e.name)) await walk(rel, false);
+        if (!skipDir(rel, e.name)) await walk(rel, startSet.has(rel)); // a nested start still throws when unreadable
       } else if (e.isFile()) {
         files.push(rel); // a symlink is neither: never followed, never returned
       }
