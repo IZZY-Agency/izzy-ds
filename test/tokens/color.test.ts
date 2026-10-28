@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { composite, contrastRatio, cssColor, toHex, toSrgb } from '../../src/tokens/color.js';
+
+// Expected numbers measured with colorjs.io 0.7.1; colours here are test inputs.
+const hex = (h: string) =>
+  toSrgb({ colorSpace: 'srgb', components: [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) });
+
+describe('contrastRatio', () => {
+  it('matches WCAG 2.x reference ratios, unrounded', () => {
+    expect(contrastRatio(hex('#767676'), hex('#ffffff'))).toBeCloseTo(4.542224959605253, 10);
+    expect(contrastRatio(hex('#777777'), hex('#ffffff'))).toBeCloseTo(4.478089453577214, 10);
+  });
+  it('composites a translucent fg over the bg', () => {
+    expect(contrastRatio({ r: 0, g: 0, b: 0, alpha: 0.5 }, hex('#ffffff'))).toBeCloseTo(3.976653024912438, 10);
+  });
+  it('never rounds up: 4.478 stays below 4.5', () => {
+    expect(contrastRatio(hex('#777777'), hex('#ffffff'))).toBeLessThan(4.5);
+  });
+  it('dark control border on the page surface is 3.6957 (Plan 4 table: 3.70; 3.52 is on surface.raised)', () => {
+    expect(contrastRatio(hex('#626a8a'), hex('#0a0b10'))).toBeCloseTo(3.6956570218955127, 10);
+  });
+});
+
+describe('composite', () => {
+  it('is source-over', () => {
+    const out = composite({ r: 1, g: 0, b: 0, alpha: 0.5 }, { r: 0, g: 0, b: 1, alpha: 1 });
+    expect(out.r).toBeCloseTo(0.5, 10);
+    expect(out.b).toBeCloseTo(0.5, 10);
+    expect(out.alpha).toBe(1);
+  });
+});
+
+describe('toHex', () => {
+  it('converts hsl', () => expect(toHex({ colorSpace: 'hsl', components: [0, 100, 50] })).toBe('#ff0000'));
+  it('gamut-maps display-p3', () =>
+    expect(toHex({ colorSpace: 'display-p3', components: [0, 1, 0] })).toBe('#00fb29'));
+  it('appends alpha', () =>
+    expect(toHex({ colorSpace: 'srgb', components: [0.2, 0.333, 0.667], alpha: 0.5 })).toBe('#3355aa80'));
+  it('plain srgb', () => expect(toHex({ colorSpace: 'srgb', components: [0, 0.4, 0.8] })).toBe('#0066cc'));
+  it('treats none as 0', () => expect(toHex({ colorSpace: 'srgb', components: [1, 'none', 0] })).toBe('#ff0000'));
+  it('accepts an Srgb', () => expect(toHex({ r: 1, g: 1, b: 1, alpha: 1 })).toBe('#ffffff'));
+});
+
+describe('cssColor', () => {
+  it('serialises in the original space', () =>
+    expect(cssColor({ colorSpace: 'oklch', components: [0.7, 0.1, 50] })).toBe('oklch(70% 0.1 50)'));
+});

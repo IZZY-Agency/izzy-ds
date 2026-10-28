@@ -1,0 +1,70 @@
+import Color from 'colorjs.io';
+
+export interface DtcgColor {
+  colorSpace: string;
+  components: (number | 'none')[];
+  alpha?: number;
+  hex?: string;
+}
+/** 0-1 channels, gamut-mapped to sRGB. */
+export interface Srgb {
+  r: number;
+  g: number;
+  b: number;
+  alpha: number;
+}
+
+// DTCG space ids that differ from colorjs.io ids (same table Style Dictionary 5.7 uses).
+const SPACE_IDS: Record<string, string> = {
+  'display-p3': 'p3',
+  'a98-rgb': 'a98rgb',
+  'prophoto-rgb': 'prophoto',
+};
+
+function toColor(c: DtcgColor): Color {
+  const coords = c.components.map((v) => (v === 'none' ? 0 : v)) as [number, number, number];
+  return new Color(SPACE_IDS[c.colorSpace] ?? c.colorSpace, coords, c.alpha ?? 1);
+}
+
+const num = (v: number | null | undefined): number => (typeof v === 'number' && !Number.isNaN(v) ? v : 0);
+
+export function toSrgb(c: DtcgColor): Srgb {
+  const mapped = toColor(c).to('srgb').toGamut({ space: 'srgb' });
+  const [r, g, b] = mapped.coords;
+  return { r: num(r), g: num(g), b: num(b), alpha: num(mapped.alpha ?? 1) };
+}
+
+const isDtcg = (c: DtcgColor | Srgb): c is DtcgColor => 'colorSpace' in c;
+const byte = (v: number): string =>
+  Math.min(255, Math.max(0, Math.round(num(v) * 255)))
+    .toString(16)
+    .padStart(2, '0');
+
+export function toHex(c: DtcgColor | Srgb): string {
+  const s = isDtcg(c) ? toSrgb(c) : c;
+  const base = `#${byte(s.r)}${byte(s.g)}${byte(s.b)}`;
+  return s.alpha < 1 ? base + byte(s.alpha) : base;
+}
+
+export function cssColor(c: DtcgColor): string {
+  return toColor(c).toString();
+}
+
+export function composite(fg: Srgb, bg: Srgb): Srgb {
+  const a = fg.alpha;
+  const mix = (f: number, b: number): number => f * a + b * (1 - a);
+  return {
+    r: mix(fg.r, bg.r),
+    g: mix(fg.g, bg.g),
+    b: mix(fg.b, bg.b),
+    alpha: a + bg.alpha * (1 - a),
+  };
+}
+
+const toLib = (s: Srgb): Color => new Color('srgb', [s.r, s.g, s.b], 1);
+
+/** WCAG 2.x ratio, fg composited over an opaque bg. Unrounded. */
+export function contrastRatio(fg: Srgb, bg: Srgb): number {
+  const opaqueBg: Srgb = { ...bg, alpha: 1 };
+  return toLib(composite(fg, opaqueBg)).contrast(toLib(opaqueBg), 'WCAG21');
+}
