@@ -1,0 +1,180 @@
+// Contained, atomic file access (spec §9.6). This is the only module in src/ that may use a node:fs write API
+// (test/repo/hygiene.test.ts): every write, read and delete the kit makes in a repo resolves through here to a
+// real path inside the root. `..`, absolute paths and symlinks that point outside are refused, and a write or delete
+// never goes through a symlink.
+import { createHash, randomBytes } from 'node:crypto';
+import { constants, realpathSync, type Stats } from 'node:fs';
+import * as fsp from 'node:fs/promises';
+import path from 'node:path';
+
+export class UnsafePathError extends Error {
+  readonly path: string;
+  constructor(path: string, message?: string) {
+    super(message ?? `unsafe path: ${JSON.stringify(path)}`);
+    this.name = 'UnsafePathError';
+    this.path = path;
+  }
+}
+
+const q = (p: string) => JSON.stringify(p);
+const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
+const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
+
+// True when `p` is `root` or below it. `path.relative` gives an absolute path across Windows drives.
+function isInside(root: string, p: string): boolean {
+  const r = path.relative(root, p);
+  return r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+}
+
+async function lstatOrNull(p: string): Promise<Stats | null> {
+  try {
+    return await fsp.lstat(p);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+}
+
+// `rel` against the real root, lexically. Refuses NUL, absolute paths and `..` escapes before touching the disk.
+async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: string; target: string }> {
+  if (typeof rel !== 'string' || rel.includes('\0')) throw new UnsafePathError(String(rel), `${q(String(rel))} is not a valid path`);
+  if (path.isAbsolute(rel)) throw new UnsafePathError(rel, `${q(rel)} is absolute; expected a path relative to the root`);
+  const realRoot = await fsp.realpath(root);
+  const target = path.resolve(realRoot, rel);
+  if (!isInside(realRoot, target)) throw new UnsafePathError(rel, `${q(rel)} resolves outside the root`);
+  return { realRoot, target };
+}
+
+// The real path of `target` (lexically inside `realRoot`): the realpath of its deepest existing ancestor with the
+// missing tail re-appended, which must still be inside `realRoot`. An entry that exists but can't be resolved
+// (a dangling symlink, a loop) is refused: where it would lead can't be checked.
+async function realInside(realRoot: string, target: string, rel: string): Promise<string> {
+  const tail: string[] = [];
+  for (let cur = target; ; ) {
+    let real: string;
+    try {
+      real = await fsp.realpath(cur);
+    } catch (err) {
+      if (codeOf(err) === 'ELOOP') throw new UnsafePathError(rel, `${q(rel)} passes through a symlink loop`);
+      if (!isMissing(err)) throw err;
+      if (await lstatOrNull(cur)) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink that cannot be resolved`);
+      const parent = path.dirname(cur);
+      if (parent === cur) throw err;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      continue;
+    }
+    const resolved = path.join(real, ...tail);
+    if (!isInside(realRoot, resolved)) throw new UnsafePathError(rel, `${q(rel)} resolves outside the root`);
+    return resolved;
+  }
+}
+
+export async function resolveInside(root: string, rel: string): Promise<string> {
+  const { realRoot, target } = await lexicalTarget(root, rel);
+  return realInside(realRoot, target, rel);
+}
+
+// For writes and deletes: the real, contained parent directory, and the entry in it with its last component
+// left unresolved, so a symlink there can be seen (lstat) and refused instead of followed.
+async function locate(root: string, rel: string): Promise<{ dir: string; dest: string }> {
+  const { realRoot, target } = await lexicalTarget(root, rel);
+  if (path.relative(realRoot, target) === '') throw new UnsafePathError(rel, `${q(rel)} names the root itself, not a file in it`);
+  const dir = await realInside(realRoot, path.dirname(target), rel);
+  return { dir, dest: path.join(dir, path.basename(target)) };
+}
+
+// Re-checked just before the rename or unlink: a parent swapped for a symlink after `locate` is refused.
+async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
+  const now = await fsp.realpath(dir);
+  if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
+}
+
+export async function readTextSafe(root: string, rel: string): Promise<string> {
+  const abs = await resolveInside(root, rel);
+  // `abs` is fully resolved. O_NOFOLLOW refuses it if its last component was swapped for a symlink since then
+  // (the flag doesn't exist on Windows).
+  const fh = await fsp.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    return await fh.readFile({ encoding: 'utf8' });
+  } finally {
+    await fh.close();
+  }
+}
+
+export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void> {
+  const { dir, dest } = await locate(root, rel);
+  await fsp.mkdir(dir, { recursive: true });
+  const existing = await lstatOrNull(dest);
+  if (existing?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
+  const tmp = `${dest}.izzy-tmp-${randomBytes(8).toString('hex')}`;
+  const fh = await fsp.open(tmp, 'wx'); // O_EXCL: never opens an existing file or a planted symlink
+  try {
+    try {
+      await fh.writeFile(data);
+      if (existing?.isFile()) await fh.chmod(existing.mode & 0o777); // a replaced file keeps its permission bits
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await assertDirUnchanged(dir, rel);
+    await fsp.rename(tmp, dest); // replaces the entry itself; never follows a symlink at `dest`
+  } catch (err) {
+    await fsp.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function removeFileSafe(root: string, rel: string): Promise<void> {
+  const { dir, dest } = await locate(root, rel);
+  const existing = await lstatOrNull(dest);
+  if (!existing) return;
+  if (existing.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to remove it`);
+  await assertDirUnchanged(dir, rel);
+  try {
+    await fsp.unlink(dest);
+  } catch (err) {
+    if (codeOf(err) !== 'ENOENT') throw err;
+  }
+}
+
+// Sync counterpart of `realInside` for toRepoPath, without the containment check: realpath of the deepest existing
+// ancestor of `p`, with the missing tail re-appended. Uses the native realpath, like fs.promises.realpath does.
+// When nothing exists, not even the filesystem root (a missing Windows drive), the path stays lexical.
+function realOrTail(p: string, abs: string): string {
+  const tail: string[] = [];
+  for (let cur = path.resolve(p); ; ) {
+    try {
+      return path.join(realpathSync.native(cur), ...tail);
+    } catch (err) {
+      if (codeOf(err) === 'ELOOP') throw new UnsafePathError(abs, `${q(abs)} passes through a symlink loop`);
+      if (!isMissing(err)) throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.join(cur, ...tail);
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+// `pathImpl` is `path.PlatformPath` in the plan; @types/node 26 has no such interface (`path.win32` and
+// `path.posix` are typed as the `path` namespace itself), so the type is spelled `typeof path`.
+export function toRepoPath(root: string, abs: string, pathImpl: typeof path = path): string {
+  const [from, to] = pathImpl === path ? [realOrTail(root, abs), realOrTail(abs, abs)] : [root, abs];
+  const rel = pathImpl.relative(from, to).split(pathImpl.sep).join('/');
+  if (!isRepoPath(rel)) throw new UnsafePathError(abs, `${q(abs)} is not a repo-relative POSIX path under ${q(root)}`);
+  return rel;
+}
+
+// Repo-relative POSIX: the only path form stored in findings, baselines, journals and reports.
+export function isRepoPath(p: string): boolean {
+  if (typeof p !== 'string' || p === '') return false;
+  if (path.posix.isAbsolute(p) || path.win32.isAbsolute(p)) return false;
+  if (/^[A-Za-z]:/.test(p)) return false; // Windows drive-relative (`C:a`) resolves against that drive's cwd
+  if (p.includes('\\') || /[\u0000-\u001f\u007f]/.test(p)) return false;
+  return p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
+export function sha256(data: string | Uint8Array): string {
+  return `sha256:${createHash('sha256').update(data).digest('hex')}`;
+}
