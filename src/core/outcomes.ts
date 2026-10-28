@@ -33,23 +33,18 @@ export function evaluate(
   const newFindings: Finding[] = [];
   const observed: Finding[] = [];
   const blockingNotRun: CheckUnitResult[] = [];
+  const blockingFails: CheckUnitResult[] = [];
   const errors: CheckUnitResult[] = [];
   const skippedLocally: CheckUnitResult[] = [];
-  let blockingFail = false;
 
   for (const r of all) {
     const policy = policies[r.scope] ?? STRICT;
-    if (r.outcome === 'error') {
-      errors.push(r);
-    } else if (r.outcome === 'not-run') {
-      if (r.requires === 'ci-environment' && !env.ci) skippedLocally.push(r);
-      else if (policy.level === 'strict') blockingNotRun.push(r);
-      else if (policy.level === 'baseline' && !policy.gaps.some((g) => g.unit === r.unit)) {
-        blockingNotRun.push(r);
-      }
-    } else if (r.outcome === 'fail') {
+    // Findings are never dropped: a unit that carries any is judged as a fail whatever its outcome says. An
+    // 'error' unit stays an error as well (exit code 2 wins over 1).
+    if (r.outcome === 'error') errors.push(r);
+    if (r.outcome === 'fail' || r.findings.length > 0) {
       if (r.findings.length === 0) {
-        if (policy.level !== 'observe') blockingFail = true;
+        if (policy.level !== 'observe') blockingFails.push(r);
         continue;
       }
       for (const f of r.findings) {
@@ -57,14 +52,20 @@ export function evaluate(
         if (policy.level === 'observe') observed.push(f);
         else newFindings.push(f);
       }
+    } else if (r.outcome === 'not-run') {
+      if (r.requires === 'ci-environment' && !env.ci) skippedLocally.push(r);
+      else if (policy.level === 'strict') blockingNotRun.push(r);
+      else if (policy.level === 'baseline' && !policy.gaps.some((g) => g.unit === r.unit)) {
+        blockingNotRun.push(r);
+      }
     }
   }
 
   const exitCode: 0 | 1 | 2 =
     errors.length > 0
       ? 2
-      : newFindings.length > 0 || blockingNotRun.length > 0 || blockingFail
+      : newFindings.length > 0 || blockingNotRun.length > 0 || blockingFails.length > 0
         ? 1
         : 0;
-  return { exitCode, newFindings, blockingNotRun, errors, observed, skippedLocally };
+  return { exitCode, newFindings, blockingNotRun, blockingFails, errors, observed, skippedLocally };
 }

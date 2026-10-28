@@ -37,7 +37,7 @@ export interface CheckUnitResult {
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
-  findings: Finding[]; // non-empty only when outcome === 'fail'
+  findings: Finding[]; // non-empty only when outcome === 'fail'; evaluate() judges any unit with findings as a fail
   detail?: string; // why 'error' or 'not-run'
   requires?: 'ci-environment'; // can only run faithfully in the pinned CI image
 }
@@ -55,6 +55,7 @@ export interface Evaluation {
   exitCode: 0 | 1 | 2;
   newFindings: Finding[]; // failing findings not covered by the baseline, outside 'observe' scopes
   blockingNotRun: CheckUnitResult[];
+  blockingFails: CheckUnitResult[]; // 'fail' units with no findings, outside 'observe' scopes: they block with nothing else to show
   errors: CheckUnitResult[];
   observed: Finding[]; // new findings in 'observe' scopes (reported, not blocking)
   skippedLocally: CheckUnitResult[]; // not-run units with requires 'ci-environment' outside CI
