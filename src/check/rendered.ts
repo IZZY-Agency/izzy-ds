@@ -1,0 +1,241 @@
+// The rendered stage (spec §7.1): which components each platform renders, which results the cache serves, and which
+// spec states no unit covers. The render matrix per tier is the adapters' job (they receive `tier`); the tier is part
+// of every cache key and digest, so matrices never mix.
+//
+// Per platform:
+// - targets: every component on it at `nightly` or with `scope.all`; otherwise the graph's affected components plus
+//   the scope's components that list it;
+// - the cache (resolved platforms only, read never on `nightly`): a component's entry is keyed by its name and holds
+//   its component units, digested over every input reachable from it; '@platform' holds the platform-wide units
+//   (routes), digested over every input of the platform. A hit is a real result of identical inputs, tier, tool
+//   versions and compat.json, so it's reported exactly as a fresh unit would be;
+// - the adapter renders the rest: `{ all: true }` when nothing is reused, else the components left and the files that
+//   start the platform-wide work (none when '@platform' hit).
+// Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. An
+// entry is stored only when its inputs digest the same after the render as before it, so a file saved mid-render
+// never leaves a result keyed to inputs it may not have seen.
+import type { CheckScope, Spec } from '../core/seams.js';
+import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
+import { cacheKey, readCache, writeCache } from './cache.js';
+import { createDigester, type Digester } from './digest.js';
+import { galleryGlobs, matchesAny } from './files.js';
+import { affectedComponents, componentDigest, platformDigest, type DependencyGraph, type DigestExtras } from './graph.js';
+import type { PreparedAdapter } from './prepare.js';
+import { parseRenderedUnitId } from './units.js';
+
+export interface RenderedStageInput {
+  root: string;
+  tier: Tier;
+  scope: CheckScope;
+  graph: DependencyGraph;
+  specs: Spec[];
+  prepared: PreparedAdapter[]; // selected, on-host platforms that passed compat
+  digester: Digester;
+  // tools = the toolVersions result from runCheck's compat step; compat = sha256(canonicalJson(compat)). A platform
+  // without extras never reads or writes the cache.
+  extras: Partial<Record<Platform, DigestExtras>>;
+  readOnly: boolean;
+}
+export interface RenderedStageOutput {
+  results: CheckUnitResult[];
+  affected: 'all' | Partial<Record<Platform, string[]>>; // the targets per platform; 'all' at nightly or with scope.all
+  cached: Partial<Record<Platform, string[]>>; // the components whose units came from the cache
+}
+
+/** The cache subject of a platform's non-component rendered units (routes, platform-wide checks). */
+export const PLATFORM_SUBJECT = '@platform';
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort(compare);
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const ran = (r: CheckUnitResult): boolean => r.outcome === 'pass' || r.outcome === 'fail';
+
+export async function runRenderedStage(input: RenderedStageInput): Promise<RenderedStageOutput> {
+  const everything = input.tier === 'nightly' || input.scope.all;
+  const changed = input.scope.all ? {} : affectedComponents(input.graph, input.scope.files);
+  const results: CheckUnitResult[] = [];
+  const affected: Partial<Record<Platform, string[]>> = {};
+  const cached: Partial<Record<Platform, string[]>> = {};
+  // One platform at a time: each render boots its own browser, simulator or emulator.
+  for (const pa of input.prepared) {
+    const out = await renderPlatform(input, pa, changed[pa.platform] ?? []);
+    results.push(...out.results);
+    affected[pa.platform] = out.targets;
+    cached[pa.platform] = out.cached;
+  }
+  return { results, affected: everything ? 'all' : affected, cached };
+}
+
+interface PlatformOutput {
+  results: CheckUnitResult[];
+  targets: string[];
+  cached: string[];
+}
+
+async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, changed: string[]): Promise<PlatformOutput> {
+  const { root, tier, scope, graph } = input;
+  const p = pa.platform;
+  const nightly = tier === 'nightly';
+  const onP = Object.values(graph.components).filter((c) => c.platforms.includes(p)).map((c) => c.name);
+  const targets = nightly || scope.all ? sortedUnique(onP) : sortedUnique([...changed, ...scope.components.filter((n) => onP.includes(n))]);
+
+  // Digests, when the cache is in play: a resolved platform (a known closure) with digest extras, unless nothing
+  // would read or write (nightly never reads; readOnly never writes). A digest that rejects (a path refused because
+  // it leads outside the repo, or a read failure) leaves no input the cache could trust: the platform's error.
+  const extras = input.extras[p];
+  const resolved = graph.platforms.includes(p) && !graph.unresolved.includes(p);
+  let digests: { components: Map<string, string>; platform: string } | null = null;
+  if (extras !== undefined && resolved && !(nightly && input.readOnly)) {
+    try {
+      const pairs = await Promise.all(targets.map(async (n) => [n, await componentDigest(graph, input.digester, p, n, extras)] as const));
+      digests = { components: new Map(pairs), platform: await platformDigest(graph, input.digester, p, extras) };
+    } catch (err) {
+      return { results: [errorUnit(p, `can't digest the rendered inputs: ${messageOf(err)}`)], targets, cached: [] };
+    }
+  }
+
+  // Hits. Never on nightly: its { all: true } results would otherwise mix with cached ones.
+  const hits = new Map<string, CheckUnitResult[]>();
+  let platformHit: CheckUnitResult[] | null = null;
+  if (digests !== null && !nightly) {
+    const d = digests;
+    const reads = await Promise.all(targets.map((n) => readCache(root, cacheKey(p, n, tier), d.components.get(n)!)));
+    targets.forEach((n, i) => {
+      const got = reads[i];
+      // an entry this stage could have written: at least one unit, every one this component's on this platform
+      if (got && got.length > 0 && got.every((u) => isRenderedOn(u, p) && componentOf(u, p) === n)) hits.set(n, got);
+    });
+    const got = await readCache(root, cacheKey(p, PLATFORM_SUBJECT, tier), d.platform);
+    if (got && got.every((u) => isRenderedOn(u, p) && componentOf(u, p) === null)) platformHit = got;
+  }
+  const toRun = targets.filter((n) => !hits.has(n));
+
+  // The adapter scope.
+  let call: CheckScope | null;
+  if (nightly || (scope.all && hits.size === 0 && platformHit === null)) call = { all: true };
+  else {
+    const files = platformHit !== null ? [] : scope.all ? (graph.sourceFiles[p] ?? []) : scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p)));
+    call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
+  }
+
+  let fresh: CheckUnitResult[] = [];
+  let failed: CheckUnitResult | null = null;
+  if (call !== null) {
+    try {
+      fresh = [...(await pa.adapter.run({ ...pa.ctx, scope: call }, 'rendered'))];
+      const requested = call.all || call.components.length > 0;
+      if (fresh.length === 0 && requested) {
+        failed = { unit: `${p}:rendered:none`, scope: p, stage: 'rendered', outcome: 'not-run', findings: [], detail: 'adapter returned no results' };
+      }
+    } catch (err) {
+      failed = errorUnit(p, messageOf(err));
+    }
+  }
+
+  if (call !== null && failed === null && digests !== null && extras !== undefined && !input.readOnly) {
+    await store(input, p, call, toRun, fresh, digests, extras);
+  }
+
+  // Fresh units win over cached ones with the same id (an adapter that rendered more than it was asked), so no unit id
+  // is reported twice. Reported in unit-id order, so a cached run reads exactly like the fresh run it reuses.
+  const freshIds = new Set(fresh.map((u) => u.unit));
+  const reused = [...hits.values(), platformHit ?? []].flat().filter((u) => !freshIds.has(u.unit));
+  const platformResults = [...reused, ...fresh, ...(failed ? [failed] : [])].sort((a, b) => compare(a.unit, b.unit));
+  const servedFrom = sortedUnique(reused.flatMap((u) => componentOf(u, p) ?? []));
+  const rendered = sortedUnique([...toRun, ...hits.keys()]);
+  return { results: [...platformResults, ...stateCoverage(input.specs, p, rendered, platformResults)], targets, cached: servedFrom };
+}
+
+// Component units under their component, for each component the call rendered, when it returned at least one unit
+// and every one passed or failed. The rest under '@platform', when the call started the platform-wide work. A unit
+// of a component that wasn't asked for (a gallery entry with no spec) is never stored: no digest covers it. Each
+// entry is re-digested with a fresh digester (the run's own one remembers the first reads) and written only when
+// nothing changed during the render.
+async function store(
+  input: RenderedStageInput,
+  p: Platform,
+  call: CheckScope,
+  toRun: string[],
+  fresh: CheckUnitResult[],
+  digests: { components: Map<string, string>; platform: string },
+  extras: DigestExtras,
+): Promise<void> {
+  const { root, tier, graph } = input;
+  const after = createDigester(root);
+  // false when an input changed, or can no longer be read, since the digest before the render
+  const unchanged = (digest: () => Promise<string>, before: string) => digest().then((d) => d === before, () => false);
+  const byComponent = new Map<string, CheckUnitResult[]>();
+  const platformWide: CheckUnitResult[] = [];
+  for (const u of fresh) {
+    const name = componentOf(u, p);
+    if (name === null) platformWide.push(u);
+    else byComponent.set(name, [...(byComponent.get(name) ?? []), u]);
+  }
+  const storable = (us: CheckUnitResult[]) => us.every((u) => isRenderedOn(u, p) && ran(u));
+  const writes: Promise<boolean>[] = [];
+  const write = async (subject: string, digest: () => Promise<string>, before: string, us: CheckUnitResult[]) =>
+    (await unchanged(digest, before)) && writeCache(root, cacheKey(p, subject, tier), before, us);
+  for (const n of toRun) {
+    const us = byComponent.get(n);
+    if (us && us.length > 0 && storable(us)) {
+      writes.push(write(n, () => componentDigest(graph, after, p, n, extras), digests.components.get(n)!, us));
+    }
+  }
+  if ((call.all || call.files.length > 0) && storable(platformWide)) {
+    writes.push(write(PLATFORM_SUBJECT, () => platformDigest(graph, after, p, extras), digests.platform, platformWide));
+  }
+  await Promise.all(writes); // a failed write is a miss next run, never an error
+}
+
+/**
+ * A not-run unit `<p>:coverage:<Name>/<state>` for each spec state of each rendered component that no unit covers.
+ * Any unit `parseRenderedUnitId` reads as that component and state covers it, whatever its check, outcome or
+ * `requires`: its existence proves the gallery entry exists. The platform is skipped when one of its rendered units
+ * that isn't a component unit is not-run or an error without `requires: 'ci-environment'`: that unit (no gallery, a
+ * setup failure, a crashed adapter) already explains the gap. Coverage units themselves count for neither.
+ */
+export function stateCoverage(specs: Spec[], platform: Platform, components: string[], results: CheckUnitResult[]): CheckUnitResult[] {
+  const coveragePrefix = `${platform}:coverage:`;
+  const mine = results.filter((r) => r.scope === platform && r.stage === 'rendered' && !r.unit.startsWith(coveragePrefix));
+  const explained = mine.some(
+    (r) => parseRenderedUnitId(r.unit) === null && (r.outcome === 'not-run' || r.outcome === 'error') && r.requires !== 'ci-environment',
+  );
+  if (explained) return [];
+  const covered = new Set<string>();
+  for (const r of mine) {
+    const u = parseRenderedUnitId(r.unit);
+    if (u !== null && u.platform === platform) covered.add(JSON.stringify([u.component, u.state]));
+  }
+  const out: CheckUnitResult[] = [];
+  for (const name of sortedUnique(components)) {
+    const spec = specs.find((s) => s.name === name); // the first, as the graph takes it
+    if (!spec) continue;
+    for (const state of spec.states) {
+      if (covered.has(JSON.stringify([name, state]))) continue;
+      out.push({
+        unit: `${coveragePrefix}${name}/${state}`, scope: platform, stage: 'rendered', outcome: 'not-run', findings: [],
+        detail: 'no rendered unit for this state',
+      });
+    }
+  }
+  return out;
+}
+
+function errorUnit(p: Platform, detail: string): CheckUnitResult {
+  return { unit: `${p}:rendered`, scope: p, stage: 'rendered', outcome: 'error', findings: [], detail };
+}
+
+const isRenderedOn = (u: CheckUnitResult, p: Platform): boolean => u.scope === p && u.stage === 'rendered';
+
+/** The component a rendered unit of platform `p` belongs to, or null for a unit that isn't a component unit. */
+function componentOf(u: CheckUnitResult, p: Platform): string | null {
+  const parsed = parseRenderedUnitId(u.unit);
+  return parsed !== null && parsed.platform === p ? parsed.component : null;
+}
+
+// Every glob of the platform's config: a scope file matching one starts the platform-wide work.
+function platformGlobs(graph: DependencyGraph, p: Platform): string[] {
+  const pc = graph.config.platforms[p];
+  if (!pc) return [];
+  return [...pc.source, ...pc.generated, ...pc.components, ...galleryGlobs(pc.galleries, '*'), ...galleryGlobs(pc.galleries, null), ...pc.translations];
+}

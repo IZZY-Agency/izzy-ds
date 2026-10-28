@@ -171,7 +171,7 @@ describe('runCheck: stages and tiers', () => {
     expect(r.evaluation.exitCode).toBe(0);
   });
 
-  it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered', async () => {
+  it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {
     const root = await repo();
     const log: string[] = [];
     const fresh: CoreCheck = { name: 'fresh', stage: 'freshness', run: async () => (log.push('freshness check'), []) };
@@ -182,10 +182,11 @@ describe('runCheck: stages and tiers', () => {
         return [stage === 'source' ? sourceUnit('web') : renderedUnit('web')];
       },
     });
-    // a narrowed scope: pr still runs the source rules over everything
+    // a narrowed scope: pr still runs the source rules over everything; rendered gets the graph's selection (Task 11):
+    // no spec, so no component, and the scope's web files
     const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
     const r = await go(root, { scope }, { deps: { adapters: [web], coreChecks: [specs, fresh] } });
-    expect(log).toEqual(['freshness check', 'spec check', 'web source {"all":true}', 'web rendered {"all":true}']);
+    expect(log).toEqual(['freshness check', 'spec check', 'web source {"all":true}', 'web rendered {"all":false,"files":["src/a.css"],"components":[]}']);
     expect(r).toMatchObject({ version: 1, tier: 'pr', stages: ['freshness', 'spec', 'source', 'rendered'], scope });
     expect(r.evaluation.exitCode).toBe(0);
   });

@@ -10,6 +10,7 @@
 // - core:graph [spec]: the dependency graph couldn't be built; core:<check> [its stage]: a core check threw;
 // - <p>:platform, <p>:compat, <p>:compat:<tool> [source]; <p>:source, <p>:rendered (a throw) and
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment).
+// The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
 // Evaluation turns a unit into an error, dropping its findings, when a finding's file isn't a repo path (so no such
 // path is ever stored) or when two findings in the run share one baseline id (so one accepted entry can never cover
 // another finding: an adapter must set a distinct render.element). A dropped finding still existed: its id goes to
@@ -18,7 +19,9 @@
 // `complete` lists the '<scope>:<stage>' pairs --update-baseline may prune, so a pair this run didn't compute in full
 // never enters it: the spec, source and rendered pairs of a platform that isn't ready; the spec pair of a closure
 // platform left unresolved; every spec pair when the specs or the registry couldn't be read; and the pair of every
-// finding dropped above (its own scope and stage, whichever unit held it).
+// finding dropped above (its own scope and stage, whichever unit held it). Rendered units are never in it: a rendered
+// entry is judged by the units at its state (Task 12), and a unit served from the cache is a pass or fail of identical
+// inputs, so it counts there exactly as the fresh unit it reuses.
 import { adapters as registeredAdapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
@@ -27,7 +30,7 @@ import { isCI } from '../core/env.js';
 import { homeLayout } from '../core/layout.js';
 import { evaluate } from '../core/outcomes.js';
 import { loadRegistry, RegistryError, type Registry } from '../core/registry.js';
-import { isRepoPath, resolveInside, writeFileSafe } from '../core/safe-fs.js';
+import { isRepoPath, resolveInside, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckScope, CoreCheck, RunCheckOptions, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Finding, Platform, Scope, ScopePolicy, Stage, Tier } from '../core/types.js';
 import { loadSpecs, type SpecProblem } from '../spec/load.js';
@@ -35,12 +38,14 @@ import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
 } from './baseline.js';
 import { coreChecks as registeredCoreChecks } from './core-checks.js';
+import { canonicalJson, createDigester } from './digest.js';
 import { matchesAny } from './files.js';
-import { CLOSURE_PLATFORMS, getGraph } from './graph.js';
+import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
 } from './prepare.js';
-import { buildCoverage, type CheckReport } from './report.js';
+import { runRenderedStage } from './rendered.js';
+import { buildCoverage, type CheckReport, type Coverage } from './report.js';
 
 export interface RunCheckDeps {
   adapters: readonly Adapter[];
@@ -101,8 +106,9 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (err instanceof BaselineError) throw err;
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
-  const done = (state: { config: Config | null; selection: Platform[]; unrun: string[] }) =>
-    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly: extras.readOnly ?? false, ...state });
+  const readOnly = extras.readOnly ?? false;
+  const done = (state: { config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage }) =>
+    finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state });
   if (config === null) return done({ config, selection: [], unrun: [] });
 
   const layout = homeLayout(config);
@@ -164,9 +170,10 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
 
   // 4. Graph. Every built platform counts as unresolved when it can't be built: no closure is known.
   let unresolved: Platform[] = [];
+  let graph: DependencyGraph | null = null;
   if (has('spec') || has('rendered')) {
     try {
-      const graph = await getGraph({ root, config, specs, prepared: ready });
+      graph = await getGraph({ root, config, specs, prepared: ready });
       results.push(...graph.errors);
       unresolved = graph.unresolved;
     } catch (err) {
@@ -191,12 +198,25 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     }
   }
 
-  // 6–7. Source (the edit scope, or everything), then rendered (everything), on-host platforms that passed compat.
-  for (const stage of ADAPTER_STAGES) {
-    for (const { pa, stages: st } of passed) {
-      if (!st.includes(stage)) continue;
-      results.push(...(await runStage(pa, stage, stage === 'source' && tier === 'edit' ? scope : { all: true })));
-    }
+  // 6. Source (the edit scope, or everything), on-host platforms that passed compat.
+  for (const { pa, stages: st } of passed) {
+    if (st.includes('source')) results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true })));
+  }
+  // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
+  // Without a graph nothing is selected or cached: everything renders.
+  let rendered: RenderedCoverage | undefined;
+  const renders = passed.filter((x) => x.stages.includes('rendered'));
+  if (renders.length > 0 && graph !== null) {
+    const compatDigest = sha256(canonicalJson(await compat()));
+    const digestExtras: Partial<Record<Platform, DigestExtras>> = {};
+    for (const { pa, tools } of renders) digestExtras[pa.platform] = { tier, tools, compat: compatDigest };
+    const out = await runRenderedStage({
+      root, tier, scope, graph, specs, prepared: renders.map((x) => x.pa), digester: createDigester(root), extras: digestExtras, readOnly,
+    });
+    results.push(...out.results);
+    rendered = { affected: out.affected, cached: out.cached };
+  } else {
+    for (const { pa } of renders) results.push(...(await runStage(pa, 'rendered', { all: true })));
   }
 
   // Pairs this run didn't compute in full: never complete, so --update-baseline never prunes their entries.
@@ -209,7 +229,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
   }
   if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
-  return done({ config, selection, unrun });
+  return done({ config, selection, unrun, ...(rendered ? { rendered } : {}) });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -283,6 +303,8 @@ function sharedIdDetail(f: Finding, identity: FindingIdentity, id: string, n: nu
   return `${n} findings have the same id ${id} (${f.rule}${where}); the adapter must tell them apart, a rendered finding by a distinct render.element`;
 }
 
+type RenderedCoverage = Pick<Coverage, 'affected'> & { cached: Partial<Record<Platform, string[]>> };
+
 interface FinishInput {
   opts: RunCheckOptions;
   stages: Stage[];
@@ -291,6 +313,7 @@ interface FinishInput {
   config: Config | null;
   selection: Platform[];
   unrun: string[]; // '<scope>:<stage>' pairs runCheck knows it didn't compute in full: never complete
+  rendered?: RenderedCoverage; // from the rendered stage; absent when it didn't run with a graph
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
 }
@@ -376,7 +399,7 @@ async function finish(input: FinishInput): Promise<CheckReport> {
   }
 
   const report: CheckReport = {
-    version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages), complete,
+    version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages, input.rendered), complete,
     withheld: [...withheld].sort(compare),
   };
   if (!input.readOnly) await writeFileSafe(opts.root, LAST_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
