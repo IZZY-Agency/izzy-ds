@@ -102,7 +102,8 @@ function canMatchDotDot(s: string): boolean {
 // - a character class in a segment that can match '..' (`[.][.]/*`): the class matches the '.';
 // - a '.' that starts a segment (at the start or right after '/') followed by '{' or '(' (`.{.,x}/*`): the group can
 //   add the second '.'. A '.' inside a segment (`*.{ts,tsx}`) is fine;
-// - a '.' segment (`./src/**`), as in isRepoPath: walked paths never contain one, so the glob would match nothing;
+// - a '.' segment (`./src/**`) or an empty one (`src//x/**`, a trailing '/'), as in isRepoPath: walked paths never
+//   contain one, so the glob would match nothing;
 // - a brace group with an empty alternative followed by '/' (`{,x}/etc/**` can name `/etc`).
 function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (g === '' || g.startsWith('/') || /^[A-Za-z]:/.test(g) || g.includes('\\') || /[\u0000-\u001f\u007f]/.test(g)) return false;
@@ -110,13 +111,13 @@ function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (/[{,(|](?:\/|[A-Za-z]:)/.test(g)) return false;
   if (g.split('/').some((s) => s.includes('[') && canMatchDotDot(s))) return false;
   if (/(?:^|\/)\.[{(]/.test(g)) return false;
-  if (g.split('/').includes('.')) return false;
+  if (g.split('/').some((s) => s === '.' || s === '')) return false;
   if ([...g.matchAll(/\{([^{}]*)\}\//g)].some((m) => m[1]!.split(',').includes(''))) return false;
   return allowComponent || !g.includes('<component>');
 }
 const GLOB_RULES = 'no leading "/" or drive prefix, no "\\", no ".." anywhere, no alternative that starts with "/" or ' +
   'a drive prefix, no character class in a segment that can match "..", no "{" or "(" right after a segment\'s leading ".", ' +
-  'no "." segment, no empty "{…}" alternative before "/"';
+  'no "." or empty segment (no "//", no trailing "/"), no empty "{…}" alternative before "/"';
 const globs = (allowComponent = false) =>
   z
     .array(
