@@ -231,6 +231,19 @@ describe('parseTokenDocument', () => {
     expect(tokens[0]!.value).toEqual({ dashArray: ['{size.dash}', '2px'] });
   });
 
+  it('rejects a reference inside a fontFamily list, and keeps a whole-value fontFamily reference', () => {
+    const notSupported = 'a reference inside a fontFamily list is not supported by izzy-ds; reference the whole value';
+    expectRejectedAt({ font: { $type: 'fontFamily', body: { $value: ['{font.brand}', 'sans-serif'] } } }, 'font.body.$value[0]', notSupported, '"{font.brand}"');
+    expectRejectedAt(
+      { type: { $type: 'typography', body: { $value: { ...typography, fontFamily: ['serif', '{font.brand}'] } } } },
+      'type.body.$value.fontFamily[1]',
+      notSupported,
+    );
+    const [token] = parseTokenDocument({ font: { $type: 'fontFamily', body: { $value: '{font.brand}' } } }, FILE);
+    expect(token!.value).toBe('{font.brand}');
+    expect(parseAlias(token!.value as string)).toBe('font.brand');
+  });
+
   it('rejects nesting deeper than 64 levels with a TokenSourceError, not a stack overflow', () => {
     const deepGroups = JSON.parse(`${'{"a":'.repeat(10_000)}{"$type":"number","$value":1}${'}'.repeat(10_000)}`);
     expectRejectedAt(deepGroups, Array.from({ length: 65 }, () => 'a').join('.'), 'nests deeper than 64 levels');
@@ -349,6 +362,7 @@ const CASES: Record<DtcgType, { valid: unknown[]; invalid: [unknown, string][] }
       [[], 'at least 1'],
       ['', 'empty'],
       [[400], '[0]'],
+      [['{font.brand}', 'sans-serif'], 'a reference inside a fontFamily list is not supported by izzy-ds'],
     ],
   },
   fontWeight: {

@@ -15,7 +15,8 @@
 //   whole-string `{group.token}` alias: a whole `$value`, a composite property's value, or a primitive list item (a
 //   `dashArray` dimension, Format §9.3). A reference as a whole composite element, a shadow layer or a gradient stop
 //   (Format §9 allows `["{base.shadow}", {…}]`), is refused: §9.6 says such a reference does not flatten, yet the
-//   token it names may itself hold a list;
+//   token it names may itself hold a list. So is a reference inside a `fontFamily` list: DTCG lets a whole
+//   `fontFamily` value be a reference, not one item of its list;
 // - a document nests at most MAX_DEPTH levels, groups and values counted together, so a hostile file gives a
 //   TokenSourceError instead of a stack overflow;
 // - any other unknown `$` key is an error, and so is an unknown key in a `$value` object;
@@ -45,6 +46,8 @@ export interface RawToken {
 const FORBIDDEN_KEYS: readonly string[] = ['__proto__', ...RESERVED_SEGMENTS];
 const MAX_DEPTH = 64;
 const WHOLE_REFERENCE = /^\{[^{}]*\}$/;
+const FONT_LIST_REFERENCE = /^\{.+\}$/;
+const FONT_LIST_REFERENCE_REFUSED = 'a reference inside a fontFamily list is not supported by izzy-ds; reference the whole value';
 const TIERS: readonly TokenTier[] = ['primitive', 'semantic', 'component'];
 const TOKEN_PROPERTIES = ['$value', '$type', '$description', '$deprecated', '$extensions'];
 const UNSUPPORTED: Readonly<Record<string, string>> = dict({
@@ -212,7 +215,11 @@ function eitherForm(pick: (v: unknown) => z.ZodType): z.ZodType {
 }
 
 const fontName = z.string().min(1, { error: 'must not be empty' });
-const fontFamilyList = z.array(fontName).min(1, { error: 'needs at least 1 font name' });
+// Defence in depth: parseTokenDocument already refuses a reference as a list item.
+const fontListItem = fontName.refine((s) => !FONT_LIST_REFERENCE.test(s), {
+  error: (iss) => `${q(iss.input)}: ${FONT_LIST_REFERENCE_REFUSED}`,
+});
+const fontFamilyList = z.array(fontListItem).min(1, { error: 'needs at least 1 font name' });
 const fontFamily = eitherForm((v) => (Array.isArray(v) ? fontFamilyList : fontName));
 const fontWeightRange = 'must be in [1, 1000] or a DTCG font-weight name such as "bold"';
 const fontWeightNumber = z
@@ -421,15 +428,28 @@ export function parseTokenDocument(json: unknown, file: string): RawToken[] {
       else if (key !== '$value')
         throw fail(at, `unknown key ${q(key)}; a token has only ${TOKEN_PROPERTIES.join(', ')}`);
     }
-    // A list value takes its type from its own or its group's $type (never from an alias), so the type is known here.
-    const listOfComposites = (type ?? groupType) === 'shadow' || (type ?? groupType) === 'gradient';
-    if (listOfComposites && Array.isArray(obj.$value))
-      obj.$value.forEach((item, i) => {
+    // A list or object value takes its type from its own or its group's $type (never from an alias), so the type is
+    // known here.
+    const valueType = type ?? groupType;
+    const raw = obj.$value;
+    if ((valueType === 'shadow' || valueType === 'gradient') && Array.isArray(raw))
+      raw.forEach((item, i) => {
         if (typeof item === 'string' && WHOLE_REFERENCE.test(item))
           throw fail(
             [...names, '$value', i],
             `${q(item)}: a reference as a whole composite element (a shadow layer or gradient stop) is not supported by izzy-ds; primitive items, as in dashArray, may be references`,
           );
+      });
+    const fontList: [unknown, Path] | null =
+      valueType === 'fontFamily'
+        ? [raw, [...names, '$value']]
+        : valueType === 'typography' && isRecord(raw) && Object.hasOwn(raw, 'fontFamily')
+          ? [raw.fontFamily, [...names, '$value', 'fontFamily']]
+          : null;
+    if (fontList !== null && Array.isArray(fontList[0]))
+      fontList[0].forEach((item, i) => {
+        if (typeof item === 'string' && FONT_LIST_REFERENCE.test(item))
+          throw fail([...fontList[1], i], `${q(item)}: ${FONT_LIST_REFERENCE_REFUSED}`);
       });
     const value = copyJson(obj.$value, [...names, '$value'], true);
     const out = Object.create(null) as RawToken;
