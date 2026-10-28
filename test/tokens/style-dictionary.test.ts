@@ -533,3 +533,31 @@ describe('diagnostic console capture', () => {
   });
 });
 
+describe('value key order', () => {
+  // Test inputs: the same values with their object keys written in two orders.
+  const typography = (reversed: boolean) => {
+    const size = reversed ? { unit: 'px', value: 16 } : { value: 16, unit: 'px' };
+    const parts: [string, unknown][] = [
+      ['fontFamily', ['system-ui', 'sans-serif']],
+      ['fontSize', size],
+      ['fontWeight', 400],
+      ['letterSpacing', reversed ? { unit: 'px', value: 0 } : { value: 0, unit: 'px' }],
+      ['lineHeight', 1.5],
+    ];
+    return Object.fromEntries(reversed ? parts.reverse() : parts);
+  };
+  const set = (reversed: boolean) =>
+    only(
+      tok('space.a', { value: reversed ? { unit: 'px', value: 8 } : { value: 8, unit: 'px' } }),
+      tok('type.body', { type: 'typography', value: typography(reversed) }),
+    );
+  const json = { transformGroup: undefined, transforms: ['name/kebab'], files: [{ destination: 'a.json', format: 'json/nested' }] } as never;
+
+  it('does not change the bytes of json/nested or css/variables', async () => {
+    const jsonOut = await Promise.all([false, true].map(async (r) => text((await runStyleDictionary(set(r), base(json)))[0]!)));
+    expect(jsonOut[1]).toBe(jsonOut[0]);
+    expect(jsonOut[0]).toContain('"fontFamily": [\n        "system-ui",\n        "sans-serif"\n      ]'); // array order kept
+    const cssOut = await Promise.all([false, true].map(async (r) => text((await runStyleDictionary(set(r), base()))[0]!)));
+    expect(cssOut[1]).toBe(cssOut[0]);
+  });
+});

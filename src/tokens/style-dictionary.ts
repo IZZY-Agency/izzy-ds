@@ -22,14 +22,19 @@ const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
 // Real token values are shallow; the bound keeps the copy's recursion safe whatever the input.
 const MAX_DEPTH = 64;
 
-/** A null-prototype deep copy of JSON data. Refuses an own `__proto__` key and over-deep values. */
+const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+
+/**
+ * A null-prototype deep copy of JSON data, every object's keys in code-point order (arrays keep theirs), so the
+ * output doesn't depend on the order a token file wrote them in. Refuses an own `__proto__` key and over-deep values.
+ */
 function safeClone(v: unknown, where: string, depth = 0): unknown {
   if (depth > MAX_DEPTH) throw new HarnessError(`${where}: value nests deeper than ${MAX_DEPTH} levels`);
   if (Array.isArray(v)) return v.map((item) => safeClone(item, where, depth + 1));
   if (!isRecord(v)) return v;
   if (typeof v.colorSpace === 'string' && Array.isArray(v.components)) return shippedColour(v, where);
   const out = Object.create(null) as Json;
-  for (const key of Object.keys(v)) {
+  for (const key of Object.keys(v).sort(byCodePoint)) {
     if (key === '__proto__') throw new HarnessError(`${where}: a "__proto__" key is not allowed in token data`);
     out[key] = safeClone(v[key], where, depth + 1);
   }
@@ -47,14 +52,13 @@ function shippedColour(v: Json, where: string): Json {
   } catch (err) {
     throw new HarnessError(`${where}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
+  // Keys in code-point order, like every other value object.
   const out = Object.create(null) as Json;
+  if (rgb.alpha < 1) out.alpha = rgb.alpha;
   out.colorSpace = 'srgb';
   out.components = [rgb.r, rgb.g, rgb.b];
-  if (rgb.alpha < 1) out.alpha = rgb.alpha;
   return out;
 }
-
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 function buildTree(tokens: ReadonlyMap<string, ResolvedToken>): Json {
   const tree = Object.create(null) as Json;
