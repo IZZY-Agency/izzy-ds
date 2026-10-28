@@ -146,11 +146,16 @@ export function designMdSection(name: string, type: DtcgType, tier?: 'semantic' 
   return null;
 }
 
+/**
+ * Two tokens in one DESIGN.md section with the same `designMdName`. Component-tier tokens are skipped: the
+ * `components` section is keyed `components.<component>.<prop>`, so `button.background` and `card.background`
+ * don't clash there (Plan 1 guards that projection).
+ */
 export function checkDesignMdCollisions(tokens: NameToken[]): void {
   const bySection = new Map<DesignMdSection, { token: string; key: string }[]>();
   for (const t of tokens) {
     const section = designMdSection(t.name, t.type, t.tier);
-    if (section === null) continue;
+    if (section === null || section === 'components') continue;
     const list = bySection.get(section) ?? [];
     list.push({ token: t.name, key: designMdName(t.name) });
     bySection.set(section, list);

@@ -129,11 +129,37 @@ describe('collisions', () => {
     expect(() =>
       checkDesignMdCollisions([{ name: 'color.text', type: 'color' }, { name: 'radius.text', type: 'dimension' }]),
     ).not.toThrow();
+  });
+  // DESIGN.md's components section is keyed `components.<component>.<prop>` (Plan 1 guards it), so two components
+  // may share a property name.
+  it('skips component-tier tokens', () => {
     expect(() =>
       checkDesignMdCollisions([
-        { name: 'button.primary-bg', type: 'color', tier: 'component' },
-        { name: 'card.primary.bg', type: 'dimension', tier: 'component' },
-        { name: 'chip.primary-bg', type: 'number', tier: 'component' },
+        { name: 'button.background', type: 'color', tier: 'component' },
+        { name: 'card.background', type: 'color', tier: 'component' },
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      checkDesignMdCollisions([
+        { name: 'button.primary.background', type: 'color', tier: 'component' },
+        { name: 'link.primary.background', type: 'color', tier: 'component' },
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      assertNoCollisions(
+        [
+          { name: 'button.background', type: 'color', tier: 'component' },
+          { name: 'card.background', type: 'color', tier: 'component' },
+        ],
+        'izzy',
+      ),
+    ).not.toThrow();
+    // semantic tokens next to them are still compared
+    expect(() =>
+      checkDesignMdCollisions([
+        { name: 'button.background', type: 'color', tier: 'component' },
+        { name: 'color.text.default', type: 'color', tier: 'semantic' },
+        { name: 'color.text-default', type: 'color', tier: 'semantic' },
       ]),
     ).toThrow(NameCollisionError);
   });
