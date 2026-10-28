@@ -30,6 +30,16 @@ describe('compareTools', () => {
   it('throws for a requested tool missing from compat', () => {
     expect(() => compareTools({}, compat, ['no-such-tool'])).toThrow(new Error('tool not in compat: no-such-tool'));
   });
+
+  it('reads only own properties: an inherited name is not a tool, and an inherited value is not a version', () => {
+    for (const tool of ['toString', '__proto__', 'constructor', 'hasOwnProperty']) {
+      expect(() => compareTools({}, compat, [tool]), tool).toThrow(new Error(`tool not in compat: ${tool}`));
+    }
+    expect(compareTools({}, compat, ['stylelint'])).toEqual([{ tool: 'stylelint', expected: '17.16.0', installed: null }]);
+    // test input: a tool named like an Object.prototype member, listed in compat but not installed
+    const proto: Compat = { izzyDs: '0.0.0', tools: { constructor: '1.0.0' } };
+    expect(compareTools({}, proto, ['constructor'])).toEqual([{ tool: 'constructor', expected: '1.0.0', installed: null }]);
+  });
 });
 
 describe('loadCompat', () => {

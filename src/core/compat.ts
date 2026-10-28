@@ -16,13 +16,14 @@ export async function loadCompat(): Promise<Compat> {
   return JSON.parse(await readFile(join(packageRoot(), 'compat.json'), 'utf8')) as Compat;
 }
 
-// Compares the installed versions of the requested tools with compat.json. A null value or an absent key means not installed.
+// Compares the installed versions of the requested tools with compat.json. A null value or an absent key means not
+// installed. Only own properties count, so `toString` or `__proto__` is never read off Object.prototype.
 export function compareTools(installed: Record<string, string | null>, compat: Compat, tools: string[]): CompatIssue[] {
   const issues: CompatIssue[] = [];
   for (const tool of tools) {
-    const expected = compat.tools[tool];
+    const expected = Object.hasOwn(compat.tools, tool) ? compat.tools[tool] : undefined;
     if (expected === undefined) throw new Error(`tool not in compat: ${tool}`);
-    const found = installed[tool] ?? null;
+    const found = (Object.hasOwn(installed, tool) ? installed[tool] : null) ?? null;
     if (found !== expected) issues.push({ tool, expected, installed: found });
   }
   return issues;
