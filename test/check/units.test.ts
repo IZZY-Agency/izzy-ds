@@ -31,6 +31,16 @@ describe('renderedUnitId / parseRenderedUnitId', () => {
     expect(p).toEqual({ platform: 'ios', component: 'Button', state: 'disabled', configKey: 'dark-rtl-largest', config: null });
     expect(p.check).toBeUndefined();
   });
+  it('a five-part config with an invalid direction or text size parses with config null', () => {
+    const p = parseRenderedUnitId('web:rendered:Button/hover@izzy,light,sideways,default,en')!;
+    expect(p).toEqual({ platform: 'web', component: 'Button', state: 'hover', configKey: 'izzy,light,sideways,default,en', config: null });
+    expect(parseRenderedUnitId('web:rendered:Button/hover@izzy,light,ltr,huge,en')!.config).toBeNull();
+  });
+  it('a malformed percent escape anywhere returns null', () => {
+    for (const u of ['web:rendered:Button/ho%ZZver@izzy,light,ltr,default,en', 'web:rendered:Button/hover@izzy,light,ltr,default,en#a%Z']) {
+      expect(parseRenderedUnitId(u)).toBeNull();
+    }
+  });
   it('rejects non component units', () => {
     for (const u of ['web:source:src/a.css', 'web:rendered:route:/services@x', 'web:rendered:Button/disabled']) {
       expect(parseRenderedUnitId(u)).toBeNull();

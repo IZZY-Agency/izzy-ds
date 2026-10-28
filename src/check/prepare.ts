@@ -69,7 +69,7 @@ export function prepareAdapters(input: {
     if (!parsed.success) {
       const issues = parsed.error.issues
         .map((i) => {
-          const where = i.code === 'unrecognized_keys' ? i.keys.join(', ') : i.path.join('.');
+          const where = i.code === 'unrecognized_keys' ? i.keys.map((k) => [...i.path, k].join('.')).join(', ') : i.path.join('.');
           return `${where === '' ? '(options)' : where}: ${i.message}`;
         })
         .join('; ');
@@ -101,7 +101,8 @@ export function offHostUnit(p: PreparedAdapter, unit: string, stage: Stage): Che
     stage,
     outcome: 'not-run',
     findings: [],
-    detail: `runs on ${(p.adapter.hosts ?? []).join(', ')}`,
+    // prepareAdapters calls this only for an adapter with `hosts` that exclude this host
+    detail: p.adapter.hosts?.length ? `runs on ${p.adapter.hosts.join(', ')}` : 'needs the CI environment',
     requires: 'ci-environment',
   };
 }

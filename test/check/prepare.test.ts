@@ -35,7 +35,7 @@ describe('prepareAdapters', () => {
   it('invalid options give <p>:options naming the key', () => {
     const r = prepareAdapters({ ...base, config: cfg({ web: P('baseline', { options: { x: 1 } }) }), adapters: [stubAdapter('web')] });
     expect(r.errors[0]!.unit).toBe('web:options');
-    expect(r.errors[0]!.detail).toContain('x');
+    expect(r.errors[0]!.detail).toMatch(/^platforms\.web\.options is invalid: x: /);
     expect(r.ready).toEqual([]);
   });
   it('ctx carries options, specs, tier and scope', () => {
