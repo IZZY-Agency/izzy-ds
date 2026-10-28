@@ -14,16 +14,44 @@ export interface Srgb {
   alpha: number;
 }
 
-// DTCG space ids that differ from colorjs.io ids (same table Style Dictionary 5.7 uses).
+// The DTCG 2025.10 colour spaces, mapped to colorjs.io ids (same renames as Style Dictionary 5.7).
+// The keys are the single source of the supported list.
 const SPACE_IDS: Record<string, string> = {
+  srgb: 'srgb',
+  'srgb-linear': 'srgb-linear',
+  hsl: 'hsl',
+  hwb: 'hwb',
+  lab: 'lab',
+  lch: 'lch',
+  oklab: 'oklab',
+  oklch: 'oklch',
   'display-p3': 'p3',
   'a98-rgb': 'a98rgb',
   'prophoto-rgb': 'prophoto',
+  rec2020: 'rec2020',
+  'xyz-d65': 'xyz-d65',
+  'xyz-d50': 'xyz-d50',
 };
 
 function toColor(c: DtcgColor): Color {
-  const coords = c.components.map((v) => (v === 'none' ? 0 : v)) as [number, number, number];
-  return new Color(SPACE_IDS[c.colorSpace] ?? c.colorSpace, coords, c.alpha ?? 1);
+  if (!Object.hasOwn(SPACE_IDS, c.colorSpace)) {
+    throw new Error(
+      `Unsupported colorSpace ${JSON.stringify(c.colorSpace)}; supported: ${Object.keys(SPACE_IDS).join(', ')}`,
+    );
+  }
+  if (!Array.isArray(c.components) || c.components.length !== 3) {
+    throw new Error(
+      `Colour in ${c.colorSpace} needs exactly 3 components, got ${Array.isArray(c.components) ? c.components.length : typeof c.components}`,
+    );
+  }
+  const coords = c.components.map((v, i) => {
+    if (v === 'none') return 0;
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error(`Colour in ${c.colorSpace}: component ${i} must be a finite number or "none", got ${String(v)}`);
+    }
+    return v;
+  }) as [number, number, number];
+  return new Color(SPACE_IDS[c.colorSpace]!, coords, c.alpha ?? 1);
 }
 
 const num = (v: number | null | undefined): number => (typeof v === 'number' && !Number.isNaN(v) ? v : 0);
@@ -63,7 +91,7 @@ export function composite(fg: Srgb, bg: Srgb): Srgb {
 
 const toLib = (s: Srgb): Color => new Color('srgb', [s.r, s.g, s.b], 1);
 
-/** WCAG 2.x ratio, fg composited over an opaque bg. Unrounded. */
+/** WCAG 2.x ratio of fg composited over an opaque bg, unrounded. A bg with alpha below 1 is the caller's to refuse (Task 12). */
 export function contrastRatio(fg: Srgb, bg: Srgb): number {
   const opaqueBg: Srgb = { ...bg, alpha: 1 };
   return toLib(composite(fg, opaqueBg)).contrast(toLib(opaqueBg), 'WCAG21');

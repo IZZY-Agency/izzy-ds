@@ -55,3 +55,29 @@ describe('cssColor', () => {
   it('serialises in the original space', () =>
     expect(cssColor({ colorSpace: 'oklch', components: [0.7, 0.1, 50] })).toBe('oklch(70% 0.1 50)'));
 });
+
+describe('colour validation', () => {
+  it('rejects an unknown colorSpace', () => {
+    expect(() => toSrgb({ colorSpace: 'nope', components: [0, 0, 0] })).toThrow(
+      /Unsupported colorSpace "nope"; supported: .*srgb.*display-p3/,
+    );
+  });
+  it.each(['p3', 'jzazbz', 'a98rgb'])('rejects the colorjs-only id %s', (space) => {
+    expect(() => toHex({ colorSpace: space, components: [0, 0, 0] })).toThrow(/Unsupported colorSpace/);
+    expect(() => cssColor({ colorSpace: space, components: [0, 0, 0] })).toThrow(/Unsupported colorSpace/);
+  });
+  it('rejects 2 components', () => {
+    expect(() => toSrgb({ colorSpace: 'srgb', components: [0, 0] })).toThrow(/exactly 3 components/);
+  });
+  it('rejects 4 components', () => {
+    expect(() => toSrgb({ colorSpace: 'srgb', components: [0, 0, 0, 0] })).toThrow(/exactly 3 components/);
+  });
+  it('rejects a non-numeric component', () => {
+    expect(() => toSrgb({ colorSpace: 'srgb', components: [0, 'red' as never, 0] })).toThrow(/component 1/);
+    expect(() => toSrgb({ colorSpace: 'srgb', components: [0, Number.NaN, 0] })).toThrow(/component 1/);
+  });
+  it('accepts every DTCG 2025.10 space', () => {
+    for (const s of ['srgb','srgb-linear','hsl','hwb','lab','lch','oklab','oklch','display-p3','a98-rgb','prophoto-rgb','rec2020','xyz-d65','xyz-d50'])
+      expect(() => toSrgb({ colorSpace: s, components: [0.5, 0.1, 0.1] })).not.toThrow();
+  });
+});
