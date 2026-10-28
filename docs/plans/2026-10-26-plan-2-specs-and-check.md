@@ -853,6 +853,7 @@ export interface CheckReport {
   evaluation: Evaluation;
   coverage: Coverage;
   complete: string[];                       // '<scope>:<stage>' pairs that ran fully; pruning uses them
+  withheld: string[];                       // sorted ids of findings dropped by the duplicate-id or bad-path rules; never pruned
 }
 export function buildCoverage(results: CheckUnitResult[], stages: Stage[], rendered?: { affected: Coverage['affected']; cached: Partial<Record<Platform, string[]>> }): Coverage;
 // src/check/run.ts
@@ -1063,7 +1064,7 @@ export function register(program: Command): void;
   - A `base` starting with `-` throws `GitError` before git runs.
   - A non-zero exit throws `GitError` with git's first stderr line. When `git merge-base` exits non-zero with empty stderr (no common ancestor, e.g. a shallow clone), the message is `no merge base between <base> and HEAD (shallow clone? fetch more history)`; any other empty stderr gives `git <subcommand> exited <code>`.
   - `execFile` failing with `ENOENT` throws `GitError('git is not installed or not on PATH')`.
-- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. A rendered entry counts as ran when at least one report unit exists whose `parseRenderedUnitId` result, ignoring `check`, has the entry's `platform`, `component` and `state` and the `configKey` of `renderedUnitId(platform, component, state, config)`, and every such unit (any check) is `pass` or `fail`. The entry carries no check (§7.5 identity), so a not-run `#snapshot` or `#screenshot` unit at that state keeps every entry at that state. `updateBaseline` prunes with `seen = ids of report.findings`.
+- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. A rendered entry counts as ran when at least one report unit exists whose `parseRenderedUnitId` result, ignoring `check`, has the entry's `platform`, `component` and `state` and the `configKey` of `renderedUnitId(platform, component, state, config)`, and every such unit (any check) is `pass` or `fail`. The entry carries no check (§7.5 identity), so a not-run `#snapshot` or `#screenshot` unit at that state keeps every entry at that state. `updateBaseline` prunes with `seen = ids of report.findings ∪ report.withheld` (an entry whose finding was dropped by the duplicate-id or bad-path rule is never pruned).
 - **`acceptFinding`:**
   - Reads `LAST_REPORT_PATH`; if it's missing, throws `CheckUsageError('no previous run; run izzy-ds check first')`.
   - Validates `REASON`.
