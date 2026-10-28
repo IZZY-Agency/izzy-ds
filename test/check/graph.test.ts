@@ -1,5 +1,7 @@
 // Repo files, configs, specs, adapter results and digest extras below are test inputs.
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -146,6 +148,28 @@ async function build(root: string, o: BuildOptions = {}) {
   const graph = await getGraph({ root, config: cfg, specs, prepared: prepare(root, cfg, specs, [web, ios], o) });
   return { graph, web, ios, config: cfg };
 }
+// The directories fs.promises.readdir lists while `fn` runs, repo-relative ('' for the root), whether a caller passes
+// the root as given or its real path (macOS tmpdir is a symlink).
+async function recordingReaddir(root: string, fn: () => Promise<unknown>): Promise<string[]> {
+  const real = await realpath(root);
+  const fsp = fs.promises as unknown as Record<string, (p: string, ...rest: unknown[]) => Promise<unknown>>;
+  const original = fsp.readdir!;
+  const seen: string[] = [];
+  fsp.readdir = async (p, ...rest) => {
+    const rel = path.relative(root, String(p));
+    seen.push((rel.startsWith('..') ? path.relative(real, String(p)) : rel).split(path.sep).join('/'));
+    return original(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    await fn();
+  } finally {
+    fsp.readdir = original;
+    syncBuiltinESMExports();
+  }
+  return seen;
+}
+
 const webDigest = async (root: string, x = X, name = 'Button') => {
   const { graph } = await build(root);
   return componentDigest(graph, createDigester(root), 'web', name, x);
@@ -494,6 +518,44 @@ describe('affectedComponents', () => {
     expect(affectedComponents(site, ['site/src/tsconfig.json', 'other/next.config.mjs'])).toEqual({});
     const globals = site.globals.map((x) => x.file);
     for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'package-lock.json', 'next.config.mjs', 'tsconfig.json']) expect(globals).toContain(f);
+  });
+
+  it('never walks the tree for the web build inputs: a root .next/ and node_modules/ are not entered', async () => {
+    const big: Record<string, string> = { '.next/server/app/page.js': 'built\n', 'node_modules/next/dist/server/next.js': 'dependency\n' };
+    for (let i = 0; i < 40; i++) big[`.next/cache/webpack/client-${i % 8}/${i}.pack`] = 'cache\n';
+    const root = await repo(big);
+    const listed = await recordingReaddir(root, () => build(root));
+    expect(listed.filter((d) => d === '.next' || d.startsWith('.next/'))).toEqual([]);
+    expect(listed.filter((d) => d === 'node_modules' || d.startsWith('node_modules/'))).toEqual([]);
+    // as many listings as in the same repo without them
+    const plain = await repo();
+    expect(listed).toHaveLength((await recordingReaddir(plain, () => build(plain))).length);
+  });
+
+  it.skipIf(process.platform === 'win32')('lists the root and packageDir once each, not below, and still finds the web build inputs in both', async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+    roots.push(outside);
+    await writeFile(path.join(outside, 'next.config.js'), 'export default {};\n');
+    const root = await repo({
+      'site/pnpm-lock.yaml': 'lockfileVersion: 9\n',
+      'site/tailwind.config.ts': 'export default {};\n',
+      'site/src/tsconfig.json': '{}\n', // below packageDir: not a build input
+      'site/tsconfig.d.json/x': 'a directory named like a config\n',
+    });
+    await symlink(path.join(outside, 'next.config.js'), path.join(root, 'site/next.config.js')); // a symlink is never an input
+    const listed = await recordingReaddir(root, () => build(root, { config: config({ packageDir: 'site' }) }));
+    expect(listed.filter((d) => d === 'site')).toHaveLength(1);
+    expect(listed.filter((d) => d.startsWith('site/'))).toEqual([]);
+    const { graph: g } = await build(root, { config: config({ packageDir: 'site' }) });
+    const web = g.globals.filter((x) => x.platforms.join() === 'web').map((x) => x.file);
+    for (const f of ['site/pnpm-lock.yaml', 'site/tailwind.config.ts', 'package-lock.json', 'next.config.mjs', 'tsconfig.json']) expect(web, f).toContain(f);
+    const files = g.globals.map((x) => x.file);
+    for (const f of ['site/next.config.js', 'site/tsconfig.d.json/x', 'site/src/tsconfig.json']) expect(files, f).not.toContain(f);
+    // a packageDir that is a symlinked directory isn't followed, as a walk wouldn't
+    await symlink(path.join(root, 'site'), path.join(root, 'linked'));
+    const { graph: linked } = await build(root, { config: config({ packageDir: 'linked' }) });
+    expect(linked.globals.map((x) => x.file).filter((f) => f.startsWith('linked/'))).toEqual([]);
+    expect(linked.globals.map((x) => x.file)).toContain('package-lock.json');
   });
 
   it('src/styles/button.css (in Button\'s closure) → Button and FormRow', async () => {

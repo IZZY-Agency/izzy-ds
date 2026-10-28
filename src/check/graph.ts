@@ -8,7 +8,7 @@
 //     consumer) everything else synced under HOME_DIR except component and pattern specs;
 //   - platform p: its kit files `.izzy-ds/<p>/**` (except `.izzy-ds/android/build/**`, Gradle's output), its
 //     translations, its shared gallery files (gallery globs without the placeholder) and their import closure;
-//   - web: the lockfiles and build configs at the repo root and in packageDir;
+//   - web: the lockfiles and build configs directly in the repo root and in packageDir (each listed once, not walked);
 //   - globalStyles matches: the platforms whose source globs match the file, or every platform.
 // - per component and platform it lists that's built here: its spec, its implementation file with its import closure,
 //   and its gallery files with their import closure. Then its built-from children, transitively.
@@ -23,7 +23,7 @@ import { isRepoPath, sha256 } from '../core/safe-fs.js';
 import type { Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
 import { canonicalJson, type Digester } from './digest.js';
-import { expandGlobs, galleryGlobs, matchesAny } from './files.js';
+import { expandGlobs, filesInDir, galleryGlobs, matchesAny } from './files.js';
 import { builtPlatforms, PLATFORM_ORDER, type PreparedAdapter } from './prepare.js';
 
 export interface ComponentInputs {
@@ -58,11 +58,13 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 
 // A dependency or build-config bump changes what renders, so these invalidate every web result. They're read at the
 // repo root and in packageDir (the same directory when it's '.'): a workspace keeps its lockfile and base tsconfig at
-// the root.
-const WEB_LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'];
-const WEB_BUILD_CONFIGS = ['next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*'];
-const webBuildGlobs = (packageDir: string): string[] =>
-  [...new Set(['.', packageDir])].flatMap((dir) => [...WEB_LOCKFILES, ...WEB_BUILD_CONFIGS].map((name) => path.posix.join(dir, name)));
+// the root. Each directory is listed once, never walked: as globs they would start at the root and walk the whole
+// tree (`.next/`, build output) on every graph build.
+const WEB_BUILD_NAMES = [
+  'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', // lockfiles
+  'next.config.*', 'tailwind.config.*', 'postcss.config.*', 'tsconfig*.json', 'babel.config.*', // build configs
+];
+const webBuildDirs = (packageDir: string): string[] => [...new Set(['.', packageDir])];
 
 // Files that match `globs` and no `exclude` touch `platforms`.
 interface GlobRule {
@@ -92,13 +94,16 @@ function globalRules(config: Config) {
     platforms: [p],
   }));
   const configured: GlobRule[] = [
-    ...(platforms.includes('web') ? [{ globs: webBuildGlobs(config.packageDir), exclude: [], platforms: ['web' as const] }] : []),
     ...platforms.map((p) => {
       const pc = config.platforms[p]!;
       return { globs: [...pc.translations, ...galleryGlobs(pc.galleries, null)], exclude: [], platforms: [p] };
     }),
   ];
-  const rules = [every, ...kit, ...configured];
+  // classified by glob like every rule, but found by listing (webBuildDirs), never by a walk
+  const webBuild: GlobRule[] = platforms.includes('web')
+    ? [{ globs: webBuildDirs(config.packageDir).flatMap((dir) => WEB_BUILD_NAMES.map((n) => path.posix.join(dir, n))), exclude: [], platforms: ['web'] }]
+    : [];
+  const rules = [every, ...kit, ...configured, ...webBuild];
   const touch = (file: string): Platform[] => {
     if (fixed.includes(file)) return platforms;
     const hit = new Set<Platform>();
@@ -109,13 +114,15 @@ function globalRules(config: Config) {
     }
     return platforms.filter((p) => hit.has(p));
   };
-  // Three walks find the candidates; `touch` decides. (The shared gallery files come from each platform's gallery walk.)
+  // Three walks and the web build listings find the candidates; `touch` decides. (The shared gallery files come from each
+  // platform's gallery walk.)
+  const listings = webBuild.length > 0 ? webBuildDirs(config.packageDir) : [];
   const walks = [
     { globs: every.globs, exclude: every.exclude },
     { globs: kit.flatMap((r) => r.globs), exclude: kit.flatMap((r) => r.exclude) },
     { globs: [...config.globalStyles, ...configured.flatMap((r) => r.globs)], exclude: [] },
   ];
-  return { fixed, walks, touch };
+  return { fixed, walks, listings, touch };
 }
 
 // The adapter's answer, kept only when every requested file it answers for maps to an array of repo paths. Anything
@@ -196,8 +203,9 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     return { p, source, ...rest };
   };
 
-  const [walked, platformData] = await Promise.all([
+  const [walked, listed, platformData] = await Promise.all([
     Promise.all(rules.walks.map((w) => expandGlobs(root, w.globs, w.exclude))),
+    Promise.all(rules.listings.map((dir) => filesInDir(root, dir, WEB_BUILD_NAMES))),
     Promise.all(platforms.map(perPlatform)),
   ]);
 
@@ -212,7 +220,9 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     for (const p of ps) at.add(p);
     globalTouch.set(file, at);
   };
-  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...platformData.flatMap((x) => x.shared)])) touchGlobal(file, rules.touch(file));
+  for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...listed.flat(), ...platformData.flatMap((x) => x.shared)])) {
+    touchGlobal(file, rules.touch(file));
+  }
   for (const { p, source, shared, galleriesOf, closure } of platformData) {
     sourceFiles[p] = source;
     galleryFiles.set(p, galleriesOf);
