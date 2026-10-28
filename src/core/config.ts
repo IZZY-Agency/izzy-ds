@@ -97,16 +97,19 @@ function canMatchDotDot(s: string): boolean {
 //   segment as written;
 // - a '/' or a drive prefix straight after '{', ',', '(' or '|': an absolute alternative (`{/etc,src}/**`,
 //   `+(/tmp|src)/x`, `{C:/x,src}/**`);
-// - a character class in a segment that can match '..' (`[.][.]/*`): the class matches the '.'.
+// - a character class in a segment that can match '..' (`[.][.]/*`): the class matches the '.';
+// - a '.' that starts a segment (at the start or right after '/') followed by '{' or '(' (`.{.,x}/*`): the group can
+//   add the second '.'. A '.' inside a segment (`*.{ts,tsx}`) is fine.
 function isPosixGlob(g: string, allowComponent: boolean): boolean {
   if (g === '' || g.startsWith('/') || /^[A-Za-z]:/.test(g) || g.includes('\\') || /[\u0000-\u001f\u007f]/.test(g)) return false;
   if (g.includes('..')) return false;
   if (/[{,(|](?:\/|[A-Za-z]:)/.test(g)) return false;
   if (g.split('/').some((s) => s.includes('[') && canMatchDotDot(s))) return false;
+  if (/(?:^|\/)\.[{(]/.test(g)) return false;
   return allowComponent || !g.includes('<component>');
 }
 const GLOB_RULES = 'no leading "/" or drive prefix, no "\\", no ".." anywhere, no alternative that starts with "/" or ' +
-  'a drive prefix, no character class in a segment that can match ".."';
+  'a drive prefix, no character class in a segment that can match "..", no "{" or "(" right after a segment\'s leading "."';
 const globs = (allowComponent = false) =>
   z
     .array(

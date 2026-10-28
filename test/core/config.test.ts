@@ -193,8 +193,12 @@ describe('parseConfig', () => {
     // a character class that can match '.' in a segment that can match '..'
     for (const g of ['[.][.]/*', '.[.]/*', '[.]./*', 'src/[.][.]/x', '[.]{.,x}/*'])
       expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
+    // a '.' that starts a segment (at the start or right after '/') followed by '{' or '('
+    for (const g of ['.{.,x}/*', 'src/.(.|x)/*', 'src/.{a,b}/x', '.(x)/*'])
+      expect(fieldOf(() => parseConfig(make(g))), g).toBe(`${field}.0`);
     // the same characters where they can't leave the repo
-    for (const g of ['src/{a,b}/**', '+(src|lib)/**/*.ts', 'src/[ab]*/x.ts', 'src/[.]x/*', '.[a-z]*/*', 'src/**/*.{css,scss,less}'])
+    for (const g of ['src/{a,b}/**', '+(src|lib)/**/*.ts', 'src/[ab]*/x.ts', 'src/[.]x/*', '.[a-z]*/*', 'src/**/*.{css,scss,less}',
+      'src/**/*.{ts,tsx}', '*.{css,scss}', 'src/a.(b)', '.storybook/*.{ts,tsx}'])
       expect(() => parseConfig(make(g)), g).not.toThrow();
   });
 
