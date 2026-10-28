@@ -98,6 +98,14 @@ const specifierOf = (n: Node | undefined): string =>
   n?.type === 'Literal' && typeof n.value === 'string' ? n.value
     : n?.type === 'TemplateLiteral' && n.expressions.length === 0 ? n.quasis[0].value.cooked : '';
 const isFsModule = (n: Node | undefined) => FS_MODULES.includes(specifierOf(n));
+// The names a declaration's target binds: `x`, `{ a, b: { c }, ...d }`, `[e = 1]`.
+const boundNames = (t: Node | null): string[] =>
+  !t ? []
+    : t.type === 'Identifier' ? [t.name]
+      : t.type === 'ObjectPattern' ? t.properties.flatMap((p: Node) => boundNames(p.type === 'RestElement' ? p.argument : p.value))
+        : t.type === 'ArrayPattern' ? t.elements.flatMap((e: Node | null) => boundNames(e))
+          : t.type === 'AssignmentPattern' ? boundNames(t.left)
+            : t.type === 'RestElement' ? boundNames(t.argument) : [];
 
 // Why the source fails the scan (it reaches a write API of node:fs or node:fs/promises, or holds an fs module or a
 // loader somewhere the scan can't follow; see the rules above), or null when it passes.
@@ -243,6 +251,10 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
     }
     return "an fs module used where the scan can't follow it (passed on, assigned, spread, returned or exported)";
   };
+  // True when the local `name` holds fs, a loader, or a function taken from fs.
+  const holdsCapability = (name: string) => fsBindings.has(name) || readLocals.has(name) || requirers.has(name) ||
+    makers.has(name) || processNames.has(name);
+  const exportsCapability = (name: string) => `exports \`${name}\`, which holds fs, a loader or a function taken from fs`;
   // The READ_FUNCS function `n` names (`<fs>.readFile`, or a local from a named import or a destructuring), or ''.
   const readFnOf = (n: Node): string => {
     if (n.type === 'Identifier') return isReference(n) ? readLocals.get(n.name) ?? '' : '';
@@ -310,10 +322,18 @@ function scanWrites(code: string, lang: Lang = 'ts'): string | null {
       const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !fsMemberOk(nameOf(s.imported)));
       if (bad) return fail(bad, notRead(nameOf(bad.imported)));
     }
-    // re-exporting a write API, or an fs module whole
-    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined) &&
-      n.specifiers.some((s: Node) => s.exportKind !== 'type' && (!READ_APIS.includes(nameOf(s.local)) || FS_HOLDERS.includes(nameOf(s.local)))))
-      return fail(n, 're-exports a write API or an fs module');
+    // nothing that holds fs, a loader or a function taken from fs leaves the module: re-exports from fs, exported
+    // declarations, `export { x }` and default exports
+    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined))
+      return fail(n, "re-exports from an fs module: what it hands on can't be checked where it is used");
+    if (n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'VariableDeclaration')
+      for (const d of n.declaration.declarations)
+        for (const name of boundNames(d.id)) if (holdsCapability(name)) return fail(d, exportsCapability(name));
+    if (n.type === 'ExportNamedDeclaration' && !n.source)
+      for (const s of n.specifiers)
+        if (s.exportKind !== 'type' && holdsCapability(nameOf(s.local))) return fail(s, exportsCapability(nameOf(s.local)));
+    if (n.type === 'ExportDefaultDeclaration' && unwrap(n.declaration).type === 'Identifier' &&
+      holdsCapability(unwrap(n.declaration).name)) return fail(n, exportsCapability(unwrap(n.declaration).name));
     if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source))
       return fail(n, 're-exports an fs module whole');
     if (n.type === 'ImportExpression' && isFsModule(n.source)) return fail(n, 'imports an fs module dynamically');
@@ -604,6 +624,14 @@ describe('repo hygiene', () => {
       // ... and a read API used other than as a direct call, whose options can't be checked
       "import fs from 'node:fs';\nconst r = fs.readFileSync;\nr(p, { flag: 'w' });",
       "import { createReadStream } from 'node:fs';\nrun(createReadStream);",
+      // S3: exporting anything that holds fs, a loader, or a function taken from fs
+      "export const fs = process.getBuiltinModule('node:fs');",
+      "export const { readFile } = require('node:fs');",
+      "export const { promises } = require('node:fs');",
+      "import { createRequire } from 'node:module';\nexport const req = createRequire(import.meta.url);",
+      "import { readFile } from 'node:fs/promises';\nexport { readFile as read };",
+      "const fs = require('node:fs');\nexport default fs;",
+      "export { readFile } from 'node:fs/promises';", // a read API re-exported: its callers' options can't be checked
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -614,7 +642,6 @@ describe('repo hygiene', () => {
       "import { readFile, lstat } from 'node:fs/promises';",
       "const fs = require('node:fs');\nfs.readFileSync(a);",
       "const { readFile } = require('fs/promises');",
-      "export { readFile } from 'node:fs/promises';",
       "import fs from 'node:fs';\nconst { stat } = fs.promises;",
       "import path from 'node:path';\nconst writeFile = 1;\npath.rm(a);",
       "const x = require('./fs');\nx.writeFile(a);",
@@ -661,6 +688,8 @@ describe('repo hygiene', () => {
         "fs.readdirSync(p, { withFileTypes: true });\nfs.realpathSync.native(p);\nfs.accessSync(p, fs.constants.R_OK);",
       "import { readFile } from 'node:fs';\nreadFile(p, (err, d) => d);",
       "import { readFile } from 'node:fs/promises';\nawait readFile(p, `utf8`);\nawait readFile(p);",
+      // exporting data read through fs is fine
+      "import { readFile } from 'node:fs/promises';\nexport const text = await readFile(p, 'utf8');",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
@@ -686,6 +715,8 @@ describe('repo hygiene', () => {
     expect(scanWrites("import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });")).toBe(
       'line 2: `readFileSync` from node:fs called with the option `flag`: options may only be an encoding, or an object ' +
       'literal without flag, flags, mode, fs or spread');
+    expect(scanWrites("export const fs = process.getBuiltinModule('node:fs');")).toBe(
+      'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
