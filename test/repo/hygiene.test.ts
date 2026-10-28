@@ -1,5 +1,6 @@
 // test/repo/hygiene.test.ts
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { parseAst } from 'rolldown/parseAst';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
@@ -29,206 +30,204 @@ const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 
   'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'];
 const WRITE_APIS = [...WRITE_BASE.flatMap((n) => [n, `${n}Sync`]), 'WriteStream'];
 const isWrite = (name: string) => WRITE_APIS.includes(name);
-const FS_MOD = String.raw`['"\`](?:node:)?fs(?:\/promises)?['"\`]`;
-const FS_IMPORT = new RegExp(String.raw`import\s+([^;'"\`]+?)\s+from\s+${FS_MOD}`, 'g');
-const FS_EXPORT = new RegExp(String.raw`export\s+(\*|\{[^}]*\})\s*(?:as\s+\w+\s*)?from\s+${FS_MOD}`, 'g');
-// Banned outright outside WRITE_ALLOWLIST, even for a read API: static imports are the house style, and what a
-// dynamically imported module is used for can't be followed.
-const FS_DYNAMIC = new RegExp(String.raw`\bimport\s*\(\s*${FS_MOD}\s*\)`);
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for use inside a RegExp
+// The write scan reads the syntax tree (rolldown's oxc parser, ESTree output), so comments, strings and template
+// literals can neither hide an fs use nor fake one. Whitelist semantics:
+// - fs bindings are the namespace, default, `promises` and `default` imports of an fs module, `import x =
+//   require(<fs>)`, a declared require-like load of one (`require`, `getBuiltinModule`, `createRequire(…)(…)` or any
+//   alias of what createRequire returns), and `promises`, `default` or `...rest` destructured from any of those;
+// - a named import, re-export or destructured key is fine unless it is a write API (type-only ones are skipped);
+// - an fs binding, load or `<binding>.promises`/`.default` may appear only as `<value>.<name>` with a non-write
+//   <name>, as the value of a declaration (a load, or a destructuring judged like named imports). Anywhere else (an
+//   argument, an assignment, a computed member, a spread, `Reflect.*`, a return, an export) it can't be followed,
+//   so it fails;
+// - any dynamic `import()` of an fs module fails, whatever it reads: static imports are the house style;
+// - source the parser refuses fails: it can't be checked.
+const FS_MODULES = ['fs', 'node:fs', 'fs/promises', 'node:fs/promises'];
+const MODULE_MODULES = ['module', 'node:module'];
+const FS_HOLDERS = ['promises', 'default']; // members that hold an fs module themselves
+type Lang = 'js' | 'jsx' | 'ts' | 'tsx';
+type Node = { type: string; [key: string]: any };
+const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as Node).type === 'string';
+// Keys and declarations that hold only TypeScript types: `typeof fs` there is never a value use.
+const TYPE_KEYS = ['typeAnnotation', 'typeArguments', 'typeParameters', 'returnType', 'superTypeArguments', 'implements'];
+const TYPE_DECLS = ['TSInterfaceDeclaration', 'TSTypeAliasDeclaration'];
+// `<parent type>:<key>` places where an Identifier is a name, not a value reference.
+const NAMES = ['ImportSpecifier:imported', 'ImportSpecifier:local', 'ImportDefaultSpecifier:local',
+  'ImportNamespaceSpecifier:local', 'ExportSpecifier:exported', 'ExportAllDeclaration:exported', 'LabeledStatement:label',
+  'BreakStatement:label', 'ContinueStatement:label', 'MetaProperty:meta', 'MetaProperty:property',
+  'FunctionDeclaration:id', 'FunctionExpression:id', 'ClassDeclaration:id', 'ClassExpression:id',
+  'TSImportEqualsDeclaration:id', 'TSEnumMember:id', 'TSModuleDeclaration:id'];
+// Steps from a pattern target up to the declaration it belongs to.
+const PATTERN_STEPS = ['ObjectPattern:properties', 'ArrayPattern:elements', 'Property:value', 'RestElement:argument',
+  'AssignmentPattern:left'];
+const DECLARES = ['VariableDeclarator:id', 'FunctionDeclaration:params', 'FunctionExpression:params',
+  'ArrowFunctionExpression:params', 'CatchClause:param'];
+const nameOf = (n: Node | null | undefined): string =>
+  n?.type === 'Identifier' ? n.name : n?.type === 'Literal' && typeof n.value === 'string' ? n.value : '';
+// A static module specifier: a string literal, or a template literal without `${}`.
+const specifierOf = (n: Node | undefined): string =>
+  n?.type === 'Literal' && typeof n.value === 'string' ? n.value
+    : n?.type === 'TemplateLiteral' && n.expressions.length === 0 ? n.quasis[0].value.cooked : '';
+const isFsModule = (n: Node | undefined) => FS_MODULES.includes(specifierOf(n));
 
-// Index of the quote that closes the string literal opening at `src[at]`.
-function endOfString(src: string, at: number): number {
-  for (let i = at + 1; i < src.length; i++) {
-    if (src[i] === '\\') i++;
-    else if (src[i] === src[at]) return i;
+// True when the source reaches a write API of node:fs or node:fs/promises (WRITE_APIS), or holds an fs module
+// somewhere the scan can't follow; see the rules above.
+function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
+  let program: Node;
+  try {
+    program = parseAst(code, { lang, sourceType: 'module' }) as unknown as Node;
+  } catch {
+    return true;
   }
-  return src.length;
-}
-// Index of the `/` that closes the regex literal opening at `src[at]` (a `/` inside `[...]` or after `\` doesn't);
-// `at` itself when the line ends first, i.e. it was a division after all.
-function endOfRegex(src: string, at: number): number {
-  for (let i = at + 1, inClass = false; i < src.length && src[i] !== '\n'; i++) {
-    if (src[i] === '\\') i++;
-    else if (src[i] === '[') inClass = true;
-    else if (src[i] === ']') inClass = false;
-    else if (src[i] === '/' && !inClass) return i;
-  }
-  return at;
-}
-// `src` with each `//` and `/* */` comment replaced by one space. String, template and regex literals are copied
-// as they are, so a `//` in 'https://x' or in /\/\// is not a comment. A `/` starts a regex literal where an
-// expression can start: at the beginning, after an operator or opening bracket, or after a keyword like `return`.
-function stripComments(src: string): string {
-  let out = '';
-  for (let i = 0; i < src.length; ) {
-    const c = src[i]!;
-    if (c === '/' && src[i + 1] === '/') {
-      const nl = src.indexOf('\n', i);
-      i = nl === -1 ? src.length : nl;
-      out += ' ';
-      continue;
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      const end = src.indexOf('*/', i + 2);
-      i = end === -1 ? src.length : end + 2;
-      out += ' ';
-      continue;
-    }
-    let next = i + 1;
-    if (`'"\``.includes(c)) next = endOfString(src, i) + 1;
-    else if (c === '/') {
-      const before = out.trimEnd();
-      if (before === '' || /[(,=:[!&|?{};+\-*%<>~^]$/.test(before) ||
-        /(?<![\w$])(?:return|typeof|instanceof|case|do|else|in|of|void|yield|await|delete|throw|new)$/.test(before))
-        next = endOfRegex(src, i) + 1;
-    }
-    out += src.slice(i, next);
-    i = next;
-  }
-  return out;
-}
-// Index just past the bracket that closes the one at `src[at]`, skipping string literals; -1 when it never closes.
-function closing(src: string, at: number): number {
-  for (let i = at, depth = 0; i < src.length; i++) {
-    const c = src[i]!;
-    if (`'"\``.includes(c)) i = endOfString(src, i);
-    else if ('{[('.includes(c)) depth++;
-    else if ('}])'.includes(c) && --depth === 0) return i + 1;
-  }
-  return -1;
-}
-// `s` split at each `sep` outside brackets and string literals.
-function splitTop(s: string, sep: string): string[] {
-  const parts: string[] = [];
-  let from = 0;
-  for (let i = 0, depth = 0; i < s.length; i++) {
-    const c = s[i]!;
-    if (`'"\``.includes(c)) i = endOfString(s, i);
-    else if ('{[('.includes(c)) depth++;
-    else if ('}])'.includes(c)) depth--;
-    else if (c === sep && depth === 0) { parts.push(s.slice(from, i)); from = i + 1; }
-  }
-  return [...parts, s.slice(from)];
-}
-// The member chain starting at `src[at]` (`.x`, `?.x`, `['x']`) on a value that holds node:fs: 'write' when it
-// reaches a write API, 'fs' when it ends still holding node:fs (itself, `promises` or `default`), else 'other'.
-function memberChain(src: string, at: number): 'write' | 'fs' | 'other' {
-  const member = /\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.\s*)?\[\s*(['"`])([\w$]+)\2\s*\])/y;
-  member.lastIndex = at;
-  for (let m; (m = member.exec(src)); ) {
-    const name = m[1] ?? m[3]!;
-    if (isWrite(name)) return 'write';
-    if (name !== 'promises' && name !== 'default') return 'other';
-  }
-  return 'fs';
-}
+  const all: Node[] = [];
+  const up = new Map<Node, { parent: Node; key: string }>();
+  const visit = (node: Node, parent?: Node, key = '') => {
+    if (TYPE_DECLS.includes(node.type)) return;
+    all.push(node);
+    if (parent) up.set(node, { parent, key });
+    for (const [k, v] of Object.entries(node))
+      if (!TYPE_KEYS.includes(k)) for (const child of Array.isArray(v) ? v : [v]) if (isNode(child)) visit(child, node, k);
+  };
+  visit(program);
+  // `(x)` and `x?.y` wrap a value without changing it
+  const isWrapper = (n: Node) => n.type === 'ParenthesizedExpression' || n.type === 'ChainExpression';
+  const unwrap = (n: Node): Node => (isWrapper(n) ? unwrap(n.expression) : n);
+  // Where `n` sits, seen through any wrappers around it.
+  const placeOf = (n: Node) => {
+    let at = up.get(n);
+    while (at && isWrapper(at.parent)) at = up.get(at.parent);
+    return at;
+  };
 
-// Every call that loads an fs module the way `require(<fs module>)` does: `require()`, `process.getBuiltinModule()`,
-// `createRequire(...)()` and a name declared as `createRequire(...)`. `index` is where the callee starts, `end`
-// is just past the call.
-function fsLoads(src: string): { index: number; end: number }[] {
-  const arg = new RegExp(String.raw`\s*\(\s*${FS_MOD}\s*\)`, 'y');
-  const argEnd = (at: number) => { arg.lastIndex = at; return arg.exec(src) ? arg.lastIndex : -1; };
-  const aliases = [...src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]*)?=\s*createRequire\s*\(/g)]
-    .map((m) => `|${esc(m[1]!)}`).join('');
-  const callee = new RegExp(String.raw`(?<![\w$])(?:require|(?:process\s*\??\.\s*)?getBuiltinModule${aliases})(?![\w$])`, 'g');
-  const loads: { index: number; end: number }[] = [];
-  for (const m of src.matchAll(callee)) {
-    const end = argEnd(m.index + m[0].length);
-    if (end !== -1) loads.push({ index: m.index, end });
-  }
-  for (const m of src.matchAll(/(?<![\w$])createRequire\s*\(/g)) {
-    const close = closing(src, m.index + m[0].length - 1);
-    const end = close === -1 ? -1 : argEnd(close);
-    if (end !== -1) loads.push({ index: m.index, end });
-  }
-  return loads;
-}
+  const fsBindings = new Set<string>();
+  const makers = new Set<string>(); // createRequire, under any name
+  const moduleNs = new Set<string>(); // namespace and default imports of node:module
+  const requirers = new Set<string>(['require']); // require, and what createRequire returns, under any name
+  const isMaker = (n: Node): boolean => {
+    n = unwrap(n);
+    return n.type === 'Identifier' ? makers.has(n.name)
+      : n.type === 'MemberExpression' && !n.computed && n.property.name === 'createRequire' &&
+        n.object.type === 'Identifier' && moduleNs.has(n.object.name);
+  };
+  const isRequirer = (n: Node): boolean => {
+    n = unwrap(n);
+    return n.type === 'Identifier' ? requirers.has(n.name) : n.type === 'CallExpression' && isMaker(n.callee);
+  };
+  const isGetBuiltin = (n: Node): boolean => {
+    n = unwrap(n);
+    return n.type === 'Identifier' ? n.name === 'getBuiltinModule'
+      : n.type === 'MemberExpression' && (n.computed ? specifierOf(n.property) : n.property.name) === 'getBuiltinModule';
+  };
+  // `require(<fs>)`, `process.getBuiltinModule(<fs>)`, `createRequire(…)(<fs>)`, `req(<fs>)`
+  const isFsLoad = (n: Node): boolean => {
+    n = unwrap(n);
+    return n.type === 'CallExpression' && isFsModule(n.arguments[0]) && (isRequirer(n.callee) || isGetBuiltin(n.callee));
+  };
+  const holdsFs = (n: Node): boolean => {
+    n = unwrap(n);
+    if (n.type === 'Identifier') return fsBindings.has(n.name);
+    const holderMember = n.type === 'MemberExpression' && !n.computed && FS_HOLDERS.includes(n.property.name);
+    return isFsLoad(n) || (holderMember && holdsFs(n.object));
+  };
+  // The fs bindings a destructuring of an fs module declares: `promises`/`default` taken whole, and `...rest`.
+  const bindPattern = (p: Node) => {
+    for (const prop of p.properties) {
+      if (prop.type === 'RestElement') {
+        if (prop.argument.type === 'Identifier') fsBindings.add(prop.argument.name);
+        continue;
+      }
+      if (prop.computed || !FS_HOLDERS.includes(nameOf(prop.key))) continue;
+      const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+      if (target.type === 'Identifier') fsBindings.add(target.name);
+      else if (target.type === 'ObjectPattern') bindPattern(target);
+    }
+  };
 
-// True when the source reaches a write API (with or without the `Sync` suffix) of node:fs or node:fs/promises:
-// through a static import, `export ... from` or a require-like load (fsLoads); by name, through a namespace/default
-// binding (or `promises`, `default`, a `...rest`) used as `<binding>.<api>`, or by destructuring, nested to any
-// depth. Any dynamic `import()` of an fs module counts too, whatever it reads (FS_DYNAMIC). Comments are stripped
-// first: one can neither hide an import nor fail code that only mentions one.
-function importsWriteApi(code: string): boolean {
-  const src = stripComments(code);
-  if (FS_DYNAMIC.test(src)) return true;
-  const bindings = new Set<string>();
-  const bind = (name: string) => { if (/^[A-Za-z_$][\w$]*$/.test(name.trim())) bindings.add(name.trim()); };
-  // The inside of `{ ... }` taken from a value that holds node:fs (import braces or a destructuring pattern):
-  // true when a key at any depth is a write API. `promises`/`default` taken whole and `...rest` become bindings.
-  const scanPattern = (inner: string): boolean => {
-    for (const raw of splitTop(inner, ',')) {
-      const part = raw.trim().replace(/^type\s+/, '');
-      if (part.startsWith('...')) { bind(part.slice(3)); continue; }
-      const as = /^([\w$]+)\s+as\s+([\w$]+)$/.exec(part); // import { a as b }
-      const [key, ...value] = as ? [as[1]!, as[2]!] : splitTop(part, ':'); // { a: b }, { a: { ... } }, { a = d }
-      const name = splitTop(key!, '=')[0]!.trim().replace(/^\[\s*(.*?)\s*\]$/, '$1').replace(/^(['"`])(.*)\1$/, '$2');
-      if (isWrite(name)) return true;
-      const target = splitTop(value.length > 0 ? value.join(':') : key!, '=')[0]!.trim();
-      if (target.startsWith('{')) { if (scanPattern(target.slice(1, closing(target, 0) - 1))) return true; }
-      else if (name === 'promises' || name === 'default') bind(target);
+  for (const n of all) {
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type') {
+      for (const s of n.specifiers) {
+        if (s.importKind === 'type') continue;
+        const whole = s.type !== 'ImportSpecifier'; // a namespace or default import
+        if (isFsModule(n.source) && (whole || FS_HOLDERS.includes(nameOf(s.imported)))) fsBindings.add(s.local.name);
+        if (MODULE_MODULES.includes(specifierOf(n.source))) {
+          if (whole) moduleNs.add(s.local.name);
+          else if (nameOf(s.imported) === 'createRequire') makers.add(s.local.name);
+        }
+      }
+    }
+    if (n.type === 'TSImportEqualsDeclaration' && n.importKind !== 'type' &&
+      n.moduleReference.type === 'TSExternalModuleReference' && isFsModule(n.moduleReference.expression))
+      fsBindings.add(n.id.name);
+  }
+  // follow declarations until no new name appears: `const req = createRequire(…)`, `const fs = req('fs')`, …
+  for (let size = -1; size !== fsBindings.size + makers.size + requirers.size; ) {
+    size = fsBindings.size + makers.size + requirers.size;
+    for (const d of all) {
+      if (d.type !== 'VariableDeclarator' || !d.init) continue;
+      if (d.id.type === 'Identifier') {
+        if (isMaker(d.init)) makers.add(d.id.name);
+        if (isRequirer(d.init)) requirers.add(d.id.name);
+        if (isFsLoad(d.init)) fsBindings.add(d.id.name);
+      } else if (d.id.type === 'ObjectPattern' && holdsFs(d.init)) bindPattern(d.id);
+    }
+  }
+
+  // A pattern judged like named imports: no write API as a key at any depth, and no computed key.
+  const patternOk = (p: Node): boolean =>
+    p.properties.every((prop: Node) => {
+      if (prop.type === 'RestElement') return true;
+      if (prop.computed || isWrite(nameOf(prop.key))) return false;
+      const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+      return target.type === 'Identifier' || (target.type === 'ObjectPattern' && patternOk(target));
+    });
+  // Where a value that holds an fs module may appear: `<value>.<non-write name>`, or as a declaration's value.
+  const usedSafely = (n: Node): boolean => {
+    const at = placeOf(n);
+    if (at?.key === 'object' && at.parent.type === 'MemberExpression')
+      return !at.parent.computed && !isWrite(at.parent.property.name);
+    if (at?.key === 'init' && at.parent.type === 'VariableDeclarator') {
+      const { id } = at.parent;
+      return id.type === 'Identifier' ? isFsLoad(n) : id.type === 'ObjectPattern' && patternOk(id);
     }
     return false;
   };
-  for (const [, clause] of src.matchAll(FS_IMPORT)) {
-    const open = clause!.indexOf('{');
-    const end = open === -1 ? -1 : closing(clause!, open);
-    if (open !== -1 && scanPattern(clause!.slice(open + 1, end - 1))) return true;
-    const outside = open === -1 ? clause! : clause!.slice(0, open) + clause!.slice(end);
-    for (const b of outside.split(',')) bind(b.replace(/^\s*(?:type\s+)?(?:\*\s*as\s+)?/, '')); // fs, * as fs
-  }
-  // re-exporting a write API, or `promises`/`default` whole, hands it to other modules
-  for (const [, what] of src.matchAll(FS_EXPORT)) {
-    if (what === '*') return true;
-    for (const part of what!.slice(1, -1).split(',')) {
-      const name = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!;
-      if (isWrite(name) || name === 'promises' || name === 'default') return true;
+  // A pattern target that a declaration or parameter list declares.
+  const isDeclared = (n: Node): boolean => {
+    for (let at = up.get(n); at; at = up.get(at.parent)) {
+      const step = `${at.parent.type}:${at.key}`;
+      if (DECLARES.includes(step)) return true;
+      if (!PATTERN_STEPS.includes(step)) return false;
     }
-  }
-  // `const|let|var <pattern or name> [: Type] = [await] <value>`
-  const decls: { target: string; at: number }[] = [];
-  for (const m of src.matchAll(/\b(?:const|let|var)\s+/g)) {
-    const from = m.index + m[0].length;
-    const end = src[from] === '{' ? closing(src, from) : from + (/^[A-Za-z_$][\w$]*/.exec(src.slice(from))?.[0].length ?? 0);
-    if (end <= from) continue;
-    const eq = /\s*(?::[^=;]*)?=(?![=>])\s*(?:await\s+)?/y;
-    eq.lastIndex = end;
-    if (eq.exec(src)) decls.push({ target: src.slice(from, end), at: eq.lastIndex });
-  }
-  // A require-like load of an fs module that no declaration takes: judged by the members read off it; handed on
-  // whole (`run(require('fs'))`), it can't be followed, so it counts.
-  const loads = fsLoads(src);
-  const declared = new Set(decls.map((d) => d.at));
-  for (const l of loads)
-    if (!declared.has(l.index) && memberChain(src, l.end) !== 'other') return true;
-  // Where the value at `at` holds node:fs (a require-like load of an fs module, or a binding), the index after it;
-  // else -1.
-  const fsValueEnd = (at: number): number => {
-    const load = loads.find((l) => l.index === at);
-    if (load) return load.end;
-    const id = /[A-Za-z_$][\w$]*/y;
-    id.lastIndex = at;
-    const m = id.exec(src);
-    return m && bindings.has(m[0]) ? id.lastIndex : -1;
+    return false;
   };
-  // follow aliases and destructuring until no new binding appears
-  for (let size = -1; size !== bindings.size; ) {
-    size = bindings.size;
-    for (const { target, at } of decls) {
-      const end = fsValueEnd(at);
-      if (end === -1) continue;
-      const kind = memberChain(src, end);
-      if (kind === 'write') return true;
-      if (kind === 'other') continue;
-      if (!target.startsWith('{')) bind(target);
-      else if (scanPattern(target.slice(1, -1))) return true;
-    }
+  const isReference = (n: Node): boolean => {
+    const at = up.get(n)!;
+    const step = `${at.parent.type}:${at.key}`;
+    if (!at.parent.computed && ['MemberExpression:property', 'Property:key', 'PropertyDefinition:key',
+      'MethodDefinition:key', 'AccessorProperty:key'].includes(step)) return false;
+    if (NAMES.includes(step)) return false;
+    // `export { x } from 'm'` names m's export, not a local
+    if (step === 'ExportSpecifier:local' && up.get(at.parent)?.parent.source) return false;
+    return !isDeclared(n);
+  };
+
+  for (const n of all) {
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source) && n.specifiers.some((s: Node) =>
+      s.type === 'ImportSpecifier' && s.importKind !== 'type' && isWrite(nameOf(s.imported)))) return true;
+    // re-exporting a write API, or an fs module whole
+    if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined) &&
+      n.specifiers.some((s: Node) => s.exportKind !== 'type' && (isWrite(nameOf(s.local)) || FS_HOLDERS.includes(nameOf(s.local)))))
+      return true;
+    if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source)) return true;
+    if (n.type === 'ImportExpression' && isFsModule(n.source)) return true;
+    // `export import fs = require('fs')`
+    if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
+      up.get(n)?.parent.type === 'ExportNamedDeclaration') return true;
+    const holder = n.type === 'Identifier' ? fsBindings.has(n.name) && isReference(n)
+      : n.type === 'CallExpression' ? isFsLoad(n)
+        : n.type === 'MemberExpression' && holdsFs(n);
+    if (holder && !usedSafely(n)) return true;
   }
-  for (const b of bindings)
-    for (const m of src.matchAll(new RegExp(`(?<![\\w$.])${esc(b)}(?![\\w$])`, 'g')))
-      if (memberChain(src, m.index + m[0].length) === 'write') return true;
   return false;
 }
 
@@ -266,6 +265,7 @@ const plain = (md: string) => md.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace
 // parentheses, 'and'), e.g. 'Google Labs — DESIGN.md format and CLI.' -> ['Google Labs', 'DESIGN.md format', 'CLI'].
 const phrases = (item: string) =>
   plain(item).replace(/\.$/, '').split(/\s*(?:—|,|:|\(|\)|\band\b)\s*/).filter((p) => p !== '');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for use inside a RegExp
 // True when `text` contains `phrase` as whole words, in any letter case.
 const mentions = (text: string, phrase: string) =>
   new RegExp(`(?<!\\w)${esc(phrase)}(?!\\w)`, 'i').test(text);
@@ -401,6 +401,31 @@ describe('repo hygiene', () => {
       // a '//' inside a string or a regex literal is not a comment
       "const u = 'https://example.com'; import { rm } from 'node:fs';",
       "const re = /\\/\\//; import { rm } from 'node:fs';",
+      // lexical bypasses of the old scan: a regex literal after `)`, a comment inside `${}`
+      "if (ok) /[/*]/.test(s);\nimport { rm } from 'node:fs';\n// */",
+      "const s = `${/* ` */ 1}\n/*`;\nimport { rm } from 'node:fs';\nconst t = `*/`;",
+      // createRequire under another name, and every alias of what it returns
+      "import { createRequire as makeRequire } from 'node:module';\nmakeRequire(import.meta.url)('node:fs').rmSync(a);",
+      "import { createRequire } from 'node:module';\nconst cr = createRequire;\nconst req = cr(import.meta.url);\nconst r2 = req;\nr2('fs').rmSync(a);",
+      "import mod from 'node:module';\nmod.createRequire(import.meta.url)('fs').rmSync(a);",
+      // an fs binding anywhere but `<binding>.<non-write name>`: it can't be followed from there
+      "import fs from 'node:fs';\nlet g;\ng = fs;\ng.rmSync(a);",
+      "import fs from 'node:fs';\nconst g = fs;\ng.rmSync(a);",
+      "import fs from 'node:fs';\nconst k = 'rmSync';\nfs[k](a);",
+      "import fs from 'node:fs';\nReflect.get(fs, 'rmSync')(a);",
+      "import * as fs from 'node:fs';\nconst o = { ...fs };\no.rmSync(a);",
+      "import fs from 'node:fs';\nexport function f() { return fs; }",
+      "import fs from 'node:fs';\nexport { fs };",
+      "import fs from 'node:fs';\nexport default fs;",
+      "import fs from 'node:fs';\nconst o = { fs };",
+      "import fs from 'node:fs';\nfs.promises['readFile'](a);", // computed, even with a read name
+      "import fs from 'node:fs';\nconst { ['rm']: r } = fs;",
+      "import fs from 'node:fs';\nconst p = fs.promises;\np.readFile(a);",
+      "export * from 'node:fs';",
+      "export * as fs from 'node:fs/promises';",
+      "import fs = require('node:fs');\nfs.rmSync(a);",
+      // not valid syntax: a file the parser refuses can't be checked, so it fails the scan
+      "import { promises: { rm } } from 'node:fs';",
     ];
     const no = [
       "import { readFile, lstat } from 'node:fs/promises';",
@@ -427,6 +452,17 @@ describe('repo hygiene', () => {
       "/**\n * Never `import { writeFile } from 'node:fs'` here.\n */\nexport const x = 1;",
       "import fs from 'node:fs';\n// fs.writeFileSync(a, b)\nfs.readFileSync(a);",
       "import { readFile } from 'node:fs/promises'; // not rm, not open\nconst rm = 1;",
+      // false failures of the old scan: a parenthesised load, type-only imports, mentions in strings and types
+      "(process.getBuiltinModule('fs')).readFileSync(a);",
+      "import type { WriteStream } from 'node:fs';",
+      "import { type WriteStream, readFileSync } from 'node:fs';",
+      "import fs from 'node:fs';\ntype W = typeof fs.writeFileSync;\nlet w: typeof fs.rmSync;\nfs.readFileSync(a);",
+      "const s = \"import { rm } from 'node:fs'\";",
+      "const s = `${/* rm */ 1}`;\nimport { readFile } from 'node:fs/promises';",
+      "import { createRequire as makeRequire } from 'node:module';\nmakeRequire(import.meta.url)('node:fs').readFileSync(a);",
+      // the name `fs` as a property name or key is not the binding
+      "import fs from 'node:fs';\nconst o = { fs: 1 };\no.fs;\nfs.readFileSync(a);",
+      "const { promises: p } = require('node:fs');\np.readFile(a);",
     ];
     // a dynamic import() of an fs module fails the scan whatever it reads: static imports are the house style
     const dynamic = [
@@ -446,7 +482,8 @@ describe('repo hygiene', () => {
     const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
       .map((f) => `src/${f.split('\\').join('/')}`)
       .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
-    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8')))).toEqual([]);
+    const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
+    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8'), langOf(f)))).toEqual([]);
     // the scan still sees the one real writer, which the allowlist exempts
     expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
     // native.ts reads and hashes only through safe-fs: no open, no write
