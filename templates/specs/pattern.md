@@ -10,10 +10,10 @@ tokens:                              # allowlist per platform; every listed plat
   android: []
 states: [default]                    # every state the pattern can be in; each must appear under "Variants and states"
 a11y:                                # a pattern has no role
-  min-target: { web: 24px, ios: 44pt, android: 48dp }   # minimum target size per platform (px, pt, dp)
+  min-target: { web: 24px, ios: 44pt, android: 48dp }   # example value — set per component; minimum target size per platform (px, pt, dp)
 i18n:
-  expansion: 40%                     # layout must survive this much text expansion
-  rtl: mirror-icon-only              # what flips in right-to-left
+  expansion: 40%                     # example value — set per component; layout must survive this much text expansion
+  rtl: mirror-icon-only              # example value — set per component; what flips in right-to-left
 implementations:                     # repo-relative path per listed platform
   web: __WEB_IMPLEMENTATION__
   ios: __IOS_IMPLEMENTATION__

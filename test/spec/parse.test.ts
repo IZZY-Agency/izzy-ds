@@ -247,9 +247,62 @@ describe('templates', () => {
   it.each([
     ['component', 'specs/components/sample.md'],
     ['pattern', 'specs/patterns/sample.md'],
-  ])('the %s template has valid frontmatter and a guidance-only body that never passes', (kind, file) => {
+  ])('the raw %s template is rejected for its unreplaced placeholders', (kind, file) => {
+    const err = failure(read(`../templates/specs/${kind}.md`), file);
+    expect(err.field).toBe('name');
+    expect(err.message).toBe('template placeholder not replaced');
+  });
+
+  it.each([
+    ['component', 'specs/components/sample.md'],
+    ['pattern', 'specs/patterns/sample.md'],
+  ])('the filled %s template has valid frontmatter and a guidance-only body that never passes', (kind, file) => {
     const err = failure(fill(read(`../templates/specs/${kind}.md`)), file);
     expect(err.field).toBe('sections');
     expect(err.message).toBe(emptyAll);
+  });
+
+  it('marks every live example value as an example', () => {
+    for (const kind of ['component', 'pattern']) {
+      const lines = read(`../templates/specs/${kind}.md`).split('\n');
+      for (const l of lines.filter((x) => /expansion:|rtl:|min-target:/.test(x))) expect(l).toContain('example value');
+    }
+  });
+});
+
+describe('fix round 1', () => {
+  const withStates = (states: string, prose: string): string =>
+    swap(swap(BUTTON, 'states: [default, hover, focus, pressed, disabled, loading]', `states: [${states}]`), 'The default, hover, focus, pressed, disabled and loading states.', prose);
+
+  it('a hyphenated state does not satisfy its prefix state', () => {
+    const err = failure(withStates('default, focus, focus-visible', 'The default and focus-visible states.'));
+    expect(err.message).toBe("doesn't mention: focus");
+  });
+  it('names both the prefix and the hyphenated state', () => {
+    expect(parseSpec(withStates('default, focus, focus-visible', 'The default, focus and focus-visible states.'), BUTTON_FILE).states).toEqual(['default', 'focus', 'focus-visible']);
+  });
+  it('pre-loading does not satisfy loading', () => {
+    const err = failure(swap(BUTTON, 'and loading states', 'and pre-loading states'));
+    expect(err.message).toBe("doesn't mention: loading");
+  });
+  it('rejects a placeholder left in any value, naming the field', () => {
+    const err = failure(swap(BUTTON, 'src/components/Button.tsx', '__WEB_IMPLEMENTATION__'));
+    expect(err.field).toBe('implementations.web');
+    expect(err.message).toBe('template placeholder not replaced');
+  });
+  it('ignores headings inside HTML comments', () => {
+    const text = swap(BUTTON, '## Purpose\n', '<!--\n## Purpose\n## Anatomy\n-->\n## Purpose\n');
+    expect(parseSpec(text, BUTTON_FILE).name).toBe('Button');
+    const one = swap(BUTTON, '## Purpose\n\nTriggers', '<!-- ## Purpose -->\n## Purpose\n\nTriggers');
+    expect(parseSpec(one, BUTTON_FILE).name).toBe('Button');
+  });
+  it('a YAML error message has no " at line" suffix', () => {
+    const err = failure('---\nspec: izzy-ds/component@1\nname: Button\nstatus: stable\nstatus: draft\n---\n');
+    expect(err.message).not.toMatch(/ at line/);
+    expect(err.message).not.toMatch(/column/);
+  });
+  it('reports the same line for CRLF input', () => {
+    const err = failure('---\r\nspec: izzy-ds/component@1\r\nname: Button\r\nstatus: stable\r\nstatus: draft\r\n---\r\n');
+    expect(err.line).toBe(5);
   });
 });

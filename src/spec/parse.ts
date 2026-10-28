@@ -124,6 +124,25 @@ function splitFrontmatter(lines: string[], file: string): { fm: string; body: st
   return { fm: lines.slice(1, end).join('\n'), body: lines.slice(end + 1) };
 }
 
+const PLACEHOLDER = /__[A-Z][A-Z_]*__/;
+
+/** Dotted field of the first string value that still looks like a template placeholder. */
+function findPlaceholder(value: unknown, path: string[]): string | null {
+  if (typeof value === 'string') return PLACEHOLDER.test(value) ? path.join('.') : null;
+  if (Array.isArray(value)) {
+    for (const [i, v] of value.entries()) {
+      const hit = findPlaceholder(v, [...path, String(i)]);
+      if (hit) return hit;
+    }
+  } else if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      const hit = findPlaceholder(v, [...path, k]);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
 function parseFrontmatter(fm: string, file: string): unknown {
   try {
     return parseYaml(fm, { maxAliasCount: 0, uniqueKeys: true, prettyErrors: true }) as unknown;
@@ -155,7 +174,12 @@ const normalise = (title: string): string =>
 function scanHeadings(body: string[]): Heading[] {
   const headings: Heading[] = [];
   let fence: { char: string; length: number } | null = null;
+  let inComment = false;
   body.forEach((text, line) => {
+    if (inComment) {
+      inComment = !text.includes('-->');
+      return;
+    }
     if (fence) {
       const close = new RegExp(`^ {0,3}\\${fence.char}{${fence.length},}[ \\t]*$`);
       if (close.test(text)) fence = null;
@@ -169,6 +193,9 @@ function scanHeadings(body: string[]): Heading[] {
     }
     const h = HEADING.exec(text);
     if (h) headings.push({ title: normalise(h[2] as string), line, level: (h[1] as string).length as 1 | 2 });
+    // a comment opened on this line and not closed on it runs on to later lines
+    const lastOpen = text.lastIndexOf('<!--');
+    if (lastOpen !== -1 && !text.includes('-->', lastOpen + 4)) inComment = true;
   });
   return headings;
 }
@@ -176,7 +203,7 @@ function scanHeadings(body: string[]): Heading[] {
 const stripComments = (text: string): string => text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentions = (text: string, word: string): boolean =>
-  new RegExp(`(?<![A-Za-z0-9_])${escapeRe(word)}(?![A-Za-z0-9_])`, 'i').test(text);
+  new RegExp(`(?<![A-Za-z0-9_-])${escapeRe(word)}(?![A-Za-z0-9_-])`, 'i').test(text);
 
 function checkBody(body: string[], fm: Frontmatter, file: string): void {
   const headings = scanHeadings(body);
@@ -239,6 +266,9 @@ export function parseSpec(text: string, file: string): Spec {
   ) {
     throw new SpecError(file, 'spec', `unsupported spec format ${format}; run izzy-ds migrate`);
   }
+
+  const placeholder = findPlaceholder(raw, []);
+  if (placeholder !== null) throw new SpecError(file, placeholder, 'template placeholder not replaced');
 
   const parsed = frontmatterSchema.safeParse(raw);
   if (!parsed.success) {
