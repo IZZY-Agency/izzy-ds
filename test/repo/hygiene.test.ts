@@ -488,6 +488,8 @@ describe('repo hygiene', () => {
     expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
     // native.ts reads and hashes only through safe-fs: no open, no write
     expect(importsWriteApi(readFileSync('src/core/native.ts', 'utf8'))).toBe(false);
+    // glob.ts only reads directories
+    expect(importsWriteApi(readFileSync('src/core/glob.ts', 'utf8'))).toBe(false);
   });
   it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
     // test inputs for the phrase splitter
