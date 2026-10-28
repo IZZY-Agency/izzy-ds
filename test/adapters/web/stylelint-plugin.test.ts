@@ -72,6 +72,26 @@ describe('izzy-ds stylelint plugin', () => {
     expect(await lint({ generated: ['src/**/*.css'] })).toEqual(expected);
   });
 
+  it('matches generated globs against paths relative to the root option, whatever the working directory', async () => {
+    // Test inputs: a project root that is not process.cwd(), and files under it.
+    const projectRoot = join(tmpdir(), 'izzy-plugin-root');
+    const run = async (file: string) => {
+      const options = { registry, generated: ['src/gen/**'], root: projectRoot };
+      const res = await stylelint.lint({
+        code,
+        codeFilename: join(projectRoot, file),
+        config: {
+          plugins: [pluginPath()],
+          rules: { [RULES.use]: [true, options], [RULES.declaration]: [true, { ...options, feeds: ['--gap'] }], [RULES.redeclare]: [true, options] },
+        },
+      });
+      expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+      return res.results[0]!.warnings.map((w) => [w.rule, w.line, w.column] as const).sort((a, b) => a[1] - b[1] || a[2] - b[2]);
+    };
+    expect(await run('src/gen/a.css')).toEqual([]);
+    expect(await run('src/a.css')).toEqual(expected);
+  });
+
   it('reads the registry from registryPath relative to the working directory', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'izzy-plugin-'));
     try {

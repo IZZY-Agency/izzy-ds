@@ -27,13 +27,14 @@ export function syntaxKindOf(file: string): 'css' | SyntaxKind | null {
 export type Syntaxes = Record<SyntaxKind, string | null>;
 
 export interface KitStylelintInput {
-  strictValuePlugin: string; // absolute paths
+  strictValuePlugin: string | null; // absolute paths; null: not installed, so no strict-value rule (editor, no config)
   izzyPlugin: string;
   syntaxes: Syntaxes; // null: not installed, no override
-  registry: Registry;
+  registry: Registry | null; // null: no registry, so no izzy-ds rules (editor, no config)
   tailwind: Record<string, string>;
   feeds: string[];
-  generated: string[];
+  generated: string[]; // globs, relative to `root`
+  root: string; // the repo root
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -68,38 +69,40 @@ const FILES: Record<SyntaxKind, string[]> = {
 };
 
 export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
-  const izzy = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, generated: input.generated };
+  const izzy = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, generated: input.generated, root: input.root };
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
   for (const kind of ['html', 'scss', 'less'] as const) {
     const syntax = input.syntaxes[kind];
     if (syntax !== null) overrides.push({ files: FILES[kind], customSyntax: syntax });
   }
-  return {
-    plugins: [input.strictValuePlugin, input.izzyPlugin],
-    rules: {
-      'scale-unlimited/declaration-strict-value': [STRICT_VALUE_PROPERTIES, { ignoreValues: IGNORE_VALUES, ignoreFunctions: true }],
-      'color-no-hex': true,
-      'declaration-property-unit-allowed-list': unitAllowedList(),
-      'property-layout-mappings': 'flow-relative',
-      'unit-layout-mappings': 'flow-relative',
-      'value-keyword-layout-mappings': 'flow-relative',
-      [RULES.use]: [true, izzy],
-      [RULES.declaration]: [true, izzy],
-      [RULES.redeclare]: [true, izzy],
-    },
-    overrides,
-  };
+  const plugins: string[] = [];
+  const rules: NonNullable<StylelintConfig['rules']> = {};
+  if (input.strictValuePlugin !== null) {
+    plugins.push(input.strictValuePlugin);
+    rules['scale-unlimited/declaration-strict-value'] = [STRICT_VALUE_PROPERTIES, { ignoreValues: IGNORE_VALUES, ignoreFunctions: true }];
+  }
+  rules['color-no-hex'] = true;
+  rules['declaration-property-unit-allowed-list'] = unitAllowedList();
+  for (const r of ['property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) rules[r] = 'flow-relative';
+  if (input.registry !== null) {
+    plugins.push(input.izzyPlugin);
+    for (const r of Object.values(RULES)) rules[r] = [true, izzy];
+  }
+  return { plugins, rules, overrides };
+}
+
+/** The absolute path `spec` resolves to from `dir`, or null when it isn't installed there. */
+export function resolveOptional(dir: string, spec: string): string | null {
+  try {
+    return resolveFromProject(dir, spec);
+  } catch (err) {
+    if (err instanceof ToolMissingError) return null;
+    throw err;
+  }
 }
 
 /** The absolute path of each syntax package the project has installed under `dir`, else null. */
 export function projectSyntaxes(dir: string): Syntaxes {
-  const find = (spec: string): string | null => {
-    try {
-      return resolveFromProject(dir, spec);
-    } catch (err) {
-      if (err instanceof ToolMissingError) return null;
-      throw err;
-    }
-  };
+  const find = (spec: string) => resolveOptional(dir, spec);
   return { html: find(SYNTAX_PACKAGES.html), scss: find(SYNTAX_PACKAGES.scss), less: find(SYNTAX_PACKAGES.less) };
 }

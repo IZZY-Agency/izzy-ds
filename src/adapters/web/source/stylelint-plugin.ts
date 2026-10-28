@@ -18,7 +18,8 @@ export interface PluginOptions {
   registryPath?: string; // editor use: read with readFileSync, relative to process.cwd()
   tailwind?: Record<string, string>; // Tailwind theme variable -> registry token name
   feeds?: string[];
-  generated?: string[]; // globs, repo-relative to process.cwd(): generated files are exempt
+  generated?: string[]; // globs, relative to `root`: generated files are exempt
+  root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
 }
 
 // An option set to undefined counts as absent.
@@ -30,6 +31,7 @@ const POSSIBLE_OPTIONS = {
   tailwind: [isObject],
   feeds: [isString],
   generated: [isString],
+  root: [isString],
 };
 
 const fileRegistries = new Map<string, { mtimeMs: number; registry: Registry }>();
@@ -58,10 +60,10 @@ function indexOf(registry: Registry, tailwind: Record<string, string> | undefine
   return index;
 }
 
-function isGenerated(root: Root, generated: string[] | undefined): boolean {
+function isGenerated(root: Root, generated: string[] | undefined, base: string | undefined): boolean {
   const file = root.source?.input.file;
   if (!file || !generated || generated.length === 0) return false;
-  const rel = path.relative(process.cwd(), file).split(path.sep).join('/');
+  const rel = path.relative(path.resolve(base ?? process.cwd()), file).split(path.sep).join('/');
   return generated.some((g) => path.posix.matchesGlob(rel, g));
 }
 
@@ -102,7 +104,7 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
       );
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
-      if (isGenerated(root, options.generated)) return;
+      if (isGenerated(root, options.generated, options.root)) return;
       let registry = options.registry;
       if (!registry && options.registryPath) {
         try {

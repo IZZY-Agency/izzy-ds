@@ -29,16 +29,6 @@ export interface StylelintRunOptions {
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
 export const EMPTY_STYLELINTIGNORE = 'templates/web/empty.stylelintignore';
 
-// The izzy-ds plugin matches `generated` against paths relative to process.cwd(), and config globs are relative to the
-// repo root. A root outside process.cwd() can't be expressed that way: then no file is exempt, and the source stage
-// (which drops generated files before the run) keeps generated files out.
-function generatedForPlugin(root: string, globs: string[]): string[] {
-  const rel = path.relative(process.cwd(), root).split(path.sep).join('/');
-  if (rel === '') return [...globs];
-  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return [];
-  return globs.map((g) => `${rel}/${g}`);
-}
-
 const ruleId = (rule: string) => (rule.startsWith('izzy-ds/') ? `web/${rule.slice('izzy-ds/'.length)}` : `web/stylelint/${rule}`);
 const message = (w: stylelint.Warning) => (w.text.endsWith(` (${w.rule})`) ? w.text.slice(0, -` (${w.rule})`.length) : w.text);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -126,7 +116,8 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     registry: opts.registry,
     tailwind: opts.tailwind,
     feeds: [...opts.feeds].sort(),
-    generated: generatedForPlugin(p.root, opts.generated),
+    generated: opts.generated,
+    root: p.root,
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
 

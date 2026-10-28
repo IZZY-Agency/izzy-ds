@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { loadConfig } from '../../../src/core/config.js';
+import { loadConfig, parseConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry, type Registry } from '../../../src/core/registry.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
@@ -136,6 +136,7 @@ describe('kitStylelintConfig', () => {
     tailwind: { '--color-x': 'color.x' },
     feeds: ['--gap'],
     generated: ['dist/**'],
+    root: '/abs/repo',
   };
 
   it('loads the two plugins and sets the strict-value, unit, hex, layout and izzy-ds rules', () => {
@@ -153,7 +154,17 @@ describe('kitStylelintConfig', () => {
     const units = rules['declaration-property-unit-allowed-list'] as Record<string, string[]>;
     expect(Object.values(units)).toContainEqual([...ALLOWED.size.units]);
     for (const r of ['property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) expect(rules[r]).toBe('flow-relative');
-    for (const r of Object.values(RULES)) expect(rules[r]).toEqual([true, { registry, tailwind: input.tailwind, feeds: ['--gap'], generated: ['dist/**'] }]);
+    for (const r of Object.values(RULES)) {
+      expect(rules[r]).toEqual([true, { registry, tailwind: input.tailwind, feeds: ['--gap'], generated: ['dist/**'], root: '/abs/repo' }]);
+    }
+  });
+
+  it('leaves out strict-value without its plugin, and the izzy-ds rules without a registry', () => {
+    const config = kitStylelintConfig({ ...input, strictValuePlugin: null, registry: null });
+    expect(config.plugins).toEqual([]);
+    expect(Object.keys(config.rules!).sort()).toEqual(
+      ['color-no-hex', 'declaration-property-unit-allowed-list', 'property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings'],
+    );
   });
 
   it('maps markup to postcss-html, .scss to postcss-scss and .less to postcss-less, when installed', () => {
@@ -172,12 +183,13 @@ describe('editorRoot', () => {
     expect(found.config.prefix).toBe('fx');
   });
 
-  it('falls back to the directory itself with packageDir "." when there is none', async () => {
+  it('falls back to the directory itself with a schema-valid config, packageDir "." when there is none', async () => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-root-')));
     try {
       const found = await editorRoot(dir);
       expect(found.root).toBe(dir);
       expect(found.config.packageDir).toBe('.');
+      expect(parseConfig(JSON.stringify(found.config))).toEqual(found.config);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -202,5 +214,33 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     }
     expect(fromRoot.plugins).toContain(pluginPath());
     expect(load(path.join(root, 'src'))).toEqual(fromRoot);
+  });
+
+  it('exempts a file the config lists as generated, from the root or from below it', () => {
+    const stylelintUrl = pathToFileURL(resolveFromProject(root, 'stylelint')).href;
+    const script = [
+      `const { default: config } = await import(${JSON.stringify(pathToFileURL(editor).href)});`,
+      `const { default: stylelint } = await import(${JSON.stringify(stylelintUrl)});`,
+      // Test input: dist/** is generated in the fixture's config.
+      `const res = await stylelint.lint({ code: '.a { color: #777; }', codeFilename: ${JSON.stringify(path.join(root, 'dist/gen.css'))}, config });`,
+      'console.log(JSON.stringify(res.results[0].warnings.map((w) => w.rule).sort()));',
+    ].join('\n');
+    for (const cwd of [root, path.join(root, 'src')]) {
+      const rules = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd, timeout: 60_000, encoding: 'utf8' })) as string[];
+      expect(rules).toContain('color-no-hex');
+      expect(rules.filter((r) => r.startsWith('izzy-ds/'))).toEqual([]);
+    }
+  });
+
+  it('loads in a directory with no .izzy-ds/config.json', () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-none-')));
+    try {
+      const config = load(dir);
+      for (const r of ['color-no-hex', 'property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) {
+        expect(Object.keys(config.rules)).toContain(r);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

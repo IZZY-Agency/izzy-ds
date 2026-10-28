@@ -7,7 +7,7 @@ import { readTextSafe } from '../../../core/safe-fs.js';
 import { webDistDir } from '../tokens/output.js';
 import { resolveFromProject } from '../tools.js';
 import { editorRoot } from './editor-root.js';
-import { kitStylelintConfig, projectSyntaxes } from './stylelint-config.js';
+import { kitStylelintConfig, projectSyntaxes, resolveOptional } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 
 // The Tailwind theme map from <webDistDir>/themes.json; none without Tailwind or before the first build.
@@ -27,24 +27,31 @@ async function tailwindMap(root: string, file: string): Promise<Record<string, s
   return map as Record<string, string>;
 }
 
-async function registryAt(root: string): Promise<Registry> {
+// In a project, a missing registry is an error to fix (run the build); with no config, there may be none.
+async function registryAt(registryRoot: string, required: boolean): Promise<Registry | null> {
   try {
-    return await loadRegistry(root);
+    return await loadRegistry(registryRoot);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${root}; run izzy-ds build`, { cause: err });
+    if (!required) return null;
+    throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run izzy-ds build`, { cause: err });
   }
 }
 
-const { root, config } = await editorRoot(process.cwd());
+// With a config, every tool and the registry are required. With none (an editor opened outside any izzy-ds project),
+// the config holds what needs no project data: the built-in rules, plus strict-value and the izzy-ds rules only where
+// their plugin and a registry are there.
+const { root, config, found } = await editorRoot(process.cwd());
 const dir = path.resolve(root, config.packageDir);
+const strictValue = 'stylelint-declaration-strict-value';
 
 export default kitStylelintConfig({
-  strictValuePlugin: resolveFromProject(dir, 'stylelint-declaration-strict-value'),
+  strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
   izzyPlugin: pluginPath(),
   syntaxes: projectSyntaxes(dir),
-  registry: await registryAt(path.join(root, homeLayout(config).registryRoot)),
+  registry: await registryAt(path.join(root, homeLayout(config).registryRoot), found),
   tailwind: await tailwindMap(root, `${webDistDir(config)}/themes.json`),
   feeds: [],
   generated: config.platforms.web?.generated ?? [],
+  root,
 });

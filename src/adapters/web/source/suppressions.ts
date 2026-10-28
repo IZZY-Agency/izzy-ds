@@ -57,7 +57,11 @@ function parseRules(text: string): '*' | string[] {
 const withReason = <T extends object>(x: T, reason: string | undefined): T & { reason?: string } =>
   reason === undefined || reason === '' ? x : { ...x, reason };
 
-/** Every suppression marker in a file, as the lines it covers. */
+/**
+ * Every suppression marker in a file, as the lines it covers. `postcss-ignore` covers only the next line, although
+ * postcss-html skips the whole next element, so a finding further into that element (a multi-line `<style>` block)
+ * is reported without the marker.
+ */
 export function findSuppressions(text: string): Suppression[] {
   const starts = lineStarts(text);
   const lastLine = starts.length;
