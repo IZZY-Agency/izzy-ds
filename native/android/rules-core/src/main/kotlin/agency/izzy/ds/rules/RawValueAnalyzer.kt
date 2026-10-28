@@ -12,8 +12,10 @@ import org.jetbrains.kotlin.psi.KtFile
 import org.jetbrains.kotlin.psi.KtImportList
 import org.jetbrains.kotlin.psi.KtLambdaExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
+import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtPackageDirective
 import org.jetbrains.kotlin.psi.KtPrefixExpression
+import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtTreeVisitorVoid
 import org.jetbrains.kotlin.psi.KtValueArgument
@@ -29,6 +31,7 @@ object RawValueAnalyzer {
         fun flag(element: PsiElement) {
             found += Violation.at(RuleIds.RAW_VALUE, element, rawValueMessage(element.text))
         }
+        val declarations by lazy { namedDeclarations(file) }
 
         file.accept(object : CodeVisitor() {
             override fun visitQualifiedExpression(expression: KtQualifiedExpression) {
@@ -44,13 +47,17 @@ object RawValueAnalyzer {
                         .mapNotNull { it.getArgumentExpression() }
                         .filter(::isRawNumber)
                         .forEach(::flag)
-                    name == "copy" && isMemberCall(expression) -> expression.valueArguments
-                        .filterIndexed { index, argument ->
-                            val parameter = argument.getArgumentName()?.asName?.asString()
-                                ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)
-                            parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
-                        }
-                        .forEach(::flag)
+                    name == "copy" && isMemberCall(expression) -> {
+                        val receiver = (expression.parent as KtQualifiedExpression).receiverExpression
+                        val colorReceiver by lazy { isColorSource(receiver, declarations, emptySet()) }
+                        expression.valueArguments
+                            .filterIndexed { index, argument ->
+                                val parameter = argument.getArgumentName()?.asName?.asString()
+                                    ?: COPY_CHANNEL_PARAMETERS.getOrNull(index)?.takeIf { colorReceiver }
+                                parameter in COPY_CHANNEL_PARAMETERS && isRawNumber(argument.getArgumentExpression())
+                            }
+                            .forEach(::flag)
+                    }
                 }
                 super.visitCallExpression(expression)
             }
@@ -99,6 +106,53 @@ object RawValueAnalyzer {
         val owner = name.substringAfterLast('.')
         if (owner !in NAMED_VALUE_OWNERS) return null
         return owner.takeIf { name == owner || name == "${VALUE_OWNER_PACKAGES[owner]}.$owner" }
+    }
+
+    /**
+     * True when [expression] is syntactically a colour: a `Color(…)` constructor or `Color.*` member (bare, through
+     * `Companion` or fully qualified), a `Ds…Color.*` token, `MaterialTheme.colorScheme.*`,
+     * `LocalContentColor.current`, or a name whose every same-file declaration is a property initialised with one of
+     * these (cycle-safe).
+     */
+    private fun isColorSource(
+        expression: KtExpression?,
+        declarations: Map<String, List<KtNamedDeclaration>>,
+        visited: Set<String>,
+    ): Boolean {
+        when (expression) {
+            is KtCallExpression -> return calleeName(expression) == COLOR_OWNER
+            is KtNameReferenceExpression -> {
+                val name = expression.getReferencedName()
+                val found = declarations[name].orEmpty()
+                return name !in visited && found.isNotEmpty() && found.all {
+                    it is KtProperty && !it.hasDelegate() && isColorSource(it.initializer, declarations, visited + name)
+                }
+            }
+            is KtDotQualifiedExpression -> {
+                val selector = expression.selectorExpression
+                if (selector is KtCallExpression && calleeName(selector) == COLOR_OWNER) {
+                    return qualifiedName(expression.receiverExpression) == VALUE_OWNER_PACKAGES[COLOR_OWNER]
+                }
+                if (valueOwner(expression.receiverExpression) == COLOR_OWNER) return true
+                val name = qualifiedName(expression) ?: return false
+                return COLOR_TOKEN_OWNER.matches(name.substringBefore('.')) ||
+                    COLOR_SOURCE_PREFIXES.any { name.startsWith(it) } ||
+                    name in COLOR_SOURCE_NAMES
+            }
+            else -> return false
+        }
+    }
+
+    /** Every named declaration in [file], by name, for resolving a receiver by its same-file declarations. */
+    private fun namedDeclarations(file: KtFile): Map<String, List<KtNamedDeclaration>> {
+        val byName = mutableMapOf<String, MutableList<KtNamedDeclaration>>()
+        file.accept(object : CodeVisitor() {
+            override fun visitNamedDeclaration(declaration: KtNamedDeclaration) {
+                declaration.name?.let { byName.getOrPut(it) { mutableListOf() } += declaration }
+                super.visitNamedDeclaration(declaration)
+            }
+        })
+        return byName
     }
 
     /** `durationMillis = <literal>` or `delayMillis = <literal>` directly inside a `keyframes { }` lambda. */

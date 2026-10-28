@@ -42,7 +42,20 @@ const val KEYFRAMES_CALL = "keyframes"
 val KEYFRAMES_TIMING_PROPERTIES = setOf("durationMillis", "delayMillis")
 
 /**
- * Colour channels that `.copy(…)` must not set to a literal, in `Color.copy`'s parameter order, so a positional
- * argument maps by index: `c.copy(alpha = 0.5f)` and `c.copy(0.5f)` are the same.
+ * Colour channels that `.copy(…)` must not set to a literal, in `Color.copy`'s parameter order. A named channel is
+ * flagged on any receiver; a positional argument maps by index (`c.copy(0.5f)` is `alpha`), but only on a receiver
+ * that is syntactically a colour (the colour sources below), because `Offset.copy(4f)` is not a colour.
  */
 val COPY_CHANNEL_PARAMETERS = listOf("alpha", "red", "green", "blue")
+
+/** The colour owner: `Color(…)` and `Color.*` are colour sources. */
+const val COLOR_OWNER = "Color"
+
+/** Colour token owners, the first part of a colour source such as `DsColor.textDefault` or `DsBrandColor.accent`. */
+val COLOR_TOKEN_OWNER = Regex("Ds\\w*Color")
+
+/** Dotted prefixes of colour sources: `MaterialTheme.colorScheme.primary`. */
+val COLOR_SOURCE_PREFIXES = listOf("MaterialTheme.colorScheme.")
+
+/** Dotted names that are colour sources by themselves. */
+val COLOR_SOURCE_NAMES = setOf("LocalContentColor.current")

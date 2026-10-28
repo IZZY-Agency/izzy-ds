@@ -167,17 +167,67 @@ class RawValueAnalyzerTest {
     }
 
     @Test
-    fun `flags positional copy channels like named ones`() {
+    fun `flags positional copy channels on a colour source`() {
         // test input
         val code = """
-            val a = base.copy(0.5f)
-            val b = base.copy(1f, 0.5f)
-            val c = base.copy(DsAlpha.disabled)
-            val d = base.copy(alpha = DsAlpha.disabled)
-            val e = base.copy(level)
+            val a = DsColor.textDefault.copy(0.5f)
+            val b = Color.Red.copy(0.5f, 1f)
+            val c = Color(0xFF0A0B10).copy(0.5f)
+            val d = androidx.compose.ui.graphics.Color.Companion.Red.copy(0.5f)
+            val e = Color.hsv(1f, 1f, 1f).copy(0.5f)
+            val f = MaterialTheme.colorScheme.primary.copy(0.5f)
+            val g = LocalContentColor.current.copy(0.5f)
+            val h = DsBrandColor.accent.copy(0.5f)
+            val tint = DsColor.textMuted
+            val alias = tint
+            val i = alias.copy(0.5f)
+            val j = DsColor.textDefault.copy(DsAlpha.disabled)
         """.trimIndent()
 
-        assertEquals(listOf("0.5f", "1f", "0.5f"), flagged(code))
+        assertEquals(
+            listOf(
+                "0.5f", "Color.Red", "0.5f", "1f", "Color(0xFF0A0B10)", "0.5f",
+                "androidx.compose.ui.graphics.Color.Companion.Red", "0.5f", "Color.hsv(1f, 1f, 1f)", "0.5f",
+                "0.5f", "0.5f", "0.5f", "0.5f",
+            ),
+            flagged(code),
+        )
+    }
+
+    @Test
+    fun `allows positional copy arguments on any other receiver`() {
+        // test input
+        val code = """
+            val a = Offset.copy(4f)
+            val b = offset.copy(4f, 8f)
+            val c = Offset.Zero.copy(4f)
+            val d = other.Color.Red.copy(0.5f)
+            val e = DsSpace.inlineMd.copy(0.5f)
+            val f = MaterialTheme.typography.bodyMedium.copy(0.5f)
+            fun g(tint: Color) = tint.copy(0.5f)
+            val shade = DsColor.textMuted
+            fun h(shade: Color) = shade.copy(0.5f)
+            val p = q
+            val q = p
+            val r = p.copy(0.5f)
+            val s by animateColorAsState(DsColor.textMuted)
+            val t = s.copy(0.5f)
+        """.trimIndent()
+
+        assertEquals(emptyList(), flagged(code))
+    }
+
+    @Test
+    fun `flags named copy channels on any receiver`() {
+        // test input
+        val code = """
+            val a = base.copy(alpha = 0.5f)
+            val b = offset.copy(red = 0.5f, x = 4f)
+            val c = base.copy(alpha = DsAlpha.disabled)
+            val d = base.copy(level)
+        """.trimIndent()
+
+        assertEquals(listOf("alpha = 0.5f", "red = 0.5f"), flagged(code))
     }
 
     @Test

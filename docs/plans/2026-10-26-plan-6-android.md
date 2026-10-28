@@ -1433,8 +1433,8 @@ fun firstErrorElement(file: KtFile): PsiErrorElement?
 
 object RuleIds { const val TOKEN_USE = "DsTokenUse"; const val RAW_VALUE = "DsRawValue"; const val HARDCODED_TEXT = "DsHardcodedText"; const val UNPARSABLE = "DsUnparsableSource" }
 data class Violation(val ruleId: String, val element: PsiElement, val message: String, val symbol: String?, val snippet: String)
-fun enclosingSymbol(element: PsiElement): String?                        // 'Outer.inner' from named declarations; null at file level
-fun izzyMessage(text: String, symbol: String?, snippet: String): String  // "<text> [izzy-ds:symbol=<pct>;snippet=<pct>]"
+fun enclosingSymbol(element: PsiElement): String?                        // 'Outer.inner' from named declarations (lambdas and constructors add nothing: `class A(val d: Dp = 1.dp)` → 'A.d'); null at file level
+fun izzyMessage(text: String, symbol: String?, snippet: String): String  // "<text> [izzy-ds:symbol=<pct>;snippet=<pct>]"; a null symbol leaves its field out: "<text> [izzy-ds:snippet=<pct>]"
 object RawValueAnalyzer { fun analyze(file: KtFile): List<Violation> }
 object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // one violation at firstErrorElement
 ```
@@ -1453,12 +1453,27 @@ object ParseHealthAnalyzer { fun analyze(file: KtFile): List<Violation> }  // on
 - Wrapper: `gradle wrapper --gradle-version 9.7.1 --distribution-type bin --gradle-distribution-sha256-sum acd53f1edaf02f1a8ff99879f8a34b302661a057d9b063ae9e35b552f804d20a`.
 - Dependency verification: `native/android/gradle/verification-metadata.xml` pins the sha256 of every dependency and plugin (`mavenCentral()` is the only repository), and Gradle fails on any unlisted or changed artifact. Any task that adds or bumps a dependency (Tasks 13–16) regenerates it with `native/android/gradlew -p native/android --write-verification-metadata sha256 help build` and commits it.
 
-**`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`):
-- `.dp`, `.sp` and `.em` on anything except a `0`, `0f` or `0.0` receiver;
-- the `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors;
-- `Color.<Named>` except `Transparent`/`Unspecified`, `FontWeight.<Named>` and `FontFamily.<Named>`;
-- numeric-literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring` and `snap`, and inside a `keyframes { }` lambda a numeric literal assigned to `durationMillis` or `delayMillis`;
-- `.copy(alpha|red|green|blue = <numeric literal>)`.
+**`DsRawValue` flags**, outside generated files (the adapter excludes those from `--input`) and never in the package directive or imports (rulings from Task 12's review are folded in):
+- **Zero is neutral** in every numeric form, `0`, `0f`, `0F`, `0.0`, `0.00`, `0.0f`, `0x0`, `0e5` and `-0f` alike. This holds wherever a literal is judged: unit receivers, the literal arguments below, `keyframes` timings and `copy` channels (as iOS R3).
+- `.dp`, `.sp` and `.em` on any receiver except a zero literal.
+- The `Dp(…)`, `TextUnit(…)`, `Color(…)`, `FontWeight(…)`, `FontFamily(…)`, `TextStyle(…)`, `SpanStyle(…)` and `CubicBezierEasing(…)` constructors, bare or qualified (`androidx.compose.ui.graphics.Color(…)`).
+  - A constructor call is a construction, not a literal, so it is flagged whatever its arguments, `Dp(0f)` included; write `0.dp`.
+- `Color.hsv(…)` and `Color.hsl(…)`, which are raw colours.
+- `Color.<Named>` except `Transparent`/`Unspecified`, plus `FontWeight.<Named>` and `FontFamily.<Named>`.
+  - The owner may be written bare or fully qualified in its own package: `androidx.compose.ui.graphics.Color`, `androidx.compose.ui.text.font.FontWeight`/`FontFamily`. An owner under any other qualifier (`other.Color.Red`) isn't one.
+  - `<Owner>.Companion` reads as `<Owner>`, so `Color.Companion.Red` is flagged as `Color.Red`. `Companion` alone is never flagged.
+- Non-zero numeric-literal arguments of `RoundedCornerShape`, `CutCornerShape`, `tween`, `spring` and `snap`. Inside a `keyframes { }` lambda (the nearest enclosing lambda), a non-zero numeric literal assigned to `durationMillis` or `delayMillis`.
+- `.copy(…)` colour channels set to a non-zero numeric literal:
+  - **Named** `alpha =`, `red =`, `green =` or `blue =`: flagged on any receiver, because these names are colour-specific.
+  - **Positional:** mapped by index to `alpha`, `red`, `green`, `blue` (`Color.copy`'s order). Flagged only when the receiver is syntactically a colour source. The colour sources are:
+    - a `Color(…)` constructor or `Color.*` member, bare, through `Companion` or fully qualified;
+    - a `Ds…Color.*` token (`DsColor.textDefault`, `DsBrandColor.accent`);
+    - `MaterialTheme.colorScheme.*`;
+    - `LocalContentColor.current`;
+    - a name whose every same-file declaration is a non-delegated property initialised with one of these (cycle-safe).
+
+    Anything else isn't flagged: `Offset.copy(4f)`, a parameter `tint: Color`, or a `val … by animateColorAsState(…)`.
+  - A token or runtime value passes: `copy(DsAlpha.disabled)`, `copy(alpha = DsAlpha.disabled)`.
 
 - [ ] **Step 1: Write the failing tests** (snippets are `// test input`; `analyze` returns each violation's `element.text`)
 
