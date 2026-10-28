@@ -394,7 +394,7 @@ export function canonicalJson(value: unknown): string;     // compact JSON (no w
 export type Digester = (file: string) => Promise<string>;  // sha256 of the file's raw bytes (read with Plan 0's readBytesSafe, never decoded text), or 'missing'
 export function createDigester(root: string): Digester;    // memoised per path
 // src/check/graph.ts
-export interface ComponentInputs { spec: string; implementation: string[]; galleries: string[] }
+export interface ComponentInputs { spec: string; implementation: string[]; galleries: string[] }   // implementation and galleries each include their import closure
 export interface GraphComponent { name: string; platforms: Platform[]; inputs: Partial<Record<Platform, ComponentInputs>>; builtFrom: string[]; usedBy: string[] }
 export interface GlobalInput { file: string; platforms: Platform[] }
 export interface DependencyGraph {
@@ -402,7 +402,7 @@ export interface DependencyGraph {
   platforms: Platform[];                                // built here
   globals: GlobalInput[];
   sourceFiles: Partial<Record<Platform, string[]>>;
-  unresolved: Platform[];                               // dependencies() null or threw, no ready adapter, or adapter off-host
+  unresolved: Platform[];                               // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
 }
@@ -410,8 +410,8 @@ export function getGraph(input: { root: string; config: Config; specs: Spec[]; p
 export function affectedComponents(g: DependencyGraph, changed: string[]): Partial<Record<Platform, string[]>>;
 export function reachableInputs(g: DependencyGraph, platform: Platform, component: string): string[];
 export interface DigestExtras { tier: Tier; tools: Record<string, string | null>; compat: string }   // tools = the adapter's toolVersions result
-export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string>;
-export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string>;
+export function componentDigest(g: DependencyGraph, d: Digester, platform: Platform, component: string, x: DigestExtras): Promise<string>;   // rejects for an unresolved or unbuilt platform
+export function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string>;                        // rejects likewise
 ```
 
 Graph rules (§7.1):
@@ -421,29 +421,37 @@ Graph rules (§7.1):
   - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
-- **Globals and the platforms they touch:**
-  - Every file under `layout.tokens`, `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform. In a consumer, so does everything else under `HOME_DIR` except `<layout.specs>/components/**` and `<layout.specs>/patterns/**`, which are spec files and follow the spec rule below.
+- **Globals and the platforms they touch.** One set of rules gives both the globs `getGraph` walks and a classifier for any path, so a file in a digest also selects its components when it changes, and a deleted file classifies like an existing one.
+  - Every file under `layout.tokens`, `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform. The registry and config paths are listed even when absent (their digest is then `missing`). In a consumer, so does everything else under `HOME_DIR` except `<layout.specs>/components/**` and `<layout.specs>/patterns/**`, which are spec files and follow the spec rule below.
+  - **Kit files:** `.izzy-ds/<p>/**` touches `p`, for each built `p`, except `.izzy-ds/android/build/**` (Gradle's output for the included kit build). `.izzy-ds/cache/`, `.izzy-ds/baseline.json` and `.izzy-ds/reviews/` touch nothing: the cache can't invalidate itself.
+  - **Web build inputs:** at the repo root and in `config.packageDir` (one directory when it is `.`), the lockfiles `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb` and the files matching `next.config.*`, `tailwind.config.*`, `postcss.config.*`, `tsconfig*.json` and `babel.config.*` touch `web`, when web is built. A dependency or build-config bump therefore invalidates every web result: correctness wins over cache hits. The root is included because a workspace keeps its lockfile and base tsconfig there. Only those two directories count: a nested `src/tsconfig.json` does not.
+  - The iOS and Android equivalents are recorded here and not yet graph rules: `Package.resolved` (the app's and the test kit's) for iOS, and the Gradle files (`settings.gradle(.kts)`, `build.gradle(.kts)`, `gradle.properties`) plus `gradle/libs.versions.toml` for Android. Both platforms are unresolved until their adapters resolve closures, so their cache is never read. The rules land when a Swift or Kotlin `dependencies()` does.
   - `config.globalStyles` matches touch the platforms whose `source` globs match the file, or all platforms when none match.
-  - Each platform's `translations` matches and shared gallery files touch only that platform.
+  - Each platform's `translations` matches and shared gallery files touch only that platform. The shared gallery globs include the gallery's own infrastructure: the Storybook config dir (Plan 3's proposal and Plan 4 Task 15 step 6), the Astro states route and the iOS/Android goldens (Plans 4–6). The **import closure of the shared gallery files** (from `dependencies()`, below) touches that platform too. Those files come from the adapter, so they classify by list membership, not by glob.
+  - Dot segments: Plan 0's matcher never lets `*` or `**` match a dot segment the glob doesn't name. So `tokens/**` leaves out `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar `.izzy-ds/home/.impeccable/design.json`, which is agent-facing data, not a render input, and isn't a global in a home either. A glob that names the dot segment (`.storybook/**`) matches it.
 - **`sourceFiles[p]`** is `expandGlobs(source, generated)`.
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
-  - `implementation` is `[impl, ...closure(impl)]`, repo paths only, unique and sorted.
-  - `galleries` is the gallery files of `name`. The gallery globs are expanded once per `getGraph` call, not once per component: `expandGlobs(galleryGlobs(cfg.galleries, '*'))`, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again).
-- **Closures.** One `dependencies(ctx, implFiles)` call per ready, on-host platform in `prepared`.
-  - It returns `null`, the platform has no ready adapter (unselected, or `prepareAdapters` failed), or the adapter is off-host (never called) → the platform is `unresolved` and `implementation` is `[impl]`.
-  - It throws → error unit `<p>:dependencies` (detail is the message), and the platform is `unresolved`.
+  - `implementation` is `[impl, ...closure(impl)]`, unique and sorted. An `impl` that isn't a repo path is dropped (never requested, never read).
+  - `galleries` is the gallery files of `name` plus their import closure, unique and sorted. The gallery globs are expanded once per `getGraph` call, not once per component: one `expandGlobs([...galleryGlobs(cfg.galleries, '*'), ...galleryGlobs(cfg.galleries, null)])` per platform, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. The shared files are those matching `galleryGlobs(cfg.galleries, null)`. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again). A gallery's closure lives in `galleries`, never in `implementation`, so Task 7's allowlist attribution (`ownedFiles`) never counts tokens a story or fixture uses.
+- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, and `p`'s shared gallery files.
+  - A component gallery file's closure joins that component's `galleries`. A shared gallery file's closure becomes global inputs touching `p`.
+  - A file with no key in the result has no imports (the adapter contract; Plans 4–6 adapters return a key for every file they're asked about).
+  - It returns `null`, the platform has no ready adapter (unselected, or `prepareAdapters` failed), or the adapter is off-host (never called) → the platform is `unresolved`, `implementation` is `[impl]` and `galleries` is the gallery files alone.
+  - **An unusable result** also makes the platform `unresolved`, with no error unit. That covers anything but a plain object (a `Map`, an array, a string, `undefined`), or a requested key whose value isn't an array of strings (a `Set`, a string, `null`, `[42]`). It also covers a requested key whose closure has an entry that isn't a repo path (`isRepoPath` false: absolute, `C:/…`, a `.` or `..` segment such as `src/./a.ts`, or a `\`). Such entries are never read. Reading the result as "no imports" would let a cached result outlive a change the closure should have listed. Keys nobody requested are ignored.
+  - It throws → error unit `<p>:dependencies` (stage `spec`, detail is the message), and the platform is `unresolved`.
 - **`usedBy`** is the reverse of `builtFrom`, ignoring names with no spec.
 - **`affectedComponents`:**
-  - A global → every component on the platforms it touches.
+  - A global (by the global rules' globs, or by membership in `g.globals` for a shared gallery's closure) → every component on the platforms it touches.
   - A spec file → that component on every platform it lists that is built here.
-  - A file in `inputs[p].implementation` or `inputs[p].galleries` → that component on `p`.
+  - A file in `inputs[p].implementation` or `inputs[p].galleries` (closures included) → that component on `p`. A path matching the component's own gallery glob (`galleryGlobs(cfg.galleries, name)`) → that component on `p` too, so a deleted gallery file classifies.
   - A file matching `p`'s `source` globs while `p` is unresolved → every component on `p`.
   - Then add `usedBy` ancestors on the same platform, using a visited set.
   - Matching is by glob and by list membership, so deleted files classify too. Each list is sorted.
 - **`reachableInputs(p, S)`** is the globals touching `p` plus the spec, implementation and gallery files of `S` and of every transitive `builtFrom` child listing `p`, using a visited set. Sorted and unique.
 - **`componentDigest`** is `sha256(canonicalJson({ v: 1, inputs: [[file, await d(file)], …], tier, tools, compat }))` over `reachableInputs`.
 - **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]`, and every component's inputs on `p`.
+- Both **reject** for a platform in `unresolved` (`<p> is unresolved: …`) or not built here (`<p> is not built here`). An unresolved platform's inputs are unknown, so no digest can cover them, and its cache is never read or written (Task 11).
 - **`getGraph`** is memoised in a `WeakMap` keyed by the `Config` object, because `runCheck` and the core checks share one `Config` per run. Within a `Config`, entries are keyed by the sorted on-host platforms of `prepared`, so a `--platform` run's narrowed graph and the attestation check's full graph (Task 14) never share an entry. `runCheck` loads a fresh `Config` each run. Tests that change files between runs pass a fresh `Config` too.
 
 - [ ] **Step 1: Write the failing tests**
@@ -459,9 +467,10 @@ Graph rules (§7.1):
 
 `graph.test.ts` setup:
 - A temp repo with web and ios built.
-- The web stub's `dependencies` is `{ 'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/styles/button.css'] }`. The ios stub's is `null`.
+- The web stub's `dependencies` is `{ 'src/components/Button.tsx': ['src/components/Icon.tsx', 'src/styles/button.css'], 'src/components/Button.stories.tsx': [<Button's closure>, 'src/stories/fixtures.ts'], 'src/gallery/index.ts': ['src/gallery/theme.tsx'], '.storybook/preview.tsx': ['src/gallery/theme.tsx'] }`. The ios stub's is `null`.
 - Specs: Icon, Button (`builtFrom: ['Icon']`) and Card list web and ios. FormRow (a pattern with `builtFrom: ['Button']`) lists web only.
-- `galleries: ['src/components/<component>.stories.tsx', 'src/gallery/index.ts']`, `translations: ['src/locales/*.json']`.
+- `galleries: ['src/components/<component>.stories.tsx', 'src/gallery/index.ts', '.storybook/**']`, `translations: ['src/locales/*.json']`.
+- The repo also has `.izzy-ds/web/playwright.config.mjs`, `.izzy-ds/ios/swiftlint.yml`, `.izzy-ds/cache/web/last.json`, `package-lock.json`, `next.config.mjs` and `tsconfig.json`.
 - All test inputs.
 
 `graph.test.ts` cases:
@@ -484,6 +493,16 @@ Graph rules (§7.1):
 - `getGraph called twice with the same Config calls dependencies() once`.
 - `getGraph with only the ios adapter prepared never calls web's dependencies() and lists web in unresolved; a later call on the same Config with both prepared builds its own graph and resolves web`.
 - `an off-host adapter's dependencies() is never called, and its platform is unresolved`.
+- `dependencies() is called once per platform with the implementation files, the component gallery files and the shared gallery files`; Button's web `galleries` is its stories file plus that file's closure.
+- `src/stories/fixtures.ts (a component gallery's closure) → web: ['Button','FormRow']`; `src/gallery/theme.tsx (a shared gallery file's closure) → every web component`; `.storybook/preview.tsx` and a not-yet-existing `.storybook/main.ts` → every web component.
+- `kit files: .izzy-ds/web/** → web, .izzy-ds/ios/** → ios, .izzy-ds/android/** → android (when built), .izzy-ds/android/build/** → nothing; .izzy-ds/cache/**, .izzy-ds/baseline.json → nothing`.
+- `web lockfiles and build configs (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock, bun.lockb, next.config.*, tailwind.config.*, postcss.config.*, tsconfig*.json, babel.config.*) at the root and in packageDir → every web component; package.json and src/components/tsconfig.json → {}`.
+- `consumer layout: .izzy-ds/home/.impeccable/design.json is not a global input and affects nothing` (dot segment).
+- `a closure entry that isn't a repo path ('../outside/x.ts', '/etc/hosts', 'C:/x.ts', 'src/./a.ts', 'src\\b.ts'), under an implementation, component-gallery or shared-gallery key → the platform is unresolved and the entry is in no input list`.
+- `a requested key whose value is a Set, a string, null, [42] or contains null → unresolved with no error unit; a key nobody requested is ignored`. `A result that is undefined, an array, a string or a Map → unresolved`.
+- `componentDigest and platformDigest reject for an unresolved platform ('ios is unresolved') and for one not built here ('android is not built here')`.
+- `every reachable input of a component, when changed, affects that component on that platform` (selection and digest agree, cycles included).
+- `the gallery globs are walked once per platform per getGraph call, however many components there are`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -850,6 +869,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - Then `evaluate(results, policies of active scopes, f => (f as FingerprintedFinding).baselined, { ci: isCI(extras.env) })`. `evaluation.newFindings` and `observed` therefore hold the copies, with their `id`. `formatHuman` prints `skippedLocally` units as `CI-ONLY` lines (Task 12).
    - Active scopes: `core` when `freshness` or `spec` ran, every selected platform when the tier isn't `edit` and `source` or `rendered` ran, plus every scope that has a unit. A platform outside `opts.platforms` (when given) is never active, so it gets no synthetic `<p>:none`.
 9. **`complete`.** For active scopes and the `freshness`, `spec` and `source` stages: only when the tier isn't `edit`, there's at least one unit, and every unit is `pass` or `fail`.
+   - `<p>:spec` is never complete when `p` is in `graph.unresolved`. For a ready, on-host platform that means `dependencies()` returned `null` or an unusable result (Task 5), which leaves no error unit of its own. Its spec-stage findings were computed without the import closure (Task 7's `ownedFiles` falls back to the implementation file), so `--update-baseline` must not prune them.
 10. Unless `readOnly`, write the report to `LAST_REPORT_PATH` via `writeFileSafe`.
 
 - [ ] **Step 1: Write the failing tests** (stub adapters and stub core checks injected through `extras.deps`, with `coreChecks: []` unless a test names its stub checks, so the registered checks of Tasks 6 and 14 never run here; compat is a test object)
@@ -875,6 +895,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `stages ['freshness'] in pr (what doctor runs) → no synthetic not-run for built platforms, and no toolVersions call`.
 - `invalid config rejects with ConfigError`. `An invalid baseline rejects with BaselineError`.
 - `dependencies() throwing → exactly one 'web:dependencies' error unit`.
+- `dependencies() returning null for web in a clean pr run → complete lacks 'web:spec' (and keeps 'web:source'), so --update-baseline leaves web's spec-stage entries alone`.
 - `platforms ['ios'] on a web+ios repo → the web stub records no call at all, no result or evaluated unit has scope 'web' (no 'web:none'), ios source and rendered run, and the core checks receive selection { platforms: ['ios'], host }`.
 - `platforms [] → only the core checks run: no stub records a call, every result has scope 'core', and no '<p>:none' unit is evaluated`.
 - `platforms ['android'] on a web+ios repo → error unit 'android:platform'; exitCode 2`.
@@ -1151,7 +1172,7 @@ export function register(program: Command): void;   // izzy-ds attest <spec> --i
 Context (§7.6), over the spec's platforms that are built here:
 - **`files`**, mapping each path to its digest (or `missing`):
   - The spec file, every `layout.foundations/**/*.md` file, `layout.product` and `layout.design`. `layout.sidecar` is not included: §7.6 lists only `PRODUCT.md` and `DESIGN.md`.
-  - Per platform `p`: `graph.components[name].inputs[p].implementation` (the closure; just the implementation file on an unresolved platform), and `inputs[p].galleries`.
+  - Per platform `p`: `graph.components[name].inputs[p].implementation` (the closure; just the implementation file on an unresolved platform), and `inputs[p].galleries` (the gallery files and their closure; the files alone on an unresolved platform).
   - Minus files matching any built platform's `generated` or `translations` globs (`matchesAny`). Translation files are deliberately left out of the attestation digest (§7.6), even when an import closure reaches them: copy changes are covered by the mechanical i18n checks (pseudo-locale pass, String Catalog gate, real-locale renders) and by human PR review, and including them would stale every review on each copy edit.
 - **`tokens`:** `tokenValueDigests(resolved, union of spec.tokens[p])`. Each digest is `sha256(canonicalJson([[brand, appearance, value ?? null], …]))` over every permutation, sorted by brand then appearance.
 - **`children`:** for each direct `builtFrom` name, the digest of the file at `reviewPath(name)`, or `missing` (including a dangling name with no spec). Only direct children are read, so cycles can't loop.
@@ -1229,6 +1250,7 @@ export const attestationCheck: CoreCheck;   // createAttestationCheck({ adapters
 - Registration: `src/check/core-checks.ts` imports `attestationCheck` from `src/check/attest-check.ts` and adds it to the `coreChecks` array literal. `attest-check.ts` reads `adapters` and `tokenResolvers` only inside the closures.
 - **Specs needing an attestation:** `status !== 'draft'` and at least one listed platform built here. When none need one, return `[]`.
 - **Resolvers:** `resolvers().length !== 1` → one error unit `core:attestations` (`no token resolver registered`).
+- **Graph errors:** when `graph.errors` is non-empty, the check returns one error unit `core:attestations` and no per-spec unit, as `attest` exits 2 on them (Task 13). Its detail is `dependency graph errors: ` followed by each error as `<unit>: <detail>`, joined with `; `. A context computed without a closure would differ from the one `attest` records. Under `--platform` or `--core-only`, `runCheck`'s narrowed graph never asked the unselected adapter, so this unit is the only report of that adapter's failure.
 - **Selection:** ignored except for its `host`. The context must not depend on `--platform`, so the check calls `prepareAdapters` without `platforms` (ignoring its errors) and gets the full graph entry (Task 5). Under `--platform` or `--core-only` this is the only call an unselected adapter receives: `dependencies()`.
 - **Per spec, unit `core:attestation:<Name>`.** Every finding has `scope: 'core'`, `stage: 'spec'`, `file = reviewPath(spec)`, `symbol = Name` and `snippet = current context digest`. Because of that snippet, a baselined finding becomes new once the context changes (§7.6: "CI requires a fresh attestation … whose context changed").
   - No file → `core/attestation-missing`, message `no review attestation; run the review sequence, then izzy-ds attest`.
@@ -1249,6 +1271,7 @@ export const attestationCheck: CoreCheck;   // createAttestationCheck({ adapters
 - `draft specs, and specs listing only platforms built elsewhere → no unit`.
 - `invalid records → core/attestation-invalid naming the field: bad JSON, an unknown key, p1 1, wrong command order, spec 'Card' in button.json`.
 - `no resolver → error unit 'core:attestations'`.
+- `web dependencies() throwing → one error unit 'core:attestations' whose detail contains 'web:dependencies', and no 'core:attestation:*' unit; the same with selection.platforms ['ios']`.
 - `coreChecks contains attestationCheck, named 'attestations'`.
 
 - [ ] **Step 2: Run them to verify they fail**
