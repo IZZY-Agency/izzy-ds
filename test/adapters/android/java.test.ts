@@ -1,0 +1,83 @@
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { androidOptionsSchema } from '../../../src/adapters/android/options.js';
+import type { Runner } from '../../../src/adapters/android/exec.js';
+import { resolveJava } from '../../../src/adapters/android/java.js';
+
+let tmp: string;
+beforeEach(() => {
+  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'izzy-java-')));
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+// Test input: an empty file standing in for bin/java; the stub runner supplies the `-version` text.
+function fakeJdk(name: string): string {
+  const home = join(tmp, name);
+  mkdirSync(join(home, 'bin'), { recursive: true });
+  writeFileSync(join(home, 'bin', 'java'), '');
+  chmodSync(join(home, 'bin', 'java'), 0o755);
+  return home;
+}
+const stub = (stderr: string, calls: string[] = []): Runner => async (cmd, args) => {
+  calls.push(`${cmd} ${args.join(' ')}`);
+  return { code: 0, stdout: '', stderr, timedOut: false };
+};
+const options = (javaHome?: string) => androidOptionsSchema.parse(javaHome ? { javaHome } : {});
+
+describe('resolveJava', () => {
+  it('JDK 21: major 21, absolute bin', async () => {
+    const home = fakeJdk('jdk21');
+    const r = await resolveJava(options(home), {}, stub('openjdk version "21.0.5" 2024-10-15\nOpenJDK Runtime Environment'));
+    expect(r).toEqual({ bin: join(home, 'bin', 'java'), major: 21 });
+    expect(isAbsolute((r as { bin: string }).bin)).toBe(true);
+  });
+
+  it('JDK 25 is a problem naming the pin and detekt#9772', async () => {
+    const home = fakeJdk('jdk25');
+    const r = await resolveJava(options(home), {}, stub('openjdk version "25.0.1" 2025-10-21'));
+    expect(r).toEqual({ problem: expect.stringMatching(/21.*9772/s) });
+  });
+
+  it('parses 1.8.0_392 as 8', async () => {
+    const home = fakeJdk('jdk8');
+    const r = await resolveJava(options(home), {}, stub('java version "1.8.0_392"'));
+    expect(r).toEqual({ problem: expect.stringMatching(/\b8\b/) });
+  });
+
+  it('order: options.javaHome, IZZY_DS_JAVA_HOME, JAVA_HOME, PATH', async () => {
+    const a = fakeJdk('a');
+    const b = fakeJdk('b');
+    const c = fakeJdk('c');
+    const d = fakeJdk('d');
+    const ok = 'openjdk version "21.0.1"';
+    const used = async (o: ReturnType<typeof options>, env: NodeJS.ProcessEnv) => {
+      const calls: string[] = [];
+      await resolveJava(o, env, stub(ok, calls));
+      return calls[0]!.split(' ')[0];
+    };
+    const env = { IZZY_DS_JAVA_HOME: b, JAVA_HOME: c, PATH: join(d, 'bin') };
+    expect(await used(options(a), env)).toBe(join(a, 'bin', 'java'));
+    expect(await used(options(), env)).toBe(join(b, 'bin', 'java'));
+    expect(await used(options(), { JAVA_HOME: c, PATH: join(d, 'bin') })).toBe(join(c, 'bin', 'java'));
+    expect(await used(options(), { PATH: join(d, 'bin') })).toBe(join(d, 'bin', 'java'));
+  });
+
+  it('a PATH hit that is a symlink resolves to its real path', async () => {
+    const real = fakeJdk('real');
+    const { symlinkSync } = await import('node:fs');
+    mkdirSync(join(tmp, 'pathdir'));
+    symlinkSync(join(real, 'bin', 'java'), join(tmp, 'pathdir', 'java'));
+    const r = await resolveJava(options(), { PATH: join(tmp, 'pathdir') }, stub('openjdk version "21.0.1"'));
+    expect(r).toEqual({ bin: join(real, 'bin', 'java'), major: 21 });
+  });
+
+  it('no java, a home without bin/java, and a failing java are problems', async () => {
+    expect(await resolveJava(options(), { PATH: join(tmp, 'nothing') }, stub(''))).toEqual({ problem: expect.stringMatching(/21/) });
+    expect(await resolveJava(options(join(tmp, 'nohome')), {}, stub(''))).toEqual({ problem: expect.stringContaining('nohome') });
+    const home = fakeJdk('broken');
+    const failing: Runner = async () => ({ code: 1, stdout: '', stderr: 'boom', timedOut: false });
+    expect(await resolveJava(options(home), {}, failing)).toEqual({ problem: expect.any(String) });
+  });
+});

@@ -22,6 +22,7 @@ const usesOf = (wf: unknown) =>
 // Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
+  'src/adapters/android/tools.ts', // creates the per-user tools cache dir of izzy-ds tools fetch android (outside the repo); the JARs are written with writeFileSafe(cacheDir, …)
 ];
 // Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
 // waives only that rule: every other rule of the scan still applies to the file.

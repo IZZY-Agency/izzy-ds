@@ -1,0 +1,90 @@
+import { posix } from 'node:path';
+import { ConfigError, loadConfig } from '../../core/config.js';
+import { readTextSafe } from '../../core/safe-fs.js';
+import { runProcess, type Runner } from './exec.js';
+import { resolveJava } from './java.js';
+import { androidOptionsFrom, androidOptionsSchema, type AndroidOptions } from './options.js';
+import { ANDROID_EXTERNAL_TOOLS, verifiedToolPath, type ExternalTool } from './tools.js';
+
+export const KIT_DIR = '.izzy-ds/android';
+
+/** The `[versions]` table of a Gradle version catalog: `key = "value"` (either quote style), comments dropped. */
+export function parseVersionCatalog(toml: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let inVersions = false;
+  for (const line of toml.split(/\r?\n/)) {
+    const table = /^\s*\[([^\]]+)\]/.exec(line);
+    if (table) {
+      inVersions = table[1]!.trim() === 'versions';
+      continue;
+    }
+    if (!inVersions) continue;
+    const m = /^\s*([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
+    if (m) out[m[1]!] = m[2] ?? m[3]!;
+  }
+  return out;
+}
+
+async function readOrNull(root: string, rel: string): Promise<string | null> {
+  try {
+    return await readTextSafe(root, rel);
+  } catch {
+    return null;
+  }
+}
+
+async function optionsAt(root: string): Promise<AndroidOptions> {
+  try {
+    return androidOptionsFrom(await loadConfig(root));
+  } catch (err) {
+    if (err instanceof ConfigError && err.field === '(file)') return androidOptionsSchema.parse({});
+    throw err;
+  }
+}
+
+function pin(id: ExternalTool['id'], engine: ExternalTool['engine']): ExternalTool[] {
+  return ANDROID_EXTERNAL_TOOLS.filter((t) => t.id === id && t.engine === engine);
+}
+// The pinned version when every cached file of the group verifies, else null.
+async function verifiedVersion(tools: ExternalTool[], env: NodeJS.ProcessEnv): Promise<string | null> {
+  if (tools.length === 0) return null;
+  for (const t of tools) {
+    const state = await verifiedToolPath(t, env);
+    if ('problem' in state) return null;
+  }
+  return tools[0]!.version;
+}
+
+/** A key for every pinned tool the adapter drives; each is also a compat.json key. null = not installed / unreadable. */
+export async function androidToolVersions(
+  root: string,
+  deps: { env?: NodeJS.ProcessEnv; run?: Runner } = {},
+): Promise<Record<string, string | null>> {
+  const env = deps.env ?? process.env;
+  const run = deps.run ?? runProcess;
+  const options = await optionsAt(root);
+
+  const java = await resolveJava(options, env, run);
+  const wrapper = await readOrNull(root, posix.join(options.gradleRoot, 'gradle/wrapper/gradle-wrapper.properties'));
+  const distribution = wrapper === null ? null : /^distributionUrl\s*=\s*(.+)$/m.exec(wrapper)?.[1];
+  const gradle = distribution ? (/gradle-(\d[^/]*?)-(?:bin|all)\.zip/.exec(distribution)?.[1] ?? null) : null;
+  const catalogText = await readOrNull(root, `${KIT_DIR}/gradle/libs.versions.toml`);
+  const catalog = catalogText === null ? {} : parseVersionCatalog(catalogText);
+  const fromCatalog = (key: string): string | null => (Object.hasOwn(catalog, key) ? catalog[key]! : null);
+
+  const out: Record<string, string | null> = {
+    java: 'major' in java ? String(java.major) : null,
+    detekt: await verifiedVersion(pin('detekt-cli', 'v1'), env),
+    'detekt-2': await verifiedVersion(pin('detekt-cli', 'v2'), env),
+    gradle,
+  };
+  for (const key of ['roborazzi', 'robolectric', 'accessibility-test-framework', 'composable-preview-scanner', 'kotlin', 'android-gradle-plugin-api']) {
+    out[key] = fromCatalog(key);
+  }
+  if (options.composeRules) {
+    out['compose-rules'] = await verifiedVersion([...pin('compose-rules-detekt', 'v1'), ...pin('compose-rules-common-detekt', 'v1')], env);
+    out['compose-rules-2'] = await verifiedVersion([...pin('compose-rules-detekt', 'v2'), ...pin('compose-rules-common-detekt', 'v2')], env);
+  }
+  if (options.composeLints) out['compose-lint-checks'] = fromCatalog('compose-lint-checks');
+  return out;
+}
