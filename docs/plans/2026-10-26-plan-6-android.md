@@ -331,7 +331,7 @@ export function findGradleRoot(root: string): Promise<string | null>;  // dir wi
 export function detectAndroid(root: string): Promise<boolean>;         // read-only
 ```
 
-**`'auto'` sources (`M3_AUTO_SOURCES`).** Every candidate is a name from Plan 0's standard vocabulary, `STANDARD_TOKENS` (`src/core/standard-tokens.ts`, Plan 0 Task 7), or a `.lg`/`.md`/`.sm` child of a standard `typography.*` name, which that table allows. Plan 3's foundations templates scaffold these names, and Plan 4's IZZY tokens follow them. For each role, the first candidate that is a UI token of the right type wins. That type is `color` for colour roles, `typography` for type roles and `dimension` for shapes. Every chain ends with a **required** `STANDARD_TOKENS` name: colour roles with one of `color.text.default`, `color.text.on-action`, `color.surface.page`, `color.action.primary`, `color.border.control` or `color.status.error`, type roles with `typography.body`, and shape roles with `radius.control`. So `'auto'` maps every role from the required names alone, and the optional names only refine it.
+**`'auto'` sources (`M3_AUTO_SOURCES`).** Every candidate is a name from Plan 0's standard vocabulary, `STANDARD_TOKENS` (`src/core/standard-tokens.ts`, Plan 0 Task 7), or a `-lg`/`-md`/`-sm` sibling of a standard `typography.*` name (`typography.body-lg`), which that table allows. Plan 3's foundations templates scaffold these names, and Plan 4's IZZY tokens follow them. For each role, the first candidate that is a UI token of the right type wins. That type is `color` for colour roles, `typography` for type roles and `dimension` for shapes. Every chain ends with a **required** `STANDARD_TOKENS` name: colour roles with one of `color.text.default`, `color.text.on-action`, `color.surface.page`, `color.action.primary`, `color.border.control` or `color.status.error`, type roles with `typography.body`, and shape roles with `radius.control`. So `'auto'` maps every role from the required names alone, and the optional names only refine it.
 
 | Material roles | Candidates, in order |
 |---|---|
@@ -346,7 +346,7 @@ export function detectAndroid(root: string): Promise<boolean>;         // read-o
 | `outline` | `color.border.control` |
 | `outlineVariant` | `color.border.divider`, `color.border.default`, `color.border.control` |
 | `error`, `errorContainer` | `color.status.error` |
-| type role `<group><Size>` (`Large`/`Medium`/`Small` → `lg`/`md`/`sm`) | for each name `n` in the group's chain, `typography.<n>.<size>` then `typography.<n>`. Chains: display → `display`, `headline`, `title`, `body`; headline → `headline`, `title`, `body`; title → `title`, `body`; body → `body`; label → `label`, `body`. Every chain's last candidate is `typography.body` |
+| type role `<group><Size>` (`Large`/`Medium`/`Small` → `lg`/`md`/`sm`) | for each name `n` in the group's chain, `typography.<n>-<size>` then `typography.<n>`. Chains: display → `display`, `headline`, `title`, `body`; headline → `headline`, `title`, `body`; title → `title`, `body`; body → `body`; label → `label`, `body`. Every chain's last candidate is `typography.body` |
 | `extraSmall`, `small` | `radius.xs` / `radius.sm`, then `radius.control` |
 | `medium`, `large`, `extraLarge` | `radius.md` / `radius.lg` / `radius.xl`, then `radius.surface`, then `radius.control` |
 
@@ -356,13 +356,13 @@ An explicit map is checked the same way: an entry naming a missing token, or a t
 
 `m3-roles.test.ts`. Token maps are test inputs, except the IZZY names, which are Plan 4's real names.
 - `has the 48 material3 1.4.0 colour roles`: `toHaveLength(48)`, and the last role is `'onTertiaryFixedVariant'`. `M3_AUTO_SOURCES` has an entry for every colour, type and shape role.
-- `every 'auto' candidate is standard`: each candidate is a `STANDARD_TOKENS` name of the role's type, or a `.lg`/`.md`/`.sm` child of a standard `typography.*` name. Every chain's last candidate is a `STANDARD_TOKENS` entry with `required: true`.
+- `every 'auto' candidate is standard`: each candidate is a `STANDARD_TOKENS` name of the role's type, or a `-lg`/`-md`/`-sm` sibling of a standard `typography.*` name. Every chain's last candidate is a `STANDARD_TOKENS` entry with `required: true`.
 - `the required names alone map every role`: a token set built from `STANDARD_TOKENS.filter(t => t.required)` (name → type; the 12 required names and nothing else) resolves without an `M3MappingError`, and every colour, type and shape role maps to one of those names. Among them: `colorScheme.surfaceContainerHigh === 'color.surface.page'`, `colorScheme.outlineVariant === 'color.border.control'`, `colorScheme.onSurfaceVariant === 'color.text.default'`, `typography.displayLarge === 'typography.body'`, `typography.labelSmall === 'typography.body'` and `shapes.extraLarge === 'radius.control'`.
 - `'auto' maps IZZY's names`: the 13 semantic colours of Plan 4 Task 18, `typography.{title,body,label,eyebrow}` and `radius.{control,surface}` give:
   - `colorScheme.surfaceContainerHigh === 'color.surface.raised'`, `colorScheme.background === 'color.surface.page'`, `colorScheme.outline === 'color.border.control'`, `colorScheme.onSurfaceVariant === 'color.text.muted'`;
   - `typography.displayLarge === 'typography.title'`, `typography.bodyMedium === 'typography.body'`;
   - `shapes.extraSmall === 'radius.control'`, `shapes.extraLarge === 'radius.surface'`.
-- `prefers the more specific name`: with `typography.body.lg` also present, `bodyLarge === 'typography.body.lg'` and `bodyMedium === 'typography.body'`.
+- `prefers the more specific name`: with `typography.body-lg` also present, `bodyLarge === 'typography.body-lg'` and `bodyMedium === 'typography.body'`.
 - `lists every unmappable role and never falls back`: the IZZY set without `color.border.control`, `color.status.error` and every `radius.*` token throws one `M3MappingError`. Its `roles`, sorted, deep-equal `['colorScheme.error','colorScheme.errorContainer','colorScheme.outline','shapes.extraLarge','shapes.extraSmall','shapes.large','shapes.medium','shapes.small']`, and its message contains `color.status.error` and `outputOptions.android`.
 - `an explicit map is checked`: `colorScheme.primary` mapped to a missing token, and `shapes.small` mapped to a colour token, are both listed.
 

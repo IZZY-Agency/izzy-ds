@@ -6,7 +6,7 @@
 
 **Architecture:** `src/spec/` turns spec Markdown into Plan 0's `Spec` and validates it against the registry, the repo and each adapter's token usage. `src/check/` holds the orchestrator `runCheck`, the dependency graph, the rendered-result cache, the baseline and attestations. Adapters, core checks, generators and the token resolver are reached only through registry arrays (`adapters`, `coreChecks` and `generators` from Plan 0, plus `tokenResolvers`, also from Plan 0). Tests therefore run on stub adapters and stub core checks, and nothing here imports Plan 1 or a real adapter.
 
-**Tech Stack:** Node ≥ 22.20, with `fs.promises.glob` (stable since 22.17) and `path.posix.matchesGlob` (stable since 22.20). TypeScript 7.0.2, Vitest 5.0.5, zod 4.6.7 (`z.strictObject`, `z.partialRecord`), yaml 2.9.1 (`parse` with `maxAliasCount: 0` and `uniqueKeys: true`), commander 15.0.0. The `git` CLI is used only for `--changed` and `--base`. No new dependencies.
+**Tech Stack:** Node ≥ 22.20, with `path.posix.matchesGlob` (stable since 22.20); config globs expand through Plan 0's `expandRepoGlobs`, which walks the repo with `fs.promises.readdir` (never entering a symlinked directory, `node_modules` or the root's `.git`) and matches each file with `path.posix.matchesGlob`. Config globs never reach `fs.promises.glob`. TypeScript 7.0.2, Vitest 5.0.5, zod 4.6.7 (`z.strictObject`, `z.partialRecord`), yaml 2.9.1 (`parse` with `maxAliasCount: 0` and `uniqueKeys: true`), commander 15.0.0. The `git` CLI is used only for `--changed` and `--base`. No new dependencies.
 
 **Spec:** `docs/design/2026-10-26-izzy-ds-design.md` (§6.1–6.4, §7.1 except the platform rules, §7.5, and the CI half of §7.6). Builds on `docs/plans/2026-10-26-plan-0-foundations.md`.
 
@@ -380,7 +380,7 @@ git commit -m "feat(check): rendered unit ids, adapter preparation, command IO a
 - Test: `test/check/files.test.ts`, `test/check/graph.test.ts`
 
 **Interfaces:**
-- Consumes: `PreparedAdapter`, `builtPlatforms` (Task 4); Plan 0 `homeLayout`, `HOME_DIR` (`src/core/layout.ts`), the `PlatformConfig` globs, `resolveInside`, `toRepoPath`, `sha256`, `REGISTRY_PATH`, `CONFIG_PATH`.
+- Consumes: `PreparedAdapter`, `builtPlatforms` (Task 4); Plan 0 `homeLayout`, `HOME_DIR` (`src/core/layout.ts`), the `PlatformConfig` globs, `expandRepoGlobs` (`src/core/glob.ts`), `resolveInside`, `toRepoPath`, `sha256`, `REGISTRY_PATH`, `CONFIG_PATH`.
 - Produces:
 
 ```ts
@@ -391,7 +391,7 @@ export function matchesAny(file: string, globs: string[]): boolean;
 export function galleryGlobs(globs: string[], component: string | null): string[];
 // src/check/digest.ts
 export function canonicalJson(value: unknown): string;     // compact JSON (no whitespace), object keys sorted at every depth
-export type Digester = (file: string) => Promise<string>;  // sha256 of the file's bytes, or 'missing'
+export type Digester = (file: string) => Promise<string>;  // sha256 of the file's raw bytes (read with Plan 0's readBytesSafe, never decoded text), or 'missing'
 export function createDigester(root: string): Digester;    // memoised per path
 // src/check/graph.ts
 export interface ComponentInputs { spec: string; implementation: string[]; galleries: string[] }
@@ -415,7 +415,10 @@ export function platformDigest(g: DependencyGraph, d: Digester, platform: Platfo
 ```
 
 Graph rules (§7.1):
-- **`expandGlobs`** uses `fs.promises.glob(globs, { cwd: root, withFileTypes: true, exclude })`. It keeps `isFile()` entries, always excludes `**/node_modules/**` and `.git/**`, drops anything that `resolveInside` rejects or for which `toRepoPath` throws `UnsafePathError`, and returns sorted `toRepoPath` values.
+- **`expandGlobs(root, globs, exclude)`** is Plan 0's `expandRepoGlobs(root, globs, exclude)`. It walks the repo itself, one directory at a time with `fs.promises.readdir`, starting each glob at its literal leading segments (`src/components/**/*.tsx` from `src/components`). It matches the files it finds against the config globs with `path.posix.matchesGlob`.
+  - Config patterns never reach `fs.promises.glob`, and nothing outside the root, or behind a symlinked directory, is traversed. A symlinked folder inside the repo isn't followed either: a file reached only through it is not returned, though its real path is.
+  - `resolveInside` runs once per start directory, not per file.
+  - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch:**
@@ -426,7 +429,7 @@ Graph rules (§7.1):
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
   - `implementation` is `[impl, ...closure(impl)]`, repo paths only, unique and sorted.
-  - `galleries` is `expandGlobs(galleryGlobs(cfg.galleries, name))`.
+  - `galleries` is the gallery files of `name`. The gallery globs are expanded once per `getGraph` call, not once per component: `expandGlobs(galleryGlobs(cfg.galleries, '*'))`, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again).
 - **Closures.** One `dependencies(ctx, implFiles)` call per ready, on-host platform in `prepared`.
   - It returns `null`, the platform has no ready adapter (unselected, or `prepareAdapters` failed), or the adapter is off-host (never called) → the platform is `unresolved` and `implementation` is `[impl]`.
   - It throws → error unit `<p>:dependencies` (detail is the message), and the platform is `unresolved`.
@@ -451,7 +454,7 @@ Graph rules (§7.1):
 - `skips a symlink that resolves outside the root` (Review Focus 2).
 - `matchesAny('src/components/Button.tsx', ['src/**/*.tsx'])` is true.
 - `galleryGlobs(['src/<component>.stories.tsx', 'Gallery/Root.swift'], 'Button')` returns `['src/Button.stories.tsx']`, and with `null` it returns `['Gallery/Root.swift']`.
-- `createDigester returns 'missing' for an absent file, equal digests for equal bytes, and reads each path once`.
+- `createDigester returns 'missing' for an absent file, equal digests for equal bytes, and reads each path once`. It reads through `readBytesSafe`, so a file with non-UTF-8 bytes digests as `sha256(bytes)` (not of a decoded string), and a symlink or escaping path is refused, not hashed.
 - `canonicalJson({ b: 1, a: { d: 1, c: 2 } })` returns `'{"a":{"c":2,"d":1},"b":1}'`.
 
 `graph.test.ts` setup:
@@ -1043,6 +1046,7 @@ export function register(program: Command): void;
   - `izzy-ds check · tier <tier> · stages <s1>, <s2>`
   - `ERROR    <unit>  <detail>` for each error unit.
   - `NOT-RUN  <unit>  <detail>` for each blocking not-run.
+  - `FAIL     <unit>  <detail>` for each `evaluation.blockingFails` unit (a blocking fail with no findings; `detail` is the unit's `detail`, or `-` when absent).
   - `CI-ONLY  <unit>  <detail>` for each `evaluation.skippedLocally` unit.
   - `FAIL     <rule>  <location>  <message>  [<shortId>]` for each new blocking finding (`shortId` of its `id`).
   - `OBSERVE  …` in the same shape for observed findings.
@@ -1063,8 +1067,9 @@ export function register(program: Command): void;
 - `a directory that isn't a repo throws GitError`.
 - `base '-x' throws without spawning git` (Review Focus 5).
 
-`format.test.ts`: from one literal report with one error, one blocking not-run, one `skippedLocally` unit, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
+`format.test.ts`: from one literal report with one error, one blocking not-run, one `blockingFails` unit, one `skippedLocally` unit, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
 - `FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]`
+- `FAIL     web:source:src/a.css  tool exited 1 with no findings` (the `blockingFails` line, above the finding lines)
 - `CI-ONLY  ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot  runs on darwin`, and the last line contains `· 1 ci-only →`.
 - `0 new` is never printed as `-`.
 

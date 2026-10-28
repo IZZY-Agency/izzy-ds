@@ -579,6 +579,7 @@ The kit writes code and config into other people's repos and runs commands autom
 - Token names must match `^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$`, and values must be valid for their DTCG type.
 - Every output language has its own escaping (CSS identifiers and strings, Swift and Kotlin identifiers and string literals, XML, YAML, JSON, Markdown). Generated code never pastes raw token or spec text.
 - Token, spec and home data can never supply executable config: no hook commands, scripts, plugin paths or tool arguments come from them.
+- Threat model: hostile or mistaken repo *content* (committed symlinks, crafted paths and config) is in scope. It is refused before any write or `mkdir`, because the kit checks the deepest existing ancestor first. A concurrent process running as the same user is out of scope, since it already has the user's privileges; Node has no `*at()` or directory-handle APIs, so the pathname re-checks are best effort.
 
 **Running commands**
 

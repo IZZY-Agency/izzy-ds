@@ -1,0 +1,12 @@
+node_modules
+/dist
+/native-dist
+coverage
+**/.izzy-ds/cache/
+native/**/build/
+examples/**/build/
+.izzy-ds/**/build/
+**/.gradle/
+**/DerivedData/
+**/.astro/
+examples/izzy/web/dist/
