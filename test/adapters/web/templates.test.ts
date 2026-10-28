@@ -165,3 +165,119 @@ describe('scriptBlocks and styleBlocks', () => {
     expect(await scriptBlocks('a.js', 'x', project)).toEqual([{ code: 'x', lang: 'js' }]);
   });
 });
+
+// Fix round 1 (review): binding rules, template scopes, string styles, aliases and spreads.
+describe('bindings that shadow a const', () => {
+  const rules = async (file: string, code: string) =>
+    checkSites(await extractSites(file, code, project), scope).map((f) => f.rule);
+
+  it('an import counts as a binding', async () => {
+    const raw = "import { pad } from './pad';\nexport const A = () => { const pad = 13; return <i style={{ padding: pad }} />; };\n";
+    expect((await extractSites('A.tsx', raw, project)).map((x) => [x.value, x.dynamic])).toEqual([['pad', true]]);
+    const token = "import { pad } from './pad';\nexport const A = () => { const pad = 'var(--izzy-space-inline-md)'; return <i style={{ padding: pad }} />; };\n";
+    expect(await rules('A.tsx', token)).toEqual([D]);
+  });
+
+  it('function, class, enum and namespace declarations count as bindings', async () => {
+    for (const decl of ['function pad() {}', 'class pad {}', 'enum pad { X }', 'namespace pad { export const x = 1; }']) {
+      const code = `${decl}\nexport const A = () => { const pad = 13; return <i style={{ padding: pad }} />; };\n`;
+      expect(await rules('A.tsx', code), decl).toEqual([D]);
+    }
+  });
+
+  const vueCases: [string, string][] = [
+    ['v-for alias', '<i v-for="gap in list" :style="{ gap }" />'],
+    ['v-for with index', '<i v-for="(gap, index) in list" :style="{ gap }" />'],
+    ['v-for destructuring', '<i v-for="{ gap } of list" :style="{ gap }" />'],
+    ['v-slot', '<Comp v-slot="{ gap }"><i :style="{ gap }" /></Comp>'],
+    ['# shorthand', '<Comp #default="{ gap }"><i :style="{ gap }" /></Comp>'],
+    ['slot-scope', '<Comp><template slot-scope="{ gap }"><i :style="{ gap }" /></template></Comp>'],
+  ];
+  const vueScript = '<script setup lang="ts">\nconst gap = 13;\n</script>\n';
+  it('Vue: the script const resolves outside a template scope', async () => {
+    const sites = await extractSites('A.vue', `${vueScript}<template><i :style="{ gap }" /></template>\n`, project);
+    expect(sites.map((x) => [x.value, x.dynamic])).toEqual([['13', undefined]]);
+  });
+  it.each(vueCases)('Vue %s makes the name dynamic', async (_n, markup) => {
+    const sites = await extractSites('A.vue', `${vueScript}<template>${markup}</template>\n`, project);
+    expect(sites.map((x) => x.dynamic)).toEqual([true]);
+  });
+
+  const svelteCases: [string, string][] = [
+    ['each', '{#each list as gap}<i style:gap={gap}></i>{/each}'],
+    ['each with index', '{#each list as item, gap}<i style:gap={gap}></i>{/each}'],
+    ['each destructuring', '{#each list as { gap }}<i style:gap={gap}></i>{/each}'],
+    ['@const', '{#if x}{@const gap = 5}<i style:gap={gap}></i>{/if}'],
+    ['snippet parameter', '{#snippet row(gap)}<i style:gap={gap}></i>{/snippet}'],
+    ['await then', '{#await p then gap}<i style:gap={gap}></i>{/await}'],
+    ['await catch', '{#await p}{:catch gap}<i style:gap={gap}></i>{/await}'],
+    ['let: directive', '<Comp let:gap><i style:gap={gap}></i></Comp>'],
+  ];
+  const svelteScript = '<script lang="ts">\n  const gap = 13;\n</script>\n';
+  it('Svelte: the script const resolves outside a template scope', async () => {
+    const sites = await extractSites('A.svelte', `${svelteScript}<i style:gap={gap}></i>\n`, project);
+    expect(sites.map((x) => [x.value, x.dynamic])).toEqual([['13', undefined]]);
+  });
+  it.each(svelteCases)('Svelte %s makes the name dynamic', async (_n, markup) => {
+    const sites = await extractSites('A.svelte', `${svelteScript}${markup}\n`, project);
+    expect(sites.map((x) => x.dynamic)).toEqual([true]);
+  });
+
+  it('Vue counts bindings across <script> and <script setup> together', async () => {
+    const vue = '<script>\nconst gap = 1;\n</script>\n<script setup>\nconst gap = 13;\n</script>\n<template><i :style="{ gap }" /></template>\n';
+    expect((await extractSites('A.vue', vue, project)).map((x) => x.dynamic)).toEqual([true]);
+  });
+});
+
+describe('string-valued and object-shaped style expressions', () => {
+  const rules = async (file: string, code: string) =>
+    checkSites(await extractSites(file, code, project), scope).map((f) => f.rule);
+
+  it('parses a string or an expression-free template as declarations', async () => {
+    const str = 'export const A = () => <i style={"padding: 13px; color: var(--izzy-color-text-default)"} />;\n';
+    expect((await extractSites('A.tsx', str, project)).map((x) => [x.property, x.value])).toEqual([
+      ['padding', '13px'], ['color', 'var(--izzy-color-text-default)'],
+    ]);
+    expect(await rules('A.tsx', str)).toEqual([R]);
+    expect(await rules('A.tsx', 'export const A = () => <i style={`padding: 13px`} />;\n')).toEqual([R]);
+    expect(await rules('A.vue', '<template><i :style="\'padding: 13px\'" /></template>\n')).toEqual([R]);
+  });
+
+  it('a template literal with ${} is dynamic', async () => {
+    const code = 'export const A = ({ n }) => <i style={`padding: ${n}px`} />;\n';
+    expect(await rules('A.tsx', code)).toEqual([D]);
+  });
+
+  it('checks spread object literals; a computed key is dynamic', async () => {
+    expect(await rules('A.tsx', 'export const A = () => <i style={{ ...{ padding: 13 } }} />;\n')).toEqual([R]);
+    expect(await rules('A.tsx', 'export const A = ({ k }) => <i style={{ [k]: 1 }} />;\n')).toEqual([D]);
+  });
+
+  it('resolves a once-bound const object; any other style value is a dynamic site', async () => {
+    expect(await rules('A.tsx', 'const sx = { padding: 13 };\nexport const A = () => <i style={sx} />;\n')).toEqual([R]);
+    expect(await rules('A.tsx', 'export const A = ({ sx }) => <i style={sx} />;\n')).toEqual([D]);
+    expect(await rules('A.tsx', 'export const A = () => <i style={make()} />;\n')).toEqual([D]);
+    expect(await rules('A.tsx', 'export const A = ({ sx }) => <i style={{ ...sx }} />;\n')).toEqual([D]);
+  });
+
+  it('a Vue script const object is resolved with the right line', async () => {
+    const vue = '<script setup>\nconst sx = {\n  padding: 13,\n};\n</script>\n<template><i :style="sx" /></template>\n';
+    const [f] = checkSites(await extractSites('A.vue', vue, project), scope);
+    expect(f).toMatchObject({ rule: R, line: 3 });
+  });
+});
+
+describe('class helpers', () => {
+  it('knows cx and aliased imports', async () => {
+    const code = [
+      "import { clsx as c } from 'clsx';",
+      "import { cva as v } from 'class-variance-authority';",
+      "import merge from 'classnames';",
+      "export const A = () => <i className={c('p-[1px]', cx('m-[2px]'))} />;",
+      "const x = v('gap-[3px]', { variants: { s: { a: 'w-[4px]' } } });",
+      "const y = merge('h-[5px]');",
+    ].join('\n');
+    const sites = await extractSites('A.tsx', code, project);
+    expect(sites.map((x) => x.snippet)).toEqual(['p-[1px]', 'm-[2px]', 'gap-[3px]', 'w-[4px]', 'h-[5px]']);
+  });
+});

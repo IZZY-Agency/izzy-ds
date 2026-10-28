@@ -20,6 +20,9 @@ export interface Scan {
   file: string;
   text: string;
   consts: ReadonlyMap<string, string | number>;
+  objects: ReadonlyMap<string, { node: Node; base: number }>; // once-bound const object literals, with their block's file offset
+  classFns: ReadonlyMap<string, string>; // local name -> class helper it is (cn, clsx, an alias of either)
+  resolving: Set<string>;
   numberUnit: 'px' | ''; // React appends px to a number; Vue, Svelte and Astro do not
   found: { offset: number; site: StyleSite }[];
   seen: Set<string>;
@@ -31,10 +34,16 @@ export interface State {
 }
 export const rootState = (): State => ({ fn: null, tags: [] });
 
-export function newScan(file: string, text: string, consts: ReadonlyMap<string, string | number>, numberUnit: 'px' | ''): Scan {
+export function newScan(
+  file: string,
+  text: string,
+  bindings: Bindings,
+  numberUnit: 'px' | '',
+  classFns: ReadonlyMap<string, string> = defaultClassFns(),
+): Scan {
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
-  return { file, text, consts, numberUnit, found: [], seen: new Set(), lineStarts };
+  return { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts };
 }
 export function lineAt(scan: Scan, offset: number): number {
   let lo = 0;
@@ -78,12 +87,14 @@ const unwrap = (n: Node): Node => {
 
 // ---- same-file constants ----
 
-function patternNames(p: unknown, out: string[]): void {
+export function patternNames(p: unknown, out: string[]): void {
   if (!isNode(p)) return;
   switch (p.type) {
     case 'Identifier': out.push(p.name); break;
-    case 'ObjectPattern': for (const prop of p.properties ?? []) patternNames(prop.type === 'RestElement' ? prop.argument : prop.value, out); break;
-    case 'ArrayPattern': for (const el of p.elements ?? []) patternNames(el, out); break;
+    case 'ObjectPattern':
+    case 'ObjectExpression': for (const prop of p.properties ?? []) patternNames(prop.type === 'RestElement' ? prop.argument : prop.value, out); break;
+    case 'ArrayPattern':
+    case 'ArrayExpression': for (const el of p.elements ?? []) patternNames(el, out); break;
     case 'AssignmentPattern': patternNames(p.left, out); break;
     case 'RestElement': patternNames(p.argument, out); break;
     case 'TSParameterProperty': patternNames(p.parameter, out); break;
@@ -102,41 +113,103 @@ function literalOf(init: Node | null | undefined): string | number | undefined {
   return undefined;
 }
 
-/** `const NAME = <literal>` bindings in the tree whose name is bound exactly once (a shadowed name is not trusted). */
-export function collectConsts(root: unknown): Map<string, string | number> {
+export interface Bindings {
+  consts: Map<string, string | number>;
+  objects: Map<string, { node: Node; base: number }>;
+}
+
+/**
+ * `const NAME = <literal or object literal>` bindings whose name is bound exactly once across all `roots`
+ * (declarations, parameters, imports and function/class/enum/namespace names all count). `shadowed` names, such as
+ * the ones a template introduces, are dropped. Each root's `base` is its offset in the file.
+ */
+export function collectBindings(roots: { root: unknown; base: number }[], shadowed: Iterable<string> = []): Bindings {
   const bound = new Map<string, number>();
-  const literals = new Map<string, string | number>();
+  const consts = new Map<string, string | number>();
+  const objects = new Map<string, { node: Node; base: number }>();
   const bind = (names: string[]) => { for (const n of names) bound.set(n, (bound.get(n) ?? 0) + 1); };
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) { for (const n of node) visit(n); return; }
+  const bindId = (id: unknown) => { if (isNode(id) && id.type === 'Identifier') bind([id.name]); };
+  const visit = (node: unknown, base: number): void => {
+    if (Array.isArray(node)) { for (const n of node) visit(n, base); return; }
     if (!isNode(node)) return;
-    if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations ?? []) {
+    switch (node.type) {
+      case 'VariableDeclaration':
+        for (const d of node.declarations ?? []) {
+          const names: string[] = [];
+          patternNames(d.id, names);
+          bind(names);
+          if (node.kind !== 'const' || d.id?.type !== 'Identifier') continue;
+          const value = literalOf(d.init);
+          if (value !== undefined) consts.set(d.id.name, value);
+          else if (isNode(d.init) && unwrap(d.init).type === 'ObjectExpression') objects.set(d.id.name, { node: unwrap(d.init), base });
+        }
+        break;
+      case 'ImportDeclaration':
+        for (const spec of node.specifiers ?? []) bindId(spec.local);
+        break;
+      case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': {
+        bindId(node.id);
         const names: string[] = [];
-        patternNames(d.id, names);
+        for (const prm of node.params ?? []) patternNames(prm, names);
         bind(names);
-        const value = node.kind === 'const' && d.id?.type === 'Identifier' ? literalOf(d.init) : undefined;
-        if (value !== undefined) literals.set(d.id.name, value);
+        break;
       }
-    } else if (FUNCTIONS.has(node.type)) {
-      const names: string[] = [];
-      for (const prm of node.params ?? []) patternNames(prm, names);
-      bind(names);
-    } else if (node.type === 'CatchClause') {
-      const names: string[] = [];
-      patternNames(node.param, names);
-      bind(names);
+      case 'ClassDeclaration': case 'ClassExpression': case 'TSEnumDeclaration': case 'TSModuleDeclaration': case 'TSImportEqualsDeclaration':
+        bindId(node.id);
+        break;
+      case 'CatchClause': {
+        const names: string[] = [];
+        patternNames(node.param, names);
+        bind(names);
+        break;
+      }
+      default: break;
     }
-    for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) visit(v);
+    for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) visit(v, base);
   };
-  visit(root);
-  for (const name of [...literals.keys()]) if ((bound.get(name) ?? 0) !== 1) literals.delete(name);
-  return literals;
+  for (const r of roots) visit(r.root, r.base);
+  const drop = new Set(shadowed);
+  for (const name of [...consts.keys()]) if ((bound.get(name) ?? 0) !== 1 || drop.has(name)) consts.delete(name);
+  for (const name of [...objects.keys()]) if ((bound.get(name) ?? 0) !== 1 || drop.has(name)) objects.delete(name);
+  return { consts, objects };
+}
+
+/** Names a parameter list or pattern source (`{ a, b }`, `(x, i)`) binds. */
+export function boundNames(source: string): string[] {
+  const inner = /^\s*\(([\s\S]*)\)\s*$/.exec(source)?.[1] ?? source;
+  const fn = parseExpression(`(${inner}) => 0`);
+  const names: string[] = [];
+  if (fn?.type === 'ArrowFunctionExpression') for (const prm of fn.params ?? []) patternNames(prm, names);
+  return names;
 }
 
 // ---- class strings ----
 
-const CLASS_FNS = new Set(['cn', 'clsx', 'cva', 'twMerge', 'classNames', 'tw']);
+const CLASS_FNS = new Set(['cn', 'cx', 'clsx', 'cva', 'twMerge', 'classNames', 'tw']);
+const DEFAULT_IMPORTS: Record<string, string> = { clsx: 'clsx', classnames: 'classNames' };
+const defaultClassFns = (): Map<string, string> => new Map([...CLASS_FNS].map((f) => [f, f]));
+
+/** The class helpers in scope by local name: the built-in names plus aliased imports (`import { clsx as c }`). */
+export function collectClassFns(root: unknown): Map<string, string> {
+  const fns = defaultClassFns();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const n of node) visit(n); return; }
+    if (!isNode(node)) return;
+    if (node.type === 'ImportDeclaration') {
+      for (const spec of node.specifiers ?? []) {
+        const imported = spec.imported?.name ?? spec.imported?.value;
+        if (spec.type === 'ImportSpecifier' && CLASS_FNS.has(imported)) fns.set(spec.local.name, imported);
+        else if (spec.type === 'ImportDefaultSpecifier' && Object.hasOwn(DEFAULT_IMPORTS, String(node.source?.value))) {
+          fns.set(spec.local.name, DEFAULT_IMPORTS[String(node.source.value)]!);
+        }
+      }
+      return;
+    }
+    for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) visit(v);
+  };
+  visit(root);
+  return fns;
+}
 const CLASS_ATTRS = new Set(['className', 'class', 'class:list', 'classList']);
 
 /** Records each Tailwind arbitrary value in `value`, which starts at `start` in the file. */
@@ -164,7 +237,7 @@ function templateParts(scan: Scan, n: Node, base: number): { text: string; start
   return parts;
 }
 
-const calleeName = (n: Node): string | null => (n.type === 'Identifier' ? n.name : null);
+const calleeName = (scan: Scan, n: Node): string | null => (n.type === 'Identifier' ? scan.classFns.get(n.name) ?? null : null);
 
 /** Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. */
 export function addClassExpr(scan: Scan, node: unknown, base: number, st: State): void {
@@ -202,7 +275,7 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       break;
     case 'CallExpression': addClassCall(scan, n, base, st); break;
     case 'TaggedTemplateExpression':
-      if (calleeName(n.tag) !== null && CLASS_FNS.has(calleeName(n.tag)!)) addClassExpr(scan, n.quasi, base, st);
+      if (calleeName(scan, n.tag) !== null) addClassExpr(scan, n.quasi, base, st);
       break;
     default: break;
   }
@@ -222,8 +295,8 @@ function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): voi
 }
 
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
-  const name = calleeName(n.callee);
-  if (name === null || !CLASS_FNS.has(name)) return;
+  const name = calleeName(scan, n.callee);
+  if (name === null) return;
   n.arguments.forEach((arg: Node, i: number) => {
     if (name === 'cva' && i > 0) addDeepStrings(scan, arg, base, st);
     else addClassExpr(scan, arg, base, st);
@@ -312,14 +385,43 @@ export function addStyleValue(scan: Scan, property: string, value: unknown, base
   addResolved(scan, property, resolveValue(scan, value, base, property), st, snippet, offset, isNode(value) ? value.start + base : 0);
 }
 
-/** `style={…}` / `:style="…"` expressions: an object, or an array/conditional of objects. */
+function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
+  const text = scan.text.slice(n.start + base, n.end + base);
+  push(scan, `d:${n.start + base}`, n.start + base, st, { kind: 'style', value: text, snippet: text, dynamic: true });
+}
+
+// `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0].
+function addStyleDeclarations(scan: Scan, css: string, start: number, st: State): void {
+  let depth = 0;
+  let from = 0;
+  const declare = (to: number) => {
+    const decl = css.slice(from, to);
+    const colon = decl.indexOf(':');
+    if (colon < 0) return;
+    const property = decl.slice(0, colon).trim().toLowerCase();
+    const value = decl.slice(colon + 1).trim().replace(/\s*!important$/i, '');
+    if (groupsOf(property).length === 0) return;
+    const offset = start + from + (decl.length - decl.trimStart().length);
+    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0);
+  };
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === '(') depth++;
+    else if (css[i] === ')') depth--;
+    else if (css[i] === ';' && depth === 0) { declare(i); from = i + 1; }
+  }
+  declare(css.length);
+}
+
+/** `style={…}` / `:style="…"` expressions. Anything it cannot read statically is recorded as a dynamic site. */
 export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
   switch (n.type) {
     case 'ObjectExpression':
       for (const p of n.properties) {
-        if (p.type !== 'Property' || p.computed) continue;
+        if (p.type === 'SpreadElement') { addStyleExpr(scan, p.argument, base, st); continue; }
+        if (p.type !== 'Property') continue;
+        if (p.computed) { dynamicSite(scan, p, base, st); continue; }
         const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
         if (key === null) continue;
         addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
@@ -327,8 +429,28 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
       break;
     case 'ArrayExpression': for (const el of n.elements) addStyleExpr(scan, el, base, st); break;
     case 'ConditionalExpression': addStyleExpr(scan, n.consequent, base, st); addStyleExpr(scan, n.alternate, base, st); break;
-    case 'LogicalExpression': addStyleExpr(scan, n.right, base, st); break;
-    default: break;
+    case 'LogicalExpression':
+      if (n.operator !== '&&') addStyleExpr(scan, n.left, base, st);
+      addStyleExpr(scan, n.right, base, st);
+      break;
+    case 'Literal':
+      if (typeof n.value === 'string') addStyleDeclarations(scan, n.value, n.start + base + 1, st);
+      else if (n.value !== null && typeof n.value !== 'boolean') dynamicSite(scan, n, base, st);
+      break;
+    case 'TemplateLiteral':
+      if (n.expressions.length === 0) addStyleDeclarations(scan, n.quasis[0].value.cooked ?? '', templateParts(scan, n, base)[0]!.start, st);
+      else dynamicSite(scan, n, base, st);
+      break;
+    case 'Identifier': {
+      if (n.name === 'undefined') break;
+      const obj = scan.objects.get(n.name);
+      if (obj === undefined || scan.resolving.has(n.name)) { dynamicSite(scan, n, base, st); break; }
+      scan.resolving.add(n.name);
+      addStyleExpr(scan, obj.node, obj.base, st);
+      scan.resolving.delete(n.name);
+      break;
+    }
+    default: dynamicSite(scan, n, base, st);
   }
 }
 

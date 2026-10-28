@@ -5,7 +5,7 @@ import type { WebProject } from '../../project.js';
 import { checkUse, type ValueScope, type Violation } from '../value-check.js';
 import { extractAstro, astroScripts, astroStyles } from './astro.js';
 import { extractHtml, htmlStyles } from './html.js';
-import { collectConsts, newScan, parseProgram, rootState, sitesOf, walkJs, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, newScan, parseProgram, rootState, sitesOf, walkJs, type ScriptLang } from './jsx.js';
 import { extractSvelte, svelteAst, svelteScripts, svelteStyles } from './svelte.js';
 import { extractVue, vueDescriptor, vueScripts, vueStyles } from './vue.js';
 
@@ -34,7 +34,7 @@ export async function extractSites(file: string, text: string, p: WebProject): P
   const ext = extOf(file);
   if (ext in SCRIPT_LANG) {
     const program = parseProgram(text, SCRIPT_LANG[ext]!);
-    const scan = newScan(file, text, collectConsts(program), 'px');
+    const scan = newScan(file, text, collectBindings([{ root: program, base: 0 }]), 'px', collectClassFns(program));
     walkJs(program, scan, 0, rootState());
     return sitesOf(scan);
   }
@@ -94,7 +94,7 @@ export function checkSites(
       violations = [{
         kind: 'dynamic-value',
         text: site.value,
-        message: `Dynamic value "${site.value}" in "${property}" cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
+        message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
       }];
     } else {
       violations = checkUse(property, site.value, full);

@@ -2,7 +2,7 @@
 import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
-import { collectConsts, isNode, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
 import type { StyleSite } from './index.js';
 import path from 'node:path';
 
@@ -41,7 +41,7 @@ export async function astroAst(text: string, p: WebProject): Promise<Node> {
 
 export async function extractAstro(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
   const ast = await astroAst(text, p);
-  const scan = newScan(file, text, collectConsts(ast), '');
+  const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast));
   walkJs(ast, scan, 0, rootState());
   return sitesOf(scan);
 }

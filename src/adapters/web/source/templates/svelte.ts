@@ -3,7 +3,7 @@ import { groupsOf } from '../constrained.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleValue, collectConsts, isNode, newScan, resolveParts, rootState, sitesOf,
+  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, patternNames, newScan, resolveParts, rootState, sitesOf,
   type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleSite } from './index.js';
@@ -91,10 +91,32 @@ export function svelteStyles(ast: Node): string[] {
   return css && typeof css.content?.styles === 'string' ? [css.content.styles] : [];
 }
 
+// Names a template introduces: {#each} context and index, {@const}, {#snippet} name and parameters, {:then}/{:catch}, let:.
+function templateNames(node: unknown, out: Set<string>): void {
+  if (Array.isArray(node)) { for (const n of node) templateNames(n, out); return; }
+  if (!isNode(node)) return;
+  const names = (pattern: unknown) => {
+    const found: string[] = [];
+    patternNames(pattern, found);
+    for (const n of found) out.add(n);
+  };
+  switch (node.type) {
+    case 'EachBlock': names(node.context); if (typeof node.index === 'string') out.add(node.index); break;
+    case 'ConstTag': for (const d of node.declaration?.declarations ?? []) names(d.id); break;
+    case 'SnippetBlock': names(node.expression); for (const prm of node.parameters ?? []) names(prm); break;
+    case 'AwaitBlock': names(node.value); names(node.error); break;
+    case 'LetDirective': if (isNode(node.expression)) names(node.expression); else out.add(String(node.name)); break;
+    default: break;
+  }
+  for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) templateNames(v, out);
+}
+
 export async function extractSvelte(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
   const ast = await svelteAst(file, text, p);
   const programs = [ast.module, ast.instance].flatMap((s: Node | null) => (isNode(s) && isNode(s.content) ? [s.content] : []));
-  const scan = newScan(file, text, collectConsts(programs), '');
+  const shadowed = new Set<string>();
+  templateNames(ast.fragment, shadowed);
+  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs));
   walk(ast.fragment, scan, rootState());
   return sitesOf(scan);
 }

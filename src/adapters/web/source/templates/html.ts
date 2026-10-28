@@ -6,7 +6,7 @@ import type { StyleSite } from './index.js';
 const CLASS_ATTR = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
 export function extractHtml(file: string, text: string): StyleSite[] {
-  const scan = newScan(file, text, new Map(), '');
+  const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '');
   const tags: string[] = [];
   const parser = new Parser({
     onopentag(name) {

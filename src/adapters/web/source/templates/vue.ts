@@ -1,10 +1,10 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleExpr, collectConsts, newScan, parseExpression, parseProgram, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, parseProgram, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
 import type { StyleSite } from './index.js';
 
-interface SfcBlock { content: string; lang?: string }
+interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
 interface Descriptor {
   template: { ast: Node | null } | null;
   script: SfcBlock | null;
@@ -73,12 +73,31 @@ function walk(node: VueNode, scan: Scan, st: State): void {
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
 }
 
+// Names a template introduces (v-for aliases, v-slot / # / slot-scope parameters); they shadow script bindings.
+function templateNames(node: VueNode, out: Set<string>): void {
+  if (node.type === ELEMENT) {
+    for (const prop of node.props ?? []) {
+      let source: string | null = null;
+      if (prop.type === DIRECTIVE && prop.exp) {
+        if (prop.name === 'for') source = /^([\s\S]*?)\s+(?:in|of)\s+[\s\S]*$/.exec(prop.exp.content)?.[1] ?? null;
+        else if (prop.name === 'slot') source = prop.exp.content;
+      } else if (prop.type === ATTRIBUTE && prop.name === 'slot-scope' && prop.value) {
+        source = prop.value.content;
+      }
+      if (source !== null) for (const name of boundNames(source)) out.add(name);
+    }
+  }
+  for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) templateNames(child as VueNode, out);
+}
+
 export async function extractVue(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
   const d = await vueDescriptor(file, text, p);
-  const consts = new Map<string, string | number>();
-  for (const b of vueScripts(d)) for (const [k, v] of collectConsts(parseProgram(b.code, b.lang))) consts.set(k, v);
-  const scan = newScan(file, text, consts, '');
-  if (d.template?.ast) walk(d.template.ast as unknown as VueNode, scan, rootState());
+  const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [{ root: parseProgram(b.content, scriptLang(b.lang)), base: b.loc.start.offset }] : []));
+  const shadowed = new Set<string>();
+  const ast = d.template?.ast as unknown as VueNode | null | undefined;
+  if (ast) templateNames(ast, shadowed);
+  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root)));
+  if (ast) walk(ast, scan, rootState());
   return sitesOf(scan);
 }
 
