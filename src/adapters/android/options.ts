@@ -62,7 +62,7 @@ function roleMap<R extends string>(roles: readonly R[]): ZodType<RoleMap<R>> {
       }
       return result.data as Record<R, string>;
     })
-    .default('auto') as unknown as ZodType<RoleMap<R>>;
+    .default('auto');
 }
 
 const brandList = z
@@ -98,7 +98,7 @@ export const androidOutputOptionsSchema = z.strictObject({
     .record(z.string().min(1), z.enum(['light', 'dark']))
     .default({ light: 'light', dark: 'dark', 'high-contrast': 'light', 'dark-high-contrast': 'dark' }),
   spGroups: z.array(z.string().min(1)).default(['font']),
-}) as unknown as ZodType<AndroidOutputOptions>;
+}) satisfies ZodType<AndroidOutputOptions>;
 
 const positiveInt = z.number().int().positive();
 export const androidOptionsSchema = z.strictObject({
@@ -116,7 +116,7 @@ export const androidOptionsSchema = z.strictObject({
   timeouts: z
     .strictObject({ detektSeconds: positiveInt.default(120), gradleMinutes: positiveInt.default(45) })
     .prefault({}),
-}) as unknown as ZodType<AndroidOptions>;
+}) satisfies ZodType<AndroidOptions>;
 
 function parseOrThrow<T>(schema: ZodType<T>, input: unknown, prefix: string): T {
   const result = schema.safeParse(input);
