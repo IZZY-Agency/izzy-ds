@@ -280,7 +280,7 @@ export interface CheckUnitResult {
   scope: Scope;
   stage: Stage;
   outcome: OutcomeKind;
-  findings: Finding[];                // non-empty only when outcome === 'fail'
+  findings: Finding[];                // non-empty only when outcome === 'fail' (findings on any other outcome are still evaluated: see evaluate())
   detail?: string;                    // why 'error' or 'not-run'
   requires?: 'ci-environment';        // a unit that can only run faithfully in the pinned CI image (e.g. screenshot comparison)
 }
@@ -290,6 +290,7 @@ export interface Evaluation {
   exitCode: 0 | 1 | 2;
   newFindings: Finding[];             // failing findings not covered by the baseline, outside 'observe' scopes
   blockingNotRun: CheckUnitResult[];
+  blockingFails: CheckUnitResult[];   // blocking 'fail' units that carry no findings, so the exit code is explained
   errors: CheckUnitResult[];
   observed: Finding[];                // new findings in 'observe' scopes (reported, not blocking)
   skippedLocally: CheckUnitResult[];  // not-run units with requires 'ci-environment' outside CI (reported, not blocking)
@@ -315,7 +316,9 @@ export interface Evaluation {
 - `scope missing from policies → treated as strict`: a new fail in scope `ios` with policies `{ web: { level: 'strict', gaps: [] } }` → exitCode 1 and the finding is in newFindings
 - `empty results for a scope present in policies → one synthetic not-run unit '<scope>:none'` (Review Focus 5): policies `{ web: strict }`, results `[]` → exitCode 1 and `blockingNotRun[0].unit === 'web:none'`; the same with `web` at observe → exitCode 0
 - `error wins over fail when both present → exitCode 2`
-- `fail with no findings at baseline → exitCode 1, newFindings []`
+- `fail with no findings at baseline → exitCode 1, newFindings [] and the unit listed in blockingFails`
+- `fail with no findings at observe → exitCode 0, blockingFails []`
+- `a unit whose outcome is not 'fail' but carries findings is evaluated as fail`: an `ok`-outcome unit with one finding in a baseline scope → exitCode 1 and the finding is in newFindings (never dropped)
 - `not-run with requires 'ci-environment', env.ci false → exitCode 0 and listed in skippedLocally`, both at baseline (not in gaps) and at strict
 - `not-run with requires 'ci-environment' at strict, env.ci true → exitCode 1`
 - `isCI: 'true', '1' and 'yes' → true; unset, '', '0', 'false' and 'FALSE' → false`
@@ -333,6 +336,8 @@ Expected: FAIL, module not found.
 - A scope with a policy but no results gets one synthetic `{ unit: '<scope>:none', outcome: 'not-run', detail: 'no results' }`.
 - `newFindings` excludes observe-scope findings; those go to `observed` only.
 - A gap matches a unit by exact `unit` string.
+- A unit whose outcome is not `fail` but whose `findings` is non-empty is evaluated as `fail`; findings are never dropped.
+- `blockingFails` holds every blocking `fail` unit that has no findings (blocking follows the same scope-policy rules as for findings), so a failing exit code always has something in the `Evaluation` that explains it.
 - A not-run unit with `requires: 'ci-environment'` while `env.ci === false` goes to `skippedLocally` at every level and never blocks. With `env.ci === true` the normal level rules apply.
 - A `fail` with no findings counts as one blocking item at baseline and strict (nothing in it can be baselined).
 
@@ -474,6 +479,7 @@ export class UnsafePathError extends Error {           // name = 'UnsafePathErro
 }
 export function resolveInside(root: string, rel: string): Promise<string>;      // absolute real path; throws UnsafePathError; '.' → the real root
 export function readTextSafe(root: string, rel: string): Promise<string>;       // UTF-8; same containment; a missing file rejects with the raw ENOENT error
+export function readBytesSafe(root: string, rel: string): Promise<Uint8Array>;  // raw bytes; same resolve + O_RDONLY|O_NOFOLLOW open path as readTextSafe (one shared helper); use for anything hashed or non-text
 export function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void>;
 export function removeFileSafe(root: string, rel: string): Promise<void>;          // same containment and symlink rules; missing file is not an error
 export function toRepoPath(root: string, abs: string, pathImpl: path.PlatformPath = path): string;   // result always satisfies isRepoPath, else UnsafePathError
@@ -489,9 +495,12 @@ export function sha256(data: string | Uint8Array): string;                      
 - `refuses to write when the target file is a symlink, even one pointing inside root` (symlink)
 - `creates missing parent directories inside root`
 - `readTextSafe reads a plain file inside root`; `refuses a symlink pointing outside root` with `UnsafePathError` (symlink); `rejects a missing file with code 'ENOENT'` (the raw error, not wrapped)
+- `readBytesSafe` mirrors those: `refuses '../x'` (`UnsafePathError`), `refuses a symlink` (symlink), and `round-trips non-UTF-8 bytes`: a file holding `[0xff, 0xfe, 0x00, 0x80]` reads back as exactly those bytes
 - `removeFileSafe refuses '../x' and symlinks, and succeeds silently on a missing file` (the symlink case is skipped on win32)
-- `write replaces a pre-existing file via temp file + rename`: the content is the new data, and no `*.izzy-tmp-*` file is left in the directory
-- `write cleans up its temp file when the rename fails`: target `t` is an existing directory; `writeFileSafe(root, 't', 'x')` rejects, and no `*.izzy-tmp-*` file is left in `root`
+- `write replaces a pre-existing file via temp file + rename`: the content is the new data, and no `.izzy-tmp-*` file is left in the directory
+- `write cleans up its temp file when the rename fails`: target `t` is an existing directory; `writeFileSafe(root, 't', 'x')` rejects, and no `.izzy-tmp-*` file is left in `root`
+- `writeFileSafe refuses empty segments`: `'a/'`, `'/a'` and `'a//b'` reject with `UnsafePathError` and nothing is created
+- `write works for a destination name over 229 bytes`: the temp name does not depend on the destination's name
 - `toRepoPath(root, path.join(root, 'a', 'b.css'))` === `'a/b.css'`
 - `toRepoPath with path.win32`: `toRepoPath('C:\\r', 'C:\\r\\a\\b.css', path.win32)` === `'a/b.css'`
 - `toRepoPath through a symlinked root` (symlink): with `link` → `real`, `toRepoPath(link, await resolveInside(link, 'a/b.css'))` === `'a/b.css'` (the file need not exist)
@@ -507,8 +516,8 @@ Expected: FAIL.
 - [ ] **Step 3: Implement**
 
 - `resolveInside` takes `realpath` of the root and of the deepest existing ancestor of the target, then checks containment with `path.relative` (no leading `..`, not absolute).
-- `readTextSafe` resolves through `resolveInside`, so symlinks inside root are followed and anything resolving outside is refused.
-- `writeFileSafe` `lstat`s an existing target and refuses symlinks. It writes `<target>.izzy-tmp-<random>` and `rename`s it into place. On any failure after the temp file exists, it removes the temp file before rethrowing.
+- `readTextSafe` and `readBytesSafe` share one helper: it resolves through `resolveInside`, so symlinks inside root are followed and anything resolving outside is refused, then opens the resolved path with `O_RDONLY | O_NOFOLLOW` so a symlink swapped in after the check is refused. `readTextSafe` decodes the bytes as UTF-8.
+- `writeFileSafe` first refuses empty segments in `rel` (leading, trailing or doubled `/`). It `lstat`s an existing target and refuses symlinks. It writes `<dir>/.izzy-tmp-<16 hex>` (flag `wx`; independent of the destination's name, so long names cannot hit `ENAMETOOLONG`) and `rename`s it into place. On any failure after the temp file exists, it removes the temp file before rethrowing.
 - `toRepoPath`: when `pathImpl` is the host `path`, both `root` and `abs` are first replaced by `realpathSync` of their deepest existing ancestor with the non-existing tail re-appended, so a symlinked root (macOS `/var` → `/private/var`) gives the same result as its target. Then `pathImpl.relative(root, abs)` is split on `pathImpl.sep` and joined with `/`. A result that fails `isRepoPath` throws `UnsafePathError`.
 - `isRepoPath(p)` is false when `p` is empty, absolute by `path.posix.isAbsolute` or `path.win32.isAbsolute`, contains `\`, has a `..`, `.` or empty segment (`a//b`, trailing `/`), starts with `./`, or contains a control character (U+0000–U+001F, U+007F). Later plans call it at every point where they store a path.
 
@@ -654,11 +663,15 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
     platform?: Platform;                    // set only on size.target.<p>: required only when <p> is in outputs
     purpose: string;                        // the Purpose text from the tables below, verbatim
   }
-  export interface StandardGroup { prefix: string; type: DtcgType; purpose: string }   // open groups: any one extra segment
+  export interface StandardGroup {
+    prefix: string; type: DtcgType; purpose: string;
+    separator: '.' | '-';                   // '-' for the six typography.* groups (typography.body-lg), '.' for the other four (space.inline.md)
+  }                                         // open groups: prefix + separator + one extra segment
   export const STANDARD_TOKENS: readonly StandardToken[];   // the 40 tokens below, in table order
   export const STANDARD_GROUPS: readonly StandardGroup[];   // the 10 groups below, in table order
   export function standardMatch(name: string): { kind: 'token'; token: StandardToken } | { kind: 'group'; group: StandardGroup } | null;
-  // exact STANDARD_TOKENS match first; otherwise a group match when name = `${prefix}.<one segment>`
+  // exact STANDARD_TOKENS match first; otherwise a group match when name === prefix + separator + <one segment>,
+  // the segment matching [a-z0-9]+ for separator '-' and [a-z0-9-]+ for '.'
   export function requiredStandardTokens(outputs: Platform[]): StandardToken[];
   // required tokens whose `platform` is unset or in `outputs`, in STANDARD_TOKENS order
   ```
@@ -689,12 +702,12 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
   | `typography.label` | token | `typography` | no | Text of buttons, tabs and form labels |
   | `typography.eyebrow` | token | `typography` | no | Short overline text above a heading |
   | `motion.easing.standard` | token | `cubicBezier` | no | Default easing curve for transitions |
-  | `typography.display` | group | `typography` | no | Size variants of `typography.display`, such as `.lg`, `.md`, `.sm` |
-  | `typography.headline` | group | `typography` | no | Size variants of `typography.headline`, such as `.lg`, `.md`, `.sm` |
-  | `typography.title` | group | `typography` | no | Size variants of `typography.title`, such as `.lg`, `.md`, `.sm` |
-  | `typography.body` | group | `typography` | no | Size variants of `typography.body`, such as `.lg`, `.md`, `.sm` |
-  | `typography.label` | group | `typography` | no | Size variants of `typography.label`, such as `.lg`, `.md`, `.sm` |
-  | `typography.eyebrow` | group | `typography` | no | Size variants of `typography.eyebrow`, such as `.lg`, `.md`, `.sm` |
+  | `typography.display` | group | `typography` | no | Size variants of `typography.display`, such as `-lg`, `-md`, `-sm` |
+  | `typography.headline` | group | `typography` | no | Size variants of `typography.headline`, such as `-lg`, `-md`, `-sm` |
+  | `typography.title` | group | `typography` | no | Size variants of `typography.title`, such as `-lg`, `-md`, `-sm` |
+  | `typography.body` | group | `typography` | no | Size variants of `typography.body`, such as `-lg`, `-md`, `-sm` |
+  | `typography.label` | group | `typography` | no | Size variants of `typography.label`, such as `-lg`, `-md`, `-sm` |
+  | `typography.eyebrow` | group | `typography` | no | Size variants of `typography.eyebrow`, such as `-lg`, `-md`, `-sm` |
   | `space.inline` | group | `dimension` | no | Horizontal gaps between items in a row |
   | `space.stack` | group | `dimension` | no | Vertical gaps between stacked items |
   | `space.inset` | group | `dimension` | no | Padding inside a container |
@@ -737,7 +750,7 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
   - `type` must agree with the group: `color.*` needs type `color` and `typography.*` needs type `typography`, otherwise `platformNames` throws `Error` naming the token, its type and the expected type. Other groups take any type.
   - A name with only one segment, e.g. `brand`, is invalid for UI tokens: `platformNames` and `designMdName` throw `Error`.
   - `assertNoCollisions` checks the platforms in the order web, ios, android, design-md, and throws the first collision it finds.
-  - `designMdSection` checks in this order: `tier === 'component'` → `components`; type `color` → `colors`; type `typography` → `typography`; name `radius.*` → `rounded`; name `space.*` → `spacing`; anything else → `null` (not projected). DESIGN.md collisions (spec §5.5) are checked only among tokens projected into the **same** section.
+  - `designMdSection` checks in this order: `tier === 'component'` → `components`; type `color` → `colors`; type `typography` → `typography`; name `radius.*` → `rounded`; name `space.*` → `spacing`; anything else → `null` (not projected). DESIGN.md collisions (spec §5.5) are checked only among tokens projected into the **same** section. `checkDesignMdCollisions` skips component-tier tokens: their `designMdName` drops only the first segment, so `button.background` and `card.background` would falsely collide. The `components` section is guarded instead by Plan 1's projection-specific `components.<component>.<prop>` check.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -752,12 +765,13 @@ export function indexRegistry(r: Registry): Map<string, RegistryToken>; // keyed
 - `platformNames throws when the type disagrees with the group`: `('color.text.default','dimension','izzy')` and `('typography.body','fontFamily','izzy')` throw.
 - `platformNames('brand','color','izzy')` throws (one segment); `designMdName('brand')` throws.
 - `assertNoCollisions` throws `NameCollisionError` for `color.text.default` + `color.text-default` with `names` deep-equal to `['color.text.default', 'color.text-default']`, `platform === 'web'` (both are `--izzy-color-text-default`; web is checked first) and `name === 'NameCollisionError'`.
-- `checkDesignMdCollisions` on its own: `designMdName('color.text.default') === designMdName('color.text-default')` (both `'text-default'`), and checking that pair throws `NameCollisionError` with `platform === 'design-md'`; `typography.label` (type `typography`) + `letter-spacing.label` (type `dimension`) don't throw, because the second isn't projected.
+- `checkDesignMdCollisions` on its own: `designMdName('color.text.default') === designMdName('color.text-default')` (both `'text-default'`), and checking that pair throws `NameCollisionError` with `platform === 'design-md'`; `typography.label` (type `typography`) + `letter-spacing.label` (type `dimension`) don't throw, because the second isn't projected. Component-tier tokens are skipped: `button.background` + `card.background` and `button.primary.background` + `link.primary.background` (tier `component`) do not throw.
 - `designMdName('color.text.default')` === `'text-default'`.
 - `designMdSection`: `('button.primary.background','color','component')` → `'components'`; `('color.text.default','color','semantic')` → `'colors'`; `('typography.body','typography')` → `'typography'`; `('radius.control','dimension')` → `'rounded'`; `('space.inline.md','dimension')` → `'spacing'`; `('letter-spacing.label','dimension')` → `null`.
 - `STANDARD_TOKENS` has 40 entries and `STANDARD_GROUPS` 10; every name and prefix is a valid token name; names are unique; every entry has a non-empty `purpose`. `STANDARD_TOKENS.filter((t) => t.required).map((t) => t.name).sort()` deep-equals `['color.action.primary', 'color.border.control', 'color.focus.ring', 'color.status.error', 'color.surface.page', 'color.text.default', 'color.text.on-action', 'radius.control', 'size.target.android', 'size.target.ios', 'size.target.web', 'typography.body']`. Exactly the three `size.target.<p>` entries have a `platform`, equal to `<p>`.
 - `requiredStandardTokens`: `([])` gives the 9 required names without `size.target.*`; `(['web'])` adds only `size.target.web`; `(['web','ios','android'])` gives all 12.
-- `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match and `standardMatch('typography.body.lg')` a group match.
+- `standardMatch('space.inline.md')` is a group match, `standardMatch('space.inline.md.x')` is `null`, `standardMatch('typography.body')` is a token match, `standardMatch('typography.body-lg')` is a group match (prefix `typography.body`, separator `'-'`) and `standardMatch('typography.body.lg')` is `null`.
+- The literal tables test also checks `separator`: `'-'` for the six `typography.*` groups, `'.'` for `space.inline`, `space.stack`, `space.inset` and `motion.duration`; every typography group `purpose` contains `-lg`, `-md`, `-sm`.
 
 `test/core/registry.test.ts` (temp dir per test; the registry is a test input):
 
@@ -1004,7 +1018,7 @@ These seams came out of the cross-plan review. Several plans need them, so they 
 - Test: `test/core/layout.test.ts`, `test/core/native.test.ts`
 
 **Interfaces:**
-- Consumes: `Config` (Task 4), `sha256`, `resolveInside`, `UnsafePathError` (Task 5), `NativeManifest`, `packageRoot` (Task 8).
+- Consumes: `Config` (Task 4), `sha256`, `resolveInside`, `readTextSafe`, `readBytesSafe`, `UnsafePathError` (Task 5), `NativeManifest`, `packageRoot` (Task 8).
 - Produces:
 
 ```ts
@@ -1021,7 +1035,7 @@ export class NativeIntegrityError extends Error {      // name = 'NativeIntegrit
   constructor(path: string, message?: string);
   readonly path: string;
 }
-export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json; pkgRoot defaults to packageRoot()
+export function loadNativeManifest(pkgRoot?: string): Promise<NativeManifest>;           // <pkgRoot>/native-dist/manifest.json, read with readTextSafe (contained, no-follow); pkgRoot defaults to packageRoot()
 export function verifiedNativePath(rel: string, pkgRoot?: string): Promise<string>;
   // absolute path; throws NativeIntegrityError when `rel` is missing from the manifest, missing on disk, a symlink,
   // or its digest differs. Callers must run the returned path immediately: the hook re-verifies before every run (spec §9.6).
@@ -1038,8 +1052,8 @@ export const trustExecutables: TrustExecutableResolver[] = [];
   - Platform token outputs live under `<registryRoot>/dist/` (each adapter documents its own subpath).
   - `loadRegistry` (Task 7) takes `join(repoRoot, homeLayout(config).registryRoot)`.
 - `trustExecutables` is the fifth registry (Task 8's rule applies). Plan 0 has no emptiness test for it, or for any registry.
-- `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. Invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.
-- `verifiedNativePath` order: look `rel` up in the manifest; `lstat` `join(pkgRoot, rel)` (missing or a symlink → `NativeIntegrityError`); resolve it with `resolveInside(pkgRoot, rel)` (a `rel` escaping the package rejects with `UnsafePathError`); compare `sha256` of the bytes with the manifest digest.
+- `loadNativeManifest` validates the file with zod: `{ version: 1, files: Record<string, 'sha256:<64 hex>'> }`. The file is read with `readTextSafe(pkgRoot, 'native-dist/manifest.json')`, so a manifest that is a symlink or escapes the package is refused. A symlink, an escape, a read failure, invalid JSON or a schema mismatch throws `NativeIntegrityError` with path `native-dist/manifest.json`.
+- `verifiedNativePath` order: look `rel` up in the manifest; `lstat` `join(pkgRoot, rel)` (missing or a symlink → `NativeIntegrityError`); read the bytes with `readBytesSafe(pkgRoot, rel)`, which resolves with `resolveInside` and opens `O_RDONLY | O_NOFOLLOW` (a `rel` escaping the package rejects with `UnsafePathError`, unwrapped; a symlink swapped in after the `lstat` is refused); compare `sha256` of those bytes with the manifest digest. Hashing never goes through a plain `readFile`. The verify-then-exec gap stays documented.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1048,6 +1062,7 @@ export const trustExecutables: TrustExecutableResolver[] = [];
 - It throws `NativeIntegrityError` with `path === rel` and `name === 'NativeIntegrityError'` when the file is not in the manifest, when it's missing on disk, and when one byte changes.
 - It throws `NativeIntegrityError` when the listed file is a symlink, even to a file with the right digest (`it.skipIf(process.platform === 'win32')`).
 - `loadNativeManifest` throws `NativeIntegrityError` with path `native-dist/manifest.json` for invalid JSON and for `{ "version": 2, "files": {} }`.
+- It throws the same error when `native-dist/manifest.json` is a symlink to a valid manifest outside the package (`it.skipIf(process.platform === 'win32')`).
 
 - [ ] **Step 2: Run them to verify they fail**
 

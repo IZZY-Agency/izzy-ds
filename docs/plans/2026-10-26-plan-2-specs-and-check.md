@@ -391,7 +391,7 @@ export function matchesAny(file: string, globs: string[]): boolean;
 export function galleryGlobs(globs: string[], component: string | null): string[];
 // src/check/digest.ts
 export function canonicalJson(value: unknown): string;     // compact JSON (no whitespace), object keys sorted at every depth
-export type Digester = (file: string) => Promise<string>;  // sha256 of the file's bytes, or 'missing'
+export type Digester = (file: string) => Promise<string>;  // sha256 of the file's raw bytes (read with Plan 0's readBytesSafe, never decoded text), or 'missing'
 export function createDigester(root: string): Digester;    // memoised per path
 // src/check/graph.ts
 export interface ComponentInputs { spec: string; implementation: string[]; galleries: string[] }
@@ -451,7 +451,7 @@ Graph rules (§7.1):
 - `skips a symlink that resolves outside the root` (Review Focus 2).
 - `matchesAny('src/components/Button.tsx', ['src/**/*.tsx'])` is true.
 - `galleryGlobs(['src/<component>.stories.tsx', 'Gallery/Root.swift'], 'Button')` returns `['src/Button.stories.tsx']`, and with `null` it returns `['Gallery/Root.swift']`.
-- `createDigester returns 'missing' for an absent file, equal digests for equal bytes, and reads each path once`.
+- `createDigester returns 'missing' for an absent file, equal digests for equal bytes, and reads each path once`. It reads through `readBytesSafe`, so a file with non-UTF-8 bytes digests as `sha256(bytes)` (not of a decoded string), and a symlink or escaping path is refused, not hashed.
 - `canonicalJson({ b: 1, a: { d: 1, c: 2 } })` returns `'{"a":{"c":2,"d":1},"b":1}'`.
 
 `graph.test.ts` setup:
@@ -1043,6 +1043,7 @@ export function register(program: Command): void;
   - `izzy-ds check · tier <tier> · stages <s1>, <s2>`
   - `ERROR    <unit>  <detail>` for each error unit.
   - `NOT-RUN  <unit>  <detail>` for each blocking not-run.
+  - `FAIL     <unit>  <detail>` for each `evaluation.blockingFails` unit (a blocking fail with no findings; `detail` is the unit's `detail`, or `-` when absent).
   - `CI-ONLY  <unit>  <detail>` for each `evaluation.skippedLocally` unit.
   - `FAIL     <rule>  <location>  <message>  [<shortId>]` for each new blocking finding (`shortId` of its `id`).
   - `OBSERVE  …` in the same shape for observed findings.
@@ -1063,8 +1064,9 @@ export function register(program: Command): void;
 - `a directory that isn't a repo throws GitError`.
 - `base '-x' throws without spawning git` (Review Focus 5).
 
-`format.test.ts`: from one literal report with one error, one blocking not-run, one `skippedLocally` unit, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
+`format.test.ts`: from one literal report with one error, one blocking not-run, one `blockingFails` unit, one `skippedLocally` unit, one new source finding, one rendered observed finding, one suppression and a web coverage block, expect the exact lines above. Spot-check:
 - `FAIL     web/registry-only  src/a.css:12  raw value 13px in padding  [9f3a1c2b4d5e]`
+- `FAIL     web:source:src/a.css  tool exited 1 with no findings` (the `blockingFails` line, above the finding lines)
 - `CI-ONLY  ios:rendered:Button/disabled@izzy,dark,rtl,largest,en#snapshot  runs on darwin`, and the last line contains `· 1 ci-only →`.
 - `0 new` is never printed as `-`.
 
