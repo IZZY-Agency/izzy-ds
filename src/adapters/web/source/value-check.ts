@@ -1,0 +1,272 @@
+// Closed-token-set value checking (Plan 4 Task 3): given a CSS property and value, report what is not a registry token.
+import valueParser from 'postcss-value-parser';
+import type { RegistryToken } from '../../../core/registry.js';
+import { ALLOWED, groupOf, type Group } from './constrained.js';
+
+export type ViolationKind =
+  | 'raw-value'
+  | 'unknown-var'
+  | 'raw-fallback'
+  | 'raw-custom-property'
+  | 'token-redeclared'
+  | 'dynamic-value';
+export interface Violation {
+  kind: ViolationKind;
+  text: string;
+  message: string;
+}
+export interface ValueScope {
+  index: Map<string, RegistryToken>; // indexRegistry + Tailwind theme names from themes.json
+  locals: ReadonlyMap<string, string>; // custom properties declared in this file -> value
+  feeds: ReadonlySet<string>; // custom properties used in constrained properties anywhere in the scanned set
+}
+type RawKind = 'color' | 'length' | 'duration' | 'font' | 'shadow' | 'easing';
+
+// CSS Color 4 named colours, except `currentcolor` and `transparent` (allowed keywords).
+const NAMED_COLORS = new Set(
+  (
+    'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood ' +
+    'cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray ' +
+    'darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen ' +
+    'darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue ' +
+    'firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew ' +
+    'hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan ' +
+    'lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray ' +
+    'lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue ' +
+    'mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred ' +
+    'midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid ' +
+    'palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple ' +
+    'rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue ' +
+    'slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white ' +
+    'whitesmoke yellow yellowgreen'
+  ).split(' '),
+);
+const COLOR_FUNCTIONS = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix']);
+const MATH_FUNCTIONS = new Set(['calc', 'min', 'max', 'clamp', 'abs', 'sign', 'round', 'mod', 'rem', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot', 'log', 'exp']);
+const EASING_KEYWORDS = new Set(['ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear', 'step-start', 'step-end']);
+const EASING_FUNCTIONS = new Set(['cubic-bezier', 'steps', 'linear']);
+const FONT_GENERICS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong']);
+const TIME_UNITS = new Set(['s', 'ms']);
+const LENGTH_UNITS = new Set([
+  'px', 'em', 'rem', 'ex', 'rex', 'ch', 'rch', 'cap', 'rcap', 'ic', 'ric', 'lh', 'rlh', 'vw', 'vh', 'vi', 'vb', 'vmin', 'vmax',
+  'svw', 'svh', 'svi', 'svb', 'svmin', 'svmax', 'lvw', 'lvh', 'lvi', 'lvb', 'lvmin', 'lvmax', 'dvw', 'dvh', 'dvi', 'dvb', 'dvmin', 'dvmax',
+  'cqw', 'cqh', 'cqi', 'cqb', 'cqmin', 'cqmax', 'cm', 'mm', 'q', 'in', 'pt', 'pc', '%',
+]);
+const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+// What the atom is, ignoring the property it sits in.
+type Atom =
+  | { type: 'color'; text: string }
+  | { type: 'length'; text: string; unit: string; zero: boolean }
+  | { type: 'time'; text: string; zero: boolean }
+  | { type: 'number'; text: string; zero: boolean }
+  | { type: 'easing'; text: string }
+  | { type: 'string'; text: string }
+  | { type: 'font-generic'; text: string }
+  | { type: 'ident'; text: string };
+
+function classifyWord(value: string): Atom {
+  const lower = value.toLowerCase();
+  if (HEX.test(value)) return { type: 'color', text: value };
+  if (NAMED_COLORS.has(lower)) return { type: 'color', text: value };
+  const u = valueParser.unit(value);
+  if (u) {
+    const zero = Number(u.number) === 0;
+    const unit = u.unit.toLowerCase();
+    if (unit === '') return { type: 'number', text: value, zero };
+    if (TIME_UNITS.has(unit)) return { type: 'time', text: value, zero };
+    if (LENGTH_UNITS.has(unit)) return { type: 'length', text: value, unit, zero };
+    return { type: 'number', text: value, zero: false }; // angle, flex, resolution: never a raw length or time
+  }
+  if (EASING_KEYWORDS.has(lower)) return { type: 'easing', text: value };
+  if (FONT_GENERICS.has(lower)) return { type: 'font-generic', text: value };
+  return { type: 'ident', text: value };
+}
+
+interface Ctx {
+  inMath: boolean;
+  inFallback: boolean;
+}
+
+interface Found {
+  atom: Atom;
+  text: string;
+  inFallback: boolean;
+  inMath: boolean;
+}
+interface VarRef {
+  name: string;
+  inFallback: boolean;
+}
+
+// Every atom and var() reference in a value, recursing into function arguments and var() fallbacks.
+// Known sub-trees (a colour function, an easing function) are one atom.
+function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[]): void {
+  for (const node of nodes) {
+    if (node.type === 'word') {
+      atoms.push({ atom: classifyWord(node.value), text: node.value, ...ctx });
+    } else if (node.type === 'string') {
+      atoms.push({ atom: { type: 'string', text: valueParser.stringify(node) }, text: valueParser.stringify(node), ...ctx });
+    } else if (node.type === 'function') {
+      const name = node.value.toLowerCase();
+      const text = valueParser.stringify(node);
+      if (name === 'var') {
+        const first = node.nodes.find((n) => n.type === 'word');
+        const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
+        if (first) vars.push({ name: first.value, inFallback: ctx.inFallback });
+        if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars);
+      } else if (COLOR_FUNCTIONS.has(name)) {
+        atoms.push({ atom: { type: 'color', text }, text, ...ctx });
+      } else if (EASING_FUNCTIONS.has(name)) {
+        atoms.push({ atom: { type: 'easing', text }, text, ...ctx });
+      } else if (name === 'env' || name === 'attr' || name === 'url') {
+        // platform-provided or an asset reference: not a design value
+      } else {
+        scan(node.nodes, { ...ctx, inMath: ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, '')) }, atoms, vars);
+      }
+    }
+  }
+}
+
+function parse(value: string): { atoms: Found[]; vars: VarRef[] } {
+  const atoms: Found[] = [];
+  const vars: VarRef[] = [];
+  scan(valueParser(value).nodes, { inMath: false, inFallback: false }, atoms, vars);
+  return { atoms, vars };
+}
+
+/** The raw design value `value` is, if it is one; null for keywords, plain numbers and anything built on var(). */
+export function rawKind(value: string): 'color' | 'length' | 'duration' | 'font' | 'shadow' | 'easing' | null {
+  const { atoms } = parse(value);
+  const kinds = new Set<RawKind>();
+  let lengths = 0;
+  for (const { atom } of atoms) {
+    switch (atom.type) {
+      case 'color': kinds.add('color'); break;
+      case 'length': lengths++; kinds.add('length'); break;
+      case 'time': kinds.add('duration'); break;
+      case 'easing': kinds.add('easing'); break;
+      case 'string': case 'font-generic': kinds.add('font'); break;
+      default: break;
+    }
+  }
+  if (kinds.has('color') && lengths > 0) return 'shadow';
+  if (lengths >= 3) return 'shadow';
+  for (const k of ['color', 'length', 'duration', 'easing', 'font'] as const) if (kinds.has(k)) return k;
+  return null;
+}
+
+const violation = (kind: ViolationKind, text: string, message: string): Violation => ({ kind, text, message });
+const rawMessage = (property: string, text: string) =>
+  `Raw value "${text}" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.`;
+
+/** Whether `name` resolves to a registry token, directly or through this file's own custom properties. */
+function varKnown(name: string, property: string, scope: ValueScope, seen: Set<string>): boolean {
+  if (scope.index.has(name)) return true;
+  const local = scope.locals.get(name);
+  if (local === undefined || seen.has(name)) return false;
+  seen.add(name);
+  return collect(property, local, scope, seen).length === 0;
+}
+
+function collect(property: string, value: string, scope: ValueScope, seen: Set<string>): Violation[] {
+  const group = groupOf(property);
+  if (group === null) return [];
+  const out: Violation[] = [];
+  const { atoms, vars } = parse(value);
+
+  for (const v of vars) {
+    if (!varKnown(v.name, property, scope, seen)) {
+      out.push(violation('unknown-var', `var(${v.name})`, `"var(${v.name})" in "${property}" is not a registry token or an alias of one.`));
+    }
+  }
+
+  const allowedUnits = ALLOWED[group].units;
+  const shadowRaw: string[] = [];
+  for (const f of atoms) {
+    const text = flag(group, f, allowedUnits);
+    if (text === null) continue;
+    if (group === 'shadow') {
+      shadowRaw.push(text);
+      continue;
+    }
+    out.push(
+      f.inFallback
+        ? violation('raw-fallback', text, `Raw fallback "${text}" in "${property}"; a var() fallback must be a token too.`)
+        : violation('raw-value', text, rawMessage(property, text)),
+    );
+  }
+  if (shadowRaw.length > 0) {
+    const text = value.trim();
+    out.push(violation('raw-value', text, rawMessage(property, text)));
+  }
+  return out;
+}
+
+// The text of the raw atom if `f` is one in `group`, else null.
+function flag(group: Group, f: Found, units: readonly string[]): string | null {
+  const a = f.atom;
+  switch (group) {
+    case 'color':
+      return a.type === 'color' ? a.text : null;
+    case 'space':
+    case 'size':
+    case 'radius':
+      if (a.type === 'length') return a.zero || units.includes(a.unit) ? null : a.text;
+      if (a.type === 'number') return a.zero || f.inMath ? null : a.text;
+      return null;
+    case 'typography':
+      if (a.type === 'length') return a.zero ? null : a.text;
+      if (a.type === 'number') return f.inMath ? null : a.text;
+      if (a.type === 'time') return null;
+      if (a.type === 'ident' || a.type === 'easing') return ALLOWED.typography.keywords.includes(a.text.toLowerCase()) ? null : a.text;
+      return a.text; // colour, string, generic family
+    case 'shadow':
+      if (a.type === 'color') return a.text;
+      if (a.type === 'length' || a.type === 'number') return f.inMath && a.type === 'number' ? null : a.text;
+      return null;
+    case 'motion':
+      if (a.type === 'time') return a.zero ? null : a.text;
+      if (a.type === 'easing') return a.text;
+      return null;
+  }
+}
+
+export function checkUse(property: string, value: string, scope: ValueScope): Violation[] {
+  return collect(property, value, scope, new Set());
+}
+
+// Length-like and time units that mean the value belongs to a closed scale; a % or a size-only unit is left alone
+// because the group it feeds is unknown here.
+const SCALE_LENGTH = (unit: string) => !ALLOWED.size.units.includes(unit);
+
+export function checkCustomProperty(name: string, value: string, scope: ValueScope): Violation[] {
+  if (scope.index.has(name)) {
+    return [
+      violation(
+        'token-redeclared',
+        name,
+        `"${name}" is generated from the design-token registry; do not redeclare it. Change the token source instead.`,
+      ),
+    ];
+  }
+  const { atoms } = parse(value);
+  const color = atoms.find((f) => f.atom.type === 'color');
+  if (color) {
+    return [violation('raw-custom-property', color.text, `"${name}" holds the raw colour "${color.text}"; reference a color token with var() instead.`)];
+  }
+  if (!scope.feeds.has(name)) return [];
+  for (const f of atoms) {
+    const a = f.atom;
+    const raw =
+      (a.type === 'length' && !a.zero && SCALE_LENGTH(a.unit)) ||
+      (a.type === 'time' && !a.zero) ||
+      a.type === 'easing' ||
+      a.type === 'string' ||
+      a.type === 'font-generic';
+    if (raw) {
+      return [violation('raw-custom-property', f.text, `"${name}" feeds a design-token property but holds the raw value "${f.text}"; reference a token with var() instead.`)];
+    }
+  }
+  return [];
+}

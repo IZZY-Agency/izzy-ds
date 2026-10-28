@@ -6,6 +6,9 @@
   "bin": {
     "izzy-ds": "dist/cli/index.js"
   },
+  "exports": {
+    "./stylelint": "./dist/web/stylelint-plugin.js"
+  },
   "files": [
     "dist",
     "skills",
