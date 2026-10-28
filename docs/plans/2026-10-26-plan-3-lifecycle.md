@@ -12,7 +12,7 @@
 - semver 7.8.5 with @types/semver 7.8.0
 - cross-spawn 7.0.6 with @types/cross-spawn 6.0.6, to run `run` steps without a shell on every OS. It resolves Windows `.cmd` shims such as `npx.cmd` (README checked on 2026-10-26; tag `v7.0.6` is commit `337ec4c5057b5e271ad452f4443b6c2d60856e0a`).
 
-Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floor) and `fs.promises.glob`. Home fetches use the git CLI. In CI only, @anthropic-ai/claude-code 2.1.310 runs `claude plugin validate`.
+Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floor). A glob is expanded only through Plan 0's `expandRepoGlobs`, which walks the repo with `fs.promises.readdir` and never enters a symlinked directory; no glob reaches `fs.promises.glob`. Home fetches use the git CLI. In CI only, @anthropic-ai/claude-code 2.1.310 runs `claude plugin validate`.
 
 **Spec:** `docs/design/2026-10-26-izzy-ds-design.md` (§8, §9–9.6, §12, §13). It builds on `docs/plans/2026-10-26-plan-0-foundations.md`, `…-plan-1-tokens.md` and `…-plan-2-specs-and-check.md`, whose names and types are used here unchanged.
 
@@ -1414,7 +1414,7 @@ git commit -m "feat(lifecycle): cluster raw values, render the approval page, wr
 **Interfaces:**
 - Consumes:
   - Task 1 (`upsertBlock`, `lifecycleStub` in tests), Tasks 2–9 and 11, in particular `kitVersion`, `localCli` and `cliCommand` (Task 2), `parseOwners`, `OwnersError` and `OWNERS_PATH` (Task 7), and `fetchHomeArtifact`, `parseHomeSpec` and `syncSteps` (Task 9)
-  - Plan 0: `Adapter.installSteps`, `InstallContext` (with `packageManager` and `plannedFiles`), `PlatformConfig`, `Config` (with `packageDir`), `HomePin`, `parseConfig`, `STANDARD_TOKENS`, `StandardToken`, `STANDARD_GROUPS` and `StandardGroup` (`src/core/standard-tokens.ts`), `markdownInline`
+  - Plan 0: `Adapter.installSteps`, `InstallContext` (with `packageManager` and `plannedFiles`), `PlatformConfig`, `Config` (with `packageDir`), `HomePin`, `parseConfig`, `expandRepoGlobs`, `STANDARD_TOKENS`, `StandardToken`, `STANDARD_GROUPS` and `StandardGroup` (`src/core/standard-tokens.ts`), `markdownInline`
   - Plan 1: `loadTokenSource`, `RESOLVER_PATH`
   - Plan 2: `templates/specs/component.md` and `pattern.md`
 - Produces:
@@ -1503,7 +1503,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   - The templates hold a title and a `## Decisions` section that says the decisions are written with the developer. They hold no values, so the values are left for the design step.
   - `FOUNDATION_PREFIXES` decides where each standard name and each group prefix goes, by whole-segment prefix: color `['color']`, typography `['typography']`, spacing `['space', 'radius', 'size.control', 'size.nav']`, motion `['motion']`, elevation `[]`, accessibility `['focus', 'size.target']`, i18n `[]`. A name goes to the first foundation in `FOUNDATIONS` order whose prefix matches, so `color.focus.ring` is listed under color.
   - `standardTokensFor` keeps `size.target.<p>` only for `p` in `outputs` (Plan 0's rule).
-- **`proposePlatformConfig`** proposes only globs that match existing files (`fs.promises.glob`). `generated` is `['dist/**']`, and `gaps` is `[]`.
+- **`proposePlatformConfig`** proposes only globs that match existing files: `expandRepoGlobs(root, [glob])` is non-empty, the same expansion the check uses later. `generated` is `['dist/**']`, and `gaps` is `[]`.
   - **web:**
     - `source`: `['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']`
     - `components`: `['src/components/**/*.{tsx,jsx,vue,svelte,astro}']`
