@@ -1503,7 +1503,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   - The templates hold a title and a `## Decisions` section that says the decisions are written with the developer. They hold no values, so the values are left for the design step.
   - `FOUNDATION_PREFIXES` decides where each standard name and each group prefix goes, by whole-segment prefix: color `['color']`, typography `['typography']`, spacing `['space', 'radius', 'size.control', 'size.nav']`, motion `['motion']`, elevation `[]`, accessibility `['focus', 'size.target']`, i18n `[]`. A name goes to the first foundation in `FOUNDATIONS` order whose prefix matches, so `color.focus.ring` is listed under color.
   - `standardTokensFor` keeps `size.target.<p>` only for `p` in `outputs` (Plan 0's rule).
-- **`proposePlatformConfig`** proposes only globs that match existing files: `expandRepoGlobs(root, [glob])` is non-empty, the same expansion the check uses later. `generated` is `['dist/**']`, and `gaps` is `[]`.
+- **`proposePlatformConfig`** proposes only globs that match existing files: `expandRepoGlobs(root, [glob])` is non-empty, the same expansion the check uses later. Every glob it proposes passes Plan 0's config validation (Task 4's `isPosixGlob`): no `.` segment, no `..`, no absolute alternative, so the config it writes always parses. `generated` is `['dist/**']`, and `gaps` is `[]`.
   - **web:**
     - `source`: `['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']`
     - `components`: `['src/components/**/*.{tsx,jsx,vue,svelte,astro}']`

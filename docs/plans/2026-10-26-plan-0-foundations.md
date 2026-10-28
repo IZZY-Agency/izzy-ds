@@ -115,22 +115,27 @@ git commit -m "feat: scaffold izzy-ds package and CLI entry"
 **Interfaces:**
 - Produces: `.github/workflows/ci.yml`, which later plans extend with jobs (iOS, Android). Every job they add must satisfy this task's test.
 - Produces: `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`, the only exception to "every file write goes through `src/core/safe-fs.ts`". Each entry is a repo-relative path followed by a comment giving the reason. Later plans add their per-user writes outside the repo there (e.g. the trust store, the tools cache), one line each.
+- Produces: `LOADER_ALLOWLIST` in the same file, empty here. A listed file may give a dynamic `import()` a computed specifier, and that one rule is all it waives. Each entry is a path followed by `// <reason>`. Plan 4 adds `src/adapters/web/tools.ts` for `importFromProject`.
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
 // test/repo/hygiene.test.ts
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { parseAst } from 'rolldown/parseAst';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
 // Every workflow file, parsed: the pin and checkout rules hold for each one, not only ci.yml.
-const workflows = readdirSync('.github/workflows').filter((f) => /\.ya?ml$/.test(f)).sort().map((file) => {
-  const raw = readFileSync(`.github/workflows/${file}`, 'utf8');
-  const wf = parse(raw);
-  return { file, raw, wf, jobs: Object.values<any>(wf.jobs ?? {}) };
-});
+const WORKFLOW_DIR = '.github/workflows';
+const workflows = readdirSync(WORKFLOW_DIR)
+  .filter((f) => /\.ya?ml$/.test(f))
+  .sort()
+  .map((f) => {
+    const raw = readFileSync(`${WORKFLOW_DIR}/${f}`, 'utf8');
+    const wf = parse(raw);
+    return { file: f, raw, wf, jobs: Object.values<any>(wf.jobs ?? {}) };
+  });
 const ci = workflows.find((w) => w.file === 'ci.yml')!;
 const isLocal = (u: string) => u.startsWith('./');
 const usesOf = (wf: unknown) =>
@@ -140,25 +145,106 @@ const usesOf = (wf: unknown) =>
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
 ];
+// Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
+// waives only that rule: every other rule of the scan still applies to the file.
+const LOADER_ALLOWLIST: string[] = [];
 // Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
 // outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
   'cp', 'rmdir', 'mkdtemp', 'symlink', 'link', 'truncate', 'chmod', 'chown', 'utimes', 'write', 'open', 'writev',
   'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'];
 const WRITE_APIS = [...WRITE_BASE.flatMap((n) => [n, `${n}Sync`]), 'WriteStream'];
-
-// The write scan, on the syntax tree: the rules are listed under this block. `lang` is 'tsx' for .tsx, 'ts' for
-// .ts/.mts/.cts and 'js' otherwise.
-function importsWriteApi(code: string, lang: 'js' | 'jsx' | 'ts' | 'tsx' = 'ts'): boolean {
-  // parseAst(code, { lang, sourceType: 'module' }), then the rules below
+const isWrite = (name: string) => WRITE_APIS.includes(name);
+// The only fs members code outside WRITE_ALLOWLIST may take: a named import, a destructured key or `<fs>.<name>`.
+// Anything else fails, writes or not (`fs.valueOf()`, `mkdtempDisposable`, a write API added in a later Node).
+// `realpathSync.native` is a member of realpathSync. WRITE_APIS only words the failure.
+const READ_APIS = ['readFile', 'readFileSync', 'readdir', 'readdirSync', 'stat', 'statSync', 'lstat', 'lstatSync',
+  'realpath', 'realpathSync', 'existsSync', 'access', 'accessSync', 'opendir', 'opendirSync', 'createReadStream',
+  'constants', 'promises', 'Dirent', 'Stats'];
+// The READ_APIS that are functions, and how their calls are checked (S2): the second argument is the options, which
+// may only be absent, an encoding or an object literal without these keys. access* take a mode and existsSync
+// nothing; the callback forms may take the callback in place of the options.
+const READ_FUNCS = READ_APIS.filter((n) => !['constants', 'promises', 'Dirent', 'Stats'].includes(n));
+const NO_OPTIONS = ['access', 'accessSync', 'existsSync'];
+const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'opendir'];
+const WRITE_OPTIONS = ['flag', 'flags', 'mode', 'fs'];
+const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${isWrite(name) ? ': it writes' : ''}`;
+// The write scan: its threat model and rules are under this block. FS_MODULES, the AST walk and every rule live in
+// scanWrites's body, elided here.
+type Lang = 'js' | 'jsx' | 'ts' | 'tsx';
+// Why `code` fails the scan ('line <n>: <reason>'), or null. `computedImport` is LOADER_ALLOWLIST's waiver.
+function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } = {}): string | null {
+  // parseAst(code, { lang, sourceType: 'module' }), then the rules under this block
 }
+const importsWriteApi = (code: string, lang: Lang = 'ts'): boolean => scanWrites(code, lang) !== null;
 
-const CREDITED = ['Hardik Pandya', 'impeccable', 'Paul Bakaus', 'ehmo', 'Google Labs', 'DESIGN.md', 'W3C Design Tokens Community Group',
-  'Design Tokens Format Module 2025.10', 'Design Tokens Resolver Module 2025.10', 'Style Dictionary', 'Buoy', 'VoltAgent',
-  'awesome-design-md', 'Open Design', 'Apache-2.0'];
+// An exact version: no range, tag, wildcard, `||`, git or github spec.
+const isExactPin = (v: string) => /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(v);
+// The package.json fields whose versions must be exact pins.
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+// `<field>: <name>@<version>` for every dependency of `pkg` that isn't an exact pin.
+const unpinned = (pkg: Record<string, unknown>): string[] =>
+  DEP_FIELDS.flatMap((field) => Object.entries((pkg[field] ?? {}) as Record<string, string>)
+    .filter(([, v]) => !isExactPin(v))
+    .map(([name, v]) => `${field}: ${name}@${v}`));
+
+// The trigger names of a workflow's `on:`, whether it is a string, an array or a map.
+const triggersOf = (on: unknown): string[] =>
+  typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : Object.keys((on ?? {}) as object);
+
+// Spec §13's credits list: the items under its "`CREDITS.md` and the README credit" bullet.
+function specCredits(): string[] {
+  const spec = readFileSync('docs/design/2026-10-26-izzy-ds-design.md', 'utf8').split('\n');
+  const head = spec.findIndex((l, i) => l.startsWith('- `CREDITS.md` and the README credit') &&
+    spec.slice(0, i).reverse().find((h) => h.startsWith('## ')) === '## 13. Licensing and credits');
+  const items: string[] = [];
+  for (const line of head === -1 ? [] : spec.slice(head + 1)) {
+    if (!line.startsWith('  - ')) break;
+    items.push(line.slice(4));
+  }
+  return items;
+}
+// The top-level list items of a Markdown text, without their `- `.
+const listItems = (md: string) => md.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+// Markdown reduced to its text: link targets, emphasis and code ticks dropped.
+const plain = (md: string) => md.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`]/g, '');
+// The phrases a spec credit is made of, split where the spec itself separates them (an em dash, a comma, a colon,
+// parentheses, 'and'), e.g. 'Google Labs — DESIGN.md format and CLI.' -> ['Google Labs', 'DESIGN.md format', 'CLI'].
+const phrases = (item: string) =>
+  plain(item).replace(/\.$/, '').split(/\s*(?:—|,|:|\(|\)|\band\b)\s*/).filter((p) => p !== '');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // for use inside a RegExp
+// True when `text` contains `phrase` as whole words, in any letter case.
+const mentions = (text: string, phrase: string) =>
+  new RegExp(`(?<!\\w)${esc(phrase)}(?!\\w)`, 'i').test(text);
+
+// The MIT License as choosealicense.com publishes it (_licenses/mit.txt in github/choosealicense.com), with this
+// repo's copyright line.
+const MIT = `MIT License
+
+Copyright (c) 2026 IZZY Agency
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`;
 
 describe('repo hygiene', () => {
   it('pins every action in every workflow to a full commit SHA, with the tag in a trailing comment', () => {
+    expect(ci).toBeDefined();
     expect(workflows.flatMap((w) => usesOf(w.wf)).length).toBeGreaterThan(0);
     for (const { file, raw, wf } of workflows) {
       for (const u of usesOf(wf)) expect(u, file).toMatch(/@[0-9a-f]{40}$/);
@@ -167,57 +253,413 @@ describe('repo hygiene', () => {
     }
   });
   it('runs PR checks read-only, on pull_request only', () => {
-    expect(Object.keys(ci.wf.on)).toContain('pull_request');
-    expect(Object.keys(ci.wf.on)).not.toContain('pull_request_target');
+    expect(triggersOf(ci.wf.on)).toContain('pull_request');
+    expect(triggersOf(ci.wf.on)).not.toContain('pull_request_target');
+    // test inputs for the trigger reader
+    expect(triggersOf('push')).toEqual(['push']);
+    expect(triggersOf(['push', 'pull_request_target'])).toContain('pull_request_target');
     expect(ci.wf.permissions).toEqual({ contents: 'read' });
     for (const job of ci.jobs) if ('permissions' in job) expect(job.permissions).toEqual({ contents: 'read' });
   });
   it('never persists checkout credentials, in any workflow', () => {
-    for (const { file, jobs } of workflows)
-      for (const job of jobs)
-        for (const step of job.steps ?? [])   // a reusable-workflow job has no steps
-          if (String(step.uses ?? '').startsWith('actions/checkout@')) expect(step.with?.['persist-credentials'], file).toBe(false);
+    const checkouts = workflows.flatMap(({ file, jobs }) => jobs
+      .flatMap((job) => job.steps ?? [])   // a reusable-workflow job has no steps
+      .filter((step: any) => String(step.uses ?? '').startsWith('actions/checkout@'))
+      .map((step: any) => ({ file, step })));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const { file, step } of checkouts) expect(step.with?.['persist-credentials'], file).toBe(false);
   });
   it('pins every package.json dependency exactly', () => {
-    const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-    for (const deps of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies])
-      for (const [name, v] of Object.entries<string>(deps ?? {})) expect(`${name}@${v}`).not.toMatch(/@[\^~]/);
+    // test inputs for the pin check
+    for (const ok of ['1.2.3', '0.0.0', '5.0.0-beta.1']) expect(isExactPin(ok), ok).toBe(true);
+    for (const bad of ['*', 'latest', '^1.2.3', '~1.2.3', '1.x', '1', '>=1.0.0', '1.2.3 || 2.0.0', 'git+https://x/y.git', 'github:a/b', ''])
+      expect(isExactPin(bad), bad).toBe(false);
+    // test inputs for the field coverage: one range in each field that must be pinned
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'])
+      expect(unpinned({ [field]: { x: '^1.0.0', y: '1.0.0' } }), field).toEqual([`${field}: x@^1.0.0`]);
+    expect(unpinned(JSON.parse(readFileSync('package.json', 'utf8')))).toEqual([]);
   });
   it('imports node:fs write APIs only in allowlisted files', () => {
-    // test inputs for the scanner itself: the full lists are under this block
-    expect(importsWriteApi("import { writeFile } from 'node:fs/promises';")).toBe(true);
-    expect(importsWriteApi("import fs from 'node:fs';\nReflect.get(fs, 'rmSync')(a);")).toBe(true);
-    expect(importsWriteApi("import type { WriteStream } from 'node:fs';")).toBe(false);
-    expect(importsWriteApi("import { readFile, lstat } from 'node:fs/promises';")).toBe(false);
+    // test inputs for the scanner itself
+    const yes = [
+      "import { writeFile } from 'node:fs/promises';",
+      "import { mkdirSync as m } from 'node:fs';",
+      "import * as fs from 'node:fs';\nfs.renameSync(a, b);",
+      "import { promises as p } from 'node:fs';\np.rm(a);",
+      "import fs from 'fs';\nfs.promises.writeFile(a, b);",
+      "import { cp, chmodSync } from 'node:fs';",
+      "const fs = require('node:fs');\nfs.writeFileSync(a, b);",
+      "const { rmdir } = require('fs/promises');",
+      "require('fs').symlinkSync(a, b);",
+      "const { mkdtemp } = await import('node:fs/promises');",
+      "(await import('fs')).truncate(a);",
+      "import('fs').then((m) => m.utimes(a, b, c));",
+      "export { writeFile } from 'node:fs/promises';",
+      "export { link as l } from 'fs';",
+      "import fs from 'node:fs';\nconst { writeFile } = fs;",
+      "import fs from 'node:fs';\nconst { rm } = fs.promises;",
+      "import { promises } from 'node:fs';\nconst { writeFile } = promises;",
+      "import fs from 'node:fs';\nconst { promises: p } = fs;\nconst { chown } = p;",
+      "import fs from 'node:fs';\nconst p = fs.promises;\np.write(a);",
+      "import fs from 'node:fs'\nfs.writeSync(fd, b)\nimport { x } from './x'",
+      // nested destructuring, at any depth
+      "import { promises: { rm } } from 'node:fs';",
+      "import fs from 'node:fs';\nconst { promises: { rm } } = fs;",
+      "const { promises: { writeFile: w } } = require('node:fs');",
+      "import * as fs from 'node:fs';\nconst { promises: { readFile, rm = null } } = fs;",
+      "import fs from 'node:fs';\nconst {\n  promises: {\n    mkdir,\n  },\n} = fs;",
+      "import * as ns from 'node:fs';\nconst { default: { writeFile } } = ns;",
+      "import fs from 'node:fs';\nconst { promises: { rm } }: typeof fs = fs;",
+      // other ways to reach a write API
+      "import { default as fs } from 'node:fs';\nfs.rmSync(a);",
+      "import fs from 'node:fs';\nconst { readFile, ...rest } = fs;\nrest.writeFile(a, b);",
+      "const w = require('fs').promises.writeFile;",
+      "import fs from 'node:fs';\nfs['writeFile'](a, b);",
+      "import fs from 'node:fs';\nfs.promises?.['rm'](a);",
+      "export { promises } from 'node:fs';",
+      "run(require('node:fs'));", // fs handed on where it can't be followed
+      // open and its FileHandle, and the fd/link/stream write APIs (C4)
+      "import { openSync, readFileSync } from 'node:fs';",
+      "import { open } from 'node:fs/promises';\nconst fh = await open(p, 'w');\nawait fh.write(b);",
+      "import fs from 'node:fs';\nconst fd = fs.openSync(p, 'w');",
+      "import { open as o } from 'node:fs/promises';",
+      ...['writev', 'lchown', 'lutimes', 'lchmod', 'fchmod', 'fchown', 'futimes', 'ftruncate'].flatMap((n) => [
+        `import { ${n} } from 'node:fs';`,
+        `import fs from 'node:fs';\nfs.${n}Sync(fd);`,
+      ]),
+      "import fs from 'node:fs';\nconst s = new fs.WriteStream(p);",
+      "import { WriteStream } from 'node:fs';",
+      // process.getBuiltinModule() and createRequire()() are require() by another name
+      "process.getBuiltinModule('node:fs').writeFileSync(a, b);",
+      "const fs = process.getBuiltinModule('fs');\nfs.rmSync(a);",
+      "const { promises: { rm } } = process.getBuiltinModule('node:fs');",
+      "run(process.getBuiltinModule('node:fs/promises'));",
+      "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('fs').rmSync(a);",
+      "import { createRequire } from 'node:module';\nconst fs = createRequire(import.meta.url)('node:fs');\nfs.writeFileSync(a, b);",
+      "import { createRequire } from 'node:module';\nconst { unlink } = createRequire(fileURLToPath(new URL('.', import.meta.url)))('fs/promises');",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('node:fs').rmSync(a);",
+      // comments inside import braces, or between `fs` and the member
+      "import { /* the one we need */ rm } from 'node:fs';",
+      "import {\n  readFile, // don't use the others\n  rm,\n} from 'node:fs/promises';",
+      "import fs from 'node:fs';\nfs./* x */rmSync(a);",
+      "import fs from 'node:fs';\nfs // x\n  .rmSync(a);",
+      "import fs from 'node:fs';\nfs/* x */.promises/* y */.rm(a);",
+      "import fs from 'node:fs';\nfs?./* x */['rm'](a);",
+      // a '//' inside a string or a regex literal is not a comment
+      "const u = 'https://example.com'; import { rm } from 'node:fs';",
+      "const re = /\\/\\//; import { rm } from 'node:fs';",
+      // lexical bypasses of the old scan: a regex literal after `)`, a comment inside `${}`
+      "if (ok) /[/*]/.test(s);\nimport { rm } from 'node:fs';\n// */",
+      "const s = `${/* ` */ 1}\n/*`;\nimport { rm } from 'node:fs';\nconst t = `*/`;",
+      // createRequire under another name, and every alias of what it returns
+      "import { createRequire as makeRequire } from 'node:module';\nmakeRequire(import.meta.url)('node:fs').rmSync(a);",
+      "import { createRequire } from 'node:module';\nconst cr = createRequire;\nconst req = cr(import.meta.url);\nconst r2 = req;\nr2('fs').rmSync(a);",
+      "import mod from 'node:module';\nmod.createRequire(import.meta.url)('fs').rmSync(a);",
+      // an fs binding anywhere but `<binding>.<non-write name>`: it can't be followed from there
+      "import fs from 'node:fs';\nlet g;\ng = fs;\ng.rmSync(a);",
+      "import fs from 'node:fs';\nconst g = fs;\ng.rmSync(a);",
+      "import fs from 'node:fs';\nconst k = 'rmSync';\nfs[k](a);",
+      "import fs from 'node:fs';\nReflect.get(fs, 'rmSync')(a);",
+      "import * as fs from 'node:fs';\nconst o = { ...fs };\no.rmSync(a);",
+      "import fs from 'node:fs';\nexport function f() { return fs; }",
+      "import fs from 'node:fs';\nexport { fs };",
+      "import fs from 'node:fs';\nexport default fs;",
+      "import fs from 'node:fs';\nconst o = { fs };",
+      "import fs from 'node:fs';\nfs.promises['readFile'](a);", // computed, even with a read name
+      "import fs from 'node:fs';\nconst { ['rm']: r } = fs;",
+      "import fs from 'node:fs';\nconst p = fs.promises;\np.readFile(a);",
+      "export * from 'node:fs';",
+      "export * as fs from 'node:fs/promises';",
+      "import fs = require('node:fs');\nfs.rmSync(a);",
+      // not valid syntax: a file the parser refuses can't be checked, so it fails the scan
+      "import { promises: { rm } } from 'node:fs';",
+      // a loader with a specifier that isn't a literal: it can't be proved not to be fs
+      "const name = 'node:fs';\nrequire(name).readFileSync(a);",
+      "process.getBuiltinModule(m).readFileSync(a);",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq(name).readFileSync(a);",
+      "const m = await import(name);",
+      "await import(`node:${'fs'}`);",
+      // a loader anywhere but a direct call with a literal specifier
+      "const r = require;\nr('node:fs').readFileSync(a);",
+      "run(require);",
+      "require.resolve('pkg');",
+      "const g = process.getBuiltinModule;\ng('node:fs').readFileSync(a);",
+      "const { getBuiltinModule } = process;\ngetBuiltinModule('node:fs').readFileSync(a);",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nrun(req);",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq.resolve('pkg');",
+      "import { createRequire } from 'node:module';\nrun(createRequire);",
+      "process.getBuiltinModule('node:module').createRequire(import.meta.url)('node:fs').rmSync(a);",
+      // `process` anywhere but `process.<identifier>`: getBuiltinModule could be reached through it
+      "process[k]('node:fs').readFileSync(a);",
+      "process['getBuiltinModule']('node:fs').readFileSync(a);",
+      "Reflect.get(process, 'getBuiltinModule')('node:fs').readFileSync(a);",
+      "run(process);",
+      "const p = process;\np.getBuiltinModule('node:fs').readFileSync(a);",
+      "let p;\np = process;",
+      "const { getBuiltinModule: g } = process;",
+      "const { env } = process;",
+      "import proc from 'node:process';\nproc[k]('node:fs').readFileSync(a);",
+      // the global object reaches `process` around the rule above
+      "globalThis.process[k]('node:fs').readFileSync(a);",
+      "global.process.getBuiltinModule('node:fs').rmSync(a);",
+      "globalThis['process'].getBuiltinModule('node:fs').rmSync(a);",
+      "const g = globalThis;\ng.process.getBuiltinModule('node:fs').rmSync(a);",
+      // S1: only READ_APIS: a member that isn't a write can still reach fs, and new write exports appear
+      "import fs from 'node:fs';\nfs.valueOf();",
+      "import { FileWriteStream } from 'node:fs';",
+      "import { mkdtempDisposable } from 'node:fs/promises';",
+      "import fs from 'node:fs';\nfs.mkdtempDisposableSync(p);",
+      "const { watch } = require('node:fs');",
+      "import fs from 'node:fs';\nconst { promises: { glob } } = fs;",
+      // S2: a read call may take only read-only options: absent, an encoding, or an object literal without
+      // flag, flags, mode or fs and without spread
+      "import { readFileSync } from 'node:fs';\nreadFileSync(p, { flag: 'w' });",
+      "import fs from 'node:fs';\nfs.createReadStream(p, { flags: 'w' });",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, { encoding: 'utf8', mode: 0o600 });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { fs: custom });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, opts);",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { ...opts });",
+      "import fs from 'node:fs';\nfs.readFileSync(p, { [k]: 'w' });",
+      "const { readFileSync } = require('node:fs');\nreadFileSync(p, { flag: 'a' });",
+      // ... and a read API used other than as a direct call, whose options can't be checked
+      "import fs from 'node:fs';\nconst r = fs.readFileSync;\nr(p, { flag: 'w' });",
+      "import { createReadStream } from 'node:fs';\nrun(createReadStream);",
+      // S3: exporting anything that holds fs, a loader, or a function taken from fs
+      "export const fs = process.getBuiltinModule('node:fs');",
+      "export const { readFile } = require('node:fs');",
+      "export const { promises } = require('node:fs');",
+      "import { createRequire } from 'node:module';\nexport const req = createRequire(import.meta.url);",
+      "import { readFile } from 'node:fs/promises';\nexport { readFile as read };",
+      "const fs = require('node:fs');\nexport default fs;",
+      "export { readFile } from 'node:fs/promises';", // a read API re-exported: its callers' options can't be checked
+      // S4: loader aliases and member loaders
+      "import { getBuiltinModule as get } from 'node:process';\nget(m).readFileSync(a);",
+      "import { getBuiltinModule as get } from 'node:process';\nget('node:fs').rmSync(a);",
+      "module.require('node:fs');",
+      "import { Module } from 'node:module';",
+      "import mod from 'node:module';\nnew mod.Module().require('node:fs');",
+      "import mod from 'node:module';\nmod._load('node:fs');",
+      "import mod from 'node:module';\nmod.findSourceMap(x);",
+      "import mod from 'node:module';\nrun(mod);",
+      "const m = require('node:module');\nm.Module;",
+      "process.binding('fs');",
+      "process._linkedBinding('fs');",
+      "process.dlopen(m, p);",
+      "process.mainModule.require('node:fs');",
+      "import * as P from 'node:process';\nP.default[k]('node:fs');",
+      "import * as P from 'node:process';\nP.default.binding('fs');",
+      // S5: code as data, and modules that run code the scan can't see
+      "import x from 'data:text/javascript,export default 1';",
+      "await import('data:text/javascript,1');",
+      "await import(`blob:nodedata:abc`);",
+      "export * from 'data:text/javascript,1';",
+      "eval('1');",
+      "const e = eval;",
+      "new Function('return 1')();",
+      "Function('return 1')();",
+      "globalThis.eval('1');",
+      "import vm from 'node:vm';",
+      "import { Worker } from 'worker_threads';",
+      "import { DatabaseSync } from 'node:sqlite';",
+      "require('vm');",
+      "await import('node:worker_threads');",
+      "export { Script } from 'vm';",
+      // S8: fs, process, require, global and globalThis are reserved names: the scan matches them by name, not scope
+      "function f(fs) { return fs.x; }",
+      "const process = spawn('x');",
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);",
+      "try { x(); } catch (global) { y(); }",
+      "const globalThis = {};",
+      "import fs from './my-fs.js';",
+      "const { fs } = deps;",
+      "class process {}",
+      "const f = (require) => 1;",
+      // ... and seen through for writes too
+      "import fs from 'node:fs';\n(fs as any).rmSync(a);",
+      "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
+      "const fs = require('node:fs') as typeof import('node:fs');\nfs.rmSync(a);",
+    ];
+    const no = [
+      "globalThis.structuredClone(x);",
+      "import { readFile, lstat } from 'node:fs/promises';",
+      "const fs = require('node:fs');\nfs.readFileSync(a);",
+      "const { readFile } = require('fs/promises');",
+      "import fs from 'node:fs';\nconst { stat } = fs.promises;",
+      "import path from 'node:path';\nconst writeFile = 1;\npath.rm(a);",
+      "const x = require('./fs');\nx.writeFile(a);",
+      "import fs from 'node:fs';\nconst { promises: { readFile, stat } } = fs;",
+      "import { promises as p } from 'node:fs';\nconst { constants: { O_RDONLY } } = p;",
+      "const { promises: { readFile } } = require('node:fs');",
+      "require('node:fs').readFileSync(a);",
+      "const { readFile, ...rest } = require('node:fs');\nrest.readFileSync(a);",
+      "import { readFile } from 'node:fs/promises';\nconst x = { promises: { rm: 1 } };",
+      "const m = await import('./fs.js');\nconst p = await import('node:path');",
+      "const { readFileSync } = process.getBuiltinModule('node:fs');",
+      "import { createRequire } from 'node:module';\nconst { readFileSync } = createRequire(import.meta.url)('node:fs');",
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('./fs').rmSync(a);",
+      "process.getBuiltinModule('node:path').join(a, b);",
+      // a mention only in a comment: no import, no call
+      "// await import('node:fs')\nexport const x = 1;",
+      "/* const { rm } = await import('fs'); */\nexport const x = 1;",
+      "/**\n * Never `import { writeFile } from 'node:fs'` here.\n */\nexport const x = 1;",
+      "import fs from 'node:fs';\n// fs.writeFileSync(a, b)\nfs.readFileSync(a);",
+      "import { readFile } from 'node:fs/promises'; // not rm, not open\nconst rm = 1;",
+      // false failures of the old scan: a parenthesised load, type-only imports, mentions in strings and types
+      "(process.getBuiltinModule('fs')).readFileSync(a);",
+      "import type { WriteStream } from 'node:fs';",
+      "import { type WriteStream, readFileSync } from 'node:fs';",
+      "import fs from 'node:fs';\ntype W = typeof fs.writeFileSync;\nlet w: typeof fs.rmSync;\nfs.readFileSync(a);",
+      "const s = \"import { rm } from 'node:fs'\";",
+      "const s = `${/* rm */ 1}`;\nimport { readFile } from 'node:fs/promises';",
+      "import { createRequire as makeRequire } from 'node:module';\nmakeRequire(import.meta.url)('node:fs').readFileSync(a);",
+      // the name `fs` as a property name or key is not the binding
+      "import fs from 'node:fs';\nconst o = { fs: 1 };\no.fs;\nfs.readFileSync(a);",
+      "const { promises: p } = require('node:fs');\np.readFile(a);",
+      // loaders called directly with a literal specifier (a template literal without `${}` is one)
+      "import { createRequire } from 'node:module';\nconst req = createRequire(import.meta.url);\nreq('./x.js');",
+      "require('./x.js');\nconst p = await import(`node:path`);",
+      // `process.<identifier>`, also through an import of node:process
+      "process.env.CI;\nprocess.exitCode = 2;\nprocess.stderr.write('x');\nprocess.getBuiltinModule?.('node:path');",
+      "import proc from 'node:process';\nproc.argv;",
+      // every READ_APIS name, and realpathSync.native
+      "import { readFile, readFileSync, readdir, readdirSync, stat, statSync, lstat, lstatSync, realpath, realpathSync, existsSync, " +
+        "access, accessSync, opendir, opendirSync, createReadStream, constants, promises, Dirent, Stats } from 'node:fs';",
+      "import fs from 'node:fs';\nfs.realpathSync.native(p);\nfs.constants.R_OK;\nfs.promises.opendir(p);",
+      // read calls with read-only options
+      "import fs from 'node:fs';\nfs.readFileSync(p, 'utf8');\nfs.readFileSync(p, { encoding: 'utf8' });\n" +
+        "fs.readdirSync(p, { withFileTypes: true });\nfs.realpathSync.native(p);\nfs.accessSync(p, fs.constants.R_OK);",
+      "import { readFile } from 'node:fs';\nreadFile(p, (err, d) => d);",
+      "import { readFile } from 'node:fs/promises';\nawait readFile(p, `utf8`);\nawait readFile(p);",
+      // exporting data read through fs is fine
+      "import { readFile } from 'node:fs/promises';\nexport const text = await readFile(p, 'utf8');",
+      // node:module's allowed members, and node:process's default through a namespace import
+      "import { createRequire, isBuiltin, builtinModules } from 'node:module';\nisBuiltin('fs');\nbuiltinModules.length;",
+      "import mod from 'node:module';\nmod.isBuiltin('x');\nmod.builtinModules;\nmod.createRequire(import.meta.url)('./x.js');",
+      "import * as P from 'node:process';\nP.default.env.CI;",
+      // `eval` and `Function` as property names, and child_process, which the scan leaves to Plan 2's runner
+      "const o = { eval: 1, Function: 2 };\no.eval;\nclass A { Function() {} }",
+      "import { spawn } from 'node:child_process';",
+      // a reserved name declared as what it already is: fs from an fs module, process from node:process
+      "import process from 'node:process';\nprocess.env.CI;",
+      "import { promises as fs } from 'node:fs';\nawait fs.readFile(p);",
+      "const fs = process.getBuiltinModule('node:fs');\nfs.existsSync(p);",
+      // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
+      "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
+      "import fs from 'node:fs';\nfs!.readFileSync(a);",
+      "import fs from 'node:fs';\n(fs satisfies object).readFileSync(a);",
+      "import fs from 'node:fs';\n(<typeof fs>fs).readFileSync(a);",
+      "(process as NodeJS.Process).env.CI;",
+    ];
+    // a dynamic import() of an fs module fails the scan whatever it reads: static imports are the house style
+    const dynamic = [
+      "const { readdir } = await import('node:fs/promises');",
+      "import('fs').then((m) => m.readFileSync(a));",
+      "const fs = await import('fs');",
+      'await import("node:fs");',
+      "import ( 'fs/promises' )",
+      'await import(`node:fs`);',
+    ];
+    for (const src of [...yes, ...dynamic]) expect(importsWriteApi(src), src).toBe(true);
+    for (const src of no) expect(importsWriteApi(src), src).toBe(false);
+    // the reason names the API and the list
+    expect(scanWrites("import { mkdtempDisposable } from 'node:fs/promises';")).toBe(
+      "line 1: `mkdtempDisposable` from node:fs isn't in READ_APIS");
+    expect(scanWrites("import fs from 'node:fs';\nfs.rmSync(a);")).toBe("line 2: `rmSync` from node:fs isn't in READ_APIS: it writes");
+    expect(scanWrites("import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });")).toBe(
+      'line 2: `readFileSync` from node:fs called with the option `flag`: options may only be an encoding, or an object ' +
+      'literal without flag, flags, mode, fs or spread');
+    expect(scanWrites("export const fs = process.getBuiltinModule('node:fs');")).toBe(
+      'line 1: exports `fs`, which holds fs, a loader or a function taken from fs');
+    expect(scanWrites('function f(fs) {}')).toBe(
+      "line 1: `fs` is a reserved name in src/: the scan matches it by name, not scope, so it can't be declared here");
+    // LOADER_ALLOWLIST waives only the literal-specifier rule for import(), and nothing else
+    const waived = { computedImport: true };
+    expect(scanWrites('const m = await import(spec);', 'ts', waived)).toBe(null);
+    expect(scanWrites('const m = await import(`./${x}.js`);\nm.default;', 'ts', waived)).toBe(null);
+    for (const src of ["const m = await import(spec);\nimport { rmSync } from 'node:fs';", 'require(name);',
+      "await import('node:fs');", "import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });", 'eval(spec);'])
+      expect(scanWrites(src, 'ts', waived), src).not.toBe(null);
+    expect(scanWrites('const m = await import(spec);')).not.toBe(null); // not waived
+    // semicolon-free code: the import clause must not run across two imports
+    expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
+    expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
+    expect(importsWriteApi("import { a } from './a'\nimport { rm } from 'node:fs/promises'")).toBe(true);
     const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
       .map((f) => `src/${f.split('\\').join('/')}`)
-      .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f));
-    const langOf = (f: string) => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
-    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8'), langOf(f)))).toEqual([]);
-    expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);   // the one real writer is still seen
+      .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
+    const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
+    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST]) expect(files, f).toContain(f);
+    const failures = files.filter((f) => !WRITE_ALLOWLIST.includes(f))
+      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f) })] as const)
+      .filter(([, why]) => why !== null)
+      .map(([f, why]) => `${f}: ${why}`);
+    expect(failures).toEqual([]);
+    // the scan still sees the one real writer, which the allowlist exempts
+    expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
+    // native.ts reads and hashes only through safe-fs: no open, no write
+    expect(importsWriteApi(readFileSync('src/core/native.ts', 'utf8'))).toBe(false);
+    // glob.ts only reads directories
+    expect(importsWriteApi(readFileSync('src/core/glob.ts', 'utf8'))).toBe(false);
   });
-  it('credits every project named in the spec, in CREDITS.md and the README', () => {
-    for (const file of ['CREDITS.md', 'README.md']) {
-      const text = readFileSync(file, 'utf8');
-      for (const name of CREDITED) expect(text, `${file}: ${name}`).toContain(name);
-    }
+  it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
+    // test inputs for the phrase splitter
+    expect(phrases('Google Labs — DESIGN.md format and CLI.')).toEqual(['Google Labs', 'DESIGN.md format', 'CLI']);
+    expect(phrases('Prior art: Buoy, VoltAgent/awesome-design-md, Open Design.')).toEqual(['Prior art', 'Buoy', 'VoltAgent/awesome-design-md', 'Open Design']);
+    const spec = specCredits();
+    const credits = listItems(readFileSync('CREDITS.md', 'utf8'));
+    expect(spec.length).toBeGreaterThan(0);
+    expect(credits).toHaveLength(spec.length);
+    spec.forEach((item, i) => {
+      for (const phrase of phrases(item))
+        expect(mentions(plain(credits[i]!), phrase), `CREDITS.md item ${i + 1} lacks ${JSON.stringify(phrase)}`).toBe(true);
+    });
+    // §13: 'with links and licences'
+    for (const [i, item] of credits.entries()) expect(item, `CREDITS.md item ${i + 1}`).toMatch(/\]\(https:\/\/[^)]+\)/);
+    expect(credits.join('\n')).toContain('(Apache-2.0');
+    const readme = readFileSync('README.md', 'utf8');
+    expect(readme).toContain('\n## Credits\n');
+    const section = readme.slice(readme.indexOf('\n## Credits\n') + 1).split('\n## ')[0]!;
+    expect(listItems(section)).toEqual(credits);
   });
   it('is MIT licensed to IZZY Agency', () => {
-    expect(readFileSync('LICENSE', 'utf8')).toMatch(/MIT License[\s\S]*Copyright \(c\) 2026 IZZY Agency/);
+    expect(readFileSync('LICENSE', 'utf8')).toBe(MIT);
   });
 });
 ```
 
-**The write scan** (`importsWriteApi`) works on the syntax tree, not the text. It parses the file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`). TypeScript type positions (annotations, type arguments, `interface` and `type` declarations) are skipped. The rules are a whitelist:
-1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, `process.getBuiltinModule(<fs>)` (or any `.getBuiltinModule`, or a bare `getBuiltinModule`), and `createRequire(…)(<fs>)`. `createRequire` is tracked through its imports, renames included (`import { createRequire as makeRequire }`), and `.createRequire` on any object counts as `createRequire`. What it returns is tracked through declarations (`const req = createRequire(…)`). Parentheses and `?.` are unwrapped.
-2. **Named imports.** A named import, or a named re-export from an fs module, is fine unless it is a write API (`WRITE_APIS`). `import type` and `type X` specifiers are skipped. Re-exporting `promises` or `default`, and `export * from <fs>`, fail.
-3. **Where a binding may appear.** A binding, a load, or `<value>.promises`/`<value>.default` of one may appear only as `<value>.<name>` where `<name>` isn't a write API, or as the value of a declaration: a load declared as a binding, or a destructuring. Anywhere else the scan fails, because the module can't be followed from there: passed as an argument, assigned (`g = fs`, `const g = fs`), a computed member (`fs[k]`, even `fs.promises['readFile']`), spread, `Reflect.*`, returned or exported.
-4. **Dynamic imports.** Any dynamic `import()` of an fs module fails, whatever it reads. Static imports are the house style.
-5. **Loaders** are whitelisted too. `require`, `getBuiltinModule` (bare, or as any `.getBuiltinModule`) and what createRequire returns may appear only as the callee of a call whose specifier is a literal: a string, or a template literal without `${}`. A createRequire result may also be the value of a declaration (`const req = createRequire(…)`), and `createRequire` itself may be the callee of any call. A dynamic `import()` needs a literal specifier too. Anything else fails, because it can't be proved not to load fs: a computed specifier (`require(name)`, ``import(`node:${m}`)``), an alias (`const r = require`), `require.resolve`, `req.resolve`, passing a loader along, or destructuring `require`, `getBuiltinModule` or `createRequire` out of an object. `process`, and a namespace or default import of `node:process`, may appear only as `process.<identifier>`; a computed `process[k]` (even `process['getBuiltinModule']`), `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails, because each could reach `getBuiltinModule` unseen. `globalThis` and `global` may appear only as `<global>.<identifier>` and never as `<global>.process`, so the global object can't reach `process` around that rule.
-6. **Destructuring** is judged like named imports, at any depth. A write API as a key fails, and so does a computed key. `promises`, `default` and `...rest` taken from an fs module become bindings.
-7. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
+**The write scan** (`scanWrites`; `importsWriteApi` is `scanWrites(…) !== null`).
 
-The scanner's test inputs keep every case from the lexical scanner it replaced. They also include, as cases that must fail, the bypasses that scanner missed: a regex literal after `)` that looked like a comment, a comment inside `${}`, an aliased `createRequire`, `g = fs`, `fs[k]` and `Reflect.get(fs, …)`. As cases that must pass, they include its false failures: `(process.getBuiltinModule('fs')).readFileSync` and `import type { WriteStream }`. For rule 5 there is one must-fail case for each loader called with a computed specifier (`require`, `process.getBuiltinModule`, a createRequire result, `import()`) and for each loader used other than as a direct call (`const r = require`, `run(require)`, `require.resolve`, `const g = process.getBuiltinModule`, destructured `getBuiltinModule`, a createRequire result passed along or used as `req.resolve`, `run(createRequire)`, and `.createRequire` on `getBuiltinModule('node:module')`), and one for each way `process` is used other than as `process.<identifier>` (`process[k]`, `process['getBuiltinModule']`, `Reflect.get(process, …)`, `run(process)`, `const p = process`, `p = process`, `const { env } = process`, and `proc[k]` on an import of `node:process`), plus `globalThis.process[k]`, `global.process…`, `globalThis['process']` and `const g = globalThis` as must-fail and `globalThis.structuredClone(x)` as must-pass.
+*Threat model.* The scan guards against **accidental or careless** writes by contributors, AI agents included: code that reaches a write API by an ordinary or semi-ordinary route. It is **not** a sandbox against deliberately obfuscated code, such as prototype-chain tricks, `eval` built from string concatenation or `Function.prototype` gymnastics. Review is the control for that. Within that model the scan works by **whitelist**: anything it can't prove read-only fails. A new bypass counts as a finding only when it uses an ordinary language feature that a contributor might write without meaning to evade.
+
+*How it reads code.* It parses each file with `parseAst` from `rolldown/parseAst` (oxc, ESTree output, TypeScript through `lang`), so comments, strings and template literals can neither hide an fs use nor fake one. `rolldown` 1.2.15, the version tsdown already installs, is an exact devDependency (`npm install --save-dev --save-exact rolldown@1.2.15`). TypeScript type positions are skipped: annotations, type arguments, and `interface` and `type` declarations. Parentheses, `?.` and the TypeScript wrappers (`x as T`, `x!`, `x satisfies T`, `<T>x`) are seen through before every check. A failure reads `line <n>: <reason>`, and the `src/` check lists `<file>: <reason>`.
+
+*The rules.*
+1. **fs bindings.** These are the namespace and default imports of `fs`, `node:fs`, `fs/promises` and `node:fs/promises`, and their named imports `promises` and `default`. They also include `import x = require(<fs>)` and a declared load of an fs module: `require(<fs>)`, any `.getBuiltinModule(<fs>)` or `getBuiltinModule(<fs>)`, and `createRequire(…)(<fs>)` or a declared createRequire result. Finally, `promises`, `default` and `...rest` destructured from any of those.
+2. **Read APIs only.** A named import from an fs module, a key destructured from one, and `<binding>.<name>` must be in `READ_APIS`: `readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir` and `access` with their `Sync` forms, `existsSync`, `createReadStream`, `constants`, `promises`, `Dirent` and `Stats`. `realpathSync.native` is a member of `realpathSync`. Type-only names are skipped. Anything else fails, writes or not: `fs.valueOf()`, `FileWriteStream`, `mkdtempDisposable`. `WRITE_APIS` only words the failure.
+3. **Read calls.** A read function may only be called directly, so its options can always be checked. `realpathSync` may also be called as `realpathSync.native(…)`. Its second argument, the options, must be absent, a string literal (an encoding), or an object literal without `flag`, `flags`, `mode` or `fs` keys, spread or computed keys. The callback forms (`readFile`, `readdir`, `stat`, `lstat`, `realpath`, `opendir`) may take an inline function in its place. `access*` take a mode, and `existsSync` takes nothing.
+4. **Where a binding may appear.** A binding, a load, or `<value>.promises`/`<value>.default` of one may appear only as `<value>.<READ_APIS name>`, or as the value of a declaration: a load declared as a binding, or a destructuring judged like named imports. Anywhere else it fails, because the module can't be followed from there: passed as an argument, assigned (`g = fs`, `const g = fs`), a computed member (`fs[k]`, even `fs.promises['readFile']`), spread, `Reflect.*` or returned.
+5. **Exports.** Nothing that holds fs, a loader or a function taken from fs is exported. That covers exported declarations and destructurings, `export { x }`, default exports, and any re-export from an fs module, including `export { readFile } from 'node:fs/promises'`, whose callers' options couldn't be checked.
+6. **Dynamic imports.** Any dynamic `import()` of an fs module fails, whatever it reads. Static imports are the house style.
+7. **Loaders.**
+   - `require`, `getBuiltinModule` (bare, as any `.getBuiltinModule`, or imported from `node:process` under any name) and createRequire's results may appear only as the callee of a call whose specifier is a literal: a string, or a template literal without `${}`. A createRequire result may also be the value of a declaration (`const req = createRequire(…)`), and `createRequire` itself may be the callee of any call. `.createRequire` on any object counts as createRequire.
+   - A dynamic `import()` needs a literal specifier too. `LOADER_ALLOWLIST` (path plus reason, empty in Plan 0) waives that one rule for the listed files and nothing else.
+   - Anything else fails: a computed specifier, an alias (`const r = require`), `require.resolve`, `req.resolve`, passing a loader along, or destructuring `require`, `getBuiltinModule` or `createRequire`.
+   - A call of any member named `require` or `_load` fails (`module.require`, `new Module().require`, `Module._load`).
+   - From `node:module`, only the named imports `createRequire`, `isBuiltin` and `builtinModules` are allowed. A namespace import, default import or load of it may only be used as `<module>.createRequire`, `.isBuiltin` or `.builtinModules`.
+8. **`process` and the global object.** `process`, a namespace or default import of `node:process`, and `P.default` on a namespace import of it may appear only as `process.<identifier>`. It may never be `.binding`, `._linkedBinding`, `.dlopen` or `.mainModule`. A computed `process[k]`, `Reflect.*(process, …)`, or passing, assigning or destructuring `process` fails. `globalThis` and `global` may appear only as `<global>.<identifier>`, and never as `.process`, `.eval` or `.Function`.
+9. **Code as data.** A `data:` or `blob:` specifier fails, static or dynamic. So do `eval`, `Function`, and any import or load of `vm`, `worker_threads` and `node:sqlite`. `child_process` is not scanned: spawning processes belongs to Plan 2's runner and Plan 3's run allowlist.
+10. **Reserved names.** The scan matches names, not scopes, so `fs`, `process`, `require`, `global` and `globalThis` are reserved in `src/`. None of them may be declared as a local, a parameter, a function, a class or an import, and each such declaration fails with a message saying the name is reserved. The two exceptions are `fs` declared as an fs module, and `process` imported from `node:process`. No plan text declares them otherwise.
+11. **Parse errors.** Source the parser refuses fails the scan, because it can't be checked.
+
+*Test inputs.* The scan's test inputs keep every case from the lexical scanner it replaced. They add one must-fail case for each bypass and each rule above. For example:
+- the regex-after-`)` and `${}`-comment bypasses;
+- `fs.valueOf()`, `mkdtempDisposable` and `readFileSync(p, { flag: 'w' })`;
+- `export const fs = process.getBuiltinModule('node:fs')`;
+- `require(name)`, `module.require`, `process.binding` and `P.default[k]`;
+- `eval` and a `data:` import;
+- a parameter named `fs`.
+
+They also include must-pass cases for the false failures: `(fs as typeof fs).readFileSync`, `import type { WriteStream }`, and an fs module or `process` declared as what it is. Exact reasons are pinned for a few of them. The waiver is tested as narrow: with it, a computed `import()` passes, but an fs write, a destructive read option, `require(name)`, `import('node:fs')` and `eval` still fail.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -444,6 +886,16 @@ Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError
 - `requires sourceLocale to be in locales`, with field `locales`.
 - `rejects locales that Intl.getCanonicalLocales rejects`: `sourceLocale` `en_US` → field `sourceLocale`; `locales` `['en', 'x y']` → field `locales.1`.
 - `rejects a glob that escapes or isn't POSIX, in every glob field` (one table test): for each field `platforms.web.source`, `platforms.web.generated`, `platforms.web.components`, `platforms.web.galleries`, `platforms.web.translations` and `globalStyles`, and each glob `'../x/**'`, `'/abs/**'` and `'a\\b'`, a config with that one glob in that field is rejected with field `<field>.0`.
+- `rejects a glob whose alternative or character class can leave the repo` (one table test, every glob field, field `<field>.0`). It rejects:
+  - `{..,src}/x/**`, `@(..)/x`, `src/{a,..}/**` and `a..b/**`;
+  - `{/etc,src}/**`, `src/{a,/etc}/**`, `+(/tmp|src)/x`, `@(src|/tmp)/x`, `{C:/x,src}/**` and `src/{a,c:x}/**`;
+  - `[.][.]/*`, `.[.]/*`, `[.]./*`, `src/[.][.]/x` and `[.]{.,x}/*`;
+  - `.{.,x}/*`, `src/.(.|x)/*`, `src/.{a,b}/x` and `.(x)/*`;
+  - `./src/**`, `src/./x/*`, `.` and `src/.`;
+  - `{,x}/etc/**`, `src/{a,}/x` and `{,}/**`.
+
+  It accepts `src/{a,b}/**`, `+(src|lib)/**/*.ts`, `src/[ab]*/x.ts`, `src/[.]x/*`, `.[a-z]*/*`, `src/**/*.{ts,tsx}`, `*.{css,scss}`, `src/a.(b)`, `.storybook/*.{ts,tsx}`, `src/*.{,m}js` and `.env`.
+- `rejects a duplicate locale or output, naming the entry and the value`: `locales` `['en', 'fr', 'en']` → field `locales.2`, message containing `"en"`; `['en', 'en-US', 'en-us']` → `locales.2` (BCP 47 tags are case-insensitive); `['en', 'EN']` → `locales.1`; `outputs` `['web', 'web']` → `outputs.1`, message containing `"web"`.
 - `accepts '<component>' in galleries and rejects it in components and translations` (fields `platforms.web.components.0`, `platforms.web.translations.0`).
 - `requires outputs to include every platform in platforms when role is home or both`, with field `outputs`.
 - `requires outputs to be empty when role is consumer`, with field `outputs`.
@@ -468,6 +920,18 @@ Expected: FAIL.
 - `home.url` is accepted when it starts with `https://`, or when it is a local path, absolute or relative. A local path contains no `://`, is not of the scp form `user@host:path` (e.g. `git@…`), and `..` is allowed because the kit only reads from it. Any value starting with `-` is rejected (it would reach git as an option).
 - `home.ref` matches `^[A-Za-z0-9][A-Za-z0-9._/@-]*$`.
 - `levelChanges[].date` is a real calendar date written `YYYY-MM-DD`.
+- Config globs (`isPosixGlob`) refuse:
+  - `''`, a leading `/` or a drive prefix, any `\`, and control characters;
+  - `..` anywhere, since braces and extglobs can make a `..` segment out of one that isn't a segment as written;
+  - a `/` or a drive prefix straight after `{`, `,`, `(` or `|`;
+  - a character class in a segment that can match `..` (`path.posix.matchesGlob('..', segment)`);
+  - a `.` that starts a segment followed by `{` or `(`;
+  - any `.` segment, as in `isRepoPath` (walked paths never contain one);
+  - a `{…}` group with an empty alternative followed by `/` (`{,x}/etc/**`);
+  - `<component>` anywhere but `galleries`.
+
+  This is defence in depth, not the boundary. Composed alternatives (`{.,x}{.,y}/**`) still pass, and containment is `expandRepoGlobs`' walk (Task 5).
+- `locales` and `outputs` refuse a repeat at its own index, with the message `duplicate value "<v>"`. `locales` are compared case-insensitively, since BCP 47 tags are; `outputs` are compared exactly, since they're an enum.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -580,18 +1044,34 @@ export function expandRepoGlobs(root: string, globs: string[], exclude?: string[
   // the repo's regular files that match one of `globs` and none of `exclude`, as sorted repo-relative POSIX paths
 ```
 
-- **The walk is fixed.** It reads one directory at a time from `root` with `fs.promises.readdir(dir, { withFileTypes: true })`. It enters only real directories: never a symlink, never a directory named `node_modules` (at any depth), and never the root's `.git`. A symlinked folder inside the repo isn't followed either, so a file reached only through it (`alias/a.ts`, with `alias → real`) is not returned; its real path (`real/a.ts`) is. It keeps regular files only (`isFile()`), so a symlinked file is neither followed nor returned. A directory that is gone when it is read, or a missing `root`, is skipped. Any other read error propagates.
+- **The walk is the boundary.** It reads one directory at a time with `fs.promises.readdir(dir, { withFileTypes: true })`. It enters only real directories: never a symlink, never a directory named `node_modules` (at any depth), and never the root's `.git` entry, whatever its type (in a git worktree it is a file). A symlinked folder inside the repo isn't followed either, so a file reached only through it (`alias/a.ts`, with `alias → real`) is not returned; its real path (`real/a.ts`) is. It keeps regular files only (`isFile()`), so a symlinked file is neither followed nor returned.
+- **Where each walk starts.** Each glob is walked from its literal leading segments, never its last one: `src/components/**/*.tsx` from `src/components`, and a glob whose first segment has a wildcard (`**/*.ts`, `{a,b}/x`) from the root. A segment is literal when it holds none of `* ? [ ] { } ( ) \` and doesn't start with `!`.
+  - The prefix must pass `isRepoPath`. Otherwise (`/etc/*`, `../x/**`) the glob matches nothing.
+  - Every prefix segment must be a real directory with exactly that name: its parent is listed and the entry looked up, so no symlink is ever walked through.
+  - Each distinct start directory is walked once per call, and a start inside another start isn't walked again. The start's ancestors are listed only to find it.
+  - `resolveInside` runs once per start directory. It doesn't run per file, because below a start the walk never follows a link.
+- **Pruning.** A directory that an exclude names as `<literal>/**` (`dist/**`) is never entered, and neither are `node_modules` and the root's `.git`. Other excludes are matched per file.
+- **Errors.** A start directory that can't be read throws, and so do the directories on the way to it. A directory below a start that can't be read (`EACCES`, `EPERM`) or is gone is skipped. A missing `root` gives `[]`.
 - **It doesn't use `fs.glob`.** On Node 22.20, the engines floor, `fs.glob`'s `**/.*` and `**/.*/**` match nothing, so a fixed `fs.glob` walk would miss every dot path there. `readdir` sees dot entries on every version.
-- **Matching.** Each walked path is matched with `path.posix.matchesGlob`, and kept when it matches one of `globs` and none of `exclude`. A wildcard doesn't match a dot segment it doesn't name, as with `fs.glob`: `src/**/*.css` misses `src/.hidden/b.css`, and `.storybook/**` finds `.storybook/main.ts`. This behaves the same on Node 22.20 and later.
-- **Output.** A path that fails `isRepoPath`, or that `resolveInside` refuses, is dropped. The result is sorted, and each path appears once.
+- **Matching.** Each walked file is matched with `path.posix.matchesGlob`. It is kept when it matches one of `globs` whose start contains it, and none of the remaining `exclude` globs. A cheap test runs first: the file's lowercased name must end with the glob's literal ending, for example `.ts` or `.tsx` for `*.{ts,tsx}`. That test is only a necessary condition.
+  - A wildcard doesn't match a dot segment it doesn't name, as with `fs.glob`: `src/**/*.css` misses `src/.hidden/b.css`, and `.storybook/**` finds `.storybook/main.ts`.
+  - `path.posix.matchesGlob` follows the platform. On macOS and Windows, a segment with a wildcard matches case-insensitively (`src/*.ts` matches `src/A.TS`). A literal segment matches exactly on every platform (`src/**` doesn't match `SRC/a.ts`). Literal start directories are looked up by their exact names to match.
+- **Containment is structural.** Config validation (Task 4) is defence in depth, not the boundary. Composed alternatives can still pass it (`{.,x}{.,y}/**`, `@(.|x)@(.|y)/**`), but this walk never leaves the root, so they match nothing outside it.
+- **Output.** A path that fails `isRepoPath` is dropped. The result is sorted, and each path appears once.
 
-**Tests** (temp dir per test; the symlink cases are `it.skipIf(process.platform === 'win32')`):
+**Tests** (temp dir per test; the symlink cases are `it.skipIf(process.platform === 'win32')`, and the unreadable-directory case runs only as a non-root user off Windows):
 - `.storybook/**` finds `.storybook/main.ts` and `.storybook/sub/preview.tsx`; `.env` finds `.env`; `src/.hidden/*.css` finds `src/.hidden/b.css`; and `src/**/*.css` gives only `src/a.css`.
 - With a real `/etc/hosts` (skipped where there is none), `{/etc,src}/hosts`, `/etc/*` and `../*/**` give exactly `['src/hosts']`. Every directory read is inside the root (`fs.promises.readdir` calls are recorded).
 - A symlinked directory pointing outside, and one pointing inside, are never entered. The recorded reads are the root and `real` only, and the result is `['real/a.txt']`.
 - Only regular files are returned: no directories, no symlinks.
 - The result is sorted: `['B.css', 'a.css', 'b/0.css', 'b/a.css', 'z.css']`.
 - `node_modules` at any depth (`node_modules/.bin` included) and the root's `.git` are never returned and never read. An `exclude` glob (`dist/**`) removes its matches, and `src/.git/kept.js` is still found.
+- A root `.git` that is a file isn't returned (`.git`, `.*` and `**/.git` give `.env` and `src/.git`).
+- `src/components/**/*.tsx` reads exactly the root, `src` (both listed to find the start), `src/components` and `src/components/A`. Three globs under `src` read each directory once. `SRC/**/*.tsx` gives `[]`.
+- `**/*.ts` with the excludes `dist/**`, `src/gen/**` and `**/*.test.ts` reads only the root and `src`, and gives `['src/a.ts']`.
+- 50 files under one start cost at most 2 `fs.promises.realpath` calls.
+- An unreadable `src/locked` is skipped under `src/**/*.ts`, and `src/locked/**` rejects with `EACCES`.
+- 10 globs over 20,040 files (a web-app-shaped tree, with `dist/**` excluded) finish in under 2 s. On this Mac it takes about 140 ms on Node 22.20 and later.
 - A missing root gives `[]`.
 - The hygiene test (Task 2) pins that `glob.ts` imports no write API.
 

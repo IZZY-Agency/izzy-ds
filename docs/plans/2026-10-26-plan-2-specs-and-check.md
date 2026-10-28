@@ -426,7 +426,7 @@ Graph rules (§7.1):
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
   - `implementation` is `[impl, ...closure(impl)]`, repo paths only, unique and sorted.
-  - `galleries` is `expandGlobs(galleryGlobs(cfg.galleries, name))`.
+  - `galleries` is the gallery files of `name`. The gallery globs are expanded once per `getGraph` call, not once per component: `expandGlobs(galleryGlobs(cfg.galleries, '*'))`, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again).
 - **Closures.** One `dependencies(ctx, implFiles)` call per ready, on-host platform in `prepared`.
   - It returns `null`, the platform has no ready adapter (unselected, or `prepareAdapters` failed), or the adapter is off-host (never called) → the platform is `unresolved` and `implementation` is `[impl]`.
   - It throws → error unit `<p>:dependencies` (detail is the message), and the platform is `unresolved`.
