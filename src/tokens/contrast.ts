@@ -54,7 +54,11 @@ export async function loadContrastPairs(root: string): Promise<ContrastPair[] | 
   return parsed.data.pairs;
 }
 
-const floor2 = (n: number): string => (Math.floor(n * 100 + 1e-9) / 100).toFixed(2);
+// Floored to 2 dp (the epsilon absorbs binary noise), but a failing ratio never prints as the threshold itself.
+const floor2 = (n: number, need: number): string => {
+  const printed = Math.floor(n * 100 + 1e-9) / 100;
+  return (printed >= need ? need - 0.01 : printed).toFixed(2);
+};
 
 export function checkContrast(set: ResolvedSet, pairs: ContrastPair[], level: 'AA' | 'AAA'): CheckUnitResult[] {
   // Names and types are the same in every permutation (Task 3), so any one permutation answers "is this a colour token".
@@ -77,11 +81,11 @@ export function checkContrast(set: ResolvedSet, pairs: ContrastPair[], level: 'A
       return; // one unit per bad pair
     }
   });
-  if (bad.size > 0) return units;
 
   for (const { input, tokens } of set.permutations) {
     const where = `${input.brand}/${input.appearance}`;
-    for (const p of pairs) {
+    for (const [i, p] of pairs.entries()) {
+      if (bad.has(i)) continue;
       const pairName = `${p.foreground}~${p.background}`;
       const fg = toSrgb(tokens.get(p.foreground)!.value as DtcgColor);
       const bg = toSrgb(tokens.get(p.background)!.value as DtcgColor);
@@ -91,7 +95,7 @@ export function checkContrast(set: ResolvedSet, pairs: ContrastPair[], level: 'A
       else {
         const ratio = contrastRatio(fg, bg);
         if (!(ratio >= need)) {
-          message = `${p.foreground} on ${p.background} is ${floor2(ratio)}:1 in ${where}; ${p.use} needs ${need}:1 (WCAG 2.2 ${level})`;
+          message = `${p.foreground} on ${p.background} is ${floor2(ratio, need)}:1 in ${where}; ${p.use} needs ${need}:1 (WCAG 2.2 ${level})`;
         }
       }
       const findings: Finding[] =

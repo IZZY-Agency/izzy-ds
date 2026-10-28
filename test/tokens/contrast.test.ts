@@ -149,6 +149,37 @@ describe('checkContrast', () => {
   });
 });
 
+describe('checkContrast review fixes', () => {
+  it('a bad pair does not hide the other pairs', () => {
+    const set = setOf([colour('color.fg', hex('#777777')), colour('color.bg', hex('#ffffff'))], [
+      ['a', 'light'],
+      ['a', 'dark'],
+    ]);
+    const units = checkContrast(
+      set,
+      [
+        { foreground: 'color.fg', background: 'color.missing', use: 'body' },
+        { foreground: 'color.fg', background: 'color.bg', use: 'body' },
+      ],
+      'AA',
+    );
+    expect(units.map((u) => [u.unit, u.outcome])).toEqual([
+      ['core:contrast:color.fg~color.missing', 'error'],
+      ['core:contrast:a/light:color.fg~color.bg', 'fail'],
+      ['core:contrast:a/dark:color.fg~color.bg', 'fail'],
+    ]);
+  });
+
+  it('never prints a failing ratio as the threshold', () => {
+    // Test input: a grey whose ratio on white is 4.499999999999999, just under 4.5.
+    const g = 0.4653190469814885;
+    const grey = { colorSpace: 'srgb', components: [g, g, g] };
+    const [u] = run(grey, hex('#ffffff'), 'body');
+    expect(u!.outcome).toBe('fail');
+    expect(u!.findings[0]!.message).toContain('is 4.49:1 in');
+  });
+});
+
 describe('loadContrastPairs', () => {
   it('reads the fixture file', async () => {
     expect(CONTRAST_PATH).toBe('tokens/contrast.json');
