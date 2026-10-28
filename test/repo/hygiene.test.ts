@@ -84,15 +84,17 @@ const specifierOf = (n: Node | undefined): string =>
     : n?.type === 'TemplateLiteral' && n.expressions.length === 0 ? n.quasis[0].value.cooked : '';
 const isFsModule = (n: Node | undefined) => FS_MODULES.includes(specifierOf(n));
 
-// True when the source reaches a write API of node:fs or node:fs/promises (WRITE_APIS), or holds an fs module
-// somewhere the scan can't follow; see the rules above.
-function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
+// Why the source fails the scan (it reaches a write API of node:fs or node:fs/promises, or holds an fs module or a
+// loader somewhere the scan can't follow; see the rules above), or null when it passes.
+function scanWrites(code: string, lang: Lang = 'ts'): string | null {
   let program: Node;
   try {
     program = parseAst(code, { lang, sourceType: 'module' }) as unknown as Node;
-  } catch {
-    return true;
+  } catch (err) {
+    return `the parser refuses it, so it can't be checked: ${(err as Error).message.split('\n')[0]}`;
   }
+  // `line <n>: <what>`, for a failure at node `n`
+  const fail = (n: Node, what: string) => `line ${code.slice(0, n.start).split('\n').length}: ${what}`;
   const all: Node[] = [];
   const up = new Map<Node, { parent: Node; key: string }>();
   const visit = (node: Node, parent?: Node, key = '') => {
@@ -236,44 +238,51 @@ function importsWriteApi(code: string, lang: Lang = 'ts'): boolean {
 
   for (const n of all) {
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && isFsModule(n.source) && n.specifiers.some((s: Node) =>
-      s.type === 'ImportSpecifier' && s.importKind !== 'type' && isWrite(nameOf(s.imported)))) return true;
+      s.type === 'ImportSpecifier' && s.importKind !== 'type' && isWrite(nameOf(s.imported))))
+      return fail(n, 'imports a write API of node:fs');
     // re-exporting a write API, or an fs module whole
     if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && isFsModule(n.source ?? undefined) &&
       n.specifiers.some((s: Node) => s.exportKind !== 'type' && (isWrite(nameOf(s.local)) || FS_HOLDERS.includes(nameOf(s.local)))))
-      return true;
-    if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source)) return true;
-    if (n.type === 'ImportExpression' && (isFsModule(n.source) || !isStatic(n.source))) return true;
+      return fail(n, 're-exports a write API or an fs module');
+    if (n.type === 'ExportAllDeclaration' && n.exportKind !== 'type' && isFsModule(n.source))
+      return fail(n, 're-exports an fs module whole');
+    if (n.type === 'ImportExpression' && isFsModule(n.source)) return fail(n, 'imports an fs module dynamically');
+    if (n.type === 'ImportExpression' && !isStatic(n.source)) return fail(n, "import() with a specifier that isn't a literal");
     // a loader called with a specifier that isn't a literal
-    if (n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) && !isStatic(n.arguments[0])) return true;
+    if (n.type === 'CallExpression' && (isRequirer(n.callee) || isGetBuiltin(n.callee)) && !isStatic(n.arguments[0]))
+      return fail(n, "a loader called with a specifier that isn't a literal");
     // a loader anywhere but where loaderUsedSafely allows it, or taken by destructuring
     const loader = n.type === 'Identifier'
       ? isReference(n) && (requirers.has(n.name) || makers.has(n.name) || n.name === 'getBuiltinModule')
       : n.type === 'MemberExpression' ? isGetBuiltin(n) || isMaker(n)
         : n.type === 'CallExpression' && isMaker(n.callee);
-    if (loader && !loaderUsedSafely(n)) return true;
+    if (loader && !loaderUsedSafely(n)) return fail(n, 'a loader used other than as a direct call with a literal specifier');
     if (n.type === 'Property' && !n.computed && up.get(n)?.parent.type === 'ObjectPattern' && LOADER_KEYS.includes(nameOf(n.key)))
-      return true;
+      return fail(n, `destructures the loader ${nameOf(n.key)}`);
     // `process` only as `process.<identifier>`
     if (n.type === 'Identifier' && processNames.has(n.name) && isReference(n)) {
       const at = placeOf(n);
-      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed)) return true;
+      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed))
+        return fail(n, '`process` used other than as `process.<identifier>`');
     }
     // the global object only as `<global>.<identifier>`, and never `.process`, which the rule above can't see through
     if (n.type === 'Identifier' && (n.name === 'globalThis' || n.name === 'global') && isReference(n)) {
       const at = placeOf(n);
-      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed)) return true;
-      if (nameOf(at.parent.property) === 'process') return true;
+      if (!(at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed))
+        return fail(n, `\`${n.name}\` used other than as \`${n.name}.<identifier>\``);
+      if (nameOf(at.parent.property) === 'process') return fail(n, `reaches \`process\` through \`${n.name}\``);
     }
     // `export import fs = require('fs')`
     if (n.type === 'TSImportEqualsDeclaration' && fsBindings.has(n.id.name) &&
-      up.get(n)?.parent.type === 'ExportNamedDeclaration') return true;
+      up.get(n)?.parent.type === 'ExportNamedDeclaration') return fail(n, 'exports an fs module');
     const holder = n.type === 'Identifier' ? fsBindings.has(n.name) && isReference(n)
       : n.type === 'CallExpression' ? isFsLoad(n)
         : n.type === 'MemberExpression' && holdsFs(n);
-    if (holder && !usedSafely(n)) return true;
+    if (holder && !usedSafely(n)) return fail(n, 'an fs module used where the scan cannot follow it, or a write API reached through it');
   }
-  return false;
+  return null;
 }
+const importsWriteApi = (code: string, lang: Lang = 'ts'): boolean => scanWrites(code, lang) !== null;
 
 // An exact version: no range, tag, wildcard, `||`, git or github spec.
 const isExactPin = (v: string) => /^\d+\.\d+\.\d+(-[\w.]+)?$/.test(v);
@@ -575,7 +584,11 @@ describe('repo hygiene', () => {
       .map((f) => `src/${f.split('\\').join('/')}`)
       .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
     const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
-    expect(files.filter((f) => !WRITE_ALLOWLIST.includes(f) && importsWriteApi(readFileSync(f, 'utf8'), langOf(f)))).toEqual([]);
+    const failures = files.filter((f) => !WRITE_ALLOWLIST.includes(f))
+      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f))] as const)
+      .filter(([, why]) => why !== null)
+      .map(([f, why]) => `${f}: ${why}`);
+    expect(failures).toEqual([]);
     // the scan still sees the one real writer, which the allowlist exempts
     expect(importsWriteApi(readFileSync('src/core/safe-fs.ts', 'utf8'))).toBe(true);
     // native.ts reads and hashes only through safe-fs: no open, no write
