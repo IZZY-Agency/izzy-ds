@@ -1,0 +1,34 @@
+// Test-only helpers; every value passed through them is a labelled test input.
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { CommandIO } from '../../src/cli/command-io.js';
+import { writeFileSafe } from '../../src/core/safe-fs.js';
+
+export async function makeRepo(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), 'izzy-ds-test-'));
+  for (const [rel, text] of Object.entries(files)) await writeFileSafe(root, rel, text);
+  return root;
+}
+
+export async function writeRepoFile(root: string, rel: string, text: string): Promise<void> {
+  await writeFileSafe(root, rel, text);
+}
+
+export async function removeRepo(root: string): Promise<void> {
+  await rm(root, { recursive: true, force: true });
+}
+
+export function fakeIO(root: string, env: NodeJS.ProcessEnv = {}): CommandIO & { stdout: string[]; stderr: string[] } {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  return {
+    root,
+    env,
+    stdout,
+    stderr,
+    out: (s) => void stdout.push(s),
+    err: (s) => void stderr.push(s),
+    today: () => '2026-10-26', // test input
+  };
+}
