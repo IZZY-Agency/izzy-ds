@@ -39,9 +39,10 @@ const isWrite = (name: string) => WRITE_APIS.includes(name);
 const READ_APIS = ['readFile', 'readFileSync', 'readdir', 'readdirSync', 'stat', 'statSync', 'lstat', 'lstatSync',
   'realpath', 'realpathSync', 'existsSync', 'access', 'accessSync', 'opendir', 'opendirSync', 'createReadStream',
   'constants', 'promises', 'Dirent', 'Stats'];
-// The READ_APIS that are functions, and how their calls are checked (S2): the second argument is the options, which
-// may only be absent, an encoding or an object literal without these keys. access* take a mode and existsSync
-// nothing; the callback forms may take the callback in place of the options.
+// The READ_APIS that are functions, and how their calls are checked: no spread argument, and the second argument, the
+// options, may only be absent, null, undefined, an encoding or an object literal without these keys. access* take a
+// mode and existsSync nothing; the callback forms may take, in place of the options, an inline function or a name the
+// file declares once as a function (a function declaration, or a `const` holding an arrow or function expression).
 const READ_FUNCS = READ_APIS.filter((n) => !['constants', 'promises', 'Dirent', 'Stats'].includes(n));
 const NO_OPTIONS = ['access', 'accessSync', 'existsSync'];
 const CALLBACK_APIS = ['readFile', 'readdir', 'stat', 'lstat', 'realpath', 'opendir'];
@@ -57,7 +58,9 @@ const notRead = (name: string) => `\`${name}\` from node:fs isn't in READ_APIS${
 //   `import x = require(<fs>)`, a declared load of one (`require`, `getBuiltinModule`, `createRequire(…)(…)` or a
 //   createRequire result), and `promises`, `default` or `...rest` destructured from any of those;
 // - a named import, a destructured key and `<binding>.<name>` must be in READ_APIS; a read function may only be called
-//   directly, with options that are absent, an encoding, or an object literal without flag, flags, mode, fs or spread;
+//   directly (realpath and realpathSync also as `.native(…)`), without spread arguments, with options that are absent,
+//   null, undefined, an encoding, or an object literal without flag, flags, mode, fs or spread (or, for the callback
+//   forms, a function);
 // - an fs binding, load or `<binding>.promises`/`.default` may appear only as `<value>.<READ_APIS name>` or as a
 //   declaration's value (a load, or a destructuring judged like named imports). Anywhere else (an argument, an
 //   assignment, a computed member, a spread, `Reflect.*`, a return) it can't be followed, so it fails;
@@ -313,12 +316,25 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       return n.property.name;
     return '';
   };
+  // A name the file declares exactly once, as a function declaration or a `const` holding an arrow or function
+  // expression: a callback that can't hold `{ flag: 'w' }`.
+  const isDeclaredFunction = (name: string): boolean => {
+    const decls = all.filter((d) => d.type === 'Identifier' && d.name === name && up.has(d) &&
+      (DECLARATION_NAMES.includes(`${up.get(d)!.parent.type}:${up.get(d)!.key}`) || isDeclared(d)));
+    if (decls.length !== 1) return false;
+    const { parent: p, key } = up.get(decls[0]!)!;
+    if (p.type === 'FunctionDeclaration' && key === 'id') return true;
+    const init = p.type === 'VariableDeclarator' && key === 'id' && p.init ? unwrap(p.init) : undefined;
+    return up.get(p)?.parent.kind === 'const' && (init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression');
+  };
   // Why the options a read call passes could write, or null.
   const optionsFault = (o: Node | undefined, callbackOk: boolean): string | null => {
     if (!o) return null;
     o = unwrap(o);
     if (isStatic(o)) return null;
+    if ((o.type === 'Literal' && o.value === null && o.raw === 'null') || (o.type === 'Identifier' && o.name === 'undefined')) return null;
     if (callbackOk && (o.type === 'ArrowFunctionExpression' || o.type === 'FunctionExpression')) return null;
+    if (callbackOk && o.type === 'Identifier' && isDeclaredFunction(o.name)) return null;
     if (o.type !== 'ObjectExpression') return "options that aren't a literal";
     for (const prop of o.properties) {
       if (prop.type !== 'Property') return 'spread options';
@@ -327,12 +343,12 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
     }
     return null;
   };
-  // Why a read function used at `n` fails, or null: it must be called directly (realpathSync also as
-  // `realpathSync.native(…)`), with read-only options.
+  // Why a read function used at `n` fails, or null: it must be called directly (realpath and realpathSync also as
+  // `.native(…)`), with read-only options.
   const readCallFault = (n: Node, api: string): string | null => {
     let at = placeOf(n);
-    if (api === 'realpathSync' && at?.key === 'object' && at.parent.type === 'MemberExpression' && !at.parent.computed &&
-      at.parent.property.name === 'native') at = placeOf(at.parent);
+    if ((api === 'realpath' || api === 'realpathSync') && at?.key === 'object' && at.parent.type === 'MemberExpression' &&
+      !at.parent.computed && at.parent.property.name === 'native') at = placeOf(at.parent);
     if (!(at?.key === 'callee' && at.parent.type === 'CallExpression'))
       return `\`${api}\` from node:fs used other than as a direct call, so its options can't be checked`;
     if (at.parent.arguments.some((a: Node) => a.type === 'SpreadElement'))
@@ -827,6 +843,13 @@ describe('repo hygiene', () => {
       "export import M = require('node:module');",
       // a type-only specifier still imports a data: module under verbatimModuleSyntax (`import {} from 'data:…'`)
       "import { type X } from 'data:text/javascript,1';",
+      // A6: an identifier in the options position must be a function the file declares once, for a callback API
+      "import { readFile } from 'node:fs';\nlet done = opts;\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nconst done = { flag: 'w' };\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nreadFile(p, opts, cb);",
+      "import fs from 'node:fs';\nfunction done() {}\nfs.readFileSync(p, done);", // readFileSync takes no callback
+      "import { readFile } from 'node:fs';\nfunction done() {}\nconst done2 = 1;\nfunction f(done) { readFile(p, done); }",
+      "import fs from 'node:fs';\nfs.realpath.native(p, { flag: 'w' });",
       // ... and seen through for writes too
       "import fs from 'node:fs';\n(fs as any).rmSync(a);",
       "import fs from 'node:fs';\nfs!.writeFileSync(a, b);",
@@ -912,6 +935,12 @@ describe('repo hygiene', () => {
       "import { readFile } from 'node:fs/promises';\nexport type { readFile };",
       "import type { X } from 'data:text/javascript,1';",
       "import type T = require('node:vm');",
+      // A6: the safe read overloads: null or undefined options, a declared callback, async realpath.native
+      "import fs from 'node:fs';\nfs.readFileSync(p, null);\nfs.readFileSync(p, undefined);",
+      "import { readFile } from 'node:fs';\nfunction done(err, d) {}\nreadFile(p, done);",
+      "import { readFile } from 'node:fs';\nconst done = (err, d) => d;\nreadFile(p, 'utf8', done);\nreadFile(p, done);",
+      "import fs from 'node:fs';\nfs.realpath.native(p, 'utf8', done);\nfunction done() {}",
+      "import { realpath } from 'node:fs';\nrealpath.native(p, (e, r) => r);",
       // TypeScript wrappers change no value: `as`, `!`, `satisfies` and `<T>x` are seen through
       "import fs from 'node:fs';\n(fs as typeof fs).readFileSync(a);",
       "import fs from 'node:fs';\nfs!.readFileSync(a);",
