@@ -1,3 +1,5 @@
+import { symlink } from 'node:fs/promises';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { sha256 } from '../../src/core/safe-fs.js';
@@ -114,6 +116,7 @@ describe('finalizePlan', () => {
 
   it('drops a delete of an absent file and refuses one whose digest changed', async () => {
     await writeRepoFile(root, '.claude/skills/izzy-ds/SKILL.md', 'edited\n');
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('original\n'), source: null } }, blocks: {} });
     const plan = await finalizePlan(
       root,
       draft('update', [
@@ -123,6 +126,104 @@ describe('finalizePlan', () => {
     );
     expect(plan.steps).toEqual([]);
     expect(plan.conflicts).toEqual([{ path: '.claude/skills/izzy-ds/SKILL.md', reason: 'modified since izzy-ds wrote it' }]);
+  });
+
+  it("reports a kit delete whose digest isn't the manifest's as modified locally (M1)", async () => {
+    await writeRepoFile(root, '.claude/skills/izzy-ds/SKILL.md', 'team copy\n');
+    await writeRepoFile(root, '.claude/skills/izzy-ds/notes.md', 'team notes\n');
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('skill v1\n'), source: null } }, blocks: {} });
+    const plan = await finalizePlan(
+      root,
+      draft('update', [
+        // the step's digest matches the file, not what izzy-ds recorded
+        { kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: sha256('team copy\n'), description: 'd' },
+        // a kit-class file izzy-ds never recorded
+        { kind: 'delete', path: '.claude/skills/izzy-ds/notes.md', digest: sha256('team notes\n'), description: 'd' },
+      ]),
+    );
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([
+      { path: '.claude/skills/izzy-ds/SKILL.md', reason: 'modified locally' },
+      { path: '.claude/skills/izzy-ds/notes.md', reason: 'modified locally' },
+    ]);
+  });
+
+  it('never replaces a generated or protected file the manifest lists (I1)', async () => {
+    await writeRepoFile(root, 'AGENTS.md', '# Team\n');
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { 'AGENTS.md': { digest: sha256('# Team\n'), source: null } }, blocks: {} });
+    const plan = await finalizePlan(root, draft('init', [{ kind: 'create', path: 'AGENTS.md', contents: '# Replaced\n', owner: 'project' }]));
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([{ path: 'AGENTS.md', reason: 'exists and differs; not overwritten' }]);
+  });
+
+  it('runs the full plan schema before hashing (M4)', async () => {
+    await expect(finalizePlan(root, draft('init', [], { conflicts: [{ path: '/abs/x', reason: 'r' }] }))).rejects.toMatchObject({ name: 'PlanError', code: 'invalid' });
+    await expect(
+      finalizePlan(root, draft('init', [], { hooks: [{ agent: 'codex', owner: 'impeccable', file: '../x', event: 'Stop', matcher: null, command: 'x', timeout: 5 }] })),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    const err = await finalizePlan(root, draft('init', [{ kind: 'create', path: '__proto__', contents: 'x', owner: 'project' }])).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toContain('__proto__');
+  });
+
+  it.skipIf(process.platform === 'win32')('reports a symlinked target as a conflict and reads nothing through it (M5)', async () => {
+    const outside = await makeRepo({ 'secret.md': 'outside the repo\n' });
+    try {
+      await writeRepoFile(root, 'docs/AGENTS.md', '# Team\n');
+      await symlink('docs/AGENTS.md', path.join(root, 'AGENTS.md'));
+      await symlink(path.join(outside, 'secret.md'), path.join(root, 'CLAUDE.md'));
+      await symlink('missing.md', path.join(root, 'PRODUCT.md'));
+      const before = await readTree(root);
+      const plan = await finalizePlan(
+        root,
+        draft('init', [
+          { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'x' },
+          { kind: 'create', path: 'CLAUDE.md', contents: '@AGENTS.md\n', owner: 'project' },
+          { kind: 'integrate', path: 'PRODUCT.md', before: '', after: 'x', description: 'd' },
+        ]),
+      );
+      expect(plan.steps).toEqual([]);
+      const reason = 'is a symlink; izzy-ds never writes through one';
+      expect(plan.conflicts).toEqual([
+        { path: 'AGENTS.md', reason },
+        { path: 'CLAUDE.md', reason },
+        { path: 'PRODUCT.md', reason },
+      ]);
+      expect(await readTree(root)).toEqual(before);
+    } finally {
+      await removeRepo(outside);
+    }
+  });
+
+  it('fails closed on a broken config, naming the field and the fix', async () => {
+    const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });
+    try {
+      await writeRepoFile(root, CONFIG_PATH, JSON.stringify({ ...testConfig(), prefix: 'Bad Prefix' }));
+      const err = await finalizePlan(root, draft('init', []), pkgRoot).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as PlanError).message).toContain(CONFIG_PATH);
+      expect((err as PlanError).message).toContain('prefix');
+      expect((err as PlanError).message).toContain(`fix or delete ${CONFIG_PATH}, then re-run npx izzy-ds@9.9.9 init`);
+    } finally {
+      await removeRepo(pkgRoot);
+    }
+  });
+
+  it('ignores a foreign dist/registry.json without a home or both config, and names build for a broken one', async () => {
+    const pkgRoot = await makeRepo({ 'package.json': JSON.stringify({ name: 'izzy-ds', version: '9.9.9' }) });
+    try {
+      await writeRepoFile(root, 'dist/registry.json', '{ a foreign file');
+      await expect(finalizePlan(root, draft('init', [{ kind: 'create', path: 'AGENTS.md', contents: 'x', owner: 'project' }]), pkgRoot)).resolves.toBeDefined();
+      await writeRepoFile(root, CONFIG_PATH, configText());
+      const err = await finalizePlan(root, draft('init', []), pkgRoot).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as PlanError).message).toContain('dist/registry.json');
+      expect((err as PlanError).message).toContain('npx izzy-ds@9.9.9 build');
+    } finally {
+      await removeRepo(pkgRoot);
+    }
   });
 
   it("copies createdAt from the draft and stamps kitVersion", async () => {

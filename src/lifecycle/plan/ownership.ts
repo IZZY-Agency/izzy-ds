@@ -1,17 +1,18 @@
 // File ownership (spec §9.3): which class a path is in, and which plan steps each command may make on it. This is
-// the gate between a planner (or a hand-edited plan.json) and the user's files: finalizePlan checks every kept step
-// here, and applyPlan checks every step again before it writes (Task 3).
-import path from 'node:path';
-import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config } from '../../core/config.js';
+// the gate between a planner (or a hand-edited plan.json) and the user's files: finalizePlan and applyPlan (Task 3)
+// both check a plan's steps with assertPlanAllowed, so the two can never drift.
+import { CONFIG_PATH, parseConfig, type Config } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { loadRegistry } from '../../core/registry.js';
-import { UnsafePathError, isRepoPath } from '../../core/safe-fs.js';
+import { UnsafePathError, isRepoPath, readTextSafe } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
 import { prettyJson } from '../json.js';
 import { escapeControls } from './diff.js';
-import { JOURNAL_PATH, type Journal } from './journal.js';
-import { MANIFEST_PATH, loadManifest, type KitManifest } from './manifest.js';
-import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
+import type { Journal } from './journal.js';
+import { loadManifest, type KitManifest } from './manifest.js';
+import { fold, inClassGlob, isStatePath } from './paths.js';
+import { mergePlatformPatch } from './platform-patch.js';
+import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
 
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership {
@@ -46,16 +47,6 @@ export const CONSUMER_ROOT_COPIES: readonly string[] = [ROOT.product, ROOT.desig
 // In a home or both repo only `izzy-ds build` writes these (Plan 1): they mix generated parts with project prose
 // and impeccable's sidecar sections.
 const BUILD_ONLY: readonly string[] = [ROOT.design, ROOT.sidecar];
-const STATE: readonly string[] = [
-  PLAN_PATH,
-  PLAN_DIFF_PATH,
-  JOURNAL_PATH,
-  MANIFEST_PATH,
-  '.izzy-ds/staging/**',
-  '**/.izzy-ds/cache/**',
-  '.izzy-ds/adoption/**',
-  '.izzy-ds/adoption-report.md',
-];
 const KIT: readonly string[] = [
   '.izzy-ds/ios/**',
   '.izzy-ds/android/**',
@@ -70,34 +61,25 @@ const GENERATED: readonly string[] = ['dist/**', 'specs/index.md', `${HOME_DIR}/
 const HOME_ARTIFACT = `${HOME_DIR}/dist/artifact.json`; // Task 8's artifact as mirrored: never deleted
 const CODEOWNERS_HOSTS: readonly string[] = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']; // GitHub's three locations (Task 7)
 
-const fold = (s: string) => s.toLowerCase();
-const MAGIC = /[*?[\]{}()!+@\\]/;
-const isLiteral = (s: string) => s !== '' && !MAGIC.test(s);
-
-// Class matching errs towards protection. It ignores letter case, because the default macOS and Windows file
-// systems do (`.IZZY-DS/Journal.json` is the journal there). A `<literal>/**` or `**/<literal>/**` glob means the
-// whole folder, dot entries included, the way Plan 0's expandRepoGlobs reads a folder exclude: matchesGlob's `**`
-// skips dot entries, so `.izzy-ds/home/**` alone would miss `.izzy-ds/home/.impeccable/design.json`. It also
-// covers the folder's own path, so a file can't be planned where the folder belongs.
-function inClass(p: string, glob: string): boolean {
-  const P = fold(p);
-  const G = fold(glob);
-  if (G.endsWith('/**')) {
-    const head = G.slice(0, -3);
-    if (isLiteral(head)) return P === head || P.startsWith(`${head}/`);
-    if (head.startsWith('**/') && isLiteral(head.slice(3))) {
-      const dir = head.slice(3);
-      return P === dir || P.endsWith(`/${dir}`) || P.startsWith(`${dir}/`) || P.includes(`/${dir}/`);
-    }
-  }
-  return path.posix.matchesGlob(P, G);
+// Project files a manifest entry can never turn into kit files, whatever it lists (letter case ignored).
+const PROTECTED = new Set(
+  [CONFIG_PATH, '.izzy-ds/baseline.json' /* Plan 2's BASELINE_PATH */, '.izzy-ds/codeowners', ...CODEOWNERS_HOSTS, ROOT.product, ...HOOK_HOSTS, 'AGENTS.md', 'CLAUDE.md', '.gitignore'].map(fold),
+);
+function isProtectedProjectPath(p: string): boolean {
+  const f = fold(p);
+  if (PROTECTED.has(f) || f.startsWith('tokens/') || f.startsWith('specs/')) return true;
+  // dependency manifests, wherever they sit
+  return f === 'package.json' || f.endsWith('/package.json') || f === 'gradle/libs.versions.toml' || f.endsWith('/gradle/libs.versions.toml');
 }
 
+// Classes in order: state, the role's root files, the fixed kit list, generated, the manifest's kit files, project.
+// Letter case is ignored only where a match tightens (state, build-only, the role files, generated); the kit class
+// grants update and remove their writes, so it needs an exact-case match. A manifest entry never overrides the
+// generated class or a protected project file.
 function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[]): Ownership {
   const role = config?.role ?? 'both';
   const roleFiles = new Set((role === 'consumer' ? CONSUMER_ROOT_COPIES : BUILD_ONLY).map(fold));
   const roleClass: PathClass = role === 'consumer' ? 'generated' : 'build-only';
-  const kitFiles = new Set(Object.keys(manifest.files).map(fold));
   const generatedFiles = new Set(registryPaths.map(fold));
   const generatedGlobs = [...GENERATED, ...Object.values(config?.platforms ?? {}).flatMap((pc) => pc?.generated ?? [])];
   return {
@@ -105,20 +87,22 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
     packageDir: config?.packageDir ?? '.',
     classify(p: string): PathClass {
       if (!isRepoPath(p)) throw new UnsafePathError(p, `${JSON.stringify(p)} is not a repo-relative POSIX path`);
-      if (STATE.some((g) => inClass(p, g))) return 'state';
+      if (isStatePath(p)) return 'state';
       if (roleFiles.has(fold(p))) return roleClass;
-      if (kitFiles.has(fold(p)) || KIT.some((g) => inClass(p, g))) return 'kit';
-      if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClass(p, g))) return 'generated';
+      if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
+      if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
+      if (Object.hasOwn(manifest.files, p) && !isProtectedProjectPath(p)) return 'kit';
       return 'project';
     },
   };
 }
 
-async function diskConfig(root: string): Promise<Config | null> {
+// The config file's text, or null when there is none.
+async function configTextOnDisk(root: string): Promise<string | null> {
   try {
-    return await loadConfig(root);
+    return await readTextSafe(root, CONFIG_PATH);
   } catch (e) {
-    if (e instanceof ConfigError && e.field === '(file)') return null; // no config yet: role 'both'
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' || (e as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
     throw e;
   }
 }
@@ -135,17 +119,54 @@ async function registryGenerated(root: string): Promise<string[]> {
 }
 
 /**
- * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and `dist/registry.json`. `configText`
- * is the virtual config when a plan creates or changes it ('' when the plan removes it); otherwise the config on
- * disk is read. With no config at all the role is `both`.
+ * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and, for a home or both config only,
+ * `dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
+ * creates or changes it ('' when the plan removes it); otherwise the config on disk is read. With no config at all
+ * the role is `both`. A config that doesn't parse throws ConfigError, and a broken registry RegistryError.
  */
 export async function loadOwnership(root: string, configText?: string): Promise<Ownership> {
-  const config = configText === undefined ? await diskConfig(root) : configText === '' ? null : parseConfig(configText);
-  return makeOwnership(config, await loadManifest(root), await registryGenerated(root));
+  const text = configText === undefined ? await configTextOnDisk(root) : configText;
+  const config = text === null || text === '' ? null : parseConfig(text);
+  const registry = config !== null && config.role !== 'consumer' ? await registryGenerated(root) : [];
+  return makeOwnership(config, await loadManifest(root), registry);
+}
+
+// The config text a step leaves, given the text before it (null = no config).
+function configAfter(step: ApplyStep, config: string | null): string | null {
+  switch (step.kind) {
+    case 'create':
+      return step.path === CONFIG_PATH ? step.contents : config;
+    case 'integrate':
+      return step.path === CONFIG_PATH ? (step.after === '' ? null : step.after) : config;
+    case 'delete':
+      return step.path === CONFIG_PATH ? null : config;
+    case 'set-platform-config':
+      return config === null ? null : mergePlatformPatch(config, step.platform, step.patch);
+    default:
+      return config;
+  }
+}
+
+/**
+ * assertAllowed for each step in order, each classified with the config the steps before it leave (the disk's config
+ * first). finalizePlan checks its kept steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
+ */
+export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal): Promise<void> {
+  let config = await configTextOnDisk(root);
+  let own: Ownership | null = null;
+  let ownConfig: string | null = null;
+  for (const step of steps) {
+    if (own === null || config !== ownConfig) {
+      own = await loadOwnership(root, config ?? '');
+      ownConfig = config;
+    }
+    assertAllowed(command, step, own, journal);
+    config = configAfter(step, config);
+  }
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const own = (o: Record<string, unknown>, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
+const getOwn = (o: Record<string, unknown>, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
 // A copy of `o` with key `k` set to `v` (or dropped, for undefined), key order kept. Defined, never assigned, so a
 // parsed own "__proto__" key stays a plain key.
 function withKey(o: Record<string, unknown>, k: string, v: unknown): Record<string, unknown> {
@@ -163,15 +184,15 @@ function withKey(o: Record<string, unknown>, k: string, v: unknown): Record<stri
 export function isIzzyHookEntry(entry: unknown): boolean {
   if (!isObject(entry)) return false;
   const marked = (v: unknown) => typeof v === 'string' && v.includes(IZZY_HOOK_MARKER);
-  const args = own(entry, 'args');
-  return marked(own(entry, 'command')) || (Array.isArray(args) && args.some(marked)) || marked(own(entry, 'commandWindows'));
+  const args = getOwn(entry, 'args');
+  return marked(getOwn(entry, 'command')) || (Array.isArray(args) && args.some(marked)) || marked(getOwn(entry, 'commandWindows'));
 }
 
 // The hook file (Claude Code's and Codex's shape, `{ hooks: { <event>: [{ matcher?, hooks: [handler] }] } }`) without
 // the handlers isIzzyHookEntry matches, and without the matcher groups, event lists and `hooks` object that leaves
 // empty. Anything else is kept as it is.
 function stripIzzyHooks(doc: unknown): { value: unknown; changed: boolean } {
-  const hooks = isObject(doc) ? own(doc, 'hooks') : undefined;
+  const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
   if (!isObject(doc) || !isObject(hooks)) return { value: doc, changed: false };
   let changed = false;
   let events = Object.create(null) as Record<string, unknown>;
@@ -184,7 +205,7 @@ function stripIzzyHooks(doc: unknown): { value: unknown; changed: boolean } {
     const kept: unknown[] = [];
     for (const g of groups) {
       if (isIzzyHookEntry(g)) continue; // a bare handler in the event list
-      const handlers = isObject(g) ? own(g, 'hooks') : undefined;
+      const handlers = isObject(g) ? getOwn(g, 'hooks') : undefined;
       if (!isObject(g) || !Array.isArray(handlers)) {
         kept.push(g);
         continue;
@@ -247,11 +268,19 @@ function jsonOrEmpty(text: string): { value: unknown } | null {
   return text === '' ? { value: {} } : parseJson(text);
 }
 
+// Both sides hold a home pin with the same url, and only the pin's ref, commit and digest differ.
 function differsOnlyInHome(before: string, after: string): boolean {
   const a = parseJson(before);
   const b = parseJson(after);
   if (!a || !b || !isObject(a.value) || !isObject(b.value)) return false;
-  return prettyJson(withKey(a.value, 'home', undefined)) === prettyJson(withKey(b.value, 'home', undefined));
+  const ha = getOwn(a.value, 'home');
+  const hb = getOwn(b.value, 'home');
+  if (!isObject(ha) || !isObject(hb) || typeof getOwn(ha, 'url') !== 'string' || getOwn(ha, 'url') !== getOwn(hb, 'url')) return false;
+  const pinRest = (h: Record<string, unknown>) => withKey(withKey(withKey(h, 'ref', undefined), 'commit', undefined), 'digest', undefined);
+  return (
+    prettyJson(withKey(a.value, 'home', undefined)) === prettyJson(withKey(b.value, 'home', undefined)) &&
+    prettyJson(pinRest(ha)) === prettyJson(pinRest(hb))
+  );
 }
 
 function differsOnlyInIzzyHooks(before: string, after: string): boolean {
@@ -286,7 +315,7 @@ function integrateRefusal(
     case 'sync':
       return step.path === CONFIG_PATH && differsOnlyInHome(step.before, step.after)
         ? null
-        : ['sync-home-only', `sync changes only the home pin in ${CONFIG_PATH}`];
+        : ['sync-home-only', `sync changes only the home pin's ref, commit and digest in ${CONFIG_PATH}`];
     case 'update': {
       const pkg = own.packageDir === '.' ? 'package.json' : `${own.packageDir}/package.json`;
       if (step.path === pkg || DEPENDENCY_MANIFESTS.slice(1).includes(step.path)) return null;
@@ -294,7 +323,7 @@ function integrateRefusal(
       return ['update-integrate', `update edits only ${pkg}, gradle/libs.versions.toml and the izzy-ds entries in ${HOOK_HOSTS.join(' and ')}`];
     }
     case 'migrate':
-      return SCHEMA_BEARING.some((g) => path.posix.matchesGlob(step.path, g))
+      return SCHEMA_BEARING.some((g) => inClassGlob(step.path, g, false))
         ? null
         : ['migrate-schema', `migrate edits only schema-bearing files (${SCHEMA_BEARING.join(', ')})`];
     case 'remove':
@@ -355,6 +384,7 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
       return;
     }
     case 'managed-block': {
+      if (cls !== 'project') refuse(command, step, 'managed-block-class', `managed blocks go only into project files, and this one is ${cls}`);
       if (setup || command === 'update') return;
       if (command === 'sync') {
         if (step.marker === 'izzy-ds' && CODEOWNERS_HOSTS.includes(step.path)) return;

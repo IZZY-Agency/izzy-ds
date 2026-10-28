@@ -1,17 +1,20 @@
 // Plan finalisation: a planner's draft steps checked, in order, against a virtual tree (the disk overlaid with the
 // steps kept so far). A step that would change nothing is dropped, a collision becomes a listed conflict and never
-// an overwrite (spec §9), and every kept step must pass the ownership table. Nothing is written here.
+// an overwrite (spec §9), and the kept steps must pass the ownership table. Nothing is written here.
 import { Buffer } from 'node:buffer';
-import { CONFIG_PATH } from '../../core/config.js';
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { HOME_DIR } from '../../core/layout.js';
-import { isRepoPath, readBytesSafe, sha256 } from '../../core/safe-fs.js';
-import { findPoisonedKey, prettyJson } from '../json.js';
-import { kitVersion } from '../package.js';
+import { RegistryError } from '../../core/registry.js';
+import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
+import { prettyJson } from '../json.js';
+import { cliCommand, kitVersion } from '../package.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { CONSUMER_ROOT_COPIES, assertAllowed, loadOwnership, type Ownership } from './ownership.js';
-import { planDigest } from './plan-file.js';
+import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, loadOwnership, type Ownership } from './ownership.js';
+import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
 
@@ -20,6 +23,9 @@ interface DiskFile {
   digest: string; // sha256 of the bytes
   utf8: boolean; // the text round-trips to the same bytes
 }
+
+const SYMLINK = 'is a symlink; izzy-ds never writes through one';
+const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 function sameJson(a: string, b: string): boolean {
   try {
@@ -34,7 +40,8 @@ const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.k
 /**
  * The plan for `draft`: kept steps, the conflicts, `base` (the sha256, or null, of every path a kept file step
  * touches, at plan time), `createdAt` from the draft and `kitVersion(pkgRoot)`. Throws PlanError('pending') while an
- * interrupted apply is pending, and OwnershipError for a kept step the ownership table refuses.
+ * interrupted apply is pending, PlanError('invalid') for a broken config or registry (with the command that fixes
+ * it) or a plan that fails the plan schema, and OwnershipError for a kept step the ownership table refuses.
  */
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan> {
   const journal = await loadJournal(root);
@@ -46,6 +53,44 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   if (packageDir !== '.' && !isRepoPath(packageDir)) {
     throw new PlanError('invalid', `packageDir ${JSON.stringify(packageDir)} must be "." or a repo-relative POSIX directory`);
   }
+  const cli = () => cliCommand(root, packageDir, pkgRoot);
+
+  // A broken config fails closed, with the way out.
+  let diskConfig: string | null = null;
+  try {
+    diskConfig = await readTextSafe(root, CONFIG_PATH);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+  if (diskConfig !== null) {
+    try {
+      parseConfig(diskConfig);
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      throw new PlanError('invalid', `${CONFIG_PATH}: ${e.message}; fix or delete ${CONFIG_PATH}, then re-run ${await cli()} init`);
+    }
+  }
+
+  let plan: Omit<Plan, 'digest'>;
+  try {
+    plan = await buildPlan(root, draft, version, packageDir, journal);
+  } catch (e) {
+    if (e instanceof RegistryError) throw new PlanError('invalid', `${e.message}; run ${await cli()} build to rewrite it, then plan again`);
+    if (e instanceof ConfigError) throw new PlanError('invalid', `the plan's ${CONFIG_PATH} is not valid: ${e.message}`);
+    throw e;
+  }
+  const problem = planShapeProblem(plan, planBodySchema);
+  if (problem) throw new PlanError('invalid', `the plan is not valid: ${problem}`);
+  return { ...plan, digest: planDigest(plan) };
+}
+
+async function buildPlan(
+  root: string,
+  draft: PlanDraft,
+  version: string,
+  packageDir: string,
+  journal: Awaited<ReturnType<typeof loadJournal>>,
+): Promise<Omit<Plan, 'digest'>> {
   const manifest = await loadManifest(root);
   const command = draft.command;
 
@@ -58,11 +103,25 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
       const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
       file = { text, digest: sha256(bytes), utf8: Buffer.from(text, 'utf8').equals(bytes) };
     } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e;
+      if (!isMissing(e)) throw e;
     }
     disk.set(p, file);
     return file;
+  }
+  // True when the path itself is a symlink (inside the repo, outside it or dangling): writeFileSafe would refuse it.
+  const links = new Map<string, boolean>();
+  async function isSymlink(p: string): Promise<boolean> {
+    if (links.has(p)) return links.get(p)!;
+    const slash = p.lastIndexOf('/');
+    const dir = await resolveInside(root, slash === -1 ? '.' : p.slice(0, slash));
+    let link = false;
+    try {
+      link = (await lstat(path.join(dir, p.slice(slash + 1)))).isSymbolicLink();
+    } catch (e) {
+      if (!isMissing(e)) throw e;
+    }
+    links.set(p, link);
+    return link;
   }
   // What each path holds after the steps kept so far; null = absent
   const virtual = new Map<string, string | null>();
@@ -73,8 +132,8 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
     return v === null ? null : sha256(v);
   }
 
-  // Steps are classified with the virtual tree's config as it stands before each step, so a plan that creates a
-  // consumer config classifies the root copies after it as generated. Rebuilt only when that config changes.
+  // Content decisions classify with the virtual tree's config as it stands before each step (assertPlanAllowed walks
+  // the kept steps the same way). Rebuilt only when that config changes.
   let ownership: Ownership | null = null;
   let ownershipConfig: string | null | undefined;
   async function ownershipNow(): Promise<Ownership> {
@@ -86,7 +145,8 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
     return ownership;
   }
 
-  const kept: { step: ApplyStep; own: Ownership }[] = [];
+  await ownershipNow(); // a broken registry fails every plan, not only plans with steps
+  const kept: ApplyStep[] = [];
   const conflicts: Conflict[] = [];
   const blocksWritten = new Set<string>(); // block keys an earlier kept step of this plan wrote
   const knownFile = (p: string) => (Object.hasOwn(manifest.files, p) ? manifest.files[p] : undefined);
@@ -94,10 +154,15 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 
   for (const step of draft.steps ?? []) {
     const own = await ownershipNow();
-    const keep = () => kept.push({ step, own });
-    const conflict = (path: string, reason: string) => conflicts.push({ path, reason });
+    const keep = () => kept.push(step);
+    const conflict = (p: string, reason: string) => conflicts.push({ path: p, reason });
     if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isRepoPath(step.path)) {
       assertAllowed(command, step, own, journal); // refuses with rule 'repo-path' before anything is read
+    }
+    const target = stepPath(step);
+    if (target !== null && !virtual.has(target) && (await isSymlink(target))) {
+      conflict(target, SYMLINK);
+      continue;
     }
 
     switch (step.kind) {
@@ -113,7 +178,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
           break;
         }
         if (digest === sha256(step.contents)) break; // identical: nothing to do
-        const recorded = knownFile(step.path);
+        const recorded = own.classify(step.path) === 'kit' ? knownFile(step.path) : undefined;
         const rootCopy = own.role === 'consumer' && CONSUMER_ROOT_COPIES.includes(step.path);
         const replaces =
           (recorded !== undefined && digest === recorded.digest) || // a kit file nobody changed since izzy-ds wrote it
@@ -196,11 +261,16 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
       case 'delete': {
         const text = await current(step.path);
         if (text === null) break; // already gone
+        const cls = own.classify(step.path);
+        if (cls === 'kit' && knownFile(step.path)?.digest !== step.digest) {
+          conflict(step.path, 'modified locally'); // not the file izzy-ds recorded writing
+          break;
+        }
         if ((await currentDigest(step.path)) !== step.digest) {
           conflict(step.path, 'modified since izzy-ds wrote it');
           break;
         }
-        if (own.classify(step.path) === 'project' && text.trim() !== '') {
+        if (cls === 'project' && text.trim() !== '') {
           conflict(step.path, "holds content izzy-ds didn't write; kept");
           break;
         }
@@ -211,15 +281,15 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
     }
   }
 
-  for (const { step, own } of kept) assertAllowed(command, step, own, journal);
+  await assertPlanAllowed(root, command, kept, journal);
 
   const base = new Map<string, string | null>();
-  for (const { step } of kept) {
+  for (const step of kept) {
     const p = stepPath(step);
     if (p !== null && !base.has(p)) base.set(p, (await onDisk(p))?.digest ?? null);
   }
 
-  const plan: Omit<Plan, 'digest'> = {
+  return {
     version: 1,
     command,
     phase: draft.phase,
@@ -227,15 +297,11 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
     createdAt: draft.createdAt,
     packageManager: draft.packageManager ?? null,
     packageDir,
-    steps: kept.map((k) => k.step),
+    steps: kept,
     conflicts: [...(draft.conflicts ?? []), ...conflicts],
     hooks: draft.hooks ?? [],
     notes: draft.notes ?? [],
     next: draft.next ?? [],
     base: Object.fromEntries(base), // defines each key, so a path named __proto__ can't become a prototype
   };
-  // readPlan refuses these keys, so a plan holding one could never be applied
-  const poisoned = findPoisonedKey(plan);
-  if (poisoned) throw new PlanError('invalid', `the plan has a forbidden key at ${poisoned}`);
-  return { ...plan, digest: planDigest(plan) };
 }

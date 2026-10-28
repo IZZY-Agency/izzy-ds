@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../src/core/safe-fs.js';
 import { prettyJson } from '../../src/lifecycle/json.js';
-import { JOURNAL_PATH, loadJournal, saveJournal, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, backupPath, loadJournal, saveJournal, stagingDir, type Journal, type JournalEntry } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from '../../src/lifecycle/plan/manifest.js';
 import {
   DEPENDENCY_MANIFESTS,
@@ -12,6 +12,7 @@ import {
   SCHEMA_BEARING,
   applyReversal,
   assertAllowed,
+  assertPlanAllowed,
   isIzzyHookEntry,
   loadOwnership,
   type Ownership,
@@ -28,6 +29,7 @@ const consumerText = (over: Record<string, unknown> = {}) => configText({ role: 
 const bothText = (over: Record<string, unknown> = {}) => configText({ role: 'both', ...over });
 const EMPTY_JOURNAL: Journal = { version: 1, entries: [], pending: null };
 const DIGEST = 'sha256:' + 'c'.repeat(64);
+const PENDING_ID = 'sha256:' + 'e'.repeat(64);
 
 function entry(over: Partial<JournalEntry> = {}): JournalEntry {
   return {
@@ -219,7 +221,7 @@ describe('journal and manifest files', () => {
           created: [{ path: 'CLAUDE.md', digest: DIGEST }],
         }),
       ],
-      pending: { id: 'sha256:' + 'e'.repeat(64), startedAt: '2026-10-26', done: [0, 1], backups: { 'AGENTS.md': '.izzy-ds/staging/x/AGENTS.md', 'CLAUDE.md': null } },
+      pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [0, 1], backups: { 'AGENTS.md': `.izzy-ds/staging/${'e'.repeat(64)}/AGENTS.md`, 'CLAUDE.md': null } },
     };
     await saveJournal(root, journal);
     expect(await loadJournal(root)).toEqual(journal);
@@ -491,5 +493,199 @@ describe('applyReversal', () => {
     expect(applyReversal(before, hookStrip)).toBe(settings({ PostToolUse: [{ matcher: 'Edit|Write', hooks: [IMPECCABLE_ENTRY] }] }));
     expect(JSON.parse(applyReversal(settings({ PostToolUse: [{ matcher: 'Edit|Write', hooks: [IZZY_ENTRY] }] }), hookStrip)!)).toEqual({});
     expect(applyReversal(before, { kind: 'json-hook-strip', marker: '' })).toBeNull();
+  });
+});
+
+describe('fix round 1: a planted journal never steers rollback (C1, M6)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const HEX = 'e'.repeat(64);
+  async function refused(journal: unknown): Promise<PlanError> {
+    await writeFileSafe(root, JOURNAL_PATH, prettyJson(journal));
+    const err = await loadJournal(root).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('invalid');
+    return err as PlanError;
+  }
+
+  it('builds staging paths from the hex part of the plan digest only', () => {
+    expect(stagingDir(PENDING_ID)).toBe(`.izzy-ds/staging/${HEX}`);
+    expect(backupPath(PENDING_ID, 'src/app.tsx')).toBe(`.izzy-ds/staging/${HEX}/src/app.tsx`);
+    expect(() => stagingDir('x')).toThrow();
+    expect(() => backupPath(PENDING_ID, '../x')).toThrow();
+  });
+
+  it('refuses the poisoned journal: rollback aimed at .git/config and at project files', async () => {
+    // Test input reconstructed from the review finding: a committed journal whose pending transaction "restores"
+    // .git/config from a planted file and deletes a project file (null backup = "was absent").
+    await refused({
+      version: 1,
+      entries: [],
+      pending: { id: 'planted', startedAt: '2026-10-26', done: [], backups: { '.git/config': 'planted/config', 'src/app.tsx': null } },
+    });
+    // each part alone is refused too
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { '.git/config': backupPath(PENDING_ID, '.git/config') } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { '.GIT/hooks/pre-commit': null } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { 'src/app.tsx': 'planted/app.tsx' } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { 'src/app.tsx': `.izzy-ds/staging/${'f'.repeat(64)}/src/app.tsx` } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { 'src/app.tsx': `.izzy-ds/staging/${PENDING_ID}/src/app.tsx` } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { [JOURNAL_PATH]: null } } });
+    await refused({ version: 1, entries: [], pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [], backups: { 'node_modules/izzy-ds/dist/cli/index.js': null } } });
+  });
+
+  it('requires sha256 ids and digests', async () => {
+    await refused({ version: 1, entries: [entry({ id: 'x' })], pending: null });
+    await refused({ version: 1, entries: [entry({ created: [{ path: 'CLAUDE.md', digest: 'x' }] })], pending: null });
+    await refused({ version: 1, entries: [entry({ deleted: [{ path: 'CLAUDE.md', digest: 'sha256:' + 'A'.repeat(64) }] })], pending: null });
+  });
+
+  it('loads a well-formed pending transaction', async () => {
+    const journal: Journal = {
+      version: 1,
+      entries: [],
+      pending: { id: PENDING_ID, startedAt: '2026-10-26', done: [0], backups: { 'AGENTS.md': backupPath(PENDING_ID, 'AGENTS.md'), 'CLAUDE.md': null } },
+    };
+    await saveJournal(root, journal);
+    expect(await loadJournal(root)).toEqual(journal);
+  });
+
+  it('classifies any .git or node_modules segment as state, and refuses a kit create under .git/hooks/', async () => {
+    const own = await loadOwnership(root);
+    for (const p of ['.git/config', '.git/hooks/pre-commit', 'sub/.GIT/x', 'node_modules/x/y', 'web/Node_Modules/izzy-ds/package.json']) {
+      expect(own.classify(p), p).toBe('state');
+    }
+    expect(own.classify('src/.gitkeep')).toBe('project');
+    expectRefused('init', { kind: 'create', path: '.git/hooks/pre-commit', contents: '#!/bin/sh\n', owner: 'kit' }, own, EMPTY_JOURNAL, 'state');
+    expectRefused('update', { kind: 'delete', path: 'node_modules/izzy-ds/package.json', digest: DIGEST, description: 'd' }, own, EMPTY_JOURNAL, 'state');
+  });
+});
+
+describe('fix round 1: the manifest never relabels generated or protected project paths (I1, M2)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+
+  it('ignores manifest keys on generated and protected project paths', async () => {
+    // Six manifest keys a planted manifest could use to turn project or generated files into kit files (test inputs).
+    const keys = ['.izzy-ds/config.json', 'package.json', 'AGENTS.md', 'tokens/color.json', 'specs/components/button.md', 'dist/tokens.css'];
+    const more = ['CLAUDE.md', '.gitignore', 'PRODUCT.md', '.izzy-ds/baseline.json', '.github/CODEOWNERS', '.claude/settings.json', '.codex/hooks.json', 'web/package.json', 'gradle/libs.versions.toml'];
+    const files = Object.fromEntries([...keys, ...more, 'src/theme/izzy-kit.css'].map((k) => [k, { digest: DIGEST, source: null }]));
+    await saveManifest(root, { version: 1, kit: '0.0.0', files, blocks: {} });
+    const own = await loadOwnership(root);
+    expect(own.classify('dist/tokens.css')).toBe('generated');
+    for (const k of [...keys.slice(0, 5), ...more]) expect(own.classify(k), k).toBe('project');
+    expect(own.classify('src/theme/izzy-kit.css')).toBe('kit');
+    expectRefused('update', { kind: 'delete', path: 'AGENTS.md', digest: DIGEST, description: 'd' }, own, EMPTY_JOURNAL, 'project-delete');
+    expectRefused('update', { kind: 'delete', path: 'package.json', digest: DIGEST, description: 'd' }, own, EMPTY_JOURNAL, 'project-delete');
+  });
+
+  it('refuses manifest keys at state paths or under .git', async () => {
+    for (const m of [
+      { version: 1, kit: '0.0.0', files: { [JOURNAL_PATH]: { digest: DIGEST, source: null } }, blocks: {} },
+      { version: 1, kit: '0.0.0', files: { '.git/hooks/pre-commit': { digest: DIGEST, source: null } }, blocks: {} },
+      { version: 1, kit: '0.0.0', files: { '.izzy-ds/staging/x/AGENTS.md': { digest: DIGEST, source: null } }, blocks: {} },
+      { version: 1, kit: '0.0.0', files: {}, blocks: { '.git/info/exclude#izzy-ds': DIGEST } },
+    ]) {
+      await writeFileSafe(root, MANIFEST_PATH, prettyJson(m));
+      await expect(loadManifest(root)).rejects.toMatchObject({ code: 'invalid' });
+    }
+  });
+
+  it('grants the kit class only on an exact-case match', async () => {
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { 'src/theme/izzy-kit.css': { digest: DIGEST, source: null } }, blocks: {} });
+    const own = await loadOwnership(root);
+    for (const p of ['.CLAUDE/skills/izzy-ds/SKILL.md', '.github/workflows/IZZY-DS.yml', 'SRC/theme/izzy-kit.css']) expect(own.classify(p), p).toBe('project');
+    expectRefused('update', { kind: 'delete', path: '.Claude/skills/izzy-ds/SKILL.md', digest: DIGEST, description: 'd' }, own, EMPTY_JOURNAL, 'project-delete');
+    expect(() => assertAllowed('update', { kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: DIGEST, description: 'd' }, own, EMPTY_JOURNAL)).not.toThrow();
+    // permissions match exactly too
+    expectRefused('migrate', { kind: 'integrate', path: 'specs/components/button.MD', before: 'a', after: 'b', description: 'd' }, own, EMPTY_JOURNAL, 'migrate-schema');
+    expectRefused('migrate', { kind: 'integrate', path: '.IZZY-DS/config.json', before: 'a', after: 'b', description: 'd' }, own, EMPTY_JOURNAL, 'migrate-schema');
+  });
+
+  it('reads dist/registry.json only for a home or both config', async () => {
+    await writeRepoFile(root, 'dist/registry.json', '{ a foreign file, not a registry');
+    const none = await loadOwnership(root); // a new project: no config
+    expect(none.classify('dist/registry.json')).toBe('generated');
+    await expect(loadOwnership(root, consumerText())).resolves.toBeDefined();
+    await expect(loadOwnership(root, bothText())).rejects.toThrow(/dist\/registry\.json/);
+    await writeRepoFile(root, 'dist/registry.json', JSON.stringify({ version: 1, prefix: 'izzy', tokens: [], generated: { web: ['src/styles/tokens.css'], ios: [], android: [] } }));
+    expect((await loadOwnership(root)).classify('src/styles/tokens.css')).toBe('project');
+    expect((await loadOwnership(root, bothText())).classify('src/styles/tokens.css')).toBe('generated');
+  });
+});
+
+describe('fix round 1: managed blocks, sync pins and the plan walk (I2, M3, I3)', () => {
+  let root = '';
+  let both: Ownership;
+  let consumer: Ownership;
+  beforeEach(async () => {
+    root = await makeRepo({});
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: DIGEST, source: 'skills/izzy-ds/SKILL.md' } }, blocks: {} });
+    both = await loadOwnership(root, bothText());
+    consumer = await loadOwnership(root, consumerText());
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+
+  it('allows managed blocks only in project files', () => {
+    for (const command of ['init', 'update'] as const) {
+      expectRefused(command, { kind: 'managed-block', path: 'dist/notes.md', marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'managed-block-class');
+      expectRefused(command, { kind: 'managed-block', path: '.claude/skills/izzy-ds/SKILL.md', marker: 'izzy-ds', block: 'x' }, both, EMPTY_JOURNAL, 'managed-block-class');
+    }
+    expectRefused('init', { kind: 'managed-block', path: 'DESIGN.md', marker: 'izzy-ds', block: 'x' }, consumer, EMPTY_JOURNAL, 'managed-block-class');
+    expectRefused('remove', { kind: 'managed-block', path: '.izzy-ds/home/AGENTS.md', marker: 'izzy-ds', block: '' }, consumer, EMPTY_JOURNAL, 'managed-block-class');
+  });
+
+  it('lets sync change only ref, commit and digest of an existing home pin', () => {
+    const before = consumerText();
+    const step = (after: string): ApplyStep => ({ kind: 'integrate', path: CONFIG_PATH, before, after, description: 'pin' });
+    expect(() => assertAllowed('sync', step(consumerText({ home: { ...HOME_PIN, ref: 'izzy-ds-home@0.2.0', commit: 'f'.repeat(40), digest: DIGEST } })), consumer, EMPTY_JOURNAL)).not.toThrow();
+    expectRefused('sync', step(consumerText({ home: { ...HOME_PIN, url: 'https://example.com/other-home.git' } })), consumer, EMPTY_JOURNAL, 'sync-home-only');
+    const noHome = JSON.stringify({ ...JSON.parse(before), home: undefined }, null, 2) + '\n';
+    expectRefused('sync', { kind: 'integrate', path: CONFIG_PATH, before: noHome, after: before, description: 'pin' }, consumer, EMPTY_JOURNAL, 'sync-home-only');
+    expectRefused('sync', { kind: 'integrate', path: CONFIG_PATH, before, after: noHome, description: 'pin' }, consumer, EMPTY_JOURNAL, 'sync-home-only');
+  });
+
+  it('assertPlanAllowed classifies each step with the config the steps before it leave', async () => {
+    const consumerInit: ApplyStep[] = [
+      { kind: 'create', path: CONFIG_PATH, contents: consumerText(), owner: 'project' },
+      { kind: 'create', path: 'DESIGN.md', contents: '# Home design\n', owner: 'generated' },
+    ];
+    await expect(assertPlanAllowed(root, 'init', consumerInit, EMPTY_JOURNAL)).resolves.toBeUndefined();
+    await expect(assertPlanAllowed(root, 'init', consumerInit.slice(1), EMPTY_JOURNAL)).rejects.toMatchObject({ name: 'OwnershipError', rule: 'build-only' });
+    // a set-platform-config that adds a generated glob makes a later project create there an owner mismatch
+    const web: ApplyStep[] = [
+      { kind: 'create', path: CONFIG_PATH, contents: bothText({ outputs: ['web'], platforms: { web: { level: 'strict' } } }), owner: 'project' },
+      { kind: 'set-platform-config', platform: 'web', patch: { generated: ['src/gen/**'] } },
+      { kind: 'create', path: 'src/gen/tokens.ts', contents: 'x', owner: 'project' },
+    ];
+    await expect(assertPlanAllowed(root, 'init', web.slice(0, 1).concat(web.slice(2)), EMPTY_JOURNAL)).resolves.toBeUndefined();
+    await expect(assertPlanAllowed(root, 'init', web, EMPTY_JOURNAL)).rejects.toMatchObject({ rule: 'owner-mismatch' });
+    // a later integrate that turns the repo into a consumer makes DESIGN.md generated
+    await writeRepoFile(root, CONFIG_PATH, bothText());
+    await expect(
+      assertPlanAllowed(root, 'init', [{ kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' }], EMPTY_JOURNAL),
+    ).rejects.toMatchObject({ rule: 'build-only' });
+    await expect(
+      assertPlanAllowed(
+        root,
+        'init',
+        [
+          { kind: 'integrate', path: CONFIG_PATH, before: bothText(), after: consumerText(), description: 'become a consumer' },
+          { kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' },
+        ],
+        EMPTY_JOURNAL,
+      ),
+    ).resolves.toBeUndefined();
   });
 });

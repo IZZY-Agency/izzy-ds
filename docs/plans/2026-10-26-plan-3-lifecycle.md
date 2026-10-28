@@ -21,7 +21,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds three entries there, one line each with its reason:
-    - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<digest>/` directory after `resolveInside` (passed as `.izzy-ds/staging/<digest>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
+    - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `mkdir` with mode `0700` and `chmod 0600` (Task 17).
   - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`.
@@ -255,8 +255,8 @@ git commit -m "feat(lifecycle): add plan model, managed blocks and plan diff"
 ### Task 2: Ownership classes, kit manifest, journal and plan finalisation
 
 **Files:**
-- Create: `src/lifecycle/package.ts`, `src/lifecycle/plan/manifest.ts`, `src/lifecycle/plan/journal.ts`, `src/lifecycle/plan/ownership.ts`, `src/lifecycle/plan/finalize.ts`
-- Test: `test/lifecycle/package.test.ts`, `test/lifecycle/ownership.test.ts`, `test/lifecycle/finalize.test.ts`
+- Create: `src/lifecycle/package.ts`, `src/lifecycle/user-dir.ts`, `src/lifecycle/plan/paths.ts`, `src/lifecycle/plan/manifest.ts`, `src/lifecycle/plan/journal.ts`, `src/lifecycle/plan/ownership.ts`, `src/lifecycle/plan/finalize.ts`
+- Test: `test/lifecycle/package.test.ts`, `test/lifecycle/user-dir.test.ts`, `test/lifecycle/ownership.test.ts`, `test/lifecycle/finalize.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1; `loadConfig` (Plan 0 Task 4); `loadRegistry` (Plan 0 Task 7); `packageRoot` (Plan 0 `src/core/package-root.ts`); `isRepoPath` (Plan 0 `safe-fs.ts`).
@@ -295,16 +295,36 @@ export interface PendingTransaction { id: string; startedAt: string; done: numbe
 export interface Journal { version: 1; entries: JournalEntry[]; pending: PendingTransaction | null }
 export async function loadJournal(root: string): Promise<Journal>;   // absent → { version: 1, entries: [], pending: null }
 export async function saveJournal(root: string, j: Journal): Promise<void>;
+// ids, created and deleted digests are sha256:<64 hex>; a backup key is never a state path; a backup value is null or backupPath(pending.id, key)
+export function stagingDir(planId: string): string;               // '.izzy-ds/staging/<hex>': the plan digest's hex part only, no ':' (Windows)
+export function backupPath(planId: string, path: string): string;  // '<stagingDir(planId)>/<path>'
+
+// user-dir.ts (src/lifecycle/)
+export function userStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+  // $XDG_CONFIG_HOME/izzy-ds when absolute (every OS), else %APPDATA%\izzy-ds on Windows, else $HOME/.config/izzy-ds; throws when none is usable
+export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+  // <userStateDir>/pending.json: Task 3's per-user record of pending transactions, beside Task 17's trust.json
 
 // ownership.ts
 export type PathClass = Owner | 'state' | 'build-only';
-export interface Ownership { classify(path: string): PathClass }
+export interface Ownership {
+  classify(path: string): PathClass;
+  readonly role: Config['role'];   // 'both' when there is no config
+  readonly packageDir: string;     // config.packageDir; '.' when there is no config
+}
 export async function loadOwnership(root: string, configText?: string): Promise<Ownership>;   // configText: the virtual config, when the plan creates or changes it
 export class OwnershipError extends Error {
   readonly path: string; readonly command: LifecycleCommand; readonly rule: string;
   constructor(path: string, command: LifecycleCommand, rule: string, message: string);
 }
 export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal): void;
+export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal): Promise<void>;
+  // assertAllowed for each step in order, each classified with the config the steps before it leave (the disk's config first).
+  // finalizePlan checks its kept steps with it, and applyPlan (Task 3) calls it too, so the two never drift
+export function applyReversal(text: string, r: Reversal): string | null;
+  // a journal edit's reversal applied to text, keeping indent, line endings and final newline; null when it no longer applies.
+  // json-hook-strip requires marker === IZZY_HOOK_MARKER. Task 16 imports it to plan reversals
+export const CONSUMER_ROOT_COPIES: readonly string[];   // ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json']
 export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's hook entry path (Task 5)
 export function isIzzyHookEntry(entry: unknown): boolean;
   // true for a hook entry whose `command`, any `args` element or `commandWindows` contains IZZY_HOOK_MARKER.
@@ -317,14 +337,15 @@ export const SCHEMA_BEARING: readonly string[];         // ['.izzy-ds/config.jso
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
 ```
 
-- **Classification** (spec §9.3). Paths are checked in this order with `path.posix.matchesGlob`:
-  1. `state`: `.izzy-ds/plan.json`, `.izzy-ds/plan.diff`, `.izzy-ds/journal.json`, `.izzy-ds/manifest.json`, `.izzy-ds/staging/**`, `**/.izzy-ds/cache/**`, `.izzy-ds/adoption/**` and `.izzy-ds/adoption-report.md`.
+- **Classification** (spec §9.3). Paths are checked in this order. Letter case is ignored only where a match tightens (state, build-only, the role files, generated), because the default macOS and Windows file systems ignore it; the kit class grants writes, so it needs an exact-case match. A `<literal>/**` or `**/<literal>/**` glob covers the whole folder, dot entries included, and the folder's own path (Plan 0's `expandRepoGlobs` reads a folder exclude the same way; `matchesGlob`'s `**` skips dot entries). Exact-case matches don't use `matchesGlob`, which on macOS ignores case in wildcard segments:
+  1. `state`: `.izzy-ds/plan.json`, `.izzy-ds/plan.diff`, `.izzy-ds/journal.json`, `.izzy-ds/manifest.json`, `.izzy-ds/staging/**`, `**/.izzy-ds/cache/**`, `.izzy-ds/adoption/**` and `.izzy-ds/adoption-report.md`, and any path with a `.git` or `node_modules` segment. So every step kind is refused there, including a kit create under `.git/hooks/`.
   2. Depending on `config.role`. `finalizePlan` builds the ownership from the virtual tree's config, so a plan that creates a consumer config classifies the root copies as generated. With no config at all, the role is treated as `both`:
      - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are `generated`. They are the home's root copies, and only `sync` writes them.
      - In home or both, `DESIGN.md` and `.impeccable/design.json` are `build-only`. Only `izzy-ds build` writes them (Plan 1), because they mix generated parts with the project-owned DESIGN.md prose and the impeccable-owned sidecar `components` and `narrative`.
-  3. `kit`: every path in `manifest.files`, plus `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`.
-  4. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path when `dist/registry.json` exists.
-  5. `project`: everything else. A managed block follows the block rule below, not its host file's class.
+  3. `kit`: `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`.
+  4. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`; with such a config a broken registry is a plan error naming `<cliCommand> build`.
+  5. `kit`: every exact `manifest.files` key, after the generated class so the manifest never overrides it, and never a protected project file: `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. `loadManifest` refuses keys at state paths.
+  6. `project`: everything else.
   - For a `create`, the class is the step's declared `owner`, so an adapter's new kit file at an unlisted path, such as Plan 4's states route, counts as kit. If the path already classifies as `state`, `build-only`, `generated` or `kit` and that differs from the declared owner, the step is refused.
 - **The mutation table, as rules** (spec §9.3). Any step on a `state` or `build-only` path is refused for every command.
 
@@ -333,15 +354,15 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 | `create` on a project path | `init`, `adopt` |
 | `create` on a generated path | `init`, `adopt`; `sync` only under `.izzy-ds/home/` and for a consumer's three root copies |
 | `create` on a kit path | `init`, `adopt`, `update` |
-| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, or that edit's `reverse` applied to `before` |
+| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, or that edit's `reverse` applied to `before` |
 | `set-platform-config` | `init`, `adopt` |
-| `managed-block` | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
+| `managed-block` (only when the host classifies as `project`, rule `managed-block-class`) | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
 | `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16) |
 | `run` | `init`, `adopt`, `update`, `remove`; `migrate` only `['izzy-ds','build']` |
 
-- **Finalisation.** Steps are checked in order against a virtual tree: the disk, overlaid with the steps kept so far. A step on a file that an earlier step creates sees the planned content. The first matching rule wins:
+- **Finalisation.** Steps are checked in order against a virtual tree: the disk, overlaid with the steps kept so far. A step on a file that an earlier step creates sees the planned content. A step whose target is itself a symlink (inside the repo, outside it or dangling) is the conflict `is a symlink; izzy-ds never writes through one`, and nothing is read through it. Otherwise the first matching rule wins:
   - `create`: if the path is absent, keep it. If the file is identical, drop the step.
-    - If the file is kit-owned and its current digest equals `manifest.files[path].digest`, keep it as a replacement.
+    - If the file classifies as `kit` and its current digest equals `manifest.files[path].digest`, keep it as a replacement.
     - If the file is under `.izzy-ds/home/**` and the command is `sync`, keep it.
     - If the file is a consumer root copy, the command is `sync`, and its content equals `.izzy-ds/home/<path>` on disk (the previous sync, not the virtual tree), keep it.
     - If the file is in `manifest.files` and its current digest differs from `manifest.files[path].digest`, it is the conflict `modified locally`.
@@ -349,8 +370,9 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   - `set-platform-config`: `mergePlatformPatch` on the virtual `.izzy-ds/config.json`. An unconfigured platform is a conflict. An unchanged result drops the step.
   - `integrate`: if the current content isn't `before`, it is a conflict: `changed since it was computed`. If `before === after`, drop the step.
   - `managed-block`: markers that throw `BlockError` are a conflict. An existing block whose digest differs from a known `manifest.blocks[key]` is a conflict: `edited by hand`. An unchanged block is dropped.
-  - `delete`: if the file is absent, drop the step. If its digest differs, it is a conflict: `modified since izzy-ds wrote it`. A `delete` of a project path is kept only when its virtual content is empty apart from whitespace; otherwise it is the conflict `holds content izzy-ds didn't write; kept`.
-- Every kept step then goes through `assertAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches. `createdAt` is copied from the draft, and `kitVersion` is `kitVersion(pkgRoot)`.
+  - `delete`: if the file is absent, drop the step. A kit `delete` whose `digest` isn't `manifest.files[path].digest` (or that the manifest doesn't list) is the conflict `modified locally`. If the file's digest differs from the step's, it is a conflict: `modified since izzy-ds wrote it`. A `delete` of a project path is kept only when its virtual content is empty apart from whitespace; otherwise it is the conflict `holds content izzy-ds didn't write; kept`.
+- The kept steps then go through `assertPlanAllowed`. `base` records the sha256 (or `null`) of every path a kept file step touches. `createdAt` is copied from the draft, and `kitVersion` is `kitVersion(pkgRoot)`. The plan, without its digest, must pass `planBodySchema` (exported from `plan-file.ts` with `planSchema` and `planShapeProblem`) before the digest is computed, so `finalizePlan` never returns a plan `readPlan` would refuse.
+- A config on disk that doesn't parse fails closed: `PlanError('invalid')` naming `.izzy-ds/config.json`, the field, and ``fix or delete .izzy-ds/config.json, then re-run <cliCommand> init``. Planning commands exit 2 with it.
 - If `journal.pending` is set, `finalizePlan` throws `PlanError('pending')`: ``an interrupted apply is pending; run `izzy-ds apply` to finish it or `izzy-ds apply --rollback` ``.
 
 - [ ] **Step 1: Write the failing tests**
@@ -383,6 +405,20 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 - In a consumer whose root `DESIGN.md` was hand-written, a `sync` `create` of it becomes the `in the way` conflict. When the file equals `.izzy-ds/home/DESIGN.md`, the step is kept.
 - A pending journal transaction makes it throw `PlanError` code `'pending'`.
 
+Fix round 1 (rulings C1, I1–I3, M1–M6), across `ownership.test.ts`, `finalize.test.ts` and `user-dir.test.ts`:
+- `loadJournal` refuses the poisoned journal, whose pending rollback targets `.git/config` and a project file. It also refuses each part alone: a state backup key, a value other than `backupPath(id, key)`, a value with `sha256:` in the path, and ids or digests that aren't `sha256:<64 hex>`.
+- `.git` and `node_modules` segments classify as `state`, so a kit create under `.git/hooks/` is refused.
+- Manifest keys are ignored on generated and protected project paths, and refused at state paths or under `.git`. The kit class and the `migrate` permission match only in exact case.
+- `dist/registry.json` is read only for a home or both config.
+- Managed blocks are refused outside project files (`managed-block-class`).
+- `sync` keeps `home.url`.
+- `assertPlanAllowed` classifies each step with the config the earlier steps leave.
+- A kit delete off the manifest digest is the conflict `modified locally`.
+- The plan schema runs before hashing.
+- Symlinked targets are conflicts.
+- A broken config and a broken registry each give a plan error naming the fixing command.
+- `userStateDir` and `pendingRecordPath` follow the trust-file rules.
+
 - [ ] **Step 2: Run them to verify they fail**
 
 Run: `npx vitest run test/lifecycle/package.test.ts test/lifecycle/ownership.test.ts test/lifecycle/finalize.test.ts`
@@ -410,7 +446,7 @@ git commit -m "feat(lifecycle): enforce ownership classes and finalise plans"
 - Test: `test/lifecycle/apply.test.ts`, `test/lifecycle/run.test.ts`, `test/repo/ci-matrix.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 1–2 (including `kitVersion` and `finalizePlan`); `Compat`, `loadCompat`, `adapters`, `parseConfig`, `PackageManager` (Plan 0); `writeFileSafe`, `removeFileSafe`, `resolveInside` (Plan 0 Task 5); `packageRoot` (Plan 0 `src/core/package-root.ts`).
+- Consumes: Tasks 1–2 (including `kitVersion`, `finalizePlan`, `assertPlanAllowed`, `stagingDir`, `backupPath` and `pendingRecordPath`); `Compat`, `loadCompat`, `adapters`, `parseConfig`, `PackageManager` (Plan 0); `writeFileSafe`, `removeFileSafe`, `resolveInside` (Plan 0 Task 5); `packageRoot` (Plan 0 `src/core/package-root.ts`).
 - Produces (Plans 4–6 import `PM_COMMANDS` and `PmCommands` from `src/lifecycle/plan/run.ts`):
 
 ```ts
@@ -466,6 +502,10 @@ export async function rollbackPending(root: string): Promise<string[]>;         
   2. Parse the result with Plan 0 `parseConfig`.
   3. Validate `platforms.<p>.options` with the `optionsSchema` of `p`'s adapter in Plan 0's `adapters` array. A missing adapter or an invalid option throws `ApplyError` naming the field.
   4. Journal it like any edit to the file: `{ path: '.izzy-ds/config.json', before, after }`.
+- **A pending transaction found only in repo content is never trusted** (fix-round ruling C1 on Task 2). A committed or planted `.izzy-ds/journal.json` must not be able to steer a rollback.
+  - `beginTransaction` also records the transaction (`id`, `startedAt`, `backups`) per user, in Task 2's `pendingRecordPath()`, which sits beside Task 17's trust file and is keyed by `realpath(root)`. Success and rollback remove that record. The file lives outside the repo, so it follows Task 17's store pattern: the directory is created with mode `0700` and the file is written with `writeFileSafe(dir, 'pending.json', …)`. The `WRITE_ALLOWLIST` line for `apply.ts` names this too.
+  - A journal `pending` with no matching per-user record (same repo realpath and plan id) is reported, never rolled back or resumed. `applyPlan` and `rollbackPending` throw `PlanError('pending')`, which says that the transaction wasn't started on this machine, names `.izzy-ds/journal.json`, and changes nothing.
+  - Backups go only to Task 2's `backupPath(plan.digest, path)`. `loadJournal` refuses any other backup value, any backup key that classifies as `state`, and ids or digests that aren't `sha256:<64 hex>`.
 - **`createRunner(pkgRoot)`** spawns through `cross-spawn` with no `shell` option, inheriting stdout and piping stderr. It runs `izzy-ds` as `process.execPath <pkgRoot>/dist/cli/index.js …`, never through PATH or npx. `defaultRunner` is `createRunner()`, so `pkgRoot` is Plan 0's `packageRoot()`. Paths are converted with `path.join` for the OS at spawn time only, and everything stored stays POSIX.
 - **This repo's CI on Windows.** The `node` job in `.github/workflows/ci.yml` gets `runs-on: ${{ matrix.os }}` and `strategy.matrix.include` of `{ os: ubuntu-latest, test: 'npm test' }` and `{ os: windows-latest, test: 'npx vitest run test/core test/lifecycle test/cli' }`. Its test step runs `${{ matrix.test }}`; typecheck and build run on both. The Windows leg does run `test/core`, so Plan 0's symlink tests in `test/core/safe-fs.test.ts`, and any other plan's symlink test there, are skipped on it with `it.skipIf(process.platform === 'win32')`. Plan 3's own tests follow the same rule (after Step 4). Plans 4 and 5's POSIX-signal tests sit under `test/adapters`, which the Windows leg doesn't run.
 
@@ -517,6 +557,7 @@ export async function rollbackPending(root: string): Promise<string[]>;         
   - `ran` lists the commands that ran
 - `resumes after a crash` (Review Focus 1). Call `beginTransaction`, `applyStepAt(0)` and `applyStepAt(1)` without recording any step as done, which simulates a kill between the writes and the journal save. After `applyPlan`, `AGENTS.md` holds exactly one `izzy-ds:begin izzy-ds` line, and the journal has one entry. The same holds for a plan with a `create` of `.izzy-ds/config.json` followed by an `integrate` on it, killed after the create.
 - `rollbackPending` restores the backups and clears `pending`.
+- A journal `pending` with no per-user record (a committed journal; `XDG_CONFIG_HOME` points at an empty temp dir) is reported and not rolled back: `applyPlan` and `rollbackPending` throw `PlanError('pending')`, and `readTree` is unchanged. Every test that crashes and resumes sets `XDG_CONFIG_HOME` to a temp dir, so the per-user record never touches the real profile.
 - A `set-platform-config` for `web`, with `stubAdapter('web')` registered, merges into config.json and is journaled. Options `{ "x": 1 }`, which the stub's strict schema rejects, throw `ApplyError` naming `platforms.web.options`, and config.json is unchanged.
 - `defaultRunner` runs `['npx','--version']` with exit code 0. `createRunner(pkgRoot)` runs `['izzy-ds','build']` with exit code 0, where `pkgRoot` is a temp package root whose `dist/cli/index.js` is a test-input script that checks `process.argv` ends with `build` and exits 0. This test runs on the `windows-latest` CI leg too, where `npx` resolves to `npx.cmd`.
 - `applyCommand` with `fakeIO` prints the `next` lines and returns 0. It returns 2 for a stale plan, and 0 with `--rollback`.
@@ -533,9 +574,9 @@ Expected: FAIL.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
    - If a journal entry has `id === plan.digest`, return `'already-applied'`.
    - If a pending transaction has a different id, throw `PlanError('pending')`.
-2. Re-run `assertAllowed` and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
+2. Re-run Task 2's `assertPlanAllowed(root, plan.command, plan.steps, journal)` (the same per-step walk `finalizePlan` uses, never a second one, so the two can't drift) and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
 3. Check `base`. Without a pending transaction, every current digest must equal `base`, else throw `PlanError('stale')`. When resuming, a path that differs from `base` must equal the result of one of the steps on that path (a path two steps touch may hold the first one's result).
-4. `beginTransaction` copies every touched existing file to `STAGING_DIR/<digest>/` with `writeFileSafe`, and records each copy (or `null` for an absent file) in `pending.backups`. Restores use `writeFileSafe` and removals `removeFileSafe`; only removing the `STAGING_DIR/<digest>/` directory itself uses `fs.rm`, after `resolveInside` (the `WRITE_ALLOWLIST` line).
+4. `beginTransaction` copies every touched existing file to `backupPath(plan.digest, path)` (under `stagingDir(plan.digest)`, Task 2) with `writeFileSafe`, records each copy (or `null` for an absent file) in `pending.backups`, and writes the per-user pending record. Restores use `writeFileSafe` and removals `removeFileSafe`; only removing the `stagingDir(plan.digest)` directory itself uses `fs.rm`, after `resolveInside` (the `WRITE_ALLOWLIST` line).
 5. For each step not in `pending.done`, run `applyStepAt`, then save `done`.
    - A file step whose target already holds its result counts as done.
    - `run` steps re-run on resume, which is safe because only idempotent installs are allowed.
@@ -1768,13 +1809,13 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 - Test: `test/lifecycle/remove.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`upsertBlock`, `Reversal`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
+- Consumes: Task 1 (`upsertBlock`, `Reversal`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `applyReversal`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
 - Produces: `export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;`
 
 - **Steps, in order** (spec §9.5):
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
      - When the current content equals the edit's `after`, plan its exact inverse.
-     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result.
+     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
      - Otherwise it's a conflict: `changed since izzy-ds edited it; not reverted`.
   2. A `delete` for every `manifest.files` entry, at its recorded digest.
   3. An empty `managed-block` for every `manifest.blocks` key, and for the CODEOWNERS block.
@@ -1824,7 +1865,7 @@ git commit -m "feat(lifecycle): izzy-ds remove reverses journaled edits and deta
 - Test: `test/lifecycle/trust.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`blockDigest`, `findBlock`); Task 2 (`kitVersion`, `loadManifest`, `blockKey`, `MANIFEST_PATH`); from Plan 0: `NativeManifest`, `CoreCheck`, `Config`, `loadConfig`; `loadNativeManifest`, `NativeIntegrityError` (`src/core/native.ts`); `trustExecutables`, `TrustedExecutable`, `TrustExecutableResolver` (`src/core/trust-executables.ts`); `packageRoot` (`src/core/package-root.ts`). Plans 5 and 6 append their resolvers to Plan 0's `trustExecutables` (Plan 5: the SwiftLint binary; Plan 6: every cached detekt and compose-rules JAR of both engines), and call Plan 0's `verifiedNativePath`; this task defines neither.
+- Consumes: Task 1 (`blockDigest`, `findBlock`); Task 2 (`kitVersion`, `loadManifest`, `blockKey`, `MANIFEST_PATH`, `userStateDir`); from Plan 0: `NativeManifest`, `CoreCheck`, `Config`, `loadConfig`; `loadNativeManifest`, `NativeIntegrityError` (`src/core/native.ts`); `trustExecutables`, `TrustedExecutable`, `TrustExecutableResolver` (`src/core/trust-executables.ts`); `packageRoot` (`src/core/package-root.ts`). Plans 5 and 6 append their resolvers to Plan 0's `trustExecutables` (Plan 5: the SwiftLint binary; Plan 6: every cached detekt and compose-rules JAR of both engines), and call Plan 0's `verifiedNativePath`; this task defines neither.
 - Produces:
 
 ```ts
@@ -1852,7 +1893,7 @@ export interface TrustDeps { isTTY: boolean; prompt(question: string): Promise<s
 export async function trustCommand(opts: { status?: boolean; revoke?: boolean }, io: CommandIO, deps?: TrustDeps): Promise<0 | 1 | 2>;
 ```
 
-- **`trustFilePath`** sits outside every repo (spec §9.6). `$XDG_CONFIG_HOME/izzy-ds/trust.json` wins on every OS when `XDG_CONFIG_HOME` is set. Otherwise it is `%APPDATA%\izzy-ds\trust.json` on Windows, else `~/.config/izzy-ds/trust.json`. So a test that sets `XDG_CONFIG_HOME` never touches the real profile, on the Windows CI leg too.
+- **`trustFilePath`** sits outside every repo (spec §9.6). `$XDG_CONFIG_HOME/izzy-ds/trust.json` wins on every OS when `XDG_CONFIG_HOME` is set. Otherwise it is `%APPDATA%\izzy-ds\trust.json` on Windows, else `~/.config/izzy-ds/trust.json`. So a test that sets `XDG_CONFIG_HOME` never touches the real profile, on the Windows CI leg too. The file is `<userStateDir(env, platform)>/trust.json`, built with Task 2's `src/lifecycle/user-dir.ts`. That keeps it in the same directory as Task 3's per-user pending record.
   - The directory is created with `fs.mkdir` mode `0700`, and the file is written with `writeFileSafe(dir, 'trust.json', …)`, then `chmod 0600` (the `WRITE_ALLOWLIST` line for `store.ts`). On Windows the modes are a no-op, and the per-user `%APPDATA%` ACL applies.
   - The file maps each repo's realpath to its `TrustRecord`.
 - **The package digest works with any package manager.** It covers the installed package's own files: `package.json`, `dist/**`, `native-dist/**`, `skills/**`, `templates/**` and `compat.json`. They are read under `realpath(<root>/<config.packageDir>/node_modules/izzy-ds)`, the path every supported install layout provides: npm, pnpm's symlink, Yarn classic, and Yarn Berry's `node-modules` and `pnpm` linkers (Task 4). No lockfile entry is read.

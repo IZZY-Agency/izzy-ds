@@ -68,7 +68,7 @@ const step = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delete'), path: repoPath, digest: z.string(), description: z.string() }),
 ]);
 
-const schema = z.strictObject({
+const planFields = {
   version: z.literal(1),
   command: z.enum(['init', 'adopt', 'sync', 'update', 'migrate', 'remove']),
   phase: z.string(),
@@ -92,8 +92,21 @@ const schema = z.strictObject({
   notes: z.array(z.string()),
   next: z.array(z.string()),
   base: z.record(repoPath, z.string().nullable()),
-  digest: z.string(),
-});
+};
+// A plan without its digest: what finalizePlan checks before hashing.
+export const planBodySchema = z.strictObject(planFields);
+// A plan as plan.json holds it.
+export const planSchema = z.strictObject({ ...planFields, digest: z.string() });
+
+/** The first problem with a parsed plan (forbidden keys first, then the schema) as `<field>: <message>`, or null. */
+export function planShapeProblem(json: unknown, shape: typeof planSchema | typeof planBodySchema = planSchema): string | null {
+  const poisoned = findPoisonedKey(json);
+  if (poisoned) return `${poisoned}: forbidden key`;
+  const parsed = shape.safeParse(json);
+  if (parsed.success) return null;
+  const issue = parsed.error.issues[0]!;
+  return `${issue.path.join('.') || '(root)'}: ${issue.message}`;
+}
 
 export async function writePlan(root: string, plan: Plan): Promise<void> {
   await writeFileSafe(root, PLAN_PATH, prettyJson(plan));
@@ -114,16 +127,12 @@ export async function readPlan(root: string): Promise<Plan> {
   } catch (e) {
     throw new PlanError('invalid', `${PLAN_PATH} is not valid JSON: ${(e as Error).message}`);
   }
-  const poisoned = findPoisonedKey(json);
-  if (poisoned) throw new PlanError('invalid', `${PLAN_PATH}: ${poisoned}: forbidden key`);
-  const parsed = schema.safeParse(json);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]!;
-    throw new PlanError('invalid', `${PLAN_PATH}: ${issue.path.join('.') || '(root)'}: ${issue.message}`);
-  }
-  const { digest, ...rest } = parsed.data;
-  if (planDigest(rest as Omit<Plan, 'digest'>) !== digest) {
+  const problem = planShapeProblem(json);
+  if (problem) throw new PlanError('invalid', `${PLAN_PATH}: ${problem}`);
+  const plan = planSchema.parse(json) as Plan;
+  const { digest, ...rest } = plan;
+  if (planDigest(rest) !== digest) {
     throw new PlanError('tampered', `${PLAN_PATH} does not match its digest; it was edited after planning. Plan again.`);
   }
-  return parsed.data as Plan;
+  return plan;
 }

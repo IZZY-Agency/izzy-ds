@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
+import { DIGEST_PATTERN, MANIFEST_PATH, isStatePath } from './paths.js';
 import { PlanError } from './types.js';
 
-export const MANIFEST_PATH = '.izzy-ds/manifest.json';
+export { MANIFEST_PATH } from './paths.js';
 
 export interface KitManifest {
   version: 1;
@@ -20,20 +21,21 @@ export function blockKey(path: string, marker: string): string {
   return `${path}#${marker}`;
 }
 
-const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
-const digest = z.string().regex(DIGEST, { message: 'must be sha256:<64 lowercase hex characters>' });
+// a kit file or block host is never a state path: not izzy-ds's own files, nothing under .git or node_modules
+const kitPath = repoPath.refine((p) => !isStatePath(p), { message: 'must not be a state path (izzy-ds state, .git or node_modules)' });
+const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
 // '<path>#<marker>': split at the last '#', since a marker never holds one and a path may
 const isBlockKey = (k: string): boolean => {
   const at = k.lastIndexOf('#');
-  return at > 0 && isRepoPath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
+  return at > 0 && isRepoPath(k.slice(0, at)) && !isStatePath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
 };
 
 const schema = z.strictObject({
   version: z.literal(1),
   kit: z.string(),
-  files: z.record(repoPath, z.strictObject({ digest, source: repoPath.nullable() })),
-  blocks: z.record(z.string().refine(isBlockKey, { message: 'must be <repo-relative path>#<marker>' }), digest),
+  files: z.record(kitPath, z.strictObject({ digest, source: repoPath.nullable() })),
+  blocks: z.record(z.string().refine(isBlockKey, { message: 'must be <repo-relative path>#<marker>, not on a state path' }), digest),
 });
 
 function validate(json: unknown): KitManifest {

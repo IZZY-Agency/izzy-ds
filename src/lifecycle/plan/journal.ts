@@ -4,10 +4,11 @@
 import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
 
-export const JOURNAL_PATH = '.izzy-ds/journal.json';
+export { JOURNAL_PATH, backupPath, stagingDir } from './paths.js';
 
 export interface JournalEdit {
   path: string;
@@ -27,11 +28,13 @@ export interface JournalEntry {
   created: { path: string; digest: string }[];
   deleted: { path: string; digest: string }[];
 }
+// A transaction found only in repo content is never trusted to roll back: apply also keeps a per-user record keyed by
+// the repo's real path (pendingRecordPath, src/lifecycle/user-dir.ts) and only reports a journal `pending` without one.
 export interface PendingTransaction {
-  id: string;
+  id: string; // the plan digest
   startedAt: string;
   done: number[];
-  backups: Record<string, string | null>; // touched path -> its staged copy, or null when it was absent
+  backups: Record<string, string | null>; // touched path -> backupPath(id, path), or null when it was absent
 }
 export interface Journal {
   version: 1;
@@ -40,13 +43,14 @@ export interface Journal {
 }
 
 const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
-const fileRecord = z.strictObject({ path: repoPath, digest: z.string() });
+const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
+const fileRecord = z.strictObject({ path: repoPath, digest });
 
 const schema = z.strictObject({
   version: z.literal(1),
   entries: z.array(
     z.strictObject({
-      id: z.string(),
+      id: digest,
       command: z.enum(['init', 'adopt', 'sync', 'update', 'migrate', 'remove']),
       phase: z.string(),
       appliedAt: z.string(),
@@ -59,10 +63,21 @@ const schema = z.strictObject({
   ),
   pending: z
     .strictObject({
-      id: z.string(),
+      id: digest,
       startedAt: z.string(),
       done: z.array(z.number().int().nonnegative()),
       backups: z.record(repoPath, repoPath.nullable()),
+    })
+    // A rollback restores each key from its value, or deletes the key when the value is null. So a key is never a
+    // state path (.git, node_modules, izzy-ds's own files), and a value is only this transaction's staged copy.
+    .superRefine((pending, ctx) => {
+      if (!DIGEST_PATTERN.test(pending.id)) return;
+      for (const [key, value] of Object.entries(pending.backups)) {
+        if (isStatePath(key)) ctx.addIssue({ code: 'custom', path: ['backups', key], message: 'is a state path, which is never backed up or restored' });
+        else if (value !== null && value !== backupPath(pending.id, key)) {
+          ctx.addIssue({ code: 'custom', path: ['backups', key], message: `must be null or ${backupPath(pending.id, key)}` });
+        }
+      }
     })
     .nullable(),
 });
