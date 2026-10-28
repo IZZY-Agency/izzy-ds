@@ -328,12 +328,22 @@ describe('runRenderedStage through runCheck: errors', () => {
     expect(await cacheKeys(root)).toEqual([]);
   });
 
-  it('run() returning [] for files only (no component requested) → no web:rendered:none', async () => {
+  it("run() returning [] for files only (no component requested) → pass 'web:rendered:unaffected', exit 0 at strict, also from the cache", async () => {
     const root = await repo();
     const web = webStub({ run: () => [] });
-    const r = await go(root, { scope: { all: false, files: ['src/app/page.tsx'], components: [] } }, { deps: { adapters: [web] } });
+    const scope: CheckScope = { all: false, files: ['src/app/page.tsx'], components: [] };
+    const unaffected: CheckUnitResult = {
+      unit: 'web:rendered:unaffected', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change',
+    };
+    const r = await go(root, { scope }, { deps: { adapters: [web] } });
     expect(renderedCalls(web)).toEqual([{ all: false, files: ['src/app/page.tsx'], components: [] }]);
-    expect(r.results).toEqual([]);
+    expect(r.results).toEqual([unaffected]);
+    expect(r.evaluation.exitCode).toBe(0);
+    // the empty platform-wide result is cached under @platform: the same run again reads it and is still unaffected
+    const again = await go(root, { scope }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toHaveLength(1);
+    expect(again.results).toEqual([unaffected]);
+    expect(again.evaluation.exitCode).toBe(0);
   });
 
   it.skipIf(process.platform === 'win32')(

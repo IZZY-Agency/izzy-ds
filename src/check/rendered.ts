@@ -12,8 +12,9 @@
 // - the adapter renders the rest: `{ all: true }` when nothing is reused, else the components left and the files that
 //   start the platform-wide work (none when '@platform' hit; every source file when the change reaches every
 //   component: `scope.all`, or a scope file that is a global input of the platform);
-// - nothing to render and nothing reused: the adapter isn't called and the platform passes as `<p>:rendered:unaffected`,
-//   so a narrowed run that doesn't reach it never reads as missing coverage.
+// - no unit at all (nothing to render and nothing reused, or a files-only call where the adapter found no route to
+//   render): the platform passes as `<p>:rendered:unaffected`, so a narrowed run that doesn't reach it never reads as
+//   missing coverage. Components requested and none returned stays `<p>:rendered:none`.
 // Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. An
 // entry is stored only when its inputs digest the same after the render as before it, so a file saved mid-render
 // never leaves a result keyed to inputs it may not have seen.
@@ -126,13 +127,6 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     else files = scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p)));
     call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
   }
-  if (call === null && hits.size === 0 && platformHit === null) {
-    const unaffected: CheckUnitResult = {
-      unit: `${p}:rendered:unaffected`, scope: p, stage: 'rendered', outcome: 'pass', findings: [],
-      detail: 'no component or route is affected by this change',
-    };
-    return { results: [unaffected], targets, cached: [] };
-  }
 
   let fresh: CheckUnitResult[] = [];
   let failed: CheckUnitResult | null = null;
@@ -157,6 +151,14 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   const freshIds = new Set(fresh.map((u) => u.unit));
   const reused = [...hits.values(), platformHit ?? []].flat().filter((u) => !freshIds.has(u.unit));
   const platformResults = [...reused, ...fresh, ...(failed ? [failed] : [])].sort((a, b) => compare(a.unit, b.unit));
+  // No unit: nothing was requested (a request with no answer is `none` above, a throw an error), so nothing is affected.
+  if (platformResults.length === 0) {
+    const unaffected: CheckUnitResult = {
+      unit: `${p}:rendered:unaffected`, scope: p, stage: 'rendered', outcome: 'pass', findings: [],
+      detail: 'no component or route is affected by this change',
+    };
+    return { results: [unaffected], targets, cached: [] };
+  }
   const servedFrom = sortedUnique(reused.flatMap((u) => componentOf(u, p) ?? []));
   const rendered = sortedUnique([...toRun, ...hits.keys()]);
   return { results: [...platformResults, ...stateCoverage(input.specs, p, rendered, platformResults)], targets, cached: servedFrom };
