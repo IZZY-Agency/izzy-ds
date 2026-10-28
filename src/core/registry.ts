@@ -71,6 +71,7 @@ export async function loadRegistry(root: string): Promise<Registry> {
   return parsed.data;
 }
 
+/** A later token wins on a shared key; the upstream collision check prevents that. */
 export function indexRegistry(r: Registry): Map<string, RegistryToken> {
   const index = new Map<string, RegistryToken>();
   for (const t of r.tokens) {

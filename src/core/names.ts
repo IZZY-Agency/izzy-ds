@@ -44,6 +44,7 @@ function lowerCamel(parts: string[]): string {
 const SWIFT_SPECIAL_TYPES = new Set(['Type', 'Protocol', 'Self']);
 const SWIFT_SPECIAL_MEMBERS = new Set(['self', 'init']);
 
+/** `prefix` is not validated here; config validation owns it. */
 export function platformNames(name: string, type: DtcgType, prefix: string): PlatformNames {
   if (!isValidTokenName(name)) throw new Error(`invalid token name ${JSON.stringify(name)}`);
   const segments = name.split('.');

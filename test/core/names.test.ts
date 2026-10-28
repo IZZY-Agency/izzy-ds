@@ -99,6 +99,43 @@ describe('collisions', () => {
     }
     expect((err as NameCollisionError).platform).toBe('ios');
   });
+  it('reports design-md when only DESIGN.md collides', () => {
+    let err: unknown;
+    try {
+      assertNoCollisions(
+        [{ name: 'color.text-default', type: 'color' }, { name: 'foo.text.default', type: 'color' }],
+        'izzy',
+      );
+    } catch (e) {
+      err = e;
+    }
+    expect((err as NameCollisionError).platform).toBe('design-md');
+    expect((err as NameCollisionError).names).toEqual(['color.text-default', 'foo.text.default']);
+  });
+  // No android-only pair exists: iOS and Android names are both functions of (UpperCamel group, camel member), so any
+  // Android clash is also an iOS clash, and iOS is checked first.
+  it('reports ios, not android, for a clash both share', () => {
+    try {
+      assertNoCollisions(
+        [{ name: 'radius.radius2xl', type: 'dimension' }, { name: 'radius.2xl', type: 'dimension' }],
+        'izzy',
+      );
+    } catch (e) {
+      expect((e as NameCollisionError).platform).toBe('ios');
+    }
+  });
+  it('only compares tokens in the same DESIGN.md section', () => {
+    expect(() =>
+      checkDesignMdCollisions([{ name: 'color.text', type: 'color' }, { name: 'radius.text', type: 'dimension' }]),
+    ).not.toThrow();
+    expect(() =>
+      checkDesignMdCollisions([
+        { name: 'button.primary-bg', type: 'color', tier: 'component' },
+        { name: 'card.primary.bg', type: 'dimension', tier: 'component' },
+        { name: 'chip.primary-bg', type: 'number', tier: 'component' },
+      ]),
+    ).toThrow(NameCollisionError);
+  });
   it('checkDesignMdCollisions', () => {
     expect(designMdName('color.text.default')).toBe('text-default');
     expect(designMdName('color.text.default')).toBe(designMdName('color.text-default'));
@@ -153,6 +190,62 @@ describe('standard tokens', () => {
     const withPlatform = STANDARD_TOKENS.filter((t) => t.platform !== undefined);
     expect(withPlatform.map((t) => t.name).sort()).toEqual(['size.target.android', 'size.target.ios', 'size.target.web']);
     for (const t of withPlatform) expect(t.name).toBe(`size.target.${t.platform}`);
+  });
+  it('pins the vocabulary tables', () => {
+    expect(STANDARD_TOKENS.map((t) => [t.name, t.type, t.required, t.platform ?? null])).toEqual([
+      ['color.text.default', 'color', true, null],
+      ['color.text.on-action', 'color', true, null],
+      ['color.surface.page', 'color', true, null],
+      ['color.action.primary', 'color', true, null],
+      ['color.border.control', 'color', true, null],
+      ['color.focus.ring', 'color', true, null],
+      ['color.status.error', 'color', true, null],
+      ['typography.body', 'typography', true, null],
+      ['radius.control', 'dimension', true, null],
+      ['size.target.web', 'dimension', true, 'web'],
+      ['size.target.ios', 'dimension', true, 'ios'],
+      ['size.target.android', 'dimension', true, 'android'],
+      ['color.text.muted', 'color', false, null],
+      ['color.surface.raised', 'color', false, null],
+      ['typography.display', 'typography', false, null],
+      ['typography.headline', 'typography', false, null],
+      ['typography.title', 'typography', false, null],
+      ['typography.label', 'typography', false, null],
+      ['typography.eyebrow', 'typography', false, null],
+      ['motion.easing.standard', 'cubicBezier', false, null],
+      ['color.text.body', 'color', false, null],
+      ['color.text.link', 'color', false, null],
+      ['color.surface.default', 'color', false, null],
+      ['color.action.secondary', 'color', false, null],
+      ['color.action.tertiary', 'color', false, null],
+      ['color.border.divider', 'color', false, null],
+      ['color.border.default', 'color', false, null],
+      ['color.status.success', 'color', false, null],
+      ['radius.none', 'dimension', false, null],
+      ['radius.xs', 'dimension', false, null],
+      ['radius.sm', 'dimension', false, null],
+      ['radius.md', 'dimension', false, null],
+      ['radius.lg', 'dimension', false, null],
+      ['radius.xl', 'dimension', false, null],
+      ['radius.surface', 'dimension', false, null],
+      ['space.page.gutter', 'dimension', false, null],
+      ['size.control.height', 'dimension', false, null],
+      ['size.nav.height', 'dimension', false, null],
+      ['focus.ring.width', 'dimension', false, null],
+      ['focus.ring.offset', 'dimension', false, null],
+    ]);
+    expect(STANDARD_GROUPS.map((g) => [g.prefix, g.type])).toEqual([
+      ['typography.display', 'typography'],
+      ['typography.headline', 'typography'],
+      ['typography.title', 'typography'],
+      ['typography.body', 'typography'],
+      ['typography.label', 'typography'],
+      ['typography.eyebrow', 'typography'],
+      ['space.inline', 'dimension'],
+      ['space.stack', 'dimension'],
+      ['space.inset', 'dimension'],
+      ['motion.duration', 'duration'],
+    ]);
   });
   it('every standard token has valid platform names', () => {
     for (const t of STANDARD_TOKENS) expect(() => platformNames(t.name, t.type, 'izzy')).not.toThrow();
