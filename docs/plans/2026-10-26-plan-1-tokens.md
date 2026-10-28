@@ -518,7 +518,7 @@ export function toSrgb(c: DtcgColor): Srgb;
 export function toHex(c: DtcgColor | Srgb): string;      // '#rrggbb', or '#rrggbbaa' when alpha < 1; lowercase
 export function cssColor(c: DtcgColor): string;          // CSS string in the original space, for sidecar `canonical`
 export function composite(fg: Srgb, bg: Srgb): Srgb;     // source-over: c = fg·a + bg·(1 − a)
-export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded; a translucent fg is measured at the worse 8-bit rounding of its blend
+export function contrastRatio(fg: Srgb, bg: Srgb): number;  // WCAG 2.x, fg composited over an opaque bg, unrounded; a translucent fg is measured at the worst 8-bit rounding of its blend
 ```
 
 - [ ] **Step 1: Write the failing tests** (expected numbers measured with colorjs.io 0.7.1 on 2026-10-26)

@@ -513,6 +513,39 @@ describe('queue release', () => {
     await next;
     expect(log).toEqual(['late format', 'next run formats']);
   });
+
+  it('waits for a filter call still pending after another call of it failed the file', async () => {
+    // Style Dictionary runs a file's filter on every token through Promise.all: the file fails as soon as space.a's
+    // call rejects, while space.b's call is suspended. When it resumes it adds a warning to the store.
+    const log: string[] = [];
+    const gate = deferred();
+    const hooks = {
+      filters: {
+        'fx/two': async (t: { path: string[] }) => {
+          const name = t.path.join('.');
+          if (name === 'space.a') throw new CustomError('space.a filter rejects');
+          if (name === 'space.b') {
+            await gate.promise;
+            resolveReferences('{missing}', {}, { usesDtcg: true, warnImmediately: false });
+            log.push('pending filter settles');
+          }
+          return true;
+        },
+      },
+    } as unknown as Hooks;
+    const failed = runStyleDictionary(only(tok('space.a'), tok('space.b')), base({ files: [{ destination: 'a.css', format: 'css/variables', filter: 'fx/two' }] }), hooks).catch(
+      (e: unknown) => e,
+    );
+    const next = runStyleDictionary(tokens, base({ files: [{ destination: 'c.txt', format: 'fx/next' }] }), {
+      formats: { 'fx/next': () => (log.push('next run formats'), 'c') },
+    } as unknown as Hooks);
+    await ticks(50); // time enough for a released queue to start the next run and format
+    gate.resolve();
+    expect(await failed).toBeInstanceOf(CustomError);
+    await next;
+    expect(log).toEqual(['pending filter settles', 'next run formats']);
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
 });
 
 describe('diagnostic console capture', () => {

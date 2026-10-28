@@ -29,6 +29,16 @@ describe('contrastRatio', () => {
     const fg = { r: 1, g: 1, b: 1, alpha: 51 / 255 };
     expect(contrastRatio(fg, hex('#000000'))).toBeCloseTo(contrastRatio(hex('#333333'), hex('#000000')), 10);
   });
+  it('takes the worst of every per-channel rounding, not only all-floor or all-ceil', () => {
+    // Test input: fg (167,212,49) at alpha 5/255 over bg (6,167,147) blends to (9.16, 167.88, 145.08). Contrast falls
+    // and then rises as the blend crosses the bg's luminance, so a mixed rounding, (10,167,146), is the worst: 1.00016,
+    // where all-floor and all-ceil give at best 1.00123.
+    const c = (r: number, g: number, b: number, alpha = 1) => ({ r: r / 255, g: g / 255, b: b / 255, alpha });
+    const bg = c(6, 167, 147);
+    const worst = contrastRatio(c(10, 167, 146), bg);
+    expect(worst).toBeCloseTo(1.00016, 5);
+    expect(contrastRatio(c(167, 212, 49, 5 / 255), bg)).toBe(worst);
+  });
   it('an opaque fg is measured as it is (no rounding to widen)', () => {
     expect(contrastRatio(hex('#767676'), hex('#ffffff'))).toBeCloseTo(4.542224959605253, 10);
   });

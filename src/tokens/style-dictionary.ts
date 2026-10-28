@@ -134,9 +134,10 @@ function mergeHooks(base: Hooks, extra: Hooks | undefined): Hooks {
 
 // Errors thrown inside a hook can be swallowed or re-worded by Style Dictionary (transform errors become a counted
 // warning). Every function handed to it is wrapped to remember the first error, which is rethrown, class intact, when
-// the run fails.
+// the run fails. The wrapper also records every promise a hook returns, so the run can wait for them all (sdRun).
 interface Capture {
   first?: { error: unknown };
+  pending: Promise<unknown>[];
 }
 function guard<A extends unknown[], R>(capture: Capture, fn: (...args: A) => R, onError?: () => R): (...args: A) => R {
   // `this` and the function's own properties (Style Dictionary reads `format.nested`, and binds formats to their file)
@@ -146,11 +147,13 @@ function guard<A extends unknown[], R>(capture: Capture, fn: (...args: A) => R, 
     try {
       const out = fn.apply(this, args);
       if (out instanceof Promise) {
-        return out.catch((error: unknown) => {
+        const settled = out.catch((error: unknown) => {
           capture.first ??= { error };
           if (onError) return onError();
           throw error;
-        }) as R;
+        });
+        capture.pending.push(settled);
+        return settled as R;
       }
       return out;
     } catch (error) {
@@ -227,10 +230,13 @@ async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | unde
     hooks: guardHooks(capture, mergeHooks(shorthandHooks(), hooks)),
     platforms: { p: guarded },
   });
-  // formatPlatform formats the files through Promise.all, which rejects on the first failure while the other files
-  // are still running: a format suspended at an await, or one whose filter hasn't finished, so its format hasn't even
-  // been called. Each file's formatFile promise covers its filter, its format and the warning count after it, so the
-  // run returns only when every file has settled, and no hook of this run is still running once the queue moves on.
+  // Style Dictionary runs work through Promise.all, which rejects on the first failure while the rest is still running:
+  // formatPlatform over the files (a format suspended at an await, or one whose filter hasn't finished, so its format
+  // hasn't even been called), and a file's filter over its tokens (one token's call rejects while another's is
+  // suspended). A suspended hook can still add to the warning store when it resumes. So the run returns only when every
+  // file's formatFile promise (its filter, its format and the warning count after it) and every promise a guarded
+  // hook returned has settled, rechecked until a pass records nothing new: no hook of this run is still running when
+  // the diagnostic re-run, the drain or the next run starts.
   const files: Promise<unknown>[] = [];
   const formatFile = sd.formatFile.bind(sd);
   sd.formatFile = (file, config, dictionary) => {
@@ -241,7 +247,11 @@ async function sdRun(tree: Json, platform: SdPlatformConfig, hooks: Hooks | unde
   try {
     return await sd.formatPlatform('p');
   } finally {
-    await Promise.allSettled(files);
+    let seen: number;
+    do {
+      seen = files.length + capture.pending.length;
+      await Promise.allSettled([...files, ...capture.pending]);
+    } while (files.length + capture.pending.length !== seen);
   }
 }
 
@@ -299,7 +309,7 @@ async function explain(tree: Json, platform: SdPlatformConfig, hooks: Hooks | un
   }
   let thrown = '';
   try {
-    await diagnostic.run(lines, () => sdRun(tree, platform, hooks, {}, true));
+    await diagnostic.run(lines, () => sdRun(tree, platform, hooks, { pending: [] }, true));
   } catch (err) {
     thrown = err instanceof Error ? err.message : String(err);
   } finally {
@@ -314,7 +324,7 @@ async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPl
   if (platform.buildPath !== undefined && platform.buildPath !== '') checkPath(platform.buildPath.replace(/\/$/, ''));
   for (const file of platform.files ?? []) checkPath(file.destination);
   const tree = buildTree(tokens);
-  const capture: Capture = {};
+  const capture: Capture = { pending: [] };
   let results: { output: unknown; destination: string | undefined }[];
   try {
     results = await sdRun(tree, platform, hooks, capture, false);

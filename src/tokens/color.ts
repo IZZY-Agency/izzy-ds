@@ -100,20 +100,24 @@ const toLib = (s: Srgb): Color => new Color('srgb', [s.r, s.g, s.b], 1);
 
 /**
  * WCAG 2.x ratio of fg composited over an opaque bg, unrounded. A bg with alpha below 1 is the caller's to refuse (Task 12).
- * A translucent fg's blend lands between two 8-bit levels, and a renderer stores one of them; luminance is monotonic in
- * every channel, so the worse of the all-floor and all-ceil blends is the worst any rounding can ship.
+ * A translucent fg's blend lands between 8-bit levels, and a renderer stores one level per channel; the ratio is
+ * measured at the worst 8-bit rounding of its blend. Contrast isn't monotonic in a channel (it falls and then rises as
+ * the blend crosses the bg's luminance), so every per-channel floor/ceil combination is measured: at most 8.
  */
 export function contrastRatio(fg: Srgb, bg: Srgb): number {
   const opaqueBg: Srgb = { ...bg, alpha: 1 };
   const ratio = (s: Srgb): number => toLib(s).contrast(toLib(opaqueBg), 'WCAG21');
   const blend = composite(fg, opaqueBg);
   if (fg.alpha >= 1) return ratio(blend);
-  // A blend already on a level (within float noise) stays there rather than being pushed one level the worse way.
-  const level = (v: number): number => {
+  // The levels a channel can be stored as: one when its blend is already on a level (within float noise, so it isn't
+  // pushed a level the worse way), else the level below and the level above.
+  const levels = (v: number): number[] => {
     const x = v * 255;
-    return Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : x;
+    if (Math.abs(x - Math.round(x)) < 1e-9) return [Math.round(x) / 255];
+    return [Math.floor(x) / 255, Math.ceil(x) / 255];
   };
-  const snap = (round: (n: number) => number) => (v: number) => round(level(v)) / 255;
-  const each = (f: (v: number) => number): Srgb => ({ r: f(blend.r), g: f(blend.g), b: f(blend.b), alpha: 1 });
-  return Math.min(ratio(each(snap(Math.floor))), ratio(each(snap(Math.ceil))));
+  let worst = Infinity;
+  for (const r of levels(blend.r))
+    for (const g of levels(blend.g)) for (const b of levels(blend.b)) worst = Math.min(worst, ratio({ r, g, b, alpha: 1 }));
+  return worst;
 }
