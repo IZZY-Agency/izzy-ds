@@ -22,16 +22,17 @@ const manifestSchema = z.object({
 });
 
 /**
- * Reads `<pkgRoot>/native-dist/manifest.json`, contained and no-follow (readTextSafe). A manifest that is a symlink,
- * that resolves outside the package, can't be read, isn't valid JSON or doesn't match the schema throws
- * NativeIntegrityError.
+ * Reads `<pkgRoot>/native-dist/manifest.json`. An `lstat` first refuses any symlink, even one pointing inside the
+ * package, and anything that isn't a regular file (a FIFO would block the read); readTextSafe then reads it contained
+ * and no-follow. A manifest that fails the `lstat` check, resolves outside the package, can't be read, isn't valid
+ * JSON or doesn't match the schema throws NativeIntegrityError.
  */
 export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promise<NativeManifest> {
   let text: string;
   try {
-    if ((await lstat(join(pkgRoot, MANIFEST_REL))).isSymbolicLink()) {
-      throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} is a symlink`);
-    }
+    const st = await lstat(join(pkgRoot, MANIFEST_REL));
+    if (st.isSymbolicLink()) throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} is a symlink`);
+    if (!st.isFile()) throw new NativeIntegrityError(MANIFEST_REL, `${MANIFEST_REL} is not a regular file`);
     text = await readTextSafe(pkgRoot, MANIFEST_REL);
   } catch (err) {
     if (err instanceof NativeIntegrityError) throw err;
@@ -52,8 +53,8 @@ export async function loadNativeManifest(pkgRoot: string = packageRoot()): Promi
 }
 
 /**
- * Absolute path of the manifest-listed native file `rel`, after checking it is on disk, not a symlink, inside the
- * package, and has the manifest digest. The bytes hashed come from a contained no-follow read (readBytesSafe): an
+ * Absolute path of the manifest-listed native file `rel`, after checking it is on disk, a regular file (not a
+ * symlink, and not a FIFO or anything else a read could block on), inside the package, and has the manifest digest. The bytes hashed come from a contained no-follow read (readBytesSafe): an
  * escaping `rel`, or a file swapped for a symlink after the check, rejects with UnsafePathError. Callers must run
  * the returned path immediately (the hook re-verifies per run): between this check and the exec, the file can
  * still change.
@@ -69,6 +70,7 @@ export async function verifiedNativePath(rel: string, pkgRoot: string = packageR
     throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is missing on disk`);
   }
   if (st.isSymbolicLink()) throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is a symlink`);
+  if (!st.isFile()) throw new NativeIntegrityError(rel, `${JSON.stringify(rel)} is not a regular file`);
   let bytes: Uint8Array;
   try {
     bytes = await readBytesSafe(pkgRoot, rel);

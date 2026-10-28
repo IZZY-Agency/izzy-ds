@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs, { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -42,6 +43,32 @@ async function afterRealpath(after: (p: string) => void, fn: () => Promise<void>
   }
 }
 
+// Makes a FIFO at `p` and runs `fn`. A read that opens the FIFO would block until a writer comes, so a writer comes
+// after a second: a regression then fails on the error message instead of hanging the run.
+async function withFifo(p: string, fn: () => Promise<void>): Promise<void> {
+  execFileSync('mkfifo', [p]);
+  const unblock = setInterval(() => {
+    try {
+      fs.closeSync(fs.openSync(p, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK));
+    } catch {
+      // ENXIO: no reader yet
+    }
+  }, 1000);
+  try {
+    await fn();
+  } finally {
+    clearInterval(unblock);
+  }
+}
+
+// `shown` is the path as the message shows it: quoted for a native file, bare for the manifest.
+async function expectNotRegular(p: Promise<unknown>, path: string, shown: string): Promise<void> {
+  const err = await p.then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(NativeIntegrityError);
+  expect((err as NativeIntegrityError).path).toBe(path);
+  expect((err as NativeIntegrityError).message).toBe(`${shown} is not a regular file`);
+}
+
 function setup(files: Record<string, string>): void {
   writeFileSync(join(pkg, MANIFEST), JSON.stringify({ version: 1, files }));
 }
@@ -81,6 +108,15 @@ describe('verifiedNativePath', () => {
     symlinkSync(join(pkg, 'native-dist/real.bin'), join(pkg, REL));
     setup({ [REL]: sha256(BYTES) });
     await expectIntegrity(verifiedNativePath(REL, pkg), REL);
+  });
+  it('rejects a directory listed in the manifest', async () => {
+    mkdirSync(join(pkg, REL));
+    setup({ [REL]: sha256(BYTES) });
+    await expectNotRegular(verifiedNativePath(REL, pkg), REL, JSON.stringify(REL));
+  });
+  it.skipIf(process.platform === 'win32')('rejects a FIFO without opening it', async () => {
+    setup({ [REL]: sha256('') });
+    await withFifo(join(pkg, REL), () => expectNotRegular(verifiedNativePath(REL, pkg), REL, JSON.stringify(REL)));
   });
   it('rejects UnsafePathError for a rel escaping the package', async () => {
     const rel = 'native-dist/../../escape.bin';
@@ -125,6 +161,13 @@ describe('loadNativeManifest', () => {
   });
   it('rejects a missing manifest', async () => {
     await expectIntegrity(loadNativeManifest(pkg), MANIFEST);
+  });
+  it('rejects a manifest that is a directory', async () => {
+    mkdirSync(join(pkg, MANIFEST));
+    await expectNotRegular(loadNativeManifest(pkg), MANIFEST, MANIFEST);
+  });
+  it.skipIf(process.platform === 'win32')('rejects a manifest that is a FIFO without opening it', async () => {
+    await withFifo(join(pkg, MANIFEST), () => expectNotRegular(loadNativeManifest(pkg), MANIFEST, MANIFEST));
   });
   it.skipIf(noSymlinks)('rejects a manifest that is a symlink to a valid manifest outside the package', async () => {
     writeFileSync(join(tmp, 'manifest.json'), JSON.stringify({ version: 1, files: { [REL]: sha256(BYTES) } }));
