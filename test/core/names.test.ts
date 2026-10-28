@@ -115,6 +115,7 @@ describe('collisions', () => {
   // No android-only pair exists: iOS and Android names are both functions of (UpperCamel group, camel member), so any
   // Android clash is also an iOS clash, and iOS is checked first.
   it('reports ios, not android, for a clash both share', () => {
+    expect.assertions(1);
     try {
       assertNoCollisions(
         [{ name: 'radius.radius2xl', type: 'dimension' }, { name: 'radius.2xl', type: 'dimension' }],
