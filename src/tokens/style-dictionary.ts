@@ -134,34 +134,43 @@ function mergeHooks(base: Hooks, extra: Hooks | undefined): Hooks {
 interface Capture {
   first?: { error: unknown };
 }
-function guard<A extends unknown[], R>(capture: Capture, fn: (...args: A) => R): (...args: A) => R {
-  return (...args: A): R => {
+function guard<A extends unknown[], R>(capture: Capture, fn: (...args: A) => R, onError?: () => R): (...args: A) => R {
+  // `this` and the function's own properties (Style Dictionary reads `format.nested`, and binds formats to their file)
+  // pass through. A guarded transform filter returns instead of throwing, so Style Dictionary finishes its loop and
+  // clears its warning store; the recorded error is rethrown by the caller.
+  const wrapper = function (this: unknown, ...args: A): R {
     try {
-      const out = fn(...args);
+      const out = fn.apply(this, args);
       if (out instanceof Promise) {
         return out.catch((error: unknown) => {
           capture.first ??= { error };
+          if (onError) return onError();
           throw error;
         }) as R;
       }
       return out;
     } catch (error) {
       capture.first ??= { error };
+      if (onError) return onError();
       throw error;
     }
   };
+  return Object.assign(wrapper, fn);
 }
-const guardEntry = (capture: Capture, entry: unknown, key: string): unknown => {
+const guardEntry = (capture: Capture, entry: unknown, keys: readonly string[]): unknown => {
   if (typeof entry === 'function') return guard(capture, entry as (...a: unknown[]) => unknown);
-  if (isRecord(entry) && typeof entry[key] === 'function') {
-    const fn = entry[key] as (...a: unknown[]) => unknown;
-    return { ...entry, [key]: guard(capture, fn) };
+  if (!isRecord(entry)) return entry;
+  const out: Json = { ...entry };
+  for (const key of keys) {
+    if (typeof entry[key] !== 'function') continue;
+    // Only a transform's filter swallows its error (returns false); formats, filters and transforms throw.
+    out[key] = guard(capture, entry[key] as (...a: unknown[]) => unknown, key === 'filter' ? () => false : undefined);
   }
-  return entry;
+  return out;
 };
 function guardHooks(capture: Capture, hooks: Hooks): Hooks {
   const out: Record<string, unknown> = { ...hooks };
-  const kinds: [keyof Hooks, string][] = [['formats', 'format'], ['filters', 'filter'], ['transforms', 'transform']];
+  const kinds: [keyof Hooks, readonly string[]][] = [['formats', ['format']], ['filters', ['filter']], ['transforms', ['transform', 'filter']]];
   for (const [kind, key] of kinds) {
     const group = (hooks as Record<string, unknown>)[kind];
     if (!isRecord(group)) continue;
@@ -255,6 +264,8 @@ async function format(tokens: ReadonlyMap<string, ResolvedToken>, platform: SdPl
   let results: { output: unknown; destination: string | undefined }[];
   try {
     results = await sdRun(tree, platform, hooks, capture, false);
+    // A guarded transform filter returned false instead of throwing, so the run may have finished.
+    if (capture.first) throw capture.first.error;
   } catch (err) {
     if (capture.first) throw capture.first.error;
     if (err instanceof HarnessError || (err instanceof Error && err.constructor !== Error)) throw err;

@@ -269,6 +269,68 @@ describe('errors', () => {
   });
 });
 
+describe('hook guards', () => {
+  // Test inputs: four small dimension tokens, not real design tokens.
+  const four = () => only(tok('space.a'), tok('space.b'), tok('space.c'), tok('space.d'));
+  const named = (n: string) => (t: { path: string[] }) => t.path.join('.') === n;
+  const twoFaults = {
+    transforms: {
+      'fx/boom': { type: 'value', filter: named('space.a'), transform: () => { throw new CustomError('boom'); } },
+      'fx/filterboom': { type: 'value', filter: () => { throw new CustomError('filter boom'); }, transform: (t: { $value: unknown }) => t.$value },
+    },
+  } as unknown as Hooks;
+  const withTransforms = (...names: string[]) => base({ transformGroup: undefined, transforms: ['attribute/cti', 'name/kebab', ...names] } as never);
+
+  it('a throwing transform filter plus a transform error rejects with the caller error, and the next run is clean', async () => {
+    const platform = withTransforms('fx/boom', 'fx/filterboom');
+    const err = await runStyleDictionary(four(), platform, twoFaults).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CustomError);
+    expect((err as Error).message).toBe('boom');
+    const files = await runStyleDictionary(tokens, base());
+    expect(text(files[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+
+  it('a transform filter that throws on its own rejects with the caller error unchanged', async () => {
+    const hooks = {
+      transforms: { 'fx/filterboom': { type: 'value', filter: () => { throw new CustomError('filter boom'); }, transform: (t: { $value: unknown }) => t.$value } },
+    } as unknown as Hooks;
+    const err = await runStyleDictionary(four(), withTransforms('fx/filterboom'), hooks).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CustomError);
+    expect((err as Error).message).toBe('filter boom');
+    expect(text((await runStyleDictionary(tokens, base()))[0]!)).toContain('--fx-color-text-default: #333333;');
+  });
+
+  it('a format sees the file as this', async () => {
+    let seen: unknown;
+    const hooks = { formats: { 'fx/this': function (this: { destination?: string }) { seen = this.destination; return 'x'; } } } as unknown as Hooks;
+    await runStyleDictionary(tokens, base({ files: [{ destination: 'a.txt', format: 'fx/this' }] }), hooks);
+    expect(seen).toBe('a.txt');
+  });
+
+  it('a transform sees the same this Style Dictionary passes it', async () => {
+    // Style Dictionary calls transform as a method of the registered transform entry, so this.type is the entry's type.
+    const seen: unknown[] = [];
+    const hooks = {
+      transforms: { 'fx/probe': { type: 'value', filter: () => true, transform: function (this: { type?: string }, t: { $value: unknown }) { seen.push(this?.type); return t.$value; } } },
+    } as unknown as Hooks;
+    await runStyleDictionary(four(), withTransforms('fx/probe'), hooks);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(['value']));
+  });
+
+  it('a guarded format keeps its own properties', async () => {
+    // Style Dictionary reads `format.nested` off the registered function (it only changes its success log, which is
+    // silent here), so the property is observed with a getter: copying it onto the wrapper reads it.
+    let reads = 0;
+    const fmt = () => 'x';
+    Object.defineProperty(fmt, 'nested', { enumerable: true, get: () => { reads++; return true; } });
+    const hooks = { formats: { 'fx/props': fmt } } as unknown as Hooks;
+    const files = await runStyleDictionary(tokens, base({ files: [{ destination: 'a.txt', format: 'fx/props' }] }), hooks);
+    expect(text(files[0]!)).toBe('x');
+    expect(reads).toBeGreaterThan(0);
+  });
+});
+
 describe('output', () => {
   it('does not depend on the order of the input map', async () => {
     const reversed = new Map([...tokens].reverse());
