@@ -1,0 +1,167 @@
+// Inline suppression markers (Plan 6 Task 6). Neither detekt nor Lint can ignore inline suppressions, so the
+// adapter reports every marker itself.
+import type { Finding } from '../../core/types.js';
+import { splitKotlin } from './kotlin-text.js';
+import type { M3Mapping } from './m3-roles.js';
+import type { AndroidOptions } from './options.js';
+
+// The 43 RuleName values of compose-rules 0.6.8's ComposeRuleSetProvider (a superset of 0.4.28's 32 issue ids),
+// read from detekt-0.6.8-sources.jar on 2026-10-27.
+export const COMPOSE_RULES_IDS: readonly string[] = [
+  'ComposableAnnotationNaming', 'ComposableNaming', 'ComposableNestingDepth', 'ComposableParamOrder',
+  'CompositionLocalAllowlist', 'CompositionLocalNaming', 'ConditionHoist', 'ContentEmitterReturningValues',
+  'ContentSlotReused', 'ContentTrailingLambda', 'DefaultsVisibility', 'InvalidReadOnlyComposable',
+  'LambdaParameterEventTrailing', 'LambdaParameterInRestartableEffect', 'Material2', 'MissingNonRestartableComposable',
+  'MissingReadOnlyComposable', 'ModifierClickableOrder', 'ModifierComposed', 'ModifierMissing', 'ModifierNaming',
+  'ModifierNotUsedAtRoot', 'ModifierReused', 'ModifierShouldBeForwardedToEveryBranch', 'ModifierWithoutDefault',
+  'MultipleEmitters', 'MutableParams', 'MutableStateAutoboxing', 'MutableStateParam', 'ParameterNaming',
+  'PreviewAnnotationNaming', 'PreviewNaming', 'PreviewPublic', 'RememberContentMissing', 'RememberMissing',
+  'StaleRememberUpdatedStateInRemember', 'StateParam', 'UnnecessaryComposable', 'UnnecessaryLaunchedEffect',
+  'UnstableCollections', 'VarsWithoutStateBacking', 'ViewModelForwarding', 'ViewModelInjection',
+];
+
+// The 24 issue ids of compose-lint-checks 1.6.1's ComposeLintsIssueRegistry.
+export const COMPOSE_LINTS_IDS: readonly string[] = [
+  'ComposeCompositionLocalGetter', 'ComposeCompositionLocalUsage', 'ComposeContentEmitterReturningValues',
+  'ComposeItemKeyHashCode', 'ComposeM2Api', 'ComposeModifierComposed', 'ComposeModifierMissing',
+  'ComposeModifierReused', 'ComposeModifierWithoutDefault', 'ComposeMultipleContentEmitters',
+  'ComposeMutableParameters', 'ComposeNamingLowercase', 'ComposeNamingUppercase', 'ComposeNonRestartableComposable',
+  'ComposeParameterOrder', 'ComposePreviewNaming', 'ComposePreviewPublic', 'ComposeReadOnlyComposable',
+  'ComposeRedundantComposable', 'ComposeUnstableCollections', 'ComposeUnstableReceiver', 'ComposeViewModelForwarding',
+  'ComposeViewModelInjection', 'SlotReused',
+];
+
+export interface SuppressionIds {
+  kotlin: string[];
+  lint: string[];
+}
+
+export function suppressionIds(options: AndroidOptions): SuppressionIds {
+  const kotlin = ['IzzyDs', 'DsTokenUse', 'DsRawValue', 'DsHardcodedText', 'DsUnparsableSource', 'all'];
+  if (options.composeRules) kotlin.push('Compose', ...COMPOSE_RULES_IDS);
+  const lint = ['HardcodedText', 'AndroidLintHardcodedText', 'all'];
+  if (options.composeLints) lint.push(...COMPOSE_LINTS_IDS);
+  return { kotlin, lint };
+}
+
+/** `detekt:IzzyDs:DsTokenUse`, `detekt.X`, `Compose:Id`, `compose-rules:Id` -> the bare rule id. */
+function normaliseId(raw: string): string {
+  const id = raw.trim().replace(/^detekt[:.]/, '');
+  const parts = id.split(/[:.]/);
+  return parts[parts.length - 1]!;
+}
+
+function matching(rawIds: string[], ids: SuppressionIds): string[] {
+  const known = new Set([...ids.kotlin, ...ids.lint]);
+  const hits: string[] = [];
+  for (const raw of rawIds) {
+    const id = normaliseId(raw);
+    if (id && known.has(id) && !hits.includes(id)) hits.push(id);
+  }
+  return hits;
+}
+
+function finding(file: string, line: number, marker: string, hits: string[], reason: string | undefined): Finding {
+  return {
+    rule: 'android/inline-suppression',
+    scope: 'android',
+    stage: 'source',
+    file,
+    line,
+    message: `${marker} suppresses ${hits.join(', ')}`,
+    snippet: marker,
+    suppression: reason === undefined ? { marker } : { marker, reason },
+  };
+}
+
+const KT_REASON = /\/\/\s*izzy-ds:[ \t]*(.*)$/;
+const XML_REASON = /<!--\s*izzy-ds:\s*([\s\S]*?)\s*-->/;
+const clean = (reason: string | undefined): string | undefined => {
+  const r = reason?.trim();
+  return r ? r : undefined;
+};
+
+export function findKotlinSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
+  const { code, comments } = splitKotlin(src);
+  const lineOf = (offset: number): number => {
+    let line = 1;
+    for (let k = 0; k < offset; k++) if (src[k] === '\n') line++;
+    return line;
+  };
+  // izzy-ds reasons by line, from line comments only
+  const reasonByLine = new Map<number, string>();
+  for (const c of comments) {
+    if (!c.text.startsWith('//')) continue;
+    const m = KT_REASON.exec(c.text);
+    if (m) reasonByLine.set(c.line, m[1]!);
+  }
+  const reasonFor = (line: number): string | undefined => clean(reasonByLine.get(line) ?? reasonByLine.get(line - 1));
+
+  const found: { line: number; finding: Finding }[] = [];
+
+  const annotation = /@(?:file:)?(?:Suppress|SuppressWarnings|SuppressLint)\s*\(/g;
+  for (let m = annotation.exec(code); m; m = annotation.exec(code)) {
+    let depth = 1;
+    let k = m.index + m[0].length;
+    for (; k < code.length && depth > 0; k++) {
+      if (code[k] === '(') depth++;
+      else if (code[k] === ')') depth--;
+    }
+    const marker = src.slice(m.index, k);
+    const args = [...src.slice(m.index + m[0].length, k - 1).matchAll(/"([^"]*)"/g)].map((a) => a[1]!);
+    const hits = matching(args, ids);
+    if (hits.length === 0) continue;
+    const line = lineOf(m.index);
+    found.push({ line, finding: finding(file, line, marker, hits, reasonFor(line)) });
+  }
+
+  for (const c of comments) {
+    const m = /^\/\/\s*noinspection\s+([^\n]*?)\s*(?:\/\/\s*izzy-ds:.*)?$/.exec(c.text);
+    if (!m) continue;
+    const hits = matching(m[1]!.split(/[,\s]+/).filter(Boolean), ids);
+    if (hits.length === 0) continue;
+    const marker = c.text.replace(/\s*\/\/\s*izzy-ds:.*$/, '').trimEnd();
+    found.push({ line: c.line, finding: finding(file, c.line, marker, hits, reasonFor(c.line)) });
+  }
+
+  return found.sort((a, b) => a.line - b.line).map((f) => f.finding);
+}
+
+export function findXmlSuppressions(file: string, src: string, ids: SuppressionIds): Finding[] {
+  const lines = src.split('\n');
+  const reasonFor = (line: number): string | undefined => {
+    for (const l of [line, line - 1]) {
+      const m = XML_REASON.exec(lines[l - 1] ?? '');
+      if (m) return clean(m[1]);
+    }
+    return undefined;
+  };
+  const lineOf = (offset: number): number => src.slice(0, offset).split('\n').length;
+  const found: { index: number; finding: Finding }[] = [];
+
+  // tools:ignore is read from outside comments only
+  const masked = src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '));
+  for (const m of masked.matchAll(/tools:ignore\s*=\s*"([^"]*)"/g)) {
+    const hits = matching(m[1]!.split(/[,\s]+/).filter(Boolean), ids);
+    if (hits.length === 0) continue;
+    const marker = src.slice(m.index, m.index + m[0].length);
+    const line = lineOf(m.index);
+    found.push({ index: m.index, finding: finding(file, line, marker, hits, reasonFor(line)) });
+  }
+  for (const m of src.matchAll(/<!--\s*suppress\s+([\s\S]*?)-->/g)) {
+    const hits = matching(m[1]!.split(/[,\s]+/).filter(Boolean), ids);
+    if (hits.length === 0) continue;
+    const line = lineOf(m.index);
+    found.push({ index: m.index, finding: finding(file, line, m[0], hits, reasonFor(line)) });
+  }
+  return found.sort((a, b) => a.index - b.index).map((f) => f.finding);
+}
+
+/** 'MaterialTheme.colorScheme.primary' -> the registry token name the generated theme sets that role from; likewise typography/shapes. */
+export function androidAliases(roles: M3Mapping): Record<string, string> {
+  const aliases: Record<string, string> = {};
+  for (const group of ['colorScheme', 'typography', 'shapes'] as const) {
+    for (const [role, token] of Object.entries(roles[group])) aliases[`MaterialTheme.${group}.${role}`] = token;
+  }
+  return aliases;
+}
