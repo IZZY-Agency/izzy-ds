@@ -27,6 +27,12 @@ struct RuleConfig: Decodable {
         let elementLabel: String?
         /// Argument texts that select an overload outside the category (`.visible` is a `Visibility`).
         let ignore: [String]?
+        /// For a `CGSize(width:height:)` / `.init(…)` argument, judge these labelled components instead
+        /// (`RectangleCornerInsets`).
+        let components: [String]?
+        /// The argument's type has enum-like values (`Edge.Corner.Style`): an implicit member such as `.concentric`
+        /// or `.fixed(…)` passes, and a call's own numbers are checked by its own rule.
+        let enumLike: Bool?
     }
 
     struct Constraint: Decodable {

@@ -168,6 +168,18 @@ private final class UseRuleVisitor: SyntaxVisitor {
         let ignored = Set(rule.ignore ?? [])
         return selectedArguments(rule, in: call).filter { !isIgnored($0.expression, ignored) }.flatMap { argument -> [ExprSyntax] in
             let value = argument.expression
+            // `.concentric`, `.fixed(…)`: enum-like values of `Edge.Corner.Style` pass.
+            if rule.enumLike == true {
+                let root = callChainRoot(unwrapped(value)).root
+                let member = root.as(MemberAccessExprSyntax.self) ?? root.as(FunctionCallExprSyntax.self)?.calledExpression.as(MemberAccessExprSyntax.self)
+                if let member, member.base == nil { return [] }
+            }
+            // `CGSize(width:height:)`: each component is judged (`RectangleCornerInsets`).
+            if let components = rule.components, let size = unwrapped(value).as(FunctionCallExprSyntax.self),
+               constructedType(size) == "CGSize" || size.calledExpression.as(MemberAccessExprSyntax.self).map({ $0.base == nil && $0.declName.baseName.text == "init" }) == true {
+                return size.arguments.filter { components.contains($0.label?.text ?? "") }.map(\.expression)
+                    .filter { !acceptance.accepts($0, valueContext) }
+            }
             guard rule.elements == true || rule.elementLabel != nil else {
                 return acceptance.accepts(value, valueContext) ? [] : [value]
             }
@@ -364,6 +376,11 @@ func contextualType(of call: FunctionCallExprSyntax, rules: Rules) -> String? {
        rules.arguments(for: outerName, kinds: [.call]).contains(where: { $0.label == "colors" }),
        argument.label?.text == "gradient" || (argument.label == nil && outer.firstUnlabeled?.id == argument.id) {
         return "Gradient"
+    }
+    // `EdgeInsets.inset(by:edges:)` takes a `RectangleCornerInsets` in the iOS 27 SDK.
+    if !inArray, let argument = parent.as(LabeledExprSyntax.self), argument.label?.text == "by",
+       let outer = argument.parent?.parent?.as(FunctionCallExprSyntax.self), outer.calleeName == "inset" {
+        return "RectangleCornerInsets"
     }
     // SwiftUI's `cornerRadii:` parameters (`UnevenRoundedRectangle(cornerRadii:)`, `.rect(cornerRadii:)`,
     // `Path(roundedRect:cornerRadii:)`, `addRoundedRect(in:cornerRadii:)`) are `RectangleCornerRadii` in the iOS 27 SDK.

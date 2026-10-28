@@ -104,6 +104,33 @@
       { "label": "bottomTrailing", "category": "radius" },
       { "label": "topTrailing", "category": "radius" }
     ] },
+    { "kind": "call", "names": ["RectangleCornerInsets"], "arguments": [
+      { "label": "topLeading", "category": "radius", "components": ["width", "height"] },
+      { "label": "topTrailing", "category": "radius", "components": ["width", "height"] },
+      { "label": "bottomLeading", "category": "radius", "components": ["width", "height"] },
+      { "label": "bottomTrailing", "category": "radius", "components": ["width", "height"] }
+    ] },
+    { "kind": "call", "names": ["RoundedRectangularShapeCorners"], "arguments": [
+      { "label": "topLeading", "category": "radius", "enumLike": true },
+      { "label": "topTrailing", "category": "radius", "enumLike": true },
+      { "label": "bottomLeading", "category": "radius", "enumLike": true },
+      { "label": "bottomTrailing", "category": "radius", "enumLike": true },
+      { "label": "all", "category": "radius", "enumLike": true }
+    ] },
+    { "kind": "call", "names": [".concentric"], "arguments": [
+      { "label": "minimum", "category": "radius", "enumLike": true }
+    ] },
+    { "kind": "call", "names": ["ConcentricRectangle", ".rect"], "arguments": [
+      { "label": "corners", "category": "radius", "enumLike": true },
+      { "label": "topLeadingCorner", "category": "radius", "enumLike": true },
+      { "label": "topTrailingCorner", "category": "radius", "enumLike": true },
+      { "label": "bottomLeadingCorner", "category": "radius", "enumLike": true },
+      { "label": "bottomTrailingCorner", "category": "radius", "enumLike": true },
+      { "label": "uniformTopCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformBottomCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformLeadingCorners", "category": "radius", "enumLike": true },
+      { "label": "uniformTrailingCorners", "category": "radius", "enumLike": true }
+    ] },
     { "kind": "call", "names": ["StrokeStyle"], "arguments": [
       { "label": "lineWidth", "category": "size" }
     ] },

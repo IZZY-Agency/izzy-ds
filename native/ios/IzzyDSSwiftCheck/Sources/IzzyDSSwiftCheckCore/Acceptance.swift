@@ -443,7 +443,7 @@ func isZero(_ value: ExprSyntax) -> Bool {
     if let prefix = expr.as(PrefixOperatorExprSyntax.self), prefix.operator.text == "-" { expr = prefix.expression }
     if let integer = expr.as(IntegerLiteralExprSyntax.self) { return integer.representedLiteralValue == 0 }
     if let float = expr.as(FloatLiteralExprSyntax.self) { return float.representedLiteralValue == 0 }
-    if [".zero", "CGFloat.zero", "Double.zero"].contains(withoutModule(compactText(expr))) { return true }
+    if [".zero", "CGFloat.zero", "Double.zero", "CGSize.zero"].contains(withoutModule(compactText(expr))) { return true }
     if let call = expr.as(FunctionCallExprSyntax.self), ["CGFloat", "Double"].contains(constructedType(call)),
        call.arguments.count == 1, let only = call.arguments.first {
         return isZero(only.expression)

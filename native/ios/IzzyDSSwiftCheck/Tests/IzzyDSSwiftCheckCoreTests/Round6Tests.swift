@@ -70,6 +70,15 @@ import IzzyDSSwiftCheckCore
         // Line 8's `bottomLeading: 0` and tokens, line 10 (tokens) and line 11 (a name) pass.
     }
 
+    @Test func cornerInsetsAndCornerStylesAreRadii() throws {
+        // Addendum 2: `RectangleCornerInsets` CGSize components (5, and `.init` typed by `inset(by:)` on 9);
+        // `RoundedRectangularShapeCorners` and `ConcentricRectangle` corner literals (6, 7, 12, 14) and
+        // `.concentric(minimum:)` (8). `.concentric`, `.fixed(token)`, zero and `.zero` pass (6, 13, 14).
+        let response = try checkFixtures(["round6/Corners.swift"])
+        #expect(rule(response) == [5, 5, 6, 7, 8, 9, 12, 14].map { RuleLine("ios/registry-only", $0) })
+        #expect(response.findings.map(\.snippet) == ["6", "6", "12", "10", "4", "3", "8", "5"])
+    }
+
     /// H4: a reverse-order forwarding chain through explicit initializers (`V0` passes its gap to
     /// `V1(spacing:)`, which stores it as `gap` … the last pads with it).
     private func timeChain(_ count: Int) throws -> (seconds: Double, findings: [Finding]) {
