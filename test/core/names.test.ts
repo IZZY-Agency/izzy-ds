@@ -1,0 +1,173 @@
+// Every token name below is a test input.
+import { describe, expect, it } from 'vitest';
+import { EscapeError } from '../../src/core/escape.js';
+import {
+  NameCollisionError,
+  assertNoCollisions,
+  checkDesignMdCollisions,
+  designMdName,
+  designMdSection,
+  isValidTokenName,
+  platformNames,
+} from '../../src/core/names.js';
+import {
+  STANDARD_GROUPS,
+  STANDARD_TOKENS,
+  requiredStandardTokens,
+  standardMatch,
+} from '../../src/core/standard-tokens.js';
+
+describe('isValidTokenName', () => {
+  it('accepts and rejects', () => {
+    expect(isValidTokenName('color.text.default')).toBe(true);
+    expect(isValidTokenName('space.inline-md')).toBe(true);
+    for (const bad of ['Color.x', 'color..x', 'color.', '1color', 'color.text_default']) {
+      expect(isValidTokenName(bad)).toBe(false);
+    }
+  });
+});
+
+describe('platformNames', () => {
+  it('maps the documented examples', () => {
+    expect(platformNames('color.text.default', 'color', 'izzy')).toEqual({
+      web: '--izzy-color-text-default', ios: 'Color.ds.textDefault', android: 'DsColor.textDefault',
+    });
+    expect(platformNames('space.inline.md', 'dimension', 'izzy')).toEqual({
+      web: '--izzy-space-inline-md', ios: 'DS.Space.inlineMd', android: 'DsSpace.inlineMd',
+    });
+    expect(platformNames('typography.body', 'typography', 'izzy')).toEqual({
+      web: '--izzy-typography-body', ios: 'Font.ds.body', android: 'DsTypography.body',
+    });
+    expect(platformNames('radius.2xl', 'dimension', 'izzy')).toEqual({
+      web: '--izzy-radius-2xl', ios: 'DS.Radius.radius2xl', android: 'DsRadius.radius2xl',
+    });
+    expect(platformNames('radius.default', 'dimension', 'izzy')).toEqual({
+      web: '--izzy-radius-default', ios: 'DS.Radius.default', android: 'DsRadius.default',
+    });
+  });
+  it('camel-cases hyphenated groups', () => {
+    expect(platformNames('letter-spacing.2xl', 'dimension', 'izzy')).toEqual({
+      web: '--izzy-letter-spacing-2xl', ios: 'DS.LetterSpacing.letterSpacing2xl', android: 'DsLetterSpacing.letterSpacing2xl',
+    });
+  });
+  it('throws when the type disagrees with the group', () => {
+    expect(() => platformNames('color.text.default', 'dimension', 'izzy')).toThrow(/color\.text\.default.*dimension.*color/);
+    expect(() => platformNames('typography.body', 'fontFamily', 'izzy')).toThrow();
+  });
+  it('throws for one segment or an invalid name', () => {
+    expect(() => platformNames('brand', 'color', 'izzy')).toThrow();
+    expect(() => platformNames('Color.x', 'color', 'izzy')).toThrow();
+  });
+  it('throws EscapeError for a non-identifier member', () => {
+    expect(() => platformNames('space.-', 'dimension', 'izzy')).toThrow(EscapeError);
+  });
+  it('throws EscapeError for names Swift resolves specially', () => {
+    for (const g of ['type', 'protocol', 'self']) {
+      expect(() => platformNames(`${g}.x`, 'dimension', 'izzy')).toThrow(EscapeError);
+    }
+    expect(() => platformNames('space.self', 'dimension', 'izzy')).toThrow(EscapeError);
+    expect(() => platformNames('color.init', 'color', 'izzy')).toThrow(EscapeError);
+  });
+});
+
+describe('collisions', () => {
+  it('assertNoCollisions throws the web collision first', () => {
+    let err: unknown;
+    try {
+      assertNoCollisions(
+        [{ name: 'color.text.default', type: 'color' }, { name: 'color.text-default', type: 'color' }],
+        'izzy',
+      );
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(NameCollisionError);
+    const e = err as NameCollisionError;
+    expect(e.names).toEqual(['color.text.default', 'color.text-default']);
+    expect(e.platform).toBe('web');
+    expect(e.name).toBe('NameCollisionError');
+  });
+  it('detects an ios collision that web does not see', () => {
+    let err: unknown;
+    try {
+      assertNoCollisions(
+        [{ name: 'radius.radius2xl', type: 'dimension' }, { name: 'radius.2xl', type: 'dimension' }],
+        'izzy',
+      );
+    } catch (e) {
+      err = e;
+    }
+    expect((err as NameCollisionError).platform).toBe('ios');
+  });
+  it('checkDesignMdCollisions', () => {
+    expect(designMdName('color.text.default')).toBe('text-default');
+    expect(designMdName('color.text.default')).toBe(designMdName('color.text-default'));
+    let err: unknown;
+    try {
+      checkDesignMdCollisions([{ name: 'color.text.default', type: 'color' }, { name: 'color.text-default', type: 'color' }]);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(NameCollisionError);
+    expect((err as NameCollisionError).platform).toBe('design-md');
+    expect(() =>
+      checkDesignMdCollisions([
+        { name: 'typography.label', type: 'typography' },
+        { name: 'letter-spacing.label', type: 'dimension' },
+      ]),
+    ).not.toThrow();
+  });
+  it('designMdName throws for one segment', () => {
+    expect(() => designMdName('brand')).toThrow();
+  });
+});
+
+describe('designMdSection', () => {
+  it('follows the documented order', () => {
+    expect(designMdSection('button.primary.background', 'color', 'component')).toBe('components');
+    expect(designMdSection('color.text.default', 'color', 'semantic')).toBe('colors');
+    expect(designMdSection('typography.body', 'typography')).toBe('typography');
+    expect(designMdSection('radius.control', 'dimension')).toBe('rounded');
+    expect(designMdSection('space.inline.md', 'dimension')).toBe('spacing');
+    expect(designMdSection('letter-spacing.label', 'dimension')).toBeNull();
+  });
+});
+
+describe('standard tokens', () => {
+  it('has the documented shape', () => {
+    expect(STANDARD_TOKENS).toHaveLength(40);
+    expect(STANDARD_GROUPS).toHaveLength(10);
+    for (const n of [...STANDARD_TOKENS.map((t) => t.name), ...STANDARD_GROUPS.map((g) => g.prefix)]) {
+      expect(isValidTokenName(n)).toBe(true);
+    }
+    const names = STANDARD_TOKENS.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    const prefixes = STANDARD_GROUPS.map((g) => g.prefix);
+    expect(new Set(prefixes).size).toBe(prefixes.length);
+    for (const e of [...STANDARD_TOKENS, ...STANDARD_GROUPS]) expect(e.purpose.length).toBeGreaterThan(0);
+    expect(STANDARD_TOKENS.filter((t) => t.required).map((t) => t.name).sort()).toEqual([
+      'color.action.primary', 'color.border.control', 'color.focus.ring', 'color.status.error', 'color.surface.page',
+      'color.text.default', 'color.text.on-action', 'radius.control', 'size.target.android', 'size.target.ios',
+      'size.target.web', 'typography.body',
+    ]);
+    const withPlatform = STANDARD_TOKENS.filter((t) => t.platform !== undefined);
+    expect(withPlatform.map((t) => t.name).sort()).toEqual(['size.target.android', 'size.target.ios', 'size.target.web']);
+    for (const t of withPlatform) expect(t.name).toBe(`size.target.${t.platform}`);
+  });
+  it('every standard token has valid platform names', () => {
+    for (const t of STANDARD_TOKENS) expect(() => platformNames(t.name, t.type, 'izzy')).not.toThrow();
+  });
+  it('requiredStandardTokens', () => {
+    const none = requiredStandardTokens([]).map((t) => t.name);
+    expect(none).toHaveLength(9);
+    expect(none.some((n) => n.startsWith('size.target.'))).toBe(false);
+    expect(requiredStandardTokens(['web']).map((t) => t.name)).toEqual([...none, 'size.target.web']);
+    expect(requiredStandardTokens(['web', 'ios', 'android'])).toHaveLength(12);
+  });
+  it('standardMatch', () => {
+    expect(standardMatch('space.inline.md')?.kind).toBe('group');
+    expect(standardMatch('space.inline.md.x')).toBeNull();
+    expect(standardMatch('typography.body')?.kind).toBe('token');
+    expect(standardMatch('typography.body.lg')?.kind).toBe('group');
+  });
+});
