@@ -54,6 +54,19 @@ describe('izzy-ds stylelint plugin', () => {
     expect(await lint()).toEqual(expected);
   });
 
+  it('accepts a var() when any declaration of the custom property is accepted (Fix round 1)', async () => {
+    const res = await stylelint.lint({
+      // Test input
+      code: '.a { padding: var(--gap); }\n:root { --gap: 13px; }\n.dark { --gap: var(--izzy-space-inline-md); }\n',
+      codeFilename: 'a.css',
+      config: {
+        plugins: [pluginPath()],
+        rules: { [RULES.use]: [true, { registry }], [RULES.declaration]: [true, { registry }] },
+      },
+    });
+    expect(res.results[0]!.warnings.map((w) => [w.rule, w.line, w.column])).toEqual([['izzy-ds/no-raw-custom-property', 2, 9]]);
+  });
+
   it('skips generated files', async () => {
     expect(await lint({ generated: ['a.css'] })).toEqual([]);
     expect(await lint({ generated: ['src/**/*.css'] })).toEqual(expected);

@@ -1,7 +1,7 @@
 // Closed-token-set value checking (Plan 4 Task 3): given a CSS property and value, report what is not a registry token.
 import valueParser from 'postcss-value-parser';
 import type { RegistryToken } from '../../../core/registry.js';
-import { ALLOWED, groupOf, type Group } from './constrained.js';
+import { ALLOWED, groupsOf, type Group } from './constrained.js';
 
 export type ViolationKind =
   | 'raw-value'
@@ -17,7 +17,8 @@ export interface Violation {
 }
 export interface ValueScope {
   index: Map<string, RegistryToken>; // indexRegistry + Tailwind theme names from themes.json
-  locals: ReadonlyMap<string, string>; // custom properties declared in this file -> value
+  // custom properties declared in this file -> value; several declarations: a use is accepted when any one is
+  locals: ReadonlyMap<string, string | readonly string[]>;
   feeds: ReadonlySet<string>; // custom properties used in constrained properties anywhere in the scanned set
 }
 type RawKind = 'color' | 'length' | 'duration' | 'font' | 'shadow' | 'easing';
@@ -158,7 +159,8 @@ export function rawKind(value: string): 'color' | 'length' | 'duration' | 'font'
 
 const violation = (kind: ViolationKind, text: string, message: string): Violation => ({ kind, text, message });
 const rawMessage = (property: string, text: string) =>
-  `Raw value "${text}" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.`;
+  `Raw value "${text}" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.` +
+  (/^(-(webkit|moz|ms|o)-)?font$/i.test(property.trim()) ? ' For the font shorthand, use a typography token.' : '');
 
 /** Whether `name` resolves to a registry token, directly or through this file's own custom properties. */
 function varKnown(name: string, property: string, scope: ValueScope, seen: Set<string>): boolean {
@@ -166,12 +168,15 @@ function varKnown(name: string, property: string, scope: ValueScope, seen: Set<s
   const local = scope.locals.get(name);
   if (local === undefined || seen.has(name)) return false;
   seen.add(name);
-  return collect(property, local, scope, seen).length === 0;
+  const values = typeof local === 'string' ? [local] : local;
+  const ok = values.some((v) => collect(property, v, scope, new Set(seen)).length === 0);
+  seen.delete(name);
+  return ok;
 }
 
 function collect(property: string, value: string, scope: ValueScope, seen: Set<string>): Violation[] {
-  const group = groupOf(property);
-  if (group === null) return [];
+  const groups = groupsOf(property);
+  if (groups.length === 0) return [];
   const out: Violation[] = [];
   const { atoms, vars } = parse(value);
 
@@ -181,10 +186,9 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     }
   }
 
-  const allowedUnits = ALLOWED[group].units;
   const shadowRaw: string[] = [];
-  for (const f of atoms) {
-    const text = flag(group, f, allowedUnits);
+  for (const group of groups) for (const f of atoms) {
+    const text = flag(group, f, ALLOWED[group].units);
     if (text === null) continue;
     if (group === 'shadow') {
       shadowRaw.push(text);
@@ -200,7 +204,8 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     const text = value.trim();
     out.push(violation('raw-value', text, rawMessage(property, text)));
   }
-  return out;
+  const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
+  return out.sort((a, b) => pos(a) - pos(b)); // source order across groups
 }
 
 // The text of the raw atom if `f` is one in `group`, else null.
@@ -209,6 +214,7 @@ function flag(group: Group, f: Found, units: readonly string[]): string | null {
   switch (group) {
     case 'color':
       return a.type === 'color' ? a.text : null;
+    case 'border-width':
     case 'space':
     case 'size':
     case 'radius':

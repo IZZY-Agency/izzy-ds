@@ -25,7 +25,7 @@ const registry: Registry = {
   ],
   generated: { web: [], ios: [], android: [] },
 };
-const scope = (locals: [string, string][] = [], feeds: string[] = []): ValueScope => ({
+const scope = (locals: [string, string | readonly string[]][] = [], feeds: string[] = []): ValueScope => ({
   index: indexRegistry(registry),
   locals: new Map(locals),
   feeds: new Set(feeds),
@@ -82,6 +82,52 @@ describe('checkUse', () => {
     expect(checkUse('padding', 'var(--gap)', scope([['--gap', '13px']])).map((x) => x.kind)).toEqual(['unknown-var']);
     // a cycle terminates and is unknown
     expect(checkUse('padding', 'var(--a)', scope([['--a', 'var(--b)'], ['--b', 'var(--a)']])).map((x) => x.kind)).toEqual(['unknown-var']);
+  });
+
+  it('checks border and outline widths (Fix round 1)', () => {
+    const raw = (p: string, v: string) => kinds(checkUse(p, v, scope()));
+    expect(raw('border', '1px solid var(--izzy-color-border-control)')).toEqual([['raw-value', '1px']]);
+    expect(raw('border-top', '2px dashed currentColor')).toEqual([['raw-value', '2px']]);
+    expect(raw('border-inline-start', '1px solid transparent')).toEqual([['raw-value', '1px']]);
+    expect(raw('border-block', '1px solid var(--izzy-color-border-control)')).toEqual([['raw-value', '1px']]);
+    expect(raw('outline', '2px solid red')).toEqual([['raw-value', '2px'], ['raw-value', 'red']]);
+    expect(raw('border-width', '1px')).toEqual([['raw-value', '1px']]);
+    expect(raw('border-left-width', '3px')).toEqual([['raw-value', '3px']]);
+    expect(raw('border-block-end-width', '3px')).toEqual([['raw-value', '3px']]);
+    expect(raw('outline-width', '2px')).toEqual([['raw-value', '2px']]);
+    expect(raw('border-width', 'calc(var(--izzy-border-width-default) + 1px)')).toEqual([['raw-value', '1px']]);
+    for (const [p, v] of [
+      ['border', '0'],
+      ['border', 'none'],
+      ['border', 'thin solid var(--izzy-color-border-control)'],
+      ['border', 'medium dotted var(--izzy-color-border-control)'],
+      ['border-width', 'thick'],
+      ['border-width', '0 var(--izzy-border-width-default)'],
+      ['border-top-width', 'var(--izzy-border-width-default)'],
+      ['outline', 'var(--izzy-border-width-default) solid currentColor'],
+      ['outline', 'none'],
+      ['outline-width', 'medium'],
+      ['border', 'var(--izzy-border-width-default) double var(--izzy-color-border-control)'],
+      ['border', 'hidden'],
+      ['border', 'inset'],
+      ['outline', 'var(--izzy-border-width-default) outset transparent'],
+    ] as const) {
+      expect(checkUse(p, v, scope()), `${p}: ${v}`).toEqual([]);
+    }
+  });
+
+  it('points a raw font value at a typography token', () => {
+    const v = checkUse('font', 'italic 700 13px/1.5 Inter', scope());
+    expect(v.length).toBeGreaterThan(0);
+    for (const x of v) expect(x.message).toContain('use a typography token');
+    expect(checkUse('font-size', '13px', scope())[0]!.message).not.toContain('typography token');
+  });
+
+  it('accepts a var() when any declaration of the local is accepted', () => {
+    const s = scope([['--gap', ['13px', 'var(--izzy-space-inline-md)'] as never]]);
+    expect(checkUse('padding', 'var(--gap)', s)).toEqual([]);
+    const bad = scope([['--gap', ['13px', '9px'] as never]]);
+    expect(checkUse('padding', 'var(--gap)', bad).map((x) => x.kind)).toEqual(['unknown-var']);
   });
 
   it('ignores properties outside the groups', () => {
@@ -141,9 +187,15 @@ describe('constrained groups', () => {
     expect(groupOf('z-index')).toBeNull();
     expect(groupOf('--izzy-x')).toBeNull();
     expect(groupOf('border-style')).toBeNull();
+    expect(groupOf('border-width')).toBe('border-width');
+    expect(groupOf('border-top-width')).toBe('border-width');
+    expect(groupOf('outline-width')).toBe('border-width');
+    expect(groupOf('border')).toBe('color'); // shorthand: also border-width, see checkUse
   });
   it('exposes regex strings and allowed literals', () => {
     for (const s of STRICT_VALUE_PROPERTIES) expect(s).toMatch(/^\/.*\/$/);
+    expect(ALLOWED['border-width'].keywords).toEqual(expect.arrayContaining(['0', 'thin', 'medium', 'thick']));
+    expect(ALLOWED.color.keywords).toEqual(expect.arrayContaining(['solid', 'dashed', 'hidden', 'inset']));
     expect(ALLOWED.size.units).toContain('ch');
     expect(ALLOWED.color.keywords).toContain('currentcolor');
     expect(ALLOWED.motion.keywords).toContain('0s');

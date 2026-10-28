@@ -6,7 +6,7 @@ import type { Declaration, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { packageRoot } from '../../../core/package-root.js';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
-import { groupOf } from './constrained.js';
+import { groupsOf } from './constrained.js';
 import { checkCustomProperty, checkUse, type ValueScope, type Violation } from './value-check.js';
 
 const { createPlugin, utils: { report, ruleMessages, validateOptions } } = stylelint;
@@ -76,10 +76,13 @@ function isGenerated(root: Root, generated: string[] | undefined): boolean {
 
 const VAR_REF = /var\(\s*(--[^,)\s]+)/g;
 
-function fileLocals(root: Root): Map<string, string> {
-  const locals = new Map<string, string>();
+// Every declaration of each custom property: a use is accepted when any one of them is.
+function fileLocals(root: Root): Map<string, string[]> {
+  const locals = new Map<string, string[]>();
   root.walkDecls(/^--/, (d) => {
-    if (!locals.has(d.prop)) locals.set(d.prop, d.value);
+    const list = locals.get(d.prop);
+    if (list) list.push(d.value);
+    else locals.set(d.prop, [d.value]);
   });
   return locals;
 }
@@ -88,7 +91,7 @@ function fileLocals(root: Root): Map<string, string> {
 function fileFeeds(root: Root): Set<string> {
   const feeds = new Set<string>();
   root.walkDecls((d) => {
-    if (groupOf(d.prop) === null) return;
+    if (groupsOf(d.prop).length === 0) return;
     for (const m of d.value.matchAll(VAR_REF)) feeds.add(m[1]!);
   });
   return feeds;
