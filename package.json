@@ -8,6 +8,7 @@
   },
   "exports": {
     "./stylelint": "./dist/web/stylelint-plugin.js",
+    "./web/appearance": "./dist/web/appearance.js",
     "./package.json": "./package.json"
   },
   "files": [
