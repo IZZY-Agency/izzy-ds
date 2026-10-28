@@ -74,6 +74,8 @@ const swapForSymlink = (outside: string) => {
   fs.symlinkSync(outside, path.join(root, 'sub'));
 };
 
+// Expected real paths use realpathSync.native, as safe-fs does (fs.promises.realpath is the native one): on Windows
+// the plain realpathSync can keep an 8.3 short name that the native one expands.
 describe('containment', () => {
   // Windows forms are refused on every host; any `..` segment is refused, even one that stays inside root; so is
   // an empty segment (a trailing or doubled '/'), which would otherwise name a different entry ('a/' -> 'a').
@@ -98,11 +100,11 @@ describe('containment', () => {
   });
 
   it("resolveInside(root, '.') returns the real root", async () => {
-    expect(await resolveInside(root, '.')).toBe(fs.realpathSync(root));
+    expect(await resolveInside(root, '.')).toBe(fs.realpathSync.native(root));
   });
 
   it('resolveInside returns the real path of a file that does not exist yet', async () => {
-    expect(await resolveInside(root, 'a/b/c.txt')).toBe(path.join(fs.realpathSync(root), 'a', 'b', 'c.txt'));
+    expect(await resolveInside(root, 'a/b/c.txt')).toBe(path.join(fs.realpathSync.native(root), 'a', 'b', 'c.txt'));
   });
 
   it.skipIf(noSymlinks)('rejects a path through a directory symlink that points outside root', async () => {
@@ -148,7 +150,7 @@ describe('containment', () => {
     fs.symlinkSync('real', path.join(root, 'alias'));
     await writeFileSafe(root, 'alias/f.txt', 'via alias');
     expect(read(root, 'real', 'f.txt')).toBe('via alias');
-    expect(await resolveInside(root, 'alias/f.txt')).toBe(path.join(fs.realpathSync(root), 'real', 'f.txt'));
+    expect(await resolveInside(root, 'alias/f.txt')).toBe(path.join(fs.realpathSync.native(root), 'real', 'f.txt'));
   });
 });
 

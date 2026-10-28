@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { packageRoot } from '../../src/core/package-root.js';
 
@@ -9,11 +10,12 @@ afterEach(() => {
   if (tmp) rmSync(tmp, { recursive: true, force: true });
   tmp = undefined;
 });
-const mk = (): string => (tmp = realpathSync(mkdtempSync(join(tmpdir(), 'izzy-pr-'))));
+const mk = (): string => (tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'izzy-pr-'))));
 
 describe('packageRoot', () => {
   it('finds this repo from the default location', () => {
-    expect(packageRoot()).toBe(realpathSync(process.cwd()));
+    // this repo's root, found from this file rather than the cwd, so the test passes wherever vitest is started
+    expect(packageRoot()).toBe(realpathSync.native(fileURLToPath(new URL('../..', import.meta.url))));
   });
 
   it('skips a nearer package with another name', () => {
