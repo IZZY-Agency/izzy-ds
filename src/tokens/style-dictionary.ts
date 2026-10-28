@@ -273,17 +273,27 @@ function keyOf(message: string): string {
   return head;
 }
 
+// The console lines of the diagnostic re-run in progress. Only code running in this context (the re-run and everything
+// it awaits) is captured; a log from anywhere else in the process during the re-run reaches the console as usual.
+const diagnostic = new AsyncLocalStorage<string[]>();
+const CONSOLE_METHODS = ['log', 'error', 'warn', 'info'] as const;
+
 // The silent run's message says only "N tokens". The second run exists only to get Style Dictionary's detailed text
-// (the token names): verbose, warnings printed instead of thrown, all console output captured and never shown.
+// (the token names): verbose, warnings printed instead of thrown, its console output captured and never shown.
 async function explain(tree: Json, platform: SdPlatformConfig, hooks: Hooks | undefined, original: string): Promise<string> {
   const key = keyOf(original);
   const lines: string[] = [];
   const saved = { log: console.log, error: console.error, warn: console.warn, info: console.info };
-  const grab = (...args: unknown[]) => void lines.push(args.map(String).join(' '));
-  console.log = console.error = console.warn = console.info = grab;
+  for (const method of CONSOLE_METHODS) {
+    console[method] = (...args: unknown[]) => {
+      const into = diagnostic.getStore();
+      if (into === undefined) saved[method].apply(console, args);
+      else into.push(args.map(String).join(' '));
+    };
+  }
   let thrown = '';
   try {
-    await sdRun(tree, platform, hooks, {}, true);
+    await diagnostic.run(lines, () => sdRun(tree, platform, hooks, {}, true));
   } catch (err) {
     thrown = err instanceof Error ? err.message : String(err);
   } finally {

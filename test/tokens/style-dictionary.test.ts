@@ -499,3 +499,37 @@ describe('queue release', () => {
   });
 });
 
+describe('diagnostic console capture', () => {
+  it('captures only the diagnostic run, and passes other logs through', async () => {
+    const gate = deferred();
+    const paused = deferred();
+    let calls = 0;
+    // First call: the failing run. Second call: the diagnostic re-run, which pauses until the test lets it go.
+    const hooks = {
+      formats: {
+        'fx/pausing': async function (this: unknown, args: Parameters<FormatFn>[0]) {
+          if (++calls === 2) {
+            paused.resolve();
+            await gate.promise;
+          }
+          return cssVariables.call(this, args);
+        },
+      },
+    } as unknown as Hooks;
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const run = runStyleDictionary(tokens, base({ files: [filteredRefs('fx/pausing')] }), hooks).catch((e: unknown) => e);
+      await paused.promise;
+      console.log('outside the harness');
+      gate.resolve();
+      const err = await run;
+      expect(spy.mock.calls).toEqual([['outside the harness']]);
+      expect(err).toBeInstanceOf(HarnessError);
+      // Style Dictionary's verbose text names the filtered-out tokens; the diagnostic run captured it.
+      expect((err as Error).message).toContain('palette.neutral.950');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
