@@ -189,6 +189,39 @@ describe('renderSidecar', () => {
     expect(renderSidecar(projection, title, 'not json')).toBe(renderSidecar(projection, title, null));
     expect(renderSidecar(projection, title, '[]')).toBe(renderSidecar(projection, title, null));
   });
+
+  // test inputs: member texts that a parse and re-serialise would change. An integer past 2^53, an exponent out of
+  // double range, trailing-zero decimals, a duplicate key inside components, strings holding brackets, quotes and escapes.
+  const components = '[\n    { "assetId": 9007199254740993, "a": 1, "a": 2, "s": "}\\"]{\\\\", "u": "\\u00e9" }\n  ]';
+  const narrative = '{"scale": 1e400, "ratio": 1.0}';
+  const extra = '[1.0, -0.0, 12345678901234567890123]';
+  const odd = `{\n  "zz": ${extra},\n  "components": ${components},\n  "narrative":${narrative}, "schemaVersion": 1 }\n`;
+
+  it('keeps each project-owned member as its source text, byte for byte', () => {
+    const text = renderSidecar(projection, title, odd);
+    expect(text).toContain(`\n  "components": ${components},\n`);
+    expect(text).toContain(`\n  "narrative": ${narrative},\n`);
+    expect(text.endsWith(`\n  "zz": ${extra}\n}\n`)).toBe(true);
+    const out = parseSidecar(text);
+    expect(Object.keys(out)).toEqual(['schemaVersion', 'title', 'extensions', 'components', 'narrative', 'zz']);
+    expect(out.schemaVersion).toBe(2);
+    expect(out.title).toBe(title);
+    expect(out.extensions).toEqual(JSON.parse(JSON.stringify(projection.extensions)));
+  });
+
+  it('keeps the last of duplicate top-level members, as JSON.parse does, and a key as written', () => {
+    const text = renderSidecar(projection, title, '{ "zz": 1.0, "components": [1.50], "n\\u0061rrative": "x", "zz": 2.0 }');
+    expect(text).toContain('\n  "components": [1.50],\n');
+    expect(text).toContain('\n  "n\\u0061rrative": "x",\n');
+    expect(text).toContain('\n  "zz": 2.0\n');
+    expect(text.match(/"zz"/g)).toHaveLength(1);
+    expect(parseSidecar(text).narrative).toBe('x');
+  });
+
+  it('is unchanged when rendered over its own output', () => {
+    const once = renderSidecar(projection, title, odd);
+    expect(renderSidecar(projection, title, once)).toBe(once);
+  });
 });
 
 describe('isSidecarObject', () => {

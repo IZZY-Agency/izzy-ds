@@ -115,24 +115,107 @@ export function isSidecarObject(json: string): boolean {
   return parseObject(json) !== null;
 }
 
+interface MemberText {
+  key: string; // decoded
+  keyText: string; // the key as written, quotes included
+  valueText: string; // the value as written
+}
+
 /**
- * The sidecar text. The generated part (`schemaVersion`, `title`, `extensions`) comes first, then the project-owned part
- * copied from `existing`: `components` (else `[]`), `narrative` (when present), then every other key in code-point order.
- * Unparseable or non-object `existing` counts as absent.
+ * The top-level members of `json`, which must be a JSON object (JSON.parse accepts it), each as the exact source text
+ * of its key and value. Nested values are skipped over, not parsed: brackets inside strings and escaped quotes are
+ * seen as string content. A key that appears more than once is given once, at its last occurrence, as JSON.parse
+ * keeps it.
+ */
+function topLevelMembers(json: string): MemberText[] {
+  let i = 0;
+  const bad = () => new Error(`not a JSON object at offset ${i}`); // unreachable: callers parse the text first
+  const space = () => {
+    while (i < json.length && (json[i] === ' ' || json[i] === '\t' || json[i] === '\n' || json[i] === '\r')) i++;
+  };
+  const string = () => {
+    if (json[i] !== '"') throw bad();
+    for (i++; i < json.length && json[i] !== '"'; i++) if (json[i] === '\\') i++; // an escape covers the next character
+    if (i >= json.length) throw bad();
+    i++;
+  };
+  const value = () => {
+    if (json[i] === '"') return string();
+    if (json[i] === '{' || json[i] === '[') {
+      let depth = 0;
+      while (i < json.length) {
+        const c = json[i];
+        if (c === '"') {
+          string();
+          continue;
+        }
+        if (c === '{' || c === '[') depth++;
+        else if (c === '}' || c === ']') depth--;
+        i++;
+        if (depth === 0) return;
+      }
+      throw bad();
+    }
+    const start = i; // a number, true, false or null
+    while (i < json.length && !',}] \t\n\r'.includes(json[i]!)) i++;
+    if (i === start) throw bad();
+  };
+
+  const byKey = new Map<string, MemberText>();
+  space();
+  if (json[i] !== '{') throw bad();
+  i++;
+  space();
+  if (json[i] === '}') return [];
+  for (;;) {
+    space();
+    const keyStart = i;
+    string();
+    const keyText = json.slice(keyStart, i);
+    space();
+    if (json[i] !== ':') throw bad();
+    i++;
+    space();
+    const valueStart = i;
+    value();
+    const key = JSON.parse(keyText) as string;
+    byKey.delete(key); // the last occurrence wins, in its own position
+    byKey.set(key, { key, keyText, valueText: json.slice(valueStart, i) });
+    space();
+    if (json[i] === ',') {
+      i++;
+      continue;
+    }
+    if (json[i] === '}') return [...byKey.values()];
+    throw bad();
+  }
+}
+
+const GENERATED_KEYS = new Set(['schemaVersion', 'title', 'extensions']);
+
+/**
+ * The sidecar text. The generated part (`schemaVersion`, `title`, `extensions`) is rendered fresh and comes first. The
+ * project-owned part follows, copied from `existing`: `components` (else `[]`), `narrative` (when present), then every
+ * other key in code-point order. Each project-owned member is its original source text, never parsed and re-serialised,
+ * so a number JSON.parse would round (an id past 2^53, `1e400`, `1.0`) or a duplicate key inside a value stays as the
+ * project wrote it. Unparseable or non-object `existing` counts as absent.
  */
 export function renderSidecar(p: Projection, title: string, existing: string | null): string {
-  const old = parseObject(existing);
-  const out = Object.create(null) as Record<string, unknown>;
-  out.schemaVersion = 2;
-  out.title = title;
-  out.extensions = p.extensions;
-  out.components = old !== null && Object.hasOwn(old, 'components') ? old.components : [];
-  if (old !== null && Object.hasOwn(old, 'narrative')) out.narrative = old.narrative;
-  if (old !== null) {
-    const generated = new Set(['schemaVersion', 'title', 'extensions', 'components', 'narrative']);
-    for (const key of Object.keys(old).sort(byCodePoint)) if (!generated.has(key)) out[key] = old[key];
-  }
-  return `${JSON.stringify(out, null, 2)}\n`;
+  const kept = existing !== null && parseObject(existing) !== null ? topLevelMembers(existing).filter((m) => !GENERATED_KEYS.has(m.key)) : [];
+  const take = (key: string) => kept.find((m) => m.key === key);
+  const components = take('components');
+  const narrative = take('narrative');
+  const others = kept.filter((m) => m.key !== 'components' && m.key !== 'narrative').sort((a, b) => byCodePoint(a.key, b.key));
+  const members = [
+    components === undefined ? '"components": []' : `${components.keyText}: ${components.valueText}`,
+    ...[...(narrative === undefined ? [] : [narrative]), ...others].map((m) => `${m.keyText}: ${m.valueText}`),
+  ];
+  const head = Object.create(null) as Record<string, unknown>;
+  head.schemaVersion = 2;
+  head.title = title;
+  head.extensions = p.extensions;
+  const generated = JSON.stringify(head, null, 2); // '{\n  …\n}'
+  return `${generated.slice(0, -2)},\n${members.map((m) => `  ${m}`).join(',\n')}\n}\n`;
 }
 
 /** The generated part of a sidecar (spec §9.3: header + extensions); null when `json` isn't a JSON object. */

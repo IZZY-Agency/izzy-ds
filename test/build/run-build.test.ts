@@ -158,6 +158,18 @@ describe('runBuild', () => {
     expect(sidecar.narrative).toBe('Ours.');
   });
 
+  it('keeps sidecar numbers JSON.parse would change', async () => {
+    fs.mkdirSync(file(root, '.impeccable'));
+    // test input: an asset id past 2^53 and an exponent out of double range
+    const components = '[{ "assetId": 9007199254740993 }]';
+    const narrative = '{ "scale": 1e400 }';
+    fs.writeFileSync(file(root, '.impeccable/design.json'), `{ "components": ${components}, "narrative": ${narrative} }\n`);
+    await runBuild(root, config, gens());
+    const text = fs.readFileSync(file(root, '.impeccable/design.json'), 'utf8');
+    expect(text).toContain(`"components": ${components}`);
+    expect(text).toContain(`"narrative": ${narrative}`);
+  });
+
   describe('refuses before writing anything', () => {
     // The tokens generator runs first in every case, so valid output exists and is still never written.
     async function refuses(run: () => Promise<unknown>): Promise<unknown> {
