@@ -25,11 +25,11 @@
 - Fixed paths: `specs/index.md` (generated), `.izzy-ds/baseline.json`, `.izzy-ds/reviews/<kebab>.json`, `.izzy-ds/cache/` (local only; Plan 3's install adds it to the project's `.gitignore`).
 - `check` writes only under `.izzy-ds/cache/`, plus `.izzy-ds/baseline.json` with `--update-baseline` or `--accept`. `attest` writes only `.izzy-ds/reviews/<kebab>.json`.
 - `error` outcomes are never baselineable. The baseline grows only through `--accept <id> --reason "<who decided>: <why>"`, and `--update-baseline` only removes.
-- `--update-baseline` prunes only scopes that ran successfully in that run. The edit tier never prunes.
+- `--update-baseline` prunes only scopes that ran successfully in that run. The edit tier never prunes, and neither does a run that exits 2.
 - CI scope always comes from the graph. `--changed` exits 2 when `isCI(io.env)` is true (Plan 0; `CI=false` and `CI=0` are not CI), and `--base <ref>` is the form CI uses.
 - A failure while computing changed files exits 2. It is never treated as "nothing changed".
 - `check` never installs or downloads anything. The code in `src/check` and `src/spec` spawns only `git`; adapters spawn only their pinned tools. Spec and config data never become commands, and every path read from a spec or a glob must resolve inside the repo.
-- A cached rendered result is reused only when the digest of every reachable graph input, the tier, the tool versions and `compat.json` are all unchanged. It is never reused on a platform whose `dependencies()` returned `null`.
+- A cached rendered result is reused only when the digest of every reachable graph input, the tier, the tool versions and `compat.json` are all unchanged. It is never reused on a platform whose `dependencies()` returned `null`, never while git tracks any file under a `.izzy-ds/cache/`, and in CI only with `IZZY_DS_TRUST_CACHE=1`.
 - Every non-`draft` spec that lists a platform this repo builds needs a fresh review attestation.
 - Usage errors on `check` and `attest` (bad flag, bad value, flag conflict) exit 2.
 
@@ -390,6 +390,8 @@ export function expandGlobs(root: string, globs: string[], exclude?: string[]): 
 export function matchesAny(file: string, globs: string[]): boolean;
 export function galleryGlobs(globs: string[], component: string | null): string[];
 export function filesInDir(root: string, dir: string, names: string[]): Promise<string[]>;   // one non-recursive listing of a repo dir
+export const fold: (s: string) => string;   // s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase(): Plan 3's full case folding
+export function checkPackageDir(root: string, packageDir: string): Promise<void>;   // ConfigError at packageDir when its real path isn't its spelling (PR #10 C5)
 // src/check/digest.ts
 export function canonicalJson(value: unknown): string;     // compact JSON (no whitespace), object keys sorted at every depth
 export type Digester = (file: string) => Promise<string>;  // sha256 of the file's raw bytes (read with Plan 0's readBytesSafe, never decoded text), or 'missing'
@@ -404,6 +406,7 @@ export interface DependencyGraph {
   globals: GlobalInput[];
   sourceFiles: Partial<Record<Platform, string[]>>;
   sourceClosures: Partial<Record<Platform, Record<string, string[]>>>;   // each source file's import closure, resolved platforms only
+  speclessGalleries: Partial<Record<Platform, Record<string, string[]>>>;   // each gallery file no spec on p owns (a screen) → its import closure ([] on an unresolved p)
   unresolved: Platform[];                               // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
@@ -425,6 +428,11 @@ Graph rules (§7.1):
   - Excludes win over includes. An exclude of the form `<literal>/**` (`generated: ['dist/**']`) removes that whole directory, dot entries included. It always leaves out `node_modules` and the root's `.git`, keeps regular files only, drops anything `resolveInside` refuses, and returns sorted repo-relative POSIX paths.
 - **`matchesAny`** uses `path.posix.matchesGlob`.
 - **`filesInDir(root, dir, names)`** lists the one repo directory `dir` (`.` for the root) and never recurses. It uses `resolveInside`, then `fs.promises.readdir` with `withFileTypes`. It returns the regular files whose names match one of `names` (`matchesAny`), as sorted repo paths. A symlink is never returned. A `dir` that is missing, refused, or reached through a symlinked directory gives `[]`, as a walk would.
+- **`checkPackageDir(root, packageDir)`** (PR #10 C5, matching Plan 3's packageDir ruling). Every web build input is spelled from `packageDir`, and git spells changed paths as stored, so a `packageDir` whose real path isn't its spelling would silently drop them. `runCheck` calls it right after `loadConfig` (Task 10), and it throws `ConfigError('packageDir', …)` (the CLI prints `config error at packageDir: …` and exits 2):
+  - A spelling alias, which a case- or normalisation-insensitive file system (APFS) resolves: `fold(real) === fold(spelled)` and no segment is a symlink. `"Apps/Web" is spelled "apps/web" on disk; use that`. When only the Unicode normalisation differs, both spellings are shown with `\uXXXX` escapes, since they look the same.
+  - A symlink, found by an `lstat` of each spelled segment: `"site" is a symlink to "packages/site"; use that`, or `"apps/web" goes through the symlink "apps" to "packages/web"; use that`.
+  - A path leading outside the repo, or through a symlink that can't be resolved: `resolveInside`'s message.
+  - `.`, and a `packageDir` that doesn't exist yet but whose existing part is spelled as on disk, pass.
 - **`galleryGlobs(globs, null)`** returns the globs without the placeholder (shared gallery files). `galleryGlobs(globs, name)` returns the globs that have it, with the placeholder replaced by `name`.
 - **Globals and the platforms they touch.** One set of rules gives both the globs `getGraph` walks and a classifier for any path, so a file in a digest also selects its components when it changes, and a deleted file classifies like an existing one.
   - Every file under `layout.tokens`, `REGISTRY_PATH` under `layout.registryRoot`, `CONFIG_PATH` and `layout.foundations/**` touch every built platform. The registry and config paths are listed even when absent (their digest is then `missing`). In a consumer, so does everything else under `HOME_DIR` except `<layout.specs>/components/**` and `<layout.specs>/patterns/**`, which are spec files and follow the spec rule below.
@@ -449,11 +457,12 @@ Graph rules (§7.1):
   - Dot segments: Plan 0's matcher never lets `*` or `**` match a dot segment the glob doesn't name. So `tokens/**` leaves out `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar `.izzy-ds/home/.impeccable/design.json`, which is agent-facing data, not a render input, and isn't a global in a home either. A glob that names the dot segment (`.storybook/**`) matches it.
 - **`sourceFiles[p]`** is `expandGlobs(source, generated)`.
 - **`sourceClosures[p]`** maps each source file with imports to its import closure (sorted, unique), on a resolved `p`. The platform-wide rendered work (routes, pages) renders the source files, so their closure (a page's `src/data/home.json`) is an input of `platformDigest`, and Task 11 routes a changed closure file to the source files that import it.
+- **`speclessGalleries[p]`** (PR #10 C3) maps every gallery file the per-component gallery globs find that no spec listing `p` owns (a screen, such as `stories/Screen.stories.tsx` with no Screen spec) to its import closure (sorted, unique; `[]` with no imports or on an unresolved `p`). A screen is platform-wide work, so it and its closure are inputs of `platformDigest`: a new or changed screen, or a changed file it imports, misses `@platform`, and Task 11 routes a changed closure file to the screens that import it.
 - **Component inputs.** For each spec and each listed platform `p` built here:
   - `spec` is the spec file.
   - `implementation` is `[impl, ...closure(impl)]`, unique and sorted. An `impl` that isn't a repo path is dropped (never requested, never read).
   - `galleries` is the gallery files of `name` plus their import closure, unique and sorted. The gallery globs are expanded once per `getGraph` call, not once per component: one `expandGlobs([...galleryGlobs(cfg.galleries, '*'), ...galleryGlobs(cfg.galleries, null)])` per platform, with the placeholder as `*`. Each component then keeps the files for which `matchesAny(file, galleryGlobs(cfg.galleries, name))` holds. The shared files are those matching `galleryGlobs(cfg.galleries, null)`. One walk serves every component, which keeps a repo with many components fast (Plan 0's `expandRepoGlobs` walks from each glob's literal start, so per-component calls would each walk again). A gallery's closure lives in `galleries`, never in `implementation`, so Task 7's allowlist attribution (`ownedFiles`) never counts tokens a story or fixture uses.
-- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, the gallery files of those components, `p`'s shared gallery files, `sourceFiles[p]`, and for web the listed build configs (`next.config.*`, `tailwind.config.*`, `postcss.config.*`, `vite.config.*`, `vitest.config.*`, `astro.config.*`, `svelte.config.*`, `nuxt.config.*`, `vue.config.*`).
+- **Closures.** One `dependencies(ctx, files)` call per ready, on-host platform in `prepared`. `files` is sorted and unique: the implementation files of the specs listing `p`, every gallery file the per-component gallery globs find (spec'd or not), `p`'s shared gallery files, `sourceFiles[p]`, and for web the listed build configs (`next.config.*`, `tailwind.config.*`, `postcss.config.*`, `vite.config.*`, `vitest.config.*`, `astro.config.*`, `svelte.config.*`, `nuxt.config.*`, `vue.config.*`).
   - A component gallery file's closure joins that component's `galleries`. The closure of a shared gallery file or a web build config becomes global inputs touching `p`.
   - Plans 4–6 adapters return a key for every requested file, and map a file that isn't script, style or markup (an image, a font, `.storybook/preview-head.html`) to `[]`, never `null` or a throw. The graph now passes whole gallery directories, and one such file mustn't make the platform unresolved.
   - A file with no key in the result has no imports (the adapter contract; Plans 4–6 adapters return a key for every file they're asked about).
@@ -470,7 +479,7 @@ Graph rules (§7.1):
   - Matching is by glob and by list membership, so deleted files classify too. Each list is sorted.
 - **`reachableInputs(p, S)`** is the globals touching `p` plus the spec, implementation and gallery files of `S` and of every transitive `builtFrom` child listing `p`, using a visited set. Sorted and unique.
 - **`componentDigest`** is `sha256(canonicalJson({ v: 1, inputs: [[file, await d(file)], …], tier, tools, compat, host }))` over `reachableInputs`. `host` is absent except in the rendered stage, and `canonicalJson` drops it then, so other digests are unchanged by it.
-- **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]` and their import closure (`sourceClosures[p]`), and every component's inputs on `p`.
+- **`platformDigest`** is the same over every global touching `p`, `sourceFiles[p]` and their import closure (`sourceClosures[p]`), the spec-less gallery files and their import closure (`speclessGalleries[p]`), and every component's inputs on `p`. So every gallery file, with or without a spec, is in it.
 - **`globalInputPlatforms(g, files)`** uses the classifier `affectedComponents` uses for globals (the glob rules, so a deleted path classifies, plus membership in `g.globals`).
 - **`CLOSURE_PLATFORMS`** is `['web']` in v1: the platforms whose adapters resolve import closures. On these, `unresolved` means this run lost the closure. Task 10 then keeps `<p>:spec` out of `complete`. On the others (ios and android in v1), `unresolved` is the normal state, and pruning proceeds. Plans 5 and 6 add their platform when their adapter's `dependencies()` gains closures.
 - Both **reject** for a platform in `unresolved` (`<p> is unresolved: …`) or not built here (`<p> is not built here`). An unresolved platform's inputs are unknown, so no digest can cover them, and its cache is never read or written (Task 11).
@@ -795,11 +804,21 @@ export const CACHE_DIR = '.izzy-ds/cache';
 export function cacheKey(platform: Platform, subject: string, tier: Tier): string;   // subject: a component name or '@platform'
 export function readCache(root: string, key: string, digest: string): Promise<CheckUnitResult[] | null>;
 export function writeCache(root: string, key: string, digest: string, results: CheckUnitResult[]): Promise<boolean>;
+export const TRUST_CACHE_ENV = 'IZZY_DS_TRUST_CACHE';
+export interface CacheUse { read: boolean; write: boolean }
+export function cacheUse(root: string, env: NodeJS.ProcessEnv, wanted: CacheUse): Promise<{ use: CacheUse; unit?: CheckUnitResult }>;   // PR #10 C1
+// src/check/git.ts (Task 12's helper)
+export function trackedCacheFiles(root: string): Promise<string[] | null>;   // null outside a git work tree
 ```
 
 - The file is `.izzy-ds/cache/rendered/<h>.json`, where `<h>` is the first 32 hex digits after the `sha256:` prefix of `sha256(key)`. It holds `{ version: 1, key, digest, results }`.
 - `readCache` returns `null` when the file is absent, isn't valid JSON, fails the zod schema, or its `key` or `digest` differ.
 - `writeCache` returns `false` and writes nothing when any result is `error` or `not-run`. Only `pass` and `fail` results are ever cached (v1 caches the rendered stage only; source rules always run).
+- **Cache trust (PR #10 C1).** An entry is plain JSON whose key and digest anyone can compute, so a cache the repository controls could forge passing results. `cacheUse` decides, before the rendered stage reads or writes anything, how a run may use it, given what the run would do otherwise (`wanted`):
+  - `trackedCacheFiles` runs `git ls-files -z -- ':(glob,icase)**/.izzy-ds/cache/**'` through Task 12's git helper (`execFile`, no shell, `cwd: root`). With `glob` magic the leading `**` also matches no directory, so the root's own cache counts (a plain pathspec needs a `/` before `.izzy-ds`), and `icase` catches `.IZZY-DS/Cache/…`, which a case-insensitive file system checks out into the real cache. When ls-files fails, `git rev-parse --is-inside-work-tree` decides; if git can't answer either, a `.git` entry in the root or above still counts as a work tree, so git refusing a repo (dubious ownership) never reads as "no repo".
+  - Anything tracked (committed or staged) turns the whole cache off for the run, reads and writes: not-run unit `{ unit: 'core:cache', scope: 'core', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'cache files are committed to git (<first path>); the rendered cache is ignored — remove them from the index' }`. A root that isn't in a git work tree skips the test. git failing inside one turns the cache off too, with error unit `core:cache` (`can't list the cache files git tracks (<message>); the rendered cache is ignored`).
+  - When `isCI(env)` is true, the cache is read only when `IZZY_DS_TRUST_CACHE` is exactly `1`. It's still written, so a CI job that restores the cache from storage untrusted PRs can't write can opt in. `check --help` documents the variable: set it only when untrusted PRs cannot write the restored cache.
+  - git isn't asked when the run would neither read nor write.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -808,6 +827,7 @@ export function writeCache(root: string, key: string, digest: string, results: C
 - `bad JSON, a wrong key and version 2 all miss`.
 - `results containing an error or a not-run are not written (returns false, no file)`.
 - `the file lands at .izzy-ds/cache/rendered/<32 hex>.json`, and its name contains no `:`.
+- (PR #10 C1, through `runCheck` in `test/check/rendered.test.ts`) `rendered cache files committed to git → none is read or written; not-run core:cache names the first one`; `only staged, under a nested .izzy-ds/cache/, or spelled in another letter case → ignored the same way`; `a git work tree with nothing tracked under .izzy-ds/cache/, or a root outside git → the cache is used`; `in CI the cache is read only with IZZY_DS_TRUST_CACHE=1, and it's always written`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -859,6 +879,7 @@ export interface CheckReport {
   evaluation: Evaluation;
   coverage: Coverage;
   complete: string[];                       // '<scope>:<stage>' pairs that ran fully; pruning uses them
+  renderedComplete: Platform[];             // platforms whose platform-wide rendered work all passed or failed; rendered entries prune only there (PR #10 C7)
   withheld: string[];                       // sorted ids of findings dropped by the duplicate-id or bad-path rules; never pruned
 }
 export function buildCoverage(results: CheckUnitResult[], stages: Stage[], rendered?: { affected: Coverage['affected']; cached: Partial<Record<Platform, string[]>> }): Coverage;
@@ -873,6 +894,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 `runCheck` behaviour, in order:
 1. **Load inputs.**
    - `loadConfig` and `loadBaseline`: `ConfigError` and `BaselineError` propagate (the CLI maps them to exit 2). Every other failure becomes an `error` unit.
+   - `checkPackageDir(root, config.packageDir)` (Task 5, PR #10 C5) right after `loadConfig`: a `packageDir` whose real path isn't its spelling (a spelling alias or a symlink) is a `ConfigError` and propagates the same way.
    - `loadRegistry(join(root, layout.registryRoot))`: its raw `ENOENT` rejection (no registry file) gives `null`. A `RegistryError` (invalid content) is error unit `core:registry` with the error's message as detail, and so is any other failure.
    - `loadSpecs(root, layout.specs)`: each problem becomes fail unit `core:spec-file:<file>` (scope `core`, stage `spec`) with one finding: rule `core/spec-format`, `stage: 'spec'`, `file`, `line`, `symbol` = the problem's field, `snippet` = its message, `message` = its message.
 2. **Stages.** `stagesFor`: `edit` → `['source']`; `pr` and `nightly` → `['freshness','spec','source','rendered']`. `requested` intersects with that list, and the order stays fixed.
@@ -891,7 +913,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - In `edit`, with `scope` passed through.
    - In `pr` and `nightly`, with `{ all: true }`.
    - A throw is `<p>:source`. No units gives not-run `<p>:source:none` (detail `adapter returned no results`).
-7. **Rendered.** For on-host platforms that run `rendered` and passed compat, `adapter.run(ctx, 'rendered')` with `{ all: true }`, same error and none rules. Task 11 replaces this step.
+7. **Rendered.** For on-host platforms that run `rendered` and passed compat, `adapter.run(ctx, 'rendered')` with `{ all: true }`, same error and none rules. Task 11 replaces this step. Before it, when some rendering platform is resolved, `cacheUse` (Task 9) decides what the stage may read and write: `wanted` is `{ read: tier !== 'nightly', write: !readOnly }`, and its `core:cache` unit, if any, joins the results.
 8. **Evaluation.**
    - **Paths.** A unit with a finding whose `file` is set and fails `isRepoPath` becomes an `error` unit (findings dropped) with detail `finding path is not repo-relative POSIX: <file>`, so the report and baseline never store such a path.
    - `fingerprintAll` over every original finding before `splitSuppressions`, so a suppression gaining a reason never shifts another finding's occurrence. `splitSuppressions` keeps the same objects, so the map lookups hit.
@@ -899,7 +921,9 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - Then `evaluate(results, policies of active scopes, f => (f as FingerprintedFinding).baselined, { ci: isCI(extras.env) })`. `evaluation.newFindings` and `observed` therefore hold the copies, with their `id`. `formatHuman` prints `skippedLocally` units as `CI-ONLY` lines (Task 12).
    - Active scopes: `core` when `freshness` or `spec` ran, every selected platform when the tier isn't `edit` and `source` or `rendered` ran, plus every scope that has a unit. A platform outside `opts.platforms` (when given) is never active, so it gets no synthetic `<p>:none`.
 9. **`complete`.** For active scopes and the `freshness`, `spec` and `source` stages: only when the tier isn't `edit`, there's at least one unit, and every unit is `pass` or `fail`.
+   - No `<scope>:spec` pair is complete when `loadSpecs` rejects (`core:specs`), the registry can't be read (`core:registry`), or `loadSpecs` reports **any** problem: a spec it excluded (a missing required heading, for one), couldn't read or found invalid was never checked, so its spec-stage entries can't be judged fixed (PR #10 C6).
    - `<p>:spec` is never complete when `p` is in both `graph.unresolved` and `CLOSURE_PLATFORMS` (Task 5; `['web']` in v1). For such a ready, on-host platform, `dependencies()` returned `null` or an unusable result (Task 5), which leaves no error unit of its own. Its spec-stage findings were computed without the import closure (Task 7's `ownedFiles` falls back to the implementation file), so `--update-baseline` must not prune them. A platform outside `CLOSURE_PLATFORMS` is always unresolved in v1 (iOS and Android return `null` by design), and its spec stage stays prunable. Otherwise its baseline could never shrink.
+   - **`renderedComplete`** (PR #10 C7). A rendered entry is judged by the units at its state, which prove nothing beside a platform-wide gap. When the tier isn't `edit` and the rendered stage ran with a graph, an active platform `p` that is ready is listed when it has at least one rendered unit and every platform-wide one passed or failed. Platform-wide: every rendered unit of `p` except a coverage unit (`<p>:coverage:…`, which names a spec'd component's state) and a component unit whose component has a spec listing `p`. So routes, aggregate checks (`web:rendered:storybook-a11y`), `<p>:rendered`, `<p>:rendered:none`, off-host not-runs and spec-less gallery entries (screens) all count. Without a graph nothing is known to be spec'd, and no platform is listed.
 10. Unless `readOnly`, write the report to `LAST_REPORT_PATH` via `writeFileSafe`.
 
 - [ ] **Step 1: Write the failing tests** (stub adapters and stub core checks injected through `extras.deps`, with `coreChecks: []` unless a test names its stub checks, so the registered checks of Tasks 6 and 14 never run here; compat is a test object)
@@ -969,6 +993,7 @@ export interface RenderedStageInput {
   prepared: PreparedAdapter[]; digester: Digester;
   extras: Partial<Record<Platform, DigestExtras>>;   // tools = the toolVersions result from runCheck's compat step; compat = sha256(canonicalJson(compat)); host = { platform, arch } of the run (RunCheckExtras.host/arch)
   readOnly: boolean;
+  cache?: CacheUse;                                  // what cacheUse allows (Task 9, PR #10 C1); absent: read and write
 }
 export interface RenderedStageOutput { results: CheckUnitResult[]; affected: 'all' | Partial<Record<Platform, string[]>>; cached: Partial<Record<Platform, string[]>> }
 export function runRenderedStage(input: RenderedStageInput): Promise<RenderedStageOutput>;
@@ -976,25 +1001,26 @@ export function stateCoverage(specs: Spec[], platform: Platform, components: str
 ```
 
 Per platform `p` in `prepared` (`runCheck` passes only selected, on-host platforms that passed compat):
-- **Targets:** every component on `p` when the tier is `nightly` or `scope.all`. Otherwise `affectedComponents(graph, scope.files)[p]` ∪ the `scope.components` that list `p`. Targets and `toRun` are sorted and unique.
-- **Cache lookup (resolved `p` only, and never on `nightly`):** read `cacheKey(p, name, tier)` with `componentDigest` for each target, and `cacheKey(p, '@platform', tier)` with `platformDigest`. A platform in `graph.unresolved` never reads or writes the cache. On `nightly` the cache is written but never read, so `toRun` is every target and the adapter's `{ all: true }` results are never mixed with cached ones.
+- **Targets:** every component on `p` when the tier is `nightly`, `scope.all`, or `p` is in `graph.unresolved` (no import closures, so nothing can narrow its work; PR #10 C4). Otherwise `affectedComponents(graph, scope.files)[p]` ∪ the `scope.components` that list `p`. Targets and `toRun` are sorted and unique.
+- **Cache lookup (resolved `p` only, never on `nightly`, and only when `cache.read`):** read `cacheKey(p, name, tier)` with `componentDigest` for each target, and `cacheKey(p, '@platform', tier)` with `platformDigest`. A platform in `graph.unresolved` never reads or writes the cache. On `nightly` the cache is written but never read, so `toRun` is every target and the adapter's `{ all: true }` results are never mixed with cached ones.
 - **Adapter scope.** `toRun = targets − hits`.
-  - `{ all: true }` when the tier is `nightly`, or when `scope.all` and there are no hits.
-  - Otherwise `{ all: false, files, components: toRun }`, where `files` is:
-    - `[]` on a `@platform` hit;
+  - `{ all: true }` when the tier is `nightly`, when `p` is in `graph.unresolved` (in every tier and scope; PR #10 C4), or when `scope.all` and there are no hits.
+  - On a `@platform` hit: `{ all: false, files: [], components: toRun }`, and no call at all when `toRun` is empty. That is the only case the adapter isn't called.
+  - **Without a `@platform` hit the platform-wide work is owed** (PR #10 C2), whatever the change: the last result for it may hold a failing route or screen that no entry kept. The call always happens, as `{ all: false, files, components: toRun }`, where `files` is:
     - `sourceFiles[p]` when `scope.all`, or when a scope file is a global input of `p` (`globalInputPlatforms`), so the routes re-run and are re-cached;
-    - otherwise the scope files matching any of `p`'s glob lists (`source`, `generated`, `components`, `galleries`, `translations`), plus the source files whose import closure (`sourceClosures[p]`) holds a scope file.
-  - When `toRun` and `files` are both empty, the adapter isn't called.
+    - otherwise the scope files matching any of `p`'s glob lists (`source`, `generated`, `components`, `galleries`, `translations`), plus the source files and spec-less gallery files whose import closure (`sourceClosures[p]`, `speclessGalleries[p]`) holds a scope file. So a changed or added screen is in `files` (PR #10 C3);
+    - `sourceFiles[p]` when that leaves nothing;
+    - and the call is `{ all: true }` instead when `sourceFiles[p]` is empty too.
   - **The `@platform` contract (Plans 4–6):** a call with `all` or non-empty `files` renders every route (all platform-wide work), so its non-component units are the whole platform-wide result. A call with empty `files` renders none.
 - **Storing results.**
   - Component units (`parseRenderedUnitId` not null) are grouped by component. Each component in `toRun` is written to the cache when it returned at least one unit and all its units are `pass` or `fail`.
   - Other units are written under `@platform` when the call included files or `all`.
   - **A platform-wide gap stores nothing:** when the call returned any non-component unit whose outcome isn't `pass` or `fail` (e.g. `web:rendered:storybook-a11y` not-run), nothing is written for that platform in that run, neither components nor `@platform`. Served from the cache, the components would pass while the gap disappeared.
   - An entry is written only when its inputs digest the same after the render as before (a fresh digester), so a file saved mid-render never leaves a result keyed to inputs it may not have seen.
-  - Nothing is written when `readOnly`.
+  - Nothing is written when `readOnly`, or when `cache.write` is false.
   - A unit of a gallery entry with no spec on `p` (a screen) is platform-wide work: never written, and a call that rendered one never writes `@platform`, so the next run renders the routes and screens again. One that isn't `pass` or `fail` stores nothing for the platform, as above.
 - **Errors:** a throw, or a digest that rejects (a refused path), gives `<p>:rendered`. Components requested but no units returned gives not-run `<p>:rendered:none`.
-- **Unaffected:** a platform whose stage ends with no unit at all (the adapter not called and nothing reused, or a files-only call that returned `[]`) gets `{ unit: '<p>:rendered:unaffected', scope: p, stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change' }`.
+- **Unaffected:** a platform whose stage ends with no unit at all (an `@platform` hit holding no unit with every target served, or a files-only call that returned `[]`) gets `{ unit: '<p>:rendered:unaffected', scope: p, stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change' }`.
 - **`stateCoverage`:** for every rendered component (`toRun` plus hits) and every spec state with no unit for that `(component, state)`, emit `{ unit: '<p>:coverage:<Name>/<state>', scope: p, stage: 'rendered', outcome: 'not-run', findings: [], detail: 'no rendered unit for this state' }`. A state is covered when `parseRenderedUnitId` finds **any** unit for that `(component, state)`, whatever its check, outcome or `requires`, since the unit's existence proves the gallery entry exists. Skip the whole platform only when it has **no component unit at all** in this run (fresh or cached) and returned a non-component unit (one `parseRenderedUnitId` rejects) that is `not-run` or `error` **and has no `requires: 'ci-environment'`**, because that unit already explains the gap. Beside any component unit, a missing state is a real gap. After a failed call (a throw or `<p>:rendered:none`), coverage covers only the components served from the cache: the failed unit explains the requested ones.
 - **Matrix:** the render matrix per tier (§7.1 table) is the adapters' job, since they receive `tier`. The tier is part of the cache key, so matrices never mix.
 
@@ -1020,6 +1046,9 @@ Cases:
 - `Button's 'disabled' state missing from the results → not-run 'web:coverage:Button/disabled' with scope 'web' and stage 'rendered'`. `A unit with a non-five-part config text 'web:rendered:Button/disabled@dark-rtl-largest' (test input) covers that state` (no coverage unit).
 - `a non-component not-run unit (no gallery) → no web:coverage:* units`.
 - `the route unit is cached under @platform and re-runs after src/locales/fr.json changes`.
+- (PR #10 C2) `no source files, components cached and @platform withheld by a failing screen → an identical rerun still renders it ({ all: true }); both exit 1`. `no target, no file and no @platform hit → the platform-wide work still runs with every source file, never unaffected`.
+- (PR #10 C3) `a new spec-less gallery file joins the platform digest: behind every component hit, the screen is rendered`; `a narrowed run adding a spec-less gallery file → the call includes the file`; `a file in a spec-less gallery file's import closure changing → @platform misses; a narrowed run names the gallery file`.
+- (PR #10 C4) `web with dependencies() null → { all: true } for a narrowed run that reaches nothing, or names one component; never unaffected`.
 - `readOnly → nothing written under .izzy-ds/cache/rendered/`.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1078,7 +1107,7 @@ export function register(program: Command): void;
   - A `base` starting with `-` throws `GitError` before git runs.
   - A non-zero exit throws `GitError` with git's first stderr line. When `git merge-base` exits non-zero with empty stderr (no common ancestor, e.g. a shallow clone), the message is `no merge base between <base> and HEAD (shallow clone? fetch more history)`; any other empty stderr gives `git <subcommand> exited <code>`.
   - `execFile` failing with `ENOENT` throws `GitError('git is not installed or not on PATH')`.
-- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. A rendered entry counts as ran when at least one report unit exists whose `parseRenderedUnitId` result, ignoring `check`, has the entry's `platform`, `component` and `state` and the `configKey` of `renderedUnitId(platform, component, state, config)`, and every such unit (any check) is `pass` or `fail`. The entry carries no check (§7.5 identity), so a not-run `#snapshot` or `#screenshot` unit at that state keeps every entry at that state. `updateBaseline` prunes with `seen = ids of report.findings ∪ report.withheld` (an entry whose finding was dropped by the duplicate-id or bad-path rule is never pruned).
+- **`ranSuccessfullyIn`:** source-kind entries need `<scope>:<stage>` in `report.complete`. A rendered entry needs its platform in `report.renderedComplete` (Task 10; PR #10 C7: no platform-wide rendered unit, spec-less screens included, that is anything but `pass` or `fail`). It then counts as ran when at least one report unit exists whose `parseRenderedUnitId` result, ignoring `check`, has the entry's `platform`, `component` and `state` and the `configKey` of `renderedUnitId(platform, component, state, config)`, and every such unit (any check) is `pass` or `fail`. The entry carries no check (§7.5 identity), so a not-run `#snapshot` or `#screenshot` unit at that state keeps every entry at that state. `updateBaseline` prunes with `seen = ids of report.findings ∪ report.withheld` (an entry whose finding was dropped by the duplicate-id or bad-path rule is never pruned). **A run that exits 2 prunes nothing** (PR #10 C7): `updateBaseline` returns `[]` for such a report without reading or writing the baseline, and `checkCommand` prints `baseline: not updated — the run had errors` instead of `baseline: removed <n>`, so the baseline bytes stay as they were.
 - **`acceptFinding`:**
   - Reads `LAST_REPORT_PATH`; if it's missing, throws `CheckUsageError('no previous run; run izzy-ds check first')`.
   - Validates `REASON`.
@@ -1086,6 +1115,7 @@ export function register(program: Command): void;
   - Then `withAccepted` and `saveBaseline`. `checkCommand` prints `baseline: accepted <shortId> <rule>` and returns 0.
 - **Options:**
   - `--tier <edit|pr|nightly>` (default `pr`), `--stage <stages...>`, `--platform <platforms...>` (only these platforms; core stages still run), `--core-only` (core stages only), `--files <paths...>`, `--changed`, `--base <ref>`, `--json`, `--update-baseline`, `--accept <id>`, `--reason <text>`.
+  - The help ends with an `Environment:` section (`addHelpText('after', …)`, lines within 80 columns) naming `IZZY_DS_TRUST_CACHE=1`: in CI, reuse the rendered results of a restored `.izzy-ds/cache/` (CI otherwise renders again); set it only when untrusted PRs cannot write the restored cache (Task 9, PR #10 C1).
   - `checkCommand` validates every flag before it loads config, git or the baseline, so a usage error never depends on the repo's state.
   - Each of these exits 2:
     - a `--tier` value outside `edit`, `pr`, `nightly`, with the message `unknown tier <t>; expected edit, pr or nightly`;
@@ -1099,7 +1129,7 @@ export function register(program: Command): void;
 - **Platforms:** `--core-only` passes `platforms: []`, `--platform` passes its values deduplicated, and neither leaves `platforms` out (every configured platform).
 - **Scope:** `--files`, `--changed` and `--base` give `{ all: false, files, components: [] }`; otherwise `{ all: true }`.
 - **Environment:** `checkCommand` calls `runCheck` with `{ ...extras, env: io.env }`, so CI detection everywhere in the command reads `io.env`.
-- **Output:** with `--json`, `out` gets `JSON.stringify(report, null, 2)` and every other message goes to `err`. Otherwise `out` gets `formatHuman(report)`. With `--update-baseline`, the line `baseline: removed <n>` follows (on `err` with `--json`). The return value is `report.evaluation.exitCode`.
+- **Output:** with `--json`, `out` gets `JSON.stringify(report, null, 2)` and every other message goes to `err`. After stringifying, every character matching `/[\u007F-\u009F\p{Bidi_Control}\u2028\u2029]/u` (DEL, the C1 controls, the bidi controls, the line and paragraph separators, which `JSON.stringify` leaves literal and a terminal acts on) becomes its `\uXXXX` escape. They can only occur inside JSON strings, so the output parses to the same report (PR #10 C8). Otherwise `out` gets `formatHuman(report)`. With `--update-baseline`, the line `baseline: removed <n>` follows (on `err` with `--json`). The return value is `report.evaluation.exitCode`.
 - **Error mapping:** `ConfigError` → `err` gets one line `config error at <field>: <message>`, return 2. `BaselineError` → `baseline error at <field>: <message>`, return 2. `GitError` and `CheckUsageError` → their message, return 2. No stack traces.
 - **`register`:** the subcommand uses `.exitOverride(exitCodeTwo)` (Task 4), so commander usage errors exit 2. The action sets `process.exitCode`. `src/cli/program.ts` gets `import { register as registerCheck } from './commands/check.js'` and one `registerCheck(program)` call.
 - **`formatHuman`** lines, in this order (two spaces between fields):
@@ -1143,7 +1173,12 @@ export function register(program: Command): void;
 - `--platform windows → 2 with 'unknown platform windows; expected web, ios or android'`. `--platform web --core-only → 2`. `Neither → web and ios both run`.
 - `--update-baseline --platform ios → a baselined web source entry is kept, since web didn't run`.
 - `--update-baseline after a pr run where a baselined source finding is gone → entry removed, out contains 'baseline: removed 1'`.
-- `--update-baseline with a web source error unit → web source entries kept`.
+- `--update-baseline with a web source error unit → web source entries kept, and out says 'baseline: not updated — the run had errors'`.
+- (PR #10 C7) `a run that exits 2 (an a11y aggregate error beside a passing Button) → nothing pruned, the baseline bytes unchanged, with or without --json`; `updateBaseline itself prunes nothing from a report that exits 2`; `a platform-wide not-run unit beside a passing Button unit → the rendered entry is kept; all passing → removed`; `a spec-less screen not-run beside a spec'd Button's passing unit → kept; the screen passing → removed (coverage gaps don't block)`.
+- (PR #10 C6) `a spec loadSpecs excludes (a missing required heading) → --core-only --update-baseline keeps its unknown-token entries`.
+- (PR #10 C8) `--json escapes C1 and bidi controls, U+2028, U+2029 and DEL as \uXXXX, and still parses to the same report`.
+- (PR #10 C5) `a packageDir spelled in another letter case than on disk → 2 with 'config error at packageDir: "Apps/Web" is spelled "apps/web" on disk; use that'` (case-insensitive file systems); `a symlinked packageDir, or one under a symlink → 2 naming the real path`.
+- (PR #10 C1) `check --help names IZZY_DS_TRUST_CACHE and when to set it`.
 - `--update-baseline keeps a rendered entry when no unit ran at its (platform, component, state, configKey)`.
 - `--update-baseline keeps a rendered entry when its state's component unit passed but its '#screenshot' unit is not-run, and removes it when both units pass`.
 - `--accept <12-hex> --reason 'Jane Doe: legacy colour, wave 3' → entry added with today's date, out contains 'baseline: accepted <shortId> <rule>', return 0`.
