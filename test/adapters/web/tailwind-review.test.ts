@@ -2,7 +2,7 @@
 // test/fixtures/web-tailwind (a test input, see its README.md), changed by test-input files; the copies link the kit's
 // node_modules unless a case builds its own. The Tailwind compile runs in the compile child (row 2), so these tests
 // need the built kit (`npm run build`).
-import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -319,5 +319,81 @@ describe('re-review 3: a refusal in the compile child keeps its tool', () => {
     const compat = unitOf(units, 'web:compat:tw-plugin-x');
     expect(compat?.outcome).toBe('error');
     expect(compat!.detail).toContain("izzy-ds doesn't load src/lib/committed.js (imported by tw-plugin-x) for tw-plugin-x");
+  }, 60_000);
+});
+
+// PR #14 Codex review, round 3 (pr14-codex-fixes-3.md), rows 3, 4 and 6.
+describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
+  it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/raw.txt', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
+    });
+    const units = await source(root);
+    const raw = unitOf(units, 'web:source:tailwind:src/app/raw.txt');
+    expect(raw?.outcome).toBe('fail');
+    expect(raw!.findings.map((f) => [f.rule, f.line])).toEqual([['web/registry-only', 3]]);
+    expect(findingsOf(units).filter((f) => f.file === 'src/components/Badge.tsx' && f.snippet === 'badge')).toEqual([]);
+  }, 60_000);
+
+  it('judges an imported stylesheet that the config marks generated but the kit did not write', async () => {
+    const root = copyOf((r) => {
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        (json.platforms as { web: { generated: string[] } }).web.generated = ['dist/**', 'src/vendor/**'];
+      });
+      write(r, 'src/vendor/legacy.css', '/* test input */\n.legacy {\n  padding: 13px;\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "../vendor/legacy.css";'));
+    });
+    const units = await source(root);
+    expect(unitOf(units, 'web:source:tailwind:src/vendor/legacy.css')?.findings.map((f) => [f.rule, f.line])).toEqual([['web/registry-only', 3]]);
+  }, 60_000);
+
+  it("keeps the kit's own outputs exempt: an imported tokens.css raises nothing", async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "../../dist/css/tokens.css";'));
+    });
+    const units = await source(root);
+    expect(units.filter((u) => u.unit.includes('dist/css/'))).toEqual([]);
+    expect(errorOf(units)).toBeUndefined();
+  }, 60_000);
+});
+
+describe('round 3, row 4: a reset or unproven value never replaces a fallback', () => {
+  it('keeps the default easing beside ease-initial, and drops it beside a registry easing', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      write(r, 'src/components/Init.tsx', [
+        '// test input',
+        'export const A = () => <p className="transition ease-initial" />;',
+        'export const B = () => <p className="transition ease-(--fx-motion-easing-emphasized)" />;',
+        '',
+      ].join('\n'));
+    });
+    await runBuild(root, await loadConfig(root));
+    const ease = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Init.tsx' && f.snippet === 'transition' && f.message.includes('transition-timing-function'));
+    expect(ease.map((f) => f.line)).toEqual([2]);
+  }, 60_000);
+});
+
+describe('round 3, row 6: one refusal protocol for the whole compile child', () => {
+  it("reports a Sass stub that imports a repo module under web:compat:sass", async () => {
+    const root = copyOf((r) => {
+      // every kit package but the compilers, linked; a test-input sass in range that imports a repo file
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
+        if (name === 'sass' || name === 'sass-embedded' || name === '.bin') continue;
+        symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(r, 'node_modules', name), 'dir');
+      }
+      write(r, 'node_modules/sass/package.json', JSON.stringify({ name: 'sass', version: '1.106.1', type: 'module', exports: './sass.js' }));
+      write(r, 'node_modules/sass/sass.js', "import '../../src/lib/committed.js';\nexport async function compileStringAsync() { return { css: '', loadedUrls: [] }; }\n");
+      write(r, 'src/lib/committed.js', '// test input\nexport const committed = 1;\n');
+      write(r, 'src/styles/a.scss', '/* test input */\n.a {\n  padding: var(--fx-space-inline-md);\n}\n');
+    }, 'none');
+    const units = await guardedSource(root, async () => runSource(await ctxOf(root)));
+    const compat = unitOf(units, 'web:compat:sass');
+    expect(compat?.outcome).toBe('error');
+    expect(compat!.detail).toContain("izzy-ds doesn't load src/lib/committed.js (imported by sass) for sass");
   }, 60_000);
 });

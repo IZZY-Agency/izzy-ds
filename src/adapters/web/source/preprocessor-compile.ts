@@ -28,6 +28,7 @@ import { Input, type Document, type Root } from 'postcss';
 import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, PackageReadRefused } from '../packages.js';
+import { reportRefusal } from '../tool-guard.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import {
   compilerVersionIssue, importFromProject, requiredCompilers, resolveFromProject, ToolMissingError, toolPackage, ToolRefusedError, type CompilerName,
@@ -635,6 +636,28 @@ export interface CompilerSpec {
   root: string; // the repo root, absolute
   dir: string; // the package directory the compiler is installed in, absolute
 }
+/** A refusal of the module hook in the child, as it crosses the channel (PR #14 re-review 3; round 3 row 6: one protocol for the whole compile child, SCSS, Less and Tailwind alike). */
+export interface ChildRefusal {
+  kind: 'refused';
+  tool: string;
+  file: string;
+  reason: string;
+}
+/** The child's ChildRefusal of a ToolRefusedError. */
+export function childRefusal(r: ToolRefusedError): ChildRefusal {
+  return { kind: 'refused', tool: r.tool, file: r.file ?? '', reason: r.reason ?? r.message };
+}
+// The parent's check of what crossed: a tool named as npm names a package (or the hook's own fallbacks), short plain
+// text everywhere, so a child can't name a unit `web:compat:<anything>`.
+export function validRefusal(v: unknown): ChildRefusal | null {
+  if (v === null || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const text = (x: unknown, max: number) => typeof x === 'string' && x.length <= max && !/[\u0000-\u001f\u007f]/.test(x);
+  if (r.kind !== 'refused' || !text(r.tool, 214) || !text(r.file, 4096) || !text(r.reason, 4096)) return null;
+  if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(r.tool as string) && r.tool !== 'a project file') return null;
+  return { kind: 'refused', tool: r.tool as string, file: r.file as string, reason: r.reason as string };
+}
+
 /** One compile, sent to the child: a sheet's compiled input (its language's prepend, then its text). */
 export interface CompileRequest {
   id: number;
@@ -647,7 +670,7 @@ export interface CompileRequest {
 /** The child's answer: the CSS, its source map and the files it loaded (absolute), or the error line to report. */
 export type CompileReply =
   | { id: number; ok: true; css: string; map?: object | string; loaded: string[] }
-  | { id: number; ok: false; error: string; refused?: true }; // refused: the trust-boundary hook refused a load (tool-guard.ts)
+  | { id: number; ok: false; error: string; refused?: true; refusal?: ChildRefusal }; // refused: the trust-boundary hook refused a load (tool-guard.ts)
 
 /**
  * The compile a child runs for each request (exported for compile-child.ts, and for tests that watch its reads in
@@ -1133,7 +1156,13 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       if (!reply.ok) {
         // a load the trust-boundary hook refused in the child: the compiler can't be trusted for any entry, so the run
         // fails as a whole (runStylelint rejects, and stylelint gets one error unit)
-        if (reply.refused === true) throw new ToolRefusedError(chosen.name, reply.error);
+        if (reply.refused === true) {
+          // round 3 row 6: the tool the hook named, routed to its compat unit as a refusal made in process
+          const refusal = validRefusal(reply.refusal);
+          const err = refusal === null ? new ToolRefusedError(chosen.name, reply.error) : new ToolRefusedError(refusal.tool, reply.error, { file: refusal.file, reason: refusal.reason });
+          if (refusal !== null) reportRefusal(err);
+          throw err;
+        }
         failed.push({ file: sheet.file, error: reply.error + note(sheet) });
         return null;
       }

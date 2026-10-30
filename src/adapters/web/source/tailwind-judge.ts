@@ -12,11 +12,11 @@ import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
 import { cssIdentName } from './css-ident.js';
 import { loadSyntax, markupLocals } from './feeds.js';
-import { narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild } from './tailwind-compile.js';
+import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
@@ -114,6 +114,27 @@ function coveredBy(replacement: readonly string[], consumer: readonly string[]):
   return true;
 }
 
+const RESETS = new Set(['initial', 'inherit', 'unset', 'revert', 'revert-layer']);
+/**
+ * Whether an assignment's value is a real one (round 3 row 4): not empty, not a CSS-wide reset, and each var() in it a
+ * registry name, a theme definition that is itself proven (a cycle never is), or one with a proven fallback.
+ */
+function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: ReadonlyMap<string, string>, seen: ReadonlySet<string> = new Set()): boolean {
+  const text = value.trim();
+  if (text === '' || RESETS.has(text.toLowerCase())) return false;
+  let ok = true;
+  valueParser(text).walk((n) => {
+    if (!ok || n.type !== 'function' || n.value.toLowerCase() !== 'var') return;
+    const name = n.nodes[0]?.type === 'word' ? n.nodes[0].value : '';
+    const comma = n.nodes.findIndex((x) => x.type === 'div' && x.value === ',');
+    const fallback = comma === -1 ? null : valueParser.stringify(n.nodes.slice(comma + 1));
+    const resolved = index.has(name) || (theme.has(name) && !seen.has(name) && provenValue(theme.get(name)!, index, theme, new Set([...seen, name])));
+    if (!resolved && !(fallback !== null && provenValue(fallback, index, theme, seen))) ok = false;
+    return false; // its fallback was judged above
+  });
+  return ok;
+}
+
 // The variants of a class (`md:hover:` of `md:hover:p-px`), split at top-level colons.
 function variantsOf(token: string): string {
   let depth = 0;
@@ -150,7 +171,11 @@ export function judgeClasses(
   for (const site of sites) {
     if (site.conditional === true) continue;
     const slots = filledBy.get(conditionsOf(site)) ?? new Map<string, string[][]>();
-    for (const d of declsOf(site)) if (d.property.startsWith('--tw-')) slots.set(d.property, [...(slots.get(d.property) ?? []), compiledConditions(d, site.token)]);
+    for (const d of declsOf(site)) {
+      // round 3 row 4: only a proven value replaces (never `initial` and the other resets, an empty value or an
+      // unresolved var())
+      if (d.property.startsWith('--tw-') && provenValue(d.value, scope.index, build.theme)) slots.set(d.property, [...(slots.get(d.property) ?? []), compiledConditions(d, site.token)]);
+    }
     filledBy.set(conditionsOf(site), slots);
   }
   // the slots a replacement fills wherever `decl` applies: an assignment whose compiled conditions are all the consumer's
@@ -238,7 +263,8 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
     const added = resolvedAdditions(ctx, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
-    return { ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css)))), added };
+    const kitOutputs = generatedOf(ctx).files; // registry.generated.web: exempt by path (round 3 row 3)
+    return { ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), kitOutputs))), added };
   } catch (err) {
     if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
     return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf, added: [] };
@@ -323,7 +349,50 @@ export async function tailwindUnitsOf(
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
     units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
   }
+  // round 3 row 3: a loaded repo stylesheet the run doesn't scan (not CSS by name, a generated glob the kit didn't
+  // write) is judged here, at its own lines
+  const byFile = new Map<string, UnscannedDecl[]>();
+  for (const d of build.unscanned) byFile.set(d.file, [...(byFile.get(d.file) ?? []), d]);
+  for (const [file, decls] of [...byFile].sort((a, b) => byCodePoint(a[0], b[0]))) {
+    if (!ctx.scope.all && !ctx.scope.files.includes(file)) continue;
+    const findings = judgeUnscanned(decls, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds });
+    let markers: Suppression[] = [];
+    try {
+      markers = findSuppressions(texts.get(file) ?? (await readTextSafe(ctx.root, file)));
+    } catch {
+      // unreadable now: no markers
+    }
+    const annotated = annotate(findings, new Map([[file, markers]]));
+    units.push(unit(`web:source:tailwind:${file}`, annotated.length > 0 ? 'fail' : 'pass', annotated));
+  }
   return units;
+}
+
+const UNSCANNED_RULE: Partial<Record<Violation['kind'], string>> = {
+  'raw-custom-property': 'web/no-raw-custom-property',
+  'token-redeclared': 'web/registry-redeclared',
+};
+
+/** The declarations of loaded stylesheets the run doesn't scan, judged as the source pass judges a stylesheet's. */
+function judgeUnscanned(decls: readonly UnscannedDecl[], build: TailwindBuild, scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>): Finding[] {
+  const findings: Finding[] = [];
+  const locals = new Map<string, string | readonly string[]>(build.theme);
+  for (const d of decls) if (d.property.startsWith('--')) locals.set(d.property, [...[locals.get(d.property) ?? []].flat(), d.value]);
+  for (const d of decls) {
+    for (const v of checkDeclaration(d.property, d.value, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals })) {
+      findings.push({
+        rule: UNSCANNED_RULE[v.kind] ?? 'web/registry-only',
+        scope: 'web',
+        stage: 'source',
+        message: withHint(v.message, `${d.file} is part of ${build.entry}'s Tailwind build and isn't one of the stylesheets izzy-ds lints, so the Tailwind check judges it`),
+        file: d.file,
+        line: d.line,
+        symbol: d.selector === '' ? '(root)' : d.selector,
+        snippet: `${d.property}: ${d.value}`,
+      });
+    }
+  }
+  return findings;
 }
 
 /**

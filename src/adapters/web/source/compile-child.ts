@@ -13,8 +13,8 @@ import path from 'node:path';
 import { classifyProject } from '../project.js';
 import { holdToolGuard } from '../tool-guard.js';
 import type { CompilerName, ToolRefusedError } from '../tools.js';
-import { childCompiler, type CompileReply, type CompileRequest } from './preprocessor-compile.js';
-import { childRefusal, childTailwind, type TailwindReply, type TailwindRequest } from './tailwind-compile.js';
+import { childCompiler, childRefusal, type CompileReply, type CompileRequest } from './preprocessor-compile.js';
+import { childTailwind, type TailwindReply, type TailwindRequest } from './tailwind-compile.js';
 
 const COMPILERS: Record<'scss' | 'less', readonly CompilerName[]> = { scss: ['sass', 'sass-embedded'], less: ['less'] };
 
@@ -81,7 +81,7 @@ process.on('message', (req: CompileRequest) => {
   const before = refusals.length;
   void compile(req).then((reply) => {
     const refusal = refusals[before];
-    process.send?.(refusal !== undefined ? ({ id: req.id, ok: false, error: refusal.message, refused: true } satisfies CompileReply) : reply);
+    process.send?.(refusal !== undefined ? ({ id: req.id, ok: false, error: refusal.message, refused: true, refusal: childRefusal(refusal) } satisfies CompileReply) : reply);
   });
 });
 process.on('disconnect', () => process.exit(0));
