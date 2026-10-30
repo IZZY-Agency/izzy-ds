@@ -47,10 +47,14 @@ function firstLine(text: string): string | undefined {
 
 // Every git the kit runs is hardened (PR #14 Codex round 3, P1), in this one runner: `protocol.allow=never` refuses
 // every transport, so nothing a repository configures can run a command (a promisor remote's lazy fetch of a missing
-// object, its core.sshCommand, a credential helper); `core.fsmonitor=false` runs no fsmonitor hook. GIT_NO_LAZY_FETCH
-// stops lazy fetching outright (git 2.44+; protocol.allow=never covers older gits down to the 2.36 minimum), and
-// GIT_TERMINAL_PROMPT=0 never asks. GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check
-// only reads.
+// object, its core.sshCommand, a credential helper); `core.fsmonitor=false` runs no fsmonitor hook. An empty
+// GIT_ALLOW_PROTOCOL allows no protocol and overrides every `protocol.<name>.allow`, which would otherwise beat
+// `protocol.allow=never` (round 4, row 2). GIT_NO_LAZY_FETCH stops lazy fetching outright (git 2.44+; the empty
+// GIT_ALLOW_PROTOCOL covers older gits down to the 2.36 minimum), and GIT_TERMINAL_PROMPT=0 never asks.
+// GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check only reads. git's configuration
+// (system, global, the repository's own .git/config) is trusted like the installed node_modules (design §7.2): a pull
+// request can't change it, so a clean filter it defines runs here as in the developer's own `git diff`; repository
+// content, .gitattributes and .gitmodules included, is not.
 const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'] as const;
 const gitOptions = (root: string) =>
   ({
@@ -58,7 +62,7 @@ const gitOptions = (root: string) =>
     encoding: 'utf8',
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '' },
   }) as const;
 
 // The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.

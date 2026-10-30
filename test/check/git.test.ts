@@ -1,6 +1,6 @@
 // Repos, files, file contents, branches, refs and environment values below are test inputs.
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { changedInWorkingTree, changedSince, committedBytes, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
@@ -352,11 +352,12 @@ describe('trackedCacheFiles', () => {
 });
 
 // Every git the kit runs is hardened (PR #14 Codex round 3, P1): no transport at all, so nothing a repo configures (a
-// promisor remote's lazy fetch, core.sshCommand) can run a command; no fsmonitor hook; no lazy fetch; no prompt.
+// promisor remote's lazy fetch, core.sshCommand) can run a command; no fsmonitor hook; no lazy fetch; no prompt. An
+// empty GIT_ALLOW_PROTOCOL allows no transport over any protocol.<name>.allow (round 4, row 2).
 describe('every kit git call', () => {
   const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'];
 
-  it('carries -c protocol.allow=never -c core.fsmonitor=false and GIT_NO_LAZY_FETCH=1, GIT_TERMINAL_PROMPT=0', async () => {
+  it('carries -c protocol.allow=never -c core.fsmonitor=false and GIT_NO_LAZY_FETCH=1, GIT_TERMINAL_PROMPT=0, GIT_ALLOW_PROTOCOL empty', async () => {
     const sub = await gitRepo({ 'node_modules/x/index.mjs': 'x\n' });
     const root = await gitRepo({ 'a.txt': 'a\n', 'DESIGN.md': '# test input\n' });
     git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor');
@@ -376,7 +377,7 @@ describe('every kit git call', () => {
     for (const [, args, options] of calls) {
       expect((args as string[]).slice(0, 4), JSON.stringify(args)).toEqual(HARDENED);
       const env = (options as { env?: NodeJS.ProcessEnv }).env ?? {};
-      expect([env.GIT_NO_LAZY_FETCH, env.GIT_TERMINAL_PROMPT], JSON.stringify(args)).toEqual(['1', '0']);
+      expect([env.GIT_NO_LAZY_FETCH, env.GIT_TERMINAL_PROMPT, env.GIT_ALLOW_PROTOCOL], JSON.stringify(args)).toEqual(['1', '0', '']);
     }
   });
 
@@ -394,6 +395,36 @@ describe('every kit git call', () => {
     git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo.git');
     git(clone, 'config', 'core.sshCommand', script);
     expect(await committedBytes(clone, 'DESIGN.md')).toBeNull(); // missing: the HEAD rule doesn't apply (fail closed)
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // The same partial clone, its .git/config also allowing ssh by name: protocol.ssh.allow=always overrides
+  // protocol.allow=never, so git with only that -c runs the sshCommand (the fixture is live). With lazy fetch forced on
+  // (the runner's GIT_NO_LAZY_FETCH taken out, as an older git ignores it), the empty GIT_ALLOW_PROTOCOL still refuses
+  // ssh, so the script never runs (round 4, row 2).
+  it.skipIf(process.platform === 'win32')('refuses a transport that the repo allows by name, even when git would lazily fetch', async () => {
+    const origin = await gitRepo({ 'DESIGN.md': '# the committed home: test input\n', 'a.txt': 'a\n' });
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    const clone = path.join(await tracked({}), 'clone');
+    git(path.dirname(clone), '-c', 'protocol.file.allow=always', 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${origin}`, clone);
+    const marker = path.join(path.dirname(clone), 'ssh-ran');
+    const script = path.join(path.dirname(clone), 'ssh.sh');
+    writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\nexit 1\n`);
+    chmodSync(script, 0o755);
+    git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo.git');
+    git(clone, 'config', 'core.sshCommand', script);
+    git(clone, 'config', 'protocol.ssh.allow', 'always');
+    expect(() => git(clone, '-c', 'protocol.allow=never', 'cat-file', 'blob', 'HEAD:./DESIGN.md')).toThrow();
+    expect(existsSync(marker)).toBe(true); // the fixture is live: protocol.allow=never alone lets the lazy fetch run it
+    rmSync(marker);
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    vi.mocked(execFile).mockImplementationOnce(((file: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }, done: never) => {
+      const { GIT_NO_LAZY_FETCH: _, ...env } = options.env;
+      return actual.execFile(file, args, { ...options, env }, done);
+    }) as unknown as typeof execFile);
+    expect(await committedBytes(clone, 'DESIGN.md')).toBeNull();
+    const call = vi.mocked(execFile).mock.calls.find(([, args]) => (args as string[]).includes('cat-file'));
+    expect((call?.[2] as { env: NodeJS.ProcessEnv }).env.GIT_NO_LAZY_FETCH).toBe('1'); // the runner's own; the stub took it out
     expect(existsSync(marker)).toBe(false);
   });
 });
