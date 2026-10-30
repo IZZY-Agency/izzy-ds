@@ -1,0 +1,173 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdir, rename, rm, symlink } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
+import { writeRepoFile } from '../support/repo.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+
+// Security review I-3, M-1 and M-2: a rollback restores every path it can, the manifest too, and leaves no debris.
+// Every repo, link, plan and file below is a test input.
+let f: Fixture;
+beforeEach(async () => {
+  f = await makeFixture();
+});
+afterEach(async () => {
+  await dropFixture(f);
+});
+const read = (p: string) => readFileSync(path.join(f.root, p), 'utf8');
+const failingRun = { kind: 'run' as const, command: ['npm', 'install'], description: 'install' };
+
+describe.skipIf(process.platform === 'win32')('I-3: a rollback goes on past a path it can no longer reach', () => {
+  it("skips a created file whose folder now leads out of the repo, and restores everything else", async () => {
+    await writeRepoFile(f.root, 'src/a.md', 'a\n');
+    const plan = await planned(
+      f,
+      draft(
+        'init',
+        [
+          { kind: 'create', path: 'docs/new.md', contents: 'new\n', owner: 'project' },
+          { kind: 'integrate', path: 'src/a.md', before: 'a\n', after: 'a2\n', description: 'change' },
+          failingRun,
+        ],
+        { packageManager: 'npm' },
+      ),
+    );
+    const outside = path.join(f.home, 'outside');
+    await mkdir(outside);
+    const run = fakeRunner(async () => {
+      await rm(path.join(f.root, 'docs'), { recursive: true });
+      await symlink(outside, path.join(f.root, 'docs'));
+      return 1;
+    });
+    const err = await applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as ApplyError).restored).toEqual(['src/a.md']);
+    expect((err as Error).message).not.toContain('rolling back failed');
+    expect(read('src/a.md')).toBe('a\n');
+    expect(readdirSync(outside)).toEqual([]); // nothing written or removed outside the repo
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  it('restores the rest, keeps pending for the path it left, names the link, and finishes on --rollback once it is fixed', async () => {
+    await writeRepoFile(f.root, 'docs/existing.md', 'docs\n');
+    await writeRepoFile(f.root, 'src/a.md', 'a\n');
+    const plan = await planned(
+      f,
+      draft(
+        'init',
+        [
+          { kind: 'integrate', path: 'docs/existing.md', before: 'docs\n', after: 'docs2\n', description: 'change' },
+          { kind: 'integrate', path: 'src/a.md', before: 'a\n', after: 'a2\n', description: 'change' },
+          failingRun,
+        ],
+        { packageManager: 'npm' },
+      ),
+    );
+    const outside = path.join(f.home, 'outside');
+    await mkdir(outside);
+    const run = fakeRunner(async () => {
+      await rename(path.join(f.root, 'docs'), path.join(f.root, 'docs-aside'));
+      await symlink(outside, path.join(f.root, 'docs'));
+      return 1;
+    });
+    const err = await applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as ApplyError).restored).toEqual(['src/a.md']);
+    expect((err as Error).message).toContain('docs/existing.md');
+    expect((err as Error).message).toContain('the symlink docs');
+    expect((err as Error).message).not.toContain('src/a.md:');
+    expect(read('src/a.md')).toBe('a\n');
+    expect((await loadJournal(f.root)).pending).not.toBeNull(); // the copies stay, so --rollback can finish
+    expect(readdirSync(outside)).toEqual([]);
+
+    await rm(path.join(f.root, 'docs'));
+    await rename(path.join(f.root, 'docs-aside'), path.join(f.root, 'docs'));
+    expect(await rollbackPending(f.root, f.env)).toEqual(['docs/existing.md']);
+    expect(read('docs/existing.md')).toBe('docs\n');
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+});
+
+describe('M-1: the manifest is staged with the files and restored by a rollback', () => {
+  it('restores the manifest after a kill right after saveManifest', async () => {
+    await writeRepoFile(f.root, '.claude/skills/izzy-ds/old.md', 'old\n');
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/old.md': { digest: sha256('old\n'), source: null } }, blocks: {} });
+    const original = read(MANIFEST_PATH);
+    const plan = await planned(f, draft('update', [{ kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'skill\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' }]));
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    await saveManifest(f.root, {
+      version: 1,
+      kit: '0.0.0',
+      files: { '.claude/skills/izzy-ds/old.md': { digest: sha256('old\n'), source: null }, '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('skill\n'), source: 'skills/izzy-ds/SKILL.md' } },
+      blocks: {},
+    }); // killed here, before the journal entry
+    expect(await rollbackPending(f.root, f.env)).toContain('.claude/skills/izzy-ds/SKILL.md');
+    expect(read(MANIFEST_PATH)).toBe(original);
+    expect(existsSync(path.join(f.root, '.claude/skills/izzy-ds/SKILL.md'))).toBe(false);
+  });
+
+  it('removes a manifest the plan created when it rolls back', async () => {
+    const plan = await planned(f, draft('init', [{ kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'skill\n', owner: 'kit' }]));
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('skill\n'), source: null } }, blocks: {} });
+    await rollbackPending(f.root, f.env);
+    expect(existsSync(path.join(f.root, MANIFEST_PATH))).toBe(false);
+  });
+});
+
+describe('M-2: no debris after a rollback or a resume', () => {
+  // what writeFileSafe leaves when a run is killed between its temp file and the rename
+  const TMP = '.izzy-tmp-0123456789abcdef';
+
+  it("a rollback removes temp files and the empty folders the plan created", async () => {
+    await writeRepoFile(f.root, 'docs/x.md', 'x\n');
+    const plan = await planned(
+      f,
+      draft('init', [
+        { kind: 'create', path: 'deep/a/b/new.md', contents: 'new\n', owner: 'project' },
+        { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'change' },
+      ]),
+    );
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    await writeRepoFile(f.root, `docs/${TMP}`, 'x2\n');
+    await writeRepoFile(f.root, `deep/a/b/${TMP}`, 'half\n');
+    await writeRepoFile(f.root, `.izzy-ds/${TMP}`, '{}\n');
+    await rollbackPending(f.root, f.env);
+    expect(existsSync(path.join(f.root, 'deep'))).toBe(false);
+    expect(readdirSync(path.join(f.root, 'docs'))).toEqual(['x.md']);
+    expect(read('docs/x.md')).toBe('x\n');
+    expect(existsSync(path.join(f.root, '.izzy-ds', TMP))).toBe(false);
+  });
+
+  it('keeps a folder the plan created once something else is in it', async () => {
+    const plan = await planned(f, draft('init', [{ kind: 'create', path: 'deep/new.md', contents: 'new\n', owner: 'project' }]));
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    await writeRepoFile(f.root, 'deep/team.md', 'written meanwhile\n');
+    await rollbackPending(f.root, f.env);
+    expect(readdirSync(path.join(f.root, 'deep'))).toEqual(['team.md']);
+  });
+
+  it('a resume removes the temp files a killed run left', async () => {
+    await writeRepoFile(f.root, 'docs/x.md', 'x\n');
+    const plan = await planned(
+      f,
+      draft('init', [
+        { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'change' },
+        { kind: 'create', path: 'docs/y.md', contents: 'y\n', owner: 'project' },
+      ]),
+    );
+    await beginTransaction(f.root, plan, f.env);
+    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
+    await writeRepoFile(f.root, `docs/${TMP}`, 'y\n');
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+    expect(readdirSync(path.join(f.root, 'docs')).sort()).toEqual(['x.md', 'y.md']);
+  });
+});
