@@ -25,8 +25,16 @@ export function backupPath(planId: string, p: string): string {
 }
 
 // Full case folding after NFC, close to what a case-insensitive APFS or NTFS volume treats as the same name:
-// 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Defence in depth behind the two path classes.
-export const fold = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
+// 'ſ' -> 's', 'ﬁ' -> 'fi', 'ẞ' and 'ß' -> 'ss', a decomposed 'é' -> 'é'. Default-ignorable characters are dropped first,
+// as HFS+ drops U+200C-200F, U+202A-202E, U+206A-206F and U+FEFF when it looks a name up (round 6, R5-1): a link named
+// `.claude`+ZWNJ is `.claude` there. Defence in depth behind the two path classes; it only tightens matching.
+export const fold = (s: string): string =>
+  s
+    .normalize('NFC')
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .toLowerCase()
+    .toUpperCase()
+    .toLowerCase();
 
 /** The PlanError for a directory where izzy-ds reads a file (its journal, manifest, registry or config). */
 export function directoryInTheWay(p: string): PlanError {
@@ -56,6 +64,71 @@ export function isAgentConfigPath(p: string): boolean {
   const segments = p.split('/');
   return segments.some((s, i) => AGENT_CONFIG_DIRS.has(fold(s)) || (i === segments.length - 1 && AGENT_CONFIG_FILES.has(fold(s))));
 }
+// Files where a deletion can switch automation on or weaken review (round 6, R5-5): CI and automation config (an
+// `if: false` line, a hook manager's skip list) and review policy (CODEOWNERS lines). Root paths, letter case ignored.
+const AUTOMATION_FILES: readonly string[] = [
+  '.github/workflows/**',
+  '.github/actions/**',
+  '.gitlab-ci.yml',
+  '.gitlab/**',
+  '.circleci/**',
+  'azure-pipelines.yml',
+  'bitbucket-pipelines.yml',
+  'Jenkinsfile',
+  '.buildkite/**',
+  '.husky/**',
+  'lefthook.yml',
+  '.lefthook.yml',
+  '.pre-commit-config.yaml',
+  'CODEOWNERS',
+  '.github/CODEOWNERS',
+  'docs/CODEOWNERS',
+];
+// The VS Code and GitHub Copilot agent files outside the agent folders, as VS Code's agent customisation docs name
+// them (code.visualstudio.com/docs/agent-customization: hooks, MCP servers, custom instructions, prompt files,
+// custom agents, agent skills). Hooks: `.github/hooks/*.json`, and `hooks` in custom-agent frontmatter. MCP servers:
+// `.vscode/mcp.json`. Instructions: `.github/copilot-instructions.md`, `.github/instructions/**`, `AGENTS.md` (nested
+// ones too) and `CLAUDE.md`. Prompts: `.github/prompts`. Agents: `.github/agents`. Skills: `.github/skills`. Workspace
+// settings (`.vscode/settings.json`) move or switch off those locations (`chat.hookFilesLocations`, `chat.useHooks`,
+// `chat.agentFilesLocations`, …). The `.claude`, `.agents` and `.mcp.json` locations the docs also name are agent
+// configuration already.
+const VSCODE_AGENT_FILES: readonly string[] = [
+  '.github/hooks/**',
+  '.github/agents/**',
+  '.github/prompts/**',
+  '.github/instructions/**',
+  '.github/skills/**',
+  '.github/copilot-instructions.md',
+  '.vscode/mcp.json',
+  '.vscode/settings.json',
+  'CLAUDE.md',
+];
+export type ProtectedKind = 'agent' | 'automation';
+/**
+ * `agent` for a VS Code or Copilot agent file (VSCODE_AGENT_FILES, or an `AGENTS.md` at any depth), `automation` for CI,
+ * automation or review-policy config (AUTOMATION_FILES), else null. Letter case ignored. `remove` changes these only
+ * by deleting a kit file the manifest records, emptying a managed block, or deleting a host it created once empty.
+ */
+export function protectedKind(p: string): ProtectedKind | null {
+  const segments = p.split('/');
+  if (fold(segments[segments.length - 1]!) === 'agents.md' || VSCODE_AGENT_FILES.some((g) => inClassGlob(p, g, true))) return 'agent';
+  return AUTOMATION_FILES.some((g) => inClassGlob(p, g, true)) ? 'automation' : null;
+}
+// The root entries whose links readAgentLinks records besides agent configuration: the protected roots above.
+const WATCHED_ROOTS = new Set(
+  ['.github', '.gitlab', '.circleci', '.buildkite', '.husky', '.vscode', '.gitlab-ci.yml', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile', 'lefthook.yml', '.lefthook.yml', '.pre-commit-config.yaml', 'CODEOWNERS', 'docs/CODEOWNERS', 'CLAUDE.md'].map(fold),
+);
+/**
+ * True for a path whose link readAgentLinks records (and, for a folder, whose inside it searches for links): agent
+ * configuration by name at any depth, an `AGENTS.md` at any depth, and the protected roots (`.github`, `.vscode`,
+ * `Jenkinsfile`, `docs/CODEOWNERS`, …).
+ */
+export function isWatchedPath(p: string): boolean {
+  const segments = p.split('/');
+  const last = segments[segments.length - 1]!;
+  return isAgentConfigName(last) || fold(last) === 'agents.md' || WATCHED_ROOTS.has(fold(p));
+}
+
 /** The folders izzy-ds copies its skill into (Task 5's SKILL_DIRS): the only agent configuration it owns. */
 export const KIT_SKILL_DIRS: readonly string[] = ['.claude/skills/izzy-ds', '.agents/skills/izzy-ds', '.cursor/skills/izzy-ds'];
 /** True for a path inside one of KIT_SKILL_DIRS, in exact case (the kit class grants writes). */

@@ -10,12 +10,13 @@ import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
 import { lenientJsonText, prettyJson, readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
+import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigName, isAgentConfigPath, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
+import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isProjectEditPath, isStatePath, isWatchedPath, protectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
-import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
+import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership {
@@ -78,24 +79,31 @@ function isProtectedProjectPath(p: string): boolean {
 }
 
 /**
- * Agent configuration as it sits on disk (round 5, F1): every agent configuration folder or file (by name, at any
- * depth: `.claude`, `.codex`, `.cursor`, `.gemini`, `.agents`, `.mcp.json`) and every symlink inside one, each with the
- * repo path its real path resolves to ('' for the root). A path that is one of those real paths, or lies under one, is
- * that agent path whatever it is called: with `.claude -> tools/claude`, `tools/claude/settings.json` is the hook host.
+ * Agent configuration and the other protected paths as they sit on disk (round 5, F1; round 6, R5-5): every watched
+ * folder or file (isWatchedPath: agent configuration by name at any depth, `AGENTS.md` anywhere, and the protected
+ * roots such as `.github`, `.vscode` and `Jenkinsfile`) and every symlink inside a watched folder, each with the repo
+ * path its real path resolves to ('' for the root). A path that is one of those real paths, or lies under one, is that
+ * watched path whatever it is called: with `.claude -> tools/claude`, `tools/claude/settings.json` is the hook host.
  */
 export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
+// Past these, links multiply (`dK/.claude -> ..` in every folder): planning stops with a named error.
+const MAX_AGENT_LINKS = 10_000;
+const MAX_FOLDER_ENTRIES = 64;
 
 /**
- * Reads AgentLinks for `root`. `.git` and `node_modules` aren't searched, and symlinked folders outside agent
- * configuration aren't followed (their targets inside the repo are searched where they are). A link that leaves the
- * repo, dangles or loops names nothing a step can reach, and a folder the user can't read is one no agent of theirs
- * reads, so both are skipped. finalizePlan and assertPlanAllowed read it once per call.
+ * Reads AgentLinks for `root`. `.git` and `node_modules` aren't searched, links into them are recorded but not
+ * followed (every step there is `state`), and symlinked folders outside watched paths aren't followed (their targets
+ * inside the repo are searched where they are). A link that leaves the repo, dangles or loops names nothing a step can
+ * reach, and a folder the user can't read is one no agent of theirs reads, so both are skipped. Past MAX_AGENT_LINKS
+ * links, or MAX_FOLDER_ENTRIES walks into one real folder, it throws PlanError('invalid'). finalizePlan and
+ * assertPlanAllowed read it once per call.
  */
 export async function readAgentLinks(root: string): Promise<AgentLinks> {
   const realRoot = await realpath(root);
   const links: { path: string; real: string }[] = [];
+  const entered = new Map<string, number>(); // real folder -> walks into it, across watched folders
   const inRepo = (abs: string): string | null => {
     const rel = path.relative(realRoot, abs);
     if (rel === '') return '';
@@ -127,10 +135,20 @@ export async function readAgentLinks(root: string): Promise<AgentLinks> {
     }
   };
   const skipped = (name: string) => ['.git', 'node_modules'].includes(fold(name));
-  // Inside an agent folder: every symlink, and linked folders followed (each real folder once per agent folder).
-  async function agentFolder(alias: string, dir: string, seen: Set<string>): Promise<void> {
+  const intoState = (rel: string) => rel.split('/').some(skipped);
+  const record = (p: string, real: string, under: string) => {
+    links.push({ path: p, real });
+    if (links.length > MAX_AGENT_LINKS) throw new PlanError('invalid', `too many agent-config links (> ${MAX_AGENT_LINKS}); remove the symlink loops under ${under}`);
+  };
+  // Inside a watched folder: every symlink, and linked folders followed (each real folder once per watched folder).
+  async function watchedFolder(top: string, alias: string, dir: string, seen: Set<string>): Promise<void> {
     if (seen.has(dir)) return;
     seen.add(dir);
+    const walks = (entered.get(dir) ?? 0) + 1;
+    entered.set(dir, walks);
+    if (walks > MAX_FOLDER_ENTRIES) {
+      throw new PlanError('invalid', `too many agent-config links (> ${MAX_FOLDER_ENTRIES} into ${inRepo(dir) || '.'}); remove the symlink loops under ${top}`);
+    }
     for (const entry of await list(dir)) {
       if (skipped(entry.name)) continue;
       const p = `${alias}/${entry.name}`;
@@ -138,10 +156,10 @@ export async function readAgentLinks(root: string): Promise<AgentLinks> {
       if (entry.isSymbolicLink()) {
         const target = await resolved(abs);
         if (target === null) continue;
-        links.push({ path: p, real: target.rel });
-        if (await isDir(target.abs)) await agentFolder(p, target.abs, seen);
+        record(p, target.rel, top);
+        if (!intoState(target.rel) && (await isDir(target.abs))) await watchedFolder(top, p, target.abs, seen);
       } else if (entry.isDirectory()) {
-        await agentFolder(p, abs, seen);
+        await watchedFolder(top, p, abs, seen);
       }
     }
   }
@@ -150,11 +168,15 @@ export async function readAgentLinks(root: string): Promise<AgentLinks> {
       if (skipped(entry.name)) continue;
       const p = rel === '' ? entry.name : `${rel}/${entry.name}`;
       const abs = path.join(dir, entry.name);
-      if (isAgentConfigName(entry.name)) {
+      if (isWatchedPath(p)) {
         const target = entry.isSymbolicLink() ? await resolved(abs) : { abs, rel: p };
         if (target === null) continue;
-        links.push({ path: p, real: target.rel });
-        if (await isDir(target.abs)) await agentFolder(p, target.abs, new Set());
+        record(p, target.rel, p);
+        if (!intoState(target.rel) && (await isDir(target.abs))) await watchedFolder(p, p, target.abs, new Set());
+      } else if (rel === '' && fold(entry.name) === 'docs' && entry.isSymbolicLink()) {
+        // docs -> elsewhere: elsewhere/CODEOWNERS is GitHub's docs/CODEOWNERS
+        const target = await resolved(abs);
+        if (target !== null) record(p, target.rel, p);
       } else if (entry.isDirectory()) {
         await search(p, abs);
       }
@@ -179,11 +201,16 @@ function linkedPaths(p: string, links: AgentLinks): string[] {
   return out;
 }
 
+/** `paths` and what they are through AgentLinks. */
+function linkedNames(paths: readonly string[], links: AgentLinks): string[] {
+  const names = new Set<string>();
+  for (const p of paths) for (const n of [p, ...linkedPaths(p, links)]) names.add(n);
+  return [...names];
+}
+
 /** The agent configuration paths among `paths` and what they are through AgentLinks. */
 function agentNames(paths: readonly string[], links: AgentLinks): string[] {
-  const names = new Set<string>();
-  for (const p of paths) for (const n of [p, ...linkedPaths(p, links)]) if (isAgentConfigPath(n)) names.add(n);
-  return [...names];
+  return linkedNames(paths, links).filter(isAgentConfigPath);
 }
 
 // What checkStep needs beyond the Ownership interface: the AgentLinks and the manifest it was built with.
@@ -372,12 +399,33 @@ async function textWithDigest(root: string, p: string, digest: string): Promise<
   return Buffer.from(text, 'utf8').equals(bytes) ? text : undefined;
 }
 
-// The text a step leaves at its path: null for none, undefined when the walk can't tell (a managed block).
-function textAfter(step: ApplyStep): string | null | undefined {
+// The UTF-8 text of `p` on disk, null when it is absent, undefined when it isn't UTF-8 text.
+async function textOnDisk(root: string, p: string): Promise<string | null | undefined> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBytesSafe(root, p);
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
+  return Buffer.from(text, 'utf8').equals(bytes) ? text : undefined;
+}
+
+// The text a step leaves at its path, given the text before it: null for none, undefined when the walk can't tell.
+// A managed block is applied with upsertBlock, so a remove that empties a block and then deletes the host it emptied
+// can be checked against what the block step leaves.
+function textAfter(step: ApplyStep, before: string | null | undefined): string | null | undefined {
   if (step.kind === 'create') return step.contents;
   if (step.kind === 'integrate') return step.after === '' ? null : step.after;
   if (step.kind === 'delete') return null;
-  return undefined;
+  if (step.kind !== 'managed-block' || before === undefined) return undefined;
+  try {
+    return upsertBlock(before ?? '', step.path, step.marker, step.block);
+  } catch (e) {
+    if (e instanceof BlockError) return undefined;
+    throw e;
+  }
 }
 
 /**
@@ -404,7 +452,7 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
     // a path that isn't a project-edit path is refused by the spelled check before anything is resolved
     const real = spelled !== null && isProjectEditPath(spelled) ? await realRepoPath(root, spelled) : null;
     let current: string | undefined;
-    if (command === 'remove' && step.kind === 'delete' && real !== null && agentNames([step.path, real], links).some(isHookHost)) {
+    if (command === 'remove' && step.kind === 'delete' && real !== null) {
       const key = fold(real);
       const earlier = planned.get(key);
       current = !planned.has(key) ? await textWithDigest(root, step.path, step.digest) : typeof earlier === 'string' && sha256(earlier) === step.digest ? earlier : undefined;
@@ -412,7 +460,11 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
     checkStep(command, step, own, journal, spelled ?? '', current);
     if (step.kind !== 'run' && spelled !== null && real !== null) await assertRealPathAllowed(root, command, step, own, journal, spelled, real, current);
     config = configAfter(step, config);
-    if (real !== null) planned.set(fold(real), textAfter(step));
+    if (real !== null) {
+      const key = fold(real);
+      const before = step.kind !== 'managed-block' ? undefined : planned.has(key) ? planned.get(key) : await textOnDisk(root, step.path);
+      planned.set(key, textAfter(step, before));
+    }
   }
 }
 
@@ -439,14 +491,62 @@ export function isIzzyHookEntry(entry: unknown): boolean {
   return marked(getOwn(entry, 'command')) || (Array.isArray(args) && args.some(marked)) || marked(getOwn(entry, 'commandWindows'));
 }
 
+// The two handlers Task 5 writes, exactly (its "two hook entries"), for packageDir prefix P ('' or '<packageDir>/'):
+// - Claude Code (exec form): { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/<P>node_modules/izzy-ds/
+//   dist/cli/index.js', 'hook', '--agent', 'claude-code', '--source', 'project'], timeout?, statusMessage? };
+// - Codex: { type: 'command', command: 'F="$(git rev-parse --show-toplevel)/<P>node_modules/izzy-ds/dist/cli/index.js";
+//   [ ! -f "$F" ] || node "$F" hook --agent codex', commandWindows: 'node <P>node_modules/izzy-ds/dist/cli/index.js hook
+//   --agent codex', timeout?, statusMessage? }.
+// No other key: anything else (a group's `hooks`, `async`, `env`) is the team's.
+const CLAUDE_HANDLER_KEYS = new Set(['type', 'command', 'args', 'timeout', 'statusMessage']);
+const CODEX_HANDLER_KEYS = new Set(['type', 'command', 'commandWindows', 'timeout', 'statusMessage']);
+const CLAUDE_ARGS_TAIL = ['hook', '--agent', 'claude-code', '--source', 'project'];
+const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}/';
+const isPackagePrefix = (p: string): boolean => p === '' || (p.endsWith('/') && isRepoPath(p.slice(0, -1)) && !/["$`\\\s;&|<>']/.test(p));
+
+/**
+ * True for a hook handler in exactly the shape Task 5 writes (the Claude Code exec-form entry or the Codex entry, for
+ * any packageDir): what json-hook-strip removes. A handler that only mentions IZZY_HOOK_MARKER is the team's.
+ */
+export function isKitHookHandler(entry: unknown): boolean {
+  if (!isObject(entry) || getOwn(entry, 'type') !== 'command') return false;
+  const keys = Object.keys(entry);
+  const command = getOwn(entry, 'command');
+  if (command === 'node') {
+    const args = getOwn(entry, 'args');
+    if (!keys.every((k) => CLAUDE_HANDLER_KEYS.has(k)) || !Array.isArray(args) || args.length !== CLAUDE_ARGS_TAIL.length + 1) return false;
+    const first = args[0];
+    return (
+      typeof first === 'string' &&
+      first.startsWith(PROJECT_DIR) &&
+      first.endsWith(IZZY_HOOK_MARKER) &&
+      first.length >= PROJECT_DIR.length + IZZY_HOOK_MARKER.length &&
+      isPackagePrefix(first.slice(PROJECT_DIR.length, first.length - IZZY_HOOK_MARKER.length)) &&
+      CLAUDE_ARGS_TAIL.every((a, i) => args[i + 1] === a)
+    );
+  }
+  const windows = getOwn(entry, 'commandWindows');
+  if (!keys.every((k) => CODEX_HANDLER_KEYS.has(k)) || typeof command !== 'string' || typeof windows !== 'string') return false;
+  const prefix = windows.startsWith('node ') && windows.endsWith(`${IZZY_HOOK_MARKER} hook --agent codex`) ? windows.slice('node '.length, windows.length - `${IZZY_HOOK_MARKER} hook --agent codex`.length) : null;
+  return (
+    prefix !== null &&
+    isPackagePrefix(prefix) &&
+    command === `F="$(git rev-parse --show-toplevel)/${prefix}${IZZY_HOOK_MARKER}"; [ ! -f "$F" ] || node "$F" hook --agent codex`
+  );
+}
+
+// A matcher group izzy-ds wrote: no keys besides `matcher` and `hooks`.
+const isKitGroupKey = (key: string): boolean => key === 'matcher' || key === 'hooks';
+
 type Pointers = readonly (readonly string[])[];
 // True when `pointer` is one of the containers the merge created; every container counts when `created` is absent.
 const madeByKit = (created: Pointers | undefined, pointer: readonly string[]): boolean =>
   created === undefined || created.some((c) => c.length === pointer.length && c.every((s, i) => s === pointer[i]));
 
 // The hook file (Claude Code's and Codex's shape, `{ hooks: { <event>: [{ matcher?, hooks: [handler] }] } }`) without
-// the handlers isIzzyHookEntry matches, without the matcher groups that leaves empty, and without the event lists and
-// `hooks` object it empties when `created` lists them (all of them when `created` is absent). Anything else is kept.
+// the handlers isKitHookHandler matches, without a matcher group that held only those (and no keys besides `matcher`
+// and `hooks`), and without the event lists and `hooks` object it empties when `created` lists them (all of them when
+// `created` is absent). Anything else is kept.
 function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; changed: boolean } {
   const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
   if (!isObject(doc) || !isObject(hooks)) return { value: doc, changed: false };
@@ -460,15 +560,15 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
     }
     const kept: unknown[] = [];
     for (const g of groups) {
-      if (isIzzyHookEntry(g)) continue; // a bare handler in the event list
+      if (isKitHookHandler(g)) continue; // a bare handler in the event list
       const handlers = isObject(g) ? getOwn(g, 'hooks') : undefined;
       if (!isObject(g) || !Array.isArray(handlers)) {
         kept.push(g);
         continue;
       }
-      const rest = handlers.filter((h) => !isIzzyHookEntry(h));
+      const rest = handlers.filter((h) => !isKitHookHandler(h));
       if (rest.length === handlers.length) kept.push(g);
-      else if (rest.length > 0) kept.push(withKey(g, 'hooks', rest));
+      else if (rest.length > 0 || !Object.keys(g).every(isKitGroupKey)) kept.push(withKey(g, 'hooks', rest));
     }
     if (kept.length !== groups.length || kept.some((g, i) => g !== groups[i])) changed = true;
     if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) events = withKey(events, event, kept);
@@ -524,12 +624,12 @@ function nextHookCut(text: string, doc: JsonSpan, created: Pointers | undefined)
     if (groups.kind !== 'array') continue;
     for (const [g, group] of groups.items.entries()) {
       let cut: Cut | null = null;
-      if (isIzzyHookEntry(valueAt(text, group))) cut = { container: groups, index: g };
+      if (isKitHookHandler(valueAt(text, group))) cut = { container: groups, index: g };
       else if (group.kind === 'object') {
         const handlers = group.members.find((m) => m.key === 'hooks')?.value;
         if (handlers?.kind === 'array') {
-          const izzy = handlers.items.map((h) => isIzzyHookEntry(valueAt(text, h)));
-          if (izzy.length > 0 && izzy.every(Boolean)) cut = { container: groups, index: g };
+          const izzy = handlers.items.map((h) => isKitHookHandler(valueAt(text, h)));
+          if (izzy.length > 0 && izzy.every(Boolean) && group.members.every((m) => isKitGroupKey(m.key))) cut = { container: groups, index: g };
           else if (izzy.some(Boolean)) cut = { container: handlers, index: izzy.indexOf(true) };
         }
       }
@@ -675,21 +775,44 @@ function readsAsJson(text: string): boolean {
   return parseJson(lenientJsonText(text)) !== null;
 }
 
+// JSON-like by shape (round 6, R5-2): readers such as TypeScript and jsonc-parser also take U+00A0, a mid-file U+FEFF,
+// VT, FF, U+2028 and U+3000 as whitespace, which no normaliser can keep up with. So a `.json`, `.jsonc` or `.json5`
+// path is JSON-like, and so is a text that opens with `{` after a BOM, Unicode whitespace and comments. `[` isn't in the
+// rule, so `gradle/libs.versions.toml` (`[versions]`) still compares by lines.
+const JSON_PATH = /\.(json|jsonc|json5)$/i;
+const LEADING_SPACE = /^[\s\p{Zs}\uFEFF\u2028\u2029\v\f]+/u;
+function opensLikeJson(text: string): boolean {
+  let rest = text;
+  for (;;) {
+    rest = rest.replace(LEADING_SPACE, '');
+    if (rest.startsWith('//')) {
+      const eol = rest.search(/[\n\r\u2028\u2029]/);
+      rest = eol === -1 ? '' : rest.slice(eol);
+    } else if (rest.startsWith('/*')) {
+      const close = rest.indexOf('*/', 2);
+      rest = close === -1 ? '' : rest.slice(close + 2);
+    } else {
+      return rest.startsWith('{');
+    }
+  }
+}
+
 /**
  * True when going from `after` back to `before` only removes content. When both are JSON as written, every member of
- * `before` is in `after` as written there: in the same order at every depth, with each number spelled the same. When
- * neither reads as JSON even to a lenient reader (a leading BOM, comments and trailing commas dropped: npm, TypeScript,
- * VS Code and the Gemini CLI read files so), every line of `before` is in `after`, in order. A side only a lenient
- * reader takes as JSON, only one side JSON (whatever the file's name), a duplicate key on either side, or nesting too
- * deep is never one: deleting lines there can move JSON members. An empty `before` (the file was absent) always is. A
- * reversal never adds content (Task 16 plans only these).
+ * `before` is in `after` as written there: in the same order at every depth, with each number spelled the same.
+ * Otherwise lines are compared (every line of `before` in `after`, in order) only when neither side is JSON-like: not a
+ * `.json`/`.jsonc`/`.json5` `path`, not a text that opens with `{` after a BOM, Unicode whitespace and comments, and
+ * not JSON to a lenient reader (a leading BOM, comments and trailing commas dropped). Only one side JSON (whatever the
+ * file's name), a duplicate key on either side, or nesting too deep is never one either: deleting lines there can move
+ * JSON members. An empty `before` (the file was absent) always is. A reversal never adds content (Task 16 plans only
+ * these, passing the file's path).
  */
-export function isStrictSubtraction(before: string, after: string): boolean {
+export function isStrictSubtraction(before: string, after: string, path?: string): boolean {
   if (before === '') return true;
   const a = readJsonSource(before);
   const b = readJsonSource(after);
   if (a.ok && b.ok) return sourceSubset(a.tree, b.tree);
-  if (readsAsJson(before) || readsAsJson(after)) return false;
+  if ((path !== undefined && JSON_PATH.test(path)) || opensLikeJson(before) || opensLikeJson(after) || readsAsJson(before) || readsAsJson(after)) return false;
   return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
 }
 
@@ -714,14 +837,15 @@ export function isIzzyOnlyHookHost(p: string, text: string): boolean {
 }
 
 // Whether `step` undoes a journal edit: 'ok', 'adds' when its only match is an exact inverse that would add content,
-// or 'none'.
-function journalUndo(step: { path: string; before: string; after: string }, journal: Journal): 'ok' | 'adds' | 'none' {
+// or 'none'. `step.path` is the spelled path the journal names; `names` are every name the file has (spelled and
+// real), each of which must keep the edit a strict subtraction (a `.json` real path makes it JSON-like).
+function journalUndo(step: { path: string; before: string; after: string }, journal: Journal, names: readonly string[]): 'ok' | 'adds' | 'none' {
   let adds = false;
   for (const entry of journal.entries) {
     for (const edit of entry.edits) {
       if (edit.path !== step.path) continue;
       if (step.before === edit.after && step.after === edit.before) {
-        if (isStrictSubtraction(edit.before, edit.after)) return 'ok';
+        if (names.every((n) => isStrictSubtraction(edit.before, edit.after, n))) return 'ok';
         adds = true;
       }
       if (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after) return 'ok';
@@ -757,7 +881,7 @@ function integrateRefusal(
         ? null
         : ['migrate-schema', `migrate edits only schema-bearing files (${SCHEMA_BEARING.join(', ')})`];
     case 'remove': {
-      const undo = journalUndo({ ...step, path: spelled }, journal); // the journal names the path init wrote through
+      const undo = journalUndo({ ...step, path: spelled }, journal, [spelled, step.path]); // the journal names the path init wrote through
       if (undo === 'ok') return null;
       if (undo === 'adds') return ['remove-adds-content', JOURNAL_ADDS_CONTENT];
       return ['remove-journal', "remove only undoes a journaled edit: its exact inverse, or its reversal applied to the file's content"];
@@ -839,6 +963,38 @@ function agentConfigRefusal(
   return null;
 }
 
+const PROTECTED_WHY: Record<'agent' | 'automation', string> = {
+  agent:
+    "remove changes VS Code and Copilot agent files (AGENTS.md, CLAUDE.md, .github/hooks, .github/agents, .vscode/mcp.json, …) only by deleting a kit file the manifest records, emptying izzy-ds's managed block, or deleting a file it created once that is empty: removing a line there can switch a hook on",
+  automation:
+    "remove changes CI, automation and review-policy files (.github/workflows, CODEOWNERS, hook managers, …) only by deleting a kit file the manifest records, emptying izzy-ds's managed block, or deleting a file it created once that is empty: removing a line there can switch a job on or weaken review",
+};
+
+// [rule, why] when `remove` may not make this step on a protected file (protectedKind, by spelled or real path or
+// through AgentLinks), else null. Allowed there (round 6, R5-5): a delete of a kit file whose digest is the manifest's,
+// an emptied managed block (the table's own rule), and a delete of a file a journal entry lists as created whose
+// content (from assertPlanAllowed) is empty apart from whitespace, the host whose izzy-ds block is gone. Refused with
+// `remove-hook-host` for an agent file and `remove-protected` for automation and review policy. A create, a managed
+// block and a delete the table refuses anyway are left to the table, so they keep its rule.
+function protectedRefusal(
+  step: Exclude<ApplyStep, { kind: 'run' | 'set-platform-config' }>,
+  cls: PathClass,
+  ctx: OwnershipContext,
+  journal: Journal,
+  spelled: string,
+  current: string | undefined,
+): [string, string] | null {
+  if (step.kind === 'create' || step.kind === 'managed-block') return null;
+  const kinds = new Set(linkedNames([step.path, spelled], ctx.links).map(protectedKind));
+  const kind = kinds.has('agent') ? 'agent' : kinds.has('automation') ? 'automation' : null;
+  if (kind === null) return null;
+  const refusal: [string, string] = [kind === 'agent' ? 'remove-hook-host' : 'remove-protected', PROTECTED_WHY[kind]];
+  if (step.kind === 'integrate') return refusal;
+  if (cls === 'kit') return Object.hasOwn(ctx.manifest.files, spelled) && ctx.manifest.files[spelled]!.digest === step.digest ? null : refusal;
+  if (cls !== 'project' || !journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return null;
+  return current !== undefined && current.trim() === '' ? null : refusal;
+}
+
 // assertAllowed for `step`, whose path may be the real path of `spelled`: the class comes from step.path, journal
 // and manifest entries are matched by `spelled`. `current` is the content a remove delete of a hook host deletes.
 function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal, spelled: string, current: string | undefined): void {
@@ -869,7 +1025,7 @@ function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, j
   if (cls === 'build-only') refuse(command, step, 'build-only', 'only izzy-ds build writes this file');
   const ctx = CONTEXT.get(own) ?? NO_CONTEXT;
   if (command === 'remove') {
-    const refusal = agentConfigRefusal(step, cls, ctx, journal, spelled, current);
+    const refusal = agentConfigRefusal(step, cls, ctx, journal, spelled, current) ?? protectedRefusal(step, cls, ctx, journal, spelled, current);
     if (refusal) refuse(command, step, refusal[0], refusal[1]);
   }
   // sync's generated files: the mirror under .izzy-ds/home/ and a consumer's root copies
