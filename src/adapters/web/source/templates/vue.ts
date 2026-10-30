@@ -1,11 +1,11 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, parseProgram, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
-interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
-interface Descriptor {
+export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
+export interface Descriptor {
   template: { ast: Node | null } | null;
   script: SfcBlock | null;
   scriptSetup: SfcBlock | null;
@@ -90,9 +90,8 @@ function templateNames(node: VueNode, out: Set<string>): void {
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) templateNames(child as VueNode, out);
 }
 
-export async function extractVue(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
-  const d = await vueDescriptor(file, text, p);
-  const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [{ root: parseProgram(b.content, vueScriptLang(b.lang)), base: b.loc.start.offset }] : []));
+/** The style sites of a parsed SFC, given its script blocks' programs (each with its offset in the file). */
+export function vueSitesOf(file: string, text: string, d: Descriptor, blocks: { root: Node; base: number }[], classes?: string[]): StyleSite[] {
   const shadowed = new Set<string>();
   const ast = d.template?.ast as unknown as VueNode | null | undefined;
   if (ast) templateNames(ast, shadowed);
@@ -101,6 +100,6 @@ export async function extractVue(file: string, text: string, p: WebProject, clas
   return sitesOf(scan);
 }
 
-export async function vueStyleBlocks(file: string, text: string, p: WebProject): Promise<StyleBlock[]> {
-  return (await vueDescriptor(file, text, p)).styles.map((s) => ({ css: s.content, lang: typeof s.lang === 'string' ? s.lang.toLowerCase() : null }));
+export function vueStyleBlocksOf(d: Descriptor): StyleBlock[] {
+  return d.styles.map((s) => ({ css: s.content, lang: typeof s.lang === 'string' ? s.lang.toLowerCase() : null }));
 }

@@ -24,13 +24,12 @@ import { pseudoFiles } from '../pseudo/catalogs.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { loadSyntax } from './feeds.js';
-import { generatedOf, narrow, runScope, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, parsedOf, runScope, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
-import { lineStarts } from './lines.js';
 import { annotate, suppressionsOf } from './suppressions.js';
-import { checkSites, extractSites, styleBlocksWithLang, templateComments } from './templates/index.js';
+import { checkSites, commentsOf, scanOf, styleBlocksOf, type StyleBlock } from './templates/index.js';
 
 export const UNSUPPORTED_STYLESHEET = "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it";
 
@@ -78,12 +77,13 @@ function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'f
 
 export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
   const texts = new Map<string, string>();
-  const { scope, tailwind, project, whole } = await runScope(ctx, texts);
+  const parses: ParseCache = new Map();
+  const { scope, tailwind, project, whole } = await runScope(ctx, texts, parses);
   const files = narrow(whole, ctx.scope);
   const units = [
     ...(await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts)),
     ...unsupportedUnits(files.unsupported, 'templates'),
-    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts)),
+    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts, parses)),
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]))),
     ...(await pseudoUnits(ctx)),
@@ -166,9 +166,9 @@ async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles
 // ---- the template and JSX scanner ----
 
 /** The custom properties a markup file's own `<style>` blocks declare, each with every value it is given. */
-async function markupLocals(file: string, text: string, p: WebProject): Promise<Map<string, string[]>> {
+async function markupLocals(blocks: readonly StyleBlock[], p: WebProject): Promise<Map<string, string[]>> {
   const locals = new Map<string, string[]>();
-  for (const block of await styleBlocksWithLang(file, text, p)) {
+  for (const block of blocks) {
     try {
       const syntax = block.lang === 'scss' || block.lang === 'less' ? await loadSyntax(p, block.lang) : postcss;
       syntax.parse(block.css).walkDecls(/^--/, (d) => {
@@ -181,16 +181,19 @@ async function markupLocals(file: string, text: string, p: WebProject): Promise<
   return locals;
 }
 
-async function templateUnits(p: WebProject, files: readonly string[], scope: RunScope, texts: Map<string, string>): Promise<CheckUnitResult[]> {
+async function templateUnits(
+  p: WebProject, files: readonly string[], scope: RunScope, texts: Map<string, string>, parses: ParseCache,
+): Promise<CheckUnitResult[]> {
   const units: CheckUnitResult[] = [];
   for (const file of files) {
     const id = `web:source:templates:${file}`;
     try {
       const text = texts.get(file) ?? (await readTextSafe(p.root, file));
-      const sites = await extractSites(file, text, p);
-      const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(file, text, p) : new Map<string, string[]>();
+      const parsed = await parsedOf(parses, file, text, p); // the value scope's parse of it, when it had one
+      const { sites } = scanOf(parsed);
+      const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(styleBlocksOf(parsed), p) : new Map<string, string[]>();
       const findings = checkSites(sites, scope, locals);
-      const markers = suppressionsOf(await templateComments(file, text, p), lineStarts(text).length);
+      const markers = suppressionsOf(commentsOf(parsed), parsed.starts.length);
       units.push(result(id, annotate(findings, new Map([[file, markers]]))));
     } catch (err) {
       units.push(errorUnit(id, errorText(err)));
@@ -256,14 +259,22 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
     verdict.set(dir, gap);
     return gap;
   };
+  // The files whose walk finds none, by the folder their walk stops at: each named with the first few and the count.
+  const missed = new Map<string, string[]>();
   for (const file of targets) {
     const stop = await walk(path.posix.dirname(file));
-    if (stop !== null) {
-      return `impeccable looks for DESIGN.md from ${file} up to ${stop} and finds none; design-system drift rules did not run there`;
-    }
+    if (stop !== null) missed.set(stop, [...(missed.get(stop) ?? []), file]);
   }
-  return null;
+  if (missed.size === 0) return null;
+  const parts = [...missed].map(([stop, files]) => {
+    const shown = files.slice(0, DESIGN_MD_NAMED).join(', ');
+    const more = files.length > DESIGN_MD_NAMED ? ` (and ${files.length - DESIGN_MD_NAMED} more)` : '';
+    return `from ${shown}${more} up to ${stop} and finds none`;
+  });
+  return `impeccable looks for DESIGN.md ${parts.join('; ')}; design-system drift rules did not run there`;
 }
+// How many files the design-md detail names before it counts the rest.
+const DESIGN_MD_NAMED = 3;
 
 async function impeccableUnits(ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[]): Promise<CheckUnitResult[]> {
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory

@@ -9,7 +9,7 @@ import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from './project.js';
 import { loadSyntax } from './source/feeds.js';
 import { tokenIndex, webProjectOf } from './source/files.js';
 import { syntaxKindOf } from './source/stylelint-config.js';
-import { classTokens, extractSites, parseArbitrary, styleBlocksWithLang, themeCandidates } from './source/templates/index.js';
+import { parseArbitrary, parseTemplate, scanOf, styleBlocksOf, themeCandidates, type StyleBlock } from './source/templates/index.js';
 import { variableRefs } from './source/value-check.js';
 
 const VAR = /var\(\s*(--[A-Za-z0-9_-]+)/g;
@@ -48,20 +48,14 @@ async function parsedVars(p: WebProject, kind: 'css' | 'scss' | 'less' | 'html',
 }
 
 // A stylesheet's or markup file's style var()s, parsed as stylelint parses it. For markup, postcss-html reads style
-// attributes and the `<style>` blocks it has a syntax for; each block is also read on its own, in its lang, so a block
-// postcss-html would skip (its syntax isn't installed) still counts.
-async function styleVars(p: WebProject, file: string, text: string, into: Set<string>): Promise<void> {
+// attributes and the `<style>` blocks it has a syntax for; each block (`blocks`, from the file's one parse) is also read
+// on its own, in its lang, so a block postcss-html would skip (its syntax isn't installed) still counts.
+async function styleVars(p: WebProject, file: string, text: string, blocks: readonly StyleBlock[], into: Set<string>): Promise<void> {
   const kind = syntaxKindOf(file);
   if (kind === null) return;
   const from = path.join(p.root, file);
   await parsedVars(p, kind, text, from, into);
   if (kind !== 'html') return;
-  let blocks;
-  try {
-    blocks = await styleBlocksWithLang(file, text, p);
-  } catch {
-    return; // the framework's parser isn't installed: extractSites reports it
-  }
   for (const block of blocks) {
     const lang = block.lang === 'scss' || block.lang === 'less' ? block.lang : 'css';
     await parsedVars(p, lang, block.css, from, into);
@@ -83,12 +77,13 @@ export async function webTokenUsage(ctx: AdapterContext<WebOptions>, files: stri
     const ext = path.posix.extname(file).toLowerCase();
     const text = await readTextSafe(ctx.root, file);
     const names = new Set<string>();
-    if (CSS_EXT.has(ext) || MARKUP_EXT.has(ext)) await styleVars(p, file, text, names);
-    if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
-      for (const site of await extractSites(file, text, p)) {
-        if (site.kind === 'style') for (const name of variableRefs(site.value).custom) names.add(name);
-      }
-      for (const token of await classTokens(file, text, p)) classNames(token, names);
+    // one parse of a markup or script file: its sites, its class tokens and its <style> blocks
+    const parsed = MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext) ? await parseTemplate(file, text, p) : null;
+    if (CSS_EXT.has(ext) || MARKUP_EXT.has(ext)) await styleVars(p, file, text, parsed === null ? [] : styleBlocksOf(parsed), names);
+    if (parsed !== null) {
+      const { sites, classes } = scanOf(parsed);
+      for (const site of sites) if (site.kind === 'style') for (const name of variableRefs(site.value).custom) names.add(name);
+      for (const token of classes) classNames(token, names);
     }
     const tokens = new Set<string>();
     for (const name of names) {

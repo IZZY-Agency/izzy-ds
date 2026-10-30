@@ -7,7 +7,7 @@ import { importFromProject } from '../tools.js';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { addStyleFacts, constrainedRefs, emptyFacts, type StyleFacts } from './preprocessor.js';
 import { SYNTAX_PACKAGES, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
-import { extractSites } from './templates/index.js';
+import { extractSites, type StyleSite } from './templates/index.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
@@ -28,7 +28,12 @@ export type StyleScope = StyleFacts;
  * `<style>` blocks and static style attributes (postcss-html), and template and JSX style and class sites. A file that
  * can't be parsed adds nothing; the tool runs report it.
  */
-export async function collectScope(files: { path: string; text: string }[], p: WebProject): Promise<StyleScope> {
+export async function collectScope(
+  files: { path: string; text: string }[],
+  p: WebProject,
+  // a markup or script file's style sites; a run that already parses each file once (Task 9) hands its own
+  sitesOf: (file: string, text: string) => Promise<StyleSite[]> = (file, text) => extractSites(file, text, p),
+): Promise<StyleScope> {
   const facts = emptyFacts();
   for (const { path: file, text } of files) {
     const kind = syntaxKindOf(file);
@@ -42,7 +47,7 @@ export async function collectScope(files: { path: string; text: string }[], p: W
     const ext = path.posix.extname(file).toLowerCase();
     if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
       try {
-        for (const site of await extractSites(file, text, p)) {
+        for (const site of await sitesOf(file, text)) {
           if (site.property !== undefined) for (const name of constrainedRefs({ prop: site.property, value: site.value })) facts.feeds.add(name);
         }
       } catch {

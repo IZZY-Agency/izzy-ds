@@ -183,7 +183,7 @@ describe('runSource on changed copies of the fixture', () => {
     expect(unit(units, 'web:source:design-md')).toMatchObject({
       outcome: 'not-run',
       findings: [],
-      detail: 'impeccable looks for DESIGN.md from src/Button.tsx up to . and finds none; design-system drift rules did not run there',
+      detail: 'impeccable looks for DESIGN.md from src/Button.tsx, src/Card.vue, src/_spacing.scss (and 9 more) up to . and finds none; design-system drift rules did not run there',
     });
     // impeccable still ran, without DESIGN.md: only the overused font is left in notes.ts
     expect(unit(units, 'web:source:impeccable:src/notes.ts').findings.map((f) => f.rule)).toEqual(['web/impeccable/overused-font']);

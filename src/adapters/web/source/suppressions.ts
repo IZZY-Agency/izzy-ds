@@ -171,7 +171,8 @@ export function suppressionsOf(comments: readonly MarkerComment[], lastLine: num
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
-const commentAt = (starts: readonly number[], index: number, length: number, body: string, reads: MarkerComment['reads'], block = false): MarkerComment => ({
+/** A comment's MarkerComment, from where it starts and how long it is in the text whose line starts are `starts`. */
+export const commentAt = (starts: readonly number[], index: number, length: number, body: string, reads: MarkerComment['reads'], block = false): MarkerComment => ({
   body: body.trim(),
   offset: index,
   startLine: lineOf(starts, index),

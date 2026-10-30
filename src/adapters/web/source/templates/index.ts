@@ -1,17 +1,18 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
-import path from 'node:path';
 import type { Finding } from '../../../../core/types.js';
-import { HTML_EXT, type WebProject } from '../../project.js';
-import { lineOf, lineStarts } from '../lines.js';
-import { htmlComments, type MarkerComment } from '../suppressions.js';
+import type { WebProject } from '../../project.js';
+import { lineOf } from '../lines.js';
+import type { MarkerComment } from '../suppressions.js';
 import { checkUse, type ValueScope, type Violation } from '../value-check.js';
-import { astroAst, extractAstro, astroScripts, astroStyleBlocks } from './astro.js';
-import { extractHtml, htmlStyleBlocks } from './html.js';
-import { collectBindings, collectClassFns, isNode, newScan, parseScript, rootState, sitesOf, walkJs, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
-import { extractSvelte, svelteAst, svelteScriptLang, svelteScripts, svelteStyleBlocks } from './svelte.js';
-import { extractVue, vueDescriptor, vueScriptLang, vueScripts, vueStyleBlocks } from './vue.js';
+import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
+import { htmlSitesOf } from './html.js';
+import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
+import { extOf, parseTemplate, SCRIPT_LANG, type ParsedTemplate } from './parse.js';
+import { svelteScripts, svelteSitesOf, svelteStyleBlocks } from './svelte.js';
+import { vueScripts, vueSitesOf, vueStyleBlocksOf } from './vue.js';
 
 export { parseArbitrary, themeCandidates, type ArbitraryValue } from '../tailwind.js';
+export { parseTemplate, type ParsedTemplate } from './parse.js';
 
 export interface StyleSite {
   file: string;
@@ -28,96 +29,114 @@ export interface ScriptBlock {
   lang: ScriptLang;
 }
 
-// JSX is legal in .js under Next, Vite and webpack, so .js, .mjs and .cjs parse as JSX (as the module graph and the
-// ESLint packs read them); .cjs and .cts are CommonJS.
-const SCRIPT_LANG: Record<string, ScriptLang> = {
-  '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'jsx', '.mjs': 'jsx', '.cjs': 'jsx', '.jsx': 'jsx',
-};
-const COMMONJS = new Set(['.cjs', '.cts']);
-const extOf = (file: string) => path.posix.extname(file).toLowerCase();
-const sourceTypeOf = (ext: string) => (COMMONJS.has(ext) ? ('commonjs' as const) : undefined);
+// ---- derived from one parse ----
+
+const scans = new WeakMap<ParsedTemplate, { sites: StyleSite[]; classes: string[] }>();
+
+/**
+ * A parsed file's dynamic style values and Tailwind arbitrary values (`sites`), and every class token it meets, arbitrary
+ * or not (`classes`, in source order). Computed once per parse. Throws when a Vue script block can't be parsed.
+ */
+export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: string[] } {
+  const hit = scans.get(parsed);
+  if (hit) return hit;
+  const { file, text } = parsed;
+  const classes: string[] = [];
+  let sites: StyleSite[];
+  switch (parsed.kind) {
+    case 'script': {
+      const { root } = parsed.script;
+      const scan = newScan(file, text, collectBindings([{ root, base: 0 }]), 'px', collectClassFns(root), classes);
+      walkJs(root, scan, 0, rootState());
+      sites = sitesOf(scan);
+      break;
+    }
+    case 'vue': sites = vueSitesOf(file, text, parsed.descriptor, parsed.scripts(), classes); break;
+    case 'svelte': sites = svelteSitesOf(file, text, parsed.ast, classes); break;
+    case 'astro': sites = astroSitesOf(file, text, parsed.ast, classes); break;
+    case 'html': sites = htmlSitesOf(file, text, parsed.html, classes); break;
+    default: sites = [];
+  }
+  const out = { sites, classes };
+  scans.set(parsed, out);
+  return out;
+}
+
+/**
+ * The comments of a parsed file, as its parsers found them, for the suppression markers (never a scan of the raw text,
+ * so marker-like text in a string is no marker): oxc's comments of a script and of Vue script blocks, Svelte's and
+ * Astro's own JS comments, and the HTML comments of markup (htmlparser2), which may carry postcss directives too.
+ */
+export function commentsOf(parsed: ParsedTemplate): MarkerComment[] {
+  const js = (comments: readonly ScriptComment[], base: number): MarkerComment[] =>
+    comments.map((c) => ({
+      body: c.value.trim(),
+      offset: base + c.start,
+      startLine: lineOf(parsed.starts, base + c.start),
+      endLine: lineOf(parsed.starts, base + Math.max(c.end - 1, c.start)),
+      reads: 'tools',
+      ...(c.type === 'Block' ? { block: true as const } : {}),
+    }));
+  const own = (ast: Node) => (Array.isArray(ast.comments) ? (ast.comments as ScriptComment[]) : []);
+  switch (parsed.kind) {
+    case 'script': return js(parsed.script.comments, 0);
+    case 'vue': return [...parsed.markup, ...parsed.scripts().flatMap((s) => js(s.comments, s.base))];
+    case 'svelte': return [...parsed.markup, ...js(own(parsed.ast), 0)];
+    case 'astro': return [...parsed.markup, ...js(own(parsed.ast), 0)];
+    case 'html': return parsed.html.comments;
+    default: return [];
+  }
+}
+
+/** The `<style>` blocks of a parsed Astro, Vue, Svelte or HTML file, each with its `lang`. */
+export function styleBlocksOf(parsed: ParsedTemplate): StyleBlock[] {
+  switch (parsed.kind) {
+    case 'vue': return vueStyleBlocksOf(parsed.descriptor);
+    case 'svelte': return svelteStyleBlocks(parsed.ast);
+    case 'astro': return astroStyleBlocksOf(parsed.ast, parsed.text);
+    case 'html': return parsed.html.styles;
+    default: return [];
+  }
+}
+
+/** The script blocks of a parsed file: Astro frontmatter and `<script>`, Vue and Svelte `<script>`, a script file whole. */
+export function scriptBlocksOf(parsed: ParsedTemplate): ScriptBlock[] {
+  switch (parsed.kind) {
+    case 'script': return [{ code: parsed.text, lang: parsed.lang }];
+    case 'vue': return vueScripts(parsed.descriptor);
+    case 'svelte': return svelteScripts(parsed.ast, parsed.text);
+    case 'astro': return astroScriptsOf(parsed.ast, parsed.text);
+    default: return [];
+  }
+}
+
+// ---- one call, one parse ----
 
 /**
  * Every dynamic style value and Tailwind arbitrary value in a template or script. Throws ToolMissingError when its
  * parser is not installed. `classes`, when given, receives every class token the scan meets, arbitrary or not.
  */
 export async function extractSites(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
-  const ext = extOf(file);
-  if (ext in SCRIPT_LANG) {
-    const { program } = parseScript(text, SCRIPT_LANG[ext]!, sourceTypeOf(ext));
-    const scan = newScan(file, text, collectBindings([{ root: program, base: 0 }]), 'px', collectClassFns(program), classes);
-    walkJs(program, scan, 0, rootState());
-    return sitesOf(scan);
-  }
-  if (HTML_EXT.has(ext)) return extractHtml(file, text, classes);
-  switch (ext) {
-    case '.astro': return extractAstro(file, text, p, classes);
-    case '.vue': return extractVue(file, text, p, classes);
-    case '.svelte': return extractSvelte(file, text, p, classes);
-    default: return [];
-  }
+  const scan = scanOf(await parseTemplate(file, text, p));
+  classes?.push(...scan.classes);
+  return scan.sites;
 }
 
-/**
- * The comments a template or script holds, as its parsers find them, for the suppression markers (never a scan of the
- * raw text, so marker-like text in a string is no marker): oxc's comments of a script, or of a markup file's script
- * blocks and Astro expressions, and the HTML comments of its markup (htmlparser2, never inside `<script>` / `<style>`
- * text, nor Astro frontmatter), which may carry postcss directives too.
- */
+/** The comments of a template or script, for its suppression markers (commentsOf). */
 export async function templateComments(file: string, text: string, p: WebProject): Promise<MarkerComment[]> {
-  const ext = extOf(file);
-  const starts = lineStarts(text);
-  const js = (comments: readonly ScriptComment[], base: number): MarkerComment[] =>
-    comments.map((c) => ({
-      body: c.value.trim(),
-      offset: base + c.start,
-      startLine: lineOf(starts, base + c.start),
-      endLine: lineOf(starts, base + Math.max(c.end - 1, c.start)),
-      reads: 'tools',
-      ...(c.type === 'Block' ? { block: true as const } : {}),
-    }));
-  if (ext in SCRIPT_LANG) return js(parseScript(text, SCRIPT_LANG[ext]!, sourceTypeOf(ext)).comments, 0);
-  if (!HTML_EXT.has(ext) && ext !== '.astro' && ext !== '.vue' && ext !== '.svelte') return [];
-  const markup = htmlComments(text, starts, ext === '.astro').map((c): MarkerComment => ({ ...c, reads: 'both' }));
-  switch (ext) {
-    case '.astro': {
-      const ast = await astroAst(text, p);
-      const comments = Array.isArray(ast.comments) ? (ast.comments as ScriptComment[]) : [];
-      return [...markup, ...js(comments, 0)];
-    }
-    case '.vue': {
-      const d = await vueDescriptor(file, text, p);
-      const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [b] : []));
-      return [...markup, ...blocks.flatMap((b) => js(parseScript(b.content, vueScriptLang(b.lang)).comments, b.loc.start.offset))];
-    }
-    case '.svelte': {
-      const ast = await svelteAst(file, text, p);
-      const scripts = [ast.module, ast.instance].filter((s): s is Node => isNode(s) && isNode(s.content));
-      return [...markup, ...scripts.flatMap((s) => js(parseScript(text.slice(s.content.start, s.content.end), svelteScriptLang(s)).comments, s.content.start))];
-    }
-    default:
-      return markup;
-  }
+  return commentsOf(await parseTemplate(file, text, p));
 }
-
 
 /** Every class token of a template or script, in source order (class attributes, class expressions, class helpers). */
 export async function classTokens(file: string, text: string, p: WebProject): Promise<string[]> {
-  const classes: string[] = [];
-  await extractSites(file, text, p, classes);
-  return classes;
+  return scanOf(await parseTemplate(file, text, p)).classes;
 }
 
 /** The script blocks of a file: Astro frontmatter and `<script>`, Vue and Svelte `<script>`, a script file whole. */
 export async function scriptBlocks(file: string, text: string, p: WebProject): Promise<ScriptBlock[]> {
-  const ext = extOf(file);
-  if (ext in SCRIPT_LANG) return [{ code: text, lang: SCRIPT_LANG[ext]! }];
-  switch (ext) {
-    case '.astro': return astroScripts(text, p);
-    case '.vue': return vueScripts(await vueDescriptor(file, text, p));
-    case '.svelte': return svelteScripts(await svelteAst(file, text, p), text);
-    default: return [];
-  }
+  const lang = SCRIPT_LANG[extOf(file)];
+  if (lang !== undefined) return [{ code: text, lang }]; // a script file is its own block: nothing to parse
+  return scriptBlocksOf(await parseTemplate(file, text, p));
 }
 
 /** A `<style>` block: its text and its own `lang` attribute (lowercase), null when it has none. */
@@ -128,12 +147,8 @@ export interface StyleBlock {
 
 /** The `<style>` blocks of an Astro, Vue, Svelte or HTML file, each with its `lang`. */
 export async function styleBlocksWithLang(file: string, text: string, p: WebProject): Promise<StyleBlock[]> {
-  switch (extOf(file)) {
-    case '.astro': return astroStyleBlocks(text, p);
-    case '.vue': return vueStyleBlocks(file, text, p);
-    case '.svelte': return svelteStyleBlocks(await svelteAst(file, text, p));
-    default: return HTML_EXT.has(extOf(file)) ? htmlStyleBlocks(text) : [];
-  }
+  if (SCRIPT_LANG[extOf(file)] !== undefined) return []; // a script has none: nothing to parse
+  return styleBlocksOf(await parseTemplate(file, text, p));
 }
 
 /** The `<style>` contents of an Astro, Vue, Svelte or HTML file. */

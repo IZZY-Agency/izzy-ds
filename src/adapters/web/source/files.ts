@@ -10,6 +10,7 @@ import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
+import { parseTemplate, scanOf, type ParsedTemplate } from './templates/index.js';
 import type { ValueScope } from './value-check.js';
 
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
@@ -48,6 +49,19 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
   const scoped = new Set(scope.files);
   const keep = (file: string) => scoped.has(file);
   return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep) };
+}
+
+/** A run's parses, by file: each template or script is parsed once and every reader of it shares the result. */
+export type ParseCache = Map<string, Promise<ParsedTemplate>>;
+
+export function parsedOf(cache: ParseCache, file: string, text: string, p: WebProject): Promise<ParsedTemplate> {
+  let hit = cache.get(file);
+  if (hit === undefined) {
+    hit = parseTemplate(file, text, p);
+    hit.catch(() => {}); // a failed parse is each reader's to report
+    cache.set(file, hit);
+  }
+  return hit;
 }
 
 /** The project in `packageDir`; without a package.json there, a project with no traits (as the module graph reads it). */
@@ -97,11 +111,14 @@ export type RunScope = Pick<ValueScope, 'index' | 'feeds' | 'variables' | 'funct
  * `preprocessor.prepend` files, whose definitions every entry sees.
  */
 export async function valueScope(ctx: AdapterContext<WebOptions>): Promise<RunScope> {
-  return (await runScope(ctx, new Map())).scope;
+  return (await runScope(ctx, new Map(), new Map())).scope;
 }
 
-/** valueScope, reading through the run's text cache; also gives the project, the Tailwind map and the whole source set. */
-export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<string, string>): Promise<{
+/**
+ * valueScope, reading through the run's text and parse caches; also gives the project, the Tailwind map and the whole
+ * source set.
+ */
+export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<string, string>, parses: ParseCache): Promise<{
   scope: RunScope;
   tailwind: Record<string, string>;
   project: WebProject;
@@ -112,7 +129,7 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   const files = [...whole.css, ...whole.markup, ...whole.scripts, ...(ctx.options.preprocessor?.prepend ?? [])];
   await readTexts(ctx.root, files, texts);
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
-  const facts = await collectScope(inputs, project);
+  const facts = await collectScope(inputs, project, async (file, text) => scanOf(await parsedOf(parses, file, text, project)).sites);
   const { index, tailwind } = await tokenIndex(ctx);
   return { scope: { index, feeds: facts.feeds, variables: facts.variables, functions: facts.functions }, tailwind, project, whole };
 }

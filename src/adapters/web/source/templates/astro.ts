@@ -39,8 +39,8 @@ export async function astroAst(text: string, p: WebProject): Promise<Node> {
   return (await loadAstro(p)).parse(text).ast;
 }
 
-export async function extractAstro(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
-  const ast = await astroAst(text, p);
+/** The style sites of a parsed Astro file. */
+export function astroSitesOf(file: string, text: string, ast: Node, classes?: string[]): StyleSite[] {
   const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast), classes);
   walkJs(ast, scan, 0, rootState());
   return sitesOf(scan);
@@ -57,8 +57,7 @@ function elementsNamed(root: unknown, tag: string, out: Node[] = []): Node[] {
   return out;
 }
 
-export async function astroScripts(text: string, p: WebProject): Promise<{ code: string; lang: ScriptLang }[]> {
-  const ast = await astroAst(text, p);
+export function astroScriptsOf(ast: Node, text: string): { code: string; lang: ScriptLang }[] {
   const blocks: { code: string; lang: ScriptLang }[] = [];
   const program = ast.frontmatter?.program as Node | undefined;
   if (program) blocks.push({ code: text.slice(program.start, program.end), lang: 'ts' });
@@ -70,8 +69,7 @@ export async function astroScripts(text: string, p: WebProject): Promise<{ code:
   return blocks;
 }
 
-export async function astroStyleBlocks(text: string, p: WebProject): Promise<StyleBlock[]> {
-  const ast = await astroAst(text, p);
+export function astroStyleBlocksOf(ast: Node, text: string): StyleBlock[] {
   return elementsNamed(ast.body, 'style').map((el) => ({
     css: text.slice(el.openingElement.end, el.closingElement?.start ?? el.end),
     lang: /\blang\s*=\s*["']?([a-z]+)/i.exec(text.slice(el.start, el.openingElement.end))?.[1]?.toLowerCase() ?? null,

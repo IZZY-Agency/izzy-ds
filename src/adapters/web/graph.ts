@@ -12,7 +12,7 @@ import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
-import { scriptBlocks, styleBlocksWithLang } from './source/templates/index.js';
+import { parseTemplate, scriptBlocksOf, styleBlocksOf } from './source/templates/index.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
 
@@ -375,11 +375,13 @@ async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
     add(out.specifiers, false);
   } else {
     const lang = SCRIPT_LANG[ext];
-    const blocks = lang !== undefined ? [{ code: text, lang }] : await scriptBlocks(file, text, p);
+    // a markup file is parsed once for its script and style blocks
+    const parsed = lang === undefined ? await parseTemplate(file, text, p) : null;
+    const blocks = parsed === null ? [{ code: text, lang: lang! }] : scriptBlocksOf(parsed);
     for (const b of blocks) scanScript(b.code, b.lang, out);
     add(out.specifiers, false);
     if (MARKUP_EXT.has(ext)) {
-      for (const block of await styleBlocksWithLang(file, text, p)) {
+      for (const block of parsed === null ? [] : styleBlocksOf(parsed)) {
         const sassy = block.lang === 'scss' || block.lang === 'sass' || block.lang === 'less';
         const specs = cssSpecifiers(block.css, true, block.lang === 'sass', sassy);
         out.specifiers.push(...specs);
