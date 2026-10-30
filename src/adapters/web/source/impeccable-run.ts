@@ -21,9 +21,10 @@ import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js'
 import { ToolMissingError } from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import {
-  canHide, hiddenBy, ImpeccableConfigError, readEffectiveConfig, rerouted, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
+  canHide, hiddenBy, ImpeccableConfigError, readEffectiveConfig, reroutes, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
   type EntryAt, type Extension,
 } from './impeccable-config.js';
+import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { lineStarts } from './lines.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { styleComments } from './stylelint-run.js';
@@ -133,6 +134,19 @@ function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
     ...located(e.at, root),
     snippet: JSON.stringify(e.at.raw),
     suppression: { marker: `impeccable-config:${e.kind}`, ...(reason === undefined ? {} : { reason }) },
+  };
+}
+
+// An extensions entry that sends its files to another engine than `--no-config` uses: what that engine doesn't report
+// there is hidden, and impeccable has no reason form for it, so the finding carries no reason and always fails.
+function routingFinding(e: Extension & { at: EntryAt }, root: string): ImpeccableFinding {
+  const message = `impeccable config hides extensions ${e.ext} (its ${e.engine} engine reads them); izzy-ds reports the ignore as a suppression; ` +
+    'impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"';
+  return {
+    antipattern: 'extensions', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
+    ...located(e.at, root),
+    snippet: JSON.stringify(e.at.raw),
+    suppression: { marker: 'impeccable-config:extensions' },
   };
 }
 
@@ -339,9 +353,9 @@ const key = (f: ImpeccableFinding) => `${f.antipattern}\0${f.file}\0${f.line}\0$
 
 /**
  * The findings the config hides, with the entry that hides each. They are in the `--no-config` pass (`without`) and not
- * in the pass with the config but no DESIGN.md (`withConfig`), nor among the reported ones (`seen`). One no entry hides
- * is still reported, as `impeccable-config:unattributed` without a reason, unless the config routes its file to another
- * engine than `--no-config` does: that engine reads the file differently, which explains it.
+ * in the pass with the config but no DESIGN.md (`withConfig`), nor among the reported ones (`seen`). One no ignore hides
+ * (such as one only the engine `--no-config` routes its file to makes) is still reported, as
+ * `impeccable-config:unattributed` without a reason, so it fails.
  */
 async function hiddenFindings(
   config: EffectiveConfig, p: WebProject, without: ImpeccableFinding[], withConfig: ImpeccableFinding[], seen: Set<string>,
@@ -353,7 +367,7 @@ async function hiddenFindings(
     if (kept.has(key(f)) || seen.has(key(f)) || isDesignSystem(f.antipattern)) continue;
     const by = hiddenBy(config, f, cwd);
     if (by === undefined) {
-      if (!rerouted(f.file, config.extensions)) hidden.push({ ...f, suppression: { marker: 'impeccable-config:unattributed' } });
+      hidden.push({ ...f, suppression: { marker: 'impeccable-config:unattributed' } });
       continue;
     }
     const reason = reasonOf(by);
@@ -429,12 +443,15 @@ async function annotateInline(raw: ImpeccableFinding[], p: WebProject, parsed: C
 /**
  * Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root, in batches of `opts.batch`
  * (IMPECCABLE_BATCH by default). The timeout applies to each run. `failed` names the targets it wasn't given (a linked
- * stylesheet outside the repo), each with why. `opts.comments` gives a markup or script file's parsed comments, for its
- * markers. Throws ToolMissingError when the native engine isn't installed.
+ * stylesheet or a DESIGN.md outside the repo), each with why. `opts.comments` gives a markup or script file's parsed
+ * comments, for its markers, and `opts.design` the run's DESIGN.md lookups (designLookups). Throws ToolMissingError
+ * when the native engine isn't installed.
  */
 export async function runImpeccable(
   p: WebProject, targets: string[],
-  opts: { timeoutMs?: number; batch?: { files: number; chars: number }; comments?: CommentsOf } = {},
+  opts: {
+    timeoutMs?: number; batch?: { files: number; chars: number }; comments?: CommentsOf; design?: (target: string) => Promise<DesignLookup>;
+  } = {},
 ): Promise<{ raw: ImpeccableFinding[]; error?: string; failed: { file: string; error: string }[] }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const limit = opts.batch ?? IMPECCABLE_BATCH;
@@ -447,6 +464,14 @@ export async function runImpeccable(
     throw err;
   }
   const refused = await outsideLinks(p, targets, config.extensions);
+  if (config.designSystemOff === null) { // with design-system checks off, the engine looks for no DESIGN.md
+    const design = opts.design ?? designLookups(p.root);
+    for (const abs of targets) {
+      if (!path.isAbsolute(abs) || refused.some((r) => r.abs === abs) || (await design(abs)).kind !== 'outside') continue;
+      const file = toRepoPath(p.root, abs);
+      refused.push({ abs, file, error: `impeccable would look for DESIGN.md outside the repo from ${file}; izzy-ds doesn't pass this file` });
+    }
+  }
   const failed = refused.map(({ file, error }) => ({ file, error }));
   const given = targets.filter((t) => !refused.some((r) => r.abs === t));
 
@@ -456,13 +481,17 @@ export async function runImpeccable(
   if (config.designSystemOff !== null) raw = [...raw, designSystemDisabled(config.designSystemOff, p.root)];
 
   const entries: ConfigEntry[] = [...config.ignoreFiles, ...config.ignoreRules, ...config.ignoreValues];
-  if (entries.length > 0) {
+  const routing = config.extensions.filter((e): e is Extension & { at: EntryAt } => e.at !== undefined && reroutes(e));
+  if (entries.length > 0 || routing.length > 0) {
     const withConfig = await pass(bin, p, given, ['--no-design-system'], timeoutMs, limit);
     if (withConfig.error !== undefined) return { raw: [], error: withConfig.error, failed };
     const without = await pass(bin, p, given, ['--no-config'], timeoutMs, limit);
     if (without.error !== undefined) return { raw: [], error: without.error, failed };
     const hidden = await hiddenFindings(config, p, without.raw, withConfig.raw, new Set(raw.map(key)));
-    const listed = entries.map((e) => entryFinding(e, p.root)).filter((f): f is ImpeccableFinding => f !== null);
+    const listed = [
+      ...entries.map((e) => entryFinding(e, p.root)).filter((f): f is ImpeccableFinding => f !== null),
+      ...routing.map((e) => routingFinding(e, p.root)),
+    ];
     raw = [...raw, ...hidden, ...listed];
   }
   return { raw: await annotateInline(raw, p, opts.comments ?? ((file, text) => templateComments(file, text, p))), failed };

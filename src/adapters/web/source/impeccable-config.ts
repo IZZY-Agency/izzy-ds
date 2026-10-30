@@ -35,7 +35,7 @@ export interface ValueEntry {
   at: EntryAt;
 }
 export type ConfigEntry = RuleEntry | FileEntry | ValueEntry;
-export interface Extension { ext: string; engine: 'html' | 'text' }
+export interface Extension { ext: string; engine: 'html' | 'text'; at?: EntryAt } // at: where it is configured
 
 export interface EffectiveConfig {
   ignoreRules: RuleEntry[];
@@ -158,13 +158,13 @@ function valueEntry(raw: unknown, at: EntryAt): ValueEntry | null {
 const valueKey = (e: ValueEntry) => `${e.rule}\0${e.value}\0${e.files === null ? '' : [...e.files].sort(byCodePoint).join('\u001f')}`;
 
 // normalizeExtensionEntries for one raw entry.
-function extensionOf(raw: unknown): Extension | null {
+function extensionOf(raw: unknown, at: EntryAt): Extension | null {
   const text = typeof raw === 'string' ? raw : isObject(raw) && typeof raw.ext === 'string' ? raw.ext : null;
   if (text === null) return null;
   let ext = text.trim().toLowerCase();
   if (ext === '') return null;
   if (!ext.startsWith('.')) ext = `.${ext}`;
-  return { ext, engine: isObject(raw) && raw.engine === 'text' ? 'text' : 'html' };
+  return { ext, engine: isObject(raw) && raw.engine === 'text' ? 'text' : 'html', at };
 }
 
 // applyDetectionConfigSource for one section.
@@ -198,8 +198,8 @@ function apply(config: EffectiveConfig, raw: Record<string, unknown>, src: Sourc
     });
   }
   if (Array.isArray(raw.extensions)) {
-    for (const v of raw.extensions) {
-      const ext = extensionOf(v);
+    for (const [i, v] of raw.extensions.entries()) {
+      const ext = extensionOf(v, entryAt(src, 'extensions', i, v));
       if (ext === null) continue;
       const same = config.extensions.findIndex((e) => e.ext === ext.ext);
       if (same === -1) config.extensions.push(ext);
@@ -536,7 +536,7 @@ export function usesHtmlEngine(file: string, extensions: readonly Extension[]): 
   return configured === null ? HTML_EXTENSIONS.has(path.extname(file).toLowerCase()) : configured.engine === 'html';
 }
 
-/** Whether the config routes a file to another engine than impeccable's default (`--no-config` reads it differently). */
-export function rerouted(file: string, extensions: readonly Extension[]): boolean {
-  return usesHtmlEngine(file, extensions) !== usesHtmlEngine(file, []);
+/** Whether an extensions entry sends its files to another engine than impeccable's default (which `--no-config` uses). */
+export function reroutes(e: Extension): boolean {
+  return (e.engine === 'html') !== HTML_EXTENSIONS.has(path.extname(`x${e.ext}`).toLowerCase());
 }

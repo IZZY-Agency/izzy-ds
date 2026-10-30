@@ -5,11 +5,11 @@
 // - web:source:eslint:<file>: the ESLint packs, when one applies (JS/JSX/TSX inside packageDir; one outside it is an
 //   `error` and never reaches ESLint);
 // - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
+//   an `error` for a file impeccable would read a stylesheet or DESIGN.md outside the repo for, which it isn't given;
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
-import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import postcss from 'postcss';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -25,6 +25,7 @@ import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { loadSyntax } from './feeds.js';
 import { generatedOf, narrow, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
@@ -227,42 +228,23 @@ async function eslintUnits(ctx: AdapterContext<WebOptions>, p: WebProject, scrip
 
 // ---- impeccable and DESIGN.md ----
 
-const exists = async (abs: string) => {
-  try {
-    await stat(abs);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
- * Why impeccable's design-system rules can't run for some target, or null when they run for all. impeccable 4.7.0
- * looks for DESIGN.md from each file's directory up to the nearest folder holding `package.json` or `.git`, that folder
- * included (izzy-ds never looks above the repo root, which ends the walk too). A consumer's DESIGN.md is the home's
- * (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
+ * Why impeccable's design-system rules can't run for some target, or null when they run for all: the targets whose
+ * DESIGN.md lookup (impeccable-design.ts, the engine's own walk) ends without one, by the folder it ends at. A target
+ * whose lookup would leave the repo isn't passed to impeccable, and its unit says so. A consumer's DESIGN.md is the
+ * home's (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
  */
-async function designMdGap(root: string, config: Config, targets: readonly string[]): Promise<string | null> {
+async function designMdGap(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<string | null> {
   if (config.role === 'consumer') {
     return `impeccable can't read the home's DESIGN.md (${homeLayout(config).design}); design-system drift rules did not run`;
   }
-  const verdict = new Map<string, string | null>(); // directory -> the stop dir of a walk that found none, or null
-  const walk = async (dir: string): Promise<string | null> => {
-    const known = verdict.get(dir);
-    if (known !== undefined) return known;
-    const at = (name: string) => exists(path.join(root, dir, name));
-    let gap: string | null;
-    if (await at('DESIGN.md')) gap = null;
-    else if (dir === '.' || (await at('package.json')) || (await at('.git'))) gap = dir;
-    else gap = await walk(path.posix.dirname(dir));
-    verdict.set(dir, gap);
-    return gap;
-  };
   // The files whose walk finds none, by the folder their walk stops at: each named with the first few and the count.
   const missed = new Map<string, string[]>();
   for (const file of targets) {
-    const stop = await walk(path.posix.dirname(file));
-    if (stop !== null) missed.set(stop, [...(missed.get(stop) ?? []), file]);
+    const found = await design(path.join(root, file));
+    if (found.kind !== 'none') continue;
+    const stop = path.relative(root, found.dir).split(path.sep).join('/') || '.';
+    missed.set(stop, [...(missed.get(stop) ?? []), file]);
   }
   if (missed.size === 0) return null;
   const parts = [...missed].map(([stop, files]) => {
@@ -280,12 +262,13 @@ async function impeccableUnits(
 ): Promise<CheckUnitResult[]> {
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory
   const units: CheckUnitResult[] = [];
-  const gap = await designMdGap(ctx.root, ctx.config, targets);
+  const design = designLookups(p.root);
+  const gap = await designMdGap(ctx.root, ctx.config, targets, design);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   try {
     // a file's markers come from the run's one parse of it
     const comments = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.comments);
-    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { comments });
+    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { comments, design });
     if (out.error !== undefined) return [...units, errorUnit('web:source:impeccable', out.error)];
     return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: out.failed })];
   } catch (err) {

@@ -81,7 +81,9 @@ describe('extensions (config.rs tests::detection_extensions)', () => {
       'config.json': { detector: { extensions: [{ ext: '.html.erb', engine: 'html' }, 'blade.php'] } },
       'config.local.json': { detector: { extensions: [{ ext: '.html.erb', engine: 'text' }] } },
     });
-    expect(config.extensions).toEqual([{ ext: '.html.erb', engine: 'text' }, { ext: '.blade.php', engine: 'html' }]);
+    expect(config.extensions.map(({ ext, engine, at }) => [ext, engine, at?.file])).toEqual([
+      ['.html.erb', 'text', '.impeccable/config.local.json'], ['.blade.php', 'html', '.impeccable/config.json'],
+    ]);
     expect(usesHtmlEngine('/r/a.html.erb', config.extensions)).toBe(false);
     expect(usesHtmlEngine('/r/a.blade.php', config.extensions)).toBe(true);
     expect(usesHtmlEngine('/r/a.htm', [])).toBe(true);

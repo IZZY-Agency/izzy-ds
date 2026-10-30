@@ -54,12 +54,16 @@ const unit = (units: CheckUnitResult[], id: string) => {
 };
 
 const temps: string[] = [];
-/** A copy of the fixture in a temporary directory, changed by `edit`, with the kit's node_modules linked (unless `link` is false). */
+/**
+ * A copy of the fixture in a temporary directory, changed by `edit`, with the kit's node_modules linked (unless `link` is
+ * false). It has a `.git` folder, as a checked-out repo does, which ends impeccable's DESIGN.md lookup at its root.
+ */
 function copyOf(edit: (root: string) => void, link = true): string {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-run-source-')));
   temps.push(dir);
   const root = path.join(dir, 'project');
   cpSync(fixture, root, { recursive: true });
+  mkdirSync(path.join(root, '.git'));
   if (link) symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
   edit(root);
   return root;
@@ -227,6 +231,26 @@ describe('runSource on changed copies of the fixture', () => {
     });
     // and impeccable indeed ran without it: no design-system rule
     expect(unit(units, 'web:source:impeccable:app/src/notes.ts').findings.map((f) => f.rule)).toEqual(['web/impeccable/overused-font']);
+  }, 60_000);
+
+  it("inherits a workspace root's DESIGN.md as impeccable does", async () => {
+    // test input: the root declares the workspace `app`, which holds the sources and their own package.json
+    const root = copyOf((r) => {
+      const config = JSON.parse(readFileSync(path.join(r, '.izzy-ds/config.json'), 'utf8')) as {
+        packageDir: string; platforms: { web: { source: string[]; generated: string[] } };
+      };
+      mkdirSync(path.join(r, 'app'));
+      for (const f of ['package.json', 'src']) renameSync(path.join(r, f), path.join(r, 'app', f));
+      write(r, 'package.json', JSON.stringify({ name: 'izzy-ds-test-workspaces', private: true, workspaces: ['app'] }));
+      config.packageDir = 'app';
+      config.platforms.web.source = ['app/src/**/*'];
+      config.platforms.web.generated = ['app/src/i18n/*-XA.json'];
+      write(r, '.izzy-ds/config.json', JSON.stringify(config));
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['app/src/notes.ts'], components: [] }));
+    expect(units.map((u) => u.unit)).not.toContain('web:source:design-md');
+    // impeccable found the root's DESIGN.md too: the design-system rule ran
+    expect(unit(units, 'web:source:impeccable:app/src/notes.ts').findings.map((f) => f.rule)).toContain('web/impeccable/design-system-font');
   }, 60_000);
 
   it("reports a design-md not-run in a consumer: impeccable can't read the home's DESIGN.md", async () => {
