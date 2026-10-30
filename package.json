@@ -41,6 +41,14 @@
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
+  "peerDependencies": {
+    "stylelint": "17.16.0"
+  },
+  "peerDependenciesMeta": {
+    "stylelint": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@astrojs/compiler-rs": "0.5.2",
     "@axe-core/playwright": "4.14.0",
