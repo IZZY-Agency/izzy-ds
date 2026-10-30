@@ -326,21 +326,41 @@ const UNITS = new Set(['px', 'rem', 'em', '%', 'ch', 'vw', 'vh', 'vi', 'vb', 'vm
 export interface Resolved {
   text: string;
   dynamic: boolean;
+  hole?: string; // `text` is a template with this text standing for each run-time part (value-check's Ctx)
 }
+// React adds px to a number, except for unitless properties and custom properties (set as written)
 const numText = (scan: Scan, n: number, property: string): Resolved => ({
-  text: n === 0 || UNITLESS.has(property) || scan.numberUnit === '' ? String(n) : `${n}${scan.numberUnit}`,
+  text: n === 0 || UNITLESS.has(property) || property.startsWith('--') || scan.numberUnit === '' ? String(n) : `${n}${scan.numberUnit}`,
   dynamic: false,
 });
 
-/** A value assembled from static text and expressions: only the final unit is known. */
-export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan: Scan, base: number): Resolved[] {
+// Text for a template's run-time parts that its static text never holds, so only a hole contains it.
+function holeFor(scan: Scan, statics: string): string {
+  let hole = 'izzy-ds-hole';
+  while (scan.text.includes(hole) || statics.includes(hole)) hole += '-x';
+  return hole;
+}
+
+/**
+ * A value assembled from static text and expressions: only the final unit is known. A var() built at run time
+ * (`var(--space-${n}, 4px)`) is a dynamic site, `display` as written (default: its expressions' source), and its
+ * static parts, a fallback among them, are judged with each expression as a hole.
+ */
+export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan: Scan, base: number, display?: string): Resolved[] {
   if (parts.every((p) => 'text' in p)) return [{ text: parts.map((p) => (p as { text: string }).text).join(''), dynamic: false }];
+  const exprs = parts.filter((p): p is { expr: Node } => 'expr' in p);
+  const span = () => scan.text.slice(Math.min(...exprs.map((p) => p.expr.start)) + base, Math.max(...exprs.map((p) => p.expr.end)) + base);
   const first = parts[0];
-  if (first !== undefined && 'text' in first && /^\s*var\(/.test(first.text)) return []; // a token reference built at run time
+  if (first !== undefined && 'text' in first && /^\s*var\(/i.test(first.text)) {
+    const hole = holeFor(scan, parts.map((p) => ('text' in p ? p.text : '')).join(''));
+    return [
+      { text: display ?? span(), dynamic: true },
+      { text: parts.map((p) => ('text' in p ? p.text : hole)).join(''), dynamic: false, hole },
+    ];
+  }
   const last = parts[parts.length - 1];
   if (last !== undefined && 'text' in last && UNITS.has(last.text.trim().toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false }];
-  const lo = Math.min(...parts.filter((p): p is { expr: Node } => 'expr' in p).map((p) => p.expr.start));
-  return [{ text: scan.text.slice(lo + base, Math.max(...parts.filter((p): p is { expr: Node } => 'expr' in p).map((p) => p.expr.end)) + base), dynamic: true }];
+  return [{ text: span(), dynamic: true }];
 }
 
 export function resolveValue(scan: Scan, node: unknown, base: number, property: string): Resolved[] {
@@ -362,7 +382,7 @@ export function resolveValue(scan: Scan, node: unknown, base: number, property: 
         parts.push({ text: q.value.cooked ?? q.value.raw });
         if (n.expressions[i] !== undefined) parts.push({ expr: n.expressions[i] as Node });
       });
-      return resolveParts(parts, scan, base);
+      return resolveParts(parts, scan, base, scan.text.slice(n.start + base, n.end + base));
     }
     case 'Identifier': {
       if (n.name === 'undefined') return [];
@@ -380,8 +400,9 @@ export function resolveValue(scan: Scan, node: unknown, base: number, property: 
   }
 }
 
-/** camelCase style key -> CSS property (`marginInline` -> `margin-inline`, `WebkitX` -> `-webkit-x`). */
+/** camelCase style key -> CSS property (`marginInline` -> `margin-inline`, `WebkitX` -> `-webkit-x`); `--x` as written. */
 export function cssProperty(key: string): string {
+  if (key.startsWith('--')) return key;
   return key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`).replace(/^ms-/, '-ms-');
 }
 
@@ -389,14 +410,17 @@ export function cssProperty(key: string): string {
 export function addResolved(scan: Scan, property: string, resolved: Resolved[], st: State, snippet: string, offset: number, tag: number): void {
   resolved.forEach((r, i) => {
     push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
-      kind: 'style', property, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}),
+      kind: 'style', property, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
     });
   });
 }
 
-/** Records a constrained property with each value `value` can take. */
+/** Whether a style property is recorded: a constrained property, or a custom property (a definition, judged as one). */
+export const isStyleProperty = (property: string) => property.startsWith('--') || groupsOf(property).length > 0;
+
+/** Records a constrained or custom property with each value `value` can take. */
 export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number): void {
-  if (groupsOf(property).length === 0) return;
+  if (!isStyleProperty(property)) return;
   addResolved(scan, property, resolveValue(scan, value, base, property), st, snippet, offset, isNode(value) ? value.start + base : 0);
 }
 
@@ -413,9 +437,10 @@ function addStyleDeclarations(scan: Scan, css: string, start: number, st: State)
     const decl = css.slice(from, to);
     const colon = decl.indexOf(':');
     if (colon < 0) return;
-    const property = decl.slice(0, colon).trim().toLowerCase();
+    const name = decl.slice(0, colon).trim();
+    const property = name.startsWith('--') ? name : name.toLowerCase();
     const value = decl.slice(colon + 1).trim().replace(/\s*!important$/i, '');
-    if (groupsOf(property).length === 0) return;
+    if (!isStyleProperty(property)) return;
     const offset = start + from + (decl.length - decl.trimStart().length);
     addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0);
   };
@@ -469,6 +494,20 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
   }
 }
 
+/** Astro `<style define:vars={{ gap: '13px' }}>`: each key declares the custom property `--<key>`. */
+function defineVars(scan: Scan, node: unknown, base: number, st: State): void {
+  if (!isNode(node)) return;
+  const n = unwrap(node);
+  if (n.type !== 'ObjectExpression') { dynamicSite(scan, n, base, st); return; }
+  for (const p of n.properties) {
+    const key = p.type === 'Property' && !p.computed
+      ? (p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null)
+      : null;
+    if (key === null) { dynamicSite(scan, p, base, st); continue; }
+    addStyleValue(scan, `--${key}`, p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
+  }
+}
+
 // ---- the generic JSX walker ----
 
 const jsxName = (n: Node | null | undefined): string => {
@@ -513,6 +552,8 @@ function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {
   if (value === null || value === undefined) return;
   if (name === 'style') {
     if (value.type === 'JSXExpressionContainer') addStyleExpr(scan, value.expression, base, st);
+  } else if (name === 'define:vars' && st.tags.at(-1) === 'style' && value.type === 'JSXExpressionContainer') {
+    defineVars(scan, value.expression, base, st);
   } else if (CLASS_ATTRS.has(name)) {
     if (value.type === 'JSXExpressionContainer') addClassExpr(scan, value.expression, base, st);
     else addClassExpr(scan, value, base, st);

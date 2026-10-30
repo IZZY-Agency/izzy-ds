@@ -71,6 +71,7 @@ describe('extractSites', () => {
   });
 
   it('checks only the final unit of a template literal and ignores unconstrained properties', async () => {
+    // line 4's var() built at run time is a dynamic site (PR #13 row 12); its static parts hold nothing raw
     const code = [
       'export const A = () => <>',
       '<i style={{ inlineSize: `${a}%` }} />',
@@ -79,7 +80,7 @@ describe('extractSites', () => {
       '</>;',
     ].join('\n');
     const sites = await extractSites('A.tsx', code, project);
-    expect(checkSites(sites, scope).map((f) => [f.rule, f.line])).toEqual([[R, 3]]);
+    expect(checkSites(sites, scope).map((f) => [f.rule, f.line])).toEqual([[R, 3], [D, 4]]);
   });
 
   it('resolves a conditional to both branches and treats unitless numbers as unitless', async () => {
@@ -280,5 +281,84 @@ describe('class helpers', () => {
     ].join('\n');
     const sites = await extractSites('A.tsx', code, project);
     expect(sites.map((x) => x.snippet)).toEqual(['p-[1px]', 'm-[2px]', 'gap-[3px]', 'w-[4px]', 'h-[5px]']);
+  });
+});
+
+describe('dynamic var() templates (PR #13 row 12)', () => {
+  const found = async (code: string) => checkSites(await extractSites('A.tsx', code, project), scope).map((f) => [f.rule, f.line, f.message]);
+
+  it('keeps a dynamic site and judges the static fallback', async () => {
+    const code = 'export const A = ({ id }) => <i style={{ color: `var(--missing-${id}, red)` }} />;\n';
+    expect(await found(code)).toEqual([
+      [D, 1, 'Dynamic value "`var(--missing-${id}, red)`" in "color" cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.'],
+      [R, 1, 'Raw fallback "red" in "color"; a var() fallback must be a token too.'],
+    ]);
+  });
+
+  it('a token fallback leaves only the dynamic site', async () => {
+    const code = 'export const A = ({ id }) => <i style={{ color: `var(--izzy-${id}, var(--izzy-color-text-default))` }} />;\n';
+    expect((await found(code)).map(([rule]) => rule)).toEqual([D]);
+  });
+
+  it('judges a name the source itself writes like the placeholder for the run-time part', async () => {
+    const code = 'export const A = ({ x }) => <i style={{ color: `var(--izzy-ds-hole) ${x}` }} />;\n';
+    expect((await found(code)).map(([rule, , message]) => [rule, String(message).slice(0, 26)])).toEqual([
+      [D, 'Dynamic value "`var(--izzy'],
+      [R, '"var(--izzy-ds-hole)" in "'],
+    ]);
+  });
+});
+
+describe('custom-property declarations in JSX, Vue, Svelte and Tailwind (PR #13 row 7)', () => {
+  const RD = 'web/registry-redeclared';
+  const RC = 'web/no-raw-custom-property';
+  const fed = { index: scope.index, feeds: new Map([['--gap', new Set(['space'])]]) as never };
+  const rules = async (file: string, code: string, s: Parameters<typeof checkSites>[1] = scope) =>
+    checkSites(await extractSites(file, code, project), s).map((f) => [f.rule, f.line]);
+
+  it('a JSX style object and a Tailwind arbitrary property redeclaring a registry token', async () => {
+    const jsx = "export const A = () => <i style={{ '--izzy-color-text-default': 'red', color: 'var(--izzy-color-text-default)' }} />;\n";
+    expect(await rules('A.tsx', jsx)).toEqual([[RD, 1]]);
+    const tw = 'export const B = () => <i className="[--izzy-color-text-default:red] text-(--izzy-color-text-default)" />;\n';
+    expect(await rules('B.tsx', tw)).toEqual([[RD, 1]]);
+  });
+
+  it('a raw definition: judged against what it feeds, and seen by the use in the same file', async () => {
+    const raw = "export const C = () => <i style={{ '--gap': '13px', padding: 'var(--gap)' }} />;\n";
+    expect(await rules('C.tsx', raw, fed)).toEqual([[RC, 1], [R, 1]]);
+    const clean = "export const C = () => <i style={{ '--gap': 'var(--izzy-space-inline-md)', padding: 'var(--gap)' }} />;\n";
+    expect(await rules('C.tsx', clean, fed)).toEqual([]);
+    expect(await rules('D.tsx', 'export const D = () => <i className="[--gap:13px] p-(--gap)" />;\n', fed)).toEqual([[RC, 1], [A, 1]]);
+  });
+
+  it('Vue style bindings and Svelte style directives', async () => {
+    expect(await rules('A.vue', "<template>\n  <i :style=\"{ '--gap': '13px' }\" />\n</template>\n", fed)).toEqual([[RC, 2]]);
+    expect(await rules('A.svelte', '<i style:--gap="13px"></i>\n', fed)).toEqual([[RC, 1]]);
+    expect(await rules('B.svelte', '<i style:--izzy-color-text-default="red"></i>\n')).toEqual([[RD, 1]]);
+  });
+
+  it('a Svelte component custom-property prop and an Astro define:vars key', async () => {
+    expect(await rules('C.svelte', '<Card --gap="13px" />\n', fed)).toEqual([[RC, 1]]);
+    const astro = "---\n---\n<style define:vars={{ gap: '13px', tone: 'var(--izzy-color-text-default)' }}>\n  .a { padding: var(--gap); }\n</style>\n";
+    expect(await rules('A.astro', astro, fed)).toEqual([[RC, 3]]);
+  });
+
+  it('keeps the case of a custom property name', async () => {
+    const sites = await extractSites('A.tsx', "export const A = () => <i style={{ '--myGap': 4 }} />;\n", project);
+    expect(sites.map((s) => [s.property, s.value])).toEqual([['--myGap', '4']]);
+  });
+});
+
+describe('HTML class attributes, however they are quoted (PR #13 row 15)', () => {
+  it('reads unquoted, single- and double-quoted class values, from the parsed attributes', async () => {
+    const html = [
+      '<div class=p-[13px]></div>',
+      "<div class='m-[2px]'></div>",
+      '<div class="gap-[3px] x"></div>',
+      '<p data-x="class=w-[9px]" CLASS=h-[4px]></p>',
+      '',
+    ].join('\n');
+    const sites = await extractSites('a.html', html, project);
+    expect(sites.map((s) => [s.line, s.snippet, s.symbol])).toEqual([[1, 'p-[13px]', 'div'], [2, 'm-[2px]', 'div'], [3, 'gap-[3px]', 'div'], [4, 'h-[4px]', 'p']]);
   });
 });

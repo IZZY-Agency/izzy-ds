@@ -3,7 +3,7 @@ import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
 import { lineOf } from '../lines.js';
 import type { MarkerComment } from '../suppressions.js';
-import { checkUse, type ValueScope, type Violation } from '../value-check.js';
+import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
 import { htmlSitesOf } from './html.js';
 import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
@@ -19,10 +19,11 @@ export interface StyleSite {
   line: number;
   symbol: string; // enclosing component/function name, or the element tag path
   kind: 'style' | 'class';
-  property?: string;
+  property?: string; // a constrained property, or a custom property the site declares (`--x`)
   value: string;
   snippet: string;
   dynamic?: boolean;
+  hole?: string; // `value` is a template with this text for each run-time part; its site is reported dynamic too
 }
 export interface ScriptBlock {
   code: string;
@@ -160,8 +161,9 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
   'raw-value': 'web/registry-only',
   'unknown-var': 'web/registry-only',
   'raw-fallback': 'web/registry-only',
-  'raw-custom-property': 'web/registry-only',
-  'token-redeclared': 'web/registry-only',
+  // the stylelint declaration and redeclaration rules' ids: a definition is judged alike wherever it is written
+  'raw-custom-property': 'web/no-raw-custom-property',
+  'token-redeclared': 'web/registry-redeclared',
   'dynamic-value': 'web/style-dynamic-value',
   'unknown-variable': 'web/registry-only',
   'raw-variable': 'web/registry-only',
@@ -170,33 +172,46 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
   'dynamic-property': 'web/registry-only',
 };
 
+const DEFINITION_KINDS = new Set<Violation['kind']>(['raw-custom-property', 'token-redeclared']);
+const dynamicViolation = (site: StyleSite, property: string): Violation => ({
+  kind: 'dynamic-value',
+  text: site.value,
+  message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
+});
+
 /**
- * Judges sites against the registry. `locals` are the custom properties the file declares itself; with several
- * declarations of one, a use is accepted when any of them is (as ValueScope.locals).
+ * Judges sites against the registry. `locals` are the custom properties the file declares itself, its own static
+ * custom-property sites added; with several declarations of one, a use is accepted when any of them is (as
+ * ValueScope.locals). A custom-property site is a definition: a registry name is redeclared, and its value is judged
+ * against what the property feeds; a dynamic one is reported when the property feeds a constrained property.
  */
 export function checkSites(
   sites: StyleSite[],
   scope: Pick<ValueScope, 'index' | 'feeds'>,
   locals: ValueScope['locals'] = new Map(),
 ): Finding[] {
-  const full: ValueScope = { index: scope.index, feeds: scope.feeds, locals };
+  const own = new Map<string, string[]>([...locals].map(([k, v]) => [k, typeof v === 'string' ? [v] : [...v]]));
+  for (const site of sites) {
+    if (site.property?.startsWith('--') !== true || site.dynamic === true || site.hole !== undefined) continue;
+    own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
+  }
+  const full: ValueScope = { index: scope.index, feeds: scope.feeds, locals: own };
   const findings: Finding[] = [];
   for (const site of sites) {
     const property = site.property ?? '';
+    const definition = property.startsWith('--');
     let violations: Violation[];
     if (site.dynamic === true) {
-      violations = [{
-        kind: 'dynamic-value',
-        text: site.value,
-        message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
-      }];
+      if (!definition) violations = [dynamicViolation(site, property)];
+      else if (scope.index.has(property)) violations = checkDeclaration(property, site.value, full);
+      else violations = scope.feeds.has(property) ? [dynamicViolation(site, property)] : [];
     } else {
-      violations = checkUse(property, site.value, full);
+      violations = checkDeclaration(property, site.value, full, site.hole);
     }
     for (const v of violations) {
       const isClass = site.kind === 'class';
       findings.push({
-        rule: isClass ? 'web/tailwind-arbitrary-value' : STYLE_RULE[v.kind],
+        rule: isClass && !DEFINITION_KINDS.has(v.kind) ? 'web/tailwind-arbitrary-value' : STYLE_RULE[v.kind],
         scope: 'web',
         stage: 'source',
         message: isClass ? `Tailwind arbitrary value "${site.snippet}": ${v.message}` : v.message,

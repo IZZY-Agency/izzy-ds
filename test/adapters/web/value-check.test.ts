@@ -204,6 +204,23 @@ describe('constrained groups', () => {
   });
 });
 
+describe('env() and attr() fallbacks (PR #13 row 13)', () => {
+  it('judges the fallback arguments, recursively, and never the platform reference', () => {
+    expect(kinds(checkUse('padding', 'env(nonexistent, 13px)', scope()))).toEqual([['raw-fallback', '13px']]);
+    expect(kinds(checkUse('padding', 'env(safe-area-inset-top, env(safe-area-inset-left, 13px))', scope()))).toEqual([['raw-fallback', '13px']]);
+    expect(kinds(checkUse('color', 'attr(data-tone type(<color>), #777)', scope()))).toEqual([['raw-fallback', '#777']]);
+    expect(kinds(checkUse('padding', 'env(safe-area-inset-top, var(--izzy-palette-gap))', scope()))).toEqual([['unknown-var', 'var(--izzy-palette-gap)']]);
+  });
+
+  it('passes a platform reference alone, or with a token fallback', () => {
+    expect(checkUse('padding', 'env(safe-area-inset-top)', scope())).toEqual([]);
+    expect(checkUse('padding', 'env(safe-area-inset-top, var(--izzy-space-inline-md))', scope())).toEqual([]);
+    expect(checkUse('padding', 'max(env(safe-area-inset-top, 0), var(--izzy-space-inline-md))', scope())).toEqual([]);
+    expect(checkUse('color', 'attr(data-tone type(<color>), var(--izzy-color-text-default))', scope())).toEqual([]);
+    expect(checkUse('color', 'attr(data-tone type(<color>))', scope())).toEqual([]);
+  });
+});
+
 describe('definitions judged against the groups they feed (PR #13 row 14)', () => {
   const fed = (entries: [string, string[]][]): ValueScope => ({
     ...scope(),

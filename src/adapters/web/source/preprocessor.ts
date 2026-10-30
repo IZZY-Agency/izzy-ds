@@ -182,11 +182,15 @@ const constrains = (prop: string) => {
 
 /**
  * The custom properties and preprocessor variables a declaration uses in a constrained property, each with what it
- * feeds there (FeedKey); `locals` excepted.
+ * feeds there (FeedKey); `locals` excepted. `hole`: a template's run-time parts (value-check's Ctx), never a name.
  */
-export function constrainedFeeds(decl: { prop: string; value: string }, locals: ReadonlySet<string> = new Set()): { name: string; keys: FeedKey[] }[] {
+export function constrainedFeeds(
+  decl: { prop: string; value: string },
+  locals: ReadonlySet<string> = new Set(),
+  hole?: string,
+): { name: string; keys: FeedKey[] }[] {
   if (decl.prop.startsWith('--') || decl.prop.startsWith('$') || !constrains(decl.prop)) return [];
-  return variableUses(decl.value)
+  return variableUses(decl.value, hole)
     .filter((u) => !(u.preprocessor && locals.has(u.name)))
     .map((u) => ({ name: u.name, keys: feedKeysOf(decl.prop, u.inMath) }));
 }

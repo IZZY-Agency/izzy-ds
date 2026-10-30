@@ -53,7 +53,7 @@ export async function collectScope(
       try {
         for (const site of await sitesOf(file, text)) {
           if (site.property === undefined) continue;
-          for (const f of constrainedFeeds({ prop: site.property, value: site.value })) addFeed(facts.feeds, f.name, f.keys);
+          for (const f of constrainedFeeds({ prop: site.property, value: site.value }, new Set(), site.hole)) addFeed(facts.feeds, f.name, f.keys);
         }
       } catch {
         // unparseable, or its parser isn't installed

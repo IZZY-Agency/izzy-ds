@@ -114,6 +114,9 @@ interface Ctx {
   inMath: boolean;
   inFallback: boolean;
   calls: readonly string[]; // the enclosing function names, outermost first
+  // text standing for a run-time part of a template (a `${…}` hole); absent from the template's own source, so only a
+  // hole contains it. A word, string or var() name that contains it is dynamic: reported by its site, never judged here.
+  hole?: string | undefined;
 }
 
 interface Found {
@@ -171,27 +174,35 @@ function valueNodes(fn: valueParser.FunctionNode): valueParser.Node[] {
 // Every atom, var() reference and preprocessor variable reference in a value, recursing into function arguments and
 // var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom.
 function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
+  const dynamic = (text: string) => ctx.hole !== undefined && text.includes(ctx.hole);
+  const found = (atom: Atom, text: string): Found => ({ atom, text, inFallback: ctx.inFallback, inMath: ctx.inMath, calls: ctx.calls });
   for (const node of nodes) {
     if (node.type === 'word') {
+      if (dynamic(node.value)) continue;
       const refs = preprocessorRefs(node.value);
       if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback, inMath: ctx.inMath });
-      else atoms.push({ atom: classifyWord(node.value), text: node.value, ...ctx });
+      else atoms.push(found(classifyWord(node.value), node.value));
     } else if (node.type === 'string') {
-      atoms.push({ atom: { type: 'string', text: valueParser.stringify(node) }, text: valueParser.stringify(node), ...ctx });
+      const text = valueParser.stringify(node);
+      if (!dynamic(text)) atoms.push(found({ type: 'string', text }, text));
     } else if (node.type === 'function') {
       const name = node.value.toLowerCase();
       const text = valueParser.stringify(node);
+      const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
       if (name === 'var') {
         const first = node.nodes.find((n) => n.type === 'word');
-        const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
-        if (first) vars.push({ name: first.value, inFallback: ctx.inFallback, inMath: ctx.inMath });
+        if (first && !dynamic(first.value)) vars.push({ name: first.value, inFallback: ctx.inFallback, inMath: ctx.inMath });
         if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
-        atoms.push({ atom: { type: 'color', text }, text, ...ctx });
+        if (!dynamic(text)) atoms.push(found({ type: 'color', text }, text));
       } else if (EASING_FUNCTIONS.has(name)) {
-        atoms.push({ atom: { type: 'easing', text }, text, ...ctx });
-      } else if (name === 'env' || name === 'attr' || name === 'url') {
-        // platform-provided or an asset reference: not a design value
+        if (!dynamic(text)) atoms.push(found({ type: 'easing', text }, text));
+      } else if (name === 'env' || name === 'attr') {
+        // the platform reference (an environment variable, an attribute and its type) is the platform's; a fallback
+        // after it is a value like any var() fallback
+        if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
+      } else if (name === 'url') {
+        // an asset reference: not a design value
       } else {
         const inMath = ctx.inMath || isMath(name);
         scan(valueNodes(node), { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
@@ -221,24 +232,24 @@ function unwrapInterpolation(value: string): string {
   return text;
 }
 
-// `inMath`: the value stands where a math function's operand does, so its unitless numbers are factors.
-function parse(value: string, inMath = false): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
+// `inMath`: the value stands where a math function's operand does, so its unitless numbers are factors. `hole`: see Ctx.
+function parse(value: string, inMath = false, hole?: string): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
   const atoms: Found[] = [];
   const vars: VarRef[] = [];
   const pvars: PreprocessorRef[] = [];
-  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath, inFallback: false, calls: [] }, atoms, vars, pvars);
+  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath, inFallback: false, calls: [], hole }, atoms, vars, pvars);
   return { atoms, vars, pvars };
 }
 
 /** The custom properties (var()) and preprocessor variables (bare names) a value refers to. */
-export function variableRefs(value: string): { custom: string[]; preprocessor: string[] } {
-  const { vars, pvars } = parse(value);
+export function variableRefs(value: string, hole?: string): { custom: string[]; preprocessor: string[] } {
+  const { vars, pvars } = parse(value, false, hole);
   return { custom: vars.map((v) => v.name), preprocessor: pvars.map((v) => v.name) };
 }
 
 /** The custom properties and preprocessor variables a value refers to, each with whether it stands as a math operand. */
-export function variableUses(value: string): { name: string; inMath: boolean; preprocessor: boolean }[] {
-  const { vars, pvars } = parse(value);
+export function variableUses(value: string, hole?: string): { name: string; inMath: boolean; preprocessor: boolean }[] {
+  const { vars, pvars } = parse(value, false, hole);
   return [...vars.map((v) => ({ name: v.name, inMath: v.inMath, preprocessor: false })), ...pvars.map((v) => ({ name: v.name, inMath: v.inMath, preprocessor: true }))];
 }
 
@@ -303,11 +314,12 @@ function varKnown(name: string, property: string, scope: ValueScope, seen: Set<s
   return ok;
 }
 
-function collect(property: string, value: string, scope: ValueScope, seen: Set<string>, inMath = false): Violation[] {
+// `hole` only at the top: the definitions a value leads to (locals, preprocessor variables) are never templates.
+function collect(property: string, value: string, scope: ValueScope, seen: Set<string>, inMath = false, hole?: string): Violation[] {
   const groups = groupsOf(propertyStem(property) ?? '');
   if (groups.length === 0) return [];
   const out: Violation[] = [];
-  const { atoms, vars, pvars } = parse(value, inMath);
+  const { atoms, vars, pvars } = parse(value, inMath, hole);
 
   for (const v of vars) {
     if (!varKnown(v.name, property, scope, seen, v.inMath)) {
@@ -350,7 +362,7 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     );
   }
   if (shadowRaw.length > 0) {
-    const text = value.trim();
+    const text = hole === undefined ? value.trim() : value.trim().split(hole).join('${…}');
     out.push(violation('raw-value', text, rawMessage(property, text)));
   }
   const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
@@ -430,11 +442,20 @@ function flag(group: Group, f: Found, units: readonly string[]): string | null {
 
 const DYNAMIC_PROPERTY = "dynamic property name; izzy-ds can't tell which scale applies — write the property literally";
 
-export function checkUse(property: string, value: string, scope: ValueScope): Violation[] {
+/** A use of `value` in `property`; `hole` marks a template's run-time parts (see Ctx), reported by the site itself. */
+export function checkUse(property: string, value: string, scope: ValueScope, hole?: string): Violation[] {
   if (propertyStem(property) === null) {
     return argumentClean(value, scope, new Set()) ? [] : [violation('dynamic-property', property, DYNAMIC_PROPERTY)];
   }
-  return collect(property, value, scope, new Set());
+  return collect(property, value, scope, new Set(), false, hole);
+}
+
+/**
+ * A declaration outside a stylesheet (a template style, a Tailwind arbitrary value or property, an `@apply` class):
+ * a custom property is judged as a definition, any other property as a use.
+ */
+export function checkDeclaration(property: string, value: string, scope: ValueScope, hole?: string): Violation[] {
+  return property.startsWith('--') ? checkCustomProperty(property, value, scope, hole) : checkUse(property, value, scope, hole);
 }
 
 // Length-like and time units that mean the value belongs to a closed scale; a % or a size-only unit is left alone
@@ -442,11 +463,11 @@ export function checkUse(property: string, value: string, scope: ValueScope): Vi
 const SCALE_LENGTH = (unit: string) => !ALLOWED.size.units.includes(unit);
 
 /**
- * A custom property definition (a declaration, an `@property` initial-value, an `@apply [--x:v]` class): a registry
- * name is never redeclared; a raw colour always fails; any other raw value fails when it is raw in a group the
- * property feeds (FeedKey), unitless numbers included.
+ * A custom property definition (a declaration, an `@property` initial-value, a template style, a Tailwind arbitrary
+ * property): a registry name is never redeclared; a raw colour always fails; any other raw value fails when it is raw
+ * in a group the property feeds (FeedKey), unitless numbers included.
  */
-export function checkCustomProperty(name: string, value: string, scope: Pick<ValueScope, 'index' | 'feeds'>): Violation[] {
+export function checkCustomProperty(name: string, value: string, scope: Pick<ValueScope, 'index' | 'feeds'>, hole?: string): Violation[] {
   if (scope.index.has(name)) {
     return [
       violation(
@@ -456,7 +477,7 @@ export function checkCustomProperty(name: string, value: string, scope: Pick<Val
       ),
     ];
   }
-  const { atoms } = parse(value);
+  const { atoms } = parse(value, false, hole);
   const color = atoms.find((f) => f.atom.type === 'color');
   if (color) {
     return [violation('raw-custom-property', color.text, `"${name}" holds the raw colour "${color.text}"; reference a color token with var() instead.`)];

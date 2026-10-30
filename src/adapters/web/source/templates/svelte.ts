@@ -1,10 +1,9 @@
 // Svelte components (Plan 4 Task 5): `svelte/compiler` parse in modern mode.
-import { groupsOf } from '../constrained.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, patternNames, newScan, resolveParts, rootState, sitesOf,
-  type Node, type Scan, type ScriptLang, type State,
+  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  rootState, sitesOf, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -45,9 +44,10 @@ function classAttribute(node: Node, scan: Scan, st: State): void {
   }
 }
 
+// A style directive (`style:padding={…}`, `style:--gap="…"`) or a component's custom-property prop (`<Comp --gap="…">`).
 function styleDirective(node: Node, scan: Scan, st: State): void {
   const property = String(node.name);
-  if (groupsOf(property).length === 0) return;
+  if (!isStyleProperty(property)) return;
   const snippet = scan.text.slice(node.start, node.end);
   const parts = partsOf(node.value);
   if (parts === null) {
@@ -56,7 +56,8 @@ function styleDirective(node: Node, scan: Scan, st: State): void {
   } else if (parts.length === 1 && parts[0]!.type === 'ExpressionTag') {
     addStyleValue(scan, property, parts[0]!.expression, 0, st, snippet, node.start);
   } else {
-    const resolved = resolveParts(parts.map((x) => (x.type === 'Text' ? { text: x.data ?? '' } : { expr: x.expression! })), scan, 0);
+    const display = parts.length === 0 ? '' : scan.text.slice(parts[0]!.start, parts[parts.length - 1]!.end);
+    const resolved = resolveParts(parts.map((x) => (x.type === 'Text' ? { text: x.data ?? '' } : { expr: x.expression! })), scan, 0, display);
     addResolved(scan, property, resolved, st, snippet, node.start, 0);
   }
 }
@@ -70,6 +71,7 @@ function walk(node: unknown, scan: Scan, st: State): void {
     for (const attr of node.attributes ?? []) {
       if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, next);
       else if (attr.type === 'StyleDirective') styleDirective(attr, scan, next);
+      else if (attr.type === 'Attribute' && String(attr.name).startsWith('--')) styleDirective(attr, scan, next);
       else if (attr.type === 'ClassDirective') addClassString(scan, String(attr.name), attr.start + 'class:'.length, next);
     }
   }
