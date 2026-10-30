@@ -1,0 +1,176 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { webOptionsSchema } from '../../../src/adapters/web/options.js';
+import { compiledRows, LINTERS, linkKitPackages, runOn } from './run-on.js';
+
+// Every source below is a test input.
+const fnLeak = (name: string) => ['@function gap() {', '  @return 13px;', '}', `.${name} {`, '  padding: gap();', '}', ''].join('\n');
+const lessEach = (name: string) => ['@list: 13px, 14px;', `.${name} {`, '  each(@list, {', '    margin-block: @value;', '  });', '}', ''].join('\n');
+const of = (label: string) => `(in the compiled CSS of ${label})`;
+
+describe('the compiled check: robustness', () => {
+  it('puts an entry whose compiled CSS cannot be parsed in failed, and checks the rest', async () => {
+    const run = await runOn(
+      {
+        'u.scss': ['@use "sass:string";', '.a {', '  b: string.unquote("{");', '}', ''].join('\n'),
+        'u.less': ['@x: ~"{";', '.a { b: @x; }', ''].join('\n'),
+        'ok.scss': fnLeak('ok'),
+      },
+      { variables: 'run', compile: true },
+    );
+    expect(run.failed).toEqual([
+      { file: 'u.less', error: expect.stringMatching(/^u\.less: the compiled CSS can't be parsed: \d+:\d+ \S/) },
+      { file: 'u.scss', error: expect.stringMatching(/^u\.scss: the compiled CSS can't be parsed: \d+:\d+ \S/) },
+    ]);
+    expect(compiledRows(run)).toEqual([['ok.scss', 5, 'web/registry-only', 'padding: 13px', of('ok.scss')]]);
+  });
+
+  it('reports a finding in a partial once, however many entries include it', async () => {
+    const run = await runOn({ '_t.scss': fnLeak('t'), 'a.scss': "@use 't';\n", 'b.scss': "@use 't';\n" }, { variables: 'run', compile: true });
+    expect(compiledRows(run)).toEqual([['_t.scss', 5, 'web/registry-only', 'padding: 13px', of('a.scss')]]);
+  });
+
+  it('puts a one-value Less each(), which crashes the compiler, in failed', async () => {
+    const one = ['@list: 13px;', '.a {', '  each(@list, {', '    margin-block: @value;', '  });', '}', ''].join('\n');
+    const run = await runOn({ 'one.less': one }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([{ file: 'one.less', error: expect.stringContaining('chunk.split is not a function') }]);
+  });
+
+  it('adds a hint when a bare import does not resolve, and not for a relative one', async () => {
+    const run = await runOn({ 'bare.scss': "@use 'nopkg';\n", 'rel.scss': "@use './nope';\n" }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([
+      { file: 'bare.scss', error: "bare.scss:1: Can't find stylesheet to import.; check the package is installed or add its folder to preprocessor.loadPaths" },
+      { file: 'rel.scss', error: "rel.scss:1: Can't find stylesheet to import." },
+    ]);
+  });
+});
+
+describe('the compiled check: entries', () => {
+  it('compiles an SCSS file only as an entry nobody in the run imports, markup blocks included', async () => {
+    const run = await runOn(
+      {
+        'a.scss': "@use 'b';\n",
+        'b.scss': fnLeak('b'),
+        'C.vue': ['<template><p>test input</p></template>', '<style lang="scss">', "@use 'd';", '</style>', ''].join('\n'),
+        'd.scss': fnLeak('d'),
+      },
+      { variables: 'run', compile: true },
+    );
+    expect(compiledRows(run)).toEqual([
+      ['b.scss', 5, 'web/registry-only', 'padding: 13px', of('a.scss')],
+      ['d.scss', 5, 'web/registry-only', 'padding: 13px', of('C.vue <style lang="scss"> at line 2')],
+    ]);
+  });
+
+  it('reads Less imports from the parse tree: a commented or quoted @import imports nothing', async () => {
+    const run = await runOn({ 'a.less': ["// @import 'b';", ".a { content: \"@import 'b'\"; }", ''].join('\n'), 'b.less': lessEach('b') }, { variables: 'run', compile: true });
+    expect(compiledRows(run)).toEqual([
+      ['b.less', 4, 'web/registry-only', 'margin-block: 13px', of('b.less')],
+      ['b.less', 4, 'web/registry-only', 'margin-block: 14px', of('b.less')],
+    ]);
+  });
+
+  it('fails a Less file whose each() no compiled CSS covers', async () => {
+    const run = await runOn({ 'e.less': ["@import (reference) 'c';", '.e { margin: 0; }', ''].join('\n'), 'c.less': lessEach('c') }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([{ file: 'c.less', error: "Less each() at line 3 is in no compiled CSS, so izzy-ds can't check it; unroll it or use a mixin" }]);
+  });
+
+  it('uses the next installed compiler when the first is out of range', async () => {
+    const tools = (dir: string) => {
+      linkKitPackages(dir, LINTERS);
+      mkdirSync(path.join(dir, 'node_modules/sass'));
+      writeFileSync(path.join(dir, 'node_modules/sass/package.json'), JSON.stringify({ name: 'sass', version: '1.60.0', main: 'index.js' }));
+      writeFileSync(path.join(dir, 'node_modules/sass/index.js'), '');
+      // the kit's sass, installed under the other name
+      mkdirSync(path.join(dir, 'node_modules/sass-embedded'), { recursive: true });
+      writeFileSync(path.join(dir, 'node_modules/sass-embedded/package.json'), JSON.stringify({ name: 'sass-embedded', version: '1.106.1', type: 'module', exports: { '.': { default: './index.mjs' } } }));
+      writeFileSync(path.join(dir, 'node_modules/sass-embedded/index.mjs'), `export * from ${JSON.stringify(path.join(packageRoot(), 'node_modules/sass/sass.node.mjs'))};\n`);
+      return dir;
+    };
+    const run = await runOn({ 'fn.scss': fnLeak('fn') }, { variables: 'run', compile: true, tools });
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([['fn.scss', 5, 'web/registry-only', 'padding: 13px', of('fn.scss')]]);
+  });
+});
+
+describe('the compiled check: where findings go', () => {
+  it('sends a finding in a repo file outside the run to the importing line, and drops one in a generated file', async () => {
+    const run = await runOn(
+      {
+        'main.scss': ['// test input', "@use 'lib/x';", ''].join('\n'),
+        'lib/_x.scss': ['.x {', '  padding: 13px;', '}', ''].join('\n'),
+        'gen.scss': "@use 'lib/gen';\n",
+        'lib/_gen.scss': ['.g {', '  padding: 13px;', '}', ''].join('\n'),
+      },
+      { variables: 'run', compile: true, run: ['main.scss', 'gen.scss'], generated: ['lib/_gen.scss'] },
+    );
+    expect(compiledRows(run)).toEqual([['main.scss', 2, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of main.scss, from lib/_x.scss)']]);
+  });
+
+  it('sends a node_modules finding to the line that imports the package, matched exactly', async () => {
+    const pkg = (name: string, body: string) => ({
+      [`node_modules/${name}/package.json`]: JSON.stringify({ name, version: '1.0.0' }),
+      [`node_modules/${name}/_index.scss`]: body,
+    });
+    const run = await runOn(
+      {
+        ...pkg('fakepkg', ['.f {', '  padding: 13px;', '}', ''].join('\n')),
+        ...pkg('fakepkg-theme', ['.t {', '  margin: 0;', '}', ''].join('\n')),
+        '_mid.scss': ["@use 'fakepkg-theme';", "@use 'fakepkg';", ''].join('\n'),
+        'main.scss': ['// test input', "@use 'mid';", ''].join('\n'),
+        'direct.scss': ["@use 'fakepkg-theme';", "@use 'fakepkg';", ''].join('\n'),
+      },
+      {
+        variables: 'run',
+        compile: true,
+        run: ['_mid.scss', 'main.scss', 'direct.scss'],
+        preprocessor: { loadPaths: ['node_modules'] },
+        tools: (dir) => linkKitPackages(dir, [...LINTERS, 'sass']),
+      },
+    );
+    expect(compiledRows(run)).toEqual([
+      ['_mid.scss', 2, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of main.scss, from fakepkg)'],
+      ['direct.scss', 2, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of direct.scss, from fakepkg)'],
+    ]);
+  });
+});
+
+describe('preprocessor.prepend', () => {
+  const vue = [
+    '<template><p>test input</p></template>',
+    '<style lang="scss">',
+    '.a {',
+    '  margin: $pad;',
+    '}',
+    '@each $k, $v in (sm: 4px) {',
+    '  .p-#{$k} {',
+    '    padding: $v;',
+    '  }',
+    '}',
+    '</style>',
+    '',
+  ].join('\n');
+  const entry = ['.e {', '  margin: $pad;', '}', '@function gap() {', '  @return 13px;', '}', '.f {', '  padding: gap();', '}', ''].join('\n');
+  const sources = { '_globals.scss': '$pad: var(--fx-space-inline-md);\n', 'P.vue': vue, 'e.scss': entry };
+
+  it('is injected before every entry and markup block, and lines still map exactly', async () => {
+    const run = await runOn(sources, { variables: 'run', compile: true, preprocessor: { prepend: ['_globals.scss'] } });
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([
+      ['P.vue', 8, 'web/registry-only', 'padding: 4px', of('P.vue <style lang="scss"> at line 2')],
+      ['e.scss', 8, 'web/registry-only', 'padding: 13px', of('e.scss')],
+    ]);
+  });
+
+  it('is what defines the globals: without it, neither compiles', async () => {
+    const run = await runOn(sources, { variables: 'run', compile: true });
+    expect(run.failed.map((f) => f.file)).toEqual(['P.vue', 'e.scss']);
+  });
+
+  it('takes repo-relative POSIX paths', () => {
+    expect(webOptionsSchema.parse({ preprocessor: { prepend: ['src/_globals.scss'] } }).preprocessor).toEqual({ loadPaths: [], prepend: ['src/_globals.scss'] });
+    expect(() => webOptionsSchema.parse({ preprocessor: { prepend: ['../g.scss'] } })).toThrow();
+  });
+});

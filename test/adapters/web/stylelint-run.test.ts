@@ -17,6 +17,7 @@ import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/sty
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
+import { compiledRows as compiled, LINTERS, linkKitPackages, runOn } from './run-on.js';
 
 // test/fixtures/web-css is a test input; its README.md holds the expected findings, written before the runner.
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-css'));
@@ -129,32 +130,6 @@ describe('runStylelint on test/fixtures/web-css', () => {
     expect(asGenerated.findings.some((f) => f.rule === 'web/stylelint/color-no-hex')).toBe(true);
   });
 });
-
-// Test inputs written to a temp root; tools resolve from the kit, as they do for the fixture.
-// `variables: 'run'` passes the definitions collectScope finds across the files; by default the run passes none.
-// `compile: true` adds the compiled check (the CLI default); these tests otherwise target the source-level rules.
-// `tools` names the directory the project's packages resolve from (default: the kit's, through the fixture).
-async function runOn(
-  sources: Record<string, string>,
-  opts: { variables?: 'run' | 'none'; compile?: boolean; tools?: (dir: string) => string } = {},
-): Promise<ToolRun> {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-stylelint-run-')));
-  try {
-    for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(dir, file), text);
-    const tmp: WebProject = { ...classifyProject({}, {}), root: dir, dir: opts.tools?.(dir) ?? root };
-    const list = Object.keys(sources).sort();
-    const inputs = list.map((f) => ({ path: f, text: sources[f]! }));
-    const scope = opts.variables === 'run'
-      ? await collectScope(inputs, tmp)
-      : { feeds: await collectFeeds(inputs, tmp), variables: new Map<string, string[]>(), functions: new Set<string>() };
-    return await runStylelint(tmp, list, {
-      registry: await loadRegistry(root), tailwind: {}, feeds: scope.feeds, generated: [], variables: scope.variables, functions: scope.functions,
-      compile: opts.compile ?? false,
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 describe('preprocessor variables across the run', () => {
   // Test inputs
@@ -369,11 +344,6 @@ describe('Less each()', () => {
 });
 
 describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
-  const compiled = (run: ToolRun) =>
-    run.findings
-      .filter((f) => f.message.includes('(in the compiled CSS of '))
-      .map((f) => [f.file, f.line, f.rule, f.snippet, f.message.slice(f.message.indexOf('(in the'))])
-      .sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   const of = (entry: string) => `(in the compiled CSS of ${entry})`;
 
   it('finds raw values that reach the CSS through locals, functions and module configuration, at their source line', async () => {
@@ -434,7 +404,7 @@ describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
     );
     expect(run.failed).toEqual([
       { file: 'bad.less', error: 'bad.less:1: variable @nope is undefined' },
-      { file: 'bad.scss', error: "bad.scss:1: Can't find stylesheet to import." },
+      { file: 'bad.scss', error: "bad.scss:1: Can't find stylesheet to import.; check the package is installed or add its folder to preprocessor.loadPaths" },
     ]);
     expect(run.findings.filter((f) => f.file === 'bad.scss' || f.file === 'bad.less')).toEqual([]);
   });
@@ -457,17 +427,16 @@ describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
     // Test input
     const vue = ['<template><p>test input</p></template>', '<style lang="scss">', "@use 'nope';", '</style>', ''].join('\n');
     const run = await runOn({ 'B.vue': vue }, { variables: 'run', compile: true });
-    expect(run.failed).toEqual([{ file: 'B.vue', error: 'B.vue:3: Can\'t find stylesheet to import. (<style lang="scss"> at line 2)' }]);
+    expect(run.failed).toEqual([
+      { file: 'B.vue', error: 'B.vue:3: Can\'t find stylesheet to import.; check the package is installed or add its folder to preprocessor.loadPaths (<style lang="scss"> at line 2)' },
+    ]);
   });
 
   it('puts the files of a compiler outside its supported range in failed', async () => {
     // The project's packages: the linters link to the kit's; sass and less are test-input manifests at old versions.
     const tools = (dir: string) => {
-      mkdirSync(path.join(dir, 'node_modules'));
-      for (const pkg of ['stylelint', 'stylelint-declaration-strict-value', 'postcss-scss', 'postcss-less', 'postcss-html']) {
-        symlinkSync(path.join(packageRoot(), 'node_modules', pkg), path.join(dir, 'node_modules', pkg), 'dir');
-      }
-      for (const [name, version] of [['sass', '1.69.5'], ['less', '3.13.1']]) {
+      linkKitPackages(dir, LINTERS);
+      for (const [name, version] of [['sass', '1.70.0'], ['less', '3.13.1']]) {
         mkdirSync(path.join(dir, 'node_modules', name));
         writeFileSync(path.join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version, main: 'index.js' }));
         writeFileSync(path.join(dir, 'node_modules', name, 'index.js'), '');
@@ -480,21 +449,15 @@ describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
       { variables: 'run', compile: true, tools },
     );
     expect(run.failed).toEqual([
-      { file: 'V.vue', error: "sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2" },
-      { file: 'a.scss', error: "sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2" },
+      { file: 'V.vue', error: "sass 1.70.0 is outside izzy-ds's supported range >=1.71.0 <2" },
+      { file: 'a.scss', error: "sass 1.70.0 is outside izzy-ds's supported range >=1.71.0 <2" },
       { file: 'b.less', error: "less 3.13.1 is outside izzy-ds's supported range >=4.0.0 <5" },
     ]);
   });
 
   it('puts every .scss and .less file in failed when its compiler is not installed', async () => {
     // The project's packages, without sass or less: the linters and syntaxes link to the kit's.
-    const tools = (dir: string) => {
-      mkdirSync(path.join(dir, 'node_modules'));
-      for (const pkg of ['stylelint', 'stylelint-declaration-strict-value', 'postcss-scss', 'postcss-less', 'postcss-html']) {
-        symlinkSync(path.join(packageRoot(), 'node_modules', pkg), path.join(dir, 'node_modules', pkg), 'dir');
-      }
-      return dir;
-    };
+    const tools = (dir: string) => linkKitPackages(dir, LINTERS);
     // Test inputs
     const run = await runOn(
       {

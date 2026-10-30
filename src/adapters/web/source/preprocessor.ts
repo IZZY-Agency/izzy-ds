@@ -164,11 +164,12 @@ export function localVariablesOf(node: PreprocessorNode): Set<string> {
 
 /**
  * An at-rule whose params hold a `{…}` body (Less `each(@list, {…})`, a detached ruleset passed to a mixin): the body
- * is not parsed into nodes, so nothing in it can be checked. Interpolations (`#{…}`, `@{…}`) are not bodies.
+ * is not parsed into nodes, so nothing in it can be checked. Interpolations (`#{…}`, `@{…}`) and braces inside quoted
+ * strings are not bodies.
  */
 export function hasParamsBody(node: PreprocessorNode): boolean {
   if (node.type !== 'atrule') return false;
-  const text = `${node.params ?? ''} ${node.value ?? ''}`.replace(/[#@]\{[^{}]*\}/g, '');
+  const text = `${node.params ?? ''} ${node.value ?? ''}`.replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, '').replace(/[#@]\{[^{}]*\}/g, '');
   return /\{/.test(text);
 }
 

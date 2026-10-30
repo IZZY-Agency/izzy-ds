@@ -111,10 +111,10 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
  * The config for the compiled CSS of an SCSS or Less entry: the registry rule only. The layout-mapping and
  * strict-value rules already ran on the source.
  */
-export function compiledStylelintConfig(input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root'> & { registry: Registry }): StylelintConfig {
+export function compiledStylelintConfig(input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated'> & { registry: Registry }): StylelintConfig {
   return {
     plugins: [input.izzyPlugin],
-    rules: { [RULES.use]: [true, { registry: input.registry, tailwind: input.tailwind, root: input.root, generated: [] }] },
+    rules: { [RULES.use]: [true, { registry: input.registry, tailwind: input.tailwind, root: input.root, generated: input.generated }] },
   };
 }
 

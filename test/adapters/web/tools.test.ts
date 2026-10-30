@@ -78,7 +78,7 @@ describe('requiredCompilers', () => {
   it("names the project's own compilers, with their supported ranges, only when the run has SCSS or Less", () => {
     expect(requiredCompilers({ scss: false, less: false })).toEqual([]);
     expect(requiredCompilers({ scss: true, less: true })).toEqual([
-      { language: 'scss', anyOf: [{ name: 'sass', range: '>=1.70.0 <2' }, { name: 'sass-embedded', range: '>=1.70.0 <2' }] },
+      { language: 'scss', anyOf: [{ name: 'sass', range: '>=1.71.0 <2' }, { name: 'sass-embedded', range: '>=1.71.0 <2' }] },
       { language: 'less', anyOf: [{ name: 'less', range: '>=4.0.0 <5' }] },
     ]);
   });
@@ -90,9 +90,9 @@ describe('requiredCompilers', () => {
 
   it('judge a version against the range', () => {
     expect(compilerVersionIssue('sass', '1.106.1')).toBeNull();
-    expect(compilerVersionIssue('sass', '1.70.0')).toBeNull();
-    expect(compilerVersionIssue('sass', '1.69.5')).toBe("sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2");
-    expect(compilerVersionIssue('sass-embedded', '2.0.0')).toBe("sass-embedded 2.0.0 is outside izzy-ds's supported range >=1.70.0 <2");
+    expect(compilerVersionIssue('sass', '1.71.0')).toBeNull();
+    expect(compilerVersionIssue('sass', '1.70.0')).toBe("sass 1.70.0 is outside izzy-ds's supported range >=1.71.0 <2"); // NodePackageImporter came in 1.71.0
+    expect(compilerVersionIssue('sass-embedded', '2.0.0')).toBe("sass-embedded 2.0.0 is outside izzy-ds's supported range >=1.71.0 <2");
     expect(compilerVersionIssue('less', '4.9.1')).toBeNull();
     expect(compilerVersionIssue('less', '5.0.0-beta.1')).toBe("less 5.0.0-beta.1 is outside izzy-ds's supported range >=4.0.0 <5");
   });

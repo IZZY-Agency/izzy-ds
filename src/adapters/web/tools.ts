@@ -92,8 +92,9 @@ export interface CompilerRange {
   range: string;
 }
 const RANGES: Record<CompilerName, { min: [number, number, number]; belowMajor: number; range: string }> = {
-  sass: { min: [1, 70, 0], belowMajor: 2, range: '>=1.70.0 <2' },
-  'sass-embedded': { min: [1, 70, 0], belowMajor: 2, range: '>=1.70.0 <2' },
+  // NodePackageImporter, which the compiled check passes, came in Sass 1.71.0
+  sass: { min: [1, 71, 0], belowMajor: 2, range: '>=1.71.0 <2' },
+  'sass-embedded': { min: [1, 71, 0], belowMajor: 2, range: '>=1.71.0 <2' },
   less: { min: [4, 0, 0], belowMajor: 5, range: '>=4.0.0 <5' },
 };
 const range = (name: CompilerName): CompilerRange => ({ name, range: RANGES[name].range });

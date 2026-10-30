@@ -31,7 +31,7 @@ export interface StylelintRunOptions {
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
   compile?: boolean; // the compiled check of SCSS and Less entries; default true (izzy-ds check)
-  preprocessor?: { loadPaths: string[] }; // web option `preprocessor`: the compilers' load paths, repo-relative
+  preprocessor?: { loadPaths: string[]; prepend: string[] }; // web option `preprocessor`: load paths and prepended files, repo-relative
 }
 
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
@@ -277,17 +277,34 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   }
 
   if (compile) {
-    const outcome = await compileEntries(p, files, opts.preprocessor?.loadPaths ?? []);
+    const outcome = await compileEntries(p, files, {
+      loadPaths: opts.preprocessor?.loadPaths ?? [],
+      prepend: opts.preprocessor?.prepend ?? [],
+      generated: opts.generated,
+    });
     failed.push(...outcome.failed);
-    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, root: p.root });
+    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, root: p.root, generated: opts.generated });
+    // A compiled finding is new only where no source-level finding of its rule sits, and only once: a partial that
+    // several entries include gives the same (rule, file, line, snippet) each time.
     const atSource = new Set(findings.map((f) => `${f.rule}\0${f.file}\0${f.line}`));
+    const seen = new Set<string>();
     for (const entry of outcome.compiled) {
-      const own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);
+      let own: Finding[] | string;
+      try {
+        own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);
+      } catch (err) {
+        own = `${entry.label}: ${errorText(err).split('\n')[0]}`;
+      }
       if (typeof own === 'string') {
         failed.push({ file: entry.entry, error: own });
         continue;
       }
-      const fresh = own.filter((f) => !atSource.has(`${f.rule}\0${f.file}\0${f.line}`));
+      const fresh = own.filter((f) => {
+        const key = `${f.rule}\0${f.file}\0${f.line}\0${f.snippet}`;
+        if (atSource.has(`${f.rule}\0${f.file}\0${f.line}`) || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
       findings.push(...annotate(fresh, suppressions));
     }
   }
@@ -301,24 +318,6 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     files: [...files],
     failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
   };
-}
-
-// A compiled finding's place: the source line its declaration came from. One that maps into node_modules or outside
-// the repo is the entry's `@use` / `@import` line, naming the package.
-function attribute(root: string, entry: string, entryText: string, origin: { file: string; line: number } | null): { file: string; line: number; from?: string } {
-  if (origin === null) return { file: entry, line: 1, from: 'an unmapped part of the output' };
-  const rel = path.relative(root, origin.file);
-  const parts = rel.split(path.sep);
-  const outside = rel.startsWith('..') || path.isAbsolute(rel);
-  const nm = parts.lastIndexOf('node_modules');
-  if (!outside && nm === -1) return { file: parts.join('/'), line: origin.line };
-  const after = outside ? [] : parts.slice(nm + 1);
-  const from = after.length === 0 ? path.basename(origin.file) : after[0]!.startsWith('@') ? after.slice(0, 2).join('/') : after[0]!;
-  const lines = entryText.split('\n');
-  const importing = (l: string) => /@(?:use|import|forward)\b/.test(l);
-  const at = lines.findIndex((l) => importing(l) && l.includes(from));
-  const any = lines.findIndex(importing);
-  return { file: entry, line: (at !== -1 ? at : any !== -1 ? any : 0) + 1, from };
 }
 
 // Lints an entry's compiled CSS with the registry rule, each finding mapped to its source; a string is a failure.
@@ -339,16 +338,18 @@ async function lintCompiled(
     quietDeprecationWarnings: true,
   });
   const result = out.results[0];
-  if (result === undefined || result.ignored === true) return 'stylelint ignored the compiled CSS';
+  if (result === undefined || result.ignored === true) return `${entry.label}: stylelint ignored the compiled CSS`;
+  const syntax = result.warnings.find((w) => w.rule === 'CssSyntaxError');
+  if (syntax !== undefined) return `${entry.label}: the compiled CSS can't be parsed: ${syntax.line}:${syntax.column} ${message(syntax)}`;
   const problems = [...result.invalidOptionWarnings.map((w) => `invalid option: ${w.text}`), ...result.parseErrors.map((w) => w.text)];
-  if (problems.length > 0) return problems.join('\n');
+  if (problems.length > 0) return `${entry.label}: ${problems.join('\n')}`;
   const parsed = postcssParse(entry.css);
   const cssStarts = lineStarts(entry.css);
-  const entryText = await readTextSafe(root, entry.entry);
-  return result.warnings.map((w) => {
-    const at = attribute(root, entry.entry, entryText, entry.origin(w.line, w.column));
+  return result.warnings.flatMap((w) => {
+    const at = entry.place(w.line, w.column);
+    if (at === null) return []; // a generated file: exempt
     const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
     const where = at.from === undefined ? `in the compiled CSS of ${entry.label}` : `in the compiled CSS of ${entry.label}, from ${at.from}`;
-    return { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet } satisfies Finding;
+    return [{ rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet } satisfies Finding];
   });
 }

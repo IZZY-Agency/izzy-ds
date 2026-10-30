@@ -20,7 +20,9 @@ export interface CatalogSpec {
 export interface WebOptions {
   i18n: { catalogs: CatalogSpec[]; pseudoLocale: string | null };
   rendered: RenderedOptions | null;
-  preprocessor?: { loadPaths: string[] }; // the compiled check's Sass/Less load paths, repo-relative POSIX (Task 4)
+  // the compiled check (Task 4): Sass/Less load paths, and files injected before every entry and block (as Vite's
+  // additionalData), all repo-relative POSIX
+  preprocessor?: { loadPaths: string[]; prepend: string[] };
 }
 export interface WebOutputOptions {
   tailwind: boolean;
@@ -82,6 +84,7 @@ export const webOptionsSchema: z.ZodType<WebOptions> = z.strictObject({
   preprocessor: z
     .strictObject({
       loadPaths: z.array(z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' })).default([]),
+      prepend: z.array(z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' })).default([]),
     })
     .optional(),
 });
