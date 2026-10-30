@@ -397,3 +397,92 @@ describe('round 3, row 6: one refusal protocol for the whole compile child', () 
     expect(compat!.detail).toContain("izzy-ds doesn't load src/lib/committed.js (imported by sass) for sass");
   }, 60_000);
 });
+
+// PR #14 Codex review, round 4 (pr14-codex-fixes-4.md), rows 3–6.
+const importIntoEntry = (r: string, spec: string) =>
+  write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', `@import "../../dist/css/tailwind.css";\n@import "${spec}";`));
+const linesOf = (units: CheckUnitResult[], id: string) => unitOf(units, id)?.findings.map((f) => [f.rule, f.line]);
+
+describe('round 4, row 3: a repo file is judged in any context', () => {
+  it('judges a rule inside @layer base, and one inside @keyframes, in an unscanned repo file', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/raw.txt', '/* test input */\n@layer base {\n  .badge {\n    padding: 13px;\n  }\n}\n@keyframes pulse-x {\n  to {\n    padding: 14px;\n  }\n}\n');
+      importIntoEntry(r, './raw.txt');
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
+    });
+    const units = await source(root);
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 4], ['web/registry-only', 9]]);
+    // Tailwind's own preflight (layer base, from the package) raises nothing
+    expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
+  }, 60_000);
+
+  it('judges keyframes a repo file defines in @theme, which Tailwind writes only for a class that uses them', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/raw.txt', '/* test input */\n@theme {\n  --animate-wiggle: wiggle;\n  @keyframes wiggle {\n    to {\n      padding: 13px;\n    }\n  }\n}\n');
+      importIntoEntry(r, './raw.txt');
+      write(r, 'src/components/Wiggle.tsx', '// test input\nexport const W = () => <p className="animate-wiggle" />;\n');
+    });
+    const units = await source(root);
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 6]]);
+    // Tailwind's own keyframes (animate-spin, from the package) raise nothing
+    expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
+  }, 60_000);
+});
+
+describe('round 4, row 4: an escaped reset is still a reset', () => {
+  it('keeps the default easing beside a utility that sets --tw-ease to an escaped initial', async () => {
+    const root = copyOf((r) => {
+      appendEntry(r, '/* test input */\n@utility ease-reset {\n  --tw-ease: \\69nitial;\n}\n');
+      write(r, 'src/components/Reset.tsx', '// test input\nexport const R = () => <p className="transition ease-reset" />;\n');
+    });
+    const ease = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Reset.tsx' && f.snippet === 'transition' && f.message.includes('transition-timing-function'));
+    expect(ease.map((f) => f.line)).toEqual([2]);
+  }, 30_000);
+});
+
+describe("round 4, row 5: the exemption comes from the config's generators, for token definitions only", () => {
+  it('gives a forged registry entry no exemption', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'dist/registry.json', (json) => {
+        (json.generated as { web: string[] }).web.push('src/app/raw.txt');
+      });
+      write(r, 'src/app/raw.txt', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+      importIntoEntry(r, './raw.txt');
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
+    });
+    expect(linesOf(await source(root), 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 3]]);
+  }, 60_000);
+
+  it('judges a rule appended to the real tokens.css, and still exempts its token definitions', async () => {
+    const root = copyOf((r) => {
+      const tokens = read(r, 'dist/css/tokens.css');
+      write(r, 'dist/css/tokens.css', `${tokens}.badge2 {\n  padding: 13px;\n}\n`);
+      importIntoEntry(r, '../../dist/css/tokens.css');
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge2" />;\n');
+    });
+    const line = read(root, 'dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
+    expect(linesOf(await source(root), 'web:source:tailwind:dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
+  }, 60_000);
+});
+
+describe('round 4, row 6: routing is kept apart from display text', () => {
+  it('routes a refusal whose file name holds a tab to web:compat:sass, the name escaped', async () => {
+    const root = copyOf((r) => {
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
+        if (name === 'sass' || name === 'sass-embedded' || name === '.bin') continue;
+        symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(r, 'node_modules', name), 'dir');
+      }
+      // test inputs: a sass in range that imports a repo file whose name holds a tab (percent-encoded: a URL parser
+      // strips a raw tab from a specifier)
+      write(r, 'node_modules/sass/package.json', JSON.stringify({ name: 'sass', version: '1.106.1', type: 'module', exports: './sass.js' }));
+      write(r, 'node_modules/sass/sass.js', "import '../../src/lib/com%09mitted.js';\nexport async function compileStringAsync() { return { css: '', loadedUrls: [] }; }\n");
+      write(r, 'src/lib/com\tmitted.js', '// test input\nexport const committed = 1;\n');
+      write(r, 'src/styles/a.scss', '/* test input */\n.a {\n  padding: var(--fx-space-inline-md);\n}\n');
+    }, 'none');
+    const units = await guardedSource(root, async () => runSource(await ctxOf(root)));
+    const compat = unitOf(units, 'web:compat:sass');
+    expect(compat?.outcome).toBe('error');
+    expect(compat!.detail).toContain('src/lib/com\\tmitted.js');
+    expect(compat!.detail).not.toMatch(/\t/);
+  }, 60_000);
+});

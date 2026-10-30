@@ -10,12 +10,13 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
-import { cssIdentName } from './css-ident.js';
+import { cssIdentName, cssValueText } from './css-ident.js';
 import { loadSyntax, markupLocals } from './feeds.js';
-import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
+import { webGeneratedCss } from '../tokens/output.js';
 import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
@@ -120,12 +121,14 @@ const RESETS = new Set(['initial', 'inherit', 'unset', 'revert', 'revert-layer']
  * registry name, a theme definition that is itself proven (a cycle never is), or one with a proven fallback.
  */
 function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: ReadonlyMap<string, string>, seen: ReadonlySet<string> = new Set()): boolean {
-  const text = value.trim();
-  if (text === '' || RESETS.has(text.toLowerCase())) return false;
+  // round 4 row 4: read as the browser reads it first (`\69nitial` is `initial`, `v\61r(` is `var(`)
+  const text = cssValueText(value).text.trim();
+  if (text === '' || RESETS.has(cssIdentName(text).toLowerCase())) return false;
   let ok = true;
   valueParser(text).walk((n) => {
+    if (n.type === 'word' && RESETS.has(cssIdentName(n.value).toLowerCase())) ok = false; // a reset anywhere in it: unproven
     if (!ok || n.type !== 'function' || n.value.toLowerCase() !== 'var') return;
-    const name = n.nodes[0]?.type === 'word' ? n.nodes[0].value : '';
+    const name = n.nodes[0]?.type === 'word' ? cssIdentName(n.nodes[0].value) : '';
     const comma = n.nodes.findIndex((x) => x.type === 'div' && x.value === ',');
     const fallback = comma === -1 ? null : valueParser.stringify(n.nodes.slice(comma + 1));
     const resolved = index.has(name) || (theme.has(name) && !seen.has(name) && provenValue(theme.get(name)!, index, theme, new Set([...seen, name])));
@@ -263,8 +266,14 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
     const added = resolvedAdditions(ctx, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
-    const kitOutputs = generatedOf(ctx).files; // registry.generated.web: exempt by path (round 3 row 3)
-    return { ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), kitOutputs))), added };
+    // round 4 row 5: the kit's own CSS output from the config's generators (never registry.json), where only the
+    // registry tokens' own custom properties are exempt
+    const outputs = new Set(await webGeneratedCss(ctx.root, ctx.config));
+    const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]));
+    return {
+      ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames }))),
+      added,
+    };
   } catch (err) {
     if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
     return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf, added: [] };

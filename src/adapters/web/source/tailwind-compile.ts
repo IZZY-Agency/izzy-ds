@@ -17,11 +17,10 @@ import { loadCompat } from '../../../core/compat.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { locatePackage, PackageReadRefused, projectBound } from '../packages.js';
 import type { WebProject } from '../project.js';
-import { reportRefusal } from '../tool-guard.js';
-import { importFromProject, toolPackage, ToolMissingError, ToolRefusedError, versionRangeIssue } from '../tools.js';
+import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName } from './css-ident.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, type Alias, type Aliases, type StyleFacts } from './preprocessor.js';
-import { childRefusal, childRunner, validRefusal, type ChildRefusal } from './preprocessor-compile.js';
+import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { applyTokens } from './tailwind.js';
 import type { ClassSite } from './templates/index.js';
 import type { FeedKey, Feeds } from './value-check.js';
@@ -374,6 +373,7 @@ interface Split {
   orphans: string[];
   theme: Map<string, string>;
   nodes: Map<CompiledDecl, Declaration>;
+  unscanned: UnscannedDecl[]; // round 4 row 3: a repo file's theme, base, keyframes or @property rule a class wrote
 }
 
 /**
@@ -396,11 +396,17 @@ export interface UnscannedDecl {
   property: string;
   value: string;
 }
-// Where a baseline rule is written: `covered` (a stylesheet the run scans, or the kit's own output), `unscanned` (any
-// other repo file outside node_modules), or `other` (a package's CSS, or nowhere the source map says).
-type Origin = { kind: 'covered' } | { kind: 'unscanned'; file: string } | { kind: 'other' };
-function baselineOf(css: string, map: SourceMap | null, classify: (file: string) => Origin): Baseline {
-  const out: Baseline = { covered: new Map(), other: new Map(), unscanned: new Map(), unscannedDecls: [] };
+// Where a rule of the output is written: `covered` (a stylesheet the run scans), `kit` (the kit's own CSS output),
+// `unscanned` (any other repo file outside node_modules), or `other` (a package's CSS, or nowhere the source map says).
+type Origin = { kind: 'covered' } | { kind: 'kit'; file: string } | { kind: 'unscanned'; file: string } | { kind: 'other' };
+type Placed = { kind: 'covered' | 'other' } | { kind: 'unscanned'; decl: UnscannedDecl };
+
+/**
+ * Where each declaration of one build's output is written, from that build's source map. In the kit's own output only a
+ * registry token's own custom property is covered (PR #14 round 4 row 5): anything else written there is judged as
+ * source, like an unscanned file's.
+ */
+function placerOf(map: SourceMap | null, classify: (file: string) => Origin, registryNames: ReadonlySet<string>): (d: Declaration, context: string) => Placed {
   const byLine = new Map<number, SourceMap['mappings']>();
   for (const m of map?.mappings ?? []) {
     const list = byLine.get(m.generatedPosition.line);
@@ -416,9 +422,7 @@ function baselineOf(css: string, map: SourceMap | null, classify: (file: string)
     const abs = url.startsWith('file://') ? new URL(url).pathname : url;
     return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line };
   };
-  postcss.parse(css, { map: false }).walkDecls((d) => {
-    const { context } = contextOf(d);
-    const key = declKey(d, context);
+  return (d, context) => {
     let rule: ChildNode = d;
     for (let cur = d.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
       if (cur.type === 'rule') {
@@ -428,32 +432,50 @@ function baselineOf(css: string, map: SourceMap | null, classify: (file: string)
     }
     const from = origin(rule);
     const where: Origin = from === null ? { kind: 'other' } : classify(from.file);
+    if (where.kind === 'covered' || where.kind === 'other') return { kind: where.kind };
+    if (where.kind === 'kit' && registryNames.has(propOf(d.prop))) return { kind: 'covered' };
+    return { kind: 'unscanned', decl: { file: where.file, line: origin(d)?.line ?? from!.line, selector: context, property: propOf(d.prop), value: d.value } };
+  };
+}
+
+function baselineOf(css: string, place: (d: Declaration, context: string) => Placed): Baseline {
+  const out: Baseline = { covered: new Map(), other: new Map(), unscanned: new Map(), unscannedDecls: [] };
+  postcss.parse(css, { map: false }).walkDecls((d) => {
+    const { context } = contextOf(d);
+    const key = declKey(d, context);
+    const where = place(d, context);
     const into = where.kind === 'covered' ? out.covered : where.kind === 'unscanned' ? out.unscanned : out.other;
     into.set(key, (into.get(key) ?? 0) + 1);
-    if (where.kind === 'unscanned' && !contextOf(d).skipped) {
-      out.unscannedDecls.push({ file: where.file, line: origin(d)?.line ?? from!.line, selector: context, property: propOf(d.prop), value: d.value });
-    }
+    // round 4 row 3: a repo file's rule is judged in any context (base, theme, properties, keyframes): the exclusions are
+    // for a package's rules and Tailwind's own
+    if (where.kind === 'unscanned') out.unscannedDecls.push(where.decl);
   });
   return out;
 }
 
-function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>): Split {
+function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>, place: (d: Declaration, context: string) => Placed): Split {
   // an unscanned file's rule is judged at that file (unscannedDecls), never again at a class that uses it
   const seen = new Map(baseline.covered);
   for (const [k, n] of baseline.unscanned) seen.set(k, (seen.get(k) ?? 0) + n);
   const other = new Map(baseline.other);
-  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map() };
+  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
   postcss.parse(css, { map: false }).walkDecls((d) => {
     const { context, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
       if (name.startsWith('--')) out.theme.set(name, d.value);
     }
-    if (skipped) return;
     const key = declKey(d, context);
     const left = seen.get(key) ?? 0;
     if (left > 0) {
-      seen.set(key, left - 1); // the entry's own CSS: stylelint judges it as source
+      seen.set(key, left - 1); // the entry's own CSS: stylelint judges it as source, or the Tailwind check at its file
+      return;
+    }
+    if (skipped) {
+      // theme variables, base styles, keyframes and @property a class makes Tailwind write: a package's or Tailwind's
+      // own are left alone; a repo file's are judged at that file (round 4 row 3), and a run stylesheet's by stylelint
+      const where = place(d, context);
+      if (where.kind === 'unscanned') out.unscanned.push(where.decl);
       return;
     }
     const owner = ownerOf(d, candidates);
@@ -573,7 +595,8 @@ export async function buildTailwind(
   entry: string,
   candidates: readonly string[],
   runStylesheets: ReadonlySet<string>, // the run's stylesheets: the ones stylelint scans this run
-  kitOutputs: ReadonlySet<string> = new Set(), // registry.generated.web: exempt by path (freshness fails any hand edit)
+  kitOutputs: ReadonlySet<string> = new Set(), // the kit's own CSS output, from the config's generators (webOutputPaths)
+  registryNames: ReadonlySet<string> = new Set(), // registry tokens' own custom properties (and their generated aliases)
 ): Promise<TailwindBuild> {
   const { compile, version } = await loadTailwind(p, entry);
   const inlineSources: InlineSource[] = [];
@@ -587,18 +610,23 @@ export async function buildTailwind(
   const repo = realOr(p.root) ?? p.root;
   const inRepo = (file: string) => within(repo, file) && !path.relative(repo, file).split(path.sep).includes('node_modules');
   const resolved = [...loaded].filter((f) => loaded.has(f) && inRepo(f)).map((f) => posix(repo, f)).sort();
-  // round 3 row 3: only a rule written in a stylesheet the run scans (or in the kit's own output) leaves the build
+  // round 3 row 3: only a rule written in a stylesheet the run scans leaves the build; round 4 row 5: in the kit's CSS
+  // output (paths from the config's generators), only a registry token's own custom property does
   const classify = (file: string): Origin => {
     if (!inRepo(file)) return { kind: 'other' };
     const rel = posix(repo, file);
-    return runStylesheets.has(rel) || kitOutputs.has(rel) ? { kind: 'covered' } : { kind: 'unscanned', file: rel };
+    if (runStylesheets.has(rel)) return { kind: 'covered' };
+    return kitOutputs.has(rel) ? { kind: 'kit', file: rel } : { kind: 'unscanned', file: rel };
   };
+  const placer = (map: SourceMap | null) => placerOf(map, classify, registryNames);
   const baselineCss = apiCall(entry, version, () => compiler.build([]));
-  const baseline = baselineOf(baselineCss, apiCall(entry, version, () => compiler.buildSourceMap()), classify);
+  const baseline = baselineOf(baselineCss, placer(apiCall(entry, version, () => compiler.buildSourceMap())));
   const css = apiCall(entry, version, () => compiler.build([...set]));
-  const parts = split(css, baseline, set);
+  const batchMap = apiCall(entry, version, () => compiler.buildSourceMap());
+  const parts = split(css, baseline, set, placer(batchMap));
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
-  if (utilities) await markWritten(parts, apiCall(entry, version, () => compiler.buildSourceMap()), p.root, runStylesheets);
+  if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets);
+  const unscanned = [...baseline.unscannedDecls, ...parts.unscanned];
 
   // what every generated declaration feeds, closed later over the run's aliases (PR #14 row 7): the baseline, every
   // candidate's rules and what each @source inline(…) generates, Tailwind's --tw-* slots among them
@@ -616,13 +644,16 @@ export async function buildTailwind(
       for (const m of r.selector.matchAll(CLASS)) classes.add(cssIdentName(m[1]!));
     });
     addStyleFacts(postcss.parse(generated, { map: false }), facts);
-    const own = split(generated, baseline, classes);
+    const own = split(generated, baseline, classes, placer(apiCall(entry, version, () => alone.buildSourceMap())));
+    unscanned.push(...own.unscanned);
     for (const [token, decls] of own.byClass) {
       inline.push({ site: { file: source.file, line: source.line, column: source.column, symbol: '@source inline', token, group: `s:${source.key}` }, decls });
     }
   }
 
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: baseline.unscannedDecls };
+  // one finding per written declaration, however many builds wrote it
+  const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -739,7 +770,8 @@ export interface TailwindRequest {
   entry: string;
   candidates: string[];
   runStylesheets: string[];
-  kitOutputs?: string[]; // registry.generated.web, repo-relative: exempt by path
+  kitOutputs?: string[]; // the kit's own CSS output, repo-relative (webOutputPaths, aliases.css)
+  registryNames?: string[]; // registry tokens' own custom properties: the only definitions exempt there
 }
 export type TailwindReply =
   | { id: number; ok: true; build: BuildWire; heapUsed: number }
@@ -752,7 +784,7 @@ export type TailwindReply =
 export async function childTailwind(p: WebProject, req: TailwindRequest): Promise<TailwindReply> {
   try {
     if (req.mode === 'resolve') return { id: req.id, ok: true, resolved: await resolveTailwind(p, req.entry) };
-    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []));
+    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []), new Set(req.registryNames ?? []));
     return { id: req.id, ok: true, build: toWire(build), heapUsed: process.memoryUsage().heapUsed };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -794,13 +826,9 @@ export function tailwindSession(p: WebProject, seconds: number) {
   );
   const failed = (entry: string, reply: Extract<TailwindReply, { ok: false }>): never => {
     if (reply.noUtilities === true) throw new NoUtilitiesError(entry);
-    const refusal = reply.refused === true ? validRefusal(reply.refusal) : null;
-    if (refusal !== null) {
-      // the hook refused a load in the child: reported as in process, under the tool's compat unit
-      const err = new ToolRefusedError(refusal.tool, reply.error, { file: refusal.file, reason: refusal.reason });
-      reportRefusal(err);
-      throw err;
-    }
+    // the hook refused a load in the child: reported as in process, under the tool's compat unit (tailwindcss when
+    // the envelope names none it can trust)
+    if (reply.refused === true) throw routedRefusal(reply, 'tailwindcss');
     throw new TailwindChildError(reply.error);
   };
   return {
@@ -810,8 +838,16 @@ export function tailwindSession(p: WebProject, seconds: number) {
       if (!('resolved' in reply)) throw new TailwindChildError(`${entry}: the compile child answered a resolve with a build`);
       return reply.resolved;
     },
-    async build(entry: string, candidates: readonly string[], runStylesheets: ReadonlySet<string>, kitOutputs: ReadonlySet<string> = new Set()): Promise<TailwindBuild> {
-      const reply = await runner.send({ entry, candidates: [...candidates], runStylesheets: [...runStylesheets], kitOutputs: [...kitOutputs] }, entry);
+    async build(
+      entry: string,
+      candidates: readonly string[],
+      runStylesheets: ReadonlySet<string>,
+      kit: { outputs: ReadonlySet<string>; registryNames: ReadonlySet<string> } = { outputs: new Set(), registryNames: new Set() },
+    ): Promise<TailwindBuild> {
+      const reply = await runner.send(
+        { entry, candidates: [...candidates], runStylesheets: [...runStylesheets], kitOutputs: [...kit.outputs], registryNames: [...kit.registryNames] },
+        entry,
+      );
       if (!reply.ok) return failed(entry, reply);
       if (!('build' in reply)) throw new TailwindChildError(`${entry}: the compile child answered a build without one`);
       return fromWire(reply.build);

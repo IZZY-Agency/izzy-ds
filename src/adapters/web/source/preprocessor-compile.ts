@@ -658,6 +658,27 @@ export function validRefusal(v: unknown): ChildRefusal | null {
   return { kind: 'refused', tool: r.tool as string, file: r.file as string, reason: r.reason as string };
 }
 
+/** Display text from the child: control characters escaped (`\t`, `\n`, `\u001b`), never dropped; at most 4096 units. */
+export function displayText(x: unknown): string {
+  const text = typeof x === 'string' ? x.slice(0, 4096) : '';
+  return text.replace(/[\u0000-\u001f\u007f]/g, (c) =>
+    c === '\t' ? '\\t' : c === '\n' ? '\\n' : c === '\r' ? '\\r' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
+/**
+ * A refusal the child reported, as the parent routes it (PR #14 round 4 row 6): its tool from a valid envelope, else
+ * `known` (the tool the parent asked the child to run), so it reaches `web:compat:<tool>` either way; its display text
+ * escaped, never dropped.
+ */
+export function routedRefusal(reply: { error: string; refusal?: unknown }, known: string): ToolRefusedError {
+  const valid = validRefusal(reply.refusal);
+  const raw = (reply.refusal ?? {}) as Record<string, unknown>;
+  const err = new ToolRefusedError(valid?.tool ?? known, displayText(reply.error), { file: displayText(raw.file), reason: displayText(raw.reason) });
+  reportRefusal(err);
+  return err;
+}
+
 /** One compile, sent to the child: a sheet's compiled input (its language's prepend, then its text). */
 export interface CompileRequest {
   id: number;
@@ -1156,13 +1177,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       if (!reply.ok) {
         // a load the trust-boundary hook refused in the child: the compiler can't be trusted for any entry, so the run
         // fails as a whole (runStylelint rejects, and stylelint gets one error unit)
-        if (reply.refused === true) {
-          // round 3 row 6: the tool the hook named, routed to its compat unit as a refusal made in process
-          const refusal = validRefusal(reply.refusal);
-          const err = refusal === null ? new ToolRefusedError(chosen.name, reply.error) : new ToolRefusedError(refusal.tool, reply.error, { file: refusal.file, reason: refusal.reason });
-          if (refusal !== null) reportRefusal(err);
-          throw err;
-        }
+        // the tool the hook named (else this compiler), routed to its compat unit as a refusal made in process
+        if (reply.refused === true) throw routedRefusal(reply, chosen.name);
         failed.push({ file: sheet.file, error: reply.error + note(sheet) });
         return null;
       }

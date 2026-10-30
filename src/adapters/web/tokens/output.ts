@@ -15,6 +15,7 @@ import { homeLayout } from '../../../core/layout.js';
 import { platformNames, type DtcgType } from '../../../core/names.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
+import { ALIASES_CSS_PATH, loadAliases } from '../../../tokens/aliases.js';
 import { isUiToken, runStyleDictionary } from '../../../tokens/style-dictionary.js';
 import { groupOf } from '../source/constrained.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
@@ -361,11 +362,38 @@ function tailwindMap(tokens: ReadonlyMap<string, ResolvedToken>): Record<string,
   return out;
 }
 
+/**
+ * The paths `generate` writes for `config`: the one place they are named, so a check that exempts the kit's own CSS
+ * output (the Tailwind check, PR #14 round 4 row 5) takes them from the config, never from a registry a PR can edit.
+ */
+export function webOutputPaths(config: Config): { tokens: string; tailwind: string | null; themes: string } {
+  const dir = webDistDir(config);
+  return { tokens: `${dir}/tokens.css`, tailwind: outputOptionsOf(config).tailwind ? `${dir}/tailwind.css` : null, themes: `${dir}/themes.json` };
+}
+
+/**
+ * The CSS files the build writes for web at `root` (the tokens generator's rule): this output's stylesheets, and
+ * aliases.css when the project names web aliases. None when web isn't one of the config's outputs (a consumer's outputs
+ * are empty). Aliases izzy-ds can't read leave aliases.css out: its rules are then judged as source.
+ */
+export async function webGeneratedCss(root: string, config: Config): Promise<string[]> {
+  if (!config.outputs.includes('web')) return [];
+  const paths = webOutputPaths(config);
+  let aliases = false;
+  try {
+    aliases = Object.keys((await loadAliases(root)).web).length > 0;
+  } catch {
+    // the build reports the aliases file; nothing of aliases.css is exempt meanwhile
+  }
+  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [ALIASES_CSS_PATH] : [])];
+}
+
 export const webTokenOutput: PlatformTokenOutput = {
   platform: 'web',
   async generate(set: ResolvedSet, config: Config): Promise<GeneratedFile[]> {
     const options = outputOptionsOf(config);
     const dir = webDistDir(config);
+    const paths = webOutputPaths(config);
     const def = set.defaultPermutation;
 
     let tokensCss = '';
@@ -373,17 +401,17 @@ export const webTokenOutput: PlatformTokenOutput = {
       const hooks = tokenHooks(entry.tokens, config.prefix);
       for (const selector of selectorsFor(entry.input, def)) {
         const files = await runStyleDictionary(entry.tokens, platformFor(dir, [NAME, VALUE], 'tokens.css', isUiToken, selector), hooks);
-        tokensCss += textOf(files, `${dir}/tokens.css`);
+        tokensCss += textOf(files, paths.tokens);
       }
     }
-    const out: GeneratedFile[] = [{ path: `${dir}/tokens.css`, contents: tokensCss }];
+    const out: GeneratedFile[] = [{ path: paths.tokens, contents: tokensCss }];
 
     let tailwind: Record<string, string> = {};
     if (options.tailwind) {
       const tokens = defaultEntry(set).tokens;
       const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], 'tailwind.css', forTailwind, ['@theme inline']);
       const files = await runStyleDictionary(tokens, platform, tailwindHooks(config.prefix));
-      out.push({ path: `${dir}/tailwind.css`, contents: TAILWIND_RESET + textOf(files, `${dir}/tailwind.css`) + transitionDefaults(tokens, config.prefix) });
+      out.push({ path: paths.tailwind!, contents: TAILWIND_RESET + textOf(files, paths.tailwind!) + transitionDefaults(tokens, config.prefix) });
       tailwind = tailwindMap(tokens);
     }
 
@@ -396,7 +424,7 @@ export const webTokenOutput: PlatformTokenOutput = {
       projection: projectionOf(set),
       tailwind,
     };
-    out.push({ path: `${dir}/themes.json`, contents: `${JSON.stringify(manifest, null, 2)}\n` });
+    out.push({ path: paths.themes, contents: `${JSON.stringify(manifest, null, 2)}\n` });
     return out;
   },
 };
