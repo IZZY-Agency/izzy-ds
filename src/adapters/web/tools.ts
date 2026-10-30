@@ -6,8 +6,10 @@ import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
+import { ToolRefusals } from '../../check/tool-refusals.js';
 import {
-  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
+  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, repoOf,
+  resetPackageChecks,
   trustBoundary, type TrustBoundary,
 } from './packages.js';
 import { guarded } from './tool-guard.js';
@@ -297,7 +299,19 @@ export async function webToolVersions(
     rendered: options.rendered !== null && (stages === undefined || stages.includes('rendered')),
     storybook: options.rendered?.gallery.kind === 'storybook',
   };
+  // A refusal of one tool is that tool's compat error (ToolRefusals); git failing to list the repo refuses every tool
+  // alike and is the platform's one error, as git refusing the repo (GitRefusedError) is.
   const versions: Record<string, string | null> = {};
-  for (const name of requiredTools(project, needs)) versions[name] = await lookup(project.dir, name);
+  const refusals = new Map<string, string>();
+  for (const name of requiredTools(project, needs)) {
+    try {
+      versions[name] = await lookup(project.dir, name);
+    } catch (err) {
+      if (err instanceof PackageUncheckable) throw new Error(`izzy-ds can't check the web tools against git: ${err.gitMessage}`, { cause: err });
+      if (!(err instanceof PackageReadRefused)) throw err;
+      refusals.set(name, refusedRead(name, err).message);
+    }
+  }
+  if (refusals.size > 0) throw new ToolRefusals(versions, refusals);
   return versions;
 }

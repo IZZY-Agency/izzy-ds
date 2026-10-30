@@ -142,7 +142,8 @@ export function holdToolGuard(root: string): { readonly refusals: readonly ToolR
   return enter(root);
 }
 
-// The unit a refused package's tool reports under (run-source.ts's `web:source:<tool>` units).
+// The stage's tool a refused package's tool runs under (run-source.ts's `web:source:<tool>` units), whose units a refusal
+// replaces.
 function unitTool(pkg: string): string {
   if (/^(?:stylelint(?:-.+)?|postcss-(?:html|scss|less)|sass|sass-embedded|less)$/.test(pkg)) return 'stylelint';
   if (/^(?:eslint(?:-plugin-.+)?|typescript-eslint|@typescript-eslint\/.+)$/.test(pkg)) return 'eslint';
@@ -153,9 +154,11 @@ function unitTool(pkg: string): string {
 const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });
 
 /**
- * Runs the web source stage under the hook for the repo at `root`. Each tool a refusal hit gets one error unit,
- * `web:source:<tool>` with the first refusal, in place of all its units: whatever it reported after a refused load,
- * swallowed or not, can't be trusted. A run that threw for another reason keeps that as a `web:source` error unit.
+ * Runs the web source stage under the hook for the repo at `root`. Each tool a refusal hit gets one error unit, its
+ * compat unit `web:compat:<tool>` (the tool that loaded the refused code; a refusal is that tool's compat error, as its
+ * other compat errors are) with the first refusal, in place of all the units of the stage's tool it runs under:
+ * whatever that reported after a refused load, swallowed or not, can't be trusted. A run that threw for another reason
+ * keeps that as a `web:source` error unit.
  */
 export async function guardedSource(root: string, run: () => Promise<CheckUnitResult[]>): Promise<CheckUnitResult[]> {
   const guard = enter(root);
@@ -172,13 +175,16 @@ export async function guardedSource(root: string, run: () => Promise<CheckUnitRe
     if (failure !== null) throw failure.err;
     return units;
   }
+  // each refusal is the compat error of the tool that loaded the refused code (`web:compat:<tool>`, as the tool's other
+  // compat errors are), and replaces the units of the stage's tool it runs under (unitTool)
   const refused = new Map<string, ToolRefusedError>();
-  for (const r of guard.refusals) if (!refused.has(unitTool(r.tool))) refused.set(unitTool(r.tool), r);
-  const owned = (unit: string) => [...refused.keys()].some((t) => unit === `web:source:${t}` || unit.startsWith(`web:source:${t}:`));
+  for (const r of guard.refusals) if (!refused.has(r.tool)) refused.set(r.tool, r);
+  const dropped = new Set([...refused.keys()].map(unitTool));
+  const owned = (unit: string) => [...dropped].some((t) => unit === `web:source:${t}` || unit.startsWith(`web:source:${t}:`));
   const out = units.filter((u) => !owned(u.unit));
   if (failure !== null && !(failure.err instanceof ToolRefusedError && guard.refusals.includes(failure.err))) {
     out.push(errorUnit('web:source', failure.err instanceof Error ? failure.err.message : String(failure.err)));
   }
-  for (const [tool, r] of refused) out.push(errorUnit(`web:source:${tool}`, r.message));
+  for (const [tool, r] of refused) out.push(errorUnit(`web:compat:${tool}`, r.message));
   return out.sort((a, b) => Buffer.compare(Buffer.from(a.unit), Buffer.from(b.unit))); // run-source.ts's order
 }

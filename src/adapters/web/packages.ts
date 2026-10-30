@@ -246,7 +246,20 @@ function boundaryFor(repo: string, file: string): TrustBoundary {
     return trustBoundary(repo);
   } catch (err) {
     if (!(err instanceof GitError)) throw err;
-    throw new PackageReadRefused(file, `can't be checked against git: ${err.message}`);
+    throw new PackageUncheckable(file, err.message);
+  }
+}
+
+/**
+ * A package refused because git can't list the repo's tracked node_modules (git too old for the listing, the listing
+ * failing): a refusal of every tool alike, not of this one, so the version lookup reports it once for the platform.
+ */
+export class PackageUncheckable extends PackageReadRefused {
+  readonly gitMessage: string;
+  constructor(file: string, gitMessage: string) {
+    super(file, `can't be checked against git: ${gitMessage}`);
+    this.name = 'PackageUncheckable';
+    this.gitMessage = gitMessage;
   }
 }
 

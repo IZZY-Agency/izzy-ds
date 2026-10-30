@@ -49,6 +49,7 @@ import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
+import { ToolRefusals } from './tool-refusals.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
 } from './prepare.js';
@@ -294,9 +295,17 @@ async function compareCompat(
 ): Promise<{ tools?: Record<string, string | null>; errors: CheckUnitResult[] }> {
   const p = pa.platform;
   try {
-    const installed = await pa.adapter.toolVersions(root, stages);
-    const pins = await compat();
     const errors: CheckUnitResult[] = [];
+    let installed: Record<string, string | null>;
+    try {
+      installed = await pa.adapter.toolVersions(root, stages);
+    } catch (err) {
+      // a refusal that belongs to one tool is that tool's compat error; the rest are still compared
+      if (!(err instanceof ToolRefusals)) throw err;
+      installed = { ...err.versions };
+      for (const [tool, message] of err.refusals) errors.push(errorUnit(`${p}:compat:${tool}`, p, 'source', message));
+    }
+    const pins = await compat();
     const pinnedTools: string[] = [];
     for (const tool of Object.keys(installed)) {
       if (Object.hasOwn(pins.tools, tool)) pinnedTools.push(tool);

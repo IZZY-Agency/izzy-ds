@@ -1,5 +1,7 @@
 // A refusal by the trust-boundary hook surfaces as one error unit per tool, in place of that tool's units, even when
-// the tool swallowed the error it got (PR #13 ruling). The repo and packages below are test inputs.
+// the tool swallowed the error it got (PR #13 ruling). A refusal belongs to the tool that loaded the refused code, so
+// it is that tool's compat unit, `web:compat:<tool>`, as its other compat errors are. The repo and packages below are
+// test inputs.
 import { execFileSync } from 'node:child_process';
 import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -38,11 +40,12 @@ describe('guardedSource', () => {
       return [unit('web:source:eslint:b.jsx', 'pass'), unit('web:source:stylelint:a.css', 'pass'), unit('web:source:stylelint:c.css', 'pass')];
     });
     expect(units.map((u) => [u.unit, u.outcome])).toEqual([
+      ['web:compat:stylelint', 'error'], // the committed plugin, under the tool that loaded it
       ['web:source:eslint:b.jsx', 'pass'],
-      ['web:source:stylelint', 'error'],
     ]);
-    expect(units[1]!.detail).toContain('node_modules/plugin/index.mjs');
-    expect(units[1]!.detail).toContain('imported by stylelint');
+    expect(units[0]!.stage).toBe('source');
+    expect(units[0]!.detail).toContain('node_modules/plugin/index.mjs');
+    expect(units[0]!.detail).toContain('imported by stylelint');
   });
 
   it('gives the refused tool its error unit when the run throws for it', async () => {
@@ -51,8 +54,8 @@ describe('guardedSource', () => {
       throw new Error('the run failed after the refusal');
     });
     expect(units.map((u) => [u.unit, u.outcome])).toEqual([
+      ['web:compat:stylelint', 'error'],
       ['web:source', 'error'],
-      ['web:source:stylelint', 'error'],
     ]);
   });
 });
