@@ -1,11 +1,13 @@
 // Inputs are test inputs (see test/fixtures/web-pseudo/README.md).
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pseudoCatalog, pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
+import { webPseudoGenerator } from '../../../src/adapters/web/pseudo/generator.js';
 import { pseudoString } from '../../../src/adapters/web/pseudo/transform.js';
-import { ConfigError, loadConfig } from '../../../src/core/config.js';
+import { BuildError, runBuild } from '../../../src/build/run-build.js';
+import { ConfigError, loadConfig, type Config } from '../../../src/core/config.js';
 
 const FIXTURE = path.resolve('test/fixtures/web-pseudo');
 
@@ -58,6 +60,57 @@ describe('pseudoFiles', () => {
     const config = await loadConfig(tmp);
     expect(await pseudoFiles(tmp, { ...config, platforms: {} })).toEqual([]);
     expect(await pseudoFiles(tmp, { ...config, platforms: { web: { ...config.platforms.web!, options: {} } } })).toEqual([]);
+  });
+
+  describe('never overwrites a real catalog', () => {
+    // Each case writes a test-input French catalog beside the fixture's, runs izzy-ds build with the pseudo-locale
+    // generator, and checks the build refused before writing: every catalog keeps its bytes.
+    const FR = '{ "form": { "name": "Nom" } }\n'; // test input
+    const snapshot = async (files: string[]) => Promise.all(files.map((f) => readFile(path.join(tmp, f))));
+    const withWeb = (config: Config, i18n: object): Config => ({
+      ...config,
+      platforms: { web: { ...config.platforms.web!, options: { i18n } } },
+    });
+
+    it.each([
+      ['fr', 'a configured locale'],
+      ['FR', 'a configured locale'],
+      ['en', 'the source locale'],
+      ['EN', 'the source locale'],
+    ])('refuses pseudoLocale %s, %s, with a ConfigError', async (pseudoLocale, what) => {
+      await writeFile(path.join(tmp, 'src/i18n/fr.json'), FR);
+      const catalogs = ['src/i18n/en.json', 'src/i18n/fr.json', 'src/content/items/en.json'];
+      const before = await snapshot(catalogs);
+      const config = await loadConfig(tmp);
+      const web = config.platforms.web!.options as { i18n: object };
+      const err = await runBuild(tmp, withWeb(config, { ...web.i18n, pseudoLocale }), [webPseudoGenerator]).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as ConfigError).field).toBe('platforms.web.options.i18n.pseudoLocale');
+      expect((err as ConfigError).message).toContain(what);
+      expect(await snapshot(catalogs)).toEqual(before);
+      expect((await readdir(path.join(tmp, 'src/i18n'))).sort()).toEqual(['en.json', 'fr.json']);
+    });
+
+    it('refuses the default pseudo-locale when it is a configured locale', async () => {
+      const config = await loadConfig(tmp);
+      const err = await pseudoFiles(tmp, { ...config, locales: ['en', 'en-XA'] }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as ConfigError).field).toBe('platforms.web.options.i18n.pseudoLocale');
+      expect((err as ConfigError).message).toContain('en-XA');
+    });
+
+    it("refuses, with a BuildError, a destination that is another catalog's input", async () => {
+      // catalog 2's source (src/i18n/en-XA.json) is catalog 1's pseudo-locale destination
+      await writeFile(path.join(tmp, 'src/i18n/en-XA.json'), FR);
+      const catalogs = ['src/i18n/en.json', 'src/i18n/en-XA.json'];
+      const before = await snapshot(catalogs);
+      const config = withWeb(await loadConfig(tmp), { catalogs: [{ path: 'src/i18n/{locale}.json' }, { path: 'src/i18n/{locale}-XA.json' }] });
+      const err = await runBuild(tmp, config, [webPseudoGenerator]).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).message).toContain('src/i18n/en-XA.json');
+      expect(await snapshot(catalogs)).toEqual(before);
+      expect((await readdir(path.join(tmp, 'src/i18n'))).sort()).toEqual(['en-XA.json', 'en.json']);
+    });
   });
 
   it('throws ConfigError naming a missing source catalog', async () => {
