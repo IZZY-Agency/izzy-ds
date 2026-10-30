@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
-import { outsideTrace, readAllowed } from '../../../src/adapters/web/source/preprocessor-compile.js';
+import { childCompiler, outsideTrace, readAllowed } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { LINTERS, linkKitPackages, runOn } from './run-on.js';
 
@@ -222,35 +222,49 @@ describe('node_modules is exempt only as the repo own, real directory', () => {
 
 describe('Less never opens a file outside the repo', () => {
   it('refuses an outside @import, (inline) and data-uri() before reading them', async () => {
+    const sources = { 'ok.less': "@import 'in';\n", 'in.less': '.i {\n  margin: 0;\n}\n' };
+    const outsideSources = (dir: string) => {
+      const rel = path.relative(dir, outside);
+      writeFileSync(path.join(dir, 'l1.less'), `@import '${rel}/secret';\n`);
+      writeFileSync(path.join(dir, 'l2.less'), `@import (inline) '${rel}/secret.txt';\n`);
+      writeFileSync(path.join(dir, 'l3.less'), `.d {\n  background-image: data-uri('${rel}/secret.txt');\n}\n`);
+    };
+    const errors = [
+      `l1.less:1: ${refused(path.join(outside, 'secret.less'))}`,
+      `l2.less:1: ${refused(path.join(outside, 'secret.txt'))}`,
+      `l3.less: ${refused(path.join(outside, 'secret.txt'))}`,
+    ];
+    const files = ['in.less', 'l1.less', 'l2.less', 'l3.less', 'ok.less'];
+
+    // the check, compiling in its child
+    const run = await runOn(sources, { variables: 'run', compile: true, run: files, before: outsideSources });
+    expect(run.failed).toEqual(errors.map((error) => ({ file: error.slice(0, error.indexOf(':')), error })));
+    leaksNothing(run);
+
+    // the child's own compile (childCompiler), run in process so spies see every read: nothing outside is opened.
     // Less reads through graceful-fs when it is installed (lib/less-node/fs.js): spy on that and on node:fs
-    const lessFs = ((await import(pathToFileURL(realpathSync(path.join(packageRoot(), 'node_modules/less/lib/less-node/fs.js'))).href)) as { default: typeof fs }).default;
-    const spies = [lessFs, fs].flatMap((target) => (['readFile', 'readFileSync', 'open', 'openSync', 'createReadStream'] as const).map((name) => vi.spyOn(target, name)));
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-less-reads-')));
     try {
-      const run = await runOn(
-        { 'ok.less': "@import 'in';\n", 'in.less': '.i {\n  margin: 0;\n}\n' },
-        {
-          variables: 'run',
-          compile: true,
-          run: ['in.less', 'l1.less', 'l2.less', 'l3.less', 'ok.less'],
-          before: (dir) => {
-            const rel = path.relative(dir, outside);
-            writeFileSync(path.join(dir, 'l1.less'), `@import '${rel}/secret';\n`);
-            writeFileSync(path.join(dir, 'l2.less'), `@import (inline) '${rel}/secret.txt';\n`);
-            writeFileSync(path.join(dir, 'l3.less'), `.d {\n  background-image: data-uri('${rel}/secret.txt');\n}\n`);
-          },
-        },
-      );
-      const opened = spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
-      expect(opened.some((f) => f.endsWith(`${path.sep}in.less`))).toBe(true); // the spies see the reads
-      expect(opened.filter((f) => path.resolve(f).startsWith(outside))).toEqual([]);
-      expect(run.failed).toEqual([
-        { file: 'l1.less', error: `l1.less:1: ${refused(path.join(outside, 'secret.less'))}` },
-        { file: 'l2.less', error: `l2.less:1: ${refused(path.join(outside, 'secret.txt'))}` },
-        { file: 'l3.less', error: `l3.less: ${refused(path.join(outside, 'secret.txt'))}` },
-      ]);
-      leaksNothing(run);
+      for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(root, file), text);
+      outsideSources(root);
+      const inputs = files.map((file) => ({ file, abs: path.join(root, file), source: fs.readFileSync(path.join(root, file), 'utf8') }));
+      const compile = childCompiler({ lang: 'less', compiler: 'less', root, dir: packageRoot() });
+      const lessFs = ((await import(pathToFileURL(realpathSync(path.join(packageRoot(), 'node_modules/less/lib/less-node/fs.js'))).href)) as { default: typeof fs }).default;
+      const spies = [lessFs, fs].flatMap((target) => (['readFile', 'readFileSync', 'open', 'openSync', 'createReadStream'] as const).map((name) => vi.spyOn(target, name)));
+      try {
+        const replies = [];
+        for (const [i, input] of inputs.entries()) {
+          replies.push(await compile({ id: i, ...input, loadPaths: [root], lines: { prependLines: 0, parts: [], offset: 0 } }));
+        }
+        const opened = spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
+        expect(opened.some((f) => f.endsWith(`${path.sep}in.less`))).toBe(true); // the spies see the reads
+        expect(opened.filter((f) => path.resolve(f).startsWith(outside))).toEqual([]);
+        expect(replies.flatMap((r) => (r.ok ? [] : [r.error]))).toEqual(errors);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
     } finally {
-      for (const spy of spies) spy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

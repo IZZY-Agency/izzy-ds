@@ -27,6 +27,16 @@ export default defineConfig([
     clean: false,
     treeshake: { moduleSideEffects: 'no-external' },
   },
+  // the compiled check's compile child (preprocessor-compile.ts forks it; PR #13 row 10): the project's compiler runs in
+  // it, never bundled; 'no-external' drops packages it imports only through unused code; clean false keeps the other
+  // dist/web outputs
+  {
+    ...shared,
+    entry: ['src/adapters/web/source/compile-child.ts'],
+    outDir: 'dist/web',
+    clean: false,
+    treeshake: { moduleSideEffects: 'no-external' },
+  },
   // izzy-ds/eslint/editor: the kit's flat config an editor's ESLint loads (top-level await). ESLint, the plugins and the
   // TSX parser are imported from the project, never bundled; clean false keeps the other dist/web outputs
   {

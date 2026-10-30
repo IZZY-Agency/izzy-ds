@@ -4,6 +4,11 @@
 // them, and its source map leads back to the line that wrote them. Only the CLI path (runStylelint) uses this; the
 // editor config never compiles.
 //
+// The compiler runs in a child process (compile-child.ts, built to dist/web/compile-child.js; PR #13 row 10), one per
+// language a run compiles, with every confinement rule below (the same importer, the same Less guard): a stylesheet
+// whose compile never ends (`@while true {}`) hangs only the child, which is killed with its process group at the
+// deadline (`timeoutSeconds`, default 60), and the entry fails. This process plans the entries and maps the CSS back.
+//
 // APIs (installed types and docs): sass 1.106.1 `compileStringAsync(source, { syntax, url, importer, importers,
 // sourceMap, sourceMapIncludeSources, logger })` → `{ css, sourceMap, loadedUrls }`, an importer `{ nonCanonicalScheme,
 // canonicalize(url, { fromImport, containingUrl }), load(url) → { contents, syntax, sourceMapUrl } }` (relative loads go
@@ -13,20 +18,23 @@
 // { outputSourceFiles } })` → `{ css, map, imports }` (map a JSON string), errors `{ message, filename, line }`
 // (1-based).
 import { Parser } from 'htmlparser2';
-import fs, { readdirSync, realpathSync, statSync } from 'node:fs';
+import { fork, type ChildProcess } from 'node:child_process';
+import fs, { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { Input, type Document, type Root } from 'postcss';
+import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
-import { findPackage, installedVersion, PackageReadRefused } from '../packages.js';
+import { findPackage, PackageReadRefused } from '../packages.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
-import { compilerVersionIssue, importFromProject, requiredCompilers, type CompilerName } from '../tools.js';
+import {
+  compilerVersionIssue, importFromProject, requiredCompilers, resolveFromProject, ToolMissingError, toolPackage, ToolRefusedError, type CompilerName,
+} from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import { lineOf, lineStarts } from './lines.js';
 import { hasParamsBody, type PreprocessorNode } from './preprocessor.js';
-import { resolveOptional } from './stylelint-config.js';
 import { blankFrontmatter } from './suppressions.js';
 
 /** Where a compiled finding goes: a run file and line; `from` names what it came from when that isn't in the run. */
@@ -54,7 +62,14 @@ export interface CompileOptions {
   loadPaths: readonly string[]; // repo-relative
   prepend: readonly string[]; // repo-relative files injected before every entry and block
   generated: readonly string[]; // config globs, repo-relative
+  timeoutSeconds?: number; // web option preprocessor.timeoutSeconds (1–600): one compile's deadline; default 60
 }
+
+/** One compile's deadline when the options give none (web option preprocessor.timeoutSeconds). */
+export const COMPILE_TIMEOUT_SECONDS = 60;
+
+/** The repo and package directories a compile is confined to (a WebProject's). */
+type Dirs = Pick<WebProject, 'root' | 'dir'>;
 
 interface SassModule {
   compileStringAsync(source: string, options: Record<string, unknown>): Promise<{ css: string; sourceMap?: object; loadedUrls?: URL[] }>;
@@ -125,6 +140,10 @@ function refusalOf(root: string, packageDir: string | null, file: string): strin
 interface Confine {
   allowed: Allowed;
   refusal: (file: string) => string;
+}
+function confineOf(p: Dirs): Confine {
+  const packageDir = within(p.root, p.dir) ? path.relative(p.root, p.dir) : null;
+  return { allowed: (file) => readAllowed(p.root, file), refusal: (file) => refusalOf(p.root, packageDir, file) };
 }
 const notRegular = (root: string, file: string) => `not a regular file, not read: ${shown(root, file)}`;
 
@@ -373,6 +392,21 @@ const isBare = (target: string) => !/^(?:\.|\/|~|[a-z][\w+.-]*:)/i.test(target);
 // Maps a compiled line of one sheet's input (its prepend, then its text) to a file and line.
 type LineMap = (file: string, line: number) => { file: string; line: number };
 
+/** How a sheet's compiled input maps back: its prepend's files (lines counted in the input), then the sheet itself. */
+interface LineSpec {
+  prependLines: number;
+  parts: { file: string; first: number; lines: number }[]; // repo-relative prepend files
+  offset: number; // a block's lines are its markup file's, `offset` lines down; 0 for a file
+}
+function lineMapFrom(root: string, abs: string, spec: LineSpec): LineMap {
+  return (file, line) => {
+    if (file !== abs) return { file, line };
+    if (line > spec.prependLines) return { file: abs, line: line - spec.prependLines + spec.offset };
+    const part = spec.parts.find((x) => line >= x.first && line < x.first + x.lines) ?? spec.parts[0]!;
+    return { file: path.join(root, part.file), line: line - part.first + 1 };
+  };
+}
+
 function sassError(root: string, entry: string, err: unknown, map: LineMap): string {
   const e = err as { sassMessage?: unknown; span?: { url?: URL; start?: { line?: number }; text?: string } };
   if (typeof e.sassMessage === 'string' && typeof e.span?.start?.line === 'number') {
@@ -463,7 +497,7 @@ function exportVariants(subpath: string | null, addIndex: boolean): (string | nu
  * package itself, its `sass` or `style` field, then its index file; else the subpath on disk. Every candidate it
  * returns is checked by the importer before it is used.
  */
-function packageResolver(p: WebProject, confine: Confine) {
+function packageResolver(p: Dirs, confine: Confine) {
   const resolvers = new Map<string, { exports: ResolverFactory; fields: ResolverFactory }>();
   const resolverIn = (modules: string) => {
     let r = resolvers.get(modules);
@@ -491,7 +525,7 @@ function packageResolver(p: WebProject, confine: Confine) {
     try {
       found = await findPackage(fromDir, name, { root: p.root, allowed: confine.allowed });
     } catch (err) {
-      if (err instanceof PackageReadRefused) throw new Error(confine.refusal(err.file));
+      if (err instanceof PackageReadRefused) throw new Error(err.reason === undefined ? confine.refusal(err.file) : `${shown(p.root, err.file)} ${err.reason}`);
       throw err;
     }
     if (found === null) return [];
@@ -537,7 +571,7 @@ function pkgPath(url: string): string {
  * Sass never opens a file outside the repo, nor one that isn't a regular file; the one returned has each path segment
  * in its real on-disk case, as Dart Sass does, so `x` and `X` are one module.
  */
-function confinedSassImporter(p: WebProject, loadPaths: readonly string[], confine: Confine, resolvePackage: ReturnType<typeof packageResolver>, realCase: (file: string) => string) {
+function confinedSassImporter(p: Dirs, loadPaths: readonly string[], confine: Confine, resolvePackage: ReturnType<typeof packageResolver>, realCase: (file: string) => string) {
   const check = (file: string) => {
     if (!confine.allowed(file)) throw new Error(confine.refusal(file));
     return file;
@@ -592,21 +626,37 @@ export function outsideTrace(err: unknown, allowed: Allowed): boolean {
 
 const missing = (compiler: string) => `${compiler} isn't installed; the compiled check can't run`;
 
+// ---- the compile child's side ----
+
+/** What a compile child runs: one language's compiler, for one repo. Its argv, in this order. */
+export interface CompilerSpec {
+  lang: 'scss' | 'less';
+  compiler: CompilerName;
+  root: string; // the repo root, absolute
+  dir: string; // the package directory the compiler is installed in, absolute
+}
+/** One compile, sent to the child: a sheet's compiled input (its language's prepend, then its text). */
+export interface CompileRequest {
+  id: number;
+  file: string; // repo-relative: messages name it
+  abs: string;
+  source: string;
+  loadPaths: string[]; // absolute: the sheet's directory, then preprocessor.loadPaths
+  lines: LineSpec;
+}
+/** The child's answer: the CSS, its source map and the files it loaded (absolute), or the error line to report. */
+export type CompileReply =
+  | { id: number; ok: true; css: string; map?: object | string; loaded: string[] }
+  | { id: number; ok: false; error: string };
+
 /**
- * Compiles a run's SCSS and Less with the project's own compiler (`sass`, else `sass-embedded`; `less`): every entry
- * (a stylesheet no other run stylesheet imports, an SCSS partial never) and every `<style lang="scss|less">` block of
- * its markup files, each with `prepend` injected first. Load paths: the stylesheet's directory, then `loadPaths`. An
- * entry that doesn't compile puts its file in `failed` with the compiler's first error line; with no compiler of a
- * supported version installed, every file of that language does.
+ * The compile a child runs for each request (exported for compile-child.ts, and for tests that watch its reads in
+ * process): the project's own compiler, loaded once, confined as above. Every outcome is a reply, never a throw.
  */
-export async function compileEntries(p: WebProject, files: readonly string[], opts: CompileOptions): Promise<CompileOutcome> {
-  const compiled: CompiledEntry[] = [];
-  const failed: CompileOutcome['failed'] = [];
-  const paths = opts.loadPaths.map((l) => path.join(p.root, l));
-  const packageDir = within(p.root, p.dir) ? path.relative(p.root, p.dir) : null;
-  const allowed: Allowed = (file) => readAllowed(p.root, file);
-  const confine: Confine = { allowed, refusal: (file) => refusalOf(p.root, packageDir, file) };
-  // Each path segment below the root in its real on-disk case (a directory read once per run), as Dart Sass's
+export function childCompiler(spec: CompilerSpec): (req: CompileRequest) => Promise<CompileReply> {
+  const p: Dirs = { root: spec.root, dir: spec.dir };
+  const confine = confineOf(p);
+  // Each path segment below the root in its real on-disk case (a directory read once per child), as Dart Sass's
   // `_realCasePath`; on a case-sensitive disk every name is already exact.
   const listings = new Map<string, string[] | null>();
   const realCase = (file: string): string => {
@@ -627,6 +677,233 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     return cur;
   };
   const resolvePackage = packageResolver(p, confine);
+
+  if (spec.lang === 'scss') {
+    let loading: Promise<SassModule> | undefined;
+    const load = async () => {
+      const mod = await importFromProject<SassModule & { default?: SassModule }>(p.dir, spec.compiler);
+      return typeof mod.compileStringAsync === 'function' ? mod : mod.default!;
+    };
+    return async (req) => {
+      let sass: SassModule;
+      try {
+        sass = await (loading ??= load());
+      } catch (err) {
+        return { id: req.id, ok: false, error: `${req.file}: ${firstLine(err)}` };
+      }
+      try {
+        const importer = confinedSassImporter(p, req.loadPaths, confine, resolvePackage, realCase);
+        const out = await sass.compileStringAsync(req.source, {
+          syntax: 'scss',
+          url: pathToFileURL(req.abs),
+          importer,
+          importers: [importer],
+          sourceMap: true,
+          sourceMapIncludeSources: false,
+          style: 'expanded',
+          ...(sass.Logger ? { logger: sass.Logger.silent } : {}),
+        });
+        const loaded = (out.loadedUrls ?? []).filter((u) => u.protocol === 'file:').map((u) => fileURLToPath(u));
+        return { id: req.id, ok: true, css: out.css, ...(out.sourceMap !== undefined ? { map: out.sourceMap } : {}), loaded };
+      } catch (err) {
+        // Defence in depth: an error that came through an outside file says so, and nothing it printed.
+        const error = outsideTrace(err, confine.allowed)
+          ? `${req.file}: compile error in an import outside the repo`
+          : sassError(p.root, req.file, err, lineMapFrom(p.root, req.abs, req.lines));
+        return { id: req.id, ok: false, error };
+      }
+    };
+  }
+
+  let loading: Promise<{ less: LessModule; requireResolve: (spec: string) => string | null; cwdIsRoot: boolean }> | undefined;
+  const load = async () => {
+    const mod = await importFromProject<{ default?: LessModule } & Partial<LessModule>>(p.dir, spec.compiler);
+    const less = (typeof mod.render === 'function' ? mod : mod.default) as LessModule;
+    // Less's `require.resolve`, from its own directory, as Node's CommonJS resolution (NODE_PATH not read)
+    const lessDir = path.dirname(resolveFromProject(p.dir, spec.compiler));
+    const cjs = new ResolverFactory({ conditionNames: ['node', 'require'], extensions: ['.js', '.json', '.node'], nodePath: false });
+    const requireResolve = (s: string) => cjs.sync(lessDir, s).path ?? null;
+    let cwdIsRoot: boolean;
+    try {
+      cwdIsRoot = realpathSync.native(path.resolve()) === realpathSync.native(p.root);
+    } catch {
+      cwdIsRoot = false;
+    }
+    return { less, requireResolve, cwdIsRoot };
+  };
+  return async (req) => {
+    let compiler: Awaited<ReturnType<typeof load>>;
+    try {
+      compiler = await (loading ??= load());
+    } catch (err) {
+      return { id: req.id, ok: false, error: `${req.file}: ${firstLine(err)}` };
+    }
+    try {
+      const refusals: string[] = [];
+      const out = await compiler.less.render(req.source, {
+        filename: req.abs,
+        paths: req.loadPaths,
+        sourceMap: { outputSourceFiles: false },
+        plugins: [lessGuard(compiler.less, p.root, confine, compiler.requireResolve, compiler.cwdIsRoot, refusals)],
+      });
+      if (refusals.length > 0) return { id: req.id, ok: false, error: `${req.file}: ${refusals[0]}` }; // a data-uri() refused
+      const loaded = (out.imports ?? []).map((f) => path.resolve(path.dirname(req.abs), f));
+      return { id: req.id, ok: true, css: out.css, ...(out.map !== undefined ? { map: out.map } : {}), loaded };
+    } catch (err) {
+      return { id: req.id, ok: false, error: lessError(p.root, req.file, err, lineMapFrom(p.root, req.abs, req.lines)) };
+    }
+  };
+}
+
+// ---- this process's side: the child, its deadline, its process group ----
+
+/** The built child (it can't run src/*.ts). */
+export function compileChildPath(): string {
+  return path.join(packageRoot(), 'dist/web/compile-child.js');
+}
+
+// The live children. Each leads its own process group (`detached`), which a terminal's Ctrl-C doesn't reach, and a
+// child stuck in a compile never sees its IPC channel close: so while any lives, izzy-ds exiting or being stopped by a
+// signal kills their groups first, then lets the signal do what it would have done.
+const live = new Set<ChildProcess>();
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+const killGroup = (child: ChildProcess) => {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return; // reaped: its pid may be reused
+  try {
+    process.kill(-child.pid, 'SIGKILL'); // the child and anything it started (sass-embedded's compiler)
+  } catch {
+    child.kill('SIGKILL');
+  }
+};
+const killLive = () => {
+  for (const child of live) killGroup(child);
+};
+const onStopSignal = (signal: NodeJS.Signals) => {
+  killLive();
+  stopGuarding();
+  process.kill(process.pid, signal); // with izzy-ds's listener gone: the default action, or another listener's
+};
+let guarding = false;
+function stopGuarding() {
+  if (!guarding) return;
+  guarding = false;
+  process.off('exit', killLive);
+  for (const signal of STOP_SIGNALS) process.off(signal, onStopSignal);
+}
+function track(child: ChildProcess) {
+  live.add(child);
+  if (!guarding) {
+    guarding = true;
+    process.on('exit', killLive);
+    for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
+  }
+  const untrack = () => {
+    if (live.delete(child) && live.size === 0) stopGuarding();
+  };
+  child.once('exit', untrack);
+  child.on('error', () => {
+    if (child.pid === undefined) untrack(); // it never started, so no exit follows
+  });
+}
+
+/**
+ * The compile child of one language of a run: started on the first compile (and again after a timeout), sent one
+ * compile at a time. A compile that doesn't answer within `seconds` has the child's process group killed, and fails.
+ */
+function compileChild(spec: CompilerSpec, seconds: number) {
+  const script = compileChildPath();
+  let child: ChildProcess | null = null;
+  let exited: Promise<void> = Promise.resolve();
+  let pending: { id: number; file: string; settle: (reply: CompileReply) => void } | null = null;
+  let next = 0;
+  const settle = (reply: CompileReply) => {
+    const p = pending;
+    if (p === null || p.id !== reply.id) return;
+    pending = null;
+    p.settle(reply);
+  };
+  const start = (): ChildProcess => {
+    // no shell: execPath with an explicit argv, IPC on the fourth descriptor, nothing else inherited
+    const c = fork(script, [spec.lang, spec.compiler, spec.root, spec.dir], {
+      detached: true,
+      execArgv: [],
+      serialization: 'json',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    track(c);
+    exited = new Promise((resolve) => {
+      c.once('exit', () => resolve());
+      c.on('error', () => {
+        if (c.pid === undefined) resolve(); // it never started, so no exit follows
+      });
+    });
+    const stopped = (why: string) => {
+      if (child === c) child = null;
+      if (pending !== null) settle({ id: pending.id, ok: false, error: `${pending.file}: the compile process stopped (${why})` });
+    };
+    c.on('message', (m: CompileReply) => settle(m));
+    c.once('exit', (code, signal) => stopped(signal ?? `exit code ${code}`));
+    c.on('error', (err) => {
+      stopped(firstLine(err));
+      killGroup(c);
+    });
+    return c;
+  };
+  return {
+    compile(req: Omit<CompileRequest, 'id'>): Promise<CompileReply> {
+      const id = ++next;
+      if (!existsSync(script)) return Promise.resolve({ id, ok: false, error: `${req.file}: izzy-ds's compile child ${script} isn't built` });
+      return new Promise((resolve) => {
+        const c = (child ??= start());
+        const timer = setTimeout(() => {
+          if (pending?.id !== id) return;
+          pending = null; // answered by the deadline, not by the exit it causes
+          if (child === c) child = null;
+          killGroup(c);
+          void exited.then(() => resolve({ id, ok: false, error: `${req.file}: compile didn't finish in ${seconds} s` }));
+        }, seconds * 1000);
+        pending = {
+          id,
+          file: req.file,
+          settle: (reply) => {
+            clearTimeout(timer);
+            resolve(reply);
+          },
+        };
+        try {
+          c.send({ ...req, id } satisfies CompileRequest);
+        } catch (err) {
+          // its channel closed before its exit was seen: the child is gone, and the next compile starts another
+          if (child === c) child = null;
+          settle({ id, ok: false, error: `${req.file}: the compile process stopped (${firstLine(err)})` });
+        }
+      });
+    },
+    /** Kills the child's group, if it runs, and resolves once it has exited. */
+    async close(): Promise<void> {
+      const c = child;
+      child = null;
+      if (c !== null) killGroup(c);
+      await exited;
+    },
+  };
+}
+
+/**
+ * Compiles a run's SCSS and Less with the project's own compiler (`sass`, else `sass-embedded`; `less`), in a child
+ * process: every entry (a stylesheet no other run stylesheet imports, an SCSS partial never) and every
+ * `<style lang="scss|less">` block of its markup files, each with `prepend` injected first. Load paths: the
+ * stylesheet's directory, then `loadPaths`. An entry that doesn't compile puts its file in `failed` with the compiler's
+ * first error line, and one that doesn't finish within `timeoutSeconds` with `compile didn't finish in <n> s`; with no
+ * compiler of a supported version installed, every file of that language does. No child outlives the call.
+ */
+export async function compileEntries(p: WebProject, files: readonly string[], opts: CompileOptions): Promise<CompileOutcome> {
+  const compiled: CompiledEntry[] = [];
+  const failed: CompileOutcome['failed'] = [];
+  const seconds = opts.timeoutSeconds ?? COMPILE_TIMEOUT_SECONDS;
+  const paths = opts.loadPaths.map((l) => path.join(p.root, l));
+  const confine = confineOf(p);
+  const allowed = confine.allowed;
   const inRun = new Set(files);
   const generated = (rel: string) => opts.generated.some((g) => path.posix.matchesGlob(rel, g));
 
@@ -658,7 +935,7 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   // The prepend of each language, read once (contained: a missing file, or one leading out of the repo, fails that
   // language's sheets): its text and where each file's lines start in it. `.scss` / `.sass` files go before SCSS,
   // `.less` before Less, `.css` before both.
-  const prepends = { scss: { text: '', lines: 0, parts: [] as { file: string; first: number; lines: number }[], error: null as string | null }, less: { text: '', lines: 0, parts: [] as { file: string; first: number; lines: number }[], error: null as string | null } };
+  const prepends = { scss: { text: '', lines: 0, parts: [] as LineSpec['parts'], error: null as string | null }, less: { text: '', lines: 0, parts: [] as LineSpec['parts'], error: null as string | null } };
   for (const file of opts.prepend) {
     const ext = extOf(file);
     const langs: ('scss' | 'less')[] = ext === '.less' ? ['less'] : ext === '.css' ? ['scss', 'less'] : ['scss'];
@@ -680,13 +957,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   }
 
   // A sheet's compiled input is its language's prepend, then the sheet: its lines back to files.
-  const lineMapOf = (sheet: Sheet): LineMap => (file, line) => {
-    const pre = prepends[sheet.lang];
-    if (file !== sheet.abs) return { file, line };
-    if (line > pre.lines) return { file: sheet.abs, line: line - pre.lines + sheet.offset };
-    const part = pre.parts.find((x) => line >= x.first && line < x.first + x.lines) ?? pre.parts[0]!;
-    return { file: path.join(p.root, part.file), line: line - part.first + 1 };
-  };
+  const lineSpecOf = (sheet: Sheet): LineSpec => ({ prependLines: prepends[sheet.lang].lines, parts: prepends[sheet.lang].parts, offset: sheet.offset });
+  const lineMapOf = (sheet: Sheet): LineMap => lineMapFrom(p.root, sheet.abs, lineSpecOf(sheet));
 
   // Where a compiled finding goes. A run file is itself; a generated file is exempt; anything else (node_modules, a
   // repo file outside the run) goes to the import line that brought it in, matched exactly: first the import that
@@ -764,13 +1036,26 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     };
   };
 
-  // The compiler serving a language: the first installed one in its supported range.
+  // The compiler serving a language: the first installed one in its supported range. Its version comes from the
+  // package the child loads (tools.ts resolves both the same way); one whose package.json names no version is refused.
   const pick = async (anyOf: { name: CompilerName }[]): Promise<{ name: CompilerName } | { error: string }> => {
     let issue: string | null = null;
     for (const { name } of anyOf) {
-      if (resolveOptional(p.dir, name) === null) continue;
-      const version = await installedVersion(p.dir, name);
-      const why = version === null ? null : compilerVersionIssue(name, version);
+      let version: string | null;
+      try {
+        const found = await toolPackage(p.dir, name);
+        if (found === null) continue;
+        resolveFromProject(p.dir, name); // it has an entry to load
+        version = found.version;
+      } catch (err) {
+        if (err instanceof ToolRefusedError) {
+          issue ??= err.message;
+          continue;
+        }
+        if (err instanceof ToolMissingError) continue;
+        throw err;
+      }
+      const why = version === null ? `${name}'s package.json names no version, so izzy-ds can't check it` : compilerVersionIssue(name, version);
       if (why === null) return { name };
       issue ??= why;
     }
@@ -787,10 +1072,33 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       continue;
     }
     const note = (s: Sheet) => (s.block ? ` (<style lang="${s.lang}"> at line ${s.block.tagLine})` : '');
+    const child = compileChild({ lang: need.language, compiler: chosen.name, root: p.root, dir: p.dir }, seconds);
+    // One sheet, compiled in the child: its CSS checked and kept, or its error kept. The files it loaded, or null.
+    const compileOne = async (sheet: Sheet): Promise<readonly string[] | null> => {
+      const reply = await child.compile({
+        file: sheet.file,
+        abs: sheet.abs,
+        source: pre.text + sheet.text,
+        loadPaths: [path.dirname(sheet.abs), ...paths],
+        lines: lineSpecOf(sheet),
+      });
+      if (!reply.ok) {
+        failed.push({ file: sheet.file, error: reply.error + note(sheet) });
+        return null;
+      }
+      const outside = reply.loaded.find((f) => !allowed(f)); // defence in depth: the child's importers refuse these first
+      if (outside !== undefined) {
+        failed.push({ file: sheet.file, error: `${sheet.file}: ${confine.refusal(outside)}${note(sheet)}` });
+        return null; // its CSS holds that file: never linted, never shown
+      }
+      compiled.push(await entryOf(sheet, reply.css, reply.map, reply.loaded));
+      return [sheet.abs, ...reply.loaded];
+    };
     // Entries come from what was loaded: first every sheet no import names, then every other non-partial file sheet no
     // compiled entry actually loaded (a plain-CSS `@import`, a media query, `url()`, a `.css` file or a shadowed load
     // path names a sheet without loading it).
-    const passes = async (compileOne: (sheet: Sheet) => Promise<readonly string[] | null>): Promise<Sheet[]> => {
+    let entries: Sheet[];
+    try {
       const first = own.filter(isEntry);
       const loadedAll = new Set<string>();
       for (const sheet of first) for (const f of (await compileOne(sheet)) ?? []) loadedAll.add(f);
@@ -798,74 +1106,11 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
         (s) => !first.includes(s) && s.block === undefined && !(s.lang === 'scss' && path.posix.basename(s.file).startsWith('_')) && !loadedAll.has(s.abs),
       );
       for (const sheet of second) await compileOne(sheet);
-      return [...first, ...second];
-    };
-    if (need.language === 'scss') {
-      const mod = await importFromProject<SassModule & { default?: SassModule }>(p.dir, chosen.name);
-      const sass = typeof mod.compileStringAsync === 'function' ? mod : mod.default!;
-      await passes(async (sheet) => {
-        try {
-          const importer = confinedSassImporter(p, [path.dirname(sheet.abs), ...paths], confine, resolvePackage, realCase);
-          const out = await sass.compileStringAsync(pre.text + sheet.text, {
-            syntax: 'scss',
-            url: pathToFileURL(sheet.abs),
-            importer,
-            importers: [importer],
-            sourceMap: true,
-            sourceMapIncludeSources: false,
-            style: 'expanded',
-            ...(sass.Logger ? { logger: sass.Logger.silent } : {}),
-          });
-          const loaded = (out.loadedUrls ?? []).filter((u) => u.protocol === 'file:').map((u) => fileURLToPath(u));
-          const outside = loaded.find((f) => !allowed(f)); // defence in depth: the importer refuses these first
-          if (outside !== undefined) {
-            failed.push({ file: sheet.file, error: `${sheet.file}: ${confine.refusal(outside)}${note(sheet)}` });
-            return null; // its CSS holds that file: never linted, never shown
-          }
-          compiled.push(await entryOf(sheet, out.css, out.sourceMap, loaded));
-          return [sheet.abs, ...loaded];
-        } catch (err) {
-          // Defence in depth: an error that came through an outside file says so, and nothing it printed.
-          const error = outsideTrace(err, allowed) ? `${sheet.file}: compile error in an import outside the repo` : sassError(p.root, sheet.file, err, lineMapOf(sheet));
-          failed.push({ file: sheet.file, error: error + note(sheet) });
-          return null;
-        }
-      });
-    } else {
-      const mod = await importFromProject<{ default?: LessModule } & Partial<LessModule>>(p.dir, chosen.name);
-      const compiler = (typeof mod.render === 'function' ? mod : mod.default) as LessModule;
-      // Less's `require.resolve`, from its own directory, as Node's CommonJS resolution (NODE_PATH not read)
-      const lessDir = path.dirname(resolveOptional(p.dir, chosen.name)!);
-      const cjs = new ResolverFactory({ conditionNames: ['node', 'require'], extensions: ['.js', '.json', '.node'], nodePath: false });
-      const requireResolve = (spec: string) => cjs.sync(lessDir, spec).path ?? null;
-      const cwdIsRoot = (() => {
-        try {
-          return realpathSync.native(path.resolve()) === realpathSync.native(p.root);
-        } catch {
-          return false;
-        }
-      })();
-      const entries = await passes(async (sheet) => {
-        try {
-          const refusals: string[] = [];
-          const out = await compiler.render(pre.text + sheet.text, {
-            filename: sheet.abs,
-            paths: [path.dirname(sheet.abs), ...paths],
-            sourceMap: { outputSourceFiles: false },
-            plugins: [lessGuard(compiler, p.root, confine, requireResolve, cwdIsRoot, refusals)],
-          });
-          if (refusals.length > 0) {
-            failed.push({ file: sheet.file, error: `${sheet.file}: ${refusals[0]}${note(sheet)}` }); // a data-uri() refused
-            return null;
-          }
-          const loaded = (out.imports ?? []).map((f) => path.resolve(path.dirname(sheet.abs), f));
-          compiled.push(await entryOf(sheet, out.css, out.map, loaded));
-          return [sheet.abs, ...loaded];
-        } catch (err) {
-          failed.push({ file: sheet.file, error: lessError(p.root, sheet.file, err, lineMapOf(sheet)) + note(sheet) });
-          return null;
-        }
-      });
+      entries = [...first, ...second];
+    } finally {
+      await child.close();
+    }
+    if (need.language === 'less') {
       // A Less each() body is checked only in compiled CSS: one no compiled entry covers can't pass silently.
       const lessCompiled = compiled.filter((c) => entries.some((s) => s.file === c.entry));
       const broken = new Set(failed.map((f) => f.file));
