@@ -18,6 +18,20 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * git refused the repository as of dubious ownership (it belongs to another user; git's safe.directory check). `repo`
+ * is the directory git named. izzy-ds never overrides that check (no `-c safe.directory`): it protects shared machines.
+ */
+export class GitOwnershipError extends GitError {
+  readonly repo: string;
+  constructor(message: string, repo: string) {
+    super(message);
+    this.name = 'GitOwnershipError';
+    this.repo = repo;
+  }
+}
+const DUBIOUS = /detected dubious ownership in repository at '(.+)'/;
+
 // A change set is a list of paths; this bounds the output of one git call, not the repo.
 const MAX_BUFFER = 256 * 1024 * 1024;
 
@@ -156,7 +170,8 @@ function hasDotGit(root: string): boolean {
  * The paths git tracks (committed or staged) at or under any of `paths` (relative to `root`, each taken literally), or
  * null when `root` isn't inside a git work tree. Synchronous, for the web adapter's tool resolution: a tool whose files
  * are tracked under node_modules was planted through the repository, not installed (spec §7.2). As for the cache, git
- * failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never "nothing tracked".
+ * failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never "nothing tracked"; git
+ * refusing the repo as of dubious ownership is a GitOwnershipError.
  */
 export function trackedUnderSync(root: string, paths: readonly string[]): string[] | null {
   if (paths.length === 0) return [];
@@ -164,6 +179,8 @@ export function trackedUnderSync(root: string, paths: readonly string[]): string
   try {
     listed = gitSync(root, ['ls-files', '-z', '--', ...paths.map((p) => `:(literal)${p}`)]);
   } catch (err) {
+    const dubious = err instanceof GitError ? DUBIOUS.exec(err.message) : null;
+    if (dubious !== null) throw new GitOwnershipError((err as GitError).message, dubious[1]!);
     if (err instanceof GitError && !insideWorkTreeSync(root)) return null;
     throw err;
   }

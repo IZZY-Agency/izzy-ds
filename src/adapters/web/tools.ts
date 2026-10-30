@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import { webOptionsSchema } from './options.js';
-import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused } from './packages.js';
+import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, resetPackageChecks } from './packages.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
 
 export { installedVersion };
@@ -213,6 +213,9 @@ export async function webToolVersions(
   root: string,
   lookup: typeof installedVersion = installedVersion,
 ): Promise<Record<string, string | null>> {
+  // A check run compares its tools first, so the git verdicts of the tool lookups start afresh here: one per run.
+  // A GitRefusedError thrown below becomes the platform's one compat error unit (its stages don't run).
+  resetPackageChecks();
   let config: Config | null = null;
   try {
     config = await loadConfig(root);

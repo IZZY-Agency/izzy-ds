@@ -39,8 +39,17 @@ describe('ci.yml', () => {
       expect(usesOf(web, 'actions/setup-node')?.with).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
     });
 
+    // In a container the checkout's owner isn't the job's user, so git refuses the repo as of dubious ownership, and
+    // izzy-ds's tool check (which needs git) refuses every tool: GitHub's standard step for container jobs marks it safe.
+    it('marks the workspace a safe git directory right after checkout', () => {
+      const steps = web.steps ?? [];
+      const at = steps.findIndex((s) => s.uses?.startsWith('actions/checkout@'));
+      expect(steps[at + 1]?.run?.trim()).toBe('git config --global --add safe.directory "$GITHUB_WORKSPACE"');
+    });
+
     it('installs, builds, installs the ESLint fixtures, then runs the web tests with the slow ones', () => {
       expect(runs(web)).toEqual([
+        'git config --global --add safe.directory "$GITHUB_WORKSPACE"',
         'npm ci',
         'npm run build',
         'npm ci --prefix test/fixtures/web-react',

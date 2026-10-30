@@ -90,3 +90,29 @@ describe('a tool the package manager installed', () => {
     expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
   });
 });
+
+// git refusing a repo it doesn't consider the user's (dubious ownership; git's own test switch stands in for a
+// checkout another user owns) fails closed, once per repo, with what to do.
+describe('a repo git refuses to read', () => {
+  const refusal = (root: string) =>
+    `git refuses to read this repository (it is owned by another user); izzy-ds needs git to check that no tool is committed under node_modules — if this checkout is yours, run: git config --global --add safe.directory ${root}`;
+  afterEach(() => {
+    delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+  });
+
+  it('refuses every tool with one actionable error, asking git once for the repo, never overriding its check', async () => {
+    git('init', '-q');
+    await installStylelint(path.join(dir, 'node_modules/stylelint'));
+    await write(path.join(dir, 'node_modules/impeccable/package.json'), JSON.stringify({ name: 'impeccable', version: '4.7.0' }));
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => cmd === 'git').map(([, args]) => args as string[]);
+    const before = gitCalls().length;
+    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(refusal(dir));
+    await expect(installedVersion(dir, 'impeccable')).rejects.toThrow(refusal(dir));
+    expect(() => resolveFromProject(dir, 'stylelint')).toThrow(refusal(dir));
+    const asked = gitCalls().slice(before);
+    expect(asked.filter((a) => a.includes('ls-files'))).toHaveLength(1);
+    expect(asked.flat().some((a) => a.includes('safe.directory'))).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+});

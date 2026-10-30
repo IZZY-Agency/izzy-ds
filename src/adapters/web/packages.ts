@@ -8,7 +8,7 @@
 // one), so a tool lookup refuses it before anything reads or loads it.
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { GitError, trackedUnderSync } from '../../check/git.js';
+import { GitError, GitOwnershipError, trackedUnderSync } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -53,6 +53,22 @@ export class PackageCommitted extends PackageReadRefused {
     super(file, 'has files committed to git under node_modules');
     this.name = 'PackageCommitted';
     this.package = name;
+  }
+}
+
+/**
+ * git refuses to read the repo (dubious ownership), so no tool can be checked against the index: every tool is refused
+ * with this one message, which says how to mark a checkout of one's own safe. Not a PackageReadRefused, so it reaches
+ * the run as itself: webToolVersions throws it, and the platform gets one compat error unit instead of one per tool.
+ */
+export class GitRefusedError extends Error {
+  readonly repo: string;
+  constructor(repo: string) {
+    super(
+      `git refuses to read this repository (it is owned by another user); izzy-ds needs git to check that no tool is committed under node_modules — if this checkout is yours, run: git config --global --add safe.directory ${repo}`,
+    );
+    this.name = 'GitRefusedError';
+    this.repo = repo;
   }
 }
 
@@ -118,19 +134,29 @@ export function projectBound(dir: string): PackageBound {
   };
 }
 
-// Each package's git verdict, once per package directory and repo for the life of the process (one run of the CLI):
-// null when nothing of it is tracked, else the refusal.
+// Each package's git verdict, once per package directory and repo per run: null when nothing of it is tracked, else
+// the refusal. And each repo git refused to read, asked once per run.
 const verdicts = new Map<string, PackageReadRefused | null>();
+const refusedRepos = new Map<string, GitRefusedError>();
+
+/** Forgets the git verdicts: a check run starts here (webToolVersions, the compat comparison that comes first). */
+export function resetPackageChecks(): void {
+  verdicts.clear();
+  refusedRepos.clear();
+}
 
 /**
  * Throws PackageCommitted when git tracks any file of the package at `pkgDir` in `repo`. Checked at the package
  * directory as git sees it (its parent's real path, itself unresolved, so a tracked link counts) and, when it is a link,
  * at its target when that lies under a node_modules in the repo (a package manager store such as pnpm's .pnpm). A
  * directory outside the repo (izzy-ds's own install) isn't repository content and isn't asked about. Outside a git work
- * tree there is nothing to check: a documented limitation. git failing in a work tree refuses the package (fail closed).
+ * tree there is nothing to check: a documented limitation. git failing in a work tree refuses the package (fail closed);
+ * git refusing the repo itself (dubious ownership) refuses every tool of that repo with one GitRefusedError.
  */
 function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
   const key = `${repo}\0${pkgDir}`;
+  const unreadable = refusedRepos.get(realOrNull(repo) ?? repo);
+  if (unreadable !== undefined) throw unreadable;
   let verdict = verdicts.get(key);
   if (verdict === undefined) {
     verdict = null;
@@ -146,6 +172,11 @@ function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo
         const tracked = trackedUnderSync(realRepo, [...roots]);
         if (tracked !== null && tracked.length > 0) verdict = new PackageCommitted(manifest, name);
       } catch (err) {
+        if (err instanceof GitOwnershipError) {
+          const refused = new GitRefusedError(err.repo);
+          refusedRepos.set(realRepo, refused);
+          throw refused;
+        }
         if (!(err instanceof GitError)) throw err;
         verdict = new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
       }
