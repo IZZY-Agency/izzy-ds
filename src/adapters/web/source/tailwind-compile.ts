@@ -22,6 +22,7 @@ import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } f
 import { cssIdentName } from './css-ident.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
+import { groupsOf } from './constrained.js';
 import { applyTokens } from './tailwind.js';
 import type { ClassSite } from './templates/index.js';
 import type { FeedKey, Feeds } from './value-check.js';
@@ -43,6 +44,7 @@ export interface TailwindBuild {
   facts: StyleFacts; // the candidates' rules: what each custom property feeds, closed over their aliases
   resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
+  offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -116,7 +118,7 @@ const STYLE = { conditionNames: ['style'], mainFields: ['style'], extensions: ['
  * is code: a package loads with `importFromProject` (the tool boundary and the module hook); a repo file outside
  * node_modules isn't run.
  */
-function loaders(p: WebProject, entry: string, keepInline: string | null, onInline: (site: InlineSource) => void, onUtility: () => void) {
+function loaders(p: WebProject, entry: string, keepInline: string | null, onInline: (site: InlineSource) => void, onUtility: () => void, dropResets = false) {
   const bound = projectBound(p.dir);
   const readRoots = (bound.readRoots ?? [p.root]).map(realOr).filter((r): r is string => r !== null);
   const repo = realOr(p.root) ?? p.root;
@@ -182,7 +184,8 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
     const file = await read(abs, shown);
     resolved.add(file.path);
     guardSources(file.content, shown, guard);
-    return { path: file.path, base: path.dirname(file.path), content: stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility) };
+    const content = stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility);
+    return { path: file.path, base: path.dirname(file.path), content: dropResets ? blankResets(content) : content };
   };
 
   const loadModule = async (id: string, base: string, hint: 'plugin' | 'config') => {
@@ -588,6 +591,137 @@ async function markWritten(split: Split, map: SourceMap, root: string, runStyles
   }
 }
 
+// ---- Tailwind's default scale (off-scale) ----
+
+/**
+ * A stylesheet with every theme namespace reset (`--<namespace>-*: initial`, `--*: initial`) in an `@theme` block
+ * blanked, line breaks kept: compiled so, the project's entry builds Tailwind's default scale under its own utilities,
+ * variants, plugins and prefix. The kit's `tailwind.css` stays imported (its token mapping changes nothing here); a reset
+ * the project wrote itself is blanked too, so a default it removed by hand is reported as well.
+ */
+export function blankResets(text: string): string {
+  if (!/@theme\b/i.test(text) || !/-\*\s*:/.test(text)) return text;
+  let root: Root;
+  try {
+    root = postcss.parse(text, { map: false });
+  } catch {
+    return text; // Tailwind reports it
+  }
+  let out = text;
+  root.walkAtRules((rule: AtRule) => {
+    if (cssIdentName(rule.name).toLowerCase() !== 'theme') return;
+    rule.walkDecls((d) => {
+      if (!/^--(?:[\w-]*-)?\*$/.test(d.prop)) return;
+      const start = d.source?.start?.offset;
+      const end = d.source?.end?.offset;
+      if (start === undefined || end === undefined) return;
+      let stop = end;
+      while (stop < out.length && /[ \t]/.test(out[stop]!)) stop++;
+      if (out[stop] === ';') stop++;
+      out = out.slice(0, start) + out.slice(start, stop).replace(/[^\n]/g, ' ') + out.slice(stop);
+    });
+  });
+  return out;
+}
+
+/** A class the project builds to nothing that Tailwind's default theme builds: what it sets there, and what to use instead. */
+export interface OffScale {
+  property: string; // the first constrained property Tailwind's default theme gives it (else its first property)
+  value: string; // that declaration's value, the default theme's variables resolved
+  root: string; // the shortest utility root of the class (`p` for `md:p-4`), for a message without suggestions
+  suggestions: { utility: string; themeVar: string }[]; // the kit's token utilities of the class's root, built by the project
+}
+
+// The theme namespaces the kit's tailwind.css maps registry tokens into (tailwindName), by the property they serve.
+const KIT_NAMESPACES = ['--color', '--spacing', '--radius', '--text', '--font', '--font-weight', '--tracking', '--leading', '--shadow', '--ease'];
+const BY_PROPERTY: Record<string, string[]> = {
+  'font-size': ['--text'], 'font-weight': ['--font-weight'], 'font-family': ['--font'], 'line-height': ['--leading'],
+  'letter-spacing': ['--tracking'], 'transition-timing-function': ['--ease'],
+};
+const BY_GROUP: Record<string, string[]> = { color: ['--color'], space: ['--spacing'], size: ['--spacing'], radius: ['--radius'], shadow: ['--shadow'] };
+function namespacesFor(property: string): string[] {
+  return BY_PROPERTY[property] ?? groupsOf(property).flatMap((g) => BY_GROUP[g] ?? []);
+}
+// The namespace a theme variable belongs to: the longest one it starts with (`--font-weight-bold` isn't `--font`'s).
+const namespaceOf = (themeVar: string) => KIT_NAMESPACES.filter((ns) => themeVar.startsWith(`${ns}-`)).sort((a, b) => b.length - a.length)[0];
+
+/** A class token's parts: its variants (`md:hover:`), important marks, a negative sign, and the utility (`p-4`). */
+export function classParts(token: string): { variants: string; important: { before: boolean; after: boolean }; negative: boolean; base: string } {
+  let depth = 0;
+  let cut = 0;
+  for (let i = 0; i < token.length; i++) {
+    const c = token[i];
+    if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') depth--;
+    else if (c === ':' && depth === 0) cut = i + 1;
+  }
+  let base = token.slice(cut);
+  const before = base.startsWith('!');
+  if (before) base = base.slice(1);
+  const after = base.endsWith('!');
+  if (after) base = base.slice(0, -1);
+  const negative = base.startsWith('-');
+  if (negative) base = base.slice(1);
+  return { variants: token.slice(0, cut), important: { before, after }, negative, base };
+}
+
+function resolveVars(value: string, theme: ReadonlyMap<string, string>): string {
+  let out = value;
+  for (let i = 0; i < 5 && /var\(/i.test(out); i++) {
+    const next = out.replace(/var\(\s*(--[\w-]+)\s*(?:,[^()]*)?\)/g, (m, name: string) => theme.get(name) ?? m);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * The off-scale classes of a build, each with its kit token utilities (those the project's compiler builds).
+ * `splitProject` builds more classes with the project's compiler and splits the output as the batch is split.
+ */
+function offScaleOf(
+  candidates: ReadonlySet<string>,
+  projectByClass: ReadonlyMap<string, readonly CompiledDecl[]>,
+  defaults: Split,
+  themeVars: readonly string[],
+  splitProject: (classes: string[]) => Split,
+): Map<string, OffScale> {
+  const found = new Map<string, OffScale>();
+  const tries = new Map<string, { utility: string; themeVar: string; root: string }[]>();
+  for (const token of candidates) {
+    const decls = defaults.byClass.get(token);
+    if (decls === undefined || projectByClass.has(token)) continue;
+    const main = decls.find((d) => !d.property.startsWith('--') && groupsOf(d.property).length > 0) ?? decls.find((d) => !d.property.startsWith('--')) ?? decls[0]!;
+    const parts = classParts(token);
+    const segments = parts.base.split('-');
+    const roots = segments.slice(0, -1).map((_, i) => segments.slice(0, segments.length - 1 - i).join('-')); // longest first
+    const namespaces = new Set(namespacesFor(main.property));
+    const vars = themeVars.filter((v) => namespaces.has(namespaceOf(v) ?? ''));
+    const list: { utility: string; themeVar: string; root: string }[] = [];
+    for (const root of roots) {
+      for (const themeVar of vars) {
+        const rest = themeVar.slice(namespaceOf(themeVar)!.length + 1);
+        const utility = `${parts.variants}${parts.important.before ? '!' : ''}${parts.negative ? '-' : ''}${root}-${rest}${parts.important.after ? '!' : ''}`;
+        list.push({ utility, themeVar, root });
+      }
+    }
+    tries.set(token, list);
+    found.set(token, { property: main.property, value: resolveVars(main.value, defaults.theme), root: segments[0]!, suggestions: [] });
+  }
+  const asked = [...new Set([...tries.values()].flat().map((t) => t.utility))];
+  if (asked.length > 0) {
+    const built = splitProject(asked).byClass;
+    for (const [token, list] of tries) {
+      // the longest root whose token utilities the project builds: `bg-red-500` gives `bg-…`, never `bg-red-…`
+      const roots = [...new Set(list.map((t) => t.root))];
+      const root = roots.find((r) => list.some((t) => t.root === r && built.has(t.utility)));
+      if (root === undefined) continue;
+      found.get(token)!.suggestions = list.filter((t) => t.root === root && built.has(t.utility)).map(({ utility, themeVar }) => ({ utility, themeVar }));
+    }
+  }
+  return found;
+}
+
 // ---- the build ----
 
 /**
@@ -632,11 +766,13 @@ async function compileOnce(
   onInline: (s: InlineSource) => void,
   onUtility: () => void,
   resolved?: Set<string>, // filled with the real path of every stylesheet the loader returned
+  dropResets = false, // every theme namespace reset blanked (blankResets): Tailwind's default scale
 ) {
-  const l = loaders(p, entry, keepInline, onInline, onUtility);
+  const l = loaders(p, entry, keepInline, onInline, onUtility, dropResets);
   try {
     const file = await l.entryText();
-    const text = stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility);
+    const stripped = stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility);
+    const text = dropResets ? blankResets(stripped) : stripped;
     return await compile(text, { base: path.dirname(file.path), from: file.path, loadStylesheet: l.loadStylesheet, loadModule: l.loadModule });
   } catch (err) {
     throw new TailwindCompileError(entry, firstLine(err));
@@ -666,6 +802,7 @@ export async function buildTailwind(
   runStylesheets: ReadonlySet<string>, // the run's stylesheets: the ones stylelint scans this run
   kitOutputs: ReadonlySet<string> = new Set(), // the kit's own CSS output, from the config's generators (webOutputPaths)
   registryNames: ReadonlySet<string> = new Set(), // registry tokens' own custom properties (and their generated aliases)
+  themeVars?: readonly string[], // the kit's Tailwind theme variables (themes.json): given, the default scale is checked too
 ): Promise<TailwindBuild> {
   const { compile, version } = await loadTailwind(p, entry);
   const inlineSources: InlineSource[] = [];
@@ -723,9 +860,31 @@ export async function buildTailwind(
     }
   }
 
+  // Tailwind's default scale: the same entry with every namespace reset blanked, built from the same candidates. A class
+  // it builds and the project's entry doesn't is off-scale; its suggestions are built by the project's compiler. Both
+  // builds are split as the batch is (each declaration placed by its own build's source map), so a class differs only
+  // by the theme. What they place as unscanned is the batch's already, and is left out.
+  let offScale = new Map<string, OffScale>();
+  if (themeVars !== undefined) {
+    let defaults: Awaited<ReturnType<Compile>>;
+    try {
+      defaults = await compileOnce(compile, p, entry, null, () => {}, () => {}, undefined, true);
+    } catch (err) {
+      throw new TailwindCompileError(entry, `with Tailwind's default theme: ${err instanceof TailwindCompileError ? err.message.slice(err.message.indexOf(': ') + 2) : firstLine(err)}`);
+    }
+    const defaultCss = apiCall(entry, version, () => defaults.build([]));
+    const defaultBaseline = baselineOf(defaultCss, placer(apiCall(entry, version, () => defaults.buildSourceMap())));
+    const defaultBatch = apiCall(entry, version, () => defaults.build([...set]));
+    const defaultParts = split(defaultBatch, defaultBaseline, set, placer(apiCall(entry, version, () => defaults.buildSourceMap())));
+    offScale = offScaleOf(set, parts.byClass, defaultParts, themeVars, (classes) => {
+      const built = apiCall(entry, version, () => compiler.build(classes));
+      return split(built, baseline, new Set([...set, ...classes]), placer(apiCall(entry, version, () => compiler.buildSourceMap())));
+    });
+  }
+
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -739,6 +898,7 @@ export interface BuildWire {
   facts: { feeds: [string, string[]][]; aliases: [string, Alias[]][]; variables: [string, string[]][]; functions: string[] };
   resolved: string[];
   unscanned: UnscannedDecl[];
+  offScale: [string, OffScale][];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -755,6 +915,7 @@ export function toWire(b: TailwindBuild): BuildWire {
     },
     resolved: [...b.resolved],
     unscanned: [...b.unscanned],
+    offScale: [...b.offScale],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -772,6 +933,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
     },
     resolved: w.resolved,
     unscanned: w.unscanned,
+    offScale: new Map(w.offScale),
   };
 }
 
@@ -844,6 +1006,7 @@ export interface TailwindRequest {
   runStylesheets: string[];
   kitOutputs?: string[]; // the kit's own CSS output, repo-relative (webOutputPaths, aliases.css)
   registryNames?: string[]; // registry tokens' own custom properties: the only definitions exempt there
+  themeVars?: string[]; // the kit's Tailwind theme variables: given, the default scale is checked too
 }
 export type TailwindReply =
   | { id: number; ok: true; build: BuildWire; heapUsed: number }
@@ -856,7 +1019,7 @@ export type TailwindReply =
 export async function childTailwind(p: WebProject, req: TailwindRequest): Promise<TailwindReply> {
   try {
     if (req.mode === 'resolve') return { id: req.id, ok: true, resolved: await resolveTailwind(p, req.entry) };
-    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []), new Set(req.registryNames ?? []));
+    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []), new Set(req.registryNames ?? []), req.themeVars);
     return { id: req.id, ok: true, build: toWire(build), heapUsed: process.memoryUsage().heapUsed };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -914,10 +1077,18 @@ export function tailwindSession(p: WebProject, seconds: number) {
       entry: string,
       candidates: readonly string[],
       runStylesheets: ReadonlySet<string>,
-      kit: { outputs: ReadonlySet<string>; registryNames: ReadonlySet<string> } = { outputs: new Set(), registryNames: new Set() },
+      // the kit's CSS output and token names; with its Tailwind theme variables, the default scale is checked too
+      kit: { outputs: ReadonlySet<string>; registryNames: ReadonlySet<string>; themeVars?: readonly string[] } = { outputs: new Set(), registryNames: new Set() },
     ): Promise<TailwindBuild> {
       const reply = await runner.send(
-        { entry, candidates: [...candidates], runStylesheets: [...runStylesheets], kitOutputs: [...kit.outputs], registryNames: [...kit.registryNames] },
+        {
+          entry,
+          candidates: [...candidates],
+          runStylesheets: [...runStylesheets],
+          kitOutputs: [...kit.outputs],
+          registryNames: [...kit.registryNames],
+          ...(kit.themeVars === undefined ? {} : { themeVars: [...kit.themeVars] }),
+        },
         entry,
       );
       if (!reply.ok) return failed(entry, reply);

@@ -22,7 +22,15 @@
   --color-surface-default: var(--fx-color-surface-default);
   --color-text-default: var(--fx-color-text-default);
   --color-text-on-action: var(--fx-color-text-on-action);
+  --font-weight-bold: var(--fx-font-weight-bold);
+  --font-weight-medium: var(--fx-font-weight-medium);
+  --tracking-caps: var(--fx-letter-spacing-caps);
+  --tracking-label: var(--fx-letter-spacing-label);
+  --leading-body: var(--fx-line-height-body);
+  --leading-heading: var(--fx-line-height-heading);
   --radius-control: var(--fx-radius-control);
   --shadow-raised: var(--fx-shadow-raised);
   --spacing-inline-md: var(--fx-space-inline-md);
+  --spacing-stack-lg: var(--fx-space-stack-lg);
+  --spacing-stack-sm: var(--fx-space-stack-sm);
 }

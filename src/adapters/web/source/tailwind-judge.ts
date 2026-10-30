@@ -16,13 +16,16 @@ import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf,
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
+import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type OffScale, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
+import { readTailwindMap, webDistDir } from '../tokens/output.js';
+import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
+export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
@@ -227,6 +230,60 @@ export function judgeClasses(
   return findings;
 }
 
+// ---- Tailwind's default scale ----
+
+// A length in px (rem and em at 16px) or a plain number, from a value written as one or as `calc(<a> * <b>)`.
+function measure(value: string): { n: number; unit: 'px' | '' } | null {
+  const text = value.replace(/\s+/g, ' ').trim();
+  const m = /^(-?(?:\d+\.?\d*|\.\d+))(px|rem|em)?$/i.exec(text);
+  if (m !== null) return { n: Number(m[1]) * (m[2] !== undefined && m[2].toLowerCase() !== 'px' ? 16 : 1), unit: m[2] === undefined ? '' : 'px' };
+  const c = /^calc\((.+?)\s*\*\s*(.+)\)$/i.exec(text);
+  if (c === null) return null;
+  const a = measure(c[1]!);
+  const b = measure(c[2]!);
+  if (a === null || b === null || (a.unit !== '' && b.unit !== '')) return null;
+  return { n: a.n * b.n, unit: a.unit || b.unit };
+}
+
+/**
+ * The finding for a class that only Tailwind's default theme builds: its kit token utilities, nearest value first (code
+ * point order where the values can't be compared), up to five.
+ */
+function offScaleFinding(site: ClassSite, off: OffScale, tokenValue: (themeVar: string) => string | undefined): Finding {
+  const target = measure(off.value);
+  const distance = (themeVar: string) => {
+    const v = tokenValue(themeVar);
+    const m = v === undefined ? null : measure(v);
+    return target === null || m === null || m.unit !== target.unit ? Number.POSITIVE_INFINITY : Math.abs(m.n - target.n);
+  };
+  const ranked = off.suggestions
+    .map((s) => ({ ...s, d: distance(s.themeVar) }))
+    .sort((a, b) => a.d - b.d || byCodePoint(a.utility, b.utility))
+    .slice(0, 5)
+    .map((s) => s.utility);
+  const head = `"${site.token}" is Tailwind's default scale, not a design token; `;
+  const advice = ranked.length > 0
+    ? `use ${ranked.join(', ')}`
+    : `no token utility of the registry fits ${off.root}-*: add a ${off.property} token, or use an arbitrary value with a registry variable`;
+  return { rule: OFF_SCALE_RULE, scope: 'web', stage: 'source', message: `${head}${advice} (at column ${site.column})`, file: site.file, line: site.line, symbol: site.symbol, snippet: site.token };
+}
+
+/** Each registry custom property's value in the default permutation (the first `:root` block of tokens.css). */
+async function defaultTokenValues(ctx: AdapterContext<WebOptions>): Promise<Map<string, string>> {
+  const values = new Map<string, string>();
+  try {
+    const css = await readTextSafe(ctx.root, `${webDistDir(ctx.config)}/tokens.css`);
+    const root = postcss.parse(css, { map: false });
+    const first = root.nodes.find((n): n is postcss.Rule => n.type === 'rule' && n.selector.trim() === ':root');
+    first?.walkDecls((d) => {
+      if (d.prop.startsWith('--')) values.set(d.prop, d.value);
+    });
+  } catch {
+    // no tokens.css: the suggestions keep code-point order
+  }
+  return values;
+}
+
 // ---- units ----
 
 /** The pieces of a source run the Tailwind units share with it (run-source.ts); computed here when absent. */
@@ -247,6 +304,7 @@ export interface PreparedTailwind {
   added: string[]; // the stylesheets the loader resolved that the source set lacked: the run adds them (re-review 1)
   sitesOf: Map<string, ClassSite[]>;
   markersOf: Map<string, Suppression[]>;
+  tokenValue?: (themeVar: string) => string | undefined; // a kit theme variable's token value (off-scale suggestions)
 }
 
 /**
@@ -272,9 +330,12 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     const outputs = new Set([...generated.files, ...generated.tokenDefinitions]);
     // only a custom property is ever a token definition, whatever a registry alias says (round 6 row 1)
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]).filter((n) => n.startsWith('--')));
+    // the kit's Tailwind theme variables: the default scale is checked against them, a token's value orders them
+    const { themeVars, tokenValue } = await kitThemeOf(ctx);
     return {
-      ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames }))),
+      ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars }))),
       added,
+      tokenValue,
     };
   } catch (err) {
     if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
@@ -328,6 +389,22 @@ async function prepareSites(
 }
 
 /**
+ * The kit's Tailwind theme variables (themes.json), which the default-scale check builds its suggestions from, and each
+ * one's token value in the default permutation, which orders them.
+ */
+async function kitThemeOf(ctx: AdapterContext<WebOptions>): Promise<{ themeVars: string[]; tokenValue: (themeVar: string) => string | undefined }> {
+  const kitMap = await readTailwindMap(ctx.root, ctx.config);
+  const byToken = new Map(ctx.registry.tokens.map((t) => [t.name, t.names.web]));
+  const values = await defaultTokenValues(ctx);
+  const tokenValue = (themeVar: string) => {
+    const token = kitMap[themeVar];
+    const web = token === undefined ? undefined : byToken.get(token);
+    return web === undefined ? undefined : values.get(web);
+  };
+  return { themeVars: Object.keys(kitMap), tokenValue };
+}
+
+/**
  * The Tailwind units of a run: each file in scope with a class site gets `web:source:tailwind:<file>`. `scope` carries
  * the run's feeds, the build's merged in; `reported` is what the run's other checks reported, which a compiled
  * violation at the same site and text never repeats.
@@ -345,7 +422,7 @@ export async function tailwindUnitsOf(
   for (const [file, list] of [...prepared.sitesOf].sort((a, b) => byCodePoint(a[0], b[0]))) {
     if (!inScope.has(file)) continue;
     const id = `web:source:tailwind:${file}`;
-    const unknown = list.find((s) => s.apply === true && !build.byClass.has(s.token));
+    const unknown = list.find((s) => s.apply === true && !build.byClass.has(s.token) && !build.offScale.has(s.token));
     if (unknown !== undefined) {
       units.push(unit(id, 'error', [], `Tailwind class "${unknown.token}" in @apply (line ${unknown.line}) has no rule in ${build.entry}'s build, so izzy-ds can't judge it`));
       continue;
@@ -356,7 +433,13 @@ export async function tailwindUnitsOf(
     } catch {
       // as the template unit: no locals
     }
-    const findings = judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported);
+    const findings = [
+      ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported),
+      ...list.flatMap((site) => {
+        const off = build.offScale.get(site.token);
+        return off === undefined ? [] : [offScaleFinding(site, off, prepared.tokenValue ?? (() => undefined))];
+      }),
+    ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
     units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
   }
