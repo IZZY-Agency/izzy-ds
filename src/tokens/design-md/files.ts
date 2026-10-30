@@ -83,6 +83,36 @@ export function spliceFrontmatter(existing: string | null, frontmatter: string):
 
 const FRONTMATTER_KEYS = ['version', 'name', 'description', 'colors', 'typography', 'rounded', 'spacing', 'components'];
 
+/**
+ * Whether `text` is a design-system DESIGN.md as the kit writes one: it opens (after an optional BOM) with a `---` block,
+ * closed by the next line of exactly `---` as spliceFrontmatter reads it, that parses as a YAML mapping holding the
+ * keys renderFrontmatter always writes, a string `version` and a string `name`. An architecture doc that happens to be
+ * called DESIGN.md has no such block.
+ */
+export function isDesignMdDocument(text: string): boolean {
+  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const open = /^---(?:\r\n|\n)/.exec(body);
+  if (open === null) return false;
+  for (let pos = open[0].length; pos <= body.length; ) {
+    const nl = body.indexOf('\n', pos);
+    const end = nl === -1 ? body.length : nl;
+    if (body.slice(pos, end).replace(/\r$/, '') === '---') {
+      let value: unknown;
+      try {
+        value = parse(body.slice(open[0].length, pos));
+      } catch {
+        return false;
+      }
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+      const { version, name } = value as Record<string, unknown>;
+      return typeof version === 'string' && typeof name === 'string';
+    }
+    if (nl === -1) return false;
+    pos = nl + 1;
+  }
+  return false;
+}
+
 /** Throws unless `span` is empty or YAML mapping with a DESIGN.md key: the kit never replaces prose. */
 function assertFrontmatter(span: string): void {
   if (span === '') return;

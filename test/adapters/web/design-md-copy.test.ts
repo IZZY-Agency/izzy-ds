@@ -64,21 +64,33 @@ describe('a DESIGN.md impeccable would load in place of the generated one', () =
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);
 
-  // Any DESIGN.md in the git work tree counts (tracked, or untracked and not ignored), outside node_modules, whether
-  // or not impeccable's lookup reaches it today.
-  it('reports one anywhere in the work tree, but not an ignored one or one under node_modules', async () => {
+  // Off impeccable's lookup path, a DESIGN.md in the git work tree (tracked, or untracked and not ignored, outside
+  // node_modules) is judged only when it is a design-system document: kit-format DESIGN.md frontmatter. Many repos keep
+  // an architecture doc under that name.
+  it('judges a DESIGN.md off the lookup path only when it has the kit\'s DESIGN.md frontmatter', async () => {
+    const stale = readFileSync(path.join(root, 'src/DESIGN.md'), 'utf8'); // the stale kit-format copy of the test above
     rmSync(path.join(root, 'src/DESIGN.md'));
     const write = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
       writeFileSync(path.join(root, rel), text);
     };
-    write('notes/old/DESIGN.md', '# An old design system: test input\n');
+    write('docs/DESIGN.md', '# Architecture\n\nHow the services talk to each other: test input.\n');
     write('.gitignore', 'ignored/\n');
-    write('ignored/DESIGN.md', '# Ignored: test input\n');
-    write('vendor/node_modules/pkg/DESIGN.md', '# A dependency: test input\n');
+    write('ignored/DESIGN.md', stale);
+    write('vendor/node_modules/pkg/DESIGN.md', stale);
+    const designMdUnits = async () =>
+      (await check()).results.filter((r) => r.unit.startsWith('web:source:design-md')).map((r) => [r.unit, r.outcome]);
+    expect(await designMdUnits()).toEqual([]);
+    write('docs/DESIGN.md', stale);
+    expect(await designMdUnits()).toEqual([['web:source:design-md:docs/DESIGN.md', 'fail']]);
+  }, 120_000);
+
+  it('judges any DESIGN.md on the lookup path that differs from the home\'s, frontmatter or not', async () => {
+    rmSync(path.join(root, 'docs/DESIGN.md'));
+    writeFileSync(path.join(root, 'src/DESIGN.md'), '# Notes on the styles: test input\n');
     const report = await check();
     expect(report.results.filter((r) => r.unit.startsWith('web:source:design-md')).map((r) => [r.unit, r.outcome])).toEqual([
-      ['web:source:design-md:notes/old/DESIGN.md', 'fail'],
+      ['web:source:design-md:src/DESIGN.md', 'fail'],
     ]);
   }, 120_000);
 });
