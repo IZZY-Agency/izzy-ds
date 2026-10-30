@@ -81,7 +81,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 Task numbers are stable, because other plans and the runbook cite them; the lines below give the order. Every task starts only after every task it consumes from.
 
 - **Before Task 1:** Plan 2 Task 4 must have merged, for `test/support/` and `CommandIO`.
-- **Stream A, the engine:** Task 1 → 2 → 3. Task 2 creates `src/lifecycle/package.ts` (`kitVersion`, `cliCommand`) and exports `IZZY_HOOK_MARKER` and `isIzzyHookEntry` from `plan/ownership.ts`, so no later task is needed to type-check it. Task 3 adds the plan-time `assertRunAllowed` call to `finalizePlan`.
+- **Stream A, the engine:** Task 1 → 2 → 3. Task 2 creates `src/lifecycle/package.ts` (`kitVersion`, `cliCommand`) and exports `IZZY_HOOK_MARKER` and `isKitHookHandler` from `plan/ownership.ts`, so no later task is needed to type-check it. Task 3 adds the plan-time `assertRunAllowed` call to `finalizePlan`.
 - **Stream B, wiring pieces:** Task 5 after Task 2. Task 7 after Task 1 and Plan 2 Tasks 1–2. Tasks 4 and 6 after Task 3: both use `PM_COMMANDS`, and Task 6 also adds the workflow gate to `finalizePlan`.
 - **Stream C, home:** Task 8 after Task 2 (`kitVersion`), Plan 1 Tasks 3 and 9 and Plan 2 Task 2. Then Task 9, after Tasks 3, 7 and 8.
 - **Stream D, adoption data:** Task 10 after Task 1 (its test helpers). Task 11 after Tasks 1 and 10 (`prettyJson`, `PlanError`, `ScanResult`) and Plan 1 Tasks 1, 2, 3, 6, 11 and 12.
@@ -128,7 +128,7 @@ export type AgentId = 'claude-code' | 'codex' | 'cursor';
 export type Reversal =
   | { kind: 'json-unset'; pointer: string[]; value: unknown }   // remove the key at pointer if it still deep-equals value
   | { kind: 'json-hook-strip'; marker: string; created?: string[][] };
-      // remove the hook entries Task 2's isIzzyHookEntry matches (applied by Task 16). created: the JSON pointers of the containers
+      // remove the hook handlers Task 2's isKitHookHandler matches (applied by Task 16). created: the JSON pointers of the containers
       // the merge added (['hooks'], ['hooks', '<event>']); the strip removes a container it empties only when listed there, so a
       // team's own empty `hooks` or event list stays byte for byte. Absent (an older journal): every emptied container goes
 export type ApplyStep =
@@ -322,15 +322,17 @@ export interface Ownership {
 export async function loadOwnership(root: string, configText?: string, agentLinks?: AgentLinks): Promise<Ownership>;
   // configText: the virtual config, when the plan creates or changes it; agentLinks: readAgentLinks(root), read here when not given
 export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
-export async function readAgentLinks(root: string): Promise<AgentLinks>;
+export async function readAgentLinks(root: string, budget?: { links?: number; entries?: number }): Promise<AgentLinks>;
   // every watched folder or file on disk (isWatchedPath: agent configuration by name at any depth, AGENTS.md anywhere, and the
   // protected roots such as .github, .vscode, Jenkinsfile and docs/CODEOWNERS; not under .git or node_modules) and every symlink
   // inside a watched folder, with the repo path its realpath resolves to ('' for the root). A path that is one of those real
   // paths, or lies under one (folded segments), is that watched path too: with .claude -> tools/claude,
   // tools/claude/settings.json is the hook host. Links leaving the repo, dangling or looping, and folders the user can't read
-  // are skipped; links into .git or node_modules are recorded, not followed. Past 10,000 links, or 64 walks into one real
-  // folder, PlanError('invalid', 'too many agent-config links (> …); remove the symlink loops under <dir>'). Read once per
-  // finalizePlan / assertPlanAllowed call
+  // are skipped. Below a watched path every link is followed, into .git and node_modules too (steps there are still state;
+  // this is discovery), and each real folder's links are listed once and reused under every alias that reaches it (unless a
+  // loop cut that walk short). Past budget.links links (10,000) or budget.entries directory entries read below watched
+  // paths (200,000): PlanError('invalid', 'too many agent-config links (> …); remove the symlink loops under <dir>'). Read
+  // once per finalizePlan / assertPlanAllowed call
 export class OwnershipError extends Error {
   readonly path: string; readonly command: LifecycleCommand; readonly rule: string;
   constructor(path: string, command: LifecycleCommand, rule: string, message: string);
@@ -350,7 +352,19 @@ export function applyReversal(text: string, r: Reversal): string | null;
   // containers listed there, and a container it keeps gets its own inside back (a sole child is cut with only the space before
   // it). Task 16 imports it to plan reversals
 export const CONSUMER_ROOT_COPIES: readonly string[];   // ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json']
-export function isStrictSubtraction(before: string, after: string, path?: string): boolean;
+export const KIT_CREATE_GLOBS: readonly string[];
+  // every path a plan task creates as a kit file, each commented with its task: the skill copies (Task 5), .github/workflows/
+  // izzy-ds.yml (Task 6), .izzy-ds/templates/specs/{component,pattern}.md (Task 12), Plan 4's runner files .izzy-ds/web/
+  // {playwright.config.mjs,rendered.spec.mjs} (Task 12) and its {packageDir}/ editor configs, Storybook decorator and states
+  // route files plus izzy-ds-web.yml (Task 15), Plan 5's .izzy-ds/ios/IzzyDSTestKit/**, tools/Package.swift, swiftlint.yml and
+  // izzy-ds-ios.yml (Task 10), Plan 6's .izzy-ds/android/** and izzy-ds-android.yml (Task 11). `{packageDir}/` is
+  // config.packageDir. Exact case, brackets literal. Tasks 19 and 20 ship files in the izzy-ds package, not into a repo
+export const PROTECTED_KIT_BLOCKS: readonly { path: string; marker: string }[];
+  // the kit's own blocks on protected files: .github/CODEOWNERS, CODEOWNERS and docs/CODEOWNERS with 'izzy-ds' (Task 7's
+  // CODEOWNERS_MARKER), AGENTS.md with 'izzy-ds' (Task 5's AGENTS_MARKER), CLAUDE.md with 'izzy-ds-agents' (Task 5's
+  // CLAUDE_IMPORT_MARKER), root, exact case. Tasks 5 and 7 test that their markers match
+export function protectedKindVia(p: string, links: AgentLinks): ProtectedKind | null;   // protectedKind by name or through a link
+export function isStrictSubtraction(before: string, after: string, path?: string): boolean;   // lines only with a path that isLineKind
   // going from after back to before only removes content. Both JSON: every member of before is in after as written there, in the
   // same relative order at every depth (array elements as an ordered subsequence), numbers by their source lexeme. Neither read
   // as JSON even by a lenient reader (lenientJsonText) and neither JSON-like by shape (path ends in .json, .jsonc or .json5, or
@@ -414,15 +428,20 @@ export function protectedKind(p: string): ProtectedKind | null;
   // (https://code.visualstudio.com/docs/agent-customization: hooks, MCP servers, custom instructions, prompt files, custom
   // agents, agent skills): .github/hooks/**, .github/agents/**, .github/prompts/**, .github/instructions/**, .github/skills/**,
   // .github/copilot-instructions.md, .vscode/mcp.json, .vscode/settings.json (its chat.hookFilesLocations, chat.useHooks and
-  // other chat.* locations), CLAUDE.md and AGENTS.md at any depth. 'automation': .github/workflows/**, .github/actions/**,
+  // other chat.* locations); AGENTS.md, CLAUDE.md and CLAUDE.local.md at any depth (Claude Code's memory docs load nested
+  // CLAUDE.md and CLAUDE.local.md); *.code-workspace at any depth (workspace settings). 'automation': .github/workflows/**, .github/actions/**,
   // .gitlab-ci.yml, .gitlab/**, .circleci/**, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile, .buildkite/**,
   // .husky/**, lefthook.yml, .lefthook.yml, .pre-commit-config.yaml, and the review policy CODEOWNERS, .github/CODEOWNERS and
   // docs/CODEOWNERS. Letter case ignored
-export function isWatchedPath(p: string): boolean;   // agent configuration by name, AGENTS.md anywhere, or a protected root: readAgentLinks records its links
+export function isWatchedPath(p: string): boolean;   // agent configuration by name, AGENTS.md / CLAUDE.md / CLAUDE.local.md / *.code-workspace anywhere, or a protected root: readAgentLinks records its links
+export function isLineKind(p: string): boolean;
+  // a file the kit edits by lines, so a reversal there may compare lines: .toml, .yml/.yaml, .md, .gitignore, CODEOWNERS,
+  // .properties, .gradle/.kts, .swift, .txt, plus Xcode's project.pbxproj (Plan 5 Task 10), AndroidManifest.xml (Plan 6
+  // Task 11) and astro.config.* (Plan 4 Task 15). Every other file must be JSON as written on both sides
 export const IZZY_HOOK_MARKER = 'node_modules/izzy-ds/dist/cli/index.js';   // a substring of every packageDir's hook entry path (Task 5)
-export function isIzzyHookEntry(entry: unknown): boolean;
+export function isIzzyHookEntry(entry: unknown): boolean;   // a loose test kept for Task 2's own tests; no task gates on it
   // true for a hook entry whose `command`, any `args` element or `commandWindows` contains IZZY_HOOK_MARKER.
-  // Detection only: Task 21's plugin self-skip and Task 22's hooks area use it. What json-hook-strip removes is isKitHookHandler
+  // Nothing decides on it: json-hook-strip, the update rule, Task 5's merge, Task 21's plugin self-skip and Task 22's hooks area use isKitHookHandler
 export function isKitHookHandler(entry: unknown): boolean;
   // a handler in exactly the shape Task 5 writes, for packageDir prefix P ('' or '<packageDir>/'), and no other key:
   // Claude Code { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/<P>node_modules/izzy-ds/dist/cli/index.js',
@@ -437,6 +456,9 @@ export const SCHEMA_BEARING: readonly string[];         // ['.izzy-ds/config.jso
 
 // finalize.ts
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
+// types.ts (Task 1's file): PlanDraft gains kitBlocks?: Record<blockKey, string>, the block text the kit writes there now,
+// regenerated by the planner (Task 16: agentsBlock(pkgRoot), '@AGENTS.md', codeownersSteps' block for the current config).
+// Not part of the plan
 ```
 
 - **Classification** (spec §9.3). Paths are checked in this order. Letter case is ignored only where a match tightens (state, build-only, the role files, generated), because the default macOS and Windows file systems ignore it; the kit class grants writes, so it needs an exact-case match. A `<literal>/**` or `**/<literal>/**` glob covers the whole folder, dot entries included, and the folder's own path (Plan 0's `expandRepoGlobs` reads a folder exclude the same way; `matchesGlob`'s `**` skips dot entries). Exact-case matches don't use `matchesGlob`, which on macOS ignores case in wildcard segments:
@@ -445,8 +467,8 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
      - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are `generated`. They are the home's root copies, and only `sync` writes them.
      - In home or both, `DESIGN.md` and `.impeccable/design.json` are `build-only`. Only `izzy-ds build` writes them (Plan 1), because they mix generated parts with the project-owned DESIGN.md prose and the impeccable-owned sidecar `components` and `narrative`.
   3. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`. With a home or both config already on disk, a broken registry is a plan error naming `<cliCommand> build`. When only the plan creates that config, a registry that isn't izzy-ds's is ignored for classing, and `finalizePlan` reports the conflict `dist/registry.json is in the way and isn't izzy-ds's`, whatever the step order.
-  4. `kit`: `.izzy-ds/ios/**`, `.izzy-ds/android/**`, `**/.izzy-ds/web/**` (Plan 4's kit dir, under `config.packageDir`), `.izzy-ds/templates/**`, `.github/workflows/izzy-ds*.yml`, `.claude/skills/izzy-ds/**`, `.agents/skills/izzy-ds/**` and `.cursor/skills/izzy-ds/**`. These come after generated, so `dist/.izzy-ds/web/x` is generated.
-  5. `kit`: every exact `manifest.files` key, after the generated class so the manifest never overrides it, and never a protected project file: `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. Nor agent configuration (`isAgentConfigPath`, by name or through `AgentLinks`) outside `KIT_SKILL_DIRS`: a planted manifest entry for `.claude/settings.local.json`, `.cursor/hooks.json` or `.mcp.json` would let `update` delete a local `disableAllHooks` or deny rule, so such a path stays `project` and an `update` delete there is refused with `project-delete`. `loadManifest` refuses keys at state paths.
+  4. `kit`: `KIT_CREATE_GLOBS` (round 7, derived from the plan text: every path a task creates as a kit file, exact case). These come after generated, so a packageDir kit file under `dist/` is generated. A kit-looking path no task creates (`.izzy-ds/web/screenshots/**`, `.izzy-ds/reviews/**`, `.github/workflows/izzy-ds-deploy.yml`) isn't kit.
+  5. `kit`: a `manifest.files` key counts only when it is in `KIT_CREATE_GLOBS` (round 7, M-6): it matters only for a step's spelled path whose real path lies elsewhere (a symlinked skill folder). It comes after the generated class so the manifest never overrides it, and never applies when the path, the key or any name either has through a link is a protected file: a protected project file `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. Nor agent configuration (`isAgentConfigPath`, by name or through `AgentLinks`) outside `KIT_SKILL_DIRS`: a planted manifest entry for `.claude/settings.local.json`, `.cursor/hooks.json` or `.mcp.json` would let `update` delete a local `disableAllHooks` or deny rule, so such a path stays `project` and an `update` delete there is refused with `project-delete`. Nor a `protectedKind` file outside `KIT_CREATE_GLOBS` (round 7, I-2: a workflow, `.vscode/settings.json`, a nested `AGENTS.md`, …), so the only protected paths that can be kit are the kit's exact workflow files and skill folders. Any other manifest key is ignored and the path stays `project`, so a planted manifest naming `src/app.tsx` gets `project-delete` under `update`. `loadManifest` refuses keys at state paths.
   6. `project`: everything else.
   - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isKitAuthoredPath` or `isProjectEditPath`.
   - `assertPlanAllowed` checks each step's spelled path and its real path through any symlinked directory, and both must permit the step. So with `docs-cache -> .git`, a step on `docs-cache/HEAD` is a `state` step and is refused.
@@ -460,7 +482,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 | `create` on a project path | `init`, `adopt` |
 | `create` on a generated path | `init`, `adopt`; `sync` only under `.izzy-ds/home/` and for a consumer's three root copies |
 | `create` on a kit path | `init`, `adopt`, `update` |
-| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches (equal once those are stripped, with every emptied container removed or with only the containers `after` adds removed, so a group merged into the team's own empty event list counts). `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction). On a `HOOK_HOSTS` file the result must also be the json-hook-strip of `before` (rule `remove-hook-host`, below) |
+| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in handlers `isKitHookHandler` matches (equal once those are stripped, with every emptied container removed or with only the containers `after` adds removed, so a group merged into the team's own empty event list counts), and every handler `after` adds sits where Task 5 puts it: in `hooks.PostToolUse`, in a group of its own (keys `matcher` and `hooks` only) with the host's exact matcher (`Edit|Write` in `.claude/settings.json`, `apply_patch|Edit|Write` in `.codex/hooks.json`), the host's handler kind, and the configured packageDir's prefix (round 7, M-3). `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction). On a `HOOK_HOSTS` file the result must also be the json-hook-strip of `before` (rule `remove-hook-host`, below) |
 | `set-platform-config` | `init`, `adopt` |
 | `managed-block` (only when the host classifies as `project`, rule `managed-block-class`) | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
 | `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16); a `HOOK_HOSTS` file only when the json-hook-strip of its content leaves `{}` |
@@ -473,11 +495,11 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   - A `create` is left to the table, which refuses every `remove` create.
 - **`remove` on other protected files** (round 6). Two groups of files sit outside the agent folders, and deleting a line in either can still switch something on: an `if: false` in a team workflow, a CODEOWNERS line, an instruction or hook in a VS Code agent file. `protectedKind` names them: the VS Code / Copilot agent files (`agent`) and CI, automation and review-policy config (`automation`). They are matched by spelled and real path, and through `AgentLinks`. A `remove` step there is allowed only as:
   1. a `delete` of a `kit` file whose digest is `manifest.files[spelled].digest` (Task 6's workflow);
-  2. an emptied managed block, the table's own `remove` rule (Task 7's CODEOWNERS block, the AGENTS.md and CLAUDE.md blocks). Every managed block is delimited by `izzy-ds:begin/end <marker>` lines, so it is the kit's;
+  2. an emptied managed block, only for the kit's own (path, marker) pairs, `PROTECTED_KIT_BLOCKS` (round 7, I-3: planted marker lines can wrap team text). `finalizePlan` empties one only while its content equals what the kit writes there now, `draft.kitBlocks[blockKey]`, regenerated by the planner from Task 5's `agentsBlock()`, the CLAUDE.md import line and Task 7's `codeownersSteps`, never the manifest's digest. Another pair is the conflict `isn't izzy-ds's own block; kept`, and other content, or no regenerated text, is `edited by hand`. `assertAllowed` refuses another pair with the rule below; a host that isn't a project file keeps the table's `managed-block-class`;
   3. a `delete` of a file a journal entry lists in `created` whose content is empty apart from whitespace: the host whose block step 2 emptied. `assertPlanAllowed` supplies that content, from the disk or from what an earlier step leaves (it applies a managed block with `upsertBlock`), and `assertAllowed` alone refuses the delete.
   - Anything else is refused: with `remove-hook-host` for an agent file, and with the new rule `remove-protected` for automation and review policy. A create, and a delete the table refuses anyway (not journal-created), keep the table's rule. `update` keeps its own rules for these paths.
-- **Threat model and the accepted residual.** The journal and manifest are repo content, so a commit can plant them. The rules above keep a planted journal or manifest from adding content, deleting protected files or switching on an agent hook or automation: every protected path is matched by name, real path and link, and `remove` there only undoes what the kit provably wrote. For files outside every protected set, a planted journal can still delete content the kit never added. Each such deletion is a removed line in the plan diff, and Task 16's `remove` prints that diff and needs explicit confirmation before it applies.
-- **Strict subtraction is read as written** (`readJsonSource`). Members keep their relative order at every depth, since condition order in `exports` decides which file Node loads. Numbers compare by their source lexeme, so `1` isn't `1.0` and `null` isn't `1e400`. A duplicate key on either side is never a subtraction (JSON.parse keeps the last copy, other parsers the first), and neither is a pair where only one side is JSON: a commented `settings.json` can become valid JSON with a top-level `hooks` purely by losing lines. Lines are compared only when neither side reads as JSON to a lenient reader either (`lenientJsonText`: a leading BOM, comments and trailing commas dropped). A JSONC `tsconfig.json` or `.vscode/tasks.json` that keeps its `// parked` comment, or a BOM-prefixed `package.json` that npm reads, could otherwise move a member to the top level by losing lines. izzy-ds never writes commented or BOM-prefixed JSON, so its own edits are unaffected. Round 6 makes this decision by shape too, because readers such as TypeScript and jsonc-parser accept more whitespace (U+00A0, a mid-file U+FEFF, VT, FF, U+2028, U+3000) than any normaliser keeps up with. A side is JSON-like when the path ends in `.json`, `.jsonc` or `.json5`, or when its text opens with `{` after a BOM, Unicode whitespace and comments. If either side is JSON-like, both must pass `readJsonSource`; otherwise the step is refused with `remove-adds-content`. `[` isn't in the rule, so `gradle/libs.versions.toml` still compares by lines. The journal rule checks every name the file has, spelled and real.
+- **Threat model and the accepted residual.** The journal and manifest are repo content, so a commit can plant them. The principle (round 7) is derive, don't trust: on a protected path the kit acts only on what it can regenerate itself. So a planted journal or manifest can't add content, delete a protected file or switch on an agent hook or automation: every protected path is matched by name, real path and link; `remove` there deletes only kit files at their manifest digest and empty hosts it created, and empties only the kit's own blocks holding the kit's regenerated text; and a manifest makes nothing kit outside `KIT_CREATE_GLOBS`, so it can't reach an unprotected project file either. What remains: for files outside every protected set, a planted journal can still make `remove` delete content the kit never added. A planted manifest can't, since its keys count only inside `KIT_CREATE_GLOBS`. Each such deletion is a removed line in the plan diff, and Task 16's `remove` shows that diff and needs explicit confirmation before it applies.
+- **Strict subtraction is read as written** (`readJsonSource`). Members keep their relative order at every depth, since condition order in `exports` decides which file Node loads. Numbers compare by their source lexeme, so `1` isn't `1.0` and `null` isn't `1e400`. A duplicate key on either side is never a subtraction (JSON.parse keeps the last copy, other parsers the first), and neither is a pair where only one side is JSON: a commented `settings.json` can become valid JSON with a top-level `hooks` purely by losing lines. Lines are compared only when neither side reads as JSON to a lenient reader either (`lenientJsonText`: a leading BOM, comments and trailing commas dropped). A JSONC `tsconfig.json` or `.vscode/tasks.json` that keeps its `// parked` comment, or a BOM-prefixed `package.json` that npm reads, could otherwise move a member to the top level by losing lines. izzy-ds never writes commented or BOM-prefixed JSON, so its own edits are unaffected. Round 6 makes this decision by shape too, because readers such as TypeScript and jsonc-parser accept more whitespace (U+00A0, a mid-file U+FEFF, VT, FF, U+2028, U+3000) than any normaliser keeps up with. A side is JSON-like when the path ends in `.json`, `.jsonc` or `.json5`, or when its text opens with `{` after a BOM, Unicode whitespace and comments. If either side is JSON-like, both must pass `readJsonSource`; otherwise the step is refused with `remove-adds-content`. `[` isn't in the rule, so `gradle/libs.versions.toml` still compares by lines. The journal rule checks every name the file has, spelled and real. Round 7 (M-1) closes the shape rule's gaps (a leading U+200B, U+0085, U+180E or any other character): lines are compared only for the kinds the kit itself edits by lines (`isLineKind`), and only with a path; every other file must be JSON as written on both sides, or the step is refused with `remove-adds-content`.
 
 - **Finalisation.** Steps are checked in order against a virtual tree: the disk, overlaid with the steps kept so far. A step on a file that an earlier step creates sees the planned content. A step whose target is itself a symlink (inside the repo, outside it or dangling) is the conflict `is a symlink; izzy-ds never writes through one`, and nothing is read through it. Otherwise the first matching rule wins:
   - `create`: if the path is absent, keep it. If the file is identical, drop the step.
@@ -575,6 +597,15 @@ Round 5 (task-2-round5.md: F1–F7):
 - F5: frontmatter-hook repros in `.claude/agents/`, `.claude/skills/team/`, `.Claude/agents/` and `.agents/skills/team/`, `web/.claude/settings.json` (strip included), and deletes and empty blocks under `.gemini`, `.cursor/rules`, `.agents`, `docs/.codex`, `packages/app/.mcp.json` and `.CODEX` are refused with `remove-hook-host`; `docs/claude/notes.md` and `docs/my.mcp.json` aren't agent paths. In the kit's skill folders a manifest-listed delete is allowed (also under `.Claude/skills/izzy-ds/` where the volume folds), while an integrate, an empty block and an unlisted delete are refused; `.claude/skills/izzy-ds -> ../agents` is refused for `remove` and `update`.
 - F6: a file at `.izzy-ds` makes `loadJournal`, `loadManifest` and `finalizePlan` throw `PlanError('invalid')` naming `.izzy-ds`.
 - F7: `readJsonSource` reads 256 levels (arrays, objects, a scalar at the 256th) and refuses 257.
+
+Round 7 (task-2-round7.md: I-1 to I-4, M-1 to M-6):
+- I-1: `.claude -> node_modules/cfg` with `cfg/settings.local.json` linking out makes the planted remove on its target `remove-hook-host`, and a link below `.codex/git -> ../.git/cfg` is found.
+- M-2: 70 packages each with `.claude -> ../../.claude` read without error (71 links to `.claude`); past `budget.entries` the walk stops with `too many agent-config links (> 50 directory entries read); remove the symlink loops under .claude`; the 200-link loop still stops with the named error.
+- I-2, I-4, M-6: a planted manifest naming workflows (`izzy-ds-deploy.yml` too), `.vscode/settings.json`, `.vscode/mcp.json`, `.github/hooks/guard.json`, copilot-instructions, `.husky/pre-commit`, `.pre-commit-config.yaml`, `Jenkinsfile`, nested `AGENTS.md` and `CLAUDE.md`, `CLAUDE.local.md`, `team.code-workspace`, `src/app.tsx`, `docs/guide.md`, `.izzy-ds/web/screenshots/*` and `.izzy-ds/reviews/*` leaves each `project` (`project-delete` under `update` and `remove`); the four kit workflows and the skill folders stay kit; the packageDir globs follow `packageDir`; a kit-glob spelled path through `.claude/skills/izzy-ds -> ../../.github/workflows` is `project`.
+- I-3: `remove` empties only `PROTECTED_KIT_BLOCKS` on protected files (others `remove-protected` / `remove-hook-host`); planted blocks in a workflow, a nested AGENTS.md and copilot-instructions are the conflict `isn't izzy-ds's own block; kept`; the kit's CODEOWNERS, AGENTS.md and CLAUDE.md blocks are emptied when they hold `draft.kitBlocks`, and the planted CODEOWNERS line in the kit's own markers is `edited by hand`, as is a kit block with no regenerated text.
+- I-4: planted line deletes in `packages/web/CLAUDE.md`, `CLAUDE.local.md` and `packages/web/CLAUDE.local.md` are `remove-hook-host`.
+- M-1: a lead U+200B, U+0085, U+180E or `x` before `{` on `.eslintrc` is `remove-adds-content`, on `team.code-workspace` `remove-hook-host`; the twelve line kinds still compare by lines; with no path, text never does.
+- M-3: `update` adds a hook handler only with the configured prefix, Task 5's matcher, `PostToolUse` and the host's handler kind (`evil/`, a missing `web/`, `.*`, `PreToolUse` and swapped kinds are `update-integrate`).
 
 Round 6 (task-2-round6.md: R5-1 to R5-5):
 - R5-1: `isAgentConfigName` is true for `.claude`+ZWNJ, BOM+`.claude`, `.cla`+RLO+`ude`, `.co`+ZWJ+`dex` and `.mcp`+WJ+`.json`, and `fold('.g'+ZWNJ+'it')` is `.git`. The three links `.claude`+ZWNJ, BOM+`.claude` and `.cla`+RLO+`ude` -> `tools/x` make a planted manifest entry `project` (`update` delete `project-delete`), and a planted remove of `disableAllHooks` there `remove-hook-host`. On a scratch HFS+ image (macOS, no sudo, skipped elsewhere) `.claude`+ZWNJ is read as `.claude`, and the planted entry is `project`.
@@ -899,7 +930,7 @@ git commit -m "feat(lifecycle): detect agents and platforms, plan devDependency 
 - Test: `test/lifecycle/wire-agents.test.ts`, `test/lifecycle/wire-hooks.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`AgentId`, `HookListing`, `ApplyStep`); Task 2 (`IZZY_HOOK_MARKER`, `isIzzyHookEntry`, `isKitHookHandler` and, in the tests, `applyReversal` from `plan/ownership.ts`; `readJsonSpans` from `json.ts`); `packageRoot` (Plan 0 `src/core/package-root.ts`). No Task 4 symbol: `detectPackageManager` has already checked `packageDir` before any caller gets here.
+- Consumes: Task 1 (`AgentId`, `HookListing`, `ApplyStep`); Task 2 (`IZZY_HOOK_MARKER`, `isKitHookHandler` and, in the tests, `applyReversal` from `plan/ownership.ts`; `readJsonSpans` from `json.ts`); `packageRoot` (Plan 0 `src/core/package-root.ts`). No Task 4 symbol: `detectPackageManager` has already checked `packageDir` before any caller gets here.
 - Produces:
 
 ```ts
@@ -914,7 +945,7 @@ export async function agentsSteps(agents: AgentId[], pkgRoot?: string): Promise<
 export const SKILL_DIRS: Record<AgentId, string>;   // claude-code '.claude/skills/izzy-ds', codex '.agents/skills/izzy-ds', cursor '.cursor/skills/izzy-ds'
 export async function skillSteps(agents: AgentId[], pkgRoot?: string): Promise<ApplyStep[]>;   // kit creates with Plan 0 `source` 'skills/izzy-ds/<rel>', read under pkgRoot
 
-// wire/hooks.ts (imports IZZY_HOOK_MARKER and isIzzyHookEntry from Task 2's plan/ownership.ts)
+// wire/hooks.ts (imports IZZY_HOOK_MARKER and isKitHookHandler from Task 2's plan/ownership.ts)
 export function izzyHookListing(agent: 'claude-code' | 'codex', packageDir?: string): HookListing;   // packageDir default '.'
 export function hookConfigStep(agent: 'claude-code' | 'codex', current: string | null, packageDir?: string): ApplyStep | Conflict;
 export function pluginHooksJson(): string;   // the Claude Code plugin's hooks/hooks.json (Task 19)
@@ -979,7 +1010,7 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
     - When the event is absent, a new member `"<event>": [<group>]` goes after the `hooks` object's last member, in the same way: a comma, then the separator between its last two members. In an empty `hooks` object it goes right after the `{`, with the object's inside kept after it.
     - When `hooks` is absent, a new member `"hooks": { "<event>": [<group>] }` goes after the root object's last member in the same way, or right after the `{` of an empty root.
     - When the file is absent, it writes 2-space JSON with a trailing newline and `before: ''`.
-  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created }`, which Task 16 applies with the same `isIzzyHookEntry`. `created` lists the containers this merge added: `['hooks']` when it added `hooks`, `['hooks', '<event>']` when it added the event list (both for a new file), and nothing for containers the team had. So `remove` keeps a team's own empty `hooks` object or event list byte for byte.
+  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created }`, which Task 16 applies with the same `isKitHookHandler`. `created` lists the containers this merge added: `['hooks']` when it added `hooks`, `['hooks', '<event>']` when it added the event list (both for a new file), and nothing for containers the team had. So `remove` keeps a team's own empty `hooks` object or event list byte for byte.
 - `pluginHooksJson()` returns the Claude Code entry, in the same exec form with `"--source", "plugin"`, inside `{ "description": "izzy-ds edit-tier check for Swift and Kotlin files", "hooks": { … } }`. Plugin hook `args` resolve `${…}` variables too (plugin manifest reference).
   - The plugin entry is the same for every project, so it uses packageDir `.`. In a repo with another `packageDir`, the project entry that `init` writes is the one that runs the check.
 - `HookListing.command` holds the exec-form command line joined with spaces, so the diff shows exactly what will run.
@@ -1977,18 +2008,29 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 
 **Files:**
 - Create: `src/lifecycle/remove.ts`, `src/cli/commands/remove.ts`
-- Modify: `src/cli/program.ts`, `src/lifecycle/plan/apply.ts` (finishing a `remove`)
+- Modify: `src/cli/program.ts`, `src/lifecycle/plan/apply.ts` (finishing a `remove`), `src/cli/commands/apply.ts` (the confirmation)
 - Test: `test/lifecycle/remove.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`upsertBlock`, `Reversal`, `renderPlanDiff`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isIzzyHookEntry`, `isKitHookHandler`, `IZZY_HOOK_MARKER`, `HOOK_HOSTS`, `applyReversal`, `isStrictSubtraction`, `JOURNAL_ADDS_CONTENT`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
-- Produces: `export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;`
+- Consumes: Task 1 (`upsertBlock`, `Reversal`, `renderPlanDiff`); Task 2 (`loadJournal`, `loadManifest`, `blockKey`, `isKitHookHandler`, `PROTECTED_KIT_BLOCKS`, `IZZY_HOOK_MARKER`, `HOOK_HOSTS`, `applyReversal`, `isStrictSubtraction`, `JOURNAL_ADDS_CONTENT`, `JOURNAL_PATH`, `MANIFEST_PATH`, `finalizePlan`); Task 3 (`applyPlan`, which this task modifies); Task 4 (`detectPackageManager`, `installStep`); Task 7 (`CODEOWNERS_MARKER`, `codeownersPath`); Task 12 (its plans, in the tests); `removeFileSafe` (Plan 0).
+- Produces:
+
+```ts
+export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;
+  // its draft carries kitBlocks (Task 2): agentsBlock(pkgRoot) for 'AGENTS.md#izzy-ds', '@AGENTS.md' for 'CLAUDE.md#izzy-ds-agents',
+  // and codeownersSteps' block for the current config for '<codeownersPath>#izzy-ds'
+export interface ConfirmDeps {   // modelled on Task 17's TrustDeps
+  isTTY: boolean;                                // default: process.stdin.isTTY && process.stdout.isTTY ("on a terminal")
+  confirm(text: string): Promise<string>;        // prints text and returns the typed answer; default: a readline question
+}
+// applyCommand(io, args, deps?: { confirm?: ConfirmDeps; … }) and removeCommand(io, args, deps?) take it through their deps
+```
 
 - **Steps, in order** (spec §9.5):
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
      - An edit to a `HOOK_HOSTS` file is reverted only by the json-hook-strip, never by another reversal (Task 2's rule `remove-hook-host`): plan `applyReversal(strip, current)`, a surgical edit that keeps the team's formatting. `strip` is `{ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created }`, where `created` is the union of the `created` of every journal edit's json-hook-strip on that file; when any of them has none (an older journal), it is left out, and every emptied container goes. The strip is planned once per file, at its newest edit, and the file's older edits are skipped. (The edit's exact inverse passes too when its tree is the strip result, but the strip is what Task 16 plans.) When a journal entry lists the file in `created` and that result is `{}`, plan a `delete` of the file at its current digest instead; `finalizePlan` keeps it (`isIzzyOnlyHookHost`). When the strip returns null, it's the conflict at the end of this list. The rules below are for every other file.
      - When the current content equals the edit's `after` and `isStrictSubtraction(edit.before, edit.after, edit.path)` (Task 2) holds, plan its exact inverse. A reversal never adds content: when the exact inverse would add any (a planted or hand-edited journal), it is the conflict `journal edit would add content; remove it by hand` (Task 2's `JOURNAL_ADDS_CONTENT`), and `assertAllowed` refuses that step with rule `remove-adds-content`.
-     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
+     - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every handler Task 2's `isKitHookHandler` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
      - An integrate edit that a newer journal entry already reversed or superseded is skipped, not a conflict. For example, an `update` re-pinned `izzy-ds` and its own reversal has just removed the key, so the older `init` edit's `json-unset` no longer applies.
      - Otherwise it's a conflict: `changed since izzy-ds edited it; not reverted`.
   2. A `delete` for every `manifest.files` entry, at its recorded digest.
@@ -1999,9 +2041,11 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
   - `detached (kept as project files): <generated paths>`
   - `DESIGN.md and .impeccable/design.json stay as they are`
   - `impeccable stays installed; it was installed with <command>`
-- **Confirmation** (Task 2's accepted residual). For files outside every protected set, a planted journal can still make `remove` delete content the kit never added, and the plan diff is the only place it shows. So:
-  - `izzy-ds remove` prints `.izzy-ds/plan.diff` in full after writing the plan, every removed line included.
-  - Applying a `remove` plan needs explicit confirmation. `izzy-ds apply` prints the diff again and asks `Type remove to apply this plan: ` on a TTY; any other answer returns 1 and writes nothing. Without a TTY it needs `--yes`, otherwise it returns 2 with `a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading .izzy-ds/plan.diff`.
+- **Confirmation** (Task 2's accepted residual). For files outside every protected set, a planted journal can still make `remove` delete content the kit never added; a planted manifest can't, since its keys count only inside `KIT_CREATE_GLOBS`. The plan diff is the only place such a deletion shows. So:
+  - `izzy-ds remove` prints the plan diff in full after writing the plan, every removed line included. The diff shown is re-rendered with `renderPlanDiff(root, plan)` from the finalised plan, never read from `plan.diff` on disk.
+  - Applying a `remove` plan needs explicit confirmation, through `ConfirmDeps`. On a terminal (`isTTY`: stdin and stdout both TTYs), `izzy-ds apply` prints the re-rendered diff and calls `confirm('Type remove to apply this plan: ')`; the answer `remove` applies, any other answer returns 1 and writes nothing.
+  - `--yes` skips the prompt, on a terminal too.
+  - Without a terminal and without `--yes`, it refuses with exit 2: `a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading the plan diff`.
   - Other commands' plans are unchanged.
 - After a successful `remove`, `applyPlan` deletes `JOURNAL_PATH` and `MANIFEST_PATH` with `removeFileSafe`, instead of appending an entry. It clears `pending`, deletes staging, `plan.json` and `plan.diff` first, and the journal and manifest last, so a crash in between leaves a journal that a re-run can still read.
 
@@ -2016,7 +2060,8 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 - An unrelated `devDependency` added later still lets `izzy-ds` be removed, through the json-unset reversal.
 - A team-formatted `.claude/settings.json` with one-line arrays and an empty `"PostToolUse": [ ]` comes back byte-identical after `init` then `remove`.
 - A hand-edited gallery entry line in a project file becomes a conflict, and the file is unchanged.
-- `removeCommand` prints the plan diff. `applyCommand` for a `remove` plan with `fakeIO`: without a TTY and without `--yes` it returns 2 and changes nothing; with `--yes` it applies; on a TTY, the answer `remove` applies and any other answer returns 1 and changes nothing.
+- `removeCommand` prints the diff `renderPlanDiff` gives for the finalised plan (a `plan.diff` edited on disk changes nothing it shows). `applyCommand` for a `remove` plan with `fakeIO` and a stub `ConfirmDeps`: without a TTY and without `--yes` it returns 2 and changes nothing; with `--yes` it applies without calling `confirm`, with and without a TTY; on a TTY, the answer `remove` applies and any other answer returns 1 and changes nothing.
+- The planned `kitBlocks` hold `agentsBlock(pkgRoot)`, `@AGENTS.md` and the CODEOWNERS block for the fixture's config, and a CODEOWNERS block a team edited inside the kit's markers is the conflict `edited by hand`.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -2442,7 +2487,7 @@ git commit -m "feat(dist): trusted-publishing release workflow and pinned instal
 - Test: `test/lifecycle/hook.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck`, `RunCheckExtras`, `CheckReport` (Plan 2 `src/check/run.ts`, `report.ts`); `verifyTrust`, `pinnedInstallProblem` (Task 17); `isIzzyHookEntry` and `cliCommand` (Task 2).
+- Consumes: `runCheck`, `RunCheckExtras`, `CheckReport` (Plan 2 `src/check/run.ts`, `report.ts`); `verifyTrust`, `pinnedInstallProblem` (Task 17); `isKitHookHandler` and `cliCommand` (Task 2).
 - Produces:
 
 ```ts
@@ -2465,7 +2510,7 @@ export async function runHook(req: HookRequest, deps: HookDeps): Promise<{ stdou
 - **Flow.** Each check either stops silently or continues to the next:
   1. Keep only `.swift` and `.kt` files. If none are left, print nothing; web files are impeccable's hook.
   2. Walk up from `cwd` to the directory with `.izzy-ds/config.json`, and keep only files inside it (`resolveInside`).
-  3. Under `--source plugin`, when `.claude/settings.json` already has an entry `isIzzyHookEntry` matches, print nothing.
+  3. Under `--source plugin`, when `.claude/settings.json` already has a handler `isKitHookHandler` matches (Task 5's exact project handler, so a handler that only mentions the marker can't silence the plugin check), print nothing.
   4. If `pinnedInstallProblem` returns a problem, emit it as a `systemMessage` and stop: `verifyTrust` and `runCheck` are not called.
   5. If `verifyTrust` is not trusted, emit `systemMessage`: `izzy-ds hook suspended: <reasons>. Ask the developer to run <cli> trust in a terminal.`, where `<cli>` is `cliCommand(root, config.packageDir)`. Nothing else runs.
   6. Otherwise call `runCheck({ root, tier: 'edit', scope: { all: false, files, components: [] }, stages: ['source'] }, { readOnly: true })`. `readOnly` keeps the developer's `.izzy-ds/cache/last-report.json`, which `check --accept` reads.
@@ -2526,7 +2571,7 @@ git commit -m "feat(lifecycle): trusted, pinned, edit-tier hook for Claude Code 
 - Test: `test/lifecycle/doctor.test.ts`
 
 **Interfaces:**
-- Consumes: `runCheck`, `CheckReport` (Plan 2); `BASELINE_PATH` (Plan 2 `src/check/baseline.ts`); `loadRegistry`, `homeLayout`, `requiredStandardTokens`, `ConfigError` (Plan 0); Task 2 (`kitVersion`, `cliCommand`, `loadManifest`, `loadJournal`, `HOOK_HOSTS`, `isIzzyHookEntry`); Tasks 4, 9, 12 and 17; `semver` (added in Task 14); `lifecycleStub` (Task 1, tests).
+- Consumes: `runCheck`, `CheckReport` (Plan 2); `BASELINE_PATH` (Plan 2 `src/check/baseline.ts`); `loadRegistry`, `homeLayout`, `requiredStandardTokens`, `ConfigError` (Plan 0); Task 2 (`kitVersion`, `cliCommand`, `loadManifest`, `loadJournal`, `HOOK_HOSTS`, `isKitHookHandler`); Tasks 4, 9, 12 and 17; `semver` (added in Task 14); `lifecycleStub` (Task 1, tests).
 - Produces:
 
 ```ts
@@ -2548,7 +2593,7 @@ export async function runDoctor(root: string, opts: { rendered: boolean; offline
     - the `<p>:compat:<tool>` error units, from Plan 2's `compareTools` step
     - `installedImpeccableVersion` against compat
     - `manifest.kit` against `kitVersion()`, with the advice `run <cliCommand(root, packageDir)> update`
-  - **hooks:** an entry `isIzzyHookEntry` matches in each `HOOK_HOSTS` file that exists, and impeccable's hook files from its table
+  - **hooks:** a handler `isKitHookHandler` matches in each `HOOK_HOSTS` file that exists, and impeccable's hook files from its table
   - **trust:** `verifyTrust`
   - **home:** for a consumer, whether it is behind its home, from `listHomeTags` and `semver`. Skipped with `--offline`.
   - **styling:** each adapter's `scan().unsupported` (spec §7.1a)

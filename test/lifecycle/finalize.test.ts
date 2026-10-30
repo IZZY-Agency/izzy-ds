@@ -105,12 +105,14 @@ describe('finalizePlan', () => {
     ];
 
     await writeRepoFile(root, 'CLAUDE.md', upsertBlock('\n', 'CLAUDE.md', 'izzy-ds-agents', '@AGENTS.md'));
-    const empty = await finalizePlan(root, draft('remove', steps('\n')));
+    // the planner passes the block it writes there now (round 7, I-3): Task 5's CLAUDE.md import line
+    const kitBlocks = { [blockKey('CLAUDE.md', 'izzy-ds-agents')]: '@AGENTS.md' };
+    const empty = await finalizePlan(root, draft('remove', steps('\n'), { kitBlocks }));
     expect(empty.steps.map((s) => s.kind)).toEqual(['managed-block', 'delete']);
     expect(empty.conflicts).toEqual([]);
 
     await writeRepoFile(root, 'CLAUDE.md', upsertBlock('team note\n', 'CLAUDE.md', 'izzy-ds-agents', '@AGENTS.md'));
-    const kept = await finalizePlan(root, draft('remove', steps('team note\n')));
+    const kept = await finalizePlan(root, draft('remove', steps('team note\n'), { kitBlocks }));
     expect(kept.steps.map((s) => s.kind)).toEqual(['managed-block']);
     expect(kept.conflicts).toEqual([{ path: 'CLAUDE.md', reason: "holds content izzy-ds didn't write; kept" }]);
   });
@@ -695,5 +697,63 @@ describe('round 5 follow-up: finalizePlan', () => {
     const plan = await finalizePlan(root, draft('remove', [{ kind: 'integrate', path: '.claude/settings.json', before: afterInit, after: stripped!, description: 'undo' }]));
     expect(plan.steps).toHaveLength(1);
     expect(plan.conflicts).toEqual([]);
+  });
+});
+
+describe('round 7: protected managed blocks are only the kit own, with content the kit regenerates (I-3)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  // Test inputs: planted marker lines around team text, and a planted manifest digest for each block.
+  const parked = (path: string, marker: string, team: string, rest: string) => upsertBlock(rest, path, marker, team);
+  const plant = async (path: string, marker: string, team: string) =>
+    saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [blockKey(path, marker)]: blockDigest(team) } });
+  const empty = (path: string, marker: string): ApplyStep => ({ kind: 'managed-block', path, marker, block: '' });
+
+  it("refuses to empty a planted block in a workflow, a CODEOWNERS file or an AGENTS.md: it isn't the kit's", async () => {
+    const cases: [string, string, string, string][] = [
+      ['.github/workflows/deploy.yml', 'parked', '    if: false', 'name: deploy\non: push\njobs:\n  deploy:\n    runs-on: ubuntu-24.04\n'],
+      ['packages/web/AGENTS.md', 'izzy-ds', 'Never deploy from an agent.', '# Web\n'],
+      ['.github/copilot-instructions.md', 'izzy-ds', 'Never deploy.', '# Rules\n'],
+    ];
+    for (const [path, marker, team, rest] of cases) {
+      await writeRepoFile(root, path, parked(path, marker, team, rest));
+      await plant(path, marker, team);
+      const plan = await finalizePlan(root, draft('remove', [empty(path, marker)]));
+      expect(plan.steps, path).toEqual([]);
+      expect(plan.conflicts, path).toEqual([{ path, reason: "isn't izzy-ds's own block; kept" }]);
+    }
+  });
+
+  it("empties the kit's own CODEOWNERS, AGENTS.md and CLAUDE.md blocks only when they hold what the kit writes now", async () => {
+    // Test inputs standing in for codeownersSteps' block, agentsBlock() and the CLAUDE.md import line (Tasks 5 and 7).
+    const kitBlocks = {
+      [blockKey('.github/CODEOWNERS', 'izzy-ds')]: '/tokens/ @octo-org/design-system',
+      [blockKey('AGENTS.md', 'izzy-ds')]: '## Design system: izzy-ds\n\nRead PRODUCT.md and DESIGN.md first.',
+      [blockKey('CLAUDE.md', 'izzy-ds-agents')]: '@AGENTS.md',
+    };
+    const files: [string, string, string][] = [
+      ['.github/CODEOWNERS', 'izzy-ds', '* @octo-org/devs\n'],
+      ['AGENTS.md', 'izzy-ds', '# Team\n'],
+      ['CLAUDE.md', 'izzy-ds-agents', '# Team\n'],
+    ];
+    for (const [path, marker, rest] of files) {
+      await writeRepoFile(root, path, upsertBlock(rest, path, marker, kitBlocks[blockKey(path, marker)]!));
+      const plan = await finalizePlan(root, draft('remove', [empty(path, marker)], { kitBlocks }));
+      expect(plan.steps.length, path).toBe(1);
+      expect(plan.conflicts, path).toEqual([]);
+    }
+    // the reviewer's CODEOWNERS repro: the kit's own markers around a team line, with a planted digest
+    await writeRepoFile(root, '.github/CODEOWNERS', upsertBlock('* @octo-org/devs\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security'));
+    await plant('.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security');
+    const planted = await finalizePlan(root, draft('remove', [empty('.github/CODEOWNERS', 'izzy-ds')], { kitBlocks }));
+    expect(planted.conflicts).toEqual([{ path: '.github/CODEOWNERS', reason: 'edited by hand' }]);
+    // without the kit's regenerated content there is nothing to compare: a conflict
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', kitBlocks[blockKey('AGENTS.md', 'izzy-ds')]!));
+    expect((await finalizePlan(root, draft('remove', [empty('AGENTS.md', 'izzy-ds')]))).conflicts).toEqual([{ path: 'AGENTS.md', reason: 'edited by hand' }]);
   });
 });

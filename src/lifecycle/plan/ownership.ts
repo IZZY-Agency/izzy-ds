@@ -14,7 +14,7 @@ import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isProjectEditPath, isStatePath, isWatchedPath, protectedKind } from './paths.js';
+import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -53,16 +53,52 @@ export const CONSUMER_ROOT_COPIES: readonly string[] = [ROOT.product, ROOT.desig
 // In a home or both repo only `izzy-ds build` writes these (Plan 1): they mix generated parts with project prose
 // and impeccable's sidecar sections.
 const BUILD_ONLY: readonly string[] = [ROOT.design, ROOT.sidecar];
-const KIT: readonly string[] = [
-  '.izzy-ds/ios/**',
-  '.izzy-ds/android/**',
-  '**/.izzy-ds/web/**', // Plan 4's kit dir, under config.packageDir
-  '.izzy-ds/templates/**',
-  '.github/workflows/izzy-ds*.yml',
-  '.claude/skills/izzy-ds/**',
-  '.agents/skills/izzy-ds/**',
-  '.cursor/skills/izzy-ds/**',
+/**
+ * Every path a plan task creates as a kit file, taken from the plan text (round 7: derive, don't trust). These are the
+ * kit class, and the only paths a manifest entry can make kit (a spelled path whose real path lies elsewhere). Exact
+ * case; `*` within a segment and `**` as a whole segment are wildcards, brackets are literal (route parameters), and
+ * `{packageDir}/` is config.packageDir (nothing for '.').
+ */
+export const KIT_CREATE_GLOBS: readonly string[] = [
+  '.claude/skills/izzy-ds/**', // Plan 3 Task 5: skill copies, SKILL_DIRS['claude-code']
+  '.agents/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.codex
+  '.cursor/skills/izzy-ds/**', // Plan 3 Task 5: SKILL_DIRS.cursor
+  '.github/workflows/izzy-ds.yml', // Plan 3 Task 6: CI_WORKFLOW_PATH
+  '.izzy-ds/templates/specs/component.md', // Plan 3 Task 12 step 3: spec-template copies
+  '.izzy-ds/templates/specs/pattern.md', // Plan 3 Task 12 step 3
+  '.izzy-ds/web/playwright.config.mjs', // Plan 4 Task 12: kitWebFiles' runner files, at the repo root
+  '.izzy-ds/web/rendered.spec.mjs', // Plan 4 Task 12
+  '{packageDir}/izzy-ds.stylelint.config.mjs', // Plan 4 Task 15 step 2: editor config
+  '{packageDir}/izzy-ds.eslint.config.mjs', // Plan 4 Task 15 step 2: editor config
+  '{packageDir}/.storybook/izzy-ds.decorator.tsx', // Plan 4 Task 15 step 2: Storybook decorator
+  '{packageDir}/src/pages/[locale]/izzy-ds/states/[component]/[state].astro', // Plan 4 Task 15 step 4: Astro states route
+  '{packageDir}/src/pages/izzy-ds/states/index.json.ts', // Plan 4 Task 15 step 4: Astro states index
+  '{packageDir}/izzy-ds-states.html', // Plan 4 Task 15 step 4: React/Vite states entry
+  '{packageDir}/src/izzy-ds/states-main.tsx', // Plan 4 Task 15 step 4: React/Vite states entry
+  '.github/workflows/izzy-ds-web.yml', // Plan 4 Task 15 step 7: web CI workflow
+  '.izzy-ds/ios/IzzyDSTestKit/**', // Plan 5 Task 10 step 1: test kit
+  '.izzy-ds/ios/tools/Package.swift', // Plan 5 Task 10 step 2: tools package
+  '.izzy-ds/ios/swiftlint.yml', // Plan 5 Task 10 step 3: kit SwiftLint config
+  '.github/workflows/izzy-ds-ios.yml', // Plan 5 Task 10 step 8: iOS CI workflow
+  '.izzy-ds/android/**', // Plan 6 Task 11 step 1: kit files and the kit catalog
+  '.github/workflows/izzy-ds-android.yml', // Plan 6 Task 11 step 6: Android CI workflow
 ];
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A KIT_CREATE_GLOBS entry as an exact-case matcher for one packageDir.
+function kitCreateMatcher(glob: string, packageDir: string): RegExp {
+  const placeholder = '{packageDir}/';
+  const prefix = glob.startsWith(placeholder) ? (packageDir === '.' ? '' : `${packageDir}/`) : '';
+  const segments = (glob.startsWith(placeholder) ? glob.slice(placeholder.length) : glob).split('/');
+  const body = segments
+    .map((seg, i) => {
+      const last = i === segments.length - 1;
+      if (seg === '**') return last ? '.*' : '(?:[^/]+/)*';
+      return seg.split('*').map(escapeRegExp).join('[^/]*') + (last ? '' : '/');
+    })
+    .join('');
+  return new RegExp(`^${escapeRegExp(prefix)}${body}$`);
+}
 const GENERATED: readonly string[] = ['dist/**', 'specs/index.md', `${HOME_DIR}/**`];
 const HOME_ARTIFACT = `${HOME_DIR}/dist/artifact.json`; // Task 8's artifact as mirrored: never deleted
 const CODEOWNERS_HOSTS: readonly string[] = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']; // GitHub's three locations (Task 7)
@@ -88,22 +124,29 @@ function isProtectedProjectPath(p: string): boolean {
 export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
-// Past these, links multiply (`dK/.claude -> ..` in every folder): planning stops with a named error.
+// Past these, links multiply (`dK/.claude -> ..` in every folder) or a link reaches a huge tree: planning stops with a
+// named error (round 6, R5-3; round 7, M-2).
 const MAX_AGENT_LINKS = 10_000;
-const MAX_FOLDER_ENTRIES = 64;
+const MAX_ENTRIES_READ = 200_000;
 
 /**
- * Reads AgentLinks for `root`. `.git` and `node_modules` aren't searched, links into them are recorded but not
- * followed (every step there is `state`), and symlinked folders outside watched paths aren't followed (their targets
- * inside the repo are searched where they are). A link that leaves the repo, dangles or loops names nothing a step can
- * reach, and a folder the user can't read is one no agent of theirs reads, so both are skipped. Past MAX_AGENT_LINKS
- * links, or MAX_FOLDER_ENTRIES walks into one real folder, it throws PlanError('invalid'). finalizePlan and
- * assertPlanAllowed read it once per call.
+ * Reads AgentLinks for `root`. The search for watched paths skips `.git` and `node_modules` folders and doesn't follow
+ * symlinked folders outside watched paths (their targets inside the repo are searched where they are). Below a watched
+ * path every link is followed, into `.git` and `node_modules` too (round 7, I-1: steps there are still `state`; this is
+ * discovery). Each real folder's links are listed once and reused under every alias that reaches it, unless a loop cut
+ * its walk short (round 7, M-2). A link that leaves the repo, dangles or loops names nothing a step can reach, and a
+ * folder the user can't read is one no agent of theirs reads, so both are skipped. Past `budget.links` links (10,000)
+ * or `budget.entries` directory entries read below watched paths (200,000) it throws PlanError('invalid').
+ * finalizePlan and assertPlanAllowed read it once per call.
  */
-export async function readAgentLinks(root: string): Promise<AgentLinks> {
+export async function readAgentLinks(root: string, budget: { links?: number; entries?: number } = {}): Promise<AgentLinks> {
+  const maxLinks = budget.links ?? MAX_AGENT_LINKS;
+  const maxEntries = budget.entries ?? MAX_ENTRIES_READ;
   const realRoot = await realpath(root);
   const links: { path: string; real: string }[] = [];
-  const entered = new Map<string, number>(); // real folder -> walks into it, across watched folders
+  // real folder -> the links below it (relative), for walks no loop cut short
+  const memo = new Map<string, { rel: string; real: string }[]>();
+  let entriesRead = 0;
   const inRepo = (abs: string): string | null => {
     const rel = path.relative(realRoot, abs);
     if (rel === '') return '';
@@ -134,49 +177,65 @@ export async function readAgentLinks(root: string): Promise<AgentLinks> {
       return false;
     }
   };
-  const skipped = (name: string) => ['.git', 'node_modules'].includes(fold(name));
-  const intoState = (rel: string) => rel.split('/').some(skipped);
-  const record = (p: string, real: string, under: string) => {
-    links.push({ path: p, real });
-    if (links.length > MAX_AGENT_LINKS) throw new PlanError('invalid', `too many agent-config links (> ${MAX_AGENT_LINKS}); remove the symlink loops under ${under}`);
-  };
-  // Inside a watched folder: every symlink, and linked folders followed (each real folder once per watched folder).
-  async function watchedFolder(top: string, alias: string, dir: string, seen: Set<string>): Promise<void> {
-    if (seen.has(dir)) return;
-    seen.add(dir);
-    const walks = (entered.get(dir) ?? 0) + 1;
-    entered.set(dir, walks);
-    if (walks > MAX_FOLDER_ENTRIES) {
-      throw new PlanError('invalid', `too many agent-config links (> ${MAX_FOLDER_ENTRIES} into ${inRepo(dir) || '.'}); remove the symlink loops under ${top}`);
-    }
-    for (const entry of await list(dir)) {
-      if (skipped(entry.name)) continue;
-      const p = `${alias}/${entry.name}`;
+  const tooMany = (top: string, what: string) => new PlanError('invalid', `too many agent-config links (> ${what}); remove the symlink loops under ${top}`);
+  // The links below real folder `dir` (paths relative to it), for the watched path `top`. `walking` holds the folders
+  // this walk is inside, so a loop back to one stops there (and leaves the result unmemoised).
+  async function below(dir: string, top: string, walking: Set<string>): Promise<{ links: { rel: string; real: string }[]; complete: boolean }> {
+    const known = memo.get(dir);
+    if (known) return { links: known, complete: true };
+    if (walking.has(dir)) return { links: [], complete: false };
+    walking.add(dir);
+    const entries = await list(dir);
+    entriesRead += entries.length;
+    if (entriesRead > maxEntries) throw tooMany(top, `${maxEntries} directory entries read`);
+    const out: { rel: string; real: string }[] = [];
+    let complete = true;
+    for (const entry of entries) {
       const abs = path.join(dir, entry.name);
+      let inner: string | null = null;
       if (entry.isSymbolicLink()) {
         const target = await resolved(abs);
         if (target === null) continue;
-        record(p, target.rel, top);
-        if (!intoState(target.rel) && (await isDir(target.abs))) await watchedFolder(top, p, target.abs, seen);
+        out.push({ rel: entry.name, real: target.rel });
+        if (await isDir(target.abs)) inner = target.abs;
       } else if (entry.isDirectory()) {
-        await watchedFolder(top, p, abs, seen);
+        inner = abs;
       }
+      if (inner !== null) {
+        const sub = await below(inner, top, walking);
+        complete &&= sub.complete;
+        for (const l of sub.links) out.push({ rel: `${entry.name}/${l.rel}`, real: l.real });
+      }
+      if (out.length > maxLinks) throw tooMany(top, String(maxLinks));
+    }
+    walking.delete(dir);
+    if (complete) memo.set(dir, out);
+    return { links: out, complete };
+  }
+  const record = (p: string, real: string) => {
+    links.push({ path: p, real });
+    if (links.length > maxLinks) throw tooMany(p, String(maxLinks));
+  };
+  async function watched(p: string, target: { abs: string; rel: string }): Promise<void> {
+    record(p, target.rel);
+    if (!(await isDir(target.abs))) return;
+    for (const l of (await below(target.abs, p, new Set())).links) {
+      links.push({ path: `${p}/${l.rel}`, real: l.real });
+      if (links.length > maxLinks) throw tooMany(p, String(maxLinks));
     }
   }
   async function search(rel: string, dir: string): Promise<void> {
     for (const entry of await list(dir)) {
-      if (skipped(entry.name)) continue;
+      if (['.git', 'node_modules'].includes(fold(entry.name))) continue;
       const p = rel === '' ? entry.name : `${rel}/${entry.name}`;
       const abs = path.join(dir, entry.name);
       if (isWatchedPath(p)) {
         const target = entry.isSymbolicLink() ? await resolved(abs) : { abs, rel: p };
-        if (target === null) continue;
-        record(p, target.rel, p);
-        if (!intoState(target.rel) && (await isDir(target.abs))) await watchedFolder(p, p, target.abs, new Set());
+        if (target !== null) await watched(p, target);
       } else if (rel === '' && fold(entry.name) === 'docs' && entry.isSymbolicLink()) {
         // docs -> elsewhere: elsewhere/CODEOWNERS is GitHub's docs/CODEOWNERS
         const target = await resolved(abs);
-        if (target !== null) record(p, target.rel, p);
+        if (target !== null) record(p, target.rel);
       } else if (entry.isDirectory()) {
         await search(p, abs);
       }
@@ -217,22 +276,28 @@ function agentNames(paths: readonly string[], links: AgentLinks): string[] {
 interface OwnershipContext {
   links: AgentLinks;
   manifest: KitManifest;
+  isKitCreatePath: (p: string) => boolean;
 }
 const CONTEXT = new WeakMap<Ownership, OwnershipContext>();
-const NO_CONTEXT: OwnershipContext = { links: [], manifest: { version: 1, kit: '', files: {}, blocks: {} } };
+const NO_CONTEXT: OwnershipContext = { links: [], manifest: { version: 1, kit: '', files: {}, blocks: {} }, isKitCreatePath: () => false };
 
-// Classes in order: state, the role's root files, generated, the fixed kit list, the manifest's kit files, project.
+// Classes in order: state, the role's root files, generated, KIT_CREATE_GLOBS, the manifest's kit files, project.
 // Letter case is ignored only where a match tightens (state, build-only, the role files, generated); the kit class
-// grants update and remove their writes, so it needs an exact-case match. Neither the kit list nor a manifest entry
-// overrides the generated class, and a manifest entry never claims a protected project file, nor agent configuration
-// (by name or through a link) outside the kit's own skill folders.
+// grants update and remove their writes, so it needs an exact-case match. Neither KIT_CREATE_GLOBS nor a manifest entry
+// overrides the generated class. A manifest entry counts only when its key (the spelled path) is in KIT_CREATE_GLOBS,
+// and never when the path, its key or any name either has through a link is a protected project file, agent
+// configuration outside the kit's skill folders, or a protectedKind file outside KIT_CREATE_GLOBS (round 7).
 function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[], links: AgentLinks): Ownership {
   const role = config?.role ?? 'both';
   const roleFiles = new Set((role === 'consumer' ? CONSUMER_ROOT_COPIES : BUILD_ONLY).map(fold));
   const roleClass: PathClass = role === 'consumer' ? 'generated' : 'build-only';
   const generatedFiles = new Set(registryPaths.map(fold));
   const generatedGlobs = [...GENERATED, ...Object.values(config?.platforms ?? {}).flatMap((pc) => pc?.generated ?? [])];
-  const agentConfig = (p: string) => agentNames([p], links).some((n) => !inKitSkillDir(n));
+  const kitMatchers = KIT_CREATE_GLOBS.map((g) => kitCreateMatcher(g, config?.packageDir ?? '.'));
+  const isKitCreatePath = (p: string): boolean => kitMatchers.some((re) => re.test(p));
+  const shielded = (p: string): boolean =>
+    isProtectedProjectPath(p) ||
+    linkedNames([p], links).some((n) => (isAgentConfigPath(n) && !inKitSkillDir(n)) || (protectedKind(n) !== null && !isKitCreatePath(n)));
   const own: Ownership = {
     role,
     packageDir: config?.packageDir ?? '.',
@@ -241,20 +306,12 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
       if (isStatePath(p)) return 'state';
       if (roleFiles.has(fold(p))) return roleClass;
       if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
-      if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
-      if (
-        Object.hasOwn(manifest.files, manifestKey) &&
-        !isProtectedProjectPath(p) &&
-        !isProtectedProjectPath(manifestKey) &&
-        !agentConfig(p) &&
-        !agentConfig(manifestKey)
-      ) {
-        return 'kit';
-      }
+      if (isKitCreatePath(p)) return 'kit';
+      if (Object.hasOwn(manifest.files, manifestKey) && isKitCreatePath(manifestKey) && !shielded(p) && !shielded(manifestKey)) return 'kit';
       return 'project';
     },
   };
-  CONTEXT.set(own, { links, manifest });
+  CONTEXT.set(own, { links, manifest, isKitCreatePath });
   return own;
 }
 
@@ -504,35 +561,74 @@ const CLAUDE_ARGS_TAIL = ['hook', '--agent', 'claude-code', '--source', 'project
 const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}/';
 const isPackagePrefix = (p: string): boolean => p === '' || (p.endsWith('/') && isRepoPath(p.slice(0, -1)) && !/["$`\\\s;&|<>']/.test(p));
 
+// Which of Task 5's two handlers `entry` is, exactly, with its packageDir prefix; null for anything else.
+function kitHandlerShape(entry: unknown): { kind: 'claude' | 'codex'; prefix: string } | null {
+  if (!isObject(entry) || getOwn(entry, 'type') !== 'command') return null;
+  const keys = Object.keys(entry);
+  const command = getOwn(entry, 'command');
+  if (command === 'node') {
+    const args = getOwn(entry, 'args');
+    if (!keys.every((k) => CLAUDE_HANDLER_KEYS.has(k)) || !Array.isArray(args) || args.length !== CLAUDE_ARGS_TAIL.length + 1) return null;
+    const first = args[0];
+    if (typeof first !== 'string' || !first.startsWith(PROJECT_DIR) || !first.endsWith(IZZY_HOOK_MARKER) || first.length < PROJECT_DIR.length + IZZY_HOOK_MARKER.length) return null;
+    const prefix = first.slice(PROJECT_DIR.length, first.length - IZZY_HOOK_MARKER.length);
+    return isPackagePrefix(prefix) && CLAUDE_ARGS_TAIL.every((a, i) => args[i + 1] === a) ? { kind: 'claude', prefix } : null;
+  }
+  const windows = getOwn(entry, 'commandWindows');
+  if (!keys.every((k) => CODEX_HANDLER_KEYS.has(k)) || typeof command !== 'string' || typeof windows !== 'string') return null;
+  const tail = `${IZZY_HOOK_MARKER} hook --agent codex`;
+  const prefix = windows.startsWith('node ') && windows.endsWith(tail) ? windows.slice('node '.length, windows.length - tail.length) : null;
+  if (prefix === null || !isPackagePrefix(prefix)) return null;
+  return command === `F="$(git rev-parse --show-toplevel)/${prefix}${IZZY_HOOK_MARKER}"; [ ! -f "$F" ] || node "$F" hook --agent codex` ? { kind: 'codex', prefix } : null;
+}
+
 /**
  * True for a hook handler in exactly the shape Task 5 writes (the Claude Code exec-form entry or the Codex entry, for
  * any packageDir): what json-hook-strip removes. A handler that only mentions IZZY_HOOK_MARKER is the team's.
  */
 export function isKitHookHandler(entry: unknown): boolean {
-  if (!isObject(entry) || getOwn(entry, 'type') !== 'command') return false;
-  const keys = Object.keys(entry);
-  const command = getOwn(entry, 'command');
-  if (command === 'node') {
-    const args = getOwn(entry, 'args');
-    if (!keys.every((k) => CLAUDE_HANDLER_KEYS.has(k)) || !Array.isArray(args) || args.length !== CLAUDE_ARGS_TAIL.length + 1) return false;
-    const first = args[0];
-    return (
-      typeof first === 'string' &&
-      first.startsWith(PROJECT_DIR) &&
-      first.endsWith(IZZY_HOOK_MARKER) &&
-      first.length >= PROJECT_DIR.length + IZZY_HOOK_MARKER.length &&
-      isPackagePrefix(first.slice(PROJECT_DIR.length, first.length - IZZY_HOOK_MARKER.length)) &&
-      CLAUDE_ARGS_TAIL.every((a, i) => args[i + 1] === a)
-    );
+  return kitHandlerShape(entry) !== null;
+}
+
+// Task 5's matcher per hook host, and which handler goes there.
+const KIT_HOOK_PLACE: Record<string, { kind: 'claude' | 'codex'; matcher: string }> = {
+  '.claude/settings.json': { kind: 'claude', matcher: 'Edit|Write' },
+  '.codex/hooks.json': { kind: 'codex', matcher: 'apply_patch|Edit|Write' },
+};
+
+// Every kit handler in a hook file, with its event, its group's matcher, and whether that group is the kit's own (no
+// key besides `matcher` and `hooks`, nothing but kit handlers). A bare handler in an event list has no group.
+function kitHandlerPlaces(doc: unknown): { event: string; matcher: unknown; handler: unknown; kitGroup: boolean }[] {
+  const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
+  if (!isObject(hooks)) return [];
+  const out: { event: string; matcher: unknown; handler: unknown; kitGroup: boolean }[] = [];
+  for (const event of Object.keys(hooks)) {
+    const groups = hooks[event];
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) {
+      if (isKitHookHandler(g)) out.push({ event, matcher: undefined, handler: g, kitGroup: false });
+      const handlers = isObject(g) ? getOwn(g, 'hooks') : undefined;
+      if (!isObject(g) || !Array.isArray(handlers)) continue;
+      const kitGroup = Object.keys(g).every(isKitGroupKey) && handlers.length > 0 && handlers.every(isKitHookHandler);
+      for (const h of handlers) if (isKitHookHandler(h)) out.push({ event, matcher: getOwn(g, 'matcher'), handler: h, kitGroup });
+    }
   }
-  const windows = getOwn(entry, 'commandWindows');
-  if (!keys.every((k) => CODEX_HANDLER_KEYS.has(k)) || typeof command !== 'string' || typeof windows !== 'string') return false;
-  const prefix = windows.startsWith('node ') && windows.endsWith(`${IZZY_HOOK_MARKER} hook --agent codex`) ? windows.slice('node '.length, windows.length - `${IZZY_HOOK_MARKER} hook --agent codex`.length) : null;
-  return (
-    prefix !== null &&
-    isPackagePrefix(prefix) &&
-    command === `F="$(git rev-parse --show-toplevel)/${prefix}${IZZY_HOOK_MARKER}"; [ ! -f "$F" ] || node "$F" hook --agent codex`
-  );
+  return out;
+}
+
+// An update's new kit handlers sit where Task 5 puts them (round 7, M-3): in `hooks.PostToolUse`, in a group of their
+// own with the host's exact matcher, the host's handler kind, and the configured packageDir's prefix.
+function addedHandlersFit(host: string, before: unknown, after: unknown, packageDir: string): boolean {
+  const place = KIT_HOOK_PLACE[host];
+  if (place === undefined) return false;
+  const prefix = packageDir === '.' ? '' : `${packageDir}/`;
+  const key = (p: { event: string; matcher: unknown; handler: unknown }) => prettyJson([p.event, p.matcher ?? null, p.handler]);
+  const had = new Set(kitHandlerPlaces(before).map(key));
+  return kitHandlerPlaces(after).every((p) => {
+    if (had.has(key(p))) return true;
+    const shape = kitHandlerShape(p.handler)!;
+    return p.kitGroup && p.event === 'PostToolUse' && p.matcher === place.matcher && shape.kind === place.kind && shape.prefix === prefix;
+  });
 }
 
 // A matcher group izzy-ds wrote: no keys besides `matcher` and `hooks`.
@@ -723,13 +819,14 @@ function containersAdded(a: unknown, b: unknown): string[][] {
 
 // The two sides differ only in izzy-ds hook entries: equal once those are stripped, either with every emptied
 // container removed or with only the containers `after` adds removed (so a group merged into the team's own empty
-// event list counts). Both strips only remove izzy-ds entries and containers they leave empty.
-function differsOnlyInIzzyHooks(before: string, after: string): boolean {
+// event list counts). Both strips only remove izzy-ds entries and containers they leave empty. The handlers `after`
+// adds must also sit where Task 5 puts them, for this host and packageDir (addedHandlersFit).
+function differsOnlyInIzzyHooks(host: string, before: string, after: string, packageDir: string): boolean {
   const a = jsonOrEmpty(before);
   const b = jsonOrEmpty(after);
   if (!a || !b) return false;
   const same = (created?: Pointers) => prettyJson(stripIzzyHooks(a.value, created).value) === prettyJson(stripIzzyHooks(b.value, created).value);
-  return same() || same(containersAdded(a.value, b.value));
+  return (same() || same(containersAdded(a.value, b.value))) && addedHandlersFit(host, a.value, b.value, packageDir);
 }
 
 export const JOURNAL_ADDS_CONTENT = 'journal edit would add content; remove it by hand';
@@ -812,7 +909,9 @@ export function isStrictSubtraction(before: string, after: string, path?: string
   const a = readJsonSource(before);
   const b = readJsonSource(after);
   if (a.ok && b.ok) return sourceSubset(a.tree, b.tree);
-  if ((path !== undefined && JSON_PATH.test(path)) || opensLikeJson(before) || opensLikeJson(after) || readsAsJson(before) || readsAsJson(after)) return false;
+  // Lines only for the kinds the kit edits by lines (round 7, M-1); without a path the kind is unknown
+  if (path === undefined || !isLineKind(path)) return false;
+  if (JSON_PATH.test(path) || opensLikeJson(before) || opensLikeJson(after) || readsAsJson(before) || readsAsJson(after)) return false;
   return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
 }
 
@@ -873,7 +972,7 @@ function integrateRefusal(
     case 'update': {
       const pkg = own.packageDir === '.' ? 'package.json' : `${own.packageDir}/package.json`;
       if (step.path === pkg || DEPENDENCY_MANIFESTS.slice(1).includes(step.path)) return null;
-      if (HOOK_HOSTS.includes(step.path) && differsOnlyInIzzyHooks(step.before, step.after)) return null;
+      if (HOOK_HOSTS.includes(step.path) && differsOnlyInIzzyHooks(step.path, step.before, step.after, own.packageDir)) return null;
       return ['update-integrate', `update edits only ${pkg}, gradle/libs.versions.toml and the izzy-ds entries in ${HOOK_HOSTS.join(' and ')}`];
     }
     case 'migrate':
@@ -963,11 +1062,32 @@ function agentConfigRefusal(
   return null;
 }
 
+/**
+ * The kit's own managed blocks on protected files (round 7, I-3): Task 7's CODEOWNERS block (CODEOWNERS_MARKER
+ * 'izzy-ds', on its three hosts), Task 5's AGENTS.md block (AGENTS_MARKER 'izzy-ds') and its CLAUDE.md import
+ * (CLAUDE_IMPORT_MARKER 'izzy-ds-agents'), at the root, exact case. `remove` empties no other block on a protected file,
+ * and finalizePlan empties one of these only while it holds what the kit writes now (PlanDraft.kitBlocks).
+ */
+export const PROTECTED_KIT_BLOCKS: readonly { path: string; marker: string }[] = [
+  { path: '.github/CODEOWNERS', marker: 'izzy-ds' },
+  { path: 'CODEOWNERS', marker: 'izzy-ds' },
+  { path: 'docs/CODEOWNERS', marker: 'izzy-ds' },
+  { path: 'AGENTS.md', marker: 'izzy-ds' },
+  { path: 'CLAUDE.md', marker: 'izzy-ds-agents' },
+];
+const isProtectedKitBlock = (p: string, marker: string): boolean => PROTECTED_KIT_BLOCKS.some((b) => b.path === p && b.marker === marker);
+
+/** The protected kind of `p`, by name or through AgentLinks ('agent' first), or null. finalizePlan uses it for blocks. */
+export function protectedKindVia(p: string, links: AgentLinks): ProtectedKind | null {
+  const kinds = new Set(linkedNames([p], links).map(protectedKind));
+  return kinds.has('agent') ? 'agent' : kinds.has('automation') ? 'automation' : null;
+}
+
 const PROTECTED_WHY: Record<'agent' | 'automation', string> = {
   agent:
-    "remove changes VS Code and Copilot agent files (AGENTS.md, CLAUDE.md, .github/hooks, .github/agents, .vscode/mcp.json, …) only by deleting a kit file the manifest records, emptying izzy-ds's managed block, or deleting a file it created once that is empty: removing a line there can switch a hook on",
+    "remove changes VS Code and Copilot agent files (AGENTS.md, CLAUDE.md, .github/hooks, .github/agents, .vscode/mcp.json, …) only by deleting a kit file the manifest records, emptying izzy-ds's own managed block, or deleting a file it created once that is empty: removing a line there can switch a hook on",
   automation:
-    "remove changes CI, automation and review-policy files (.github/workflows, CODEOWNERS, hook managers, …) only by deleting a kit file the manifest records, emptying izzy-ds's managed block, or deleting a file it created once that is empty: removing a line there can switch a job on or weaken review",
+    "remove changes CI, automation and review-policy files (.github/workflows, CODEOWNERS, hook managers, …) only by deleting a kit file the manifest records, emptying izzy-ds's own managed block, or deleting a file it created once that is empty: removing a line there can switch a job on or weaken review",
 };
 
 // [rule, why] when `remove` may not make this step on a protected file (protectedKind, by spelled or real path or
@@ -984,11 +1104,14 @@ function protectedRefusal(
   spelled: string,
   current: string | undefined,
 ): [string, string] | null {
-  if (step.kind === 'create' || step.kind === 'managed-block') return null;
+  if (step.kind === 'create' || (step.kind === 'managed-block' && step.block !== '')) return null; // the table's rules
   const kinds = new Set(linkedNames([step.path, spelled], ctx.links).map(protectedKind));
   const kind = kinds.has('agent') ? 'agent' : kinds.has('automation') ? 'automation' : null;
   if (kind === null) return null;
   const refusal: [string, string] = [kind === 'agent' ? 'remove-hook-host' : 'remove-protected', PROTECTED_WHY[kind]];
+  // an emptied block: only the kit's own (path, marker), matched by the spelled path (round 7, I-3); a host that isn't a
+  // project file is the table's refusal (managed-block-class)
+  if (step.kind === 'managed-block') return cls !== 'project' || isProtectedKitBlock(spelled, step.marker) ? null : refusal;
   if (step.kind === 'integrate') return refusal;
   if (cls === 'kit') return Object.hasOwn(ctx.manifest.files, spelled) && ctx.manifest.files[spelled]!.digest === step.digest ? null : refusal;
   if (cls !== 'project' || !journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return null;

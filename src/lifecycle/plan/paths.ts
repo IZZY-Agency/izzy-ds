@@ -101,22 +101,27 @@ const VSCODE_AGENT_FILES: readonly string[] = [
   '.github/copilot-instructions.md',
   '.vscode/mcp.json',
   '.vscode/settings.json',
-  'CLAUDE.md',
 ];
+// Instruction files an agent loads wherever they sit (round 7, I-4): AGENTS.md (VS Code, nested ones too), CLAUDE.md and
+// CLAUDE.local.md (Claude Code's memory docs load both, in subfolders too). And `*.code-workspace`, which holds workspace
+// settings like `.vscode/settings.json` (round 7, M-1). Matched by folded file name at any depth.
+const AGENT_FILE_NAMES = new Set(['agents.md', 'claude.md', 'claude.local.md']);
+const isAgentFileName = (segment: string): boolean => AGENT_FILE_NAMES.has(fold(segment)) || fold(segment).endsWith('.code-workspace');
 export type ProtectedKind = 'agent' | 'automation';
 /**
- * `agent` for a VS Code or Copilot agent file (VSCODE_AGENT_FILES, or an `AGENTS.md` at any depth), `automation` for CI,
- * automation or review-policy config (AUTOMATION_FILES), else null. Letter case ignored. `remove` changes these only
- * by deleting a kit file the manifest records, emptying a managed block, or deleting a host it created once empty.
+ * `agent` for a VS Code or Copilot agent file (VSCODE_AGENT_FILES; `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and
+ * `*.code-workspace` at any depth), `automation` for CI, automation or review-policy config (AUTOMATION_FILES), else
+ * null. Letter case ignored. `remove` changes these only by deleting a kit file the manifest records, emptying the
+ * kit's own managed block, or deleting a host it created once empty; a manifest never makes them kit.
  */
 export function protectedKind(p: string): ProtectedKind | null {
   const segments = p.split('/');
-  if (fold(segments[segments.length - 1]!) === 'agents.md' || VSCODE_AGENT_FILES.some((g) => inClassGlob(p, g, true))) return 'agent';
+  if (isAgentFileName(segments[segments.length - 1]!) || VSCODE_AGENT_FILES.some((g) => inClassGlob(p, g, true))) return 'agent';
   return AUTOMATION_FILES.some((g) => inClassGlob(p, g, true)) ? 'automation' : null;
 }
 // The root entries whose links readAgentLinks records besides agent configuration: the protected roots above.
 const WATCHED_ROOTS = new Set(
-  ['.github', '.gitlab', '.circleci', '.buildkite', '.husky', '.vscode', '.gitlab-ci.yml', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile', 'lefthook.yml', '.lefthook.yml', '.pre-commit-config.yaml', 'CODEOWNERS', 'docs/CODEOWNERS', 'CLAUDE.md'].map(fold),
+  ['.github', '.gitlab', '.circleci', '.buildkite', '.husky', '.vscode', '.gitlab-ci.yml', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile', 'lefthook.yml', '.lefthook.yml', '.pre-commit-config.yaml', 'CODEOWNERS', 'docs/CODEOWNERS'].map(fold),
 );
 /**
  * True for a path whose link readAgentLinks records (and, for a folder, whose inside it searches for links): agent
@@ -126,7 +131,20 @@ const WATCHED_ROOTS = new Set(
 export function isWatchedPath(p: string): boolean {
   const segments = p.split('/');
   const last = segments[segments.length - 1]!;
-  return isAgentConfigName(last) || fold(last) === 'agents.md' || WATCHED_ROOTS.has(fold(p));
+  return isAgentConfigName(last) || isAgentFileName(last) || WATCHED_ROOTS.has(fold(p));
+}
+
+// The text kinds the kit itself edits by lines (round 7, M-1), taken from the plans' integrate and managed-block
+// targets: TOML, YAML, Markdown, `.gitignore`, CODEOWNERS, `.properties`, Gradle and Kotlin scripts, Swift and plain
+// text, plus three files a platform adapter edits: Xcode's `project.pbxproj` (Plan 5 Task 10), `AndroidManifest.xml`
+// (Plan 6 Task 11) and `astro.config.*` (Plan 4 Task 15).
+const LINE_EXTENSIONS = new Set(['toml', 'yml', 'yaml', 'md', 'properties', 'gradle', 'kts', 'swift', 'txt']);
+const LINE_FILES = new Set(['.gitignore', 'CODEOWNERS', 'project.pbxproj', 'AndroidManifest.xml']);
+/** True for a file the kit edits by lines, so a reversal there may be compared line by line (isStrictSubtraction). */
+export function isLineKind(p: string): boolean {
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  const dot = base.lastIndexOf('.');
+  return LINE_FILES.has(base) || (dot > 0 && LINE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase())) || /^astro\.config\.(mjs|js|cjs|ts|mts|cts)$/.test(base);
 }
 
 /** The folders izzy-ds copies its skill into (Task 5's SKILL_DIRS): the only agent configuration it owns. */
