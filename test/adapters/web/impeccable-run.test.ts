@@ -193,8 +193,19 @@ describe('runImpeccable timeout', () => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
+  // A killed process whose parent is gone is reparented to PID 1; in a container whose PID 1 doesn't reap (CI's
+  // Playwright image), it stays a zombie, which `kill(pid, 0)` still finds. A zombie runs nothing, so it counts as gone.
+  const zombie = (pid: number) => {
+    if (process.platform !== 'linux') return false;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+    } catch {
+      return false;
+    }
+  };
   const gone = (pid: number) => {
-    try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
+    try { process.kill(pid, 0); return zombie(pid); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
   };
 
   it('kills the engine and its grandchild and names the timeout', async () => {
