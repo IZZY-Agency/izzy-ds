@@ -66,6 +66,22 @@ describe('the compiled CSS gets the declaration, redeclaration and @apply rules 
   });
 });
 
+describe('compiled-only aliases join the run-wide feeds (PR #13 round 2 row 3, follow-up)', () => {
+  // Test inputs: a loop that writes `--w-a: var(--raw)`, an alias only the compiled CSS spells out, used in font-weight.
+  const loop = (target: string) => ['$names: (a);', '@each $k in $names {', `  :root { --w-#{$k}: var(${target}); }`, '}', '.x { font-weight: var(--w-a); }', ''].join('\n');
+  const at = (run: ToolRun, file: string) => rows(run).filter((r) => r[0] === file);
+
+  it("reaches a raw definition in another file, which the source pass reports", async () => {
+    const run = await runOn({ 'a.scss': loop('--raw'), 'b.css': ':root { --raw: 950; }\n' }, { variables: 'run', compile: true });
+    expect(at(run, 'b.css')).toEqual([['b.css', 1, 'web/no-raw-custom-property']]);
+  });
+
+  it("goes on through the source definitions' own aliases", async () => {
+    const run = await runOn({ 'a.scss': loop('--mid'), 'b.css': ':root {\n  --mid: var(--raw);\n  --raw: 950;\n}\n' }, { variables: 'run', compile: true });
+    expect(at(run, 'b.css')).toEqual([['b.css', 3, 'web/no-raw-custom-property']]);
+  });
+});
+
 describe('the compiled CSS reports nothing the source pass already did (rows 6, 8 and 16)', () => {
   it('an @apply and an @property written in the SCSS itself are reported once, at the source', async () => {
     // Test input

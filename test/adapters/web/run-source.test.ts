@@ -519,3 +519,15 @@ describe("a markup file's own <style> custom properties under escaped names (PR 
     expect(unit(units, 'web:source:templates:src/x/Esc.vue')).toMatchObject({ outcome: 'pass', findings: [] });
   }, 60_000);
 });
+
+describe('compiled-only aliases join the run-wide feeds of the template check too (PR #13 round 2 row 3, follow-up)', () => {
+  it("judges a JSX definition that only a compiled loop's alias feeds", async () => {
+    // Test inputs: the loop writes `--w-a: var(--raw)`, only in the compiled CSS; --raw is a JSX definition.
+    const root = copyOf((r) => {
+      write(r, 'src/x/loop.scss', '// Test input\n$names: (a);\n@each $k in $names {\n  :root { --w-#{$k}: var(--raw); }\n}\n.x { font-weight: var(--w-a); }\n');
+      write(r, 'src/x/Raw.tsx', "// Test input\nexport const Raw = () => <i style={{ '--raw': 950 }} />;\n");
+    });
+    const units = await runSource(await ctxOf(root));
+    expect(unit(units, 'web:source:templates:src/x/Raw.tsx').findings.map((f) => [f.rule, f.line])).toEqual([['web/no-raw-custom-property', 2]]);
+  }, 60_000);
+});

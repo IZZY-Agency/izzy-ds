@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
-import { collectFeeds, collectScope } from '../../../src/adapters/web/source/feeds.js';
+import { collectScope } from '../../../src/adapters/web/source/feeds.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 
@@ -35,14 +35,13 @@ export async function runOn(sources: Record<string, string>, opts: RunOnOptions 
     // the run's files and the prepend files that are plain files in the root (a missing or linked one is the run's to report)
     const readable = (f: string) => existsSync(path.join(dir, f)) && !lstatSync(path.join(dir, f)).isSymbolicLink();
     const inputs = [...new Set([...list, ...(opts.preprocessor?.prepend ?? []).filter(readable)])].map((f) => ({ path: f, text: readFileSync(path.join(dir, f), 'utf8') }));
-    const scope =
-      opts.variables === 'run'
-        ? await collectScope(inputs, p)
-        : { feeds: await collectFeeds(inputs, p), variables: new Map<string, string[]>(), functions: new Set<string>() };
+    const facts = await collectScope(inputs, p);
+    const scope = opts.variables === 'run' ? facts : { ...facts, variables: new Map<string, string[]>(), functions: new Set<string>() };
     return await runStylelint(p, list, {
       registry: await loadRegistry(fixtureRoot),
       tailwind: {},
       feeds: scope.feeds,
+      aliases: scope.aliases,
       generated: opts.generated ?? [],
       variables: scope.variables,
       functions: scope.functions,

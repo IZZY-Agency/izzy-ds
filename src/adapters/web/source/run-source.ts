@@ -81,10 +81,12 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const parses: ParseCache = new Map();
   const { scope, tailwind, project, whole } = await runScope(ctx, texts, parses);
   const files = narrow(whole, ctx.scope);
+  const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts);
   const units = [
-    ...(await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts)),
+    ...stylelint.units,
     ...unsupportedUnits(files.unsupported, 'templates'),
-    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts, parses)),
+    // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged
+    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), { ...scope, feeds: stylelint.feeds }, texts, parses)),
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),
@@ -102,11 +104,11 @@ async function stylelintUnits(
   scope: RunScope,
   tailwind: Record<string, string>,
   texts: Map<string, string>,
-): Promise<CheckUnitResult[]> {
+): Promise<{ units: CheckUnitResult[]; feeds: RunScope['feeds'] }> {
   const units = unsupportedUnits(files.unsupported, 'stylelint');
   const lint = sorted([...files.css, ...files.markup]);
   const compileFiles = ctx.scope.all ? undefined : await compiledScope(ctx, whole, texts);
-  if (lint.length === 0 && (compileFiles ?? []).length === 0) return units;
+  if (lint.length === 0 && (compileFiles ?? []).length === 0) return { units, feeds: scope.feeds };
   const generated = generatedOf(ctx);
   let run: ToolRun;
   try {
@@ -114,6 +116,7 @@ async function stylelintUnits(
       registry: ctx.registry,
       tailwind,
       feeds: scope.feeds,
+      aliases: scope.aliases,
       generated: [...generated.globs, ...generated.files],
       variables: scope.variables ?? new Map(),
       functions: scope.functions ?? new Set(),
@@ -121,9 +124,9 @@ async function stylelintUnits(
       ...(compileFiles ? { compileFiles } : {}),
     });
   } catch (err) {
-    return [...units, errorUnit('web:source:stylelint', errorText(err))];
+    return { units: [...units, errorUnit('web:source:stylelint', errorText(err))], feeds: scope.feeds };
   }
-  return [...units, ...toolUnits('stylelint', lint, run)];
+  return { units: [...units, ...toolUnits('stylelint', lint, run)], feeds: run.feeds ?? scope.feeds };
 }
 
 const isPreprocessed = (file: string) => extOf(file) === '.scss' || extOf(file) === '.less';

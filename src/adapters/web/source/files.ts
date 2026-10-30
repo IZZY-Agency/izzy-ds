@@ -10,6 +10,7 @@ import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
+import type { Aliases } from './preprocessor.js';
 import type { MarkerComment } from './suppressions.js';
 import { commentsOf, parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
@@ -122,7 +123,9 @@ export async function tokenIndex(ctx: Pick<AdapterContext<WebOptions>, 'root' | 
   return { index, tailwind };
 }
 
-export type RunScope = Pick<ValueScope, 'index' | 'feeds' | 'variables' | 'functions'>;
+// `aliases`: the names each source definition refers to, so the compiled check can close compiled-only aliases over
+// the same graph (stylelint-run.ts)
+export type RunScope = Pick<ValueScope, 'index' | 'feeds' | 'variables' | 'functions'> & { aliases: Aliases };
 
 /**
  * The value scope every check of the run shares, always over the whole source set: the registry index (with the
@@ -150,5 +153,5 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
   const facts = await collectScope(inputs, project, async (file, text) => (await summaryOf(parses, file, text, project)).sites);
   const { index, tailwind } = await tokenIndex(ctx);
-  return { scope: { index, feeds: facts.feeds, variables: facts.variables, functions: facts.functions }, tailwind, project, whole };
+  return { scope: { index, feeds: facts.feeds, aliases: facts.aliases, variables: facts.variables, functions: facts.functions }, tailwind, project, whole };
 }

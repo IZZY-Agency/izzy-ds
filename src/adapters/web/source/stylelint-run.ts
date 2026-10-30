@@ -13,8 +13,10 @@ import { importFromProject, resolveFromProject } from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
-import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
-import { compiledStylelintConfig, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
+import {
+  addFeed, addStyleFacts, callOf, definitionOf, emptyFacts, hasParamsBody, parameterDefaultsOf, propagateFeeds, signatureOf, type Alias, type PreprocessorNode,
+} from './preprocessor.js';
+import { compiledStylelintConfig, cssSyntax, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
 import { labelledClass, pluginPath } from './stylelint-rules.js';
 import { applyTokens } from './tailwind.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
@@ -24,11 +26,15 @@ export interface ToolRun {
   findings: Finding[];
   files: string[]; // every file the tool was given; `failed` names those it could not check
   failed: { file: string; error: string }[];
+  // runStylelint with the compiled check: the run's feeds with the compiled entries' own facts merged in and closed
+  // (compiledFeeds), for the checks that judge definitions after it (the template check)
+  feeds?: Feeds;
 }
 export interface StylelintRunOptions {
   registry: Registry;
   tailwind: Record<string, string>;
   feeds: Feeds; // collected across the whole run (collectScope)
+  aliases?: ReadonlyMap<string, readonly Alias[]>; // the names each source definition refers to (collectScope); default none
   generated: string[]; // config globs, repo-relative
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
@@ -195,6 +201,28 @@ export function styleComments(parsed: Root | Document, starts: readonly number[]
   return out;
 }
 
+/**
+ * The run's feeds with every compiled entry's own facts merged in, closed over one graph (PR #13 round 2): the uses and
+ * the alias edges only the compiled CSS spells out (`@each … { --w-#{$k}: var(--raw) }` gives `--w-a: var(--raw)`) join
+ * the source's, so a source definition one compiled alias away is judged by what reaches it. CSS that can't be parsed
+ * adds nothing; the compiled lint reports it.
+ */
+function compiledFeeds(feeds: Feeds, aliases: ReadonlyMap<string, readonly Alias[]>, compiled: readonly CompiledEntry[]): Feeds {
+  if (compiled.length === 0) return feeds;
+  const facts = emptyFacts();
+  for (const [name, keys] of feeds) addFeed(facts.feeds, name, [...keys]);
+  for (const [name, list] of aliases) facts.aliases.set(name, [...list]);
+  for (const entry of compiled) {
+    try {
+      addStyleFacts(cssSyntax.parse(entry.css), facts);
+    } catch {
+      // the compiled lint reports it
+    }
+  }
+  propagateFeeds(facts.feeds, facts.aliases);
+  return facts.feeds;
+}
+
 // The feeds as plugin options: name -> what it feeds, both sorted.
 const feedOptions = (feeds: Feeds) =>
   Object.fromEntries([...feeds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, keys]) => [name, [...keys].sort()]));
@@ -204,7 +232,18 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   const linter = (await importFromProject<{ default: typeof stylelint }>(p.dir, 'stylelint')).default;
   // the kit's own syntax instances: stylelint never loads a syntax by name (PR #13 row 2)
   const syntaxes = await loadSyntaxes(p.dir);
-  const feeds = feedOptions(opts.feeds);
+  const compile = opts.compile !== false;
+  // The compile runs first: its entries' facts join the run's feeds before anything is judged, the source pass included.
+  const outcome = compile
+    ? await compileEntries(p, opts.compileFiles ?? files, {
+      loadPaths: opts.preprocessor?.loadPaths ?? [],
+      prepend: opts.preprocessor?.prepend ?? [],
+      ...(opts.preprocessor?.timeoutSeconds !== undefined ? { timeoutSeconds: opts.preprocessor.timeoutSeconds } : {}),
+      generated: opts.generated,
+    })
+    : null;
+  const runFeeds = outcome === null ? opts.feeds : compiledFeeds(opts.feeds, opts.aliases ?? new Map(), outcome.compiled);
+  const feeds = feedOptions(runFeeds);
   const config = kitStylelintConfig({
     strictValuePlugin: resolveFromProject(p.dir, 'stylelint-declaration-strict-value'),
     izzyPlugin: pluginPath(),
@@ -219,7 +258,6 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
 
-  const compile = opts.compile !== false;
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
   const suppressions = new Map<string, Suppression[]>();
@@ -319,14 +357,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     if (reported.has(file)) findings.push(...annotate(own, new Map([[file, suppressions.get(file)!]])));
   }
 
-  if (compile) {
-    const compileFiles = opts.compileFiles ?? files;
-    const outcome = await compileEntries(p, compileFiles, {
-      loadPaths: opts.preprocessor?.loadPaths ?? [],
-      prepend: opts.preprocessor?.prepend ?? [],
-      ...(opts.preprocessor?.timeoutSeconds !== undefined ? { timeoutSeconds: opts.preprocessor.timeoutSeconds } : {}),
-      generated: opts.generated,
-    });
+  if (outcome !== null) {
     failed.push(...outcome.failed);
     const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated });
     // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
@@ -363,6 +394,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     findings: findings.filter((f) => f.file === undefined || (!errors.has(f.file) && !hiddenFailed.has(f.file))),
     files: [...files],
     failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
+    ...(outcome !== null ? { feeds: runFeeds } : {}),
   };
 }
 
