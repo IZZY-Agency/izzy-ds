@@ -10,7 +10,8 @@
 // leaf is `lstat`ed again: a symlink is refused, a regular file's permission bits are kept; (6) a temp file
 // `.izzy-tmp-<16 hex>` is opened `wx` in the directory, written and synced; (7) the directory is re-checked;
 // (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
-// directory re-check and the `unlink`.
+// directory re-check and the `unlink`. A read resolves `rel` inside the root, refuses anything but a regular file
+// (a FIFO would block the open), opens it no-follow and non-blocking, and checks the descriptor is a regular file too.
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -118,15 +119,29 @@ async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
   if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
 }
 
-// The one read path: `rel` resolved inside the root, then opened read-only and no-follow, and handed to `read`.
+// Only a regular file is read: a FIFO's open would wait for a writer (a hang), and a socket or device isn't file content.
+function assertRegularFile(rel: string, st: Stats): void {
+  if (st.isFile()) return;
+  throw new UnsafePathError(
+    rel,
+    st.isDirectory() ? `${q(rel)} is a directory, not a regular file` : `${q(rel)} is not a regular file (a FIFO, socket or device)`,
+  );
+}
+
+// The one read path: `rel` resolved inside the root, checked to be a regular file, then opened read-only, no-follow and
+// non-blocking, checked again on the descriptor, and handed to `read`.
 async function readContained<T>(root: string, rel: string, read: (fh: FileHandle) => Promise<T>): Promise<T> {
   const abs = await resolveInside(root, rel);
+  assertRegularFile(rel, await fsp.stat(abs));
   // `abs` is fully resolved. O_NOFOLLOW refuses it (ELOOP) if its last component was swapped for a symlink since
-  // then (the flag doesn't exist on Windows).
-  const fh = await fsp.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((err: unknown) => {
+  // then (the flag doesn't exist on Windows). O_NONBLOCK keeps the open from waiting on a FIFO swapped in after the
+  // check above, which the descriptor's own check then refuses; it changes nothing for a regular file's reads.
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fh = await fsp.open(abs, flags).catch((err: unknown) => {
     throw codeOf(err) === 'ELOOP' ? new UnsafePathError(rel, `${q(rel)} turned into a symlink while being read`) : err;
   });
   try {
+    assertRegularFile(rel, await fh.stat());
     return await read(fh);
   } finally {
     await fh.close();

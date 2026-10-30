@@ -15,6 +15,7 @@ import {
   toRepoPath,
   writeFileSafe,
 } from '../../src/core/safe-fs.js';
+import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 
 // Creating symlinks needs elevated rights on Windows.
 const noSymlinks = process.platform === 'win32';
@@ -30,6 +31,7 @@ beforeEach(() => {
   fs.mkdirSync(root);
 });
 afterEach(() => {
+  releaseFifos();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -45,7 +47,7 @@ const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8'
 // Runs `fn` while each hooked fs.promises function also runs its hook once its real call returns: a stand-in for
 // a concurrent process changing the tree between safe-fs's check and its use. syncBuiltinESMExports carries the
 // patch to `import * as fsp from 'node:fs/promises'` in safe-fs.
-type Hooked = 'mkdir' | 'lstat' | 'open' | 'realpath';
+type Hooked = 'mkdir' | 'lstat' | 'open' | 'realpath' | 'stat';
 type FsCall = (p: string, ...rest: unknown[]) => Promise<unknown>;
 async function withRace(hooks: Partial<Record<Hooked, (p: string) => void>>, fn: () => Promise<void>): Promise<void> {
   const fsp = fs.promises as unknown as Record<Hooked, FsCall>;
@@ -429,6 +431,53 @@ describe('readBytesSafe', () => {
     expect(err).not.toBeInstanceOf(UnsafePathError);
     expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
   });
+});
+
+// Only regular files are read. A FIFO's open would wait for a writer (a hang); a socket or device isn't file content.
+describe('reads refuse what is not a regular file', () => {
+  const reads = [
+    ['readTextSafe', (r: string, rel: string) => readTextSafe(r, rel)],
+    ['readBytesSafe', (r: string, rel: string) => readBytesSafe(r, rel)],
+  ] as const;
+
+  for (const [name, readOf] of reads) {
+    it.skipIf(noFifos)(`${name} refuses a FIFO without blocking`, { timeout: 3000 }, async () => {
+      mkfifo(path.join(root, 'pipe'));
+      await expectUnsafe(readOf(root, 'pipe'), 'pipe');
+      const err = await readOf(root, 'pipe').then(() => undefined, (e: unknown) => e);
+      expect((err as Error).message).toBe('"pipe" is not a regular file (a FIFO, socket or device)');
+    });
+
+    it(`${name} refuses a directory`, async () => {
+      fs.mkdirSync(path.join(root, 'd'));
+      await expectUnsafe(readOf(root, 'd'), 'd');
+      const err = await readOf(root, 'd').then(() => undefined, (e: unknown) => e);
+      expect((err as Error).message).toBe('"d" is a directory, not a regular file');
+    });
+
+    it.skipIf(noSymlinks || noFifos)(`${name} refuses a symlink inside root that leads to a FIFO`, { timeout: 3000 }, async () => {
+      mkfifo(path.join(root, 'pipe'));
+      fs.symlinkSync('pipe', path.join(root, 'link'));
+      await expectUnsafe(readOf(root, 'link'), 'link');
+    });
+
+    // The file is checked, then swapped for a FIFO before the open: the open must not wait, and the descriptor is
+    // checked again.
+    it.skipIf(noFifos)(`${name} refuses a file swapped for a FIFO after it was checked`, { timeout: 3000 }, async () => {
+      fs.writeFileSync(path.join(root, 'f.txt'), 'inside');
+      let swapped = false;
+      const onStat = (p: string) => {
+        if (swapped || !p.endsWith(`${path.sep}f.txt`)) return;
+        swapped = true;
+        fs.rmSync(path.join(root, 'f.txt'));
+        mkfifo(path.join(root, 'f.txt'));
+      };
+      await withRace({ stat: onStat }, async () => {
+        await expectUnsafe(readOf(root, 'f.txt'), 'f.txt');
+      });
+      expect(swapped).toBe(true);
+    });
+  }
 });
 
 describe('removeFileSafe', () => {
