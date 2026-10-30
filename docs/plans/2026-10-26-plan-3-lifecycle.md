@@ -21,7 +21,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
-    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`, Task 2; the per-repo apply lock `withApplyLock`, Task 3), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
+    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`, Task 2; the per-repo apply lock `withApplyLock`, Task 3), `rename` of the apply lock's own folder (into place with its owner inside, and away to release it), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). It also `rmdir`s an empty folder its plan created under the plan's paths when it rolls back (review M-2: `rmdir` removes only an empty folder, and never one reached through a symlink). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
@@ -333,9 +333,12 @@ export async function writeUserStateFile(name: string, text: string, env?: NodeJ
 export function applyLockPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
   // (added by Task 3, review I-4) <userStateDir>/apply-<sha256 hex of realRoot>.lock
 export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T>;
-  // one apply or rollback per repo at a time: an atomic mkdir of the lock folder, holding owner.json { pid, startedAt, host };
-  // held by another process → PlanError('locked') at once. Stale only when its pid is gone (process.kill(pid, 0) gives
-  // ESRCH, same host), never by age, so a long npm install keeps it
+  // one apply or rollback per repo at a time. Made in one step with its owner: a uniquely named <lock>.tmp-<hex> folder
+  // beside it gets owner.json { pid, startedAt, host } (0600), then is renamed to the lock's name, so a run killed at any
+  // point never leaves an ownerless lock; released by renaming it away. Held by another process → PlanError('locked') at
+  // once. Stale only when its pid is gone (process.kill(pid, 0) gives ESRCH, same host), never by age, so a long npm install
+  // keeps it. Leftover <lock>.tmp-* folders are swept when the lock is taken: one whose pid is dead, or with no owner record
+  // and older than 10 minutes
 export async function assertNotApplying(realRoot: string, env?: NodeJS.ProcessEnv): Promise<void>;
   // PlanError('locked') while a live apply holds the lock; finalizePlan calls it (reads only)
 

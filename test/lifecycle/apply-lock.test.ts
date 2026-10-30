@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import fs, { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdir, utimes } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -87,5 +88,70 @@ describe('I-4: one apply per repo at a time', () => {
       await expect(finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).rejects.toMatchObject({ code: 'locked' });
     });
     expect((await finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).steps).toHaveLength(2);
+  });
+});
+
+// A run frozen forever at one point stands in for one killed there: nothing after it ever runs, and the disk stays as it
+// left it. The hooked rename never returns once `match` holds.
+async function freezeAt(match: (from: string, to: string) => boolean, take: () => Promise<unknown>): Promise<void> {
+  const fsp = fs.promises as unknown as { rename: (from: string, to: string) => Promise<void> };
+  const real = fsp.rename;
+  let hit = false;
+  fsp.rename = async (from, to) => {
+    if (!hit && match(String(from), String(to))) {
+      hit = true;
+      return new Promise<void>(() => undefined);
+    }
+    return real(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    void take().catch(() => undefined);
+    for (let i = 0; i < 300 && !hit; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(hit, 'the run reached the point it freezes at').toBe(true);
+  } finally {
+    fsp.rename = real;
+    syncBuiltinESMExports();
+  }
+}
+
+describe('follow-up: the apply lock is created with its owner in one rename', () => {
+  const lockOf = () => applyLockPath(realpathSync(f.root), f.env);
+
+  it('a run killed while it writes the owner record leaves no lock: the next apply proceeds', async () => {
+    const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
+    await freezeAt((_from, to) => path.basename(to) === 'owner.json', () => withApplyLock(realpathSync(f.root), f.env, async () => undefined));
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+  });
+
+  it('a run killed between the owner write and the rename leaves no lock: the next apply proceeds', async () => {
+    const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
+    await freezeAt((_from, to) => to === lockOf(), () => withApplyLock(realpathSync(f.root), f.env, async () => undefined));
+    expect(existsSync(lockOf())).toBe(false);
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+  });
+
+  it.skipIf(process.platform === 'win32')('holds its owner record at 0600, and sweeps the leftovers of crashed runs', async () => {
+    const lock = lockOf();
+    const state = path.dirname(lock);
+    await mkdir(state, { recursive: true, mode: 0o700 });
+    const gone = spawnSync(process.execPath, ['-e', '']).pid!; // test input: a process that has exited
+    const leftover = async (name: string, owner: number | null, ageMinutes: number) => {
+      const dir = `${lock}.tmp-${name}`;
+      await mkdir(dir);
+      if (owner !== null) await writeRepoFile(dir, 'owner.json', JSON.stringify({ pid: owner, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n');
+      const t = (Date.now() - ageMinutes * 60_000) / 1000;
+      await utimes(dir, t, t);
+    };
+    await leftover('dead', gone, 0); // its process is gone: stale
+    await leftover('old', null, 11); // no owner and older than 10 minutes: stale
+    await leftover('young', null, 1); // no owner yet: a run may be writing it
+    await leftover('live', process.ppid, 60); // a live process: never stale, whatever its age
+    await withApplyLock(realpathSync(f.root), f.env, async () => {
+      expect(statSync(path.join(lock, 'owner.json')).mode & 0o777).toBe(0o600);
+    });
+    const left = readdirSync(state).filter((n) => n.startsWith(`${path.basename(lock)}.tmp-`)).sort();
+    expect(left).toEqual([`${path.basename(lock)}.tmp-live`, `${path.basename(lock)}.tmp-young`]);
+    expect(existsSync(lock)).toBe(false);
   });
 });

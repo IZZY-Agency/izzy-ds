@@ -22,7 +22,7 @@ const usesOf = (wf: unknown) =>
 // Files allowed to import a node:fs write API. One entry per line: the path, then `// <reason>`.
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
-  'src/lifecycle/user-dir.ts', // the per-user izzy-ds folder outside every repo: mkdir -p of its parent, mkdir/chmod 0700 of the state folder, mkdir/rmdir of its lock folders (the record lock and the per-repo apply lock), and chmod 0600 of a record file it has just written inside that folder, never a file anywhere else (Plan 3 Tasks 2-3)
+  'src/lifecycle/user-dir.ts', // the per-user izzy-ds folder outside every repo: mkdir -p of its parent, mkdir/chmod 0700 of the state folder, mkdir/rmdir of its lock folders (the record lock and the per-repo apply lock), rename of the apply lock's own folder (into place with its owner inside, away to release it), and chmod 0600 of a record file it has just written inside that folder, never a file anywhere else (Plan 3 Tasks 2-3)
   'src/lifecycle/plan/apply.ts', // removes the .izzy-ds/staging/<hex> folder (rm, recursive) after resolveInside, once no folder on that path is a symlink, and on rollback rmdirs an empty folder its plan created, never one reached through a symlink; every backup, write, restore and file delete goes through safe-fs (Plan 3 Task 3)
 ];
 // Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It

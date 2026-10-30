@@ -2,9 +2,10 @@
 // pending apply transactions and Task 2's plan record sit side by side in it, so repo content alone can never vouch for
 // any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir -p of the state folder's parent,
 // mkdir and chmod 0700 of the state folder, mkdir / rmdir of a lock folder inside it (withUserStateLock, withApplyLock),
-// and chmod 0600 of a record file writeUserStateFile has just written inside the state folder.
-import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, rmdir, stat } from 'node:fs/promises';
+// rename of the apply lock's own folder (into place with its owner inside, and away to release it), and chmod 0600 of a
+// record file it has just written inside the state folder.
+import { createHash, randomBytes } from 'node:crypto';
+import { chmod, lstat, mkdir, readdir, rename, rmdir, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -71,7 +72,11 @@ export async function ensureUserStateDir(
  */
 export async function writeUserStateFile(name: string, text: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) throw new Error(`${JSON.stringify(name)} is not a record file name`);
-  const dir = await ensureUserStateDir(env, platform);
+  await writeRecordIn(await ensureUserStateDir(env, platform), name, text, platform);
+}
+
+// writeFileSafe into `dir` (the state folder, or a lock folder inside it), then 0600 once lstat finds a regular file.
+async function writeRecordIn(dir: string, name: string, text: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   await writeFileSafe(dir, name, text);
   if (platform === 'win32') return;
   const file = path.join(dir, name);
@@ -217,9 +222,58 @@ function lockedError(owner: LockOwner | null, lock: string): PlanError {
   return new PlanError('locked', `another izzy-ds apply is running in this repo (pid ${owner.pid}${where}, started ${owner.startedAt}); wait for it to finish, then re-run`);
 }
 
+// What writeFileSafe leaves when a run is killed between its temp file and the rename.
+const SAFE_FS_TEMP = /^\.izzy-tmp-[0-9a-f]{16}$/;
+// A crashed run's lock folder with no owner record is stale after this long (it never became the lock).
+const OWNERLESS_STALE_MS = 10 * 60_000;
+const lockTemp = (lock: string) => `${lock}.tmp-${randomBytes(8).toString('hex')}`;
+
+// Removes a lock folder izzy-ds made: its owner record and writeFileSafe's temp files, then the folder itself (rmdir
+// leaves it when anything else is in it).
+async function removeLockFolder(dir: string): Promise<void> {
+  for (const name of await readdir(dir)) if (name === OWNER_FILE || SAFE_FS_TEMP.test(name)) await removeFileSafe(dir, name);
+  await rmdir(dir);
+}
+
+// The leftovers of runs killed before their lock folder was renamed into place (or after it was renamed away): a
+// `<lock>.tmp-*` folder whose owner's process is gone, or with no owner record and older than 10 minutes. A live owner's
+// folder stays, whatever its age.
+async function sweepLockLeftovers(stateDir: string, lock: string): Promise<void> {
+  const prefix = `${path.basename(lock)}.tmp-`;
+  for (const name of await readdir(stateDir).catch(() => [] as string[])) {
+    if (!name.startsWith(prefix)) continue;
+    const dir = path.join(stateDir, name);
+    const st = await lstat(dir).catch(() => null);
+    if (!st?.isDirectory()) continue; // never through a link
+    const owner = await lockOwner(dir);
+    if (owner !== null ? ownerGone(owner) : Date.now() - st.mtimeMs > OWNERLESS_STALE_MS) await removeLockFolder(dir).catch(() => undefined);
+  }
+}
+
+// Moves the lock away (one rename, so no run ever sees it half removed), then removes it. With `judged`, only while it is
+// still that owner's: a lock another run took over meanwhile is put back and false is returned.
+async function moveLockAway(lock: string, judged?: LockOwner | null): Promise<boolean> {
+  const away = lockTemp(lock);
+  try {
+    await rename(lock, away);
+  } catch {
+    return true; // already gone
+  }
+  if (judged !== undefined) {
+    const moved = await lockOwner(away);
+    if (moved?.pid !== judged?.pid || moved?.startedAt !== judged?.startedAt) {
+      await rename(away, lock).catch(() => undefined);
+      return false;
+    }
+  }
+  await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its owner (this run) is gone
+  return true;
+}
+
 /**
  * Throws PlanError('locked') while an izzy-ds apply or rollback holds the repo's lock (withApplyLock); finalizePlan calls
- * it, so a plan is never made from a part-applied tree. A lock whose process is gone doesn't count. Reads only.
+ * it, so a plan is never made from a part-applied tree. A lock whose process is gone, or with no owner record (which
+ * withApplyLock never makes), doesn't count. Reads only.
  */
 export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   let lock: string;
@@ -230,40 +284,44 @@ export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv
   }
   if ((await lstat(lock).catch(() => null)) === null) return;
   const owner = await lockOwner(lock);
-  if (owner !== null && ownerGone(owner)) return;
+  if (owner === null || ownerGone(owner)) return;
   throw lockedError(owner, lock);
 }
 
 /**
- * Runs `fn` holding the apply lock of the repo at `realRoot` (Task 3 review I-4): a lock folder in the per-user folder,
- * made with an atomic mkdir, holding owner.json (`pid`, `startedAt`, `host`). While another process holds it, this
- * refuses at once with PlanError('locked'), so two applies never interleave. A lock whose process is gone is taken over;
- * age never makes a lock stale.
+ * Runs `fn` holding the apply lock of the repo at `realRoot` (Task 3 review I-4). The lock is made in one step with its
+ * owner inside: a uniquely named `<lock>.tmp-<hex>` folder beside it gets owner.json (`pid`, `startedAt`, `host`, 0600),
+ * then is renamed to the lock's name. The rename fails while a lock exists, or succeeds with the owner already in it, so
+ * a run killed at any point never leaves an ownerless lock. While a live process holds the lock this refuses at once
+ * with PlanError('locked'). A lock whose process is gone (or with no owner record, which only an older izzy-ds left) is
+ * moved away and taken over; age never makes a lock stale. Leftover temp folders of crashed runs are swept first.
  */
 export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T> {
-  await ensureUserStateDir(env);
+  const stateDir = await ensureUserStateDir(env);
   const lock = applyLockPath(realRoot, env);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await mkdir(lock, { mode: 0o700 });
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  await sweepLockLeftovers(stateDir, lock);
+  const temp = lockTemp(lock);
+  await mkdir(temp, { mode: 0o700 });
+  try {
+    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temp, lock); // fails while a lock exists (it always holds its owner record)
+        break;
+      } catch (e) {
+        if (attempt >= 3 || (await lstat(lock).catch(() => null)) === null) throw e;
+      }
+      const owner = await lockOwner(lock);
+      if (owner !== null && !ownerGone(owner)) throw lockedError(owner, lock);
+      if (!(await moveLockAway(lock, owner))) throw lockedError(await lockOwner(lock), lock);
     }
-    const owner = await lockOwner(lock);
-    if (owner === null || !ownerGone(owner) || attempt >= 3) throw lockedError(owner, lock);
-    // its process is gone: clear it, unless another run took it over meanwhile
-    const again = await lockOwner(lock);
-    if (again?.pid === owner.pid && again.startedAt === owner.startedAt) {
-      await removeFileSafe(lock, OWNER_FILE);
-      await rmdir(lock).catch(() => undefined);
-    }
+  } catch (e) {
+    await removeLockFolder(temp).catch(() => undefined);
+    throw e;
   }
   try {
-    await writeFileSafe(lock, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n');
     return await fn();
   } finally {
-    await removeFileSafe(lock, OWNER_FILE).catch(() => undefined);
-    await rmdir(lock).catch(() => undefined);
+    await moveLockAway(lock);
   }
 }
