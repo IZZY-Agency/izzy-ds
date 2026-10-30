@@ -10,7 +10,7 @@ import { classifyProject, type WebProject } from '../../../src/adapters/web/proj
 import {
   IMPECCABLE_BATCH, promote, runImpeccable, sourceFindings, targetBatches, toFinding, type ImpeccableFinding,
 } from '../../../src/adapters/web/source/impeccable-run.js';
-import { ToolMissingError } from '../../../src/adapters/web/tools.js';
+import { ToolMissingError, ToolRefusedError } from '../../../src/adapters/web/tools.js';
 import { toRepoPath } from '../../../src/core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
 
@@ -436,6 +436,23 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(run.error).toBeUndefined();
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
     expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
+  }, 20_000);
+
+  it('refuses an engine binary that links out of its package, as a tool entry is refused', async () => {
+    // Test input: the stub's binary replaced by a link to a script beside the repo, which would leave a marker.
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-binlink-')));
+    dirs.push(base);
+    const root = path.join(base, 'repo');
+    mkdirSync(path.join(root, '.git'), { recursive: true });
+    stubImpeccable(root, "process.stdout.write('[]');");
+    writeFileSync(path.join(base, 'outside'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(base, 'ran'))}, '');\n`, { mode: 0o755 });
+    const bin = path.join(root, `node_modules/@impeccable/cli-${TARGET}/bin/impeccable`);
+    rmSync(bin);
+    symlinkSync(path.join(base, 'outside'), bin);
+    const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toBe(`izzy-ds doesn't run @impeccable/cli-${TARGET}: its binary ${bin} leads outside its package`);
+    expect(existsSync(path.join(base, 'ran'))).toBe(false);
   }, 20_000);
 
   it('with the platform package missing: ToolMissingError, and no process, download or ~/.impeccable write', async () => {

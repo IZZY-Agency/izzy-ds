@@ -16,9 +16,9 @@ import path from 'node:path';
 import { Parser } from 'htmlparser2';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
-import { findPackage } from '../packages.js';
+import { findPackage, PackageReadRefused, projectBound } from '../packages.js';
 import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
-import { ToolMissingError } from '../tools.js';
+import { ToolMissingError, ToolRefusedError } from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import {
   canHide, hiddenBy, ImpeccableConfigError, readEffectiveConfig, reroutes, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
@@ -77,32 +77,49 @@ const ARCH: Readonly<Record<string, string>> = { arm64: 'arm64', x64: 'x64' };
  * The absolute path of impeccable's native engine for this platform, found as impeccable 4.7.0's shim finds it from the
  * impeccable package: its optional dependency `@impeccable/cli-<os>-<arch>`, resolved from the impeccable package's
  * directory, at the version impeccable pins. Unlike the shim it never honours `IMPECCABLE_BIN`, never looks in the
- * user cache and never downloads: a missing engine is a ToolMissingError.
+ * user cache and never downloads: a missing engine is a ToolMissingError. Both packages are found as every tool is
+ * (packages.ts, with the project's bound: their package.json read only in the repo or izzy-ds's install), and the
+ * binary must lie in its package by real path, as a tool's entry must (tools.ts): otherwise a ToolRefusedError.
  */
 export async function engineBinary(dir: string): Promise<string> {
   const os = OS[process.platform] ?? process.platform;
   const target = `${os}-${ARCH[process.arch] ?? process.arch}`;
   const name = `@impeccable/cli-${target}`;
   const missing = () => new ToolMissingError(name, `impeccable's native engine for ${target} isn't installed; run npm install`);
-  const impeccable = await findPackage(dir, 'impeccable');
+  // the project's bound for both lookups: the engine is the project's dependency, found from inside its node_modules
+  const bound = projectBound(dir);
+  const find = async (from: string, pkg: string) => {
+    try {
+      return await findPackage(from, pkg, bound);
+    } catch (err) {
+      if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't load ${pkg}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
+      throw err;
+    }
+  };
+  const impeccable = await find(dir, 'impeccable');
   if (impeccable === null) throw new ToolMissingError('impeccable');
   const optional = impeccable.json.optionalDependencies;
   const pinned = optional !== null && typeof optional === 'object' ? (optional as Record<string, unknown>)[name] : undefined;
   const version = String(impeccable.json.version);
   if (typeof pinned !== 'string') throw new ToolMissingError(name, `impeccable ${version} has no native engine for ${target}`);
   const pin = pinned.replace(/^[^\d]*/, '');
-  const engine = await findPackage(impeccable.dir, name);
+  const engine = await find(impeccable.dir, name);
   if (engine === null) throw missing();
   if (engine.json.version !== pin) {
     throw new ToolMissingError(name, `impeccable's native engine for ${target} is ${String(engine.json.version)}, but impeccable ${version} needs ${pin}; run npm install`);
   }
   const bin = path.join(engine.dir, 'bin', os === 'windows' ? 'impeccable.exe' : 'impeccable');
   try {
-    if ((await stat(bin)).isFile()) return bin;
+    if (!(await stat(bin)).isFile()) throw missing();
   } catch {
-    // not there
+    throw missing();
   }
-  throw missing();
+  const pkgReal = await realpath(engine.dir);
+  const binReal = await realpath(bin);
+  if (!within(pkgReal, binReal) || within(path.join(pkgReal, 'node_modules'), binReal)) {
+    throw new ToolRefusedError(name, `izzy-ds doesn't run ${name}: its binary ${bin} leads outside its package`);
+  }
+  return bin;
 }
 
 // ---- config ignores, reported ----

@@ -148,7 +148,7 @@ export async function compileStringAsync(source) {
       const run = await runStylelint(p, ['hang.scss'], {
         registry: await loadRegistry(fixtureRoot), // test input: the web-css fixture's registry
         tailwind: {},
-        feeds: new Set(),
+        feeds: new Map(),
         generated: [],
         variables: new Map(),
         functions: new Set(),
