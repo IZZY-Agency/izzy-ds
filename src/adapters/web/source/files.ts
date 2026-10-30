@@ -11,7 +11,7 @@ import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProje
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import type { Aliases } from './preprocessor.js';
-import { parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
+import { parseTemplate, scanOf, styleBlocksOf, type ClassSite, type StyleBlock, type StyleSite } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import type { ValueScope } from './value-check.js';
 
@@ -60,6 +60,7 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
  */
 export interface TemplateSummary {
   sites: StyleSite[];
+  classSites: ClassSite[]; // every class token, where it is written (the Tailwind check, Task 22)
   styleBlocks: StyleBlock[];
   lines: number;
   markers: MarkerSources;
@@ -72,6 +73,7 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
   if (hit === undefined) {
     hit = parseTemplate(file, text, p).then((parsed) => ({
       sites: scanOf(parsed).sites,
+      classSites: scanOf(parsed).classSites,
       styleBlocks: styleBlocksOf(parsed),
       lines: parsed.starts.length,
       markers: markerSourcesOf(parsed),
@@ -83,14 +85,17 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
 }
 
 /** The project in `packageDir`; without a package.json there, a project with no traits (as the module graph reads it). */
-export async function webProjectOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'>): Promise<WebProject> {
+export async function webProjectOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'> & { options?: Pick<WebOptions, 'classHelpers'> }): Promise<WebProject> {
   const packageDir = ctx.config.packageDir;
+  const helpers = ctx.options?.classHelpers ?? [];
+  let project: WebProject;
   try {
-    return await readWebProject(ctx.root, packageDir);
+    project = await readWebProject(ctx.root, packageDir);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    return { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, packageDir) };
+    project = { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, packageDir) };
   }
+  return helpers.length > 0 ? { ...project, classHelpers: helpers } : project;
 }
 
 /** Each file's text, read once per run; a file that can't be read is absent (the tool runs report it). */

@@ -30,6 +30,25 @@ export interface Scan {
   seen: Set<string>;
   lineStarts: number[];
   classes?: string[]; // when set, every class token met, arbitrary or not (token usage reads it)
+  classSites?: RawClassSite[]; // when set, every class token met, where it is written (Task 22)
+  group?: number; // the offset of the class attribute, element or helper call being read: its tokens are siblings
+}
+/** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
+export interface RawClassSite {
+  token: string;
+  offset: number;
+  symbol: string;
+  group: number;
+}
+/**
+ * Where a scan sends what it meets besides style sites: every class token (`classes`, for token usage), every class
+ * token with its place (`sites`, for the Tailwind check), and the project's own class helpers by name (`helpers`,
+ * platforms.web.options.classHelpers), read like `clsx`.
+ */
+export interface ClassSink {
+  classes?: string[];
+  sites?: RawClassSite[];
+  helpers?: readonly string[];
 }
 export interface State {
   fn: string | null;
@@ -43,11 +62,26 @@ export function newScan(
   bindings: Bindings,
   numberUnit: 'px' | '',
   classFns: ReadonlyMap<string, string> = defaultClassFns(),
-  classes?: string[],
+  sink: ClassSink = {},
 ): Scan {
   const scan: Scan = { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts: lineStarts(text) };
-  if (classes !== undefined) scan.classes = classes;
+  if (sink.classes !== undefined) scan.classes = sink.classes;
+  if (sink.sites !== undefined) scan.classSites = sink.sites;
   return scan;
+}
+
+/**
+ * Reads one class attribute, element or helper call (`offset`): the tokens it meets are siblings, applied to one
+ * element together. A group already open (a helper call inside a class attribute) stays the group.
+ */
+export function inClassGroup(scan: Scan, offset: number, read: () => void): void {
+  if (scan.group !== undefined) { read(); return; }
+  scan.group = offset;
+  try {
+    read();
+  } finally {
+    delete scan.group;
+  }
 }
 export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineStarts, offset);
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
@@ -200,13 +234,20 @@ export function boundNames(source: string): string[] {
 
 // ---- class strings ----
 
-const CLASS_FNS = new Set(['cn', 'cx', 'clsx', 'cva', 'twMerge', 'classNames', 'tw']);
+// The common class helpers (Task 22 ruling): clsx, cn, classnames / classNames, cva, tv (tailwind-variants), twMerge and
+// twJoin (tailwind-merge), plus cx and tw. cva and tv take a config whose every string but its keys is a class.
+const CLASS_FNS = new Set(['cn', 'cx', 'clsx', 'classnames', 'classNames', 'cva', 'tv', 'twMerge', 'twJoin', 'tw']);
+const CONFIG_FNS = new Set(['cva', 'tv']);
 const DEFAULT_IMPORTS: Record<string, string> = { clsx: 'clsx', classnames: 'classNames' };
-const defaultClassFns = (): Map<string, string> => new Map([...CLASS_FNS].map((f) => [f, f]));
+const defaultClassFns = (extra: readonly string[] = []): Map<string, string> =>
+  new Map([...[...extra].map((f): [string, string] => [f, 'clsx']), ...[...CLASS_FNS].map((f): [string, string] => [f, f])]);
 
-/** The class helpers in scope by local name: the built-in names plus aliased imports (`import { clsx as c }`). */
-export function collectClassFns(root: unknown): Map<string, string> {
-  const fns = defaultClassFns();
+/**
+ * The class helpers in scope by local name: the built-in names, the project's own (`extra`, read like `clsx`), and
+ * aliased imports (`import { clsx as c }`).
+ */
+export function collectClassFns(root: unknown, extra: readonly string[] = []): Map<string, string> {
+  const fns = defaultClassFns(extra);
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) { for (const n of node) visit(n); return; }
     if (!isNode(node)) return;
@@ -231,11 +272,15 @@ const CLASS_ATTRS = new Set(['className', 'class', 'class:list', 'classList']);
 export function addClassString(scan: Scan, value: string, start: number, st: State): void {
   for (const m of value.matchAll(/\S+/g)) {
     const token = m[0];
+    const at = start + m.index;
     scan.classes?.push(token);
+    if (scan.classSites !== undefined && !scan.seen.has(`t:${at}`)) {
+      scan.seen.add(`t:${at}`);
+      scan.classSites.push({ token, offset: at, symbol: symbolOf(st), group: scan.group ?? start });
+    }
     if (!token.includes('[') && !token.includes('(')) continue;
     const arb = parseArbitrary(token);
     if (arb === null || arb.property === null) continue;
-    const at = start + m.index;
     push(scan, `c:${at}`, at, st, { kind: 'class', property: arb.property, value: arb.value, snippet: token });
   }
 }
@@ -297,7 +342,7 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
   }
 }
 
-// Every string in a cva config, except object keys (variant names).
+// Every string in a cva or tv config, except object keys (variant and slot names).
 function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
@@ -313,9 +358,12 @@ function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): voi
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
   const name = calleeName(scan, n.callee);
   if (name === null) return;
-  n.arguments.forEach((arg: Node, i: number) => {
-    if (name === 'cva' && i > 0) addDeepStrings(scan, arg, base, st);
-    else addClassExpr(scan, arg, base, st);
+  // cva(base, config) and tv(config): the base (a string or array) and every string the config holds
+  inClassGroup(scan, n.start + base, () => {
+    for (const arg of n.arguments as Node[]) {
+      if (CONFIG_FNS.has(name)) addDeepStrings(scan, arg, base, st);
+      else addClassExpr(scan, arg, base, st);
+    }
   });
 }
 
@@ -567,7 +615,9 @@ function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {
   } else if (name === 'define:vars' && st.tags.at(-1) === 'style' && value.type === 'JSXExpressionContainer') {
     defineVars(scan, value.expression, base, st);
   } else if (CLASS_ATTRS.has(name)) {
-    if (value.type === 'JSXExpressionContainer') addClassExpr(scan, value.expression, base, st);
-    else addClassExpr(scan, value, base, st);
+    inClassGroup(scan, node.start + base, () => {
+      if (value.type === 'JSXExpressionContainer') addClassExpr(scan, value.expression, base, st);
+      else addClassExpr(scan, value, base, st);
+    });
   }
 }

@@ -12,6 +12,7 @@ export interface PackageJson {
 export interface ProjectTraits {
   frameworks: WebFramework[];
   tailwind4: boolean;
+  tailwindListed: boolean; // tailwindcss in package.json dependencies or devDependencies (Task 22)
   storybook: { major: number; a11y: boolean; vitest: boolean } | null;
   eslintMajor: number | null;
   i18nLibrary: 'lingui' | 'i18next' | null;
@@ -21,6 +22,7 @@ export interface ProjectTraits {
 export interface WebProject extends ProjectTraits {
   root: string; // absolute
   dir: string; // absolute
+  classHelpers?: readonly string[]; // platforms.web.options.classHelpers: the project's own class helpers (Task 22)
 }
 
 export const CSS_IN_JS: readonly string[] = [
@@ -53,6 +55,7 @@ export function classifyProject(pkg: PackageJson, installed: Record<string, stri
   return {
     frameworks: FRAMEWORK_PACKAGES.filter(([, dep]) => has(dep)).map(([fw]) => fw),
     tailwind4: majorOf(version('tailwindcss')) === 4,
+    tailwindListed: listed('tailwindcss'),
     storybook: storybookMajor === null ? null : {
       major: storybookMajor,
       a11y: version('@storybook/addon-a11y') !== null,

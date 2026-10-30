@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 2,
+  "title": "Design System: Fixture System",
+  "extensions": {
+    "colorMeta": {},
+    "shadows": [
+      {
+        "name": "raised",
+        "value": "0px 2px 4px 0px #333333"
+      }
+    ],
+    "motion": [
+      {
+        "name": "duration-fast",
+        "value": "150ms"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "md",
+        "value": "768px"
+      }
+    ],
+    "nameMap": {
+      "breakpoint.md": "extensions.breakpoints.md",
+      "button.primary.background": "components.button-primary.backgroundColor",
+      "button.primary.radius": "components.button-primary.rounded",
+      "color.action.primary": "colors.action-primary",
+      "color.surface.default": "colors.surface-default",
+      "color.text.default": "colors.text-default",
+      "color.text.on-action": "colors.text-on-action",
+      "motion.duration.fast": "extensions.motion.duration-fast",
+      "radius.control": "rounded.control",
+      "shadow.raised": "extensions.shadows.raised",
+      "space.inline.md": "spacing.inline-md",
+      "typography.body": "typography.body"
+    },
+    "notProjected": [
+      {
+        "name": "button.primary.focus-ring",
+        "reason": "component-property-not-projected"
+      }
+    ],
+    "permutations": [
+      {
+        "brand": "fixture-a",
+        "appearance": "dark",
+        "values": {
+          "color.surface.default": "#333333",
+          "color.text.default": "#ffffff"
+        }
+      },
+      {
+        "brand": "fixture-b",
+        "appearance": "dark",
+        "values": {
+          "color.action.primary": "#660000",
+          "color.surface.default": "#000033",
+          "color.text.default": "#ffffcc",
+          "color.text.on-action": "#ffffcc",
+          "shadow.raised": "0px 2px 4px 0px #000033",
+          "typography.body": {
+            "fontFamily": "serif",
+            "fontSize": "16px",
+            "fontWeight": 400,
+            "lineHeight": 1.5,
+            "letterSpacing": "0px"
+          }
+        }
+      },
+      {
+        "brand": "fixture-b",
+        "appearance": "light",
+        "values": {
+          "color.action.primary": "#990000",
+          "color.surface.default": "#ffffcc",
+          "color.text.default": "#000033",
+          "color.text.on-action": "#ffffcc",
+          "shadow.raised": "0px 2px 4px 0px #000033",
+          "typography.body": {
+            "fontFamily": "serif",
+            "fontSize": "16px",
+            "fontWeight": 400,
+            "lineHeight": 1.5,
+            "letterSpacing": "0px"
+          }
+        }
+      }
+    ]
+  },
+  "components": []
+}

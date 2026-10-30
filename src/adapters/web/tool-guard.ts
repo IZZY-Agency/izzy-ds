@@ -138,6 +138,7 @@ function unitTool(pkg: string): string {
   if (/^(?:stylelint(?:-.+)?|postcss-(?:html|scss|less)|sass|sass-embedded|less)$/.test(pkg)) return 'stylelint';
   if (/^(?:eslint(?:-plugin-.+)?|typescript-eslint|@typescript-eslint\/.+)$/.test(pkg)) return 'eslint';
   if (/^(?:svelte|vue|astro|@astrojs\/.+|@vue\/.+)$/.test(pkg)) return 'templates';
+  if (/^(?:tailwindcss|@tailwindcss\/.+)$/.test(pkg)) return 'tailwind';
   return pkg;
 }
 const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });

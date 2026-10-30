@@ -1,0 +1,385 @@
+// Plan 4 Task 22: Tailwind classes compiled with the project's own Tailwind (the real tailwindcss 4.3.3, the kit's
+// devDependency) and judged. test/fixtures/web-tailwind is a test input (see its README.md); tests that need another
+// layout copy it to a temporary directory and change the copy, linking the kit's node_modules unless Tailwind must be
+// absent. Every expectation holds with and without the W1 fixes stream's wider theme reset (H1(a)).
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import { loadConfig } from '../../../src/core/config.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import { isRepoPath } from '../../../src/core/safe-fs.js';
+import type { CheckScope } from '../../../src/core/seams.js';
+import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
+import { fingerprintAll } from '../../../src/check/baseline.js';
+import { runBuild } from '../../../src/build/run-build.js';
+import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
+import { readWebProject } from '../../../src/adapters/web/project.js';
+import { runSource } from '../../../src/adapters/web/source/run-source.js';
+import { buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+
+const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
+const ALL: CheckScope = { all: true };
+const RULE = 'web/tailwind-utility-value';
+
+async function ctxOf(root: string, scope: CheckScope = ALL): Promise<AdapterContext<WebOptions>> {
+  const config = await loadConfig(root);
+  return {
+    root,
+    config,
+    options: webOptionsSchema.parse(config.platforms.web?.options ?? {}),
+    registry: await loadRegistry(root),
+    specs: [],
+    tier: 'pr',
+    scope,
+  };
+}
+const tailwind = async (root: string, scope: CheckScope = ALL) => tailwindUnits(await ctxOf(root, scope));
+
+const temps: string[] = [];
+/** A copy of the fixture in a temporary directory, changed by `edit`, with the kit's node_modules linked unless `link` is false. */
+function copyOf(edit: (root: string) => void, link = true): string {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-tailwind-')));
+  temps.push(dir);
+  const root = path.join(dir, 'project');
+  cpSync(fixture, root, { recursive: true });
+  mkdirSync(path.join(root, '.git'));
+  if (link) symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
+  edit(root);
+  return root;
+}
+const write = (root: string, file: string, text: string) => {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), text);
+};
+const read = (root: string, file: string) => readFileSync(path.join(root, file), 'utf8');
+const editJson = (root: string, file: string, change: (json: Record<string, unknown>) => void) => {
+  const json = JSON.parse(read(root, file)) as Record<string, unknown>;
+  change(json);
+  write(root, file, `${JSON.stringify(json, null, 2)}\n`);
+};
+const webOptions = (json: Record<string, unknown>) => (json.platforms as { web: { options: Record<string, unknown> } }).web.options;
+afterAll(() => {
+  for (const d of temps) rmSync(d, { recursive: true, force: true });
+});
+
+// The README's tables, written with the fixture before the implementation.
+function readmeTable(title: string): string[][] {
+  const section = read(fixture, 'README.md').split(/^## /m).find((s) => s.startsWith(title));
+  if (section === undefined) throw new Error(`the fixture README has no "## ${title}" section`);
+  return section
+    .split('\n')
+    .filter((l) => l.startsWith('|'))
+    .slice(2)
+    .map((l) => l.slice(1, -1).split('|').map((c) => c.trim().replace(/^`(.*)`$/, '$1')));
+}
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const findingsOf = (units: CheckUnitResult[]) => units.flatMap((u) => u.findings);
+const at = (findings: Finding[], file: string, line: number, token: string) =>
+  findings.filter((f) => f.file === file && f.line === line && f.snippet === token);
+const only = (units: CheckUnitResult[], id: string) => {
+  const found = units.find((u) => u.unit === id);
+  if (found === undefined) throw new Error(`no unit ${id}; units: ${units.map((u) => `${u.unit} ${u.outcome}`).join(', ')}`);
+  return found;
+};
+
+describe('the Tailwind check on test/fixtures/web-tailwind', () => {
+  let units: CheckUnitResult[];
+  let findings: Finding[];
+  beforeAll(async () => {
+    units = await tailwind(fixture);
+    findings = findingsOf(units);
+  }, 60_000);
+
+  it('gives the README unit set', () => {
+    expect(units.map((u) => [u.unit, u.outcome]).sort((a, b) => byText(a[0]!, b[0]!))).toEqual(
+      readmeTable('Expected Tailwind units').sort((a, b) => byText(a[0]!, b[0]!)),
+    );
+  });
+
+  it('gives exactly the README findings: each class that compiles to a raw value, where it is written', () => {
+    const rows = [...new Set(findings.map((f) => JSON.stringify([f.file, String(f.line), f.snippet])))].map((r) => JSON.parse(r) as string[]);
+    const key = (r: string[]) => r.join('\u0000');
+    expect(rows.map(key).sort(byText)).toEqual(readmeTable('Expected Tailwind findings').map(key).sort(byText));
+    for (const f of findings) {
+      expect(f).toMatchObject({ rule: RULE, scope: 'web', stage: 'source' });
+      expect(isRepoPath(f.file!)).toBe(true);
+      expect(f.message).toMatch(new RegExp(`^Tailwind class "${f.snippet!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"( in @apply)? \\(column \\d+\\) compiles to "`));
+    }
+  });
+
+  it("fails the report's classes, each on its own column with the declaration it compiles to", () => {
+    const card = 'src/components/Card.tsx';
+    const cases: [string, number, string][] = [
+      ['rounded-full', 23, 'border-radius: calc(infinity * 1px)'],
+      ['border', 36, 'border-width: 1px'],
+      ['p-px', 43, 'padding: 1px'],
+      ['leading-none', 48, 'line-height: 1'],
+      ['duration-150', 61, 'transition-duration: 150ms'],
+      ['transition', 74, 'transition-timing-function: var(--tw-ease, '],
+    ];
+    for (const [token, column, compiled] of cases) {
+      const hit = at(findings, card, 7, token);
+      expect(hit.length, token).toBeGreaterThan(0);
+      expect(hit[0]!.message, token).toContain(`(column ${column}) compiles to "${compiled}`);
+      expect(hit[0]!.symbol, token).toBe('Card');
+    }
+    // one finding for leading-none: its --tw-leading slot holds the line-height it also writes itself
+    expect(at(findings, card, 7, 'leading-none')).toHaveLength(1);
+  });
+
+  it("names the fix for a transition utility's default easing", () => {
+    const [transition] = at(findings, 'src/components/Card.tsx', 7, 'transition');
+    expect(transition!.message).toContain('declare motion.easing.standard in your tokens');
+    expect(transition!.message).toContain('duration-(--fx-motion-duration-<name>) beside transition-[<property>]');
+  });
+
+  it('judges md:, hover:, dark: and [&>*]: variants, each on its own token', () => {
+    const tokens = ['md:p-px', 'hover:p-px', 'dark:p-px', '[&>*]:p-px'];
+    const columns = tokens.map((t) => {
+      const hit = at(findings, 'src/components/Card.tsx', 9, t);
+      expect(hit, t).toHaveLength(1);
+      expect(hit[0]!.message, t).toContain('compiles to "padding: 1px"');
+      return /\(column (\d+)\)/.exec(hit[0]!.message)![1];
+    });
+    expect(new Set(columns).size).toBe(4);
+    expect(at(findings, 'src/page.html', 2, 'md:rounded-full')[0]!.message).toContain('(column 11)');
+  });
+
+  it('fails max-w-3xl, container and @md:max-w-3xl, naming the class, and passes a token size utility', () => {
+    const card = 'src/components/Card.tsx';
+    expect(at(findings, card, 13, 'max-w-3xl')[0]!.message).toContain('"var(--container-3xl)" in "max-width" is not a registry token');
+    expect(at(findings, card, 13, '@md:max-w-3xl')[0]!.message).toContain('"var(--container-3xl)" in "max-width"');
+    const container = at(findings, card, 13, 'container');
+    expect(container.length).toBeGreaterThan(0);
+    for (const f of container) expect(f.message).toMatch(/^Tailwind class "container" \(column 31\) compiles to "max-width: [\d.]+rem": Raw value/);
+    expect(at(findings, card, 8, 'max-w-inline-md')).toEqual([]);
+  });
+
+  it("passes the registry utilities, Tailwind's own slots included", () => {
+    for (const token of ['p-inline-md', 'bg-action-primary', 'text-text-default', 'rounded-control', 'shadow-raised', 'md:p-inline-md']) {
+      expect(at(findings, 'src/components/Card.tsx', 8, token), token).toEqual([]);
+    }
+    expect(only(units, 'web:source:tailwind:src/components/Tokens.tsx')).toMatchObject({ outcome: 'pass', findings: [] });
+  });
+
+  it('fails ring through the slot it fills, once', () => {
+    const ring = at(findings, 'src/components/Card.tsx', 12, 'ring');
+    expect(ring).toHaveLength(1);
+    expect(ring[0]!.message).toContain('compiles to "--tw-ring-shadow: ');
+  });
+
+  it('keeps color-mix() raw, and suggests an alpha token for an opacity modifier', () => {
+    const [mix] = at(findings, 'src/components/Card.tsx', 14, 'bg-action-primary/50');
+    expect(mix!.message).toContain('color-mix(in oklab, var(--fx-color-action-primary) 50%, transparent)');
+    expect(mix!.message).toContain('the /50 opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token)');
+  });
+
+  it('reports a declaration where it is written: @utility and hand-written rules at globals.css, not at their uses', () => {
+    expect(at(findings, 'src/components/Card.tsx', 11, 'card')).toEqual([]);
+    expect(at(findings, 'src/components/Card.tsx', 11, 'my-pad')).toEqual([]);
+  });
+
+  it('places what @source inline(…) generates on that at-rule', () => {
+    const [inline] = at(findings, 'src/app/globals.css', 4, 'p-px');
+    expect(inline!.message).toMatch(/^Tailwind class "p-px" \(column 1\) compiles to "padding: 1px": Raw value "1px" in "padding"; use a design token/);
+    expect(inline!.symbol).toBe('@source inline');
+  });
+
+  it('judges @apply classes in a CSS module and in a Vue <style> block, on their line and column', () => {
+    const [css] = at(findings, 'src/styles/button.module.css', 5, 'rounded-full');
+    expect(css!.message).toContain('Tailwind class "rounded-full" in @apply (column 10) compiles to "border-radius: calc(infinity * 1px)"');
+    expect(css!.symbol).toBe('.btn');
+    expect(at(findings, 'src/styles/button.module.css', 5, 'p-inline-md')).toEqual([]);
+    expect(at(findings, 'src/components/Panel.vue', 12, 'border')[0]!.message).toContain('in @apply (column 10)');
+  });
+
+  it("judges the class helpers' string arguments, the project's own helper included", () => {
+    const helpers = 'src/components/Helpers.tsx';
+    expect(at(findings, helpers, 7, 'rounded-full')).toHaveLength(1); // a cva variant value
+    expect(at(findings, helpers, 8, 'p-px')).toHaveLength(1); // a tv slot
+    expect(at(findings, helpers, 8, 'border')).toHaveLength(1); // a tv variant's slot value
+    expect(at(findings, helpers, 14, 'duration-150')).toHaveLength(1); // twJoin, a conditional's branch
+    expect(at(findings, helpers, 15, 'p-px')).toHaveLength(1); // twMerge, an array's object key
+    expect(at(findings, helpers, 16, 'rounded-full')).toHaveLength(1); // classnames, an object key
+    expect(at(findings, helpers, 17, 'container').length).toBeGreaterThan(0); // sx, from platforms.web.options.classHelpers
+    for (const name of ['size', 'round', 'base', 'slots', 'media', 'variants', 'tone', 'raised']) {
+      expect(findings.filter((f) => f.file === helpers && f.snippet === name), name).toEqual([]);
+    }
+  });
+
+  it('annotates a finding with the marker above it', () => {
+    const [marked] = at(findings, 'src/components/Card.tsx', 16, 'p-px');
+    expect(marked!.suppression).toEqual({ marker: 'stylelint-disable-next-line', reason: 'test input' });
+  });
+
+  it('leaves an arbitrary value to web/tailwind-arbitrary-value, with its baseline id unchanged, and adds what it misses', async () => {
+    const all = await runSource(await ctxOf(fixture));
+    const card = only(all, 'web:source:templates:src/components/Card.tsx').findings;
+    const arbitrary = card.filter((f) => f.rule === 'web/tailwind-arbitrary-value');
+    expect(arbitrary.map((f) => f.snippet).sort()).toEqual(['p-[13px]', 'text-[13px]/[20px]']);
+    expect(at(findings, 'src/components/Card.tsx', 10, 'p-[13px]')).toEqual([]);
+    const [lineHeight] = at(findings, 'src/components/Card.tsx', 10, 'text-[13px]/[20px]');
+    expect(lineHeight!.message).toContain('compiles to "line-height: 20px"');
+    // the id the code before this task (390ff48) computes for the same finding
+    const ids = fingerprintAll(arbitrary);
+    expect(ids.get(arbitrary.find((f) => f.snippet === 'p-[13px]')!)!.id).toBe(P_13PX_ID);
+    // runSource carries the same Tailwind units
+    expect(all.filter((u) => u.unit.startsWith('web:source:tailwind'))).toEqual(units);
+  }, 60_000);
+
+  it("gives a scoped file exactly the full run's unit", async () => {
+    const scoped = await tailwind(fixture, { all: false, files: ['src/components/Card.tsx'], components: [] });
+    expect(scoped).toEqual([only(units, 'web:source:tailwind:src/components/Card.tsx')]);
+  });
+
+  it("splits the batch into each candidate's own build", async () => {
+    const p = await readWebProject(fixture, '.');
+    const candidates = [...new Set(findings.map((f) => f.snippet!)), 'p-inline-md', 'shadow-raised', 'md:p-inline-md', 'max-w-inline-md'];
+    const batch = await buildTailwind(p, 'src/app/globals.css', candidates, new Set());
+    for (const c of candidates) {
+      const solo = await buildTailwind(p, 'src/app/globals.css', [c], new Set());
+      expect(batch.byClass.get(c), c).toEqual(solo.byClass.get(c));
+    }
+  });
+});
+
+// Pinned from a run of the same test file on the code before this task (390ff48): the id of `p-[13px]`'s
+// web/tailwind-arbitrary-value finding in Card.tsx.
+const P_13PX_ID = 'sha256:ac5008cb6933654577e5cbdffe7863f175bcd0bf9e7e55653979b7998d35c3fd';
+
+describe('the transition fix the message names', () => {
+  it('passes transition-[<property>] beside ease-<token> and duration-(…), and maps the standard easing as the default', async () => {
+    const root = copyOf((r) => {
+      // test input: the fixture's motion tokens with a standard easing
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', standard: { $value: [0.2, 0, 0, 1] } };
+      });
+      write(r, 'src/components/Card.tsx', [
+        '// Test input for izzy-ds tests (Plan 4 Task 22): a transition written with registry tokens.',
+        'export const Fade = () => <p className="transition-[opacity] ease-standard duration-(--fx-motion-duration-fast)" />;',
+        'export const Plain = () => <p className="transition" />;',
+        '',
+      ].join('\n'));
+    });
+    await runBuild(root, await loadConfig(root));
+    expect(read(root, 'dist/css/tailwind.css')).toContain('--default-transition-timing-function: var(--fx-motion-easing-standard);');
+    const card = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Card.tsx');
+    expect(card.filter((f) => f.line === 2)).toEqual([]);
+    // transition alone: its easing is the token now (its duration depends on the theme reset, so it isn't asserted)
+    expect(card.filter((f) => f.line === 3 && f.message.includes('transition-timing-function'))).toEqual([]);
+  }, 60_000);
+});
+
+describe("when the Tailwind check can't run", () => {
+  const unitsOf = async (root: string) => (await tailwind(root)).map((u) => [u.unit, u.outcome, u.detail]);
+
+  it('reports a compile error on the entry, and no file units', async () => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n.x { @apply not-a-utility; }\n`));
+    const out = await unitsOf(root);
+    expect(out).toHaveLength(1);
+    expect(out[0]![0]).toBe('web:source:tailwind');
+    expect(out[0]![1]).toBe('error');
+    expect(out[0]![2]).toMatch(/^Tailwind can't compile src\/app\/globals\.css: .*not-a-utility/);
+  });
+
+  it.each([
+    ['@plugin "./plugin.js";', "Tailwind @plugin ./plugin.js runs JavaScript from the repo; izzy-ds doesn't run it"],
+    ['@config "./tailwind.config.js";', "Tailwind @config ./tailwind.config.js runs JavaScript from the repo; izzy-ds doesn't run it"],
+  ])('refuses repo JavaScript: %s', async (directive, message) => {
+    const root = copyOf((r) => {
+      // test inputs: a plugin and a config that would mark that they ran
+      write(r, 'src/app/plugin.js', 'globalThis.__izzyPluginRan = true;\nexport default {};\n');
+      write(r, 'src/app/tailwind.config.js', 'globalThis.__izzyPluginRan = true;\nexport default {};\n');
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${directive}\n`);
+    });
+    const out = await unitsOf(root);
+    expect(out).toEqual([['web:source:tailwind', 'error', `Tailwind can't compile src/app/globals.css: ${message}`]]);
+    expect((globalThis as { __izzyPluginRan?: boolean }).__izzyPluginRan).toBeUndefined();
+  });
+
+  it('refuses a stylesheet import outside the repo', async () => {
+    const root = copyOf((r) => {
+      write(path.dirname(r), 'outside.css', '/* test input */\n.x { color: red; }\n');
+      write(r, 'src/app/globals.css', `@import "../../../outside.css";\n${read(r, 'src/app/globals.css')}`);
+    });
+    const [[, outcome, detail]] = (await unitsOf(root)) as [string, string, string][];
+    expect(outcome).toBe('error');
+    expect(detail).toContain('import outside the repo refused');
+  });
+
+  it('stops an @import cycle that branches', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/a.css', '/* test input */\n@import "./b.css";\n@import "./b.css";\n');
+      write(r, 'src/app/b.css', '/* test input */\n@import "./a.css";\n@import "./a.css";\n');
+      write(r, 'src/app/globals.css', `@import "./a.css";\n${read(r, 'src/app/globals.css')}`);
+    });
+    const [[, outcome, detail]] = (await unitsOf(root)) as [string, string, string][];
+    expect(outcome).toBe('error');
+    expect(detail).toContain('more than 1000 stylesheet loads; an @import cycle?');
+  });
+
+  it('is not-run with several entries, and runs with tailwindEntry set', async () => {
+    const two = (r: string) => write(r, 'src/app/other.css', '/* test input */\n@import "tailwindcss";\n');
+    expect(await unitsOf(copyOf(two))).toEqual([[
+      'web:source:tailwind', 'not-run',
+      'several stylesheets import tailwindcss (src/app/globals.css, src/app/other.css); name the one your app loads in platforms.web.options.tailwindEntry',
+    ]]);
+    const chosen = copyOf((r) => {
+      two(r);
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        webOptions(json).tailwindEntry = 'src/app/globals.css';
+      });
+    });
+    expect((await tailwind(chosen)).map((u) => u.unit)).toContain('web:source:tailwind:src/components/Card.tsx');
+  });
+
+  it('is not-run without an entry while package.json lists tailwindcss, and absent when it does not', async () => {
+    const noEntry = (r: string) => rmSync(path.join(r, 'src/app/globals.css'));
+    expect(await unitsOf(copyOf(noEntry))).toEqual([[
+      'web:source:tailwind', 'not-run',
+      'tailwindcss is in package.json but no source stylesheet imports it, so no Tailwind class was judged; add that stylesheet to platforms.web.source or name it in platforms.web.options.tailwindEntry',
+    ]]);
+    const unlisted = copyOf((r) => {
+      noEntry(r);
+      editJson(r, 'package.json', (json) => {
+        delete json.devDependencies;
+      });
+    });
+    expect(await unitsOf(unlisted)).toEqual([]);
+  });
+
+  it("is not-run when the entry doesn't load Tailwind's utilities", async () => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', '/* test input */\n@import "tailwindcss/theme.css";\n'));
+    const [[, outcome, detail]] = (await unitsOf(root)) as [string, string, string][];
+    expect(outcome).toBe('not-run');
+    expect(detail).toContain("src/app/globals.css doesn't load Tailwind's utilities");
+  });
+
+  it("reports tailwindcss missing when the entry imports it and it isn't installed", async () => {
+    const root = copyOf(() => {}, false);
+    expect(await unitsOf(root)).toEqual([['web:source:tailwind', 'error', "src/app/globals.css imports tailwindcss, which isn't installed in ."]]);
+  });
+
+  // test inputs: tailwindcss packages that aren't real, whose JS would mark that it ran
+  const fakeTailwind = (version: string) => (r: string) => {
+    write(r, 'node_modules/tailwindcss/package.json', JSON.stringify({ name: 'tailwindcss', version, exports: { '.': { style: './index.css', import: './dist/lib.mjs' } } }));
+    write(r, 'node_modules/tailwindcss/index.css', '/* test input */\n');
+    write(r, 'node_modules/tailwindcss/dist/lib.mjs', 'globalThis.__izzyTailwindRan = true;\nexport const notCompile = 1;\n');
+  };
+
+  it('refuses a tailwindcss outside the supported range without loading it', async () => {
+    const root = copyOf(fakeTailwind('5.0.0'), false);
+    expect(await unitsOf(root)).toEqual([['web:source:tailwind', 'error', "tailwindcss 5.0.0 is outside izzy-ds's supported range >=4.3.3 <5.0.0"]]);
+    expect(await unitsOf(copyOf(fakeTailwind('4.3.2'), false))).toEqual([['web:source:tailwind', 'error', "tailwindcss 4.3.2 is outside izzy-ds's supported range >=4.3.3 <5.0.0"]]);
+    expect((globalThis as { __izzyTailwindRan?: boolean }).__izzyTailwindRan).toBeUndefined();
+  });
+
+  it('gives an honest error when a 4.x in range has no compile API izzy-ds can use', async () => {
+    const root = copyOf(fakeTailwind('4.99.0'), false);
+    expect(await unitsOf(root)).toEqual([['web:source:tailwind', 'error', 'tailwindcss 4.99.0 has no compile() izzy-ds can use']]);
+  });
+});

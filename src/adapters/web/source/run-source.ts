@@ -2,6 +2,8 @@
 // - web:source:stylelint:<file>: stylelint and the compiled SCSS/Less check (stylesheets and markup), plus an `error`
 //   for each `.sass`, `.styl` and `.sss` file izzy-ds can't check;
 // - web:source:templates:<file>: the template/JSX scanner (markup and scripts), plus an `error` for each `.mdx` file;
+// - web:source:tailwind:<file>: the Tailwind check (Task 22), each class compiled with the project's own Tailwind and
+//   judged; one web:source:tailwind `error` or `not-run` when the entry can't be compiled or found;
 // - web:source:eslint:<file>: the ESLint packs, when one applies (JS/JSX/TSX inside packageDir; one outside it is an
 //   `error` and never reaches ESLint);
 // - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
@@ -25,17 +27,17 @@ import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
-import { cssIdentName } from './css-ident.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
-import { loadSyntax } from './feeds.js';
+import { markupLocals } from './feeds.js';
 import { generatedOf, narrow, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
-import { checkSites, type StyleBlock } from './templates/index.js';
+import { tailwindUnits } from './tailwind-judge.js';
+import { checkSites } from './templates/index.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
 const EXCLUDE_IT = '; exclude it from platforms.web.source';
@@ -94,6 +96,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
     ...unsupportedUnits(files.unsupported, 'templates'),
     // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged
     ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), { ...scope, feeds: stylelint.feeds }, texts, parses)),
+    ...(await tailwindUnits(ctx, { project, files, whole, scope: { ...scope, feeds: stylelint.feeds }, texts, parses })),
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),
@@ -186,25 +189,6 @@ async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles
 
 // ---- the template and JSX scanner ----
 
-/**
- * The custom properties a markup file's own `<style>` blocks declare, by the name the browser reads (cssIdentName),
- * each with every value it is given.
- */
-async function markupLocals(blocks: readonly StyleBlock[], p: WebProject): Promise<Map<string, string[]>> {
-  const locals = new Map<string, string[]>();
-  for (const block of blocks) {
-    try {
-      const syntax = await loadSyntax(p, block.lang === 'scss' || block.lang === 'less' ? block.lang : 'css');
-      syntax.parse(block.css).walkDecls((d) => {
-        const name = cssIdentName(d.prop);
-        if (name.startsWith('--')) locals.set(name, [...(locals.get(name) ?? []), d.value]);
-      });
-    } catch {
-      // unparseable, or its parser isn't installed: stylelint reports the block
-    }
-  }
-  return locals;
-}
 
 async function templateUnits(
   p: WebProject, files: readonly string[], scope: RunScope, texts: Map<string, string>, parses: ParseCache,

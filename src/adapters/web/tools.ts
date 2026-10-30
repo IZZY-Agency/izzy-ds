@@ -243,6 +243,24 @@ export function compilerVersionIssue(name: CompilerName, version: string): strin
   return below || above ? `${name} ${version} is outside izzy-ds's supported range ${shown}` : null;
 }
 
+/**
+ * Why `version` of `name` is outside `range` (`>=a.b.c <x.y.z`, as compat.json gives tailwindcss's), or null when it is
+ * inside. A pre-release counts as below its version; a range izzy-ds can't read is an issue too, never a pass.
+ */
+export function versionRangeIssue(name: string, version: string, range: string): string | null {
+  const r = /^>=(\d+)\.(\d+)\.(\d+) <(\d+)\.(\d+)\.(\d+)$/.exec(range.trim());
+  if (r === null) return `compat.json's range for ${name}, "${range}", isn't of the form ">=a.b.c <x.y.z"`;
+  const m = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(version.trim());
+  const outside = `${name} ${version} is outside izzy-ds's supported range ${range}`;
+  if (m === null) return outside;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const cmp = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+  const low = cmp(v, [Number(r[1]), Number(r[2]), Number(r[3])]);
+  const high = cmp(v, [Number(r[4]), Number(r[5]), Number(r[6])]);
+  if (low < 0 || (low === 0 && m[4] !== undefined) || high >= 0) return outside;
+  return null;
+}
+
 // The installed version (null if absent) of every required tool. The rendered tools are required only when `stages`
 // selects the rendered stage, or when no stages are given (Adapter.toolVersions).
 export async function webToolVersions(

@@ -13,6 +13,12 @@ describe('classifyProject', () => {
     expect(t.tailwind4).toBe(true);
   });
 
+  it('tells whether package.json lists tailwindcss (Task 22)', () => {
+    expect(classifyProject({ devDependencies: { tailwindcss: '4.3.3' } }, {}).tailwindListed).toBe(true);
+    expect(classifyProject({ dependencies: { tailwindcss: '^4' } }, {}).tailwindListed).toBe(true);
+    expect(classifyProject({ dependencies: { react: '19.3.1' } }, { tailwindcss: '4.3.3' }).tailwindListed).toBe(false);
+  });
+
   it('is not tailwind4 on tailwind 3', () => {
     expect(classifyProject({ dependencies: { tailwindcss: '3.4.0' } }, { tailwindcss: '3.4.0' }).tailwind4).toBe(false);
   });

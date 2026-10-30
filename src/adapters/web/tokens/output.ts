@@ -254,6 +254,18 @@ const TAILWIND_RESET = [
   '',
 ].join('\n');
 
+// Tailwind's default transition easing (Plan 4 Task 22 ruling): the `transition*` utilities fall back to
+// `--default-transition-timing-function` and `--default-transition-duration` when no `ease-*` / `duration-*` class sets
+// the slot. Plan 1's standard names define a default easing (`motion.easing.standard`, "Default easing curve for
+// transitions") but no default duration (`motion.duration` is a group), so only the easing is mapped, and only when the
+// set defines it as a UI token; the duration stays unset.
+const DEFAULT_EASING = 'motion.easing.standard';
+function transitionDefaults(tokens: ReadonlyMap<string, ResolvedToken>, prefix: string): string {
+  const easing = tokens.get(DEFAULT_EASING);
+  if (easing === undefined || easing.tier === 'primitive' || easing.type !== 'cubicBezier') return '';
+  return `@theme inline {\n  --default-transition-timing-function: var(${platformNames(DEFAULT_EASING, 'cubicBezier', prefix).web});\n}\n`;
+}
+
 // Style Dictionary ---------------------------------------------------------------------------------------------
 
 const NAME = 'izzy-ds/web/name';
@@ -371,7 +383,7 @@ export const webTokenOutput: PlatformTokenOutput = {
       const tokens = defaultEntry(set).tokens;
       const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], 'tailwind.css', forTailwind, ['@theme inline']);
       const files = await runStyleDictionary(tokens, platform, tailwindHooks(config.prefix));
-      out.push({ path: `${dir}/tailwind.css`, contents: TAILWIND_RESET + textOf(files, `${dir}/tailwind.css`) });
+      out.push({ path: `${dir}/tailwind.css`, contents: TAILWIND_RESET + textOf(files, `${dir}/tailwind.css`) + transitionDefaults(tokens, config.prefix) });
       tailwind = tailwindMap(tokens);
     }
 

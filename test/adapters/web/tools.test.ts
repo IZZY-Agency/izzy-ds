@@ -9,7 +9,7 @@ import { findPackage, PackageReadRefused } from '../../../src/adapters/web/packa
 import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
   binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, ToolRefusedError,
-  webToolVersions,
+  versionRangeIssue, webToolVersions,
   type ToolNeeds,
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
@@ -17,7 +17,7 @@ import { loadCompat } from '../../../src/core/compat.js';
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // Test inputs: literal traits and needs, not real projects.
 const traits = (over: Partial<ProjectTraits> = {}): ProjectTraits => ({
-  frameworks: [], tailwind4: false, storybook: null, eslintMajor: null, i18nLibrary: null, cssInJs: [], tsxParser: null,
+  frameworks: [], tailwind4: false, tailwindListed: false, storybook: null, eslintMajor: null, i18nLibrary: null, cssInJs: [], tsxParser: null,
   ...over,
 });
 const none: ToolNeeds = { markup: false, scss: false, less: false, rendered: false, storybook: false };
@@ -75,6 +75,30 @@ describe('requiredTools', () => {
     expect((await loadCompat()).tools['playwright-image']).toMatch(
       /^mcr\.microsoft\.com\/playwright:v1\.64\.1-noble@sha256:[0-9a-f]{64}$/,
     );
+  });
+});
+
+// Plan 4 Task 22 ruling: tailwindcss has a supported range in compat.json, which the Tailwind check reads; it is never
+// a requiredTools name, so Plan 2's exact compat comparison never meets it.
+describe('the tailwindcss range', () => {
+  it('is in compat.json as >=4.3.3 <5.0.0', async () => {
+    expect((await loadCompat()).tools.tailwindcss).toBe('>=4.3.3 <5.0.0');
+  });
+
+  it('is never a requiredTools name', () => {
+    const t = traits({ frameworks: ['react'], eslintMajor: 9, i18nLibrary: 'i18next', tailwind4: true, tailwindListed: true });
+    expect(requiredTools(t, all)).not.toContain('tailwindcss');
+  });
+
+  it('judges a version against it: the lower bound in, the upper bound and pre-releases of the lower bound out', () => {
+    const range = '>=4.3.3 <5.0.0';
+    expect(versionRangeIssue('tailwindcss', '4.3.3', range)).toBeNull();
+    expect(versionRangeIssue('tailwindcss', '4.12.0', range)).toBeNull();
+    expect(versionRangeIssue('tailwindcss', '4.3.2', range)).toBe("tailwindcss 4.3.2 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '4.3.3-beta.1', range)).toBe("tailwindcss 4.3.3-beta.1 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '5.0.0', range)).toBe("tailwindcss 5.0.0 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', 'latest', range)).toBe("tailwindcss latest is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '4.3.3', '^4')).toBe(`compat.json's range for tailwindcss, "^4", isn't of the form ">=a.b.c <x.y.z"`);
   });
 });
 

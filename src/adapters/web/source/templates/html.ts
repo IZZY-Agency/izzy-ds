@@ -1,7 +1,7 @@
 // Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes belong to stylelint.
 import { Parser } from 'htmlparser2';
 import { commentAt, type MarkerComment } from '../suppressions.js';
-import { addClassString, newScan, rootState, sitesOf } from './jsx.js';
+import { addClassString, inClassGroup, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 /**
@@ -65,9 +65,9 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
   return html;
 }
 
-export function htmlSitesOf(file: string, text: string, html: ParsedHtml, classes?: string[]): StyleSite[] {
-  const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, classes);
-  for (const c of html.classes) addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags });
+export function htmlSitesOf(file: string, text: string, html: ParsedHtml, sink: ClassSink = {}): StyleSite[] {
+  const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, sink);
+  for (const c of html.classes) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }));
   return sitesOf(scan);
 }
 

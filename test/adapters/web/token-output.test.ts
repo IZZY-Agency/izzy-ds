@@ -303,15 +303,32 @@ describe('webTokenOutput.generate', () => {
         '  --shadow-raised: var(--fx-shadow-raised);',
         '  --spacing-inline-md: var(--fx-space-inline-md);',
         '}',
+        '@theme inline {',
+        '  --default-transition-timing-function: var(--fx-motion-easing-standard);',
+        '}',
         '',
       ].join('\n'),
     );
   });
 
+  // Plan 4 Task 22 ruling: Plan 1's standard names define a default easing (motion.easing.standard) and no default
+  // duration, so only the easing is Tailwind's transition default, and only when the set defines it as a UI token.
+  it("maps motion.easing.standard to Tailwind's default transition easing, and leaves the duration unset", async () => {
+    const css = file(await webTokenOutput.generate(twoBrandSet(), TAILWIND), 'tailwind.css');
+    expect(css.endsWith('@theme inline {\n  --default-transition-timing-function: var(--fx-motion-easing-standard);\n}\n')).toBe(true);
+    expect(css).not.toContain('--default-transition-duration:'); // the reset clears it (`--default-transition-*`), nothing sets it
+    const without = (q: Permutation) => new Map([...tokensFor(q)].filter(([n]) => n !== 'motion.easing.standard'));
+    expect(file(await webTokenOutput.generate(makeSet(['a'], ['light'], A_LIGHT, without), TAILWIND), 'tailwind.css')).not.toContain('--default-transition-timing-function');
+    const primitive = (q: Permutation) =>
+      new Map([...tokensFor(q)].map(([n, t]): [string, ResolvedToken] => [n, n === 'motion.easing.standard' ? { ...t, tier: 'primitive' } : t]));
+    expect(file(await webTokenOutput.generate(makeSet(['a'], ['light'], A_LIGHT, primitive), TAILWIND), 'tailwind.css')).not.toContain('--default-transition-timing-function');
+  });
+
   it('declares one @theme inline variable per token whose tailwindName is not null', async () => {
     const set = twoBrandSet();
     const css = file(await webTokenOutput.generate(set, TAILWIND), 'tailwind.css');
-    const inline = css.slice(css.indexOf('@theme inline {'));
+    const start = css.indexOf('@theme inline {');
+    const inline = css.slice(start, css.indexOf('}', start)); // the Style Dictionary block, without the transition default
     const declared = [...inline.matchAll(/^ {2}(--[a-z0-9-]+):/gm)].map((m) => m[1]).sort();
     const expected = [...set.permutations[0]!.tokens.values()]
       .filter((t) => t.tier !== 'primitive')

@@ -2,7 +2,7 @@
 import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
-import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
 
@@ -40,8 +40,8 @@ export async function astroAst(text: string, p: WebProject): Promise<Node> {
 }
 
 /** The style sites of a parsed Astro file. */
-export function astroSitesOf(file: string, text: string, ast: Node, classes?: string[]): StyleSite[] {
-  const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast), classes);
+export function astroSitesOf(file: string, text: string, ast: Node, sink: ClassSink = {}): StyleSite[] {
+  const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast, sink.helpers), sink);
   walkJs(ast, scan, 0, rootState());
   return sitesOf(scan);
 }
