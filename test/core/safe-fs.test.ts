@@ -1,4 +1,5 @@
 // File names and file contents in this suite ('orig', 'new', 'a/b.css', …) are test inputs.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -393,6 +394,81 @@ describe('writeFileSafe', () => {
       await expectUnsafe(removeFileSafe(root, rel), rel);
     }
     expect(fs.readdirSync(tmp)).toEqual(['root']); // no `.izzy-tmp-*` file next to it
+  });
+});
+
+// The directory re-check compares the folder, not only its spelling (Plan 3 Task 3): HFS+ stores a new folder's name
+// decomposed (NFD), so a folder created as `Café` resolves to `Cafe` + U+0301 right after the mkdir.
+describe('the directory identity check', () => {
+  it.skipIf(process.platform !== 'darwin')('writes, reads and removes in new non-ASCII folders on an HFS+ volume', async (ctx) => {
+    // A scratch HFS+ image (no sudo needed), detached and deleted afterwards.
+    const mount = path.join(tmp, 'mnt');
+    const image = path.join(tmp, 'safe-fs.dmg');
+    let attached = false;
+    try {
+      try {
+        fs.mkdirSync(mount);
+        execFileSync('hdiutil', ['create', '-size', '16m', '-fs', 'HFS+', '-volname', 'izzysafefs', '-layout', 'NONE', image], { stdio: 'ignore' });
+        execFileSync('hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, image], { stdio: 'ignore' });
+        attached = true;
+      } catch {
+        ctx.skip(); // no hdiutil, or it needs privileges here
+      }
+      const hfs = path.join(mount, 'r');
+      fs.mkdirSync(hfs);
+      await writeFileSafe(hfs, 'Café/Ünï/notes.md', 'one'); // two new folders
+      expect(fs.readdirSync(hfs)).toEqual(['Café'.normalize('NFD')]); // the volume really stored it decomposed
+      await writeFileSafe(hfs, 'Café/Ünï/notes.md', 'two'); // into the folders that now exist, NFD-stored
+      await writeFileSafe(hfs, 'Café/other.md', 'three');
+      expect(await readTextSafe(hfs, 'Café/Ünï/notes.md')).toBe('two');
+      expect(await readTextSafe(hfs, 'Café/other.md')).toBe('three');
+      await removeFileSafe(hfs, 'Café/Ünï/notes.md');
+      expect(fs.readdirSync(path.join(hfs, 'Café'.normalize('NFD'), 'Ünï'.normalize('NFD')))).toEqual([]);
+    } finally {
+      if (attached) execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'ignore' });
+    }
+  }, 60_000);
+
+  it.skipIf(noSymlinks)("refuses a folder swapped during mkdir for a link to the sibling spelled with the same name's NFD", async (ctx) => {
+    const nfc = 'café';
+    const nfd = 'café';
+    fs.mkdirSync(path.join(root, nfd));
+    if (fs.existsSync(path.join(root, nfc))) ctx.skip(); // this volume treats both spellings as one name (APFS, HFS+)
+    let swapped = false;
+    const hooks = {
+      mkdir: (p: string) => {
+        if (swapped || path.basename(p) !== nfc) return;
+        swapped = true;
+        fs.rmdirSync(p);
+        fs.symlinkSync(nfd, p);
+      },
+    };
+    await withRace(hooks, async () => {
+      await expectUnsafe(writeFileSafe(root, `${nfc}/f.txt`, 'x'), `${nfc}/f.txt`);
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(path.join(root, nfd))).toEqual([]);
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent folder swapped the same way, which lstat of the folder itself would follow', async (ctx) => {
+    const nfc = 'café';
+    const nfd = 'café';
+    fs.mkdirSync(path.join(root, nfd, 'sub'), { recursive: true });
+    if (fs.existsSync(path.join(root, nfc))) ctx.skip(); // this volume treats both spellings as one name (APFS, HFS+)
+    let swapped = false;
+    const hooks = {
+      mkdir: (p: string) => {
+        if (swapped || path.basename(p) !== 'sub') return;
+        swapped = true;
+        fs.rmSync(path.join(root, nfc), { recursive: true });
+        fs.symlinkSync(nfd, path.join(root, nfc));
+      },
+    };
+    await withRace(hooks, async () => {
+      await expectUnsafe(writeFileSafe(root, `${nfc}/sub/f.txt`, 'x'), `${nfc}/sub/f.txt`);
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(path.join(root, nfd, 'sub'))).toEqual([]);
   });
 });
 

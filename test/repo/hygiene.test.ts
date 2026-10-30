@@ -23,6 +23,7 @@ const usesOf = (wf: unknown) =>
 const WRITE_ALLOWLIST = [
   'src/core/safe-fs.ts', // the contained, atomic writer every repo write goes through (spec §9.6)
   'src/lifecycle/user-dir.ts', // the per-user izzy-ds folder outside every repo: mkdir -p of its parent, mkdir/chmod 0700 of the state folder, mkdir/rmdir of its lock folder (Plan 3 Task 2)
+  'src/lifecycle/plan/apply.ts', // removes the .izzy-ds/staging/<hex> folder (rm, recursive) after resolveInside, once no folder on that path is a symlink; every backup, write, restore and file delete goes through safe-fs (Plan 3 Task 3)
 ];
 // Files whose dynamic import() may take a computed specifier. One entry per line: the path, then `// <reason>`. It
 // waives only that rule: every other rule of the scan still applies to the file.

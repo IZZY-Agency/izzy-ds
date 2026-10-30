@@ -1,0 +1,144 @@
+import { existsSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadCompat, type Compat } from '../../src/core/compat.js';
+import type { PackageManager } from '../../src/core/seams.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
+import { OwnershipError } from '../../src/lifecycle/plan/ownership.js';
+import { PM_COMMANDS, assertRunAllowed } from '../../src/lifecycle/plan/run.js';
+import type { PlanDraft } from '../../src/lifecycle/plan/types.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+
+// The tool versions come from the package's own compat.json (impeccable 4.7.0, stylelint 17.16.0); every argv, package
+// dir and draft below is a test input.
+let compat: Compat;
+beforeEach(async () => {
+  compat = await loadCompat();
+});
+
+function refused(argv: string[], pm: PackageManager | null, packageDir = '.'): OwnershipError {
+  let caught: unknown;
+  try {
+    assertRunAllowed(argv, compat, pm, packageDir);
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught, JSON.stringify(argv)).toBeInstanceOf(OwnershipError);
+  expect((caught as OwnershipError).rule).toBe('run-allowlist');
+  return caught as OwnershipError;
+}
+
+describe('PM_COMMANDS', () => {
+  it('is the table of install, frozen-install and exact dev-install commands per package manager', () => {
+    expect(PM_COMMANDS).toEqual({
+      npm: { install: ['npm', 'install'], frozen: ['npm', 'ci'], addDevExact: ['npm', 'install', '--save-dev', '--save-exact'], dirFlag: '--prefix' },
+      pnpm: { install: ['pnpm', 'install'], frozen: ['pnpm', 'install', '--frozen-lockfile'], addDevExact: ['pnpm', 'add', '--save-dev', '--save-exact'], dirFlag: '--dir' },
+      'yarn-classic': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--frozen-lockfile'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' },
+      'yarn-berry': { install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' },
+    });
+  });
+
+  it('cannot be changed at run time, since the allowlist is built from it', () => {
+    expect(() => (PM_COMMANDS.npm.install as string[]).push('--ignore-scripts')).toThrow();
+    expect(() => {
+      (PM_COMMANDS as Record<string, unknown>).npm = { install: ['sh'] };
+    }).toThrow();
+    expect(PM_COMMANDS.npm.install).toEqual(['npm', 'install']);
+  });
+});
+
+describe('assertRunAllowed', () => {
+  it('allows each form for its package manager and package dir', () => {
+    const ok = (argv: string[], pm: PackageManager | null, packageDir = '.') => expect(() => assertRunAllowed(argv, compat, pm, packageDir), JSON.stringify(argv)).not.toThrow();
+    ok(['npm', 'install'], 'npm');
+    ok(['npm', '--prefix', '.', 'install'], 'npm');
+    ok(['npm', '--prefix', 'web', 'install'], 'npm', 'web');
+    ok(['pnpm', 'install'], 'pnpm');
+    ok(['yarn', 'install'], 'yarn-classic');
+    ok(['yarn', '--cwd', 'apps/site', 'install'], 'yarn-berry', 'apps/site');
+    ok(['npm', '--prefix', 'site', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'site');
+    ok(['pnpm', '--dir', 'site', 'add', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'pnpm', 'site');
+    ok(['yarn', '--cwd', 'site', 'add', '--dev', '--exact', 'stylelint@17.16.0'], 'yarn-berry', 'site');
+    ok(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0', '@axe-core/playwright@4.14.0'], 'npm');
+    ok(['izzy-ds', 'build'], null);
+    ok(['izzy-ds', 'tools', 'fetch', 'android'], null);
+    ok(['izzy-ds', 'tools', 'fetch', 'android', '--all'], 'npm');
+    ok(['izzy-ds', 'tools', 'fetch', 'ios', '--root', 'apps/ios', '--all'], null);
+    ok(['swift', 'package', '--package-path', '.izzy-ds/ios/tools', 'resolve'], null);
+    ok(['xcodebuild', '-resolvePackageDependencies', '-project', 'ios/App.xcodeproj'], null);
+    ok(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcworkspace'], null);
+    ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude', '--scope=project'], 'pnpm');
+    ok(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,codex,cursor', '--scope=project'], 'npm');
+  });
+
+  it('refuses anything else with rule run-allowlist', () => {
+    refused(['npx', 'impeccable@4.6.0', 'install', '-y', '--providers=claude', '--scope=project'], 'npm');
+    refused(['sh', '-c', 'x'], 'npm');
+    refused(['npm', 'install', '--foo'], 'npm');
+    refused(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@^17.16.0'], 'npm');
+    refused(['npm', '--prefix', '../x', 'install'], 'npm');
+    refused(['npm', '--prefix', '../x', 'install'], 'npm', '../x');
+    refused(['npm', 'install', '--save-dev', '--save-exact', `izzy-ds@${kitVersion()}`], 'npm');
+    refused(['npm', '--prefix', 'site', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'web');
+    refused(['npm', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'web');
+    refused(['pnpm', '--dir', 'site', 'add', '--save-dev', '--save-exact', 'stylelint@17.16.0'], 'npm', 'site');
+    refused(['pnpm', 'install'], 'npm');
+    refused(['npm', 'install'], null);
+    refused(['npm', 'install', '--prefix', 'web'], 'npm', 'web'); // the dir pair goes right after the binary
+    refused(['npm', 'install', '--save-dev', '--save-exact'], 'npm'); // no spec
+    refused(['npm', 'install', '--save-dev', '--save-exact', 'not-a-compat-tool@1.0.0'], 'npm');
+    refused(['izzy-ds', 'tools', 'fetch', 'android', '--root', '../x'], null);
+    refused(['izzy-ds', 'tools', 'fetch', 'android', '--all', '--root', 'apps'], null);
+    refused(['izzy-ds', 'tools', 'fetch', 'desktop'], null);
+    refused(['izzy-ds', 'check'], null);
+    for (const dir of ['../x', 'Sources/tools', '.izzy-ds/ios', '.izzy-ds/ios/../../x', '.izzy-ds/ios/./tools', '.izzy-ds/ios//tools', '/abs/.izzy-ds/ios/tools']) {
+      refused(['swift', 'package', '--package-path', dir, 'resolve'], null);
+    }
+    for (const p of ['/abs/App.xcodeproj', '../App.xcodeproj', '-App.xcodeproj', 'ios/App.xcworkspace']) {
+      refused(['xcodebuild', '-resolvePackageDependencies', '-project', p], null);
+    }
+    refused(['xcodebuild', '-resolvePackageDependencies', '-workspace', 'ios/App.xcodeproj'], null);
+    refused(['xcodebuild', '-resolvePackageDependencies', '-project', 'ios/App.xcodeproj', '-skipPackagePluginValidation'], null);
+    refused(['xcodebuild', 'build', '-project', 'ios/App.xcodeproj'], null);
+    refused(['npm', 'install', 'a&b'], 'npm');
+    refused(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude cursor', '--scope=project'], 'npm');
+    refused(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=claude,claude', '--scope=project'], 'npm');
+    refused(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=', '--scope=project'], 'npm');
+    refused(['npx', 'impeccable@4.7.0', 'install', '-y', '--providers=gemini', '--scope=project'], 'npm');
+    refused([], 'npm');
+  });
+
+  it('names the command and the reason in its message', () => {
+    const e = refused(['sh', '-c', 'x'], 'npm');
+    expect(e.message).toContain('sh -c x');
+    expect(e.message).toContain('(rule run-allowlist)');
+  });
+});
+
+describe('finalizePlan: the plan-time run check', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const draft = (command: string[], packageManager: PackageManager | null): PlanDraft => ({
+    command: 'init',
+    phase: 'test',
+    createdAt: '2026-10-30',
+    packageManager,
+    steps: [{ kind: 'run', command, description: 'test input' }],
+  });
+
+  it('refuses a run step outside the allowlist before anything is written', async () => {
+    await expect(finalizePlan(root, draft(['sh', '-c', 'x'], 'npm'))).rejects.toMatchObject({ name: 'OwnershipError', rule: 'run-allowlist' });
+    await expect(finalizePlan(root, draft(['pnpm', 'install'], 'npm'))).rejects.toMatchObject({ name: 'OwnershipError', rule: 'run-allowlist' });
+    expect(existsSync(`${root}/.izzy-ds/plan.json`)).toBe(false);
+  });
+
+  it('keeps an allowed run step', async () => {
+    const plan = await finalizePlan(root, draft(['npm', 'install'], 'npm'));
+    expect(plan.steps).toEqual([{ kind: 'run', command: ['npm', 'install'], description: 'test input' }]);
+  });
+});

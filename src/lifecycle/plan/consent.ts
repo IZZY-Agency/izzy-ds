@@ -23,6 +23,8 @@ const recordSchema = z.strictObject({
 });
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
+// A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
+const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
 // The digests recorded for `realRoot` in its record file (round 9: one file per repo). The file must pass
 // checkUserStateFile (a regular file, the user's own, writable by nobody else) or PlanError('user-dir') is thrown; an
@@ -86,7 +88,8 @@ export function assertConfirmedPlan(plan: Plan, confirmedDigest: string): void {
 /**
  * What applying `plan` needs from the developer, with the mark re-derived from the disk (round 8, R7-4 d): besides the
  * steps marked `needs-confirmation`, an init/adopt/sync/update managed block on a regenerated kit block that exists on
- * disk and doesn't hold the step's `expect` text (or has none) needs consent. A remove plan always does. It first checks
+ * disk and doesn't hold the step's `expect` text (or has none) needs consent, unless it already holds the step's own
+ * `block` (the step replaces nothing then: a resumed apply wrote it). A remove plan always does. It first checks
  * that this machine's user made `plan` (assertPlanMadeHere), so a forged plan's `expect` is never trusted (round 9, M-5).
  */
 export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<Confirmation> {
@@ -110,7 +113,9 @@ export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY:
         rederived.add(step); // unbalanced markers: nothing the kit can vouch for
         continue;
       }
-      const expected = step.expect?.replace(/\r\n/g, '\n').replace(/\n$/, '');
+      // A block that already holds the step's own text replaces nothing: a resumed apply wrote it (Task 3).
+      if (found && found.content === asFound(step.block)) continue;
+      const expected = step.expect === undefined ? undefined : asFound(step.expect);
       if (found && (expected === undefined || found.content !== expected)) rederived.add(step);
     }
   }

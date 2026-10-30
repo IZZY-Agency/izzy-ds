@@ -304,7 +304,7 @@ describe('finalizePlan', () => {
         { kind: 'create', path: 'CLAUDE.md', contents: '@AGENTS.md\n', owner: 'project' },
         { kind: 'create', path: 'same.md', contents: 'same\n', owner: 'project' },
         { kind: 'run', command: ['npm', 'install'], description: 'install' },
-      ]),
+      ], { packageManager: 'npm' }), // an npm run step needs the plan's package manager to be npm (Task 3's allowlist)
       undefined,
     );
     expect(plan.base).toEqual({ 'AGENTS.md': sha256('# Team\n'), 'package.json': sha256('{}\n'), 'CLAUDE.md': null });

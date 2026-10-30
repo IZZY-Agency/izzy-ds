@@ -101,6 +101,21 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     await recordPlan(root, clean, env);
     expect(await applyConfirmation(root, clean, { isTTY: false, yes: false }, env)).toEqual({ kind: 'none' });
   });
+
+  it("needs no consent for a block that already holds the step's own text: a resumed apply replaces nothing (Task 3)", async () => {
+    // a fresh block: init planned it with no markers on disk, so the step carries no `expect`
+    await writeRepoFile(root, 'AGENTS.md', '# Team\n');
+    const plan = await finalizePlan(root, draft({ command: 'init', kitBlocks: undefined }));
+    expect(plan.steps[0]).not.toHaveProperty('expect');
+    await recordPlan(root, plan, env);
+    // an apply wrote the block, then was killed before the journal recorded it
+    const step = plan.steps[0] as Extract<Plan['steps'][number], { kind: 'managed-block' }>;
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', step.block));
+    expect(await applyConfirmation(root, plan, { isTTY: false, yes: false }, env)).toEqual({ kind: 'none' });
+    // any other text inside the markers still asks
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Never deploy from an agent.'));
+    expect(await applyConfirmation(root, plan, { isTTY: false, yes: false }, env)).toMatchObject({ kind: 'refuse' });
+  });
 });
 
 describe('round 9: the record file, concurrent runs, and a forged plan (M-1, M-4, M-5)', () => {

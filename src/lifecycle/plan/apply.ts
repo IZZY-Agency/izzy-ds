@@ -1,0 +1,618 @@
+// The apply engine (spec §9.3, §9.5): the one place a plan changes a user's repo. A plan is applied only when this
+// machine's user made it, it is the plan the developer confirmed, the consent it needs is re-derived from the disk,
+// it was made by this izzy-ds version, and every file it touches still holds what it held at plan time. The steps run
+// as one staged, journaled transaction: every touched file is copied to `.izzy-ds/staging/<hex>/` first, each step is
+// recorded done in the journal's `pending`, a failure restores the copies, and a run killed half-way is resumed (or
+// rolled back) by the next `izzy-ds apply` (or `--rollback`).
+//
+// A transaction found only in repo content is never trusted (Task 2, fix-round ruling C1): beginTransaction also
+// records it per user, outside every repo (pendingRecordPath, keyed by the repo's real path), with the digest of every
+// copy, and only a journal `pending` that matches that record is resumed or rolled back.
+//
+// Every write goes through safe-fs. Right before each one, the step's ownership is checked again on its folder as it
+// resolves at that moment (assertPlanAllowed on that step), so a symlinked folder swapped in after the plan check
+// can't carry a write into `.git`, `node_modules` or another class. This file is on test/repo/hygiene.test.ts's
+// WRITE_ALLOWLIST only for the recursive delete of `.izzy-ds/staging/<hex>` (removeStagingDir), after resolveInside,
+// and only once no folder on that path is a symlink.
+import { Buffer } from 'node:buffer';
+import type { Stats } from 'node:fs';
+import { lstat, realpath, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { adapters } from '../../adapters/index.js';
+import { loadCompat, type Compat } from '../../core/compat.js';
+import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
+import { readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { findPoisonedKey, prettyJson } from '../json.js';
+import { kitVersion } from '../package.js';
+import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withUserStateLock } from '../user-dir.js';
+import { blockDigest, findBlock, upsertBlock } from './blocks.js';
+import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './consent.js';
+import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
+import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from './manifest.js';
+import { assertPlanAllowed, readAgentLinks, type AgentLinks } from './ownership.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, isStatePath, stagingDir } from './paths.js';
+import { readPlan } from './plan-file.js';
+import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
+import { assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Conflict, type Plan } from './types.js';
+
+export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
+
+export interface ApplyOptions {
+  runner?: CommandRunner;
+  today?: () => string; // UTC YYYY-MM-DD for JournalEntry.appliedAt; default: the UTC date now
+  pkgRoot?: string; // for the kitVersion check and the default runner
+  confirmedDigest: string; // the digest of the plan the CLI showed and the developer confirmed (round 9, M-6)
+  consented: boolean; // the developer typed the answer, or passed --yes
+  env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
+}
+export interface ApplyResult {
+  status: 'applied' | 'already-applied' | 'nothing-to-apply';
+  applied: number;
+  conflicts: Conflict[];
+  ran: string[][];
+  next: string[];
+}
+export class ApplyError extends Error {
+  readonly stepIndex: number | null;
+  readonly restored: string[];
+  readonly ran: string[][];
+  constructor(message: string, detail: { stepIndex: number | null; restored: string[]; ran: string[][] }) {
+    super(message);
+    this.name = 'ApplyError';
+    this.stepIndex = detail.stepIndex;
+    this.restored = detail.restored;
+    this.ran = detail.ran;
+  }
+}
+
+type Bytes = Uint8Array;
+type FileStep = Exclude<ApplyStep, { kind: 'run' }>;
+type RunStep = Extract<ApplyStep, { kind: 'run' }>;
+// What a file step expects to find at its path (`before`) and leaves there (`after`); null = absent.
+interface Expected {
+  path: string;
+  before: Bytes | null;
+  after: Bytes | null;
+}
+interface Context {
+  root: string;
+  plan: Plan;
+  journal: Journal;
+  links: AgentLinks;
+  compat: Compat;
+  runner: CommandRunner;
+}
+
+const codeOf = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code ?? '';
+const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes(codeOf(e));
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const text = (b: Bytes) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
+const bytes = (s: string): Bytes => Buffer.from(s, 'utf8');
+const digestOf = (b: Bytes | null) => (b === null ? null : sha256(b));
+const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.kind === 'set-platform-config' ? CONFIG_PATH : s.path);
+const nothing = (): ApplyResult => ({ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] });
+const todayUTC = () => new Date().toISOString().slice(0, 10);
+
+async function readOrNull(root: string, p: string): Promise<Bytes | null> {
+  try {
+    return await readBytesSafe(root, p);
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
+
+// ---- the per-user record of pending transactions ------------------------------------------------------------------
+
+// 'pending.json', in the folder ensureUserStateDir(env) returns
+const recordFile = (env: NodeJS.ProcessEnv) => path.basename(pendingRecordPath(env));
+const digestSchema = z.string().regex(DIGEST_PATTERN);
+const transactionSchema = z.strictObject({
+  id: digestSchema,
+  startedAt: z.string(),
+  backups: z.record(z.string(), z.string().nullable()), // the journal's pending.backups, as begun
+  base: z.record(z.string(), digestSchema.nullable()), // each backed-up path's digest at plan time: what its copy must hold
+});
+type PendingRecord = z.infer<typeof transactionSchema>;
+const recordsSchema = z.strictObject({ version: z.literal(1), transactions: z.record(z.string(), transactionSchema) });
+
+// Every repo's pending transaction on this machine, keyed by the repo's real path. The file must pass
+// checkUserStateFile; one that isn't a record izzy-ds wrote vouches for nothing and is PlanError('user-dir').
+async function readRecords(dir: string, env: NodeJS.ProcessEnv): Promise<Map<string, PendingRecord>> {
+  const file = pendingRecordPath(env);
+  if ((await checkUserStateFile(file)) === 'absent') return new Map();
+  let raw: string;
+  try {
+    raw = await readTextSafe(dir, recordFile(env));
+  } catch (e) {
+    if (isMissing(e)) return new Map(); // removed since the check
+    throw e;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    json = undefined;
+  }
+  const parsed = findPoisonedKey(json) === null ? recordsSchema.safeParse(json) : null;
+  if (!parsed?.success) throw new PlanError('user-dir', `${file} is not a record izzy-ds wrote; delete it and re-run`);
+  return new Map(Object.entries(parsed.data.transactions));
+}
+
+// Read-modify-write of the record file under its lock (concurrent applies in other repos keep their entries).
+async function updateRecords(root: string, env: NodeJS.ProcessEnv, change: (all: Map<string, PendingRecord>, realRoot: string) => void): Promise<void> {
+  const dir = await ensureUserStateDir(env);
+  const realRoot = await realpath(root);
+  const name = recordFile(env);
+  await withUserStateLock(dir, name, async () => {
+    const all = await readRecords(dir, env);
+    change(all, realRoot);
+    if (all.size === 0) await removeFileSafe(dir, name);
+    else await writeFileSafe(dir, name, prettyJson({ version: 1, transactions: Object.fromEntries(all) }));
+  });
+}
+
+const notStartedHere = (id: string) =>
+  new PlanError(
+    'pending',
+    `${JOURNAL_PATH} records an apply in progress (${id}) that wasn't started on this machine; izzy-ds resumes or rolls back only ` +
+      `its own transactions, so nothing was changed. Finish or undo it where it started, or check the files its "pending" ` +
+      `lists and remove "pending" from ${JOURNAL_PATH} by hand`,
+  );
+
+// The per-user record of the journal's pending transaction, or PlanError('pending') when this machine never started it.
+async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
+  const dir = await ensureUserStateDir(env);
+  const record = (await readRecords(dir, env)).get(await realpath(root));
+  if (record === undefined || record.id !== pending.id) throw notStartedHere(pending.id);
+  if (prettyJson(record.backups) !== prettyJson(pending.backups)) {
+    throw new PlanError('tampered', `${JOURNAL_PATH}: the pending transaction's backups aren't the ones izzy-ds recorded when it began; restore them by hand`);
+  }
+  return record;
+}
+
+// ---- staging --------------------------------------------------------------------------------------------------------
+
+// `.izzy-ds`, `.izzy-ds/staging` and `.izzy-ds/staging/<hex>` must each be a real folder or absent, never a symlink: a
+// copy then lands only in izzy-ds's own folder, and the clean-up's recursive delete can't follow a link out of it.
+async function assertStagingReal(root: string, id: string): Promise<void> {
+  const realRoot = await resolveInside(root, '.');
+  const segments = stagingDir(id).split('/');
+  for (let i = 1; i <= segments.length; i++) {
+    const rel = segments.slice(0, i).join('/');
+    let st: Stats;
+    try {
+      st = await lstat(path.join(realRoot, ...segments.slice(0, i)));
+    } catch (e) {
+      if (isMissing(e)) return;
+      throw e;
+    }
+    if (st.isSymbolicLink()) throw new PlanError('invalid', `${rel} is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run`);
+    if (!st.isDirectory()) throw fileInTheWay(rel);
+  }
+}
+
+// Deletes `.izzy-ds/staging/<hex>` (the WRITE_ALLOWLIST waiver): only after assertStagingReal, at the path resolveInside
+// gives, so it is the real folder under the repo's own `.izzy-ds`.
+async function removeStagingDir(root: string, id: string): Promise<void> {
+  await assertStagingReal(root, id);
+  await rm(await resolveInside(root, stagingDir(id)), { recursive: true, force: true });
+}
+
+// The copy of `p` in staging, written only where no link redirects it (the folders under `<hex>` are izzy-ds's own).
+async function writeCopy(root: string, id: string, p: string, data: Bytes): Promise<string> {
+  const copy = backupPath(id, p);
+  await assertStagingReal(root, id);
+  const realRoot = await resolveInside(root, '.');
+  let dir = realRoot;
+  for (const segment of copy.split('/').slice(0, -1)) {
+    dir = path.join(dir, segment);
+    try {
+      if ((await lstat(dir)).isSymbolicLink()) throw new PlanError('invalid', `${copy}: a folder on its path is a symlink; izzy-ds writes staging copies only in real folders`);
+    } catch (e) {
+      if (isMissing(e)) break;
+      throw e;
+    }
+  }
+  await writeFileSafe(root, copy, data);
+  return copy;
+}
+
+// The staged copies of a pending transaction, each checked against the digest recorded per user: a copy edited in the
+// repo since (or gone) restores nothing, and nothing is changed (PlanError('tampered')).
+async function stagedCopies(root: string, record: PendingRecord): Promise<Map<string, Bytes | null>> {
+  await assertStagingReal(root, record.id);
+  const copies = new Map<string, Bytes | null>();
+  for (const [p, copy] of Object.entries(record.backups)) {
+    const expected = Object.hasOwn(record.base, p) ? record.base[p] : undefined;
+    const tampered = () => new PlanError('tampered', `${copy ?? p} doesn't hold the copy izzy-ds made of ${p} before applying; restore ${p} by hand`);
+    if (copy === null) {
+      if (expected !== null) throw tampered();
+      copies.set(p, null);
+      continue;
+    }
+    let data: Bytes;
+    try {
+      data = await readBytesSafe(root, copy);
+    } catch (e) {
+      if (isMissing(e)) throw tampered();
+      throw e;
+    }
+    if (sha256(data) !== expected) throw tampered();
+    copies.set(p, data);
+  }
+  return copies;
+}
+
+// `p`'s real path through any symlinked folder, as a repo path (the leaf as spelled).
+async function realRepoPath(root: string, p: string): Promise<string> {
+  const slash = p.lastIndexOf('/');
+  if (slash === -1) return p;
+  const realRoot = await resolveInside(root, '.');
+  const dir = await resolveInside(root, p.slice(0, slash));
+  return dir === realRoot ? p.slice(slash + 1) : `${toRepoPath(realRoot, dir)}/${p.slice(slash + 1)}`;
+}
+
+// Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed). Only paths
+// that differ are written; a path whose folder now leads into `.git`, `node_modules` or izzy-ds's state is refused.
+async function restore(root: string, record: PendingRecord): Promise<string[]> {
+  const copies = await stagedCopies(root, record); // all checked before anything is written
+  const restored: string[] = [];
+  for (const [p, data] of copies) {
+    if (digestOf(await readOrNull(root, p)) === digestOf(data)) continue;
+    const real = await realRepoPath(root, p);
+    if (isStatePath(real)) throw new PlanError('invalid', `${p} now resolves to ${real}; izzy-ds restores nothing there, so restore ${p} by hand`);
+    if (data === null) await removeFileSafe(root, p);
+    else await writeFileSafe(root, p, data);
+    restored.push(p);
+  }
+  return restored;
+}
+
+// Restores the copies, clears `pending` and the per-user record, and deletes staging. The restored paths.
+async function rollBack(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const restored = await restore(root, record);
+  await saveJournal(root, { ...journal, pending: null });
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
+  });
+  await removeStagingDir(root, record.id);
+  return restored;
+}
+
+// ---- steps ----------------------------------------------------------------------------------------------------------
+
+// `set-platform-config` at apply time (defensive: no Plan 3 command leaves one in a plan): the patch merged into the
+// current config, the result parsed as a config, and `platforms.<p>.options` validated by that platform's adapter.
+function platformConfigResult(step: Extract<ApplyStep, { kind: 'set-platform-config' }>, before: Bytes | null, index: number): string {
+  const fail = (message: string) => new ApplyError(message, { stepIndex: index, restored: [], ran: [] });
+  const field = `platforms.${step.platform}`;
+  if (before === null) throw fail(`${field}: ${CONFIG_PATH} does not exist`);
+  let merged: string;
+  try {
+    merged = mergePlatformPatch(text(before), step.platform, step.patch);
+  } catch (e) {
+    if (e instanceof PlatformPatchError) throw fail(e.message);
+    throw e;
+  }
+  let options: unknown;
+  try {
+    options = parseConfig(merged).platforms[step.platform]?.options;
+  } catch (e) {
+    if (e instanceof ConfigError) throw fail(`${CONFIG_PATH} with ${field} merged is not a valid config: ${e.message}`);
+    throw e;
+  }
+  const adapter = adapters.find((a) => a.platform === step.platform);
+  if (adapter === undefined) throw fail(`${field}: no ${step.platform} adapter is installed to check its options`);
+  const parsed = adapter.optionsSchema.safeParse(options ?? {});
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw fail(`${[`${field}.options`, ...issue.path.map(String)].join('.')}: ${issue.message}`);
+  }
+  return merged;
+}
+
+// What a file step leaves at its path, given what is there before it.
+function stepResult(step: FileStep, before: Bytes | null, index: number): Bytes | null {
+  switch (step.kind) {
+    case 'create':
+      return bytes(step.contents);
+    case 'integrate':
+      return step.after === '' ? null : bytes(step.after); // an empty after removes the file
+    case 'delete':
+      return null;
+    case 'managed-block':
+      return bytes(upsertBlock(before === null ? '' : text(before), step.path, step.marker, step.block));
+    case 'set-platform-config':
+      return bytes(platformConfigResult(step, before, index));
+  }
+}
+
+// What each step expects to find and leave, replayed from the files as they were at plan time (`initial`). A step
+// whose own record of the file (an integrate's before, a delete's digest) disagrees with that replay is refused.
+function expectations(plan: Plan, initial: ReadonlyMap<string, Bytes | null>): (Expected | null)[] {
+  const state = new Map(initial);
+  return plan.steps.map((step, i) => {
+    const p = stepPath(step);
+    if (step.kind === 'run' || p === null) return null;
+    if (!state.has(p)) throw new PlanError('invalid', `${PLAN_PATH}: step ${i + 1} touches ${p}, which the plan's base doesn't list`);
+    const before = state.get(p)!;
+    const inconsistent = () => new PlanError('invalid', `${PLAN_PATH}: step ${i + 1} expects ${p} to hold something else than the steps before it leave; plan again`);
+    if (step.kind === 'integrate' && (before === null ? step.before !== '' : sha256(before) !== sha256(step.before))) throw inconsistent();
+    if (step.kind === 'delete' && digestOf(before) !== step.digest) throw inconsistent();
+    const after = stepResult(step, before, i);
+    state.set(p, after);
+    return { path: p, before, after };
+  });
+}
+
+const stale = (p: string, why: string) => new PlanError('stale', `the plan is stale: ${p} ${why}; re-run the command that made it`);
+
+// The files the plan touches, as they are now, each still what the plan saw (`base`): otherwise PlanError('stale').
+async function baseOnDisk(root: string, plan: Plan): Promise<Map<string, Bytes | null>> {
+  const files = new Map<string, Bytes | null>();
+  for (const [p, want] of Object.entries(plan.base)) {
+    let data: Bytes | null;
+    try {
+      data = await readOrNull(root, p);
+    } catch (e) {
+      throw stale(p, `can't be read as the file it was planned against (${messageOf(e)})`);
+    }
+    if (digestOf(data) !== want) throw stale(p, want === null ? 'was created after the plan was made' : 'changed after the plan was made');
+    files.set(p, data);
+  }
+  return files;
+}
+
+// When resuming: every touched path holds what it held at plan time or what one of the plan's steps on it leaves
+// (a path two steps touch may hold the first one's result).
+async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[]): Promise<void> {
+  for (const [p, want] of Object.entries(plan.base)) {
+    const now = digestOf(await readOrNull(root, p));
+    if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
+    throw new PlanError('stale', `${p} changed while the apply was interrupted; run izzy-ds apply --rollback, then plan again`);
+  }
+}
+
+async function runStep(ctx: Context, step: RunStep): Promise<void> {
+  assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
+  await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
+  for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
+  const { code, stderr } = await ctx.runner(step.command, { cwd: ctx.root });
+  if (code !== 0) {
+    const tail = stderr.trim().slice(-2000);
+    throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+  }
+}
+
+// Writes (or, for null, removes) a file step's result. Right before it, the step's ownership is checked again with
+// its folder resolved as it is now (the Note for Task 3: writeFileSafe only checks the folder didn't change since its
+// own lookup, not what class it is in).
+async function writeStep(ctx: Context, step: FileStep, after: Bytes | null): Promise<void> {
+  await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
+  const p = stepPath(step)!;
+  if (after === null) await removeFileSafe(ctx.root, p);
+  else await writeFileSafe(ctx.root, p, after);
+}
+
+async function context(root: string, plan: Plan, journal: Journal, opts?: Partial<ApplyOptions>): Promise<Context> {
+  return {
+    root,
+    plan,
+    journal,
+    links: await readAgentLinks(root, { packageDir: plan.packageDir }),
+    compat: await loadCompat(),
+    runner: opts?.runner ?? createRunner(opts?.pkgRoot),
+  };
+}
+
+// ---- the transaction ------------------------------------------------------------------------------------------------
+
+/**
+ * Starts `plan`'s transaction: copies every touched file that exists to `backupPath(plan.digest, path)` (each one
+ * still at its plan-time digest, else PlanError('stale')), records the transaction per user (`pendingRecordPath`, keyed
+ * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
+ */
+export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const journal = await loadJournal(root);
+  if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
+  await removeStagingDir(root, plan.digest); // a copy left by an earlier run that never began
+  const backups: [string, string | null][] = [];
+  const base: [string, string | null][] = [];
+  for (const [p, want] of Object.entries(plan.base)) {
+    const data = await readOrNull(root, p);
+    if (digestOf(data) !== want) throw stale(p, 'changed after the plan was made');
+    backups.push([p, data === null ? null : await writeCopy(root, plan.digest, p, data)]);
+    base.push([p, want]);
+  }
+  const startedAt = new Date().toISOString();
+  const record: PendingRecord = { id: plan.digest, startedAt, backups: Object.fromEntries(backups), base: Object.fromEntries(base) };
+  // the per-user record first: a journal `pending` without one could never be finished or rolled back
+  await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
+  await saveJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups } });
+}
+
+/**
+ * Applies step `index` of `plan` as applyPlan does, without recording it done: for the crash tests, which call it
+ * between beginTransaction and applyPlan to stand in for a run killed before its journal save.
+ */
+export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void> {
+  const step = plan.steps[index];
+  if (step === undefined) throw new RangeError(`the plan has no step ${index}`);
+  const ctx = await context(root, plan, await loadJournal(root), opts);
+  if (step.kind === 'run') return runStep(ctx, step);
+  await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index));
+}
+
+/**
+ * Rolls back the journal's pending transaction from its staged copies, when this machine started it (otherwise
+ * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
+ */
+export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  const journal = await loadJournal(root);
+  if (journal.pending === null) return [];
+  return rollBack(root, await recordOf(root, journal.pending, env), journal, env);
+}
+
+// The manifest once the plan is applied: every kit create's digest and source, kit deletes dropped, and every managed
+// block the plan wrote at the digest of what it holds now (an emptied block is dropped).
+function manifestAfter(manifest: KitManifest, plan: Plan, final: ReadonlyMap<string, Bytes | null>, version: string): KitManifest {
+  const files = new Map(Object.entries(manifest.files));
+  const blocks = new Map(Object.entries(manifest.blocks));
+  for (const step of plan.steps) {
+    if (step.kind === 'create' && step.owner === 'kit') files.set(step.path, { digest: sha256(step.contents), source: step.source ?? null });
+    if (step.kind === 'delete' && final.get(step.path) === null) files.delete(step.path);
+    if (step.kind === 'managed-block') {
+      const now = final.get(step.path) ?? null;
+      const found = now === null ? null : findBlock(text(now), step.path, step.marker);
+      if (found) blocks.set(blockKey(step.path, step.marker), blockDigest(found.content));
+      else blocks.delete(blockKey(step.path, step.marker));
+    }
+  }
+  return { version: 1, kit: version, files: Object.fromEntries(files), blocks: Object.fromEntries(blocks) };
+}
+
+// The journal entry: the plan's integration edits (set-platform-config included, as an edit of the config), the
+// commands it ran, and every path absent at plan time that is present now (`created`, whatever step made it: a create,
+// a managed block's new host, an integrate from '') or present at plan time and gone now (`deleted`).
+async function journalEntry(root: string, plan: Plan, expected: readonly (Expected | null)[], appliedAt: string): Promise<JournalEntry> {
+  const edits: JournalEdit[] = [];
+  for (const [i, step] of plan.steps.entries()) {
+    if (step.kind === 'integrate') edits.push({ path: step.path, before: step.before, after: step.after, description: step.description, ...(step.reverse ? { reverse: step.reverse } : {}) });
+    if (step.kind === 'set-platform-config') {
+      const e = expected[i]!;
+      edits.push({ path: CONFIG_PATH, before: text(e.before!), after: text(e.after!), description: `set platforms.${step.platform}: ${Object.keys(step.patch).join(', ')}` });
+    }
+  }
+  const created: JournalEntry['created'] = [];
+  const deleted: JournalEntry['deleted'] = [];
+  for (const [p, was] of Object.entries(plan.base)) {
+    const now = digestOf(await readOrNull(root, p));
+    if (was === null && now !== null) created.push({ path: p, digest: now });
+    if (was !== null && now === null) deleted.push({ path: p, digest: was });
+  }
+  const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
+  return { id: plan.digest, command: plan.command, phase: plan.phase, appliedAt, kitVersion: plan.kitVersion, edits, runs, created, deleted };
+}
+
+/**
+ * Applies `.izzy-ds/plan.json` (Task 3). Refuses, before writing anything: a plan this machine's user didn't make, one
+ * other than `confirmedDigest`, one that needs consent the caller didn't give (re-derived from the disk), one made by
+ * another izzy-ds version, a pending transaction this machine didn't start or of another plan, a step the ownership
+ * table or the run allowlist refuses, and a stale file. Then runs the steps as one transaction (see the top of this
+ * file); a failing step rolls back and throws ApplyError. A missing plan is 'nothing-to-apply' unless an apply is
+ * pending, and a plan the journal already lists is 'already-applied'.
+ */
+export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
+  const env = opts.env ?? process.env;
+  let plan: Plan;
+  try {
+    plan = await readPlan(root);
+  } catch (e) {
+    if (!(e instanceof PlanError && e.code === 'missing')) throw e;
+    const pending = (await loadJournal(root)).pending;
+    if (pending === null) return nothing();
+    await recordOf(root, pending, env); // a transaction this machine never started is reported as such
+    throw new PlanError('missing', 'plan.json is gone while an apply is pending; run izzy-ds apply --rollback');
+  }
+
+  // 1. authorship, the confirmed digest, the kit version, the journal, consent
+  await assertPlanMadeHere(root, plan, env);
+  assertConfirmedPlan(plan, opts.confirmedDigest);
+  const version = kitVersion(opts.pkgRoot);
+  if (plan.kitVersion !== version) {
+    throw new PlanError('invalid', `plan.json was made by izzy-ds ${plan.kitVersion}, but this is izzy-ds ${version}; re-run the command with izzy-ds ${version}`);
+  }
+  let journal = await loadJournal(root);
+  if (journal.entries.some((e) => e.id === plan.digest)) return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
+  let record: PendingRecord | null = null;
+  if (journal.pending !== null) {
+    record = await recordOf(root, journal.pending, env);
+    if (journal.pending.id !== plan.digest) {
+      throw new PlanError('pending', `an apply of another plan is pending (${journal.pending.id}); run izzy-ds apply --rollback, then plan again`);
+    }
+  }
+  const consent = await applyConfirmation(root, plan, { isTTY: false, yes: opts.consented === true }, env);
+  if (consent.kind !== 'none') throw new PlanError('invalid', consent.kind === 'refuse' ? consent.message : 'applying this plan needs confirmation');
+
+  // 2. every command against the allowlist, and every step again as finalizePlan checked it (the same walk), before
+  // anything is written. A resumed transaction's disk is part-applied, so there each step is walked right before its
+  // write instead (writeStep, runStep), as every step is on a fresh apply too.
+  const ctx = await context(root, plan, journal, opts);
+  for (const step of plan.steps) if (step.kind === 'run') assertRunAllowed(step.command, ctx.compat, plan.packageManager, plan.packageDir, plan.command);
+  if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
+  await assertStagingReal(root, plan.digest);
+
+  // 3. base: what the plan was made against, and what each step finds and leaves
+  const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await stagedCopies(root, record));
+  if (record !== null) await assertResumable(root, plan, expected);
+
+  // 4. the transaction
+  if (record === null) {
+    await beginTransaction(root, plan, env);
+    journal = await loadJournal(root);
+    record = await recordOf(root, journal.pending!, env);
+  }
+  const done = new Set(journal.pending!.done);
+  const previouslyDone = done.size;
+  const ran: string[][] = [];
+  let index: number | null = null;
+  const manifestBefore = await readOrNull(root, MANIFEST_PATH);
+  const final = new Map<string, Bytes | null>();
+  for (const e of expected) if (e) final.set(e.path, e.after);
+  let manifestSaved = false;
+  try {
+    // 5. each step not yet done, recorded done after it
+    for (const [i, step] of plan.steps.entries()) {
+      index = i;
+      if (done.has(i)) continue;
+      if (step.kind === 'run') {
+        ran.push(step.command);
+        await runStep({ ...ctx, journal }, step); // re-run on resume: only idempotent installs are allowed
+      } else {
+        const e = expected[i]!;
+        const now = digestOf(await readOrNull(root, e.path));
+        if (now !== digestOf(e.after)) {
+          // a file step whose target already holds its result is done (a run killed before its journal save)
+          if (now !== digestOf(e.before)) throw new Error(`${e.path} changed while izzy-ds was applying the plan`);
+          await writeStep({ ...ctx, journal }, step, e.after);
+        }
+      }
+      done.add(i);
+      journal = { ...journal, pending: { ...journal.pending!, done: [...done].sort((a, b) => a - b) } };
+      await saveJournal(root, journal);
+    }
+    // 7. the manifest, then the journal entry with pending cleared
+    index = null;
+    await saveManifest(root, manifestAfter(await loadManifest(root), plan, final, version));
+    manifestSaved = true;
+    const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
+    journal = { ...journal, entries: [...journal.entries, entry], pending: null };
+    await saveJournal(root, journal);
+  } catch (err) {
+    const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
+    let restored: string[];
+    try {
+      if (manifestSaved) {
+        if (manifestBefore === null) await removeFileSafe(root, MANIFEST_PATH);
+        else await writeFileSafe(root, MANIFEST_PATH, manifestBefore);
+      }
+      restored = await rollBack(root, record, journal, env);
+    } catch (again) {
+      throw new ApplyError(`${failed} failed: ${messageOf(err)}; rolling back failed too: ${messageOf(again)}; run izzy-ds apply --rollback`, { stepIndex: index, restored: [], ran });
+    }
+    const what = restored.length === 0 ? 'nothing needed restoring' : `restored ${restored.join(', ')}`;
+    throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, { stepIndex: index, restored, ran });
+  }
+
+  // clean-up: the per-user record, staging, and the plan files
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === plan.digest) all.delete(realRoot);
+  });
+  await removeStagingDir(root, plan.digest);
+  await removeFileSafe(root, PLAN_PATH);
+  await removeFileSafe(root, PLAN_DIFF_PATH);
+  return { status: 'applied', applied: plan.steps.length - previouslyDone, conflicts: plan.conflicts, ran, next: plan.next };
+}

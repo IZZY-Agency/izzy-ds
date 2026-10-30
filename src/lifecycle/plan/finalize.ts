@@ -4,6 +4,7 @@
 import { Buffer } from 'node:buffer';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { loadCompat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { HOME_DIR } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
@@ -17,6 +18,7 @@ import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookH
 import { directoryInTheWay, isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
+import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
 
 interface DiskFile {
@@ -53,7 +55,8 @@ const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.k
  * The plan for `draft`: kept steps, the conflicts, `base` (the sha256, or null, of every path a kept file step
  * touches, at plan time), `createdAt` from the draft and `kitVersion(pkgRoot)`. Throws PlanError('pending') while an
  * interrupted apply is pending, PlanError('invalid') for a broken config or registry (with the command that fixes
- * it) or a plan that fails the plan schema, and OwnershipError for a kept step the ownership table refuses.
+ * it) or a plan that fails the plan schema, and OwnershipError for a kept step the ownership table refuses or a kept
+ * `run` step outside the run allowlist (rule `run-allowlist`, Task 3).
  */
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan> {
   const journal = await loadJournal(root);
@@ -389,6 +392,12 @@ async function buildPlan(
     }
   }
 
+  // Every kept run step is on Task 3's allowlist, an adapter's included, so a bad one never reaches plan.json or the
+  // diff; applyPlan checks it again before it runs.
+  if (kept.some((s) => s.kind === 'run')) {
+    const compat = await loadCompat();
+    for (const step of kept) if (step.kind === 'run') assertRunAllowed(step.command, compat, draft.packageManager ?? null, packageDir, command);
+  }
   await assertPlanAllowed(root, command, kept, journal, agentLinks);
 
   const base = new Map<string, string | null>();

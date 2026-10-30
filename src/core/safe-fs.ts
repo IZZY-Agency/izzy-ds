@@ -10,8 +10,10 @@
 // leaf is `lstat`ed again: a symlink is refused, a regular file's permission bits are kept; (6) a temp file
 // `.izzy-tmp-<16 hex>` is opened `wx` in the directory, written and synced; (7) the directory is re-checked;
 // (8) the temp file is renamed over the leaf. A delete runs (1), (2), the leaf `lstat` (a symlink is refused), the
-// directory re-check and the `unlink`. A read resolves `rel` inside the root, refuses anything but a regular file
-// (a FIFO would block the open), opens it no-follow and non-blocking, and checks the descriptor is a regular file too.
+// directory re-check and the `unlink`. The directory re-check compares the folder, so a name a volume stores in
+// another Unicode form (HFS+ keeps NFD) still counts as the folder that was checked. A read resolves `rel` inside the
+// root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
+// checks the descriptor is a regular file too.
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -123,10 +125,25 @@ async function locate(root: string, rel: string): Promise<{ dir: string; dest: s
 }
 
 // Re-checked after mkdir and again just before the rename or unlink: a parent swapped for a symlink after
-// `locate` is refused.
+// `locate` is refused. The same folder under another spelling of its name is not a swap: HFS+ stores a name
+// decomposed (NFD), so a folder this write just created as `Café` resolves to `Cafe` + U+0301 (Plan 3 Task 3).
 async function assertDirUnchanged(dir: string, rel: string): Promise<void> {
   const now = await fsp.realpath(dir);
-  if (now !== dir) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
+  if (now !== dir && !(await sameFolder(dir, now))) throw new UnsafePathError(rel, `${q(rel)}: its directory now resolves to ${q(now)}`);
+}
+
+// True when `dir` (a real path when `locate` found it, plus the folders mkdir made) and `now`, its realpath, are one
+// folder: canonically equivalent spellings, every folder on `dir` still a folder and not a symlink, and the same
+// directory (device and inode) under both names. A symlink put at `dir`, or on the way to it, is never the same folder.
+async function sameFolder(dir: string, now: string): Promise<boolean> {
+  if (now.normalize('NFC') !== dir.normalize('NFC')) return false;
+  for (let cur = dir; ; cur = path.dirname(cur)) {
+    const st = await lstatOrNull(cur);
+    if (!st?.isDirectory()) return false; // a symlink, a file, or gone
+    if (path.dirname(cur) === cur) break;
+  }
+  const [a, b] = await Promise.all([fsp.lstat(dir), fsp.lstat(now)]);
+  return a.dev === b.dev && a.ino === b.ino;
 }
 
 // Only a regular file is read: a FIFO's open would wait for a writer (a hang), and a socket or device isn't file content.

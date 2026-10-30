@@ -1,0 +1,126 @@
+// `izzy-ds apply` (spec §9): applies the plan a planning command wrote to .izzy-ds/plan.json, after the developer has
+// read it. Consent is decided by Task 2's applyConfirmation (the mark re-derived from the disk, never trusted from
+// plan.json) and asked through ConfirmDeps; the digest of the plan it showed is what applyPlan applies. `--rollback`
+// undoes an interrupted apply from its staged copies. Exit codes: 0 applied (or nothing to do), 1 the developer
+// declined, 2 any error: a refused, stale, tampered or failed plan, or consent needed without a terminal.
+import { createInterface } from 'node:readline/promises';
+import type { Command } from 'commander';
+import { ConfigError } from '../../core/config.js';
+import { UnsafePathError } from '../../core/safe-fs.js';
+import { ApplyError, applyPlan, rollbackPending } from '../../lifecycle/plan/apply.js';
+import { applyConfirmation } from '../../lifecycle/plan/consent.js';
+import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { OwnershipError } from '../../lifecycle/plan/ownership.js';
+import { readPlan } from '../../lifecycle/plan/plan-file.js';
+import type { CommandRunner } from '../../lifecycle/plan/run.js';
+import { PlanError, type Plan } from '../../lifecycle/plan/types.js';
+import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+
+export interface ApplyCliOptions {
+  yes?: boolean;
+  rollback?: boolean;
+}
+// How apply asks for consent (Task 16 shares it), modelled on Task 17's TrustDeps.
+export interface ConfirmDeps {
+  isTTY: boolean; // default: stdin and stdout are both terminals
+  confirm(text: string): Promise<string>; // prints text and returns the typed answer
+}
+export interface ApplyDeps {
+  confirm?: ConfirmDeps;
+  runner?: CommandRunner; // tests
+  pkgRoot?: string; // tests
+}
+
+/** The default ConfirmDeps: a readline question on the terminal. */
+export function terminalConfirm(): ConfirmDeps {
+  return {
+    isTTY: process.stdin.isTTY === true && process.stdout.isTTY === true,
+    async confirm(text) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        return await rl.question(text);
+      } finally {
+        rl.close();
+      }
+    },
+  };
+}
+
+// Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
+const line = (s: string): string => `${escapeControls(s)}\n`;
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
+  try {
+    if (opts.rollback) {
+      const restored = await rollbackPending(io.root, io.env);
+      io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
+      for (const p of restored) io.out(line(`  ${p}`));
+      return 0;
+    }
+
+    let plan: Plan | null = null;
+    try {
+      plan = await readPlan(io.root);
+    } catch (e) {
+      if (!(e instanceof PlanError && e.code === 'missing')) throw e; // applyPlan says what a missing plan means
+    }
+    let consented = opts.yes === true;
+    if (plan !== null) {
+      const confirm = deps.confirm ?? terminalConfirm();
+      const needed = await applyConfirmation(io.root, plan, { isTTY: confirm.isTTY, yes: consented }, io.env);
+      if (needed.kind === 'refuse') {
+        io.err(line(`izzy-ds apply: ${needed.message}`));
+        return needed.exitCode;
+      }
+      if (needed.kind === 'ask') {
+        io.out(await renderPlanDiff(io.root, plan)); // re-rendered from the plan, never read from plan.diff
+        const answer = await confirm.confirm(needed.prompt);
+        if (answer.trim() !== needed.answer) {
+          io.err(line(`izzy-ds apply: not applied (the answer wasn't ${needed.answer})`));
+          return 1;
+        }
+        consented = true;
+      }
+    }
+
+    const result = await applyPlan(io.root, {
+      confirmedDigest: plan?.digest ?? '',
+      consented,
+      env: io.env,
+      today: () => io.today(),
+      ...(deps.runner ? { runner: deps.runner } : {}),
+      ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}),
+    });
+    if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
+    else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));
+    else {
+      io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));
+      for (const c of result.conflicts) io.out(line(`  kept as it is: ${c.path}: ${c.reason}`));
+      for (const n of result.next) io.out(line(n));
+    }
+    return 0;
+  } catch (e) {
+    if (e instanceof ApplyError) {
+      io.err(line(`izzy-ds apply: ${e.message}`));
+      return 2;
+    }
+    if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError) {
+      io.err(line(`izzy-ds apply: ${e.message}`));
+      return 2;
+    }
+    throw e;
+  }
+}
+
+export function register(program: Command): void {
+  program
+    .command('apply')
+    .description('apply .izzy-ds/plan.json, the plan a planning command wrote, after you have read .izzy-ds/plan.diff')
+    .option('--yes', 'apply without asking, after you have read the plan diff')
+    .option('--rollback', 'undo an interrupted apply from the copies it staged')
+    .exitOverride(exitCodeTwo)
+    .action(async (opts: ApplyCliOptions) => {
+      process.exitCode = await applyCommand(opts, processIO());
+    });
+}
