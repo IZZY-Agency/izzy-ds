@@ -23,12 +23,14 @@ const stateKey = (platform: string, component: string, state: string, configKey:
 
 /**
  * Whether an entry's scope ran successfully in `report`, so its absence means it was fixed. A source-kind entry needs
- * '<scope>:<stage>' in `report.complete`. A rendered entry carries no check (§7.5 identity), so it is judged by every
- * unit at its platform, component, state and configuration, whatever their check: at least one must exist, and all
- * must have passed or failed. A not-run '#screenshot' unit at that state keeps every entry there.
+ * '<scope>:<stage>' in `report.complete`. A rendered entry needs its platform in `report.renderedComplete` (no
+ * platform-wide rendered gap), and carries no check (§7.5 identity), so it is judged by every unit at its platform,
+ * component, state and configuration, whatever their check: at least one must exist, and all must have passed or
+ * failed. A not-run '#screenshot' unit at that state keeps every entry there.
  */
 export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => boolean {
   const complete = new Set(report.complete);
+  const renderedComplete = new Set<string>(report.renderedComplete);
   const states = new Map<string, boolean>(); // stateKey → every unit there ran
   for (const r of report.results) {
     const u = parseRenderedUnitId(r.unit);
@@ -39,6 +41,7 @@ export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => bo
   return (e) => {
     if (e.identity.kind !== 'rendered') return complete.has(`${e.scope}:${e.stage}`);
     const { platform, component, state, config } = e.identity;
+    if (!renderedComplete.has(platform)) return false;
     // the configKey a unit at this configuration carries; an entry no unit id can name never ran (renderedUnitId
     // throws for a lone surrogate, which encodeURIComponent can't encode)
     let at: ReturnType<typeof parseRenderedUnitId>;
@@ -55,8 +58,10 @@ export function ranSuccessfullyIn(report: CheckReport): (e: BaselineEntry) => bo
 /**
  * Removes the entries this run shows were fixed and returns them; writes the baseline only when it removed any. A
  * finding counts as seen when it is in `report.findings` or `report.withheld` (found, but dropped from the report).
+ * A run that had errors (exit code 2) shows nothing fixed: nothing is removed and nothing is read or written.
  */
 export async function updateBaseline(root: string, report: CheckReport): Promise<BaselineEntry[]> {
+  if (report.evaluation.exitCode === 2) return [];
   const baseline = await loadBaseline(root);
   const seen = new Set([...report.findings.map((f) => f.id), ...report.withheld]);
   const { baseline: next, removed } = pruned(baseline, seen, ranSuccessfullyIn(report));

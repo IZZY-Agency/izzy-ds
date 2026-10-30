@@ -22,9 +22,11 @@
 // never enters it: the spec, source and rendered pairs of a platform that isn't ready; the spec pair of a closure
 // platform left unresolved; every spec pair when the registry couldn't be read or loadSpecs failed or reported any
 // problem (a spec it left out was never checked); and the pair of every finding dropped above (its own scope and
-// stage, whichever unit held it). Rendered units are never in it: a rendered
-// entry is judged by the units at its state (Task 12), and a unit served from the cache is a pass or fail of identical
-// inputs, so it counts there exactly as the fresh unit it reuses.
+// stage, whichever unit held it). Rendered units are never in it: a rendered entry is judged by the units at its state
+// (Task 12), and only on a platform in `renderedComplete`, whose platform-wide rendered units (routes, aggregate
+// checks, spec-less gallery entries; not a spec'd component's own units or coverage units) all passed or failed. A unit
+// served from the cache is a pass or fail of identical inputs, so it counts exactly as the fresh unit it reuses.
+// --update-baseline prunes nothing at all after a run that exits 2 (baseline-ops.ts).
 import { adapters as registeredAdapters } from '../adapters/index.js';
 import type { Adapter } from '../core/adapter.js';
 import { compareTools, loadCompat, type Compat } from '../core/compat.js';
@@ -50,6 +52,7 @@ import {
 } from './prepare.js';
 import { runRenderedStage } from './rendered.js';
 import { buildCoverage, type CheckReport, type Coverage } from './report.js';
+import { parseRenderedUnitId } from './units.js';
 
 export interface RunCheckDeps {
   adapters: readonly Adapter[];
@@ -115,7 +118,9 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     results.push(errorUnit('core:baseline', 'core', 'freshness', messageOf(err)));
   }
   const readOnly = extras.readOnly ?? false;
-  const done = (state: { config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage }) =>
+  const done = (state: {
+    config: Config | null; selection: Platform[]; unrun: string[]; rendered?: RenderedCoverage; specced?: Partial<Record<Platform, string[]>>;
+  }) =>
     finish({ opts, stages, results, baseline, env: extras.env ?? process.env, readOnly, ...state });
   if (config === null) return done({ config, selection: [], unrun: [] });
 
@@ -216,6 +221,8 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   // Without a graph nothing is selected or cached: everything renders. Only a resolved platform uses the cache, and
   // only as far as cacheUse trusts it (a committed cache is ignored; CI reads one only when told to).
   let rendered: RenderedCoverage | undefined;
+  // the components with a spec on each platform, when the rendered stage ran with a graph (renderedComplete needs them)
+  const specced: Partial<Record<Platform, string[]>> = {};
   const renders = passed.filter((x) => x.stages.includes('rendered'));
   if (renders.length > 0 && graph !== null) {
     const g = graph;
@@ -226,6 +233,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     const digestExtras: Partial<Record<Platform, DigestExtras>> = {};
     const renderHost = { platform: host, arch: extras.arch ?? process.arch };
     for (const { pa, tools } of renders) digestExtras[pa.platform] = { tier, tools, compat: compatDigest, host: renderHost };
+    for (const p of g.platforms) specced[p] = Object.values(g.components).filter((c) => c.platforms.includes(p)).map((c) => c.name);
     const out = await runRenderedStage({
       root, tier, scope, graph, specs, prepared: renders.map((x) => x.pa), digester: createDigester(root), extras: digestExtras, readOnly,
       cache: trust.use,
@@ -246,7 +254,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     else if (unresolved.includes(p) && CLOSURE_PLATFORMS.includes(p)) unrun.push(`${p}:spec`);
   }
   if (!specInputsRead) for (const s of SCOPE_ORDER) unrun.push(`${s}:spec`);
-  return done({ config, selection, unrun, ...(rendered ? { rendered } : {}) });
+  return done({ config, selection, unrun, ...(rendered ? { rendered, specced } : {}) });
 }
 
 // The registry root is resolved inside the repo first, so a consumer's `.izzy-ds/home` symlinked elsewhere is refused
@@ -331,6 +339,7 @@ interface FinishInput {
   selection: Platform[];
   unrun: string[]; // '<scope>:<stage>' pairs runCheck knows it didn't compute in full: never complete
   rendered?: RenderedCoverage; // from the rendered stage; absent when it didn't run with a graph
+  specced?: Partial<Record<Platform, string[]>>; // with `rendered`: the components with a spec on each platform
   env: NodeJS.ProcessEnv;
   readOnly: boolean;
 }
@@ -415,9 +424,27 @@ async function finish(input: FinishInput): Promise<CheckReport> {
     }
   }
 
+  // A rendered entry is judged by the units at its state, which prove nothing beside a platform-wide gap: a route, an
+  // aggregate check or a spec-less gallery entry that didn't pass or fail. Coverage units name a spec'd component's
+  // state (whose entries have no unit to prune by), so they don't count. Without a graph nothing is known to be spec'd.
+  const renderedComplete: Platform[] = [];
+  if (tier !== 'edit' && has('rendered') && input.specced) {
+    for (const p of PLATFORM_ORDER) {
+      if (!active.has(p) || unrun.has(`${p}:rendered`)) continue;
+      const specced = new Set(input.specced[p] ?? []);
+      const at = results.filter((r) => r.scope === p && r.stage === 'rendered');
+      const platformWide = at.filter((r) => {
+        if (r.unit.startsWith(`${p}:coverage:`)) return false;
+        const u = parseRenderedUnitId(r.unit);
+        return u === null || u.platform !== p || !specced.has(u.component);
+      });
+      if (at.length > 0 && platformWide.every(ran)) renderedComplete.push(p);
+    }
+  }
+
   const report: CheckReport = {
     version: 1, tier, stages, scope, results, findings, suppressions, evaluation, coverage: buildCoverage(results, stages, input.rendered), complete,
-    withheld: [...withheld].sort(compare),
+    renderedComplete, withheld: [...withheld].sort(compare),
   };
   if (!input.readOnly) await writeFileSafe(opts.root, LAST_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
   return report;

@@ -14,6 +14,7 @@ import { LAST_REPORT_PATH, runCheck, type RunCheckDeps } from '../../src/check/r
 import { renderedUnitId } from '../../src/check/units.js';
 import { buildProgram } from '../../src/cli/program.js';
 import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check.js';
+import { updateBaseline } from '../../src/check/baseline-ops.js';
 import type { Compat } from '../../src/core/compat.js';
 import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CoreCheck } from '../../src/core/seams.js';
@@ -396,7 +397,7 @@ describe('--update-baseline', () => {
     const broken = adapter('web', [sourceUnit('web', { outcome: 'error', detail: 'stylelint crashed' })]);
     const r = await check(root, { updateBaseline: true }, { adapters: [broken] });
     expect(r.code).toBe(2);
-    expect(r.out).toContain('baseline: removed 0');
+    expect(r.out).toContain('baseline: not updated — the run had errors'); // exit 2 prunes nothing (PR #10 C7)
     expect(await entries(root)).toHaveLength(1);
   });
 
@@ -429,7 +430,7 @@ describe('--update-baseline', () => {
     const report = await lastReport();
     expect(report.withheld).toEqual([(await entries(root))[0]!.id]);
     expect(r.code).toBe(2);
-    expect(r.out).toContain('baseline: removed 0');
+    expect(r.out).toContain('baseline: not updated — the run had errors'); // exit 2 prunes nothing (PR #10 C7)
     expect(await entries(root)).toHaveLength(1);
   });
 
@@ -441,6 +442,62 @@ describe('--update-baseline', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('baseline: removed 1');
     expect(await entries(root)).toEqual([]);
+  });
+});
+
+// PR #10 C7: a rendered entry is judged by the units at its state, and those prove nothing while the platform-wide
+// rendered work (non-component units, spec-less gallery entries) didn't run; nor does any run that had errors.
+describe('--update-baseline beside platform-wide rendered gaps', () => {
+  const a11y = (outcome: CheckUnitResult['outcome']) =>
+    unit('web:rendered:storybook-a11y', 'web', 'rendered', { outcome, ...(outcome === 'pass' ? {} : { detail: 'the a11y run did not finish' }) });
+  const screen = (outcome: CheckUnitResult['outcome']) => unit(renderedUnitId('web', 'Screen', 'default', LIGHT), 'web', 'rendered', { outcome });
+  const run = (root: string, rendered: CheckUnitResult[], opts: Partial<CheckCliOptions> = {}) =>
+    check(root, { updateBaseline: true, ...opts }, { adapters: [adapter('web', [sourceUnit('web')], [renderedUnit('web', LIGHT), ...rendered])] });
+
+  it("a run that exits 2 (Codex's repro: an a11y error beside a passing Button) → nothing pruned, the baseline bytes unchanged", async () => {
+    for (const json of [false, true]) {
+      const root = await repo();
+      const text = await acceptCompact(root, [renderedFinding(LIGHT), sourceFinding()]); // both gone from this run
+      const r = await run(root, [a11y('error')], { json });
+      expect(r.code).toBe(2);
+      expect(json ? r.err : r.out).toMatch(/(^|\n)baseline: not updated — the run had errors\n$/);
+      expect(await readTextSafe(root, BASELINE_PATH)).toBe(text);
+    }
+  });
+
+  it('updateBaseline itself prunes nothing from a report that exits 2', async () => {
+    const root = await repo();
+    const text = await acceptCompact(root, [sourceFinding()]);
+    await check(root, {}, { adapters: [adapter('web', [sourceUnit('web')], [renderedUnit('web', LIGHT), a11y('error')])] });
+    const report = await lastReport();
+    expect(report.evaluation.exitCode).toBe(2);
+    expect(report.complete).toContain('web:source');
+    expect(await updateBaseline(root, report)).toEqual([]);
+    expect(await readTextSafe(root, BASELINE_PATH)).toBe(text);
+  });
+
+  it('a platform-wide not-run unit beside a passing Button unit → the rendered entry is kept; all passing → removed', async () => {
+    const root = await repo();
+    await accept(root, [renderedFinding(LIGHT)]);
+    const gap = await run(root, [a11y('not-run')]);
+    expect(gap.code).toBe(1);
+    expect(gap.out).toContain('baseline: removed 0');
+    expect(await entries(root)).toHaveLength(1);
+    const clean = await run(root, [a11y('pass')]);
+    expect(clean.out).toContain('baseline: removed 1');
+  });
+
+  it("a spec-less screen not-run beside a spec'd Button's passing unit → kept; the screen passing → removed (coverage gaps don't block)", async () => {
+    // Button has a spec, so its other states get not-run coverage units (exit 1); those name Button's states, not the platform
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    await accept(root, [renderedFinding(LIGHT)]);
+    const gap = await run(root, [screen('not-run')]);
+    expect((await lastReport()).results.map((u) => u.unit)).toContain('web:coverage:Button/hover');
+    expect(gap.out).toContain('baseline: removed 0');
+    expect(await entries(root)).toHaveLength(1);
+    const clean = await run(root, [screen('pass')]);
+    expect(clean.code).toBe(1);
+    expect(clean.out).toContain('baseline: removed 1');
   });
 });
 

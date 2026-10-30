@@ -31,6 +31,11 @@ export interface CheckReport {
   evaluation: Evaluation;
   coverage: Coverage;
   complete: string[]; // '<scope>:<stage>' pairs that ran fully; pruning uses them
+  // The platforms whose platform-wide rendered work ran: every rendered unit there that isn't a spec'd component's own
+  // or a coverage unit (routes, aggregate checks such as a Storybook a11y run, spec-less gallery entries) passed or
+  // failed. A rendered baseline entry is pruned only on these (Task 12): a component unit beside a platform-wide gap
+  // proves nothing fixed.
+  renderedComplete: Platform[];
   // Sorted, unique ids of the findings evaluation dropped, because their unit became an error under the path rule
   // (a file that isn't repo-relative POSIX) or the shared-id rule. Each one existed, so --update-baseline counts it as
   // seen: seen = ids of `findings` ∪ `withheld` (Task 12), and an entry whose finding was found is never pruned.

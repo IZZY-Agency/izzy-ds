@@ -87,6 +87,7 @@ const REPORT: CheckReport = {
     },
   },
   complete: [],
+  renderedComplete: [],
   withheld: [],
 };
 
@@ -105,6 +106,7 @@ const CLEAN: CheckReport = {
     platforms: { web: { sourceUnits: 1, states: [], configs: [], other: [], cached: [], notRun: [] } },
   },
   complete: [],
+  renderedComplete: [],
   withheld: [],
 };
 

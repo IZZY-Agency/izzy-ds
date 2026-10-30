@@ -7,11 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BaselineError, fingerprintAll, loadBaseline, pruned, saveBaseline, withAccepted, type BaselineEntry,
 } from '../../src/check/baseline.js';
+import { ranSuccessfullyIn } from '../../src/check/baseline-ops.js';
 import { getGraph } from '../../src/check/graph.js';
 import { prepareAdapters, selectionOf, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
 import { buildCoverage, type CheckReport } from '../../src/check/report.js';
 import { LAST_REPORT_PATH, runCheck, stagesFor, type RunCheckExtras } from '../../src/check/run.js';
-import { parseRenderedUnitId, renderedUnitId } from '../../src/check/units.js';
 import { loadCompat, type Compat } from '../../src/core/compat.js';
 import { ConfigError } from '../../src/core/config.js';
 import { loadRegistry, RegistryError } from '../../src/core/registry.js';
@@ -118,25 +118,12 @@ async function accept(root: string, findings: Finding[]): Promise<void> {
   const fps = findings.map((f) => ({ ...f, ...ids.get(f)!, baselined: false }));
   await saveBaseline(root, withAccepted({ version: 1, entries: [] }, fps, REASON_OK, DATE));
 }
-// Task 12's ranSuccessfullyIn: a source-kind entry needs `<scope>:<stage>` in report.complete. A rendered entry needs at
-// least one unit at its platform, component, state and configuration (any check), and every such unit pass or fail.
-function ranIn(report: CheckReport): (e: BaselineEntry) => boolean {
-  return (e) => {
-    if (e.identity.kind !== 'rendered') return report.complete.includes(`${e.scope}:${e.stage}`);
-    const { platform, component, state, config } = e.identity;
-    const { configKey } = parseRenderedUnitId(renderedUnitId(platform, component, state, config))!;
-    const at = report.results.filter((r) => {
-      const u = parseRenderedUnitId(r.unit);
-      return u !== null && u.platform === platform && u.component === component && u.state === state && u.configKey === configKey;
-    });
-    return at.length > 0 && at.every((r) => r.outcome === 'pass' || r.outcome === 'fail');
-  };
-}
-// What --update-baseline removes: Task 8's `pruned` with Task 12's rule above, and seen = the ids of report.findings
-// and report.withheld (findings that existed but were dropped from the report).
+// What --update-baseline would remove by `complete` and the units alone: Task 8's `pruned` with Task 12's rule
+// (ranSuccessfullyIn), and seen = the ids of report.findings and report.withheld (findings that existed but were
+// dropped from the report). updateBaseline also prunes nothing after a run that exits 2.
 async function prunedBy(root: string, report: CheckReport): Promise<BaselineEntry[]> {
   const b = await loadBaseline(root);
-  return pruned(b, new Set([...report.findings.map((f) => f.id), ...report.withheld]), ranIn(report)).removed;
+  return pruned(b, new Set([...report.findings.map((f) => f.id), ...report.withheld]), ranSuccessfullyIn(report)).removed;
 }
 // A stale allowlist entry (Task 7) on platform p.
 const staleSpec = (p: Platform): Finding => ({
@@ -702,6 +689,21 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(units(r)).toContain('core:specs');
     expect(r.complete).toEqual(['web:source']);
     expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // PR #10 C7: rendered entries are pruned only on a platform whose platform-wide rendered work all passed or failed.
+  it("renderedComplete: ['web'] after a clean pr run; [] beside a platform-wide not-run or a spec-less error, in edit, and without a graph", async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    const withRendered = (...extra: CheckUnitResult[]) =>
+      stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web'), ...extra]) });
+    const screen = (outcome: CheckUnitResult['outcome']) => unit('web:rendered:Screen/default@izzy,light,ltr,default,en', 'web', 'rendered', { outcome });
+    // Button's other states get coverage units: they don't count
+    expect((await go(root, {}, { deps: { adapters: [withRendered(screen('pass'))] } })).renderedComplete).toEqual(['web']);
+    expect((await go(root, {}, { deps: { adapters: [withRendered(unit('web:rendered:route-home', 'web', 'rendered', { outcome: 'not-run' }))] } })).renderedComplete).toEqual([]);
+    expect((await go(root, {}, { deps: { adapters: [withRendered(screen('error'))] } })).renderedComplete).toEqual([]);
+    expect((await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.css'], components: [] } }, { deps: { adapters: [withRendered()] } })).renderedComplete).toEqual([]);
+    vi.mocked(getGraph).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    expect((await go(root, {}, { deps: { adapters: [withRendered()] } })).renderedComplete).toEqual([]);
   });
 
   // PR #10 C6: a spec loadSpecs excluded was never checked, so its spec-stage entries can't be judged fixed.

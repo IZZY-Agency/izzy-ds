@@ -123,9 +123,13 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     const report = await runCheck(runOpts, { ...extras, env: io.env });
     io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report, { platforms }));
     if (opts.updateBaseline) {
-      const removed = `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
-      if (opts.json) io.err(removed);
-      else io.out(removed);
+      // a run with errors prunes nothing: what it couldn't check proves nothing fixed
+      const said =
+        report.evaluation.exitCode === 2
+          ? 'baseline: not updated — the run had errors\n'
+          : `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
+      if (opts.json) io.err(said);
+      else io.out(said);
     }
     return report.evaluation.exitCode;
   } catch (err) {
