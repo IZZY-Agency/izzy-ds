@@ -767,12 +767,17 @@ export function compileChildPath(): string {
 // signal kills their groups first, then lets the signal do what it would have done.
 const live = new Set<ChildProcess>();
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+// The children whose group was killed once they had exited: izzy-ds no longer owns that id, which may be reused.
+const released = new WeakSet<ChildProcess>();
+// Kills a child's process group: the child and anything it started (sass-embedded's compiler). A leader that has
+// exited still names its group while anything it started runs in it (the kernel doesn't reuse a live group's id), so
+// only a released group is left alone.
 const killGroup = (child: ChildProcess) => {
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return; // reaped: its pid may be reused
+  if (child.pid === undefined || released.has(child)) return;
   try {
-    process.kill(-child.pid, 'SIGKILL'); // the child and anything it started (sass-embedded's compiler)
+    process.kill(-child.pid, 'SIGKILL');
   } catch {
-    child.kill('SIGKILL');
+    child.kill('SIGKILL'); // no group left: at most the child itself
   }
 };
 const killLive = () => {
@@ -800,7 +805,14 @@ function track(child: ChildProcess) {
   const untrack = () => {
     if (live.delete(child) && live.size === 0) stopGuarding();
   };
-  child.once('exit', untrack);
+  // Registered before any other exit listener: whatever ended the child (a crash, a kill, its own exit), its group goes
+  // first, so a subprocess it started can't outlive it (PR #13 round 2 row 7); then the group is released, and only
+  // then is the child untracked and its compile settled.
+  child.once('exit', () => {
+    killGroup(child);
+    released.add(child);
+    untrack();
+  });
   child.on('error', () => {
     if (child.pid === undefined) untrack(); // it never started, so no exit follows
   });

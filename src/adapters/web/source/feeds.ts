@@ -2,10 +2,10 @@
 // that feeds a constrained property may not hold a raw design value in any group it feeds, wherever it is defined; a
 // preprocessor variable used in one passes only when every definition the run has seen is registry-clean.
 import path from 'node:path';
-import postcss, { type Document, type Root } from 'postcss';
+import type { Document, Root } from 'postcss';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
-import { addFeed, addStyleFacts, constrainedFeeds, emptyFacts, type StyleFacts } from './preprocessor.js';
-import { loadSyntaxOf, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
+import { addAliases, addFeed, addStyleFacts, constrainedFeeds, emptyFacts, propagateFeeds, type StyleFacts } from './preprocessor.js';
+import { cssSyntax, loadSyntaxOf, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites, type StyleSite } from './templates/index.js';
 import type { Feeds } from './value-check.js';
 
@@ -16,10 +16,11 @@ export interface StyleSyntax {
 /**
  * The syntax stylelint parses `kind` with: postcss for CSS, else the project's package, loaded by the kit
  * (ToolMissingError when absent). Markup gets the kit's postcss-html syntax, which never loads a syntax itself and
- * leaves a `<style>` block in a language izzy-ds can't check an empty, marked root (stylelint-config.ts).
+ * leaves a `<style>` block in a language izzy-ds can't check an empty, marked root (stylelint-config.ts). Each parses
+ * with `map: false`, so a `sourceMappingURL` comment is never followed.
  */
 export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promise<StyleSyntax> {
-  if (kind === 'css') return postcss;
+  if (kind === 'css') return cssSyntax;
   return loadSyntaxOf(p.dir, kind);
 }
 
@@ -27,8 +28,8 @@ export type StyleScope = StyleFacts;
 
 /**
  * Across `files`: feeds (var() and preprocessor variable references, fallbacks and interpolations included, in
- * constrained properties, each with the groups it feeds), every SCSS `$x` / Less `@x` definition, and every SCSS
- * function. It reads stylesheets, `<style>` blocks and static style attributes (the kit's postcss-html syntax: a block in
+ * constrained properties, each with the groups it feeds, closed over the aliases every definition makes), every SCSS
+ * `$x` / Less `@x` definition, and every SCSS function. It reads stylesheets, `<style>` blocks and static style attributes (the kit's postcss-html syntax: a block in
  * a language izzy-ds can't check adds nothing, and the stylelint run reports its file), `@apply` classes, and template
  * and JSX style and class sites. A file that can't be parsed adds nothing; the tool runs report it.
  */
@@ -53,6 +54,7 @@ export async function collectScope(
       try {
         for (const site of await sitesOf(file, text)) {
           if (site.property === undefined) continue;
+          if (site.property.startsWith('--') && site.dynamic !== true) addAliases(facts.aliases, site.property, site.value, new Set(), site.hole);
           for (const f of constrainedFeeds({ prop: site.property, value: site.value }, new Set(), site.hole)) addFeed(facts.feeds, f.name, f.keys);
         }
       } catch {
@@ -60,6 +62,8 @@ export async function collectScope(
       }
     }
   }
+  // what each name feeds reaches every name its definitions refer to, across the run (PR #13 round 2 row 3)
+  propagateFeeds(facts.feeds, facts.aliases);
   return facts;
 }
 

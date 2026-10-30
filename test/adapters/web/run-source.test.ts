@@ -497,3 +497,25 @@ describe('sourceFiles and valueScope', () => {
     expect(unit(units, 'web:source:stylelint:src/pad.css').findings.map((f) => f.rule)).toEqual(['web/no-raw-custom-property']);
   }, 60_000);
 });
+
+describe("a markup file's own <style> custom properties under escaped names (PR #13 round 2 row 4)", () => {
+  it('judges a style site with the decoded names its <style> blocks declare', async () => {
+    // Test input: `\61 ` is "a" and `\2d` is "-", so the blocks declare --gap and --pad from a registry token.
+    const vue = [
+      '<!-- Test input -->',
+      '<template>',
+      "  <div :style=\"{ padding: 'var(--gap)', margin: 'var(--pad)' }\"></div>",
+      '</template>',
+      '<style>',
+      '.c {',
+      String.raw`  --g\61 p: var(--izzy-space-inline-md);`,
+      String.raw`  \2d\2d pad: var(--izzy-space-inline-md);`,
+      '}',
+      '</style>',
+      '',
+    ].join('\n');
+    const root = copyOf((r) => write(r, 'src/x/Esc.vue', vue));
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/x/Esc.vue'], components: [] }));
+    expect(unit(units, 'web:source:templates:src/x/Esc.vue')).toMatchObject({ outcome: 'pass', findings: [] });
+  }, 60_000);
+});

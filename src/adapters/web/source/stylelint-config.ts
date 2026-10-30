@@ -92,6 +92,7 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     functions: input.functions,
     unknownVariables: input.variables === null ? 'skip' : 'report',
   };
+  // every file kind gets a kit syntax, plain CSS too: stylelint's own parses never read a source map (cssSyntax)
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
   for (const kind of ['html', 'scss', 'less'] as const) {
     const syntax = input.syntaxes[kind];
@@ -110,7 +111,7 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     plugins.push(input.izzyPlugin);
     for (const r of Object.values(RULES)) rules[r] = [true, izzy];
   }
-  return { plugins, rules, overrides };
+  return { customSyntax: cssSyntax, plugins, rules, overrides };
 }
 
 /**
@@ -124,6 +125,7 @@ export function compiledStylelintConfig(
 ): StylelintConfig {
   const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated };
   return {
+    customSyntax: cssSyntax, // never reads the map a compiled `/*# sourceMappingURL=… */` (kept by Less) names
     plugins: [input.izzyPlugin],
     rules: Object.fromEntries([RULES.use, RULES.declaration, RULES.redeclare, RULES.apply].map((r) => [r, [true, options]])),
   };
@@ -138,6 +140,22 @@ export function resolveOptional(dir: string, spec: string): string | null {
     throw err;
   }
 }
+
+// ---- no source map is ever read (PR #13 round 2 row 8) ----
+//
+// postcss 8.5.31 (lib/previous-map.js) reads the file a `/*# sourceMappingURL=… */` comment names, with a blocking
+// readFileSync, whenever a parse has `from` and no `map: false`, and postcss-html builds its document's Input with the
+// caller's options. stylelint parses with `from` and no `map` (lib/getPostcssResult.mjs). So a FIFO named by the comment
+// would stop the check: every syntax the kit parses with or hands stylelint passes `map: false`. A compiler's own map is
+// passed explicitly (`map: { prev }`, preprocessor-compile.ts), never through these.
+
+/** `syntax`, parsing with `map: false` whatever the caller passes. */
+function withoutMaps(syntax: KitSyntax): KitSyntax {
+  return { ...syntax, parse: (css, opts) => syntax.parse(css, { ...opts, map: false }) };
+}
+
+/** postcss's own CSS parser, with `map: false`: how the kit, and stylelint with the kit's configs, parse plain CSS. */
+export const cssSyntax: KitSyntax = withoutMaps({ parse: postcss.parse, stringify: postcss.stringify });
 
 // ---- the syntaxes, loaded by the kit (PR #13 row 2) ----
 //
@@ -162,7 +180,7 @@ const MARKUP_RULES = [
 const unsupportedSyntax: KitSyntax = {
   parse(css, opts) {
     const text = String(css);
-    const input = new Input(text, typeof opts?.from === 'string' ? { from: opts.from } : {});
+    const input = new Input(text, { ...(typeof opts?.from === 'string' ? { from: opts.from } : {}), map: false });
     const root = postcss.root();
     const lines = text.split('\n');
     root.source = {
@@ -207,16 +225,19 @@ async function optional<T>(load: Promise<T>): Promise<T | null> {
   }
 }
 
-/** The syntax stylelint parses `kind` with, loaded from the project under `dir` (ToolMissingError when absent). */
+/**
+ * The syntax stylelint parses `kind` with, loaded from the project under `dir` (ToolMissingError when absent), parsing
+ * with `map: false` (withoutMaps).
+ */
 export async function loadSyntaxOf(dir: string, kind: SyntaxKind): Promise<KitSyntax> {
   if (kind !== 'html') {
     const syntax = await syntaxModule<KitSyntax>(dir, SYNTAX_PACKAGES[kind]);
     if (typeof syntax.parse !== 'function') throw new Error(`${SYNTAX_PACKAGES[kind]} has no parse function`);
-    return syntax;
+    return withoutMaps(syntax);
   }
   const factory = await syntaxModule<HtmlSyntaxFactory>(dir, SYNTAX_PACKAGES.html);
   if (typeof factory !== 'function') throw new Error(`${SYNTAX_PACKAGES.html} has no syntax factory as its default export`);
-  return markupSyntax(factory, await optional(loadSyntaxOf(dir, 'scss')), await optional(loadSyntaxOf(dir, 'less')));
+  return withoutMaps(markupSyntax(factory, await optional(loadSyntaxOf(dir, 'scss')), await optional(loadSyntaxOf(dir, 'less'))));
 }
 
 /** Each syntax the project has installed under `dir`, loaded by the kit; null for one that isn't installed. */

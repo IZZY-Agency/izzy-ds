@@ -1,5 +1,6 @@
 // Tailwind class names -> the CSS property and value an arbitrary value sets (Plan 4 Task 5).
 import { groupsOf } from './constrained.js';
+import { cssIdentName } from './css-ident.js';
 
 export interface ArbitraryValue {
   utility: string;
@@ -67,15 +68,20 @@ function balanced(s: string, open: number): string | null {
   return null;
 }
 
-/** The arbitrary value a class sets, or null when the class has none. */
+// An arbitrary property's name, CSS escapes included (Tailwind writes it into the CSS as it is, and the browser decodes
+// it: `[--x\79:1]` sets `--xy`); a hex escape takes no space here, which would end the class.
+const ARBITRARY_PROPERTY = /^((?:[\w-]|[^\x00-\x7f]|\\[0-9a-fA-F]{1,6}|\\[^\n\r\f0-9a-fA-F])+):(.+)$/s;
+
+/** The arbitrary value a class sets, or null when the class has none. An arbitrary property's name comes decoded. */
 export function parseArbitrary(className: string): ArbitraryValue | null {
   const base = stripModifiers(splitVariants(className.trim()));
   if (base.startsWith('[')) {
     const inner = balanced(base, 0);
-    const m = inner === null ? null : /^(--[\w-]+|[a-zA-Z-]+):(.+)$/s.exec(inner);
+    const m = inner === null ? null : ARBITRARY_PROPERTY.exec(inner);
     if (m === null) return null;
     // a custom property keeps its case: `[--myGap:4px]` declares --myGap
-    const name = m[1]!.startsWith('--') ? m[1]! : m[1]!.toLowerCase();
+    const decoded = cssIdentName(m[1]!);
+    const name = decoded.startsWith('--') ? decoded : decoded.toLowerCase();
     return { utility: name, property: name.startsWith('--') || groupsOf(name).length > 0 ? name : null, value: unscore(m[2]!) };
   }
   const at = base.search(/-[[(]/);

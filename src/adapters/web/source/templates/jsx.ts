@@ -2,6 +2,7 @@
 // JSX/TSX use it directly; the Astro, Vue and Svelte scanners hand it their embedded expressions.
 import { parseSync } from 'oxc-parser';
 import { groupsOf } from '../constrained.js';
+import { cssIdentName } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import type { StyleSite } from './index.js';
@@ -406,17 +407,28 @@ export function cssProperty(key: string): string {
   return key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`).replace(/^ms-/, '-ms-');
 }
 
-/** Records a constrained property once per resolved value; `tag` tells apart values written at the same offset. */
+/**
+ * Records a constrained property once per resolved value; `tag` tells apart values written at the same offset. The
+ * property is given as written and recorded as the browser reads it (cssIdentName: `--a\62` is `--ab`), so the site
+ * compares as its stylesheet twin does; every style site is recorded here, and decoded once.
+ */
 export function addResolved(scan: Scan, property: string, resolved: Resolved[], st: State, snippet: string, offset: number, tag: number): void {
+  const name = cssIdentName(property);
   resolved.forEach((r, i) => {
     push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
-      kind: 'style', property, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
+      kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
     });
   });
 }
 
-/** Whether a style property is recorded: a constrained property, or a custom property (a definition, judged as one). */
-export const isStyleProperty = (property: string) => property.startsWith('--') || groupsOf(property).length > 0;
+/**
+ * Whether a style property (as written) is recorded: a constrained property, or a custom property (a definition,
+ * judged as one), by the name the browser reads.
+ */
+export const isStyleProperty = (property: string) => {
+  const name = cssIdentName(property);
+  return name.startsWith('--') || groupsOf(name).length > 0;
+};
 
 /** Records a constrained or custom property with each value `value` can take. */
 export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number): void {
@@ -438,7 +450,7 @@ function addStyleDeclarations(scan: Scan, css: string, start: number, st: State)
     const colon = decl.indexOf(':');
     if (colon < 0) return;
     const name = decl.slice(0, colon).trim();
-    const property = name.startsWith('--') ? name : name.toLowerCase();
+    const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
     const value = decl.slice(colon + 1).trim().replace(/\s*!important$/i, '');
     if (!isStyleProperty(property)) return;
     const offset = start + from + (decl.length - decl.trimStart().length);

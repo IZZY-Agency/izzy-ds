@@ -3,22 +3,26 @@
 // import(); see pluginPath().
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { ChildNode, Container, Root } from 'postcss';
+import type { ChildNode, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import {
   addFeed,
   addStyleFacts,
   applyDeclarations,
+  bodyFeeds,
   callOf,
-  constrainedFeeds,
   definitionOf,
   emptyFacts,
+  initialValueOf,
   localVariablesOf,
   parameterDefaultsOf,
+  propagateFeeds,
+  registeredName,
   type PreprocessorNode,
   type StyleFacts,
 } from './preprocessor.js';
+import { cssIdentName } from './css-ident.js';
 import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
@@ -90,11 +94,8 @@ function isGenerated(root: Root, generated: string[] | undefined, base: string |
   return generated.some((g) => path.posix.matchesGlob(rel, g));
 }
 
-// `@property --x { initial-value: … }`: the registered name, for the at-rule itself and for its descriptors.
-function registeredName(node: { type: string; name?: string; params?: string } | undefined): string | null {
-  return node?.type === 'atrule' && node.name?.toLowerCase() === 'property' ? (node.params ?? '').trim() : null;
-}
-const initialValueOf = (d: ChildNode) => (d.type === 'decl' && d.prop.toLowerCase() === 'initial-value' ? registeredName(d.parent as PreprocessorNode | undefined) : null);
+// A declaration's property as the browser reads it (`--a\62` is `--ab`, `\2d\2d x` is `--x`): every rule compares this.
+const propOf = (d: { prop: string }) => cssIdentName(d.prop);
 
 // Every definition of each custom property (declarations, `@property` initial values, `@apply [--x:v]`): a use is
 // accepted when any one of them is.
@@ -102,21 +103,12 @@ function fileLocals(root: Root): Map<string, string[]> {
   const locals = new Map<string, string[]>();
   const add = (name: string, value: string) => locals.set(name, [...(locals.get(name) ?? []), value]);
   root.walk((n) => {
-    if (n.type === 'decl' && n.prop.startsWith('--')) add(n.prop, n.value);
-    const registered = initialValueOf(n);
+    if (n.type === 'decl' && propOf(n).startsWith('--')) add(propOf(n), n.value);
+    const registered = initialValueOf(n as PreprocessorNode);
     if (registered !== null && n.type === 'decl') add(registered, n.value);
     for (const d of applyDeclarations(n as PreprocessorNode)) if (d.prop.startsWith('--')) add(d.prop, d.value);
   });
   return locals;
-}
-
-// What a mixin's or function's own body uses in constrained properties: what its parameters feed.
-function bodyFeeds(node: Container): Map<string, Set<FeedKey>> {
-  const feeds = new Map<string, Set<FeedKey>>();
-  node.walkDecls((d) => {
-    for (const f of constrainedFeeds(d)) addFeed(feeds, f.name, f.keys);
-  });
-  return feeds;
 }
 
 // The run's facts (feeds, variable definitions, functions) with this file's own added (an editor passes none).
@@ -130,8 +122,12 @@ function fileFacts(root: Root, options: PluginOptions, extraFeeds: boolean): Sty
   }
   const feeds = new Map<string, Set<FeedKey>>();
   for (const [name, keys] of Object.entries(options.feeds ?? {})) addFeed(feeds, name, keys as FeedKey[]);
-  if (extraFeeds) for (const [name, keys] of own.feeds) addFeed(feeds, name, [...keys]);
-  return { feeds, variables, functions: new Set([...(options.functions ?? []), ...own.functions]) };
+  if (extraFeeds) {
+    for (const [name, keys] of own.feeds) addFeed(feeds, name, [...keys]);
+    // the run's feeds come closed over the run's aliases (collectScope); the file's own close here, as in an editor
+    propagateFeeds(feeds, own.aliases);
+  }
+  return { feeds, variables, functions: new Set([...(options.functions ?? []), ...own.functions]), aliases: own.aliases };
 }
 
 // The scope for one node: the variables its enclosing mixin, function or loop binds are never judged.
@@ -196,14 +192,11 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
   return createPlugin(ruleName, rule);
 }
 
-const customProperty = (n: ChildNode) => (n.type === 'decl' && n.prop.startsWith('--') ? n : null);
-
 // Each custom property definition a node makes, with how a finding names it: a declaration, an `@property`
 // initial-value (judged under the registered name), and each `[--x:v]` class of an `@apply`.
 function definitionsAt(n: ChildNode): { name: string; value: string; label: string | null }[] {
-  const d = customProperty(n);
-  if (d !== null) return [{ name: d.prop, value: d.value, label: null }];
-  const registered = initialValueOf(n);
+  if (n.type === 'decl' && propOf(n).startsWith('--')) return [{ name: propOf(n), value: n.value, label: null }];
+  const registered = initialValueOf(n as PreprocessorNode);
   if (registered !== null && n.type === 'decl') return [{ name: registered, value: n.value, label: null }];
   return applyDeclarations(n as PreprocessorNode).filter((x) => x.prop.startsWith('--')).map((x) => ({ name: x.prop, value: x.value, label: x.token }));
 }
@@ -213,7 +206,7 @@ const labelled = (label: string | null, v: Violation): Violation => (label === n
 const registryOnly = defineRule(
   RULES.use,
   (n, scope) => {
-    if (n.type === 'decl') return n.prop.startsWith('--') ? [] : checkUse(n.prop, n.value, withLocals(n, scope));
+    if (n.type === 'decl') return propOf(n).startsWith('--') ? [] : checkUse(propOf(n), n.value, withLocals(n, scope));
     const call = callOf(n as PreprocessorNode);
     return call === null ? [] : checkArguments(call.callee, call.args, withLocals(n, scope));
   },
@@ -231,9 +224,9 @@ const noRawCustomProperty = defineRule(
 const registryRedeclared = defineRule(
   RULES.redeclare,
   (n, scope) => {
-    const registered = registeredName(n);
+    const registered = registeredName(n as PreprocessorNode);
     if (registered !== null) return checkCustomProperty(registered, '', scope).filter((v) => v.kind === 'token-redeclared');
-    if (initialValueOf(n) !== null) return []; // reported once, on its @property
+    if (initialValueOf(n as PreprocessorNode) !== null) return []; // reported once, on its @property
     return definitionsAt(n).flatMap((d) => checkCustomProperty(d.name, d.value, scope).filter((v) => v.kind === 'token-redeclared').map((v) => labelled(d.label, v)));
   },
   false,
@@ -256,7 +249,7 @@ const noRawPreprocessorVariable = defineRule(
     if (def !== null) return checkPreprocessorVariable(def.name, def.value, scope);
     const defaults = parameterDefaultsOf(n as PreprocessorNode);
     if (defaults.length === 0) return [];
-    const feeds = bodyFeeds(n as Container);
+    const feeds = bodyFeeds(n as PreprocessorNode);
     return defaults.flatMap((d) => checkPreprocessorVariable(d.name, d.value, { feeds }));
   },
   true,

@@ -2,6 +2,7 @@
 import valueParser from 'postcss-value-parser';
 import type { RegistryToken } from '../../../core/registry.js';
 import { ALLOWED, groupsOf, type Group } from './constrained.js';
+import { cssIdentEnd, cssIdentName } from './css-ident.js';
 
 export type ViolationKind =
   | 'raw-value'
@@ -171,6 +172,14 @@ function valueNodes(fn: valueParser.FunctionNode): valueParser.Node[] {
   });
 }
 
+// The custom property a var() names, from its first word on: read as the CSS tokenizer reads an identifier, which a hex
+// escape's following space doesn't end (`var(--bod\79 x)` names `--bodyx`), and decoded (cssIdentName).
+function varName(nodes: valueParser.Node[]): string {
+  const text = valueParser.stringify(nodes);
+  const end = cssIdentEnd(text, 0);
+  return end === 0 ? (nodes[0] as valueParser.WordNode).value : cssIdentName(text.slice(0, end));
+}
+
 // Every atom, var() reference and preprocessor variable reference in a value, recursing into function arguments and
 // var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom.
 function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
@@ -190,8 +199,9 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       const text = valueParser.stringify(node);
       const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
       if (name === 'var') {
-        const first = node.nodes.find((n) => n.type === 'word');
-        if (first && !dynamic(first.value)) vars.push({ name: first.value, inFallback: ctx.inFallback, inMath: ctx.inMath });
+        const at = node.nodes.findIndex((n) => n.type === 'word');
+        const name = at === -1 ? null : varName(node.nodes.slice(at));
+        if (name !== null && !dynamic(node.nodes[at]!.value) && !dynamic(name)) vars.push({ name, inFallback: ctx.inFallback, inMath: ctx.inMath });
         if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
         if (!dynamic(text)) atoms.push(found({ type: 'color', text }, text));
@@ -442,7 +452,11 @@ function flag(group: Group, f: Found, units: readonly string[]): string | null {
 
 const DYNAMIC_PROPERTY = "dynamic property name; izzy-ds can't tell which scale applies — write the property literally";
 
-/** A use of `value` in `property`; `hole` marks a template's run-time parts (see Ctx), reported by the site itself. */
+/**
+ * A use of `value` in `property`; `hole` marks a template's run-time parts (see Ctx), reported by the site itself. Here
+ * and in every check below, a property or custom property name comes as its reader decoded it (cssIdentName); the
+ * var() names inside a value are decoded here.
+ */
 export function checkUse(property: string, value: string, scope: ValueScope, hole?: string): Violation[] {
   if (propertyStem(property) === null) {
     return argumentClean(value, scope, new Set()) ? [] : [violation('dynamic-property', property, DYNAMIC_PROPERTY)];

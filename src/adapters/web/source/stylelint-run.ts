@@ -389,7 +389,7 @@ async function lintCompiled(
   if (syntax !== undefined) return `${entry.label}: the compiled CSS can't be parsed: ${syntax.line}:${syntax.column} ${message(syntax)}`;
   const problems = [...result.invalidOptionWarnings.map((w) => `invalid option: ${w.text}`), ...result.parseErrors.map((w) => w.text)];
   if (problems.length > 0) return `${entry.label}: ${problems.join('\n')}`;
-  const parsed = postcssParse(entry.css);
+  const parsed = postcssParse(entry.css, { map: false });
   const cssStarts = lineStarts(entry.css);
   return result.warnings.flatMap((w) => {
     const at = entry.place(w.line, w.column);

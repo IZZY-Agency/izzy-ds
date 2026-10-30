@@ -11,7 +11,6 @@
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
 import path from 'node:path';
-import postcss from 'postcss';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
@@ -21,6 +20,7 @@ import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
+import { cssIdentName } from './css-ident.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { loadSyntax } from './feeds.js';
@@ -166,14 +166,18 @@ async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles
 
 // ---- the template and JSX scanner ----
 
-/** The custom properties a markup file's own `<style>` blocks declare, each with every value it is given. */
+/**
+ * The custom properties a markup file's own `<style>` blocks declare, by the name the browser reads (cssIdentName),
+ * each with every value it is given.
+ */
 async function markupLocals(blocks: readonly StyleBlock[], p: WebProject): Promise<Map<string, string[]>> {
   const locals = new Map<string, string[]>();
   for (const block of blocks) {
     try {
-      const syntax = block.lang === 'scss' || block.lang === 'less' ? await loadSyntax(p, block.lang) : postcss;
-      syntax.parse(block.css).walkDecls(/^--/, (d) => {
-        locals.set(d.prop, [...(locals.get(d.prop) ?? []), d.value]);
+      const syntax = await loadSyntax(p, block.lang === 'scss' || block.lang === 'less' ? block.lang : 'css');
+      syntax.parse(block.css).walkDecls((d) => {
+        const name = cssIdentName(d.prop);
+        if (name.startsWith('--')) locals.set(name, [...(locals.get(name) ?? []), d.value]);
       });
     } catch {
       // unparseable, or its parser isn't installed: stylelint reports the block

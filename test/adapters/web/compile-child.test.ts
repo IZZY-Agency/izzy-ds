@@ -113,6 +113,40 @@ export async function compileStringAsync(source) {
     }
   });
 
+  it('a compiler that starts a subprocess and then crashes takes the subprocess with it (round 2 row 7)', { timeout: 60_000 }, async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-compile-crash-')));
+    const pids: number[] = [];
+    try {
+      // Test input: a stub `sass` (an in-range version) that starts `sleep 300`, in the compile child's process group as
+      // sass-embedded starts its compiler, records both pids, and exits.
+      const pkg = path.join(root, 'node_modules/sass');
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'sass', version: '1.106.1', type: 'module', exports: './index.mjs' }));
+      writeFileSync(path.join(pkg, 'index.mjs'), `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+export async function compileStringAsync() {
+  const g = spawn('sleep', ['300'], { stdio: 'ignore' });
+  writeFileSync(new URL('../../pids.json', import.meta.url), JSON.stringify([process.pid, g.pid]));
+  process.exit(3);
+}
+`);
+      writeFileSync(path.join(root, 'a.scss'), '.a {\n  margin: 0;\n}\n');
+      const before = guards();
+      const p: WebProject = { ...classifyProject({}, {}), root, dir: root };
+      const out = await compileEntries(p, ['a.scss'], { loadPaths: [], prepend: [], generated: [], timeoutSeconds: 30 });
+      expect(out.failed).toEqual([{ file: 'a.scss', error: 'a.scss: the compile process stopped (exit code 3)' }]);
+      pids.push(...(JSON.parse(readFileSync(path.join(root, 'pids.json'), 'utf8')) as number[]));
+      await until(() => pids.every(gone), 2000); // init reaps the killed subprocess
+      expect(pids.map(gone)).toEqual([true, true]);
+      expect(guards()).toEqual(before);
+    } finally {
+      for (const pid of pids) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('a stop signal mid-compile kills the child first, then is left to its other listeners', { timeout: 60_000 }, async () => {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-compile-signal-')));
     // stands in for the default action, which would end this test process

@@ -1,6 +1,7 @@
 // Svelte components (Plan 4 Task 5): `svelte/compiler` parse in modern mode.
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
+import { cssIdentName } from '../css-ident.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, isStyleProperty, patternNames, newScan, resolveParts,
   rootState, sitesOf, type Node, type Scan, type ScriptLang, type State,
@@ -71,7 +72,7 @@ function walk(node: unknown, scan: Scan, st: State): void {
     for (const attr of node.attributes ?? []) {
       if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, next);
       else if (attr.type === 'StyleDirective') styleDirective(attr, scan, next);
-      else if (attr.type === 'Attribute' && String(attr.name).startsWith('--')) styleDirective(attr, scan, next);
+      else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, next);
       else if (attr.type === 'ClassDirective') addClassString(scan, String(attr.name), attr.start + 'class:'.length, next);
     }
   }
