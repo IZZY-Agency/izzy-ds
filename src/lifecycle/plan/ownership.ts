@@ -430,6 +430,8 @@ async function symlinkOnPath(root: string, p: string): Promise<boolean> {
   return false;
 }
 
+const KIT_THROUGH_LINK_WHY = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';
+
 // The documented agent-folder links (round 8, R7-1): `.claude`, `.agents` or `.cursor` at the root, strictly above the
 // skill folder (`.claude -> tools/claude`).
 const AGENT_FOLDER_LINKS = new Set(['.claude', '.agents', '.cursor']);
@@ -563,6 +565,13 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
     }
     checkStep(command, step, own, journal, spelled ?? '', current);
     if (step.kind !== 'run' && spelled !== null && real !== null) await assertRealPathAllowed(root, command, step, own, journal, spelled, real, current);
+    // A kit file is written or deleted only where no symlinked folder leads it elsewhere (round 9, M-3; Task 3 review
+    // I-1). Checked here, so finalizePlan and every write applyPlan makes share the rule, and a link made after planning
+    // (`.izzy-ds/android -> ../.github/workflows`) is refused at write time.
+    if (step.kind === 'create' || step.kind === 'delete') {
+      const kit = step.kind === 'create' ? step.owner === 'kit' : own.classify(step.path) === 'kit';
+      if (kit && !(await kitPathTrusted(root, step.path))) refuse(command, step, 'kit-through-link', KIT_THROUGH_LINK_WHY);
+    }
     config = configAfter(step, config);
     if (real !== null) {
       const key = fold(real);

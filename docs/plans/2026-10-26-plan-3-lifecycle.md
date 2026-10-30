@@ -378,6 +378,9 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
   // agentLinks: finalizePlan passes the ones it read; read here when not given.
   // A remove delete of a hook host is checked against the content it deletes: the disk's, or what an earlier step leaves.
   // finalizePlan checks its kept steps with it, and applyPlan (Task 3) calls it too, so the two never drift
+  // A kit-owned create (owner 'kit') or a delete of a path that classifies `kit` whose path fails kitPathTrusted is refused
+  // with rule 'kit-through-link' (Task 3 review I-1): applyPlan's check right before each write then refuses a link made
+  // after planning (`.izzy-ds/android -> ../.github/workflows`), which finalizePlan's M-3 conflict could not see
 export function applyReversal(text: string, r: Reversal): string | null;
   // a journal edit's reversal applied to text as a surgical text edit: only the removed member or array element goes, with the
   // comma and whitespace between it and its neighbour (the only one left takes the space inside its brackets: {}), and every
@@ -665,7 +668,7 @@ Round 9 (task-2-round9.md: I-1, M-1 to M-8):
 - I-1: links at `package.json`, `tokens`, `specs`, `gradle`, `PRODUCT.md`, `.izzy-ds/codeowners` and `web/package.json` into `.izzy-ds/android/**`, each with a planted manifest key, give `project-delete` under `update` and `remove`, and `finalizePlan` drops the delete.
 - M-1: a record file at 0666, a symlinked one and a folder in its place are `PlanError('user-dir')`, for `assertPlanMadeHere` and `recordPlan`.
 - M-2: under `remove`, planted `izzy-ds-state` markers around `.env` / `*.pem` and a planted PRODUCT.md product-facts block are the R7-6 conflict; holding `kitBlocks`, both are emptied.
-- M-3: a kit create through `.izzy-ds/android -> ../.github/workflows` is the conflict `a symlinked folder leads this kit file elsewhere; …`; one through `.claude -> tools/claude` is kept.
+- M-3: a kit create through `.izzy-ds/android -> ../.github/workflows` is the conflict `a symlinked folder leads this kit file elsewhere; …`; one through `.claude -> tools/claude` is kept. (Task 3 review I-1: `assertPlanAllowed` refuses the same kit create or kit delete with rule `kit-through-link`, so a link made after `writePlan` is refused at apply time; Task 3 tests it.)
 - M-4: 8 concurrent `recordPlan`s in one repo and 4 repos at once record every digest.
 - M-5: `applyConfirmation` on a forged plan is `tampered`, not `none`.
 - M-8: a symlinked state folder is `PlanError('user-dir')`, and its target's mode is left alone.
@@ -875,6 +878,7 @@ Expected: FAIL.
    - A file step whose target already holds its result counts as done.
    - `run` steps re-run on resume, which is safe because only idempotent installs are allowed.
    - An `integrate` with `after === ''` removes the file through `removeFileSafe`.
+   - Right before each write and each run, the step goes through `assertPlanAllowed(root, command, [step], journal, links)` again, with its folder resolved as it is at that moment (the Note for Task 3): a symlinked folder swapped in after the plan check, a kit folder that became a link (rule `kit-through-link`, review I-1) and a protected name linked in are refused there. The link map (`readAgentLinks`) is read again after every run step, since a command can make a link (review M-4).
 6. On error, restore the backups for the file steps already done, clear `pending`, and throw `ApplyError`.
 7. On success, in this order: update the manifest, append the journal entry, clear `pending`, then delete staging, `plan.json` and `plan.diff`.
    - The entry's `created` lists every path that was absent at plan time (`base[path] === null`) and is present now, whatever step made it: a `create`, a managed block's new host, or an `integrate` from `''`. Task 16 relies on it.

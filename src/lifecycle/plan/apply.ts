@@ -80,7 +80,7 @@ interface Context {
   root: string;
   plan: Plan;
   journal: Journal;
-  links: AgentLinks;
+  links: AgentLinks; // read again after each run step, which may have made a link (Task 3 review M-4)
   compat: Compat;
   runner: CommandRunner;
 }
@@ -574,6 +574,7 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
       if (step.kind === 'run') {
         ran.push(step.command);
         await runStep({ ...ctx, journal }, step); // re-run on resume: only idempotent installs are allowed
+        ctx.links = await readAgentLinks(root, { packageDir: plan.packageDir }); // a command may have made a link
       } else {
         const e = expected[i]!;
         const now = digestOf(await readOrNull(root, e.path));
