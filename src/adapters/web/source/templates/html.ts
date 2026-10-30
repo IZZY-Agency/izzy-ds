@@ -1,0 +1,87 @@
+// Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes belong to stylelint.
+import { Parser } from 'htmlparser2';
+import { commentAt, type MarkerComment } from '../suppressions.js';
+import { addClassString, newScan, rootState, sitesOf } from './jsx.js';
+import type { StyleBlock, StyleSite } from './index.js';
+
+/**
+ * An HTML file read once: each `class` attribute as htmlparser2 parsed it (its value, where the value starts in the
+ * file, and the tag path down to its element), its `<style>` blocks and its comments.
+ */
+export interface ParsedHtml {
+  classes: { value: string; start: number; tags: string[] }[];
+  styles: StyleBlock[];
+  comments: MarkerComment[]; // HTML comments: tool markers and postcss directives
+}
+
+// Where an attribute's value starts in `text`, given the attribute's source range (htmlparser2's startIndex at its name,
+// endIndex past its value, the closing quote included): after the `=`, the spaces and the opening quote.
+function valueStart(text: string, from: number, to: number, quote: string | null | undefined): number {
+  const eq = text.indexOf('=', from);
+  if (eq === -1 || eq >= to) return to;
+  let at = eq + 1;
+  while (at < to && /\s/.test(text[at]!)) at++;
+  return quote === '"' || quote === "'" ? at + 1 : at;
+}
+
+export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
+  const html: ParsedHtml = { classes: [], styles: [], comments: [] };
+  const tags: string[] = [];
+  let opening = '';
+  let style: string | null = null;
+  let lang: string | null = null;
+  const parser = new Parser({
+    onopentagname(name) {
+      opening = name;
+    },
+    // every class attribute, quoted or not, even a repeated one (Tailwind reads them all from the source)
+    onattribute(name, value, quote) {
+      if (name !== 'class' || quote === undefined) return;
+      html.classes.push({ value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening] });
+    },
+    onopentag(name, attribs) {
+      tags.push(name);
+      if (name === 'style') {
+        style = '';
+        lang = attribs.lang?.toLowerCase() ?? null;
+      }
+    },
+    ontext(data) {
+      if (style !== null) style += data;
+    },
+    onclosetag(name) {
+      tags.pop();
+      if (name === 'style' && style !== null) {
+        html.styles.push({ css: style, lang });
+        style = null;
+      }
+    },
+    oncomment(data) {
+      html.comments.push(commentAt(starts, parser.startIndex, parser.endIndex - parser.startIndex + 1, data, 'both'));
+    },
+  });
+  parser.write(text);
+  parser.end();
+  return html;
+}
+
+export function htmlSitesOf(file: string, text: string, html: ParsedHtml, classes?: string[]): StyleSite[] {
+  const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, classes);
+  for (const c of html.classes) addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags });
+  return sitesOf(scan);
+}
+
+/** The hrefs of `<link rel~=stylesheet>` and `<link rel=preload as=style>` elements. */
+export function htmlStylesheetLinks(text: string): string[] {
+  const hrefs: string[] = [];
+  const parser = new Parser({
+    onopentag(name, attribs) {
+      if (name !== 'link' || !attribs.href) return;
+      const rel = (attribs.rel ?? '').toLowerCase().split(/\s+/);
+      if (rel.includes('stylesheet') || (rel.includes('preload') && attribs.as?.toLowerCase() === 'style')) hrefs.push(attribs.href);
+    },
+  });
+  parser.write(text);
+  parser.end();
+  return hrefs;
+}

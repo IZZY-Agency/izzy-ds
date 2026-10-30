@@ -1,0 +1,107 @@
+// Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
+import { importFromProject, ToolMissingError } from '../../tools.js';
+import type { WebProject } from '../../project.js';
+import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import type { StyleBlock, StyleSite } from './index.js';
+
+export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
+export interface Descriptor {
+  template: { ast: Node | null } | null;
+  script: SfcBlock | null;
+  scriptSetup: SfcBlock | null;
+  styles: SfcBlock[];
+}
+interface Sfc {
+  parse(source: string, options?: { filename?: string; templateParseOptions?: { comments?: boolean } }): { descriptor: Descriptor };
+}
+const loaded = new Map<string, Promise<Sfc>>();
+
+export function loadVue(p: WebProject): Promise<Sfc> {
+  let hit = loaded.get(p.dir);
+  if (hit === undefined) {
+    hit = importFromProject<Sfc & { default?: Sfc }>(p.dir, 'vue/compiler-sfc')
+      .then((m) => (typeof m.parse === 'function' ? m : (m.default as Sfc)))
+      .catch((err: unknown) => {
+        if (err instanceof ToolMissingError) throw new ToolMissingError('vue', `vue is not installed in the project; .vue files cannot be scanned (${err.message})`);
+        throw err;
+      });
+    loaded.set(p.dir, hit);
+    hit.catch(() => loaded.delete(p.dir));
+  }
+  return hit;
+}
+
+export const vueScriptLang = (lang: string | undefined): ScriptLang => (lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js');
+
+export async function vueDescriptor(file: string, text: string, p: WebProject): Promise<Descriptor> {
+  // the template's comments kept whatever NODE_ENV is (compiler-core keeps them only in its development build): they
+  // carry inline markers
+  return (await loadVue(p)).parse(text, { filename: file, templateParseOptions: { comments: true } }).descriptor;
+}
+
+export function vueScripts(d: Descriptor): { code: string; lang: ScriptLang }[] {
+  return [d.script, d.scriptSetup].flatMap((b) => (b ? [{ code: b.content, lang: vueScriptLang(b.lang) }] : []));
+}
+
+// Vue's own node types (@vue/compiler-core NodeTypes).
+const ELEMENT = 1;
+const ATTRIBUTE = 6;
+const DIRECTIVE = 7;
+
+// Parses a directive expression and hands it over with the offset base of its first character.
+function expression(source: string, start: number, use: (n: Node, base: number) => void): void {
+  const n = parseExpression(source);
+  if (n !== null) use(n, start - 1);
+}
+
+// A Vue template node: `type` is a @vue/compiler-core NodeTypes number.
+type VueNode = Omit<Node, 'type'> & { type: number };
+
+function walk(node: VueNode, scan: Scan, st: State): void {
+  let next = st;
+  if (node.type === ELEMENT) {
+    if (node.tag !== 'template') next = { ...st, tags: [...st.tags, node.tag] };
+    for (const prop of node.props ?? []) {
+      if (prop.type === ATTRIBUTE && prop.name === 'class' && prop.value) {
+        const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
+        addClassString(scan, prop.value.content, prop.value.loc.start.offset + quoted, next);
+      } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.exp?.type === 4 && prop.arg?.isStatic) {
+        const arg = prop.arg.content;
+        if (arg === 'class') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next));
+        else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next));
+      }
+    }
+  }
+  for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
+}
+
+// Names a template introduces (v-for aliases, v-slot / # / slot-scope parameters); they shadow script bindings.
+function templateNames(node: VueNode, out: Set<string>): void {
+  if (node.type === ELEMENT) {
+    for (const prop of node.props ?? []) {
+      let source: string | null = null;
+      if (prop.type === DIRECTIVE && prop.exp) {
+        if (prop.name === 'for') source = /^([\s\S]*?)\s+(?:in|of)\s+[\s\S]*$/.exec(prop.exp.content)?.[1] ?? null;
+        else if (prop.name === 'slot') source = prop.exp.content;
+      } else if (prop.type === ATTRIBUTE && prop.name === 'slot-scope' && prop.value) {
+        source = prop.value.content;
+      }
+      if (source !== null) for (const name of boundNames(source)) out.add(name);
+    }
+  }
+  for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) templateNames(child as VueNode, out);
+}
+
+/** The style sites of a parsed SFC, given its script blocks' programs (each with its offset in the file). */
+export function vueSitesOf(file: string, text: string, d: Descriptor, blocks: { root: Node; base: number }[], classes?: string[]): StyleSite[] {
+  const shadowed = new Set<string>();
+  const ast = d.template?.ast as unknown as VueNode | null | undefined;
+  if (ast) templateNames(ast, shadowed);
+  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root)), classes);
+  if (ast) walk(ast, scan, rootState());
+  return sitesOf(scan);
+}
+
+export function vueStyleBlocksOf(d: Descriptor): StyleBlock[] {
+  return d.styles.map((s) => ({ css: s.content, lang: typeof s.lang === 'string' ? s.lang.toLowerCase() : null }));
+}

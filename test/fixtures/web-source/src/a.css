@@ -1,0 +1,5 @@
+/* Test input: clean, every value a registry token. */
+.a {
+  color: var(--izzy-color-text-default);
+  padding: var(--izzy-space-inline-md);
+}

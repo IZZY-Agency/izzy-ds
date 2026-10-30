@@ -1,0 +1,6 @@
+{
+  "footer": { "copyright": "© {year} izzy.agency" },
+  "form": { "name": "Name", "greeting": "{{name}} joined, %s items, Tom &amp; Jerry" },
+  "days": "{count, plural, one {# day} other {# days}}",
+  "limits": [3, "Hello <strong>world</strong>", true, null]
+}

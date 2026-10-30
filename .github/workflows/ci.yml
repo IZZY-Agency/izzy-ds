@@ -21,8 +21,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # before the tests: the stylelint tests load the built plugin (dist/web/stylelint-plugin.js)
       - run: npm run build
+      - run: npm test
 
   # The oldest Node that package.json "engines" allows (>=22.20).
   node-min:
@@ -36,4 +37,30 @@ jobs:
           node-version: 22.20.0
           cache: npm
       - run: npm ci
+      - run: npm run build
       - run: npm test
+
+  # The web adapter's tests, the slow ones included (ESLint packs, the token cascade in Chromium), in the pinned
+  # Playwright image (compat.json playwright-image). Plan 4 Task 21, W1 part; the example-web job and the nightly
+  # schedule come in W2.
+  web:
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the container's user doesn't own the checkout, so git refuses it as of dubious ownership (and izzy-ds's tool
+      # check, which needs git, refuses every tool): GitHub's standard step for container jobs marks it safe
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --prefix test/fixtures/web-react
+      - run: npm ci --prefix test/fixtures/web-react-eslint10
+      - run: npm ci --prefix test/fixtures/web-react-eslint8
+      - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web

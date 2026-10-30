@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "prefix": "fx",
+  "tokens": [
+    {
+      "name": "color.text.default",
+      "type": "color",
+      "tier": "semantic",
+      "names": { "web": "--fx-color-text-default", "ios": "colorTextDefault", "android": "color_text_default" },
+      "aliases": []
+    },
+    {
+      "name": "space.inline.md",
+      "type": "dimension",
+      "tier": "semantic",
+      "names": { "web": "--fx-space-inline-md", "ios": "spaceInlineMd", "android": "space_inline_md" },
+      "aliases": []
+    }
+  ],
+  "generated": { "web": ["dist/css/tokens.css"], "ios": [], "android": [] }
+}

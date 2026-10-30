@@ -1,0 +1,3 @@
+/* Test input for test/adapters/web/stylelint-run.test.ts (Plan 4 Task 4): an unclosed block, a parse error. */
+.broken {
+  color: var(--fx-color-text-default);

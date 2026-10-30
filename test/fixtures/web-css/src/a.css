@@ -1,0 +1,10 @@
+/* Test input for test/adapters/web/stylelint-run.test.ts (Plan 4 Task 4); not real project code. */
+:root {
+  --gap: 13px;
+}
+
+.card > .title {
+  padding-left: 13px;
+  /* stylelint-disable-next-line color-no-hex -- test input */
+  color: #777;
+}

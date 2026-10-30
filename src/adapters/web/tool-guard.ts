@@ -1,0 +1,174 @@
+// The trust boundary at module resolution (PR #13 ruling). Installed node_modules is trusted like the project's build;
+// committed content under node_modules is not, and neither is any other repo file a tool would load. So while izzy-ds
+// loads and runs a project tool (stylelint and its plugins and syntaxes, ESLint and its packs, the postcss syntaxes,
+// the template compilers; sass and less in the compile child), a synchronous `module.registerHooks` resolve hook
+// (Node >= 22.15; it sees `import`, `import()` and `require` alike) checks every file it resolves: a file inside the
+// repo root loads only when its real path is under a node_modules directory inside the repo and git doesn't track it.
+// Files outside the repo (izzy-ds's own install, a global install, an npx cache) load. The tracked set is one
+// `git ls-files` per repo per run (packages.ts trackedNodeModuleFiles), so each check is a lookup.
+//
+// Scope: `guarded` holds the hook while one tool loads (tools.ts importFromProject), `guardedSource` while the web
+// source stage runs, so a tool's lazy loads are checked too, and `holdToolGuard` for the compile child's whole life.
+// The hook is registered while any guard holds and deregistered when the last one ends. Not covered: code a tool
+// evaluates without Node's loader (vm, `new Function`), and the editor configs, which an editor's own stylelint or
+// ESLint loads.
+import { realpathSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { CheckUnitResult } from '../../core/types.js';
+import { coveredByTracked, foldPath, trackedNodeModuleFiles } from './packages.js';
+import { ToolRefusedError } from './tools.js';
+
+interface Guard {
+  root: string; // real path
+  tracked: ReadonlySet<string>; // folded (packages.ts foldPath) repo-relative paths under node_modules that git tracks
+  refusals: ToolRefusedError[];
+}
+
+const active: Guard[] = [];
+let hooks: { deregister(): void } | null = null;
+// The tool each loaded file was resolved for (real paths), so a transitive refusal names the tool that pulled it in.
+const toolOf = new Map<string, string>();
+const reals = new Map<string, string>();
+
+const within = (dir: string, file: string) => {
+  const rel = path.relative(dir, file);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+const posix = (root: string, file: string) => path.relative(root, file).split(path.sep).join('/');
+const realOf = (file: string): string => {
+  let real = reals.get(file);
+  if (real === undefined) {
+    try {
+      real = realpathSync.native(file);
+    } catch {
+      real = file; // not there: Node's own load fails and says so
+    }
+    reals.set(file, real);
+  }
+  return real;
+};
+// The package a file lies in: the name after its last node_modules segment, scoped names included.
+const packageOf = (file: string): string | null => {
+  const parts = file.split(path.sep);
+  const at = parts.lastIndexOf('node_modules');
+  if (at === -1 || at + 1 >= parts.length) return null;
+  return parts[at + 1]!.startsWith('@') && at + 2 < parts.length ? `${parts[at + 1]}/${parts[at + 2]}` : parts[at + 1]!;
+};
+
+const NOT_INSTALLED = "inside the repo only installed code under node_modules runs while a tool runs, and this file isn't under node_modules";
+const COMMITTED = "it is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall";
+
+// The policy, for one resolved file: throws (and records, in every active guard) the refusal of a repo file that isn't
+// untracked node_modules code.
+function check(url: string, parentURL: string | undefined): void {
+  const file = realOf(fileURLToPath(url));
+  const parent = parentURL?.startsWith('file:') ? realOf(fileURLToPath(parentURL)) : null;
+  // a file in a guarded repo was loaded for a tool; anything else that imports (izzy-ds itself) starts a tool's load
+  const fromProject = parent !== null && active.some((g) => within(g.root, parent));
+  const tool = fromProject ? (toolOf.get(parent) ?? packageOf(parent) ?? 'a project file') : (packageOf(file) ?? path.basename(path.dirname(file)));
+  for (const g of active) {
+    if (!within(g.root, file)) continue;
+    const rel = posix(g.root, file);
+    const reason = !rel.split('/').includes('node_modules') ? NOT_INSTALLED : coveredByTracked(g.tracked, foldPath(rel)) ? COMMITTED : null;
+    if (reason === null) continue;
+    const importer = fromProject ? (packageOf(parent) ?? posix(g.root, parent)) : 'izzy-ds';
+    const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);
+    for (const each of active) each.refusals.push(refusal);
+    throw refusal;
+  }
+  if (!toolOf.has(file)) toolOf.set(file, tool);
+}
+
+function enter(root: string): Guard {
+  let real: string;
+  try {
+    real = realpathSync.native(root);
+  } catch {
+    real = path.resolve(root);
+  }
+  const guard: Guard = { root: real, tracked: trackedNodeModuleFiles(real), refusals: [] };
+  active.push(guard);
+  hooks ??= registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      if (active.length > 0 && resolved.url.startsWith('file:')) check(resolved.url, context.parentURL);
+      return resolved;
+    },
+  });
+  return guard;
+}
+
+function leave(guard: Guard): void {
+  const at = active.indexOf(guard);
+  if (at !== -1) active.splice(at, 1);
+  if (active.length === 0 && hooks !== null) {
+    hooks.deregister();
+    hooks = null;
+    toolOf.clear();
+    reals.clear();
+  }
+}
+
+/**
+ * Runs `run` (one tool's load) under the hook for the repo at `root`. A refusal during it rejects the call with that
+ * ToolRefusedError, even when the tool caught the error it got or wrapped it in its own.
+ */
+export async function guarded<T>(root: string, run: () => Promise<T>): Promise<T> {
+  const guard = enter(root);
+  try {
+    const value = await run();
+    if (guard.refusals.length > 0) throw guard.refusals[0]!;
+    return value;
+  } catch (err) {
+    throw guard.refusals[0] ?? err;
+  } finally {
+    leave(guard);
+  }
+}
+
+/** Holds the hook for the rest of the process (the compile child): its refusals, as they happen. */
+export function holdToolGuard(root: string): { readonly refusals: readonly ToolRefusedError[] } {
+  return enter(root);
+}
+
+// The unit a refused package's tool reports under (run-source.ts's `web:source:<tool>` units).
+function unitTool(pkg: string): string {
+  if (/^(?:stylelint(?:-.+)?|postcss-(?:html|scss|less)|sass|sass-embedded|less)$/.test(pkg)) return 'stylelint';
+  if (/^(?:eslint(?:-plugin-.+)?|typescript-eslint|@typescript-eslint\/.+)$/.test(pkg)) return 'eslint';
+  if (/^(?:svelte|vue|astro|@astrojs\/.+|@vue\/.+)$/.test(pkg)) return 'templates';
+  return pkg;
+}
+const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });
+
+/**
+ * Runs the web source stage under the hook for the repo at `root`. Each tool a refusal hit gets one error unit,
+ * `web:source:<tool>` with the first refusal, in place of all its units: whatever it reported after a refused load,
+ * swallowed or not, can't be trusted. A run that threw for another reason keeps that as a `web:source` error unit.
+ */
+export async function guardedSource(root: string, run: () => Promise<CheckUnitResult[]>): Promise<CheckUnitResult[]> {
+  const guard = enter(root);
+  let units: CheckUnitResult[] = [];
+  let failure: { err: unknown } | null = null;
+  try {
+    units = await run();
+  } catch (err) {
+    failure = { err };
+  } finally {
+    leave(guard);
+  }
+  if (guard.refusals.length === 0) {
+    if (failure !== null) throw failure.err;
+    return units;
+  }
+  const refused = new Map<string, ToolRefusedError>();
+  for (const r of guard.refusals) if (!refused.has(unitTool(r.tool))) refused.set(unitTool(r.tool), r);
+  const owned = (unit: string) => [...refused.keys()].some((t) => unit === `web:source:${t}` || unit.startsWith(`web:source:${t}:`));
+  const out = units.filter((u) => !owned(u.unit));
+  if (failure !== null && !(failure.err instanceof ToolRefusedError && guard.refusals.includes(failure.err))) {
+    out.push(errorUnit('web:source', failure.err instanceof Error ? failure.err.message : String(failure.err)));
+  }
+  for (const [tool, r] of refused) out.push(errorUnit(`web:source:${tool}`, r.message));
+  return out.sort((a, b) => Buffer.compare(Buffer.from(a.unit), Buffer.from(b.unit))); // run-source.ts's order
+}

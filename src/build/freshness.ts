@@ -11,7 +11,7 @@ import { SOURCE_INVALID } from '../tokens/check-support.js';
 import { sidecarGeneratedPart } from '../tokens/design-md/files.js';
 import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
-import { assertPlainPath, findOrphans, generateAll, runsFor } from './run-build.js';
+import { assertPlainPath, findOrphans, generateAll } from './run-build.js';
 import { generators } from './generators.js';
 
 const UNIT = 'core:freshness';
@@ -56,14 +56,40 @@ async function compare(root: string, f: GeneratedFile, sidecar: string): Promise
   return onDisk !== null && generated !== null && isDeepStrictEqual(onDisk, generated) ? 'same' : 'stale';
 }
 
+// A checked-elsewhere generator that couldn't produce its paths: the orphan check can't run without them.
+class ElsewhereFailure extends Error {
+  constructor(name: string, cause: unknown) {
+    super(`generator "${name}": ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'ElsewhereFailure';
+  }
+}
+
 /**
- * One unit per generated file (`core:freshness:<path>`) and per orphan, for the generators of `config.role` that no
- * other check covers (`checkedElsewhere`). A generation failure is one `core:freshness` unit: `not-run` for an
- * invalid token source, `error` for anything else. Writes nothing.
+ * One unit per generated file (`core:freshness:<path>`) and per orphan. Every generator of `config.role` runs (each
+ * `generate()` is pure and writes nothing), but bytes are compared only for those no other check covers: a
+ * `checkedElsewhere` generator's staleness is that check's to report. The orphan check takes every produced path, so
+ * a file a checked-elsewhere generator produces is never an orphan. A generation failure is one `core:freshness` unit:
+ * `not-run` for an invalid token source, `error` for anything else, a checked-elsewhere generator's failure included
+ * (named, never a silent skip of the orphan check). Writes nothing.
  */
 export async function checkFreshness(root: string, config: Config, gens: readonly Generator[] = generators): Promise<CheckUnitResult[]> {
   try {
-    const files = await generateAll(root, config, gens.filter((g) => g.checkedElsewhere !== true));
+    const elsewhere = new Set<string>(); // the paths checked-elsewhere generators produce
+    const run = gens.map((g): Generator => g.checkedElsewhere !== true ? g : {
+      ...g,
+      async generate(r, c) {
+        let produced: GeneratedFile[];
+        try {
+          produced = await g.generate(r, c);
+        } catch (err) {
+          throw new ElsewhereFailure(g.name, err);
+        }
+        for (const f of produced) elsewhere.add(f.path);
+        return produced;
+      },
+    });
+    const all = await generateAll(root, config, run);
+    const files = all.filter((f) => !elsewhere.has(f.path));
     const sidecar = homeLayout(config).sidecar;
     const out: CheckUnitResult[] = [];
     for (const f of files) {
@@ -75,11 +101,7 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
       }
     }
     // A consumer's only registry is the synced home's; runBuild removes no orphans there either.
-    // A generator checked elsewhere is never run here, so its files can't be told from orphans in the registry.
-    const skipped = gens.some((g) => g.checkedElsewhere === true && runsFor(g, config.role));
-    if (skipped && config.role !== 'consumer')
-      out.push({ ...unit(`${UNIT}:orphans`, [], 'not-run'), detail: 'orphans are checked once every generator runs here' });
-    const orphans = config.role === 'consumer' || skipped ? [] : await findOrphans(root, files);
+    const orphans = config.role === 'consumer' ? [] : await findOrphans(root, all);
     for (const rel of orphans) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
     return out;
   } catch (err) {

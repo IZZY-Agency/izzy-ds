@@ -1,0 +1,3 @@
+/* Test input. */
+@import './base.css';
+.x { background: url('./missing.png'); }

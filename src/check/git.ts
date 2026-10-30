@@ -1,12 +1,12 @@
-// The changed-file sets behind `check --changed` and `check --base <ref>`, and the tracked-file test the rendered cache
-// trusts (spec §7.1). git is the only program this module spawns, through execFile (no shell), always in `root`, and with arguments that never come from data a repo
+// The changed-file sets behind `check --changed` and `check --base <ref>`, and the tracked-file tests the rendered cache
+// and the web adapter's tools trust (spec §7.1, §7.2). git is the only program this module spawns, through execFile (no shell), always in `root`, and with arguments that never come from data a repo
 // controls except the `base` ref, which is refused when it could be read as an option.
 //
 // Paths are root-relative: `git diff --relative` and `git ls-files` (by default) make every path relative to the
 // current directory and leave out paths outside it, so they match the root-relative config globs when `root` is below
 // the git top level. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
@@ -18,6 +18,20 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * git refused the repository as of dubious ownership (it belongs to another user; git's safe.directory check). `repo`
+ * is the directory git named. izzy-ds never overrides that check (no `-c safe.directory`): it protects shared machines.
+ */
+export class GitOwnershipError extends GitError {
+  readonly repo: string;
+  constructor(message: string, repo: string) {
+    super(message);
+    this.name = 'GitOwnershipError';
+    this.repo = repo;
+  }
+}
+const DUBIOUS = /detected dubious ownership in repository at '(.+)'/;
+
 // A change set is a list of paths; this bounds the output of one git call, not the repo.
 const MAX_BUFFER = 256 * 1024 * 1024;
 
@@ -28,34 +42,46 @@ function firstLine(text: string): string | undefined {
     .find((l) => l !== '');
 }
 
+// GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check only reads.
+const gitOptions = (root: string) =>
+  ({ cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }) as const;
+
+// The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.
+function failure(args: readonly string[], code: unknown, signal: string | null | undefined, stderr: string, message: string): GitError {
+  const subcommand = args[0]!;
+  if (code === 'ENOENT') return new GitError('git is not installed or not on PATH');
+  if (typeof code === 'number') {
+    const line = firstLine(stderr);
+    if (line !== undefined) return new GitError(line);
+    // merge-base exits 1 without a word when the histories share no commit
+    if (subcommand === 'merge-base') return new GitError(`no merge base between ${args[1]} and HEAD (shallow clone? fetch more history)`);
+    return new GitError(`git ${subcommand} exited ${code}`);
+  }
+  if (signal) return new GitError(`git ${subcommand} was stopped by ${signal}`);
+  // e.g. ERR_CHILD_PROCESS_STDIO_MAXBUFFER
+  return new GitError(`git ${subcommand} failed: ${typeof code === 'string' ? code : firstLine(message) ?? 'unknown error'}`);
+}
+
 /** git's stdout, or a GitError: git's first stderr line, or a fixed message when git printed none. */
 function git(root: string, args: readonly string[]): Promise<string> {
-  const subcommand = args[0]!;
   return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      args,
-      // GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check only reads.
-      { cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
-      (err, stdout, stderr) => {
-        if (err === null) return resolve(stdout);
-        const code: unknown = err.code;
-        if (code === 'ENOENT') return reject(new GitError('git is not installed or not on PATH'));
-        if (typeof code === 'number') {
-          const line = firstLine(stderr);
-          if (line !== undefined) return reject(new GitError(line));
-          // merge-base exits 1 without a word when the histories share no commit
-          if (subcommand === 'merge-base') {
-            return reject(new GitError(`no merge base between ${args[1]} and HEAD (shallow clone? fetch more history)`));
-          }
-          return reject(new GitError(`git ${subcommand} exited ${code}`));
-        }
-        if (err.signal) return reject(new GitError(`git ${subcommand} was stopped by ${err.signal}`));
-        // e.g. ERR_CHILD_PROCESS_STDIO_MAXBUFFER
-        reject(new GitError(`git ${subcommand} failed: ${typeof code === 'string' ? code : firstLine(err.message) ?? 'unknown error'}`));
-      },
-    );
+    execFile('git', args, gitOptions(root), (err, stdout, stderr) => {
+      if (err === null) return resolve(stdout);
+      reject(failure(args, err.code, err.signal, stderr, err.message));
+    });
   });
+}
+
+/** `git` for a caller that can't wait (the web adapter's synchronous tool resolution): the same argv, options and errors. */
+function gitSync(root: string, args: readonly string[]): string {
+  try {
+    // LC_ALL=C: insideWorkTreeSync reads git's own "not a git repository" line
+    const options = gitOptions(root);
+    return execFileSync('git', args, { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stderr?: unknown };
+    throw failure(args, typeof e.status === 'number' ? e.status : e.code, e.signal, typeof e.stderr === 'string' ? e.stderr : '', e.message);
+  }
 }
 
 /**
@@ -120,11 +146,54 @@ async function insideWorkTree(root: string): Promise<boolean> {
   try {
     return (await git(root, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
   } catch {
-    for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
-      if (existsSync(path.join(dir, '.git'))) return true;
-      if (path.dirname(dir) === dir) return false;
-    }
+    return hasDotGit(root);
   }
+}
+// As insideWorkTree, except that git's own answer that no repository is here (a bare `.git` folder that holds none)
+// means none; any other failure where a `.git` exists (dubious ownership, a broken index) still counts as a work tree.
+function insideWorkTreeSync(root: string): boolean {
+  try {
+    return gitSync(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
+  } catch (err) {
+    if (err instanceof GitError && /^fatal: not a git repository\b/.test(err.message)) return false;
+    return hasDotGit(root);
+  }
+}
+function hasDotGit(root: string): boolean {
+  for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) return true;
+    if (path.dirname(dir) === dir) return false;
+  }
+}
+
+/**
+ * Every path git tracks under any `node_modules` directory below `root`, or as a `node_modules` entry itself (a gitlink
+ * or a link named node_modules), with `glob,icase` pathspecs, so the root's own and `Node_Modules` count too; plus, with
+ * `--recurse-submodules`, every such path committed inside a checked-out submodule (whose files the superproject lists
+ * only as the gitlink). Relative to `root`, or null outside a git work tree: the web adapter's
+ * trust-boundary hook builds its per-run set from it (spec §7.2). Synchronous, for the web adapter's tool resolution.
+ * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
+ * "nothing tracked"; git refusing the repo as of dubious ownership is a GitOwnershipError.
+ */
+export function trackedNodeModulesSync(root: string): string[] | null {
+  const specs = [':(glob,icase)**/node_modules/**', ':(glob,icase)**/node_modules'];
+  const own = lsFilesSync(root, [], specs); // gitlinks and links are listed as themselves
+  if (own === null) return null;
+  const inSubmodules = lsFilesSync(root, ['--recurse-submodules'], specs) ?? [];
+  return [...new Set([...own, ...inSubmodules])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function lsFilesSync(root: string, options: readonly string[], pathspecs: readonly string[]): string[] | null {
+  let listed: string;
+  try {
+    listed = gitSync(root, ['ls-files', '-z', ...options, '--', ...pathspecs]);
+  } catch (err) {
+    const dubious = err instanceof GitError ? DUBIOUS.exec(err.message) : null;
+    if (dubious !== null) throw new GitOwnershipError((err as GitError).message, dubious[1]!);
+    if (err instanceof GitError && !insideWorkTreeSync(root)) return null;
+    throw err;
+  }
+  return [...new Set(listed.split('\0').filter((p) => p !== ''))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**

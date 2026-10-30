@@ -1,0 +1,127 @@
+// Svelte components (Plan 4 Task 5): `svelte/compiler` parse in modern mode.
+import type { WebProject } from '../../project.js';
+import { importFromProject, ToolMissingError } from '../../tools.js';
+import { cssIdentName } from '../css-ident.js';
+import {
+  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  rootState, sitesOf, type Node, type Scan, type ScriptLang, type State,
+} from './jsx.js';
+import type { StyleBlock, StyleSite } from './index.js';
+
+interface SvelteCompiler {
+  parse(source: string, options: { modern: true; filename?: string }): Node;
+}
+const loaded = new Map<string, Promise<SvelteCompiler>>();
+
+export function loadSvelte(p: WebProject): Promise<SvelteCompiler> {
+  let hit = loaded.get(p.dir);
+  if (hit === undefined) {
+    hit = importFromProject<SvelteCompiler>(p.dir, 'svelte/compiler').catch((err: unknown) => {
+      if (err instanceof ToolMissingError) throw new ToolMissingError('svelte', `svelte is not installed in the project; .svelte files cannot be scanned (${err.message})`);
+      throw err;
+    });
+    loaded.set(p.dir, hit);
+    hit.catch(() => loaded.delete(p.dir));
+  }
+  return hit;
+}
+
+export async function svelteAst(file: string, text: string, p: WebProject): Promise<Node> {
+  return (await loadSvelte(p)).parse(text, { modern: true, filename: file });
+}
+
+const ELEMENTS = new Set([
+  'RegularElement', 'Component', 'SvelteElement', 'SvelteComponent', 'SvelteSelf', 'SvelteFragment', 'SvelteBoundary', 'SlotElement',
+  'TitleElement', 'SvelteHead', 'SvelteBody', 'SvelteWindow', 'SvelteDocument',
+]);
+
+type Part = { type: string; start: number; end: number; data?: string; expression?: Node };
+const partsOf = (value: unknown): Part[] | null => (Array.isArray(value) ? (value as Part[]) : isNode(value) ? [value as Part] : null);
+
+function classAttribute(node: Node, scan: Scan, st: State): void {
+  for (const part of partsOf(node.value) ?? []) {
+    if (part.type === 'Text') addClassString(scan, part.data ?? '', part.start, st);
+    else if (part.type === 'ExpressionTag') addClassExpr(scan, part.expression, 0, st);
+  }
+}
+
+// A style directive (`style:padding={…}`, `style:--gap="…"`) or a component's custom-property prop (`<Comp --gap="…">`).
+function styleDirective(node: Node, scan: Scan, st: State): void {
+  const property = String(node.name);
+  if (!isStyleProperty(property)) return;
+  const snippet = scan.text.slice(node.start, node.end);
+  const parts = partsOf(node.value);
+  if (parts === null) {
+    // `style:color` shorthand reads a variable of that name
+    addResolved(scan, property, [{ text: property, dynamic: true }], st, snippet, node.start, 0);
+  } else if (parts.length === 1 && parts[0]!.type === 'ExpressionTag') {
+    addStyleValue(scan, property, parts[0]!.expression, 0, st, snippet, node.start);
+  } else {
+    const display = parts.length === 0 ? '' : scan.text.slice(parts[0]!.start, parts[parts.length - 1]!.end);
+    const resolved = resolveParts(parts.map((x) => (x.type === 'Text' ? { text: x.data ?? '' } : { expr: x.expression! })), scan, 0, display);
+    addResolved(scan, property, resolved, st, snippet, node.start, 0);
+  }
+}
+
+function walk(node: unknown, scan: Scan, st: State): void {
+  if (Array.isArray(node)) { for (const n of node) walk(n, scan, st); return; }
+  if (!isNode(node)) return;
+  let next = st;
+  if (ELEMENTS.has(node.type)) {
+    next = { ...st, tags: [...st.tags, String(node.name)] };
+    for (const attr of node.attributes ?? []) {
+      if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, next);
+      else if (attr.type === 'StyleDirective') styleDirective(attr, scan, next);
+      else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, next);
+      else if (attr.type === 'ClassDirective') addClassString(scan, String(attr.name), attr.start + 'class:'.length, next);
+    }
+  }
+  for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
+}
+
+export const svelteScriptLang = (script: Node): ScriptLang => {
+  const lang = (script.attributes ?? []).find((a: Node) => a.name === 'lang')?.value?.[0]?.data;
+  return lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js';
+};
+
+export function svelteScripts(ast: Node, text: string): { code: string; lang: ScriptLang }[] {
+  return [ast.module, ast.instance].flatMap((s: Node | null) =>
+    isNode(s) && isNode(s.content) ? [{ code: text.slice(s.content.start, s.content.end), lang: svelteScriptLang(s) }] : []);
+}
+
+export function svelteStyleBlocks(ast: Node): StyleBlock[] {
+  const css = ast.css as Node | null;
+  if (!css || typeof css.content?.styles !== 'string') return [];
+  const lang = (css.attributes ?? []).find((a: Node) => a.name === 'lang')?.value?.[0]?.data;
+  return [{ css: css.content.styles, lang: typeof lang === 'string' ? lang.toLowerCase() : null }];
+}
+
+// Names a template introduces: {#each} context and index, {@const}, {#snippet} name and parameters, {:then}/{:catch}, let:.
+function templateNames(node: unknown, out: Set<string>): void {
+  if (Array.isArray(node)) { for (const n of node) templateNames(n, out); return; }
+  if (!isNode(node)) return;
+  const names = (pattern: unknown) => {
+    const found: string[] = [];
+    patternNames(pattern, found);
+    for (const n of found) out.add(n);
+  };
+  switch (node.type) {
+    case 'EachBlock': names(node.context); if (typeof node.index === 'string') out.add(node.index); break;
+    case 'ConstTag': for (const d of node.declaration?.declarations ?? []) names(d.id); break;
+    case 'SnippetBlock': names(node.expression); for (const prm of node.parameters ?? []) names(prm); break;
+    case 'AwaitBlock': names(node.value); names(node.error); break;
+    case 'LetDirective': if (isNode(node.expression)) names(node.expression); else out.add(String(node.name)); break;
+    default: break;
+  }
+  for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) templateNames(v, out);
+}
+
+/** The style sites of a parsed Svelte component. */
+export function svelteSitesOf(file: string, text: string, ast: Node, classes?: string[]): StyleSite[] {
+  const programs = [ast.module, ast.instance].flatMap((s: Node | null) => (isNode(s) && isNode(s.content) ? [s.content] : []));
+  const shadowed = new Set<string>();
+  templateNames(ast.fragment, shadowed);
+  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs), classes);
+  walk(ast.fragment, scan, rootState());
+  return sitesOf(scan);
+}
