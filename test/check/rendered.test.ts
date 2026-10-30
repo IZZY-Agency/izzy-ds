@@ -1,6 +1,6 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
-import { writeFileSync } from 'node:fs';
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1083,6 +1083,85 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
       expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
       expect(units(r)).not.toContain('core:cache');
     }
+  });
+
+  // Codex re-review: a committed symlink (`.izzy-ds/cache -> ../seed`) passes the git test, since the pathspec
+  // matches neither the link nor its target, and the cache would read the forged entries behind it.
+  describe.skipIf(process.platform === 'win32')('a symlink anywhere on the cache path → no read, no write; core:cache not-run', () => {
+    // Fills the cache with passing results, then moves `moved` to seed/ and links it back: the forged entries a PR
+    // could commit. The route then fails, so only a run that renders reports it.
+    async function forged(moved: string): Promise<{ root: string; seed: Record<string, string> }> {
+      const root = await repo();
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      const entry = moved === 'entry' ? (await cacheEntryFile(root, '@platform'))! : moved;
+      const target = path.join(root, 'seed', path.basename(entry));
+      await mkdir(path.join(root, 'seed'), { recursive: true });
+      await rename(path.join(root, entry), target);
+      await symlink(path.relative(path.dirname(path.join(root, entry)), target), path.join(root, entry));
+      return { root, seed: await snapshot(path.join(root, 'seed')) };
+    }
+    async function snapshot(dir: string): Promise<Record<string, string>> {
+      const out: Record<string, string> = {};
+      for (const e of await readdir(dir, { recursive: true, withFileTypes: true })) {
+        if (e.isFile()) out[path.relative(dir, path.join(e.parentPath, e.name))] = readFileSync(path.join(e.parentPath, e.name), 'utf8');
+      }
+      return out;
+    }
+    const linked = (where: string, remedy = 'replace it with a real directory'): CheckUnitResult => ({
+      unit: 'core:cache', scope: 'core', stage: 'rendered', outcome: 'not-run', findings: [],
+      detail: `the rendered cache path ${where} is a symlink; the cache is ignored — ${remedy}`,
+    });
+
+    for (const [moved, where] of [['.izzy-ds', '.izzy-ds'], ['.izzy-ds/cache', '.izzy-ds/cache'], ['.izzy-ds/cache/rendered', '.izzy-ds/cache/rendered']]) {
+      it(`at ${moved} → the adapter renders, the route fails, nothing behind the link is used or written`, async () => {
+        const { root, seed } = await forged(moved!);
+        const web = failingRoute();
+        const r = await go(root, {}, { deps: { adapters: [web] } });
+        expect(renderedCalls(web)).toEqual([{ all: true }]);
+        expect(r.coverage.platforms.web!.cached).toEqual([]);
+        expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+        expect(r.evaluation.exitCode).toBe(1);
+        expect(byUnit(r, 'core:cache')).toEqual(linked(where!));
+        const after = await snapshot(path.join(root, 'seed'));
+        expect(Object.fromEntries(Object.entries(after).filter(([f]) => !f.endsWith('last-report.json')))).toEqual(
+          Object.fromEntries(Object.entries(seed).filter(([f]) => !f.endsWith('last-report.json'))),
+        );
+      });
+    }
+
+    it('at one entry file (the @platform entry) → the same', async () => {
+      const { root, seed } = await forged('entry');
+      const link = (await readdir(path.join(root, CACHE_DIR, 'rendered'), { withFileTypes: true })).find((e) => e.isSymbolicLink())!;
+      const web = failingRoute();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)).toEqual([{ all: true }]);
+      expect(r.coverage.platforms.web!.cached).toEqual([]);
+      expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+      expect(r.evaluation.exitCode).toBe(1);
+      expect(byUnit(r, 'core:cache')).toEqual(linked(`${CACHE_DIR}/rendered/${link.name}`, 'delete it'));
+      expect(await snapshot(path.join(root, 'seed'))).toEqual(seed);
+    });
+
+    it('a file where a cache directory belongs, or a directory among the entries → ignored the same way', async () => {
+      for (const where of ['dir', 'file'] as const) {
+        const root = await repo();
+        await go(root, {}, { deps: { adapters: [webStub()] } });
+        const odd = where === 'dir' ? `${CACHE_DIR}/rendered/sub` : `${CACHE_DIR}/rendered`;
+        if (where === 'dir') await mkdir(path.join(root, odd));
+        else {
+          await rm(path.join(root, odd), { recursive: true });
+          writeFileSync(path.join(root, odd), 'not a directory\n');
+        }
+        const web = failingRoute();
+        const r = await go(root, {}, { deps: { adapters: [web] } });
+        expect(renderedCalls(web), where).toEqual([{ all: true }]);
+        expect(byUnit(r, 'core:cache')?.detail, where).toBe(
+          where === 'dir'
+            ? `the rendered cache path ${odd} is not a regular file; the cache is ignored — delete it`
+            : `the rendered cache path ${odd} is not a directory; the cache is ignored — replace it with a real directory`,
+        );
+      }
+    });
   });
 
   it("in CI the cache is read only with IZZY_DS_TRUST_CACHE=1, and it's always written", async () => {

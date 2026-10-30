@@ -3,6 +3,9 @@
 // miss: the cache can make a run faster, never wrong and never blocked. Only `pass` and `fail` results are stored
 // (v1 caches the rendered stage only; source rules always run). The caller never reads it for the nightly tier.
 // A cache the repository controls could forge passes, so `cacheUse` decides first whether a run may read or write it.
+import type { Dirent } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { isCI } from '../core/env.js';
 import { readTextSafe, sha256, writeFileSafe } from '../core/safe-fs.js';
@@ -25,6 +28,10 @@ const OFF: CacheUse = { read: false, write: false };
 /**
  * How a run may use the rendered cache, given what it would do otherwise (`wanted`), and the unit explaining a cache
  * it ignores. An entry is plain JSON whose key and digest anyone can compute, so:
+ * - when any segment of its path (`.izzy-ds`, `.izzy-ds/cache`, `.izzy-ds/cache/rendered`) or any entry in it is a
+ *   symlink, or a segment isn't a directory or an entry isn't a regular file, the cache is off for the run, reads and
+ *   writes, with not-run unit `core:cache` naming it. A committed symlink (`.izzy-ds/cache -> ../seed`) would lead
+ *   the cache to entries the git test below never sees, since its pathspec matches neither the link nor its target;
  * - when git tracks (commits or stages) any file under a `.izzy-ds/cache/`, the cache is off for the run, reads and
  *   writes, with not-run unit `core:cache` naming the first such file. A root outside a git work tree skips the test;
  *   git failing inside one turns the cache off too, with error unit `core:cache`;
@@ -39,6 +46,17 @@ export async function cacheUse(root: string, env: NodeJS.ProcessEnv, wanted: Cac
   const ignored = (outcome: 'not-run' | 'error', detail: string) => ({
     use: OFF, unit: { unit: 'core:cache', scope: 'core', stage: 'rendered', outcome, findings: [], detail } satisfies CheckUnitResult,
   });
+  let odd: OddPath | null;
+  try {
+    odd = await oddCachePath(root);
+  } catch (err) {
+    return ignored('error', `can't check the rendered cache path (${err instanceof Error ? err.message : String(err)}); the rendered cache is ignored`);
+  }
+  if (odd !== null) {
+    const what = { symlink: 'is a symlink', 'not-dir': 'is not a directory', 'not-file': 'is not a regular file' }[odd.kind];
+    const fix = odd.entry ? 'delete it' : 'replace it with a real directory';
+    return ignored('not-run', `the rendered cache path ${odd.path} ${what}; the cache is ignored — ${fix}`);
+  }
   let tracked: string[] | null;
   try {
     tracked = await trackedCacheFiles(root);
@@ -102,6 +120,51 @@ const unitResult = z
   .strict();
 
 const entry = z.object({ version: z.literal(1), key: z.string(), digest: z.string().min(1), results: z.array(unitResult) }).strict();
+
+interface OddPath {
+  path: string;
+  kind: 'symlink' | 'not-dir' | 'not-file';
+  entry: boolean; // an entry file, not a directory on the way
+}
+
+/**
+ * The first path on the way to the rendered entries, then the first entry in code-unit order, that isn't what the
+ * cache expects: each of `.izzy-ds`, `.izzy-ds/cache` and `.izzy-ds/cache/rendered` a real directory (an lstat, so a
+ * symlink is seen, not followed), and every entry a regular file. A directory that doesn't exist yet is fine: there
+ * is nothing to read, and the writes create real directories. The root itself may sit below symlinks (macOS tmpdir):
+ * only the cache's own path, which the repository could plant, is checked.
+ */
+async function oddCachePath(root: string): Promise<OddPath | null> {
+  const missing = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes(String((err as NodeJS.ErrnoException | null)?.code));
+  const dirs = ['.izzy-ds', CACHE_DIR, `${CACHE_DIR}/rendered`];
+  for (const rel of dirs) {
+    let isLink: boolean;
+    let isDir: boolean;
+    try {
+      const st = await lstat(path.join(root, ...rel.split('/')));
+      isLink = st.isSymbolicLink();
+      isDir = st.isDirectory();
+    } catch (err) {
+      if (missing(err)) return null;
+      throw err;
+    }
+    if (isLink) return { path: rel, kind: 'symlink', entry: false };
+    if (!isDir) return { path: rel, kind: 'not-dir', entry: false };
+  }
+  let entries: Dirent[];
+  try {
+    entries = await readdir(path.join(root, ...CACHE_DIR.split('/'), 'rendered'), { withFileTypes: true });
+  } catch (err) {
+    if (missing(err)) return null;
+    throw err;
+  }
+  for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const at = `${CACHE_DIR}/rendered/${e.name}`;
+    if (e.isSymbolicLink()) return { path: at, kind: 'symlink', entry: true };
+    if (!e.isFile()) return { path: at, kind: 'not-file', entry: true };
+  }
+  return null;
+}
 
 /** A deep copy of JSON-shaped data into null-prototype objects, or null when any object has a forbidden key. */
 const REFUSED = Symbol('refused');
