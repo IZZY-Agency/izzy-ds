@@ -127,7 +127,10 @@ export type LifecycleCommand = 'init' | 'adopt' | 'sync' | 'update' | 'migrate' 
 export type AgentId = 'claude-code' | 'codex' | 'cursor';
 export type Reversal =
   | { kind: 'json-unset'; pointer: string[]; value: unknown }   // remove the key at pointer if it still deep-equals value
-  | { kind: 'json-hook-strip'; marker: string };              // remove the hook entries Task 2's isIzzyHookEntry matches (applied by Task 16)
+  | { kind: 'json-hook-strip'; marker: string; created?: string[][] };
+      // remove the hook entries Task 2's isIzzyHookEntry matches (applied by Task 16). created: the JSON pointers of the containers
+      // the merge added (['hooks'], ['hooks', '<event>']); the strip removes a container it empties only when listed there, so a
+      // team's own empty `hooks` or event list stays byte for byte. Absent (an older journal): every emptied container goes
 export type ApplyStep =
   | (PlanStep & { reverse?: Reversal })                       // every Plan 0 kind, set-platform-config included; 'integrate' with before '' = "file absent";
                                                               // a kit create's Plan 0 `source` is recorded in the manifest.
@@ -340,7 +343,9 @@ export function applyReversal(text: string, r: Reversal): string | null;
   // comma and whitespace between it and its neighbour (the only one left takes the space inside its brackets: {}), and every
   // other byte stays (indent, line endings, number spellings such as 1.0 and 1e3, member order). null when it no longer applies,
   // for a text that isn't JSON as written, has a duplicate key or nests too deep, and when the cut text doesn't parse to the
-  // document the reversal means. json-hook-strip requires marker === IZZY_HOOK_MARKER. Task 16 imports it to plan reversals
+  // document the reversal means. json-hook-strip requires marker === IZZY_HOOK_MARKER; with `created`, it removes only the emptied
+  // containers listed there, and a container it keeps gets its own inside back (a sole child is cut with only the space before
+  // it). Task 16 imports it to plan reversals
 export const CONSUMER_ROOT_COPIES: readonly string[];   // ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json']
 export function isStrictSubtraction(before: string, after: string): boolean;
   // going from after back to before only removes content. Both JSON: every member of before is in after as written there, in the
@@ -429,7 +434,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 | `create` on a project path | `init`, `adopt` |
 | `create` on a generated path | `init`, `adopt`; `sync` only under `.izzy-ds/home/` and for a consumer's three root copies |
 | `create` on a kit path | `init`, `adopt`, `update` |
-| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches. `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction). On a `HOOK_HOSTS` file the result must also be the json-hook-strip of `before` (rule `remove-hook-host`, below) |
+| `integrate` on a project path | `init` and `adopt`: any path. `sync`: only `.izzy-ds/config.json`, and only when before and after parse to objects that differ only in `home`, both sides hold a `home` object with the same `url`, and only its `ref`, `commit` and `digest` change. `update`: `DEPENDENCY_MANIFESTS`, or `HOOK_HOSTS` when the two sides differ only in entries `isIzzyHookEntry` matches (equal once those are stripped, with every emptied container removed or with only the containers `after` adds removed, so a group merged into the team's own empty event list counts). `migrate`: `SCHEMA_BEARING`. `remove`: the exact inverse of a journal edit, only when `isStrictSubtraction(edit.before, edit.after)` (otherwise rule `remove-adds-content`, `journal edit would add content; remove it by hand`), or that edit's `reverse` applied to `before` (always a strict subtraction). On a `HOOK_HOSTS` file the result must also be the json-hook-strip of `before` (rule `remove-hook-host`, below) |
 | `set-platform-config` | `init`, `adopt` |
 | `managed-block` (only when the host classifies as `project`, rule `managed-block-class`) | `init`, `adopt`, `update`; `sync` only with marker `izzy-ds` on a CODEOWNERS path; `remove` only with block `''` |
 | `delete` | kit: `update`, `remove`. generated: `sync`, under `.izzy-ds/home/` (never `.izzy-ds/home/dist/artifact.json`) and for a consumer's three root copies. project: `remove` only, for a host file that a journal entry lists in `created` (Task 16); a `HOOK_HOSTS` file only when the json-hook-strip of its content leaves `{}` |
@@ -437,7 +442,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 
 - **`remove` on agent configuration** (rule `remove-hook-host`). Dropping `"disableAllHooks": true`, a matcher that never matches, `permissions.deny`, or a line that keeps an agent or skill definition's frontmatter (and its `hooks:`) from being read only deletes content, yet it switches a hook on. A step's agent names are its spelled and real paths that pass `isAgentConfigPath`, by name or through `AgentLinks` (a link that differs from the path only by `fold` is the same file, not another name). Every one must permit the step:
   - In `KIT_SKILL_DIRS`, only a `delete` of a path that classifies as `kit` and that `manifest.files` lists (by spelled path).
-  - On a `HOOK_HOSTS` file (the two root hosts, letter case ignored), only an `integrate` whose `after` is the json-hook-strip of `before` (checked after the journal rule): `applyReversal({ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }, before)` itself, or a text that passes `readJsonSource` with the same tree (`sameJsonNode`: member order, number lexemes), so the byte-identical exact inverse of the kit's own edit passes. Or a `delete` of a file a journal entry lists in `created` whose content strips to `{}`; `assertPlanAllowed` supplies that content (the disk's at the step's digest, or what an earlier step leaves), and `assertAllowed` alone has none and refuses the delete.
+  - On a `HOOK_HOSTS` file (the two root hosts, letter case ignored), only an `integrate` whose `after` is a json-hook-strip of `before` (checked after the journal rule): with every emptied container removed, with a journal edit's own strip on that path (its `created`), or with the union of their `created` (what Task 16 plans). Each only removes izzy-ds entries and containers they empty, so a planted `created` can only keep more. `after` is that strip's text itself, or a text that passes `readJsonSource` with the same tree (`sameJsonNode`: member order, number lexemes), so the byte-identical exact inverse of the kit's own edit passes. Or a `delete` of a file a journal entry lists in `created` whose content strips to `{}`; `assertPlanAllowed` supplies that content (the disk's at the step's digest, or what an earlier step leaves), and `assertAllowed` alone has none and refuses the delete.
   - Anywhere else in agent configuration (`web/.claude/settings.json`, `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`, `.claude/settings.local.json`, `.cursor/hooks.json`, `.gemini/**`, any `.mcp.json`), nothing.
   - A `create` is left to the table, which refuses every `remove` create.
 - **Strict subtraction is read as written** (`readJsonSource`). Members keep their relative order at every depth, since condition order in `exports` decides which file Node loads. Numbers compare by their source lexeme, so `1` isn't `1.0` and `null` isn't `1e400`. A duplicate key on either side is never a subtraction (JSON.parse keeps the last copy, other parsers the first), and neither is a pair where only one side is JSON: a commented `settings.json` can become valid JSON with a top-level `hooks` purely by losing lines. Lines are compared only when neither side reads as JSON to a lenient reader either (`lenientJsonText`: a leading BOM, comments and trailing commas dropped). A JSONC `tsconfig.json` or `.vscode/tasks.json` that keeps its `// parked` comment, or a BOM-prefixed `package.json` that npm reads, could otherwise move a member to the top level by losing lines. izzy-ds never writes commented or BOM-prefixed JSON, so its own edits are unaffected.
@@ -538,6 +543,7 @@ Round 5 (task-2-round5.md: F1–F7):
 - F5: frontmatter-hook repros in `.claude/agents/`, `.claude/skills/team/`, `.Claude/agents/` and `.agents/skills/team/`, `web/.claude/settings.json` (strip included), and deletes and empty blocks under `.gemini`, `.cursor/rules`, `.agents`, `docs/.codex`, `packages/app/.mcp.json` and `.CODEX` are refused with `remove-hook-host`; `docs/claude/notes.md` and `docs/my.mcp.json` aren't agent paths. In the kit's skill folders a manifest-listed delete is allowed (also under `.Claude/skills/izzy-ds/` where the volume folds), while an integrate, an empty block and an unlisted delete are refused; `.claude/skills/izzy-ds -> ../agents` is refused for `remove` and `update`.
 - F6: a file at `.izzy-ds` makes `loadJournal`, `loadManifest` and `finalizePlan` throw `PlanError('invalid')` naming `.izzy-ds`.
 - F7: `readJsonSource` reads 256 levels (arrays, objects, a scalar at the 256th) and refuses 257.
+- Follow-up (json-hook-strip `created`): with `created: []` a team's `"PostToolUse": [ ]` comes back byte for byte, and with `[['hooks', 'PostToolUse']]` a team's `"hooks": {}`; containers listed in `created` are removed (a whole `hooks` member, an event beside the team's); without `created` every emptied container goes, as before. `remove` allows the strip that keeps the team's list, and `loadJournal` round-trips `created` and refuses an empty pointer. `update` may merge the izzy-ds group into the team's empty list, and still not another hook. `init` then `remove` through `finalizePlan` gives such a team file back byte for byte.
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -854,7 +860,7 @@ git commit -m "feat(lifecycle): detect agents and platforms, plan devDependency 
 - Test: `test/lifecycle/wire-agents.test.ts`, `test/lifecycle/wire-hooks.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1 (`AgentId`, `HookListing`, `ApplyStep`); Task 2 (`IZZY_HOOK_MARKER`, `isIzzyHookEntry` from `plan/ownership.ts`); `packageRoot` (Plan 0 `src/core/package-root.ts`). No Task 4 symbol: `detectPackageManager` has already checked `packageDir` before any caller gets here.
+- Consumes: Task 1 (`AgentId`, `HookListing`, `ApplyStep`); Task 2 (`IZZY_HOOK_MARKER`, `isIzzyHookEntry` and, in the tests, `applyReversal` from `plan/ownership.ts`; `readJsonSpans` from `json.ts`); `packageRoot` (Plan 0 `src/core/package-root.ts`). No Task 4 symbol: `detectPackageManager` has already checked `packageDir` before any caller gets here.
 - Produces:
 
 ```ts
@@ -927,8 +933,14 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
       - project hooks need approval in `/hooks`
 - `hookConfigStep`:
   - parses the file with `JSON.parse`. A failure, including JSONC comments, returns the `Conflict`: `cannot merge a commented or invalid JSON file; add the izzy-ds hook entry by hand`
-  - removes every existing entry `isIzzyHookEntry` matches, appends the entry, and writes 2-space JSON with a trailing newline
-  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }`, which Task 16 applies with the same `isIzzyHookEntry`, with `before: ''` when the file is absent
+  - merges the izzy-ds group as a surgical text edit that `json-hook-strip` (Task 2's `applyReversal`) removes exactly. Nothing else in the file is re-rendered; every other byte stays as the team wrote it, and Task 2's `readJsonSpans` gives the offsets:
+    - An existing izzy-ds group in the same event list is replaced in place (its element's text swapped for the new group's). Any other existing izzy-ds entry is cut the way the strip cuts it.
+    - Into a non-empty event list, the group goes after the last element, as `,` plus the whitespace that separates the list's last two elements (for a one-element list, the whitespace before that element) plus the group. The group is written at its siblings' indent: on one line when the list is on one line, otherwise 2-space JSON indented like the element before it.
+    - Into an empty event list (`[]`, `[ ]`, `[\n  ]`), right after the `[`, after whitespace of the merge's choosing; the list's own inside follows unchanged, which is what the strip gives back.
+    - When the event is absent, a new member `"<event>": [<group>]` goes after the `hooks` object's last member, in the same way: a comma, then the separator between its last two members. In an empty `hooks` object it goes right after the `{`, with the object's inside kept after it.
+    - When `hooks` is absent, a new member `"hooks": { "<event>": [<group>] }` goes after the root object's last member in the same way, or right after the `{` of an empty root.
+    - When the file is absent, it writes 2-space JSON with a trailing newline and `before: ''`.
+  - sets `reverse: { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created }`, which Task 16 applies with the same `isIzzyHookEntry`. `created` lists the containers this merge added: `['hooks']` when it added `hooks`, `['hooks', '<event>']` when it added the event list (both for a new file), and nothing for containers the team had. So `remove` keeps a team's own empty `hooks` object or event list byte for byte.
 - `pluginHooksJson()` returns the Claude Code entry, in the same exec form with `"--source", "plugin"`, inside `{ "description": "izzy-ds edit-tier check for Swift and Kotlin files", "hooks": { … } }`. Plugin hook `args` resolve `${…}` variables too (plugin manifest reference).
   - The plugin entry is the same for every project, so it uses packageDir `.`. In a repo with another `packageDir`, the project entry that `init` writes is the one that runs the check.
 - `HookListing.command` holds the exec-form command line joined with spaces, so the diff shows exactly what will run.
@@ -941,6 +953,7 @@ The `izzy-ds` skill has the playbooks for setup, adoption, new components, token
 
 `wire-hooks.test.ts`:
 - Merging into a `.claude/settings.json` that has `permissions` and another `PostToolUse` group keeps both deep-equal and adds exactly one izzy-ds group. Merging again gives `before === after`.
+- A team-formatted `.claude/settings.json` goes through `init` then `remove` and comes back byte-identical. `init` is the merge; `remove` is `applyReversal(step.after, step.reverse)`, the strip Task 16 plans. The result equals `step.before` for each of these test inputs: 4-space indent with one-line arrays (`"allow": [ "Bash(npm test)" ]`) and aligned values, an existing `PostToolUse` group, an empty `"PostToolUse": [ ]` (its `created` is `[]`), an empty `"hooks": {}`, no `hooks` at all, a one-line file, and CRLF line endings with tab indents.
 - Impeccable's 4.7.0 entries in `.codex/hooks.json` are kept.
 - `'{ // c\n}'` returns a `Conflict`.
 - The Claude entry is exec form (`command: 'node'`, with the `args` above) and has no shell syntax. The Codex entry has both `command` and `commandWindows`. Neither contains `npx` or `@latest`.
@@ -1934,7 +1947,7 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 
 - **Steps, in order** (spec §9.5):
   1. Journal edits, newest entry first, with each entry's edits in reverse order. Edits to `.izzy-ds/config.json` are skipped, because the config is project-owned and stays, with the note `config.json kept`:
-     - An edit to a `HOOK_HOSTS` file is reverted only by the json-hook-strip, never by another reversal (Task 2's rule `remove-hook-host`): plan `applyReversal({ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER }, current)`, a surgical edit that keeps the team's formatting. (The edit's exact inverse passes too when its tree is the strip result, but the strip is what Task 16 plans.) When a journal entry lists the file in `created` and that result is `{}`, plan a `delete` of the file at its current digest instead; `finalizePlan` keeps it (`isIzzyOnlyHookHost`). When the strip returns null, it's the conflict at the end of this list. The rules below are for every other file.
+     - An edit to a `HOOK_HOSTS` file is reverted only by the json-hook-strip, never by another reversal (Task 2's rule `remove-hook-host`): plan `applyReversal(strip, current)`, a surgical edit that keeps the team's formatting. `strip` is `{ kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created }`, where `created` is the union of the `created` of every journal edit's json-hook-strip on that file; when any of them has none (an older journal), it is left out, and every emptied container goes. The strip is planned once per file, at its newest edit, and the file's older edits are skipped. (The edit's exact inverse passes too when its tree is the strip result, but the strip is what Task 16 plans.) When a journal entry lists the file in `created` and that result is `{}`, plan a `delete` of the file at its current digest instead; `finalizePlan` keeps it (`isIzzyOnlyHookHost`). When the strip returns null, it's the conflict at the end of this list. The rules below are for every other file.
      - When the current content equals the edit's `after` and `isStrictSubtraction(edit.before, edit.after)` (Task 2) holds, plan its exact inverse. A reversal never adds content: when the exact inverse would add any (a planted or hand-edited journal), it is the conflict `journal edit would add content; remove it by hand` (Task 2's `JOURNAL_ADDS_CONTENT`), and `assertAllowed` refuses that step with rule `remove-adds-content`.
      - Otherwise, when its `reverse` still applies (a json-unset whose value still matches, or a json-hook-strip, which removes every entry Task 2's `isIzzyHookEntry` matches), plan that result. It is computed with Task 2's `applyReversal`, which is also what `assertAllowed`'s `remove` rule checks against. A local copy would drift.
      - An integrate edit that a newer journal entry already reversed or superseded is skipped, not a conflict. For example, an `update` re-pinned `izzy-ds` and its own reversal has just removed the key, so the older `init` edit's `json-unset` no longer applies.
@@ -1958,6 +1971,7 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
   - The last step is `PM_COMMANDS[pm].install`, after the `package.json` revert.
 - A kit-created `.gitignore` to which the team added a line after setup keeps that line, and is not deleted.
 - An unrelated `devDependency` added later still lets `izzy-ds` be removed, through the json-unset reversal.
+- A team-formatted `.claude/settings.json` with one-line arrays and an empty `"PostToolUse": [ ]` comes back byte-identical after `init` then `remove`.
 - A hand-edited gallery entry line in a project file becomes a conflict, and the file is unchanged.
 
 - [ ] **Step 2: Run them to verify they fail**

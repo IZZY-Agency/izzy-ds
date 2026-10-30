@@ -439,10 +439,15 @@ export function isIzzyHookEntry(entry: unknown): boolean {
   return marked(getOwn(entry, 'command')) || (Array.isArray(args) && args.some(marked)) || marked(getOwn(entry, 'commandWindows'));
 }
 
+type Pointers = readonly (readonly string[])[];
+// True when `pointer` is one of the containers the merge created; every container counts when `created` is absent.
+const madeByKit = (created: Pointers | undefined, pointer: readonly string[]): boolean =>
+  created === undefined || created.some((c) => c.length === pointer.length && c.every((s, i) => s === pointer[i]));
+
 // The hook file (Claude Code's and Codex's shape, `{ hooks: { <event>: [{ matcher?, hooks: [handler] }] } }`) without
-// the handlers isIzzyHookEntry matches, and without the matcher groups, event lists and `hooks` object that leaves
-// empty. Anything else is kept as it is.
-function stripIzzyHooks(doc: unknown): { value: unknown; changed: boolean } {
+// the handlers isIzzyHookEntry matches, without the matcher groups that leaves empty, and without the event lists and
+// `hooks` object it empties when `created` lists them (all of them when `created` is absent). Anything else is kept.
+function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; changed: boolean } {
   const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
   if (!isObject(doc) || !isObject(hooks)) return { value: doc, changed: false };
   let changed = false;
@@ -466,10 +471,10 @@ function stripIzzyHooks(doc: unknown): { value: unknown; changed: boolean } {
       else if (rest.length > 0) kept.push(withKey(g, 'hooks', rest));
     }
     if (kept.length !== groups.length || kept.some((g, i) => g !== groups[i])) changed = true;
-    if (kept.length > 0 || groups.length === 0) events = withKey(events, event, kept);
+    if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) events = withKey(events, event, kept);
   }
   if (!changed) return { value: doc, changed: false };
-  return { value: withKey(doc, 'hooks', Object.keys(events).length > 0 ? events : undefined), changed: true };
+  return { value: withKey(doc, 'hooks', Object.keys(events).length > 0 || !madeByKit(created, ['hooks']) ? events : undefined), changed: true };
 }
 
 function parseJson(text: string): { value: unknown } | null {
@@ -488,15 +493,17 @@ interface Cut {
 
 // `text` without that member or element and the comma and whitespace between it and its neighbour; every other byte is
 // kept. A child before others takes the gap up to the next one with it, the last of several the gap back to the one
-// before, and the only one the space inside the brackets (so `{ "a": 1 }` becomes `{}`).
-function cutChild(text: string, { container, index }: Cut): string {
+// before. The only one takes the space inside the brackets (so `{ "a": 1 }` becomes `{}`), or with `keepInside` only the
+// space before it, so a container the team had gets its own inside back (`[ ]` stays `[ ]` once the kit's
+// `[\n  {…} ]` loses its group: Task 5 inserts right after the bracket).
+function cutChild(text: string, { container, index }: Cut, keepInside = false): string {
   const kids =
     container.kind === 'object'
       ? container.members.map((m) => ({ start: m.start, end: m.value.end }))
       : container.kind === 'array'
         ? container.items.map((v) => ({ start: v.start, end: v.end }))
         : [];
-  if (kids.length === 1) return text.slice(0, container.start + 1) + text.slice(container.end - 1);
+  if (kids.length === 1) return text.slice(0, container.start + 1) + text.slice(keepInside ? kids[0]!.end : container.end - 1);
   if (index < kids.length - 1) return text.slice(0, kids[index]!.start) + text.slice(kids[index + 1]!.start);
   return text.slice(0, kids[index - 1]!.end) + text.slice(kids[index]!.end);
 }
@@ -506,8 +513,8 @@ const valueAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice
 // The next cut json-hook-strip makes in `doc` (the text's spans), or null when no izzy-ds hook entry is left. The same
 // choices stripIzzyHooks makes on the parsed value: a bare izzy-ds handler in an event list, a matcher group whose
 // handlers are all izzy-ds's, or one izzy-ds handler among others; a group that empties its event list takes the
-// event with it, and the last event takes `hooks`.
-function nextHookCut(text: string, doc: JsonSpan): Cut | null {
+// event with it, and the last event takes `hooks`, each only when `created` lists it (always when it is absent).
+function nextHookCut(text: string, doc: JsonSpan, created: Pointers | undefined): Cut | null {
   if (doc.kind !== 'object') return null;
   const at = doc.members.findIndex((m) => m.key === 'hooks');
   const hooks = at === -1 ? undefined : doc.members[at]!.value;
@@ -527,7 +534,9 @@ function nextHookCut(text: string, doc: JsonSpan): Cut | null {
         }
       }
       if (cut === null) continue;
-      if (cut.container === groups && groups.items.length === 1) cut = hooks.members.length === 1 ? { container: doc, index: at } : { container: hooks, index: e };
+      if (cut.container === groups && groups.items.length === 1 && madeByKit(created, ['hooks', event.key])) {
+        cut = hooks.members.length === 1 && madeByKit(created, ['hooks']) ? { container: doc, index: at } : { container: hooks, index: e };
+      }
       return cut;
     }
   }
@@ -552,15 +561,16 @@ export function applyReversal(text: string, r: Reversal): string | null {
   let expected: unknown;
   if (r.kind === 'json-hook-strip') {
     if (r.marker !== IZZY_HOOK_MARKER) return null;
-    const { value, changed } = stripIzzyHooks(doc);
+    const { value, changed } = stripIzzyHooks(doc, r.created);
     if (!changed) return text;
     expected = value;
-    // one cut at a time, each on a fresh read of the text: every cut removes at least one izzy-ds entry
-    for (let cut = nextHookCut(out, read.tree); cut !== null; ) {
-      out = cutChild(out, cut);
+    // one cut at a time, each on a fresh read of the text: every cut removes at least one izzy-ds entry. With
+    // `created`, a container left holding one child is one the team had, so it keeps its own inside.
+    for (let cut = nextHookCut(out, read.tree, r.created); cut !== null; ) {
+      out = cutChild(out, cut, r.created !== undefined);
       const again = readJsonSpans(out);
       if (!again.ok) return null;
-      cut = nextHookCut(out, again.tree);
+      cut = nextHookCut(out, again.tree, r.created);
     }
   } else {
     if (r.pointer.length === 0) return null;
@@ -601,11 +611,25 @@ function differsOnlyInHome(before: string, after: string): boolean {
   );
 }
 
+// The pointers of the hook containers (`hooks`, `hooks.<event>`) that `b` has and `a` doesn't: what a merge created.
+function containersAdded(a: unknown, b: unknown): string[][] {
+  const ha = isObject(a) ? getOwn(a, 'hooks') : undefined;
+  const hb = isObject(b) ? getOwn(b, 'hooks') : undefined;
+  if (!isObject(hb)) return [];
+  const out: string[][] = isObject(ha) ? [] : [['hooks']];
+  for (const event of Object.keys(hb)) if (!isObject(ha) || !Object.hasOwn(ha, event)) out.push(['hooks', event]);
+  return out;
+}
+
+// The two sides differ only in izzy-ds hook entries: equal once those are stripped, either with every emptied
+// container removed or with only the containers `after` adds removed (so a group merged into the team's own empty
+// event list counts). Both strips only remove izzy-ds entries and containers they leave empty.
 function differsOnlyInIzzyHooks(before: string, after: string): boolean {
   const a = jsonOrEmpty(before);
   const b = jsonOrEmpty(after);
   if (!a || !b) return false;
-  return prettyJson(stripIzzyHooks(a.value).value) === prettyJson(stripIzzyHooks(b.value).value);
+  const same = (created?: Pointers) => prettyJson(stripIzzyHooks(a.value, created).value) === prettyJson(stripIzzyHooks(b.value, created).value);
+  return same() || same(containersAdded(a.value, b.value));
 }
 
 export const JOURNAL_ADDS_CONTENT = 'journal edit would add content; remove it by hand';
@@ -761,15 +785,26 @@ const KIT_SKILL_ONLY = "remove changes izzy-ds's own skill folders only by delet
 const AGENT_CONFIG_NEVER =
   "remove never edits agent configuration (.claude, .codex, .cursor, .gemini, .agents, .mcp.json, at any depth) beyond izzy-ds's own hook entries and skill files: removing a line there can switch a hook on";
 
-// True when `after` is the json-hook-strip of `before`: that text, or the same document as written (members in the same
-// order, numbers spelled the same) in another layout, such as the exact inverse of the kit's own edit.
-function isHookStripResult(before: string, after: string): boolean {
-  const stripped = applyReversal(before, HOOK_STRIP);
-  if (stripped === null) return false;
-  if (stripped === after) return true;
+// The json-hook-strips `remove` may apply to `spelled`: every emptied container removed, each journal edit's own strip
+// (its `created`), and one with the `created` pointers of all of them (Task 16 plans that one). Every one only removes
+// izzy-ds entries and containers they leave empty, so a planted `created` can only keep more.
+function hookStrips(journal: Journal, spelled: string): Reversal[] {
+  const own = journal.entries.flatMap((e) => e.edits).flatMap((e) => (e.path === spelled && e.reverse?.kind === 'json-hook-strip' && e.reverse.marker === IZZY_HOOK_MARKER ? [e.reverse] : []));
+  const union = own.every((r) => r.created !== undefined) && own.length > 0 ? [{ ...HOOK_STRIP, created: own.flatMap((r) => r.created ?? []) }] : [];
+  return [HOOK_STRIP, ...own, ...union];
+}
+
+// True when `after` is a json-hook-strip of `before` (hookStrips): that text, or the same document as written (members
+// in the same order, numbers spelled the same) in another layout, such as the exact inverse of the kit's own edit.
+function isHookStripResult(before: string, after: string, strips: readonly Reversal[]): boolean {
   const a = readJsonSource(after);
-  const b = readJsonSource(stripped);
-  return a.ok && b.ok && sameJsonNode(a.tree, b.tree);
+  return strips.some((r) => {
+    const stripped = applyReversal(before, r);
+    if (stripped === null) return false;
+    if (stripped === after) return true;
+    const b = readJsonSource(stripped);
+    return a.ok && b.ok && sameJsonNode(a.tree, b.tree);
+  });
 }
 
 // [rule, why] when `remove` may not make this step on agent configuration, else null (rule `remove-hook-host`). The
@@ -855,7 +890,7 @@ function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, j
       const refusal = integrateRefusal(command, step, own, journal, spelled);
       if (refusal) refuse(command, step, refusal[0], refusal[1]);
       // a hook host's one remove edit, once the journal rule allows it: the json-hook-strip result
-      if (command === 'remove' && agentNames([step.path, spelled], ctx.links).some(isHookHost) && !isHookStripResult(step.before, step.after)) {
+      if (command === 'remove' && agentNames([step.path, spelled], ctx.links).some(isHookHost) && !isHookStripResult(step.before, step.after, hookStrips(journal, spelled))) {
         refuse(command, step, 'remove-hook-host', STRIP_ONLY);
       }
       return;

@@ -11,7 +11,7 @@ import { JOURNAL_PATH, loadJournal, saveJournal, type Journal, type JournalEntry
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { IZZY_HOOK_MARKER, OwnershipError, applyReversal } from '../../src/lifecycle/plan/ownership.js';
 import { planDigest } from '../../src/lifecycle/plan/plan-file.js';
-import { PlanError, type ApplyStep, type PlanDraft } from '../../src/lifecycle/plan/types.js';
+import { PlanError, type ApplyStep, type PlanDraft, type Reversal } from '../../src/lifecycle/plan/types.js';
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { readTree } from './helpers/tree.js';
@@ -666,5 +666,34 @@ describe('round 5: finalizePlan', () => {
       expect((err as PlanError).code).toBe('invalid');
       expect((err as PlanError).message).toContain('.izzy-ds is a file, not a directory');
     }
+  });
+});
+
+describe('round 5 follow-up: finalizePlan', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  // The izzy-ds Claude Code hook group from Plan 3 Task 5 (a test input).
+  const IZZY_GROUP = {
+    matcher: 'Edit|Write',
+    hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/node_modules/izzy-ds/dist/cli/index.js', 'hook', '--agent', 'claude-code', '--source', 'project'] }],
+  };
+
+  it("init then remove gives back a team settings.json whose empty PostToolUse list the merge didn't create", async () => {
+    // Test input: one-line arrays, an empty event list, and the kit's group inserted into it.
+    const team = '{\n  "permissions": { "allow": [ "Bash(npm test)" ] },\n  "hooks": { "PostToolUse": [ ] }\n}\n';
+    const afterInit = team.replace('[ ] }', `[${JSON.stringify(IZZY_GROUP)} ] }`);
+    const reverse: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER, created: [] };
+    await writeRepoFile(root, '.claude/settings.json', afterInit);
+    await saveJournal(root, { version: 1, entries: [journalEntry({ edits: [{ path: '.claude/settings.json', before: team, after: afterInit, description: 'izzy-ds hook', reverse }] })], pending: null });
+    const stripped = applyReversal(afterInit, reverse);
+    expect(stripped).toBe(team);
+    const plan = await finalizePlan(root, draft('remove', [{ kind: 'integrate', path: '.claude/settings.json', before: afterInit, after: stripped!, description: 'undo' }]));
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.conflicts).toEqual([]);
   });
 });

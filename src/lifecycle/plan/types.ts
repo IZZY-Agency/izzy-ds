@@ -4,7 +4,9 @@ export type LifecycleCommand = 'init' | 'adopt' | 'sync' | 'update' | 'migrate' 
 export type AgentId = 'claude-code' | 'codex' | 'cursor';
 export type Reversal =
   | { kind: 'json-unset'; pointer: string[]; value: unknown } // remove the key at pointer if it still deep-equals value
-  | { kind: 'json-hook-strip'; marker: string }; // remove the hook entries isIzzyHookEntry matches
+  // remove the hook entries isIzzyHookEntry matches; `created`: the JSON pointers of the containers the merge added
+  // (['hooks'], ['hooks', '<event>']), the only emptied ones the strip removes. Absent (an older journal): every one
+  | { kind: 'json-hook-strip'; marker: string; created?: string[][] };
 export type ApplyStep =
   | (PlanStep & { reverse?: Reversal })
   | { kind: 'delete'; path: string; digest: string; description: string };
