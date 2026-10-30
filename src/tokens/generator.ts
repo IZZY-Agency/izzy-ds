@@ -12,7 +12,7 @@ import type { CompatIssue } from '../core/compat.js';
 import { ConfigError, type Config } from '../core/config.js';
 import { homeLayout, type HomeLayout } from '../core/layout.js';
 import { REGISTRY_PATH } from '../core/registry.js';
-import { isRepoPath, readTextSafe, UnsafePathError } from '../core/safe-fs.js';
+import { isRepoPath, readBytesSafe, UnsafePathError } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ALIASES_CSS_PATH, loadAliases, renderAliasesCss } from './aliases.js';
@@ -37,10 +37,15 @@ const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf
 
 const describeIssue = (i: CompatIssue) => `${i.tool} is ${i.installed ?? 'not installed'}, expected ${i.expected}`;
 
+// Strict UTF-8: a malformed byte throws instead of becoming U+FFFD, which would silently rewrite the project's prose.
+// ignoreBOM keeps a leading byte order mark in the text, where spliceFrontmatter keeps it ahead of the frontmatter.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 // The file's text, or null when it doesn't exist. An UnsafePathError (a symlink out of the repo) keeps its class.
 async function readOrNull(root: string, rel: string): Promise<string | null> {
+  let bytes: Uint8Array;
   try {
-    return await readTextSafe(root, rel);
+    bytes = await readBytesSafe(root, rel);
   } catch (err) {
     if (isMissing(err)) return null;
     if (err instanceof UnsafePathError) throw err;
@@ -50,11 +55,27 @@ async function readOrNull(root: string, rel: string): Promise<string | null> {
       cause: err,
     });
   }
+  try {
+    return UTF8.decode(bytes);
+  } catch (err) {
+    throw new BuildError(`${q(rel)} is not valid UTF-8; fix its encoding`, { generator: NAME, path: rel, cause: err });
+  }
+}
+
+function isJsonObject(text: string): boolean {
+  try {
+    const v: unknown = JSON.parse(text);
+    return typeof v === 'object' && v !== null && !Array.isArray(v);
+  } catch {
+    return false;
+  }
 }
 
 /**
  * The DESIGN.md projection and both files it lands in, from the current `layout.design` and `layout.sidecar` (absent:
- * null). The DESIGN.md prose and the sidecar's project-owned keys are kept (Task 8).
+ * null). The DESIGN.md prose and the sidecar's project-owned keys are kept (Task 8). A file that isn't UTF-8, or an
+ * existing sidecar that isn't a JSON object (say, one left with merge-conflict markers), is a BuildError: rendering over
+ * it would drop the project's prose or the sidecar's components and narrative.
  */
 export async function designMdOutputs(
   root: string,
@@ -63,6 +84,12 @@ export async function designMdOutputs(
 ): Promise<{ projection: Projection; designMd: string; sidecar: string }> {
   const existingDesign = await readOrNull(root, layout.design);
   const existingSidecar = await readOrNull(root, layout.sidecar);
+  // renderSidecar treats such a sidecar as absent (Task 8); the build refuses it instead.
+  if (existingSidecar !== null && !isJsonObject(existingSidecar))
+    throw new BuildError(
+      `${q(layout.sidecar)} is not a JSON object, so izzy-ds build can't keep its components and narrative; fix the file or delete it`,
+      { generator: NAME, path: layout.sidecar },
+    );
   const projection = projectDesignMd(source.set, source);
   return {
     projection,

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { generators } from '../../src/build/generators.js';
-import { BuildError, runBuild } from '../../src/build/run-build.js';
+import { BuildError, findOrphans, runBuild } from '../../src/build/run-build.js';
 import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
 import { NameCollisionError } from '../../src/core/names.js';
 import { loadRegistry, REGISTRY_PATH } from '../../src/core/registry.js';
@@ -287,6 +287,119 @@ describe('runBuild', () => {
       expect(err).toBeInstanceOf(BuildError);
       expect((err as BuildError).path).toBe('dist/fixture/fixture-c-light.css');
     });
+
+    // A project-owned file the registry lists through a symlinked directory: removing the "orphan" would delete it.
+    const projectFile = (r: string) => {
+      fs.mkdirSync(file(r, 'src'), { recursive: true });
+      fs.writeFileSync(file(r, 'src/app.tsx'), 'export {};\n'); // test input: a stand-in for app source
+    };
+    const registryListing = (web: string[]) => ({ version: 1, prefix: 'fx', tokens: [], generated: { web, ios: [], android: [] } });
+
+    it('an orphan under a symlinked dist (dist -> src)', async () => {
+      projectFile(root);
+      fs.symlinkSync('src', file(root, 'dist'));
+      writeJson(root, REGISTRY_PATH, registryListing(['dist/app.tsx'])); // lands in src/registry.json
+      const home = { ...config, role: 'home' as const };
+      const err = await refuses(() => runBuild(root, home, [stub('stub', 'out.txt')]));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('dist/app.tsx');
+      expect(fs.existsSync(file(root, 'src/app.tsx'))).toBe(true);
+    });
+
+    it('a write under a symlinked dist (dist -> src)', async () => {
+      projectFile(root);
+      fs.symlinkSync('src', file(root, 'dist'));
+      writeJson(root, REGISTRY_PATH, registryListing(['dist/app.tsx']));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toMatch(/^dist\//);
+      expect(fs.existsSync(file(root, 'src/app.tsx'))).toBe(true);
+    });
+
+    it('an orphan under a nested symlink (dist/fixture/sub -> ../../src)', async () => {
+      await runBuild(root, config, gens());
+      projectFile(root);
+      fs.symlinkSync('../../src', file(root, 'dist/fixture/sub'));
+      const registry = readJson(root, REGISTRY_PATH) as { generated: { web: string[] } };
+      registry.generated.web.push('dist/fixture/sub/app.tsx');
+      writeJson(root, REGISTRY_PATH, registry);
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('dist/fixture/sub/app.tsx');
+      expect(fs.existsSync(file(root, 'src/app.tsx'))).toBe(true);
+    });
+
+    it('a write through a symlinked directory inside the repo', async () => {
+      fs.mkdirSync(file(root, 'dist'));
+      fs.mkdirSync(file(root, 'elsewhere'));
+      fs.symlinkSync('../elsewhere', file(root, 'dist/fixture'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('dist/fixture/fixture-a-dark.css');
+    });
+
+    it('a sidecar write through a symlinked .impeccable', async () => {
+      fs.mkdirSync(file(root, 'docs'));
+      fs.symlinkSync('docs', file(root, '.impeccable'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('.impeccable/design.json');
+    });
+
+    it('one path a directory prefix of another', async () => {
+      for (const [a, b] of [['dist/x', 'dist/x/y'], ['dist/x/y', 'dist/x']] as const) {
+        const err = await refuses(() => runBuild(root, config, [...gens(), stub('first-stub', a), stub('second-stub', b)]));
+        expect(err).toBeInstanceOf(BuildError);
+        expect((err as Error).message).toContain('first-stub');
+        expect((err as Error).message).toContain('second-stub');
+      }
+    });
+
+    it('a sidecar that is not a JSON object', async () => {
+      fs.mkdirSync(file(root, '.impeccable'));
+      // test input: a sidecar left with git merge-conflict markers
+      const conflicted = '{\n<<<<<<< HEAD\n  "components": [],\n=======\n  "components": [{ "name": "Button" }],\n>>>>>>> theirs\n}\n';
+      for (const text of [conflicted, '[]\n']) {
+        fs.writeFileSync(file(root, '.impeccable/design.json'), text);
+        const err = await refuses(() => runBuild(root, config, gens()));
+        expect(err).toBeInstanceOf(BuildError);
+        expect((err as BuildError).path).toBe('.impeccable/design.json');
+        expect((err as Error).message).toContain('fix the file or delete it');
+      }
+    });
+
+    it('an invalid on-disk registry', async () => {
+      await runBuild(root, config, gens());
+      for (const text of ['{', '{}\n']) {
+        fs.writeFileSync(file(root, REGISTRY_PATH), text);
+        const err = await refuses(() => runBuild(root, config, gens()));
+        expect(err).toBeInstanceOf(BuildError);
+        expect((err as Error).message).toMatch(/^dist\/registry\.json is invalid: .+; fix it or delete it$/);
+      }
+    });
+
+    it('a DESIGN.md that is not UTF-8', async () => {
+      fs.writeFileSync(file(root, 'DESIGN.md'), Buffer.from([0x23, 0x20, 0x4f, 0x6b, 0x0a, 0xff, 0xfe, 0x0a])); // test input: "# Ok\n" then invalid bytes
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('DESIGN.md');
+    });
+
+    it('a sidecar that is not UTF-8', async () => {
+      fs.mkdirSync(file(root, '.impeccable'));
+      fs.writeFileSync(file(root, '.impeccable/design.json'), Buffer.from([0x7b, 0x22, 0x6e, 0x22, 0x3a, 0x22, 0xc3, 0x22, 0x7d])); // test input: {"n":"<lone 0xc3>"}
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('.impeccable/design.json');
+    });
+  });
+
+  it('keeps a DESIGN.md byte order mark ahead of the frontmatter', async () => {
+    fs.writeFileSync(file(root, 'DESIGN.md'), '\uFEFF## Overview\n');
+    await runBuild(root, config, gens());
+    const text = fs.readFileSync(file(root, 'DESIGN.md'), 'utf8');
+    expect(text.startsWith('\uFEFF---\n')).toBe(true);
+    expect(text.endsWith('---\n## Overview\n')).toBe(true);
   });
 
   describe('orphans', () => {
@@ -319,12 +432,22 @@ describe('runBuild', () => {
       expect(fs.existsSync(file(root, 'src/app.css'))).toBe(true);
     });
 
-    it('finds none when the on-disk registry is unreadable', async () => {
+    it('findOrphans finds none when the on-disk registry is unreadable', async () => {
       await listOrphan('dist/fixture/fixture-c-light.css');
       fs.writeFileSync(file(root, 'dist/fixture/fixture-c-light.css'), ':root {}\n');
       fs.writeFileSync(file(root, REGISTRY_PATH), '{');
-      expect((await runBuild(root, config, gens())).removed).toEqual([]);
-      expect(fs.existsSync(file(root, 'dist/fixture/fixture-c-light.css'))).toBe(true);
+      expect(await findOrphans(root, [])).toEqual([]);
+    });
+
+    // Only meaningful where the filesystem folds case (APFS's default, as on the development Mac): there the listed
+    // variant names the very file the build just wrote. On a case-sensitive volume the variant is a different (absent)
+    // file, so the test is skipped.
+    it('never removes a case alias of a file it wrote', async (ctx) => {
+      await listOrphan('dist/fixture/Fixture-A-Light.css');
+      if (!fs.existsSync(file(root, 'dist/fixture/Fixture-A-Light.css'))) ctx.skip();
+      const result = await runBuild(root, config, gens());
+      expect(result.removed).toEqual([]);
+      expect(fs.existsSync(file(root, 'dist/fixture/fixture-a-light.css'))).toBe(true);
     });
   });
 

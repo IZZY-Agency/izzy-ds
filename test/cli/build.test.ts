@@ -97,6 +97,19 @@ describe('izzy-ds build', () => {
     expect(err[0]!.slice(0, -1)).not.toMatch(/[\u0000-\u001f\u007f]/);
   });
 
+  it('escapes C1 controls, bidi controls and line separators as \\u{XXXX}', async () => {
+    const boom: Generator = {
+      name: 'boom',
+      generate: async () => {
+        // test input: an RTL override, a line and paragraph separator, a C1 control and an isolate
+        throw new Error('a\u202Eb\u2028c\u2029d\u0085e\u2066f');
+      },
+    };
+    const err: string[] = [];
+    await buildCommand({ root, out: () => undefined, err: (s) => void err.push(s), generators: [boom] });
+    expect(err).toEqual(['izzy-ds build: a\\u{202E}b\\u{2028}c\\u{2029}d\\u{0085}e\\u{2066}f\n']);
+  });
+
   it('is registered on the program', () => {
     const build = buildProgram().commands.find((c) => c.name() === 'build');
     expect(build).toBeDefined();

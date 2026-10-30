@@ -7,10 +7,13 @@ import { loadConfig } from '../../core/config.js';
 import type { Generator } from '../../core/seams.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
 
-// Control characters in a message (a newline from a hostile token file name, a terminal escape) are shown escaped, so
-// the error is one line that can't drive the terminal.
+// Control characters in a message (a newline from a hostile token file name, a terminal escape, a bidi override that
+// reorders what the reader sees, a line or paragraph separator) are shown escaped as \u{XXXX}, so the error is one line
+// that can't drive the terminal. The same set and form as Plan 2's escapeControls (src/check/format.ts); the two become
+// one src/core/escape.ts helper once both branches land.
+const TERMINAL_CONTROL = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
 const oneLine = (s: string) =>
-  s.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`);
+  s.replace(TERMINAL_CONTROL, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}}`);
 
 /**
  * 0 with one `izzy-ds build: wrote <n> files[, removed <m>]` line on `out`, or 2 with one `izzy-ds build: <message>`
