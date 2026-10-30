@@ -8,7 +8,8 @@
 // one), so a tool lookup refuses it before anything reads or loads it.
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { GitError, GitOwnershipError, trackedNodeModulesSync } from '../../check/git.js';
+import { fold } from '../../check/files.js';
+import { GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -98,7 +99,7 @@ const lexists = (file: string) => {
     return false;
   }
 };
-const inNodeModules = (dir: string) => dir.split(path.sep).includes('node_modules');
+const inNodeModules = (dir: string) => inNodeModulesFolder(dir.split(path.sep).join('/'));
 let kitRoot: string | undefined;
 
 /**
@@ -145,19 +146,13 @@ export function resetPackageChecks(): void {
 }
 
 /**
- * A repo-relative path as a case-insensitive disk compares it: NFC, then case-folded (upper- then lower-casing, so `ß`
- * and `SS` agree). The index may name a file in another case or normalisation than the folder that holds it (macOS
- * and Windows check it out into the same folder), so tracked paths and disk paths are compared folded.
- */
-export function foldPath(p: string): string {
-  return p.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
-}
-
-/**
- * The files git tracks under the repo's node_modules directories (`:(glob,icase)`, so `NODE_MODULES/…` counts),
- * repo-relative POSIX and folded (`foldPath`): one `git ls-files` per repo per run, for the package check here and
- * tool-guard.ts's O(1) checks. Empty outside a git work tree (the documented limitation). git refusing the repo (dubious ownership) throws
- * the repo's one GitRefusedError, as a tool lookup does; any other git failure in a work tree throws GitError.
+ * The files git tracks in the repo's node_modules folders (`trackedNodeModulesSync`: listed from the work tree's top,
+ * any segment folding to node_modules, so `NODE_MODULES/…` and `node_module\u017f/…` count), repo-relative POSIX and
+ * folded (`fold`: the index may name a file in another case or normalisation than the folder that holds it, and macOS
+ * and Windows check it out into that folder, so tracked paths and disk paths are compared folded). Listed once per
+ * repo per run, for the package check here and tool-guard.ts's O(1) checks. Empty outside a git work tree (the
+ * documented limitation). git refusing the repo (dubious ownership) throws the repo's one GitRefusedError, as a tool
+ * lookup does; any other git failure in a work tree throws GitError.
  */
 export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
   const realRepo = realOrNull(repo) ?? path.resolve(repo);
@@ -174,7 +169,7 @@ export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
       refusedRepos.set(realRepo, refused);
       throw refused;
     }
-    set = new Set((listed ?? []).map(foldPath));
+    set = new Set((listed ?? []).map(fold));
     trackedSets.set(realRepo, set);
   }
   return set;
@@ -195,8 +190,8 @@ function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo
   const real = realOrNull(pkgDir);
   const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
   const roots = new Set<string>();
-  if (parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(foldPath(rel(path.join(parent, path.basename(pkgDir)))));
-  if (real !== null && inside(realRepo, real) && rel(real).split('/').includes('node_modules')) roots.add(foldPath(rel(real)));
+  if (parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(fold(rel(path.join(parent, path.basename(pkgDir)))));
+  if (real !== null && inside(realRepo, real) && inNodeModulesFolder(rel(real))) roots.add(fold(rel(real)));
   if (roots.size === 0) return;
   let tracked: ReadonlySet<string>;
   try {
@@ -236,7 +231,7 @@ export function assertTrustedExecutable(file: string, pkgDir: string, repo: stri
   const real = realOrNull(file);
   if (realRepo === null || real === null || !inside(realRepo, real)) return;
   const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
-  if (!rel(real).split('/').includes('node_modules')) {
+  if (!inNodeModulesFolder(rel(real))) {
     throw new PackageReadRefused(file, `resolves to ${rel(real)}, and inside the repo only installed code under node_modules runs`);
   }
   let tracked: ReadonlySet<string>;
@@ -249,8 +244,8 @@ export function assertTrustedExecutable(file: string, pkgDir: string, repo: stri
   const parent = realOrNull(path.dirname(pkgDir));
   const realPkg = realOrNull(pkgDir);
   const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(realRepo, d));
-  const committed = coveredByTracked(tracked, foldPath(rel(real))) ||
-    folders.some((d) => coveredByTracked(tracked, foldPath(rel(d))) || trackedBelow(tracked, foldPath(rel(d))));
+  const committed = coveredByTracked(tracked, fold(rel(real))) ||
+    folders.some((d) => coveredByTracked(tracked, fold(rel(d))) || trackedBelow(tracked, fold(rel(d))));
   if (committed) {
     throw new PackageReadRefused(file, "is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall");
   }

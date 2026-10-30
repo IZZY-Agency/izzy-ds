@@ -71,13 +71,13 @@ describe('a tool the package manager installed', () => {
     await write(path.join(dir, '.gitignore'), 'node_modules/\n');
     git('add', '.gitignore');
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
-    // one listing of every tracked path under node_modules (the superproject's entries, then those inside submodules:
-    // two ls-files) serves the package check and the trust-boundary hook; later lookups ask git nothing
+    // one listing of every tracked path, from the work tree's top (a second, recursive one only where there are
+    // submodules), serves the package check and the trust-boundary hook; later lookups ask git nothing
     const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
     const listing = calls() - before;
-    expect(listing).toBe(2);
+    expect(listing).toBe(1);
     expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(dir, 'node_modules/stylelint/lib/index.mjs'));
     expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
     expect(calls() - before).toBe(listing);
@@ -118,7 +118,7 @@ describe('a repo git refuses to read', () => {
     await expect(installedVersion(dir, 'impeccable')).rejects.toThrow(refusal(dir));
     expect(() => resolveFromProject(dir, 'stylelint')).toThrow(refusal(dir));
     const asked = gitCalls().slice(before);
-    expect(asked.filter((a) => a.includes('ls-files'))).toHaveLength(1);
+    expect(asked).toHaveLength(1);
     expect(asked.flat().some((a) => a.includes('safe.directory'))).toBe(false);
     expect(existsSync(marker)).toBe(false);
   });
@@ -127,7 +127,8 @@ describe('a repo git refuses to read', () => {
 // On a case-insensitive disk (macOS, Windows) the index can name a package's files in another case, or another
 // Unicode normalisation, than the folder that holds them; `git ls-files -- :(literal)…` then lists nothing.
 describe('a tool whose committed index paths differ in case from its folder', () => {
-  it.each([['NODE_MODULES/stylelint/lib/index.mjs'], ['node_modules/StyleLint/lib/index.mjs']])(
+  // U+017F (long s): APFS checks node_module\u017f/… out into node_modules/; git's icase doesn't fold it
+  it.each([['NODE_MODULES/stylelint/lib/index.mjs'], ['node_modules/StyleLint/lib/index.mjs'], ['node_module\u017f/stylelint/lib/index.mjs']])(
     'refuses it when the index holds %s, before any version check or load, and its payload never runs',
     async (indexed) => {
       git('init', '-q');
@@ -143,4 +144,23 @@ describe('a tool whose committed index paths differ in case from its folder', ()
       expect(existsSync(marker)).toBe(false);
     },
   );
+});
+
+// git lists paths relative to the folder it runs in and compares that folder's part of an index path exactly, so run in
+// a root below the top level it would miss `APP/node_modules/…`, which a case-insensitive disk checks out into `app/`.
+describe('a tool in an izzy-ds root below the git top level', () => {
+  it("is refused when the index names its files under the root's folder in another case, and its payload never runs", async () => {
+    git('init', '-q');
+    git('config', 'core.ignorecase', 'true');
+    const root = path.join(dir, 'app');
+    await write(path.join(root, '.izzy-ds/config.json'), '{}\n'); // test input: the izzy-ds root, below the top level
+    await write(path.join(root, 'node_modules/stylelint/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
+    await write(path.join(root, 'node_modules/stylelint/lib/index.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\n`);
+    const blob = childProcess.execFileSync('git', ['hash-object', '-w', 'app/node_modules/stylelint/lib/index.mjs'], { cwd: dir, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},APP/node_modules/stylelint/lib/index.mjs`);
+    await expect(toolPackage(root, 'stylelint')).rejects.toThrow(committed);
+    expect(() => resolveFromProject(root, 'stylelint')).toThrow(committed);
+    await expect(importFromProject(root, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
 });

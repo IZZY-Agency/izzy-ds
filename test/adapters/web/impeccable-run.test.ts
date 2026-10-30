@@ -26,6 +26,17 @@ const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const project = (root: string): WebProject => ({ ...classifyProject({}, {}), root, dir: repoRoot });
 
+// Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
+const foldsLongS = (() => {
+  const probe = mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-fold-'));
+  try {
+    mkdirSync(path.join(probe, 'node_module\u017f'));
+    return existsSync(path.join(probe, 'node_modules'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 // A temporary root that is a repo as git checks it out: a `.git` folder, which ends impeccable's DESIGN.md lookup there.
 const gitRoot = (prefix: string): string => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
@@ -510,6 +521,39 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('tools/native/bin/impeccable');
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
+  }, 20_000);
+
+  // U+017F (long s): APFS checks node_module\u017f/… out into an existing node_modules/, and git's icase doesn't fold it.
+  it('refuses an engine the index names under node_module\u017f, and its binary never runs', async () => {
+    // Test input: a real git repo whose index holds the engine binary under that spelling.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-long-s-')));
+    dirs.push(root);
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    spawnSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), 'node_modules/\nengine-ran\n');
+    stubImpeccable(root, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');`);
+    const bin = `node_modules/@impeccable/cli-${TARGET}/bin/impeccable`;
+    const blob = spawnSync('git', ['hash-object', '-w', bin], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['update-index', '--add', '--cacheinfo', `100755,${blob},${bin.replace('node_modules', 'node_module\u017f')}`], { cwd: root });
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    await expect(engineBinary(root)).rejects.toBeInstanceOf(ToolRefusedError);
+    const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
+  }, 20_000);
+
+  // APFS opens a folder spelled node_module\u017f as node_modules, and the engine's real path keeps that spelling: it
+  // is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
+  it.runIf(foldsLongS)('runs an untracked engine whose folder on disk is spelled node_module\u017f', async () => {
+    const root = gitRoot('izzy-ds-impeccable-long-s-disk-');
+    dirs.push(root);
+    mkdirSync(path.join(root, 'node_module\u017f'));
+    stubImpeccable(root, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');`);
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]);
+    expect(run.error).toBeUndefined();
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
   }, 20_000);
 
   it('refuses an engine binary that links out of its package, as a tool entry is refused', async () => {

@@ -1,9 +1,9 @@
 // Repos, files, file contents, branches, refs and environment values below are test inputs.
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, GitError } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, GitError, trackedNodeModulesSync } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -26,6 +26,7 @@ async function gitRepo(files: Record<string, string>): Promise<string> {
 beforeEach(() => {
   isolateGit();
   vi.mocked(execFile).mockClear();
+  vi.mocked(execFileSync).mockClear();
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -166,5 +167,64 @@ describe('git trouble and scope', () => {
     expect((err as Error).message).toMatch(/^fatal: not a git repository/);
     const err2 = await thrown(changedSince(root, 'main'));
     expect(err2).toBeInstanceOf(GitError);
+  });
+});
+
+// The tracked set behind the web adapter's trust boundary (spec §7.2): every path git tracks in a node_modules folder
+// below root, listed from the work tree's top and matched on folded segments. An index entry added with update-index
+// stands for what a checkout writes on a case-insensitive disk (APFS, NTFS): the index keeps the spelling it was given.
+describe('trackedNodeModulesSync', () => {
+  const index = (root: string, entry: string) => {
+    const blob = git(root, 'hash-object', '-w', 'a.txt').trim();
+    git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
+  };
+  const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[]).includes('ls-files'));
+
+  it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
+    const root = await gitRepo({ 'a.txt': 'a\n' });
+    for (const entry of ['node_module\u017f/evil/index.mjs', 'Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'src/node_modules.mjs', 'nodemodules/x.mjs']) index(root, entry);
+    expect(trackedNodeModulesSync(root)).toEqual(['Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'node_module\u017f/evil/index.mjs']);
+  });
+
+  it("lists from the work tree's top: a root below it gets its own entries, root-relative, whatever case the index spells its folder in", async () => {
+    const top = await gitRepo({ 'a.txt': 'a\n', 'app/src/a.css': 'a\n' });
+    git(top, 'config', 'core.ignorecase', 'true');
+    for (const entry of ['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'node_modules/above/index.mjs', 'apps/node_modules/x/index.mjs']) index(top, entry);
+    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual(['node_modules/cosmiconfig/index.mjs', 'node_modules/ok/index.mjs']);
+    expect(trackedNodeModulesSync(top)).toEqual(['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'apps/node_modules/x/index.mjs', 'node_modules/above/index.mjs']);
+  });
+
+  it("lists a checked-out submodule's committed files, and the gitlink of one git doesn't descend into, which covers its folder", async () => {
+    const sub = await gitRepo({ 'node_modules/stylelint/index.mjs': 'x\n' });
+    const top = await gitRepo({ 'a.txt': 'a\n' });
+    git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
+    git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'node_modules/cosmiconfig');
+    expect(trackedNodeModulesSync(top)).toEqual([
+      'node_modules/cosmiconfig',
+      'node_modules/cosmiconfig/node_modules/stylelint/index.mjs',
+      'vendor/app/node_modules/stylelint/index.mjs',
+    ]);
+    // .gitmodules without the submodule's entry (a pull request can commit one): git no longer counts it active and
+    // lists only its gitlink, while its checkout stays on disk
+    git(top, 'config', '-f', '.gitmodules', '--remove-section', 'submodule.vendor/app');
+    expect(trackedNodeModulesSync(top)).toEqual(['node_modules/cosmiconfig', 'node_modules/cosmiconfig/node_modules/stylelint/index.mjs', 'vendor/app']);
+  });
+
+  it('asks git for one listing in a repo without submodules, and a second, recursive one only in a repo with one', async () => {
+    const root = await gitRepo({ 'a.txt': 'a\n' });
+    index(root, 'node_modules/x/index.mjs');
+    expect(trackedNodeModulesSync(root)).toEqual(['node_modules/x/index.mjs']);
+    expect(lsFiles()).toHaveLength(1);
+    const sub = await gitRepo({ 'b.txt': 'b\n' });
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor');
+    vi.mocked(execFileSync).mockClear();
+    expect(trackedNodeModulesSync(root)).toEqual(['node_modules/x/index.mjs']);
+    expect(lsFiles().map(([, args]) => (args as string[]).includes('--recurse-submodules'))).toEqual([false, true]);
+  });
+
+  it("is null outside a git work tree", async () => {
+    const root = await tracked({ 'a.txt': 'a\n' });
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root)); // never find a repo above the temp dir
+    expect(trackedNodeModulesSync(root)).toBeNull();
   });
 });

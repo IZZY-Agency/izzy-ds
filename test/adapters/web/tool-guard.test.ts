@@ -3,7 +3,7 @@
 // track it. Files outside the repo load. Every package, payload and repo below is a test input; a payload that runs
 // writes its marker. Not slow-only: node-min runs these on the minimum Node.
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import { importFromProject, ToolRefusedError } from '../../../src/adapters/web/tools.js';
+
+// Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
+const foldsLongS = (() => {
+  const probe = mkdtempSync(path.join(tmpdir(), 'izzy-tool-guard-fold-'));
+  try {
+    mkdirSync(path.join(probe, 'node_module\u017f'));
+    return existsSync(path.join(probe, 'node_modules'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
 
 let dir: string;
 let marker: string;
@@ -55,6 +66,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect((err as Error).message).toContain('tools/stylelint/index.mjs');
     expect(existsSync(marker)).toBe(false);
 
+    const first = dir; // restored below, so afterEach removes it
     const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-ws-')));
     try {
       dir = other;
@@ -71,6 +83,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
       expect(existsSync(marker)).toBe(false);
     } finally {
       await rm(other, { recursive: true, force: true });
+      dir = first;
     }
   });
 
@@ -84,6 +97,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect((err as Error).message).toContain('imported by stylelint');
     expect(existsSync(marker)).toBe(false);
 
+    const first = dir; // restored below, so afterEach removes it
     const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-cjs-')));
     try {
       dir = other;
@@ -98,12 +112,15 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
       expect(existsSync(marker)).toBe(false);
     } finally {
       await rm(other, { recursive: true, force: true });
+      dir = first;
     }
   });
 
   it.each([
     ['cosmiconfig', 'node_modules/CosmiConfig/index.mjs'],
     ['caf\u00e9', 'node_modules/cafe\u0301/index.mjs'], // the folder NFC, the index path decomposed (NFD)
+    // U+017F (long s): a checkout into an existing node_modules writes it there on APFS; git's icase doesn't fold it
+    ['cosmiconfig', 'node_module\u017f/cosmiconfig/index.mjs'],
   ])('refuses a committed transitive dependency %s whose index path is %s', async (name, indexed) => {
     git('config', 'core.ignorecase', 'true');
     git('config', 'core.precomposeunicode', 'false'); // keep the decomposed index path as given
@@ -114,6 +131,25 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('imported by stylelint');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // APFS opens a folder spelled node_moduleſ (U+017F) as node_modules, so Node resolves into it, and its real path keeps
+  // that spelling: it is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
+  it.runIf(foldsLongS)('loads an untracked install whose folder on disk is spelled node_module\u017f', async () => {
+    await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
+  });
+
+  it.runIf(foldsLongS)('refuses a dependency committed in a folder on disk spelled node_module\u017f as committed', async () => {
+    await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_module\u017f/cosmiconfig');
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_module\u017f/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain('committed to git under node_modules');
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -211,6 +247,60 @@ describe('a tool in a checked-out submodule', () => {
     hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor/app');
     await expect(importFromProject(path.join(dir, 'vendor/app'), 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a tool committed under node_modules in a submodule one folder above its package folder', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`app/node_modules/stylelint/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, vendor/app its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor');
+    await expect(importFromProject(path.join(dir, 'vendor/app'), 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // A .gitmodules without the submodule's entry (a pull request can commit one) leaves its checkout on disk, but git
+  // no longer counts it active: `ls-files --recurse-submodules` lists only its gitlink, which covers its folder.
+  it.each([
+    ['at its package folder', 'vendor/app', 'node_modules/stylelint'],
+    ['one folder above its package folder', 'vendor', 'app/node_modules/stylelint'],
+  ])('refuses a tool committed in a checked-out submodule %s that git no longer descends into', async (_, at, inside) => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`${inside}/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, vendor/app its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, at);
+    hermetic(dir, 'config', '-f', '.gitmodules', '--remove-section', `submodule.${at}`);
+    hermetic(dir, 'add', '.gitmodules');
+    const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+// git lists paths, and matches pathspecs, relative to the folder it runs in, and compares that folder's part of an
+// index path exactly: run in a root below the top level, it misses `APP/node_modules/…`, which a case-insensitive disk
+// checks out into `app/node_modules/`.
+describe('an izzy-ds root below the git top level', () => {
+  it("refuses a dependency the index names under the root's folder in another case, and its payload never runs", async () => {
+    git('config', 'core.ignorecase', 'true');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: the izzy-ds root, one folder below the top level
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed, untracked
+    await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    const blob = execFileSync('git', ['hash-object', '-w', 'app/node_modules/cosmiconfig/index.mjs'], { cwd: dir, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},APP/node_modules/cosmiconfig/index.mjs`);
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('loads an untracked install below it, beside tracked files above it', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await write('README.md', 'test input\n');
+    git('add', 'README.md', 'app/.izzy-ds');
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(path.join(dir, 'app'), 'stylelint')).got).toBe('installed');
   });
 });
 

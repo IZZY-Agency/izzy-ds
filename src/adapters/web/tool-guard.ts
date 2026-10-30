@@ -4,8 +4,9 @@
 // the template compilers; sass and less in the compile child), a synchronous `module.registerHooks` resolve hook
 // (Node >= 22.15; it sees `import`, `import()` and `require` alike) checks every file it resolves: a file inside the
 // repo root loads only when its real path is under a node_modules directory inside the repo and git doesn't track it.
-// Files outside the repo (izzy-ds's own install, a global install, an npx cache) load. The tracked set is one
-// `git ls-files` per repo per run (packages.ts trackedNodeModuleFiles), so each check is a lookup.
+// A node_modules directory is any segment that folds to `node_modules` (check/git.ts inNodeModulesFolder), as a
+// case-insensitive disk opens it. Files outside the repo (izzy-ds's own install, a global install, an npx cache) load.
+// The tracked set is listed once per repo per run (packages.ts trackedNodeModuleFiles), so each check is a lookup.
 //
 // Scope: `guarded` holds the hook while one tool loads (tools.ts importFromProject), `guardedSource` while the web
 // source stage runs, so a tool's lazy loads are checked too, and `holdToolGuard` for the compile child's whole life.
@@ -16,13 +17,15 @@ import { realpathSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fold } from '../../check/files.js';
+import { inNodeModulesFolder } from '../../check/git.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { coveredByTracked, foldPath, trackedNodeModuleFiles } from './packages.js';
+import { coveredByTracked, trackedNodeModuleFiles } from './packages.js';
 import { ToolRefusedError } from './tools.js';
 
 interface Guard {
   root: string; // real path
-  tracked: ReadonlySet<string>; // folded (packages.ts foldPath) repo-relative paths under node_modules that git tracks
+  tracked: ReadonlySet<string>; // folded (check/files.ts fold) repo-relative paths under node_modules that git tracks
   refusals: ToolRefusedError[];
 }
 
@@ -49,10 +52,11 @@ const realOf = (file: string): string => {
   }
   return real;
 };
-// The package a file lies in: the name after its last node_modules segment, scoped names included.
+// The package a file lies in: the name after its last node_modules segment (folded, as inNodeModulesFolder), scoped
+// names included.
 const packageOf = (file: string): string | null => {
   const parts = file.split(path.sep);
-  const at = parts.lastIndexOf('node_modules');
+  const at = fold(parts.join('/')).split('/').lastIndexOf('node_modules');
   if (at === -1 || at + 1 >= parts.length) return null;
   return parts[at + 1]!.startsWith('@') && at + 2 < parts.length ? `${parts[at + 1]}/${parts[at + 2]}` : parts[at + 1]!;
 };
@@ -71,7 +75,7 @@ function check(url: string, parentURL: string | undefined): void {
   for (const g of active) {
     if (!within(g.root, file)) continue;
     const rel = posix(g.root, file);
-    const reason = !rel.split('/').includes('node_modules') ? NOT_INSTALLED : coveredByTracked(g.tracked, foldPath(rel)) ? COMMITTED : null;
+    const reason = !inNodeModulesFolder(rel) ? NOT_INSTALLED : coveredByTracked(g.tracked, fold(rel)) ? COMMITTED : null;
     if (reason === null) continue;
     const importer = fromProject ? (packageOf(parent) ?? posix(g.root, parent)) : 'izzy-ds';
     const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);

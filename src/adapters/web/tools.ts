@@ -5,7 +5,7 @@ import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
-import { GitError } from '../../check/git.js';
+import { GitError, inNodeModulesFolder } from '../../check/git.js';
 import {
   assertTrustedExecutable, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
 } from './packages.js';
@@ -97,8 +97,8 @@ export function resolveFromProject(dir: string, specifier: string): string {
   } catch {
     repo = path.resolve(repoOf(dir));
   }
-  if (within(repo, real) && !path.relative(repo, real).split(path.sep).includes('node_modules')) {
-    const rel = path.relative(repo, real).split(path.sep).join('/');
+  const rel = path.relative(repo, real).split(path.sep).join('/');
+  if (within(repo, real) && !inNodeModulesFolder(rel)) {
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: it resolves to ${rel}, and inside the repo only installed code under node_modules runs as a tool`);
   }
   return result.path;

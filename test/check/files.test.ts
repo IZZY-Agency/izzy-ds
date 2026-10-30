@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
-import { COMPONENT_PLACEHOLDER, expandGlobs, galleryGlobs, matchesAny } from '../../src/check/files.js';
+import { COMPONENT_PLACEHOLDER, expandGlobs, fold, galleryGlobs, matchesAny } from '../../src/check/files.js';
 import { readBytesSafe, sha256, UnsafePathError } from '../../src/core/safe-fs.js';
 
 // Every export keeps its real implementation; the spies only count calls (readBytesSafe is what a digest reads with).
@@ -61,6 +61,16 @@ describe('matchesAny', () => {
     expect(matchesAny('src/components/Button.tsx', ['ios/**', 'src/components/*.tsx'])).toBe(true);
     expect(matchesAny('src/components/Button.css', ['src/**/*.tsx'])).toBe(false);
     expect(matchesAny('src/a.tsx', [])).toBe(false);
+  });
+});
+
+// The web adapter's trust boundary matches node_modules folders with it: a case-insensitive disk opens a folder spelled
+// with U+017F (long s) or U+212A (Kelvin sign) as the one spelled with s or k.
+describe('fold', () => {
+  it('folds U+017F to s and U+212A to k, case and normalisation alike', () => {
+    expect(fold('node_module\u017f')).toBe('node_modules');
+    expect(fold('\u212aeyv')).toBe('keyv');
+    expect(fold('NODE_MODULES/Caf\u0065\u0301')).toBe('node_modules/caf\u00e9');
   });
 });
 
