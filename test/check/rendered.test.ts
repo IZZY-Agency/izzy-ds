@@ -1076,17 +1076,18 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     expect(byUnit(r, 'core:cache')?.outcome).toBe('not-run');
   });
 
-  it('a git work tree with nothing tracked under .izzy-ds/cache/, or a root outside git → the cache is used; no core:cache unit', async () => {
-    for (const inGit of [true, false]) {
-      const root = await repo({ '.gitignore': '**/.izzy-ds/cache/\n' });
-      if (inGit) initRepo(root);
-      await go(root, {}, { deps: { adapters: [webStub()] } });
-      const web = failingRoute();
-      const r = await go(root, {}, { deps: { adapters: [web] } });
-      expect(renderedCalls(web), String(inGit)).toEqual([]);
-      expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
-      expect(units(r)).not.toContain('core:cache');
-    }
+  it.each([
+    { inGit: true, root: 'a git work tree with nothing tracked under .izzy-ds/cache/' },
+    { inGit: false, root: 'a root outside git' },
+  ])('$root → the cache is used; no core:cache unit', async ({ inGit }) => {
+    const root = await repo({ '.gitignore': '**/.izzy-ds/cache/\n' });
+    if (inGit) initRepo(root);
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    const web = failingRoute();
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([]);
+    expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+    expect(units(r)).not.toContain('core:cache');
   });
 
   // Codex re-review: a committed symlink (`.izzy-ds/cache -> ../seed`) passes the git test, since the pathspec
@@ -1146,25 +1147,26 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
       expect(await snapshot(path.join(root, 'seed'))).toEqual(seed);
     });
 
-    it('a file where a cache directory belongs, or a directory among the entries → ignored the same way', async () => {
-      for (const where of ['dir', 'file'] as const) {
-        const root = await repo();
-        await go(root, {}, { deps: { adapters: [webStub()] } });
-        const odd = where === 'dir' ? `${CACHE_DIR}/rendered/sub` : `${CACHE_DIR}/rendered`;
-        if (where === 'dir') await mkdir(path.join(root, odd));
-        else {
-          await rm(path.join(root, odd), { recursive: true });
-          writeFileSync(path.join(root, odd), 'not a directory\n');
-        }
-        const web = failingRoute();
-        const r = await go(root, {}, { deps: { adapters: [web] } });
-        expect(renderedCalls(web), where).toEqual([{ all: true }]);
-        expect(byUnit(r, 'core:cache')?.detail, where).toBe(
-          where === 'dir'
-            ? `the rendered cache path ${odd} is not a regular file; the cache is ignored — delete it`
-            : `the rendered cache path ${odd} is not a directory; the cache is ignored — replace it with a real directory`,
-        );
+    it.each([
+      { where: 'file', odd: 'a file where a cache directory belongs' },
+      { where: 'dir', odd: 'a directory among the entries' },
+    ] as const)('$odd → ignored the same way', async ({ where }) => {
+      const root = await repo();
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      const odd = where === 'dir' ? `${CACHE_DIR}/rendered/sub` : `${CACHE_DIR}/rendered`;
+      if (where === 'dir') await mkdir(path.join(root, odd));
+      else {
+        await rm(path.join(root, odd), { recursive: true });
+        writeFileSync(path.join(root, odd), 'not a directory\n');
       }
+      const web = failingRoute();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)).toEqual([{ all: true }]);
+      expect(byUnit(r, 'core:cache')?.detail).toBe(
+        where === 'dir'
+          ? `the rendered cache path ${odd} is not a regular file; the cache is ignored — delete it`
+          : `the rendered cache path ${odd} is not a directory; the cache is ignored — replace it with a real directory`,
+      );
     });
   });
 
