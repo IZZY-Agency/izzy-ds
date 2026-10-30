@@ -39,7 +39,7 @@ const identity = (st: { dev: bigint; ino: bigint }) => `${st.dev}:${st.ino}`;
 const ancestors = (rel: string) => rel.split('/').slice(0, -1).map((_, i, segs) => segs.slice(0, i + 1).join('/'));
 
 // Role `both` runs every generator; `home` and `consumer` those whose roles (default ['home']) include the role.
-const runsFor = (g: Generator, role: Config['role']) => role === 'both' || (g.roles ?? ['home']).includes(role);
+export const runsFor = (g: Generator, role: Config['role']) => role === 'both' || (g.roles ?? ['home']).includes(role);
 
 /**
  * Every file the generators for `config.role` produce, in generator order. Throws BuildError, naming the generators,
@@ -131,7 +131,7 @@ export async function findOrphans(root: string, produced: readonly GeneratedFile
 // the path that is a symlink or not a regular file. runBuild runs it on every path before the first write, and again
 // right before each write and each removal, so a symlink swapped in meanwhile is refused too. That leaves only the
 // window between this check and the safe-fs call, the same race safe-fs's own threat model already accepts.
-async function assertPlainPath(root: string, rel: string, action: 'write' | 'remove'): Promise<void> {
+export async function assertPlainPath(root: string, rel: string, action: 'write' | 'remove'): Promise<void> {
   const fail = (why: string, fix?: string) =>
     new BuildError(
       `${action === 'write' ? `${q(rel)} can't be written` : `${q(rel)} is no longer generated, but can't be removed`}: ${why}` +

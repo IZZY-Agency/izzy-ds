@@ -92,24 +92,24 @@ describe('checkFreshness', () => {
     expect(unitOf(units, SIDECAR)).toMatchObject({ outcome: 'pass', findings: [] });
   });
 
-  it("editing the sidecar's extensions or title fails", async () => {
+  it("editing the sidecar's extensions fails", async () => {
     const x = readJson(SIDECAR);
-    const nameMap = x.extensions.nameMap as Record<string, string>;
-    nameMap['color.text.default'] = `${nameMap['color.text.default']}-edited`;
+    x.extensions.nameMap['color.text.default'] = `${x.extensions.nameMap['color.text.default']}-edited`;
     fs.writeFileSync(at(SIDECAR), `${JSON.stringify(x, null, 2)}\n`);
-    for (const edit of ['extensions', 'title']) {
-      if (edit === 'title') {
-        const y = readJson(SIDECAR);
-        await runBuild(root, config, gens);
-        const z = readJson(SIDECAR);
-        z.title = `${y.title}-edited`;
-        fs.writeFileSync(at(SIDECAR), `${JSON.stringify(z, null, 2)}\n`);
-      }
-      expect(unitOf(await checkFreshness(root, config, gens), SIDECAR)).toMatchObject({
-        outcome: 'fail',
-        findings: [{ rule: 'core/stale-output', scope: 'core', stage: 'freshness', file: SIDECAR }],
-      });
-    }
+    expect(unitOf(await checkFreshness(root, config, gens), SIDECAR)).toMatchObject({
+      outcome: 'fail',
+      findings: [{ rule: 'core/stale-output', scope: 'core', stage: 'freshness', file: SIDECAR }],
+    });
+  });
+
+  it("editing the sidecar's title fails", async () => {
+    const x = readJson(SIDECAR);
+    x.title = `${x.title}-edited`;
+    fs.writeFileSync(at(SIDECAR), `${JSON.stringify(x, null, 2)}\n`);
+    expect(unitOf(await checkFreshness(root, config, gens), SIDECAR)).toMatchObject({
+      outcome: 'fail',
+      findings: [{ rule: 'core/stale-output', scope: 'core', stage: 'freshness', file: SIDECAR }],
+    });
   });
 
   it('a sidecar that is not a JSON object is one error unit (the build refuses it too)', async () => {
@@ -140,6 +140,36 @@ describe('checkFreshness', () => {
     });
   });
 
+  describe('plain files only', () => {
+    const NOT_PLAIN = (p: string) => ({
+      outcome: 'fail',
+      findings: [{ rule: 'core/stale-output', scope: 'core', stage: 'freshness', file: p, message: `${p} is not a plain file (a symlink or a directory); run izzy-ds build` }],
+    });
+    for (const rel of ['dist/registry.json', SIDECAR, 'DESIGN.md']) {
+      it(`a symlinked ${rel} fails even with identical bytes`, async () => {
+        const copy = path.join(root, 'identical-copy');
+        fs.copyFileSync(at(rel), copy);
+        fs.rmSync(at(rel));
+        fs.symlinkSync(copy, at(rel));
+        expect(unitOf(await checkFreshness(root, config, gens), rel)).toMatchObject(NOT_PLAIN(rel));
+      });
+    }
+    it('a symlinked directory above a generated file fails', async () => {
+      fs.cpSync(at('dist/css'), at('css-copy'), { recursive: true });
+      fs.rmSync(at('dist/css'), { recursive: true });
+      fs.symlinkSync(at('css-copy'), at('dist/css'));
+      expect(unitOf(await checkFreshness(root, config, gens), 'dist/css/aliases.css')).toMatchObject(NOT_PLAIN('dist/css/aliases.css'));
+    });
+    it('a directory where a file belongs fails that one file', async () => {
+      fs.rmSync(at('dist/css/aliases.css'));
+      fs.mkdirSync(at('dist/css/aliases.css'));
+      const units = await checkFreshness(root, config, gens);
+      expect(units).toHaveLength(8);
+      expect(units.filter((u) => u.outcome !== 'pass').map((u) => u.unit)).toEqual(['core:freshness:dist/css/aliases.css']);
+      expect(unitOf(units, 'dist/css/aliases.css')).toMatchObject(NOT_PLAIN('dist/css/aliases.css'));
+    });
+  });
+
   it('skips generators checked elsewhere', async () => {
     const elsewhereStub = {
       name: 'elsewhere-stub',
@@ -147,8 +177,18 @@ describe('checkFreshness', () => {
       generate: vi.fn(async () => [{ path: 'dist/elsewhere.txt', contents: 'x\n' }]),
     } satisfies Generator;
     const units = await checkFreshness(root, config, [...gens, elsewhereStub]);
-    expect(units.map((u) => u.unit)).toEqual(EIGHT.map((p) => `core:freshness:${p}`));
-    expect(units.every((u) => u.outcome === 'pass')).toBe(true);
+    expect(units.slice(0, 8).map((u) => u.unit)).toEqual(EIGHT.map((p) => `core:freshness:${p}`));
+    expect(units.slice(0, 8).every((u) => u.outcome === 'pass')).toBe(true);
+    expect(units.slice(8)).toEqual([
+      {
+        unit: 'core:freshness:orphans',
+        scope: 'core',
+        stage: 'freshness',
+        outcome: 'not-run',
+        findings: [],
+        detail: 'orphans are checked once every generator runs here',
+      },
+    ]);
     expect(elsewhereStub.generate).not.toHaveBeenCalled();
   });
 

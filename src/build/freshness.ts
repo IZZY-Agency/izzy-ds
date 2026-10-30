@@ -10,7 +10,8 @@ import type { CheckUnitResult } from '../core/types.js';
 import { SOURCE_INVALID } from '../tokens/check-support.js';
 import { sidecarGeneratedPart } from '../tokens/design-md/files.js';
 import { TokenSourceError } from '../tokens/errors.js';
-import { findOrphans, generateAll } from './run-build.js';
+import { BuildError } from './build-error.js';
+import { assertPlainPath, findOrphans, generateAll, runsFor } from './run-build.js';
 import { generators } from './generators.js';
 
 const UNIT = 'core:freshness';
@@ -31,7 +32,14 @@ const fail = (file: string, rule: string, message: string): CheckUnitResult =>
   unit(`${UNIT}:${file}`, [{ rule, scope: 'core', stage: 'freshness', file, message }], 'fail');
 
 // 'same', 'stale' or 'missing' for one generated file against the disk.
-async function compare(root: string, f: GeneratedFile, sidecar: string): Promise<'same' | 'stale' | 'missing'> {
+async function compare(root: string, f: GeneratedFile, sidecar: string): Promise<'same' | 'stale' | 'missing' | 'not-plain'> {
+  // A symlink anywhere on the path, or a leaf that isn't a regular file: runBuild refuses to write there.
+  try {
+    await assertPlainPath(root, f.path, 'write');
+  } catch (err) {
+    if (err instanceof BuildError) return 'not-plain';
+    throw err;
+  }
   let disk: Uint8Array;
   try {
     disk = await readBytesSafe(root, f.path);
@@ -61,10 +69,17 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
     for (const f of files) {
       const state = await compare(root, f, sidecar);
       if (state === 'same') out.push(unit(`${UNIT}:${f.path}`, [], 'pass'));
-      else out.push(fail(f.path, 'core/stale-output', `${f.path} is ${state === 'missing' ? 'missing' : 'out of date'}; run izzy-ds build`));
+      else {
+        const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
+        out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
+      }
     }
     // A consumer's only registry is the synced home's; runBuild removes no orphans there either.
-    const orphans = config.role === 'consumer' ? [] : await findOrphans(root, files);
+    // A generator checked elsewhere is never run here, so its files can't be told from orphans in the registry.
+    const skipped = gens.some((g) => g.checkedElsewhere === true && runsFor(g, config.role));
+    if (skipped && config.role !== 'consumer')
+      out.push({ ...unit(`${UNIT}:orphans`, [], 'not-run'), detail: 'orphans are checked once every generator runs here' });
+    const orphans = config.role === 'consumer' || skipped ? [] : await findOrphans(root, files);
     for (const rel of orphans) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
     return out;
   } catch (err) {

@@ -41,6 +41,7 @@ describe('tokenSourceCheck', () => {
     expect(rest).toEqual([]);
     expect(unit).toMatchObject({ unit: 'core:tokens:source', scope: 'core', stage: 'spec', outcome: 'error', findings: [] });
     expect(unit!.detail).toContain(RESOLVER_PATH);
+    expect(unit!.detail).toContain(`${RESOLVER_PATH}: version: `);
   });
 
   it('returns [] in a consumer without reading anything', async () => {
