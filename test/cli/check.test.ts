@@ -147,6 +147,17 @@ describe('output', () => {
     expect(r.err).toBe('');
   });
 
+  // PR #10 C8: JSON.stringify leaves these literal, and a terminal acts on them.
+  it('--json escapes C1 and bidi controls, U+2028, U+2029 and DEL as \\uXXXX, and still parses to the same report', async () => {
+    const root = await repo();
+    const message = 'raw \u202E value\u0085next\u2028line\u2029para \u007F \u200F end'; // test input
+    const r = await check(root, { json: true }, { adapters: [failingWeb([sourceFinding({ message })])] });
+    for (const c of ['\u202E', '\u0085', '\u2028', '\u2029', '\u007F', '\u200F']) expect(r.out, `U+${c.codePointAt(0)!.toString(16)}`).not.toContain(c);
+    expect(r.out).toContain('raw \\u202e value\\u0085next\\u2028line\\u2029para \\u007f \\u200f end');
+    expect(JSON.parse(r.out)).toEqual(JSON.parse(JSON.stringify(await lastReport())));
+    expect((JSON.parse(r.out) as CheckReport).findings[0]!.message).toBe(message);
+  });
+
   it('without --json, out is the human report', async () => {
     const root = await repo();
     const r = await check(root, {}, { adapters: [failingWeb()] });

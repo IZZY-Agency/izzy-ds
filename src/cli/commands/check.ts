@@ -107,6 +107,13 @@ async function scopeOf(opts: CheckCliOptions, io: CommandIO): Promise<CheckScope
 const oneLine = (s: string): string => s.replace(/[\r\n\u2028\u2029]+/g, ' ');
 const line = (s: string): string => `${escapeControls(oneLine(s))}\n`;
 
+// JSON.stringify escapes C0 controls but leaves DEL, the C1 controls (CSI is U+009B), the bidi controls and U+2028/2029
+// literal, and a terminal acts on them. Outside strings JSON output is ASCII punctuation, digits, letters and
+// whitespace, so each can only sit inside a string, where `\uXXXX` parses back to the same character.
+const JSON_UNSAFE = /[\u007F-\u009F\p{Bidi_Control}\u2028\u2029]/gu;
+const safeJson = (value: unknown): string =>
+  JSON.stringify(value, null, 2).replace(JSON_UNSAFE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras: RunCheckExtras = {}): Promise<0 | 1 | 2> {
   try {
     const { tier, stages, platforms } = validate(opts, io.env);
@@ -121,7 +128,7 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     if (platforms !== undefined) runOpts.platforms = platforms;
     // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.
     const report = await runCheck(runOpts, { ...extras, env: io.env });
-    io.out(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatHuman(report, { platforms }));
+    io.out(opts.json ? `${safeJson(report)}\n` : formatHuman(report, { platforms }));
     if (opts.updateBaseline) {
       // a run with errors prunes nothing: what it couldn't check proves nothing fixed
       const said =
