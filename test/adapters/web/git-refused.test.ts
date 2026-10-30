@@ -1,7 +1,8 @@
 // When git refuses the repo (dubious ownership: the checkout belongs to another user, as in a CI container), izzy-ds
 // can't check that no tool is committed under node_modules, so it fails closed: one actionable error unit for the web
 // platform, not one refusal per tool. The token documents are the test/fixtures/tokens/basic test inputs; the package
-// links and source file below are test inputs too, and git's own test switch stands in for another owner.
+// links and source file below are test inputs too, and git's own test switch, with the machine's git config set aside
+// (test/helpers/git-ownership.ts), stands in for another owner.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { runCheck } from '../../../src/check/run.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { packageRoot } from '../../../src/core/package-root.js';
+import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
 
 let root: string;
@@ -33,18 +35,17 @@ beforeAll(async () => {
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
 }, 120_000);
 afterAll(() => {
-  delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
 describe('izzy-ds check in a repo git refuses to read', () => {
   it('gives one web error unit that says what to do, and runs no web stage', async () => {
-    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    const restore = simulateDubiousOwnership();
     let report;
     try {
       report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['source'] }, { readOnly: true, env: {} });
     } finally {
-      delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+      restore();
     }
     const at = realpathSync(root);
     expect(report.results.filter((r) => r.scope === 'web')).toEqual([

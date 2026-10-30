@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installedVersion } from '../../../src/adapters/web/packages.js';
 import { importFromProject, resolveFromProject, ToolRefusedError, toolPackage } from '../../../src/adapters/web/tools.js';
+import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
 
 vi.mock(import('node:child_process'), { spy: true });
 
@@ -92,20 +93,22 @@ describe('a tool the package manager installed', () => {
   });
 });
 
-// git refusing a repo it doesn't consider the user's (dubious ownership; git's own test switch stands in for a
-// checkout another user owns) fails closed, once per repo, with what to do.
+// git refusing a repo it doesn't consider the user's (dubious ownership; git's own test switch, with the machine's git
+// config set aside, stands in for a checkout another user owns) fails closed, once per repo, with what to do.
 describe('a repo git refuses to read', () => {
   const refusal = (root: string) =>
     `git refuses to read this repository (it is owned by another user); izzy-ds needs git to check that no tool is committed under node_modules — if this checkout is yours, run: git config --global --add safe.directory ${root}`;
+  let restore: (() => void) | undefined;
   afterEach(() => {
-    delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    restore?.();
+    restore = undefined;
   });
 
   it('refuses every tool with one actionable error, asking git once for the repo, never overriding its check', async () => {
     git('init', '-q');
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
     await write(path.join(dir, 'node_modules/impeccable/package.json'), JSON.stringify({ name: 'impeccable', version: '4.7.0' }));
-    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    restore = simulateDubiousOwnership();
     const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => cmd === 'git').map(([, args]) => args as string[]);
     const before = gitCalls().length;
     await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(refusal(dir));
