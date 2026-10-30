@@ -13,7 +13,7 @@ import { cliCommand, kitVersion } from '../package.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { CONSUMER_ROOT_COPIES, PROTECTED_KIT_BLOCKS, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
+import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
 import { directoryInTheWay, isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
@@ -30,8 +30,11 @@ const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.Er
 const isDirectory = (e: unknown) => (e as NodeJS.ErrnoException).code === 'EISDIR';
 const FOREIGN_REGISTRY = "dist/registry.json is in the way and isn't izzy-ds's";
 const NOT_KIT_BLOCK = "isn't izzy-ds's own block; kept";
-// The commands that write protected kit blocks, and so confirm before replacing text the kit can't regenerate.
-const CONFIRMING: ReadonlySet<string> = new Set(['init', 'adopt', 'update']);
+// The commands that write regenerated kit blocks, and so confirm before replacing text the kit can't regenerate.
+export const CONFIRMING: ReadonlySet<string> = new Set(['init', 'adopt', 'sync', 'update']);
+// remove's conflict for a kit block that isn't this version's text (round 8, R7-6): it names the way out.
+const staleBlock = (version: string) =>
+  `this block isn't the text izzy-ds ${version} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand`;
 // A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
 const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
@@ -98,25 +101,33 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 export type Confirmation =
   | { kind: 'none' }
   // on a terminal: show the re-rendered diff of `paths`' steps, then confirm(prompt) must return `answer`
-  | { kind: 'ask'; paths: string[]; prompt: string; answer: 'init' | 'adopt' | 'update' | 'remove' }
+  | { kind: 'ask'; paths: string[]; prompt: string; answer: 'init' | 'adopt' | 'sync' | 'update' | 'remove' }
   | { kind: 'refuse'; exitCode: 2; message: string };
 
 /**
- * Whether applying `plan` needs confirmation. Every `remove` plan does (Task 2's accepted residual); an `init`, `adopt`
- * or `update` plan does when a step is marked `needs-confirmation` (a protected kit block holding text the kit can't
- * regenerate). `yes`
+ * Whether applying `plan` needs confirmation. Every `remove` plan does (Task 2's accepted residual); an `init`, `adopt`,
+ * `sync` or `update` plan does when a step is marked `needs-confirmation` (a regenerated kit block holding text the kit
+ * can't regenerate). `yes`
  * (`--yes`) skips the prompt, on a terminal too; with neither a terminal nor `yes` it refuses with exit 2.
  */
 export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolean }): Confirmation {
+  return confirmationFor(plan, (st) => st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation', opts);
+}
+
+/**
+ * planConfirmation with the steps that need consent chosen by `needs` (applyConfirmation adds the marks it re-derives
+ * from the disk).
+ */
+export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean }): Confirmation {
   const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
   let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
   let refusal = '';
   if (plan.command === 'remove') {
     ask = { kind: 'ask', paths: paths(plan.steps), prompt: 'Type remove to apply this plan: ', answer: 'remove' };
     refusal = 'a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading the plan diff';
-  } else if (plan.command === 'init' || plan.command === 'adopt' || plan.command === 'update') {
+  } else if (plan.command === 'init' || plan.command === 'adopt' || plan.command === 'sync' || plan.command === 'update') {
     const command = plan.command;
-    const marked = plan.steps.filter((st) => st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation');
+    const marked = plan.steps.filter(needs);
     if (marked.length > 0) {
       ask = { kind: 'ask', paths: paths(marked), prompt: `Type ${command} to apply this plan: `, answer: command };
       refusal = `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes`;
@@ -224,7 +235,8 @@ async function buildPlan(
           break;
         }
         if (digest === sha256(step.contents)) break; // identical: nothing to do
-        const recorded = own.classify(step.path) === 'kit' ? knownFile(step.path) : undefined;
+        // kit only by a spelled name no link redirects (round 8, R7-1)
+        const recorded = own.classify(step.path) === 'kit' && (await kitPathTrusted(root, step.path)) ? knownFile(step.path) : undefined;
         const rootCopy = own.role === 'consumer' && CONSUMER_ROOT_COPIES.includes(step.path);
         const replaces =
           (recorded !== undefined && digest === recorded.digest) || // a kit file nobody changed since izzy-ds wrote it
@@ -277,6 +289,7 @@ async function buildPlan(
 
       case 'managed-block': {
         let needsConfirmation = false;
+        let expected: string | undefined;
         if (!virtual.has(step.path) && (await onDisk(step.path))?.utf8 === false) {
           conflict(step.path, 'is not valid UTF-8 text; not changed');
           break;
@@ -289,21 +302,22 @@ async function buildPlan(
           // Emptying a block on a protected file (round 7, I-3): only the kit's own (path, marker), and only while it holds
           // what the kit writes now, regenerated by the planner (draft.kitBlocks), never the manifest's digest.
           if (found && command === 'remove' && step.block === '' && protectedKindVia(step.path, agentLinks) !== null) {
-            if (!PROTECTED_KIT_BLOCKS.some((b) => b.path === step.path && b.marker === step.marker)) {
+            if (!isProtectedKitBlock(step.path, step.marker)) {
               conflict(step.path, NOT_KIT_BLOCK);
               break;
             }
             const expected = draft.kitBlocks !== undefined && Object.hasOwn(draft.kitBlocks, key) ? draft.kitBlocks[key] : undefined;
             if (expected === undefined || asFound(expected) !== found.content) {
-              conflict(step.path, 'edited by hand');
+              conflict(step.path, staleBlock(version));
               break;
             }
-          } else if (found && CONFIRMING.has(command) && step.block !== '' && PROTECTED_KIT_BLOCKS.some((b) => b.path === step.path && b.marker === step.marker)) {
-            // Replacing an existing protected kit block (round 7): silently only while it holds the kit's own text as the
-            // planner regenerates it (draft.kitBlocks: the installed version's, or the current one), never by the
-            // manifest's digest. Anything else, pre-existing izzy-ds markers around team text included, is replaced only
-            // after the developer confirms (planConfirmation). A block the kit creates fresh (no markers yet) isn't found.
-            const expected = draft.kitBlocks !== undefined && Object.hasOwn(draft.kitBlocks, key) ? draft.kitBlocks[key] : undefined;
+          } else if (found && CONFIRMING.has(command) && isRegeneratedKitBlock(step.path, step.marker)) {
+            // Replacing or emptying an existing regenerated kit block (rounds 7 and 8): silently only while it holds the
+            // kit's own text as the planner regenerates it (draft.kitBlocks: the installed version's, or the current one),
+            // never by the manifest's digest. Anything else, pre-existing izzy-ds markers around team text included, is
+            // replaced only after the developer confirms (planConfirmation). A block the kit creates fresh (no markers yet)
+            // isn't found. The text compared with goes into the step as `expect`, so apply can re-derive the mark.
+            expected = draft.kitBlocks !== undefined && Object.hasOwn(draft.kitBlocks, key) ? draft.kitBlocks[key] : undefined;
             if (expected === undefined || asFound(expected) !== found.content) needsConfirmation = true;
           } else {
             const recorded = knownBlock(key);
@@ -320,7 +334,7 @@ async function buildPlan(
           break;
         }
         if (next === text) break;
-        kept.push(needsConfirmation ? { ...step, confirm: 'needs-confirmation' } : step);
+        kept.push({ ...step, ...(needsConfirmation ? { confirm: 'needs-confirmation' as const } : {}), ...(expected !== undefined ? { expect: expected } : {}) });
         virtual.set(step.path, next);
         blocksWritten.add(key);
         break;
@@ -329,7 +343,8 @@ async function buildPlan(
       case 'delete': {
         const text = await current(step.path);
         if (text === null) break; // already gone
-        const cls = own.classify(step.path);
+        const spelledCls = own.classify(step.path);
+        const cls = spelledCls === 'kit' && !(await kitPathTrusted(root, step.path)) ? 'project' : spelledCls; // round 8, R7-1
         if (cls === 'kit' && knownFile(step.path)?.digest !== step.digest) {
           conflict(step.path, 'modified locally'); // not the file izzy-ds recorded writing
           break;

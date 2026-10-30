@@ -52,6 +52,7 @@ const step = z.discriminatedUnion('kind', [
       block: z.string(),
       reverse: reversal.optional(),
       confirm: z.literal('needs-confirmation').optional(),
+      expect: z.string().optional(),
     })
     .superRefine((st, ctx) => {
       const problem = blockTextProblem(st.block, st.path);

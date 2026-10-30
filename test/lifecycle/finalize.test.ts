@@ -274,7 +274,7 @@ describe('finalizePlan', () => {
     );
     // AGENTS.md's izzy-ds block is a protected kit block: under update, a hand edit is replaced only after the developer
     // confirms it (round 7 follow-up), not a conflict
-    expect(plan.steps).toEqual([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'new block', confirm: 'needs-confirmation' }]);
+    expect(plan.steps).toEqual([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'new block', confirm: 'needs-confirmation' }]); // no kitBlocks: no expect
     expect(plan.conflicts).toHaveLength(2);
     expect(plan.conflicts[0]!.path).toBe('CLAUDE.md');
     expect(plan.conflicts[0]!.reason).toMatch(/without an end marker/);
@@ -714,6 +714,8 @@ describe('round 7: protected managed blocks are only the kit own, with content t
   const plant = async (path: string, marker: string, team: string) =>
     saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [blockKey(path, marker)]: blockDigest(team) } });
   const empty = (path: string, marker: string): ApplyStep => ({ kind: 'managed-block', path, marker, block: '' });
+  // round 8, R7-6: the conflict names the way out
+  const STALE_BLOCK = `this block isn't the text izzy-ds ${kitVersion()} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand`;
 
   it("refuses to empty a planted block in a workflow, a CODEOWNERS file or an AGENTS.md: it isn't the kit's", async () => {
     const cases: [string, string, string, string][] = [
@@ -752,10 +754,10 @@ describe('round 7: protected managed blocks are only the kit own, with content t
     await writeRepoFile(root, '.github/CODEOWNERS', upsertBlock('* @octo-org/devs\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security'));
     await plant('.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security');
     const planted = await finalizePlan(root, draft('remove', [empty('.github/CODEOWNERS', 'izzy-ds')], { kitBlocks }));
-    expect(planted.conflicts).toEqual([{ path: '.github/CODEOWNERS', reason: 'edited by hand' }]);
+    expect(planted.conflicts).toEqual([{ path: '.github/CODEOWNERS', reason: STALE_BLOCK }]);
     // without the kit's regenerated content there is nothing to compare: a conflict
     await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', kitBlocks[blockKey('AGENTS.md', 'izzy-ds')]!));
-    expect((await finalizePlan(root, draft('remove', [empty('AGENTS.md', 'izzy-ds')]))).conflicts).toEqual([{ path: 'AGENTS.md', reason: 'edited by hand' }]);
+    expect((await finalizePlan(root, draft('remove', [empty('AGENTS.md', 'izzy-ds')]))).conflicts).toEqual([{ path: 'AGENTS.md', reason: STALE_BLOCK }]);
   });
 });
 
@@ -780,7 +782,7 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
     await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [key]: blockDigest(team) } });
     const plan = await finalizePlan(root, draft('update', [write(NEW)], { kitBlocks: { [key]: NEW } }));
     expect(plan.conflicts).toEqual([]);
-    expect(plan.steps).toEqual([{ ...write(NEW), confirm: 'needs-confirmation' }]);
+    expect(plan.steps).toEqual([{ ...write(NEW), confirm: 'needs-confirmation', expect: NEW }]);
     const message = 'izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes';
     expect(planConfirmation(plan, { isTTY: false, yes: false })).toEqual({ kind: 'refuse', exitCode: 2, message });
     expect(planConfirmation(plan, { isTTY: true, yes: false })).toEqual({ kind: 'ask', paths: ['AGENTS.md'], prompt: 'Type update to apply this plan: ', answer: 'update' });
@@ -792,14 +794,18 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
     // the block holds the installed version's text, which the planner regenerated: replaced without asking
     await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', OLD));
     const silent = await finalizePlan(root, draft('update', [write(NEW)], { kitBlocks: { [key]: OLD } }));
-    expect(silent.steps).toEqual([write(NEW)]);
+    expect(silent.steps).toEqual([{ ...write(NEW), expect: OLD }]);
     expect(planConfirmation(silent, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
     // a kit that can regenerate only its current text: an upgrade confirms the changed block
     const upgrade = await finalizePlan(root, draft('update', [write(NEW)], { kitBlocks: { [key]: NEW } }));
-    expect(upgrade.steps).toEqual([{ ...write(NEW), confirm: 'needs-confirmation' }]);
-    // a block that isn't protected keeps the manifest digest rule, unmarked
+    expect(upgrade.steps).toEqual([{ ...write(NEW), confirm: 'needs-confirmation', expect: NEW }]);
+    // the .gitignore state block is regenerated too (round 8, R7-8): holding the kit's text, it is replaced unmarked
     await writeRepoFile(root, '.gitignore', upsertBlock('node_modules/\n', '.gitignore', 'izzy-ds-state', '.izzy-ds/cache/'));
-    const other = await finalizePlan(root, draft('update', [{ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-state', block: '.izzy-ds/cache/\n.izzy-ds/plan.json' }]));
+    const gitignoreKey = blockKey('.gitignore', 'izzy-ds-state');
+    const other = await finalizePlan(
+      root,
+      draft('update', [{ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-state', block: '.izzy-ds/cache/\n.izzy-ds/plan.json' }], { kitBlocks: { [gitignoreKey]: '.izzy-ds/cache/' } }),
+    );
     expect(other.steps.every((s) => !('confirm' in s))).toBe(true);
     expect(planConfirmation(other, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
   });
@@ -836,7 +842,7 @@ describe('round 7 follow-up: init and adopt confirm before replacing protected t
     await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Never deploy from an agent.'));
     for (const command of ['init', 'adopt'] as const) {
       const plan = await finalizePlan(root, draft(command, [write], { kitBlocks: { [key]: BLOCK } }));
-      expect(plan.steps, command).toEqual([{ ...write, confirm: 'needs-confirmation' }]);
+      expect(plan.steps, command).toEqual([{ ...write, confirm: 'needs-confirmation', expect: BLOCK }]);
       expect(planConfirmation(plan, { isTTY: false, yes: false }), command).toEqual({
         kind: 'refuse',
         exitCode: 2,
@@ -852,5 +858,79 @@ describe('round 7 follow-up: init and adopt confirm before replacing protected t
     const plan = await finalizePlan(root, draft('init', [write], { kitBlocks: { [key]: BLOCK } }));
     expect(plan.steps).toEqual([write]);
     expect(planConfirmation(plan, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
+  });
+});
+
+describe('round 8: regenerated kit blocks under sync, init, adopt and update (R7-3, R7-5, R7-8)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+
+  it('R7-3: sync marks a CODEOWNERS kit block holding team text, and refuses it without --yes', async () => {
+    // Test inputs: a consumer whose CODEOWNERS has the kit's own markers around a team line, with a planted digest;
+    // and the block the sync planner regenerates for the current config.
+    await writeRepoFile(root, CONFIG_PATH, consumerText());
+    const key = blockKey('.github/CODEOWNERS', 'izzy-ds');
+    const kit = '/tokens/ @octo-org/design-system';
+    await writeRepoFile(root, '.github/CODEOWNERS', upsertBlock('* @octo-org/devs\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security'));
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [key]: blockDigest('/secrets/ @octo-org/security') } });
+    const step: ApplyStep = { kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: kit };
+    const plan = await finalizePlan(root, draft('sync', [step], { kitBlocks: { [key]: kit } }));
+    expect(plan.steps).toEqual([{ ...step, confirm: 'needs-confirmation', expect: kit }]);
+    expect(planConfirmation(plan, { isTTY: false, yes: false })).toEqual({
+      kind: 'refuse',
+      exitCode: 2,
+      message: 'izzy-ds sync would replace edited text in .github/CODEOWNERS; review the diff and re-run with --yes',
+    });
+    expect(planConfirmation(plan, { isTTY: true, yes: false })).toMatchObject({ kind: 'ask', prompt: 'Type sync to apply this plan: ', answer: 'sync' });
+    // the kit's own block, holding the regenerated text, is replaced without asking
+    await writeRepoFile(root, '.github/CODEOWNERS', upsertBlock('* @octo-org/devs\n', '.github/CODEOWNERS', 'izzy-ds', kit));
+    const quiet = await finalizePlan(root, draft('sync', [{ ...step, block: `${kit}\n/specs/ @octo-org/design-system` }], { kitBlocks: { [key]: kit } }));
+    expect(quiet.steps.every((s) => !('confirm' in s))).toBe(true);
+    expect(planConfirmation(quiet, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
+  });
+
+  it('R7-5: a step that empties a protected kit block holding team text is marked too', async () => {
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Never deploy from an agent.'));
+    const step: ApplyStep = { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: '' };
+    for (const command of ['init', 'adopt', 'update'] as const) {
+      const plan = await finalizePlan(root, draft(command, [step], { kitBlocks: { [blockKey('AGENTS.md', 'izzy-ds')]: 'the kit block' } }));
+      expect(plan.steps, command).toEqual([{ ...step, confirm: 'needs-confirmation', expect: 'the kit block' }]);
+    }
+  });
+
+  it("R7-8: the .gitignore state block and PRODUCT.md's product facts confirm before replacing text that isn't the kit's", async () => {
+    // Test input (the reviewer's repro): planted izzy-ds-state markers around the team's .env and *.pem lines.
+    const key = blockKey('.gitignore', 'izzy-ds-state');
+    const kit = '.izzy-ds/cache/\n.izzy-ds/plan.json';
+    await writeRepoFile(root, '.gitignore', upsertBlock('node_modules/\n', '.gitignore', 'izzy-ds-state', '.env\n*.pem'));
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [key]: blockDigest('.env\n*.pem') } });
+    const step: ApplyStep = { kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-state', block: kit };
+    for (const command of ['init', 'update'] as const) {
+      const plan = await finalizePlan(root, draft(command, [step], { kitBlocks: { [key]: kit } }));
+      expect(plan.steps, command).toEqual([{ ...step, confirm: 'needs-confirmation', expect: kit }]);
+      expect(planConfirmation(plan, { isTTY: false, yes: false }), command).toMatchObject({ kind: 'refuse', exitCode: 2 });
+    }
+    // PRODUCT.md's product-facts block under the same rule
+    const facts = blockKey('PRODUCT.md', 'izzy-ds-product');
+    await writeRepoFile(root, 'PRODUCT.md', upsertBlock('# Product\n', 'PRODUCT.md', 'izzy-ds-product', 'Team positioning, hand-written.'));
+    const productStep: ApplyStep = { kind: 'managed-block', path: 'PRODUCT.md', marker: 'izzy-ds-product', block: '- Locales: en, fr' };
+    const plan = await finalizePlan(root, draft('update', [productStep], { kitBlocks: { [facts]: '- Locales: en' } }));
+    expect(plan.steps).toEqual([{ ...productStep, confirm: 'needs-confirmation', expect: '- Locales: en' }]);
+  });
+
+  it("R7-6: remove names the way out when a kit block isn't this version's text", async () => {
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'The block an older izzy-ds wrote.'));
+    const plan = await finalizePlan(
+      root,
+      draft('remove', [{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: '' }], { kitBlocks: { [blockKey('AGENTS.md', 'izzy-ds')]: 'The block this izzy-ds writes.' } }),
+    );
+    expect(plan.conflicts).toEqual([
+      { path: 'AGENTS.md', reason: `this block isn't the text izzy-ds ${kitVersion()} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand` },
+    ]);
   });
 });

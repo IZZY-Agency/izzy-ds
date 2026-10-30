@@ -310,6 +310,21 @@ export function userStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform
   // $XDG_CONFIG_HOME/izzy-ds when absolute (every OS), else %APPDATA%\izzy-ds on Windows, else $HOME/.config/izzy-ds; throws when none is usable
 export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
   // <userStateDir>/pending.json: Task 3's per-user record of pending transactions, beside Task 17's trust.json
+export function planRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+  // <userStateDir>/plans.json: the digests of the plans this user's planning runs wrote, keyed by realpath(root) (round 8)
+
+// plan/consent.ts (round 8, R7-4): plan.json is repo content, so authorship and consent are recorded per user
+export async function recordPlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
+  // every planning run (Tasks 9, 12-16) calls it right after writePlan: plan.digest joins realpath(root)'s list (the last 20).
+  // Written with writeFileSafe from the deepest existing folder on the record's path, so the per-user folder is created
+export async function assertPlanMadeHere(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
+  // PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command') unless recordPlan recorded
+  // plan.digest for this repo: a planted (committed) plan.json, or one edited with its digest recomputed, is refused
+export function assertConfirmedPlan(plan: Plan, confirmedDigest: string): void;
+  // PlanError('tampered', 'plan.json changed after it was confirmed; re-run the command'): a plan swapped after the prompt
+export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }): Promise<Confirmation>;
+  // planConfirmation with the mark re-derived from the disk: an init/adopt/sync/update managed block on a
+  // REGENERATED_KIT_BLOCKS pair that exists on disk and doesn't hold the step's `expect` text (or has none) needs consent
 
 // ownership.ts
 export type PathClass = Owner | 'state' | 'build-only';
@@ -364,6 +379,14 @@ export const PROTECTED_KIT_BLOCKS: readonly { path: string; marker: string }[];
   // CODEOWNERS_MARKER), AGENTS.md with 'izzy-ds' (Task 5's AGENTS_MARKER), CLAUDE.md with 'izzy-ds-agents' (Task 5's
   // CLAUDE_IMPORT_MARKER), root, exact case. Tasks 5 and 7 test that their markers match
 export function protectedKindVia(p: string, links: AgentLinks): ProtectedKind | null;   // protectedKind by name or through a link
+export const isProtectedKitBlock: (p: string, marker: string) => boolean;   // one of PROTECTED_KIT_BLOCKS (finalize.ts reuses it)
+export const REGENERATED_KIT_BLOCKS: readonly { path: string; marker: string }[];
+  // PROTECTED_KIT_BLOCKS plus Task 4's .gitignore block ('izzy-ds-state') and Task 12's PRODUCT.md product facts
+  // ('izzy-ds-product'): the blocks whose text a planner regenerates into kitBlocks (round 8, R7-8)
+export const isRegeneratedKitBlock: (p: string, marker: string) => boolean;
+export async function kitPathTrusted(root: string, p: string): Promise<boolean>;
+  // no directory on p's path is a symlink, except a documented agent-folder link (.claude, .agents, .cursor) as its first
+  // segment: only then is p kit by its spelled name, so a manifest key spelled through a link counts (round 8, R7-1)
 export function isStrictSubtraction(before: string, after: string, path?: string): boolean;   // lines only with a path that isLineKind
   // going from after back to before only removes content. Both JSON: every member of before is in after as written there, in the
   // same relative order at every depth (array elements as an ordered subsequence), numbers by their source lexeme. Neither read
@@ -428,7 +451,7 @@ export function protectedKind(p: string): ProtectedKind | null;
   // (https://code.visualstudio.com/docs/agent-customization: hooks, MCP servers, custom instructions, prompt files, custom
   // agents, agent skills): .github/hooks/**, .github/agents/**, .github/prompts/**, .github/instructions/**, .github/skills/**,
   // .github/copilot-instructions.md, .vscode/mcp.json, .vscode/settings.json (its chat.hookFilesLocations, chat.useHooks and
-  // other chat.* locations); AGENTS.md, CLAUDE.md and CLAUDE.local.md at any depth (Claude Code's memory docs load nested
+  // other chat.* locations); AGENTS.md, Codex's AGENTS.override.md (round 8), CLAUDE.md and CLAUDE.local.md at any depth (Claude Code's memory docs load nested
   // CLAUDE.md and CLAUDE.local.md); *.code-workspace at any depth (workspace settings). 'automation': .github/workflows/**, .github/actions/**,
   // .gitlab-ci.yml, .gitlab/**, .circleci/**, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile, .buildkite/**,
   // .husky/**, lefthook.yml, .lefthook.yml, .pre-commit-config.yaml, and the review policy CODEOWNERS, .github/CODEOWNERS and
@@ -456,19 +479,21 @@ export const SCHEMA_BEARING: readonly string[];         // ['.izzy-ds/config.jso
 
 // finalize.ts
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
-// types.ts (Task 1's file): PlanDraft gains kitBlocks?: Record<blockKey, string>, the kit's own text for each protected kit
-// block, regenerated by the planner (agentsBlock(pkgRoot), '@AGENTS.md', codeownersSteps' block for the current config): for
-// remove (Task 16) the text the kit writes now; for update (Task 14) the installed version's text, or the current one when
-// the planner can't regenerate older versions. Not part of the plan. ApplyStep gains confirm?: 'needs-confirmation', which
-// finalizePlan sets on an init, adopt or update managed block that replaces an existing PROTECTED_KIT_BLOCKS block whose
-// content isn't kitBlocks[key] (team text in pre-existing izzy-ds markers, or text that only matches a manifest digest): the
-// step is kept, not a conflict, and applying it needs consent. A block the kit creates fresh (no markers yet) isn't marked
+// types.ts (Task 1's file): PlanDraft gains kitBlocks?: Record<blockKey, string>, the kit's own text for each
+// REGENERATED_KIT_BLOCKS block, regenerated by the planner (agentsBlock(pkgRoot), '@AGENTS.md', the CODEOWNERS block per
+// Task 7's line rule, Task 4's state block, Task 12's product facts): for remove (Task 16) the text the kit writes now; for
+// init, adopt, sync and update the installed version's text, or the current one when the planner can't regenerate older
+// versions. Not part of the plan. ApplyStep gains confirm?: 'needs-confirmation', which finalizePlan sets on an init, adopt,
+// sync or update managed block that replaces or empties an existing REGENERATED_KIT_BLOCKS block whose content isn't
+// kitBlocks[key] (team text in pre-existing izzy-ds markers, or text that only matches a manifest digest): the step is kept,
+// not a conflict, and applying it needs consent. A block the kit creates fresh (no markers yet) isn't marked. Such a step
+// also carries expect?: string, the kitBlocks text it was compared with, for applyConfirmation
 export type Confirmation =
   | { kind: 'none' }
-  | { kind: 'ask'; paths: string[]; prompt: string; answer: 'init' | 'adopt' | 'update' | 'remove' }   // show those steps' re-rendered diff, then confirm
+  | { kind: 'ask'; paths: string[]; prompt: string; answer: 'init' | 'adopt' | 'sync' | 'update' | 'remove' }   // show those steps' re-rendered diff, then confirm
   | { kind: 'refuse'; exitCode: 2; message: string };
 export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolean }): Confirmation;   // finalize.ts
-  // every remove plan asks ('Type remove to apply this plan: '); an init, adopt or update plan asks when a step is marked
+  // every remove plan asks ('Type remove to apply this plan: '); an init, adopt, sync or update plan asks when a step is marked
   // needs-confirmation ('Type <command> to apply this plan: '). opts.yes (--yes) skips the prompt, on a terminal too. With
   // neither a terminal nor --yes: refuse, exit 2, 'a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass
   // --yes after reading the plan diff' or 'izzy-ds <command> would replace edited text in <paths>; review the diff and re-run
@@ -481,8 +506,8 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
      - In a consumer, `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are `generated`. They are the home's root copies, and only `sync` writes them.
      - In home or both, `DESIGN.md` and `.impeccable/design.json` are `build-only`. Only `izzy-ds build` writes them (Plan 1), because they mix generated parts with the project-owned DESIGN.md prose and the impeccable-owned sidecar `components` and `narrative`.
   3. `generated`: `dist/**`, `specs/index.md`, `.izzy-ds/home/**`, every `config.platforms[p].generated` glob, and every `registry.generated[p]` path. `dist/registry.json` is read only when the config exists with role `home` or `both`, so a foreign one in a new project never blocks `init`. With a home or both config already on disk, a broken registry is a plan error naming `<cliCommand> build`. When only the plan creates that config, a registry that isn't izzy-ds's is ignored for classing, and `finalizePlan` reports the conflict `dist/registry.json is in the way and isn't izzy-ds's`, whatever the step order.
-  4. `kit`: `KIT_CREATE_GLOBS` (round 7, derived from the plan text: every path a task creates as a kit file, exact case). These come after generated, so a packageDir kit file under `dist/` is generated. A kit-looking path no task creates (`.izzy-ds/web/screenshots/**`, `.izzy-ds/reviews/**`, `.github/workflows/izzy-ds-deploy.yml`) isn't kit.
-  5. `kit`: a `manifest.files` key counts only when it is in `KIT_CREATE_GLOBS` (round 7, M-6): it matters only for a step's spelled path whose real path lies elsewhere (a symlinked skill folder). It comes after the generated class so the manifest never overrides it, and never applies when the path, the key or any name either has through a link is a protected file: a protected project file `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. Nor agent configuration (`isAgentConfigPath`, by name or through `AgentLinks`) outside `KIT_SKILL_DIRS`: a planted manifest entry for `.claude/settings.local.json`, `.cursor/hooks.json` or `.mcp.json` would let `update` delete a local `disableAllHooks` or deny rule, so such a path stays `project` and an `update` delete there is refused with `project-delete`. Nor a `protectedKind` file outside `KIT_CREATE_GLOBS` (round 7, I-2: a workflow, `.vscode/settings.json`, a nested `AGENTS.md`, …), so the only protected paths that can be kit are the kit's exact workflow files and skill folders. Any other manifest key is ignored and the path stays `project`, so a planted manifest naming `src/app.tsx` gets `project-delete` under `update`. `loadManifest` refuses keys at state paths.
+  4. `kit`: `KIT_CREATE_GLOBS` (round 7, derived from the plan text: every path a task creates as a kit file, exact case), unless the path, through any link, is also a protected file that isn't a kit create (round 8, R7-2: with `AGENTS.md -> .izzy-ds/android/AGENTS.md`, the target is an agent file). These come after generated, so a packageDir kit file under `dist/` is generated. A kit-looking path no task creates (`.izzy-ds/web/screenshots/**`, `.izzy-ds/reviews/**`, `.github/workflows/izzy-ds-deploy.yml`) isn't kit.
+  5. `kit`: a `manifest.files` key counts only when it is in `KIT_CREATE_GLOBS` (round 7, M-6): it matters only for a step's spelled path whose real path lies elsewhere. And only through the documented agent-folder links: `kitPathTrusted` (round 8, R7-1) — no directory on the spelled path is a symlink except `.claude`, `.agents` or `.cursor` at the root (`.claude -> tools/claude`). A link at or inside a kit folder (`.izzy-ds/android -> ../src`, `.claude/skills/izzy-ds -> ../../src`, `.claude/skills/izzy-ds/x -> ../../../src`) or at `.izzy-ds` leaves the real path `project`, in `assertPlanAllowed` and in finalizePlan's kit replace and delete decisions. It comes after the generated class so the manifest never overrides it, and never applies when the path, the key or any name either has through a link is a protected file: a protected project file `.izzy-ds/config.json`, `.izzy-ds/baseline.json`, `.izzy-ds/codeowners`, the CODEOWNERS files, `tokens/**`, `specs/**`, `PRODUCT.md`, any `package.json` or `gradle/libs.versions.toml`, the `HOOK_HOSTS`, `AGENTS.md`, `CLAUDE.md` and `.gitignore`. Nor agent configuration (`isAgentConfigPath`, by name or through `AgentLinks`) outside `KIT_SKILL_DIRS`: a planted manifest entry for `.claude/settings.local.json`, `.cursor/hooks.json` or `.mcp.json` would let `update` delete a local `disableAllHooks` or deny rule, so such a path stays `project` and an `update` delete there is refused with `project-delete`. Nor a `protectedKind` file outside `KIT_CREATE_GLOBS` (round 7, I-2: a workflow, `.vscode/settings.json`, a nested `AGENTS.md`, …), so the only protected paths that can be kit are the kit's exact workflow files and skill folders. Any other manifest key is ignored and the path stays `project`, so a planted manifest naming `src/app.tsx` gets `project-delete` under `update`. `loadManifest` refuses keys at state paths.
   6. `project`: everything else.
   - Letter case is folded with full case folding after NFC (`ſ` → `s`, `ﬁ` → `fi`, `ẞ`/`ß` → `ss`). This is defence in depth: manifest keys, journal paths and every step path must already pass `isKitAuthoredPath` or `isProjectEditPath`.
   - `assertPlanAllowed` checks each step's spelled path and its real path through any symlinked directory, and both must permit the step. So with `docs-cache -> .git`, a step on `docs-cache/HEAD` is a `state` step and is refused.
@@ -509,7 +534,7 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
   - A `create` is left to the table, which refuses every `remove` create.
 - **`remove` on other protected files** (round 6). Two groups of files sit outside the agent folders, and deleting a line in either can still switch something on: an `if: false` in a team workflow, a CODEOWNERS line, an instruction or hook in a VS Code agent file. `protectedKind` names them: the VS Code / Copilot agent files (`agent`) and CI, automation and review-policy config (`automation`). They are matched by spelled and real path, and through `AgentLinks`. A `remove` step there is allowed only as:
   1. a `delete` of a `kit` file whose digest is `manifest.files[spelled].digest` (Task 6's workflow);
-  2. an emptied managed block, only for the kit's own (path, marker) pairs, `PROTECTED_KIT_BLOCKS` (round 7, I-3: planted marker lines can wrap team text). `finalizePlan` empties one only while its content equals what the kit writes there now, `draft.kitBlocks[blockKey]`, regenerated by the planner from Task 5's `agentsBlock()`, the CLAUDE.md import line and Task 7's `codeownersSteps`, never the manifest's digest. Another pair is the conflict `isn't izzy-ds's own block; kept`, and other content, or no regenerated text, is `edited by hand`. `assertAllowed` refuses another pair with the rule below; a host that isn't a project file keeps the table's `managed-block-class`;
+  2. an emptied managed block, only for the kit's own (path, marker) pairs, `PROTECTED_KIT_BLOCKS` (round 7, I-3: planted marker lines can wrap team text). `finalizePlan` empties one only while its content equals what the kit writes there now, `draft.kitBlocks[blockKey]`, regenerated by the planner from Task 5's `agentsBlock()`, the CLAUDE.md import line and Task 7's `codeownersSteps`, never the manifest's digest. Another pair is the conflict `isn't izzy-ds's own block; kept`, and other content, or no regenerated text, is the conflict `this block isn't the text izzy-ds <version> writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand` (round 8, R7-6; it fails closed). `assertAllowed` refuses another pair with the rule below; a host that isn't a project file keeps the table's `managed-block-class`;
   3. a `delete` of a file a journal entry lists in `created` whose content is empty apart from whitespace: the host whose block step 2 emptied. `assertPlanAllowed` supplies that content, from the disk or from what an earlier step leaves (it applies a managed block with `upsertBlock`), and `assertAllowed` alone refuses the delete.
   - Anything else is refused: with `remove-hook-host` for an agent file, and with the new rule `remove-protected` for automation and review policy. A create, and a delete the table refuses anyway (not journal-created), keep the table's rule. `update` keeps its own rules for these paths.
 - **Threat model and the accepted residual.** The journal and manifest are repo content, so a commit can plant them. The principle (round 7) is derive, don't trust: on a protected path the kit acts only on what it can regenerate itself. So a planted journal or manifest can't add content, delete a protected file or switch on an agent hook or automation: every protected path is matched by name, real path and link; `remove` there deletes only kit files at their manifest digest and empty hosts it created, and empties only the kit's own blocks holding the kit's regenerated text; and a manifest makes nothing kit outside `KIT_CREATE_GLOBS`, so it can't reach an unprotected project file either. What remains: for files outside every protected set, a planted journal can still make `remove` delete content the kit never added. A planted manifest can't, since its keys count only inside `KIT_CREATE_GLOBS`. Each such deletion is a removed line in the plan diff, and Task 16's `remove` shows that diff and needs explicit confirmation before it applies.
@@ -612,6 +637,16 @@ Round 5 (task-2-round5.md: F1–F7):
 - F6: a file at `.izzy-ds` makes `loadJournal`, `loadManifest` and `finalizePlan` throw `PlanError('invalid')` naming `.izzy-ds`.
 - F7: `readJsonSource` reads 256 levels (arrays, objects, a scalar at the 256th) and refuses 257.
 
+Round 8 (task-2-round8.md: R7-1 to R7-8):
+- R7-1: the three link repros (`.claude/skills/izzy-ds/x -> ../../../src`, `.izzy-ds/android -> ../src`, `.claude/skills/izzy-ds -> ../../src`) and a linked `.izzy-ds`, each with a planted manifest key at the target's digest, are refused under `update` (`project-delete`) and `remove`, and finalizePlan doesn't keep the delete; `.agents -> tools/agents` above the skill folder still lets `update` delete a listed skill file.
+- R7-2: `AGENTS.md -> .izzy-ds/android/AGENTS.md`, `.github/hooks -> ../.izzy-ds/ios/IzzyDSTestKit/hooks` and `.github/workflows -> ../.izzy-ds/android/wf` make their targets `project` (`update` delete `project-delete`).
+- R7-3: `sync` marks a CODEOWNERS kit block holding a team line (planted digest) and refuses it without `--yes` (`izzy-ds sync would replace edited text in .github/CODEOWNERS; …`), asks `Type sync …` on a terminal, and replaces a block holding the regenerated text without asking.
+- R7-4: in `consent.test.ts`, a planted plan.json and one edited with a recomputed digest (the mark dropped) are `tampered` (`plan.json was not made by izzy-ds on this machine; re-run the command`), the record is per repo, a plan swapped after confirmation is `tampered`, and `applyConfirmation` asks for an unmarked plan whose protected block on disk isn't `expect`.
+- R7-5: init, adopt and update steps that empty a protected kit block holding team text are marked.
+- R7-6: remove over a kit block that isn't this version's text names `izzy-ds update (or build / sync)` in its conflict.
+- R7-7: planted line deletes in `AGENTS.override.md` (root, nested, any case) are `remove-hook-host`.
+- R7-8: planted `izzy-ds-state` markers around `.env` and `*.pem` (planted digest) are `needs-confirmation` under init and update; PRODUCT.md's product facts too.
+
 Round 7 (task-2-round7.md: I-1 to I-4, M-1 to M-6):
 - I-1: `.claude -> node_modules/cfg` with `cfg/settings.local.json` linking out makes the planted remove on its target `remove-hook-host`, and a link below `.codex/git -> ../.git/cfg` is found.
 - M-2: 70 packages each with `.claude -> ../../.claude` read without error (71 links to `.claude`); past `budget.entries` the walk stops with `too many agent-config links (> 50 directory entries read); remove the symlink loops under .claude`; the 200-link loop still stops with the named error.
@@ -682,8 +717,10 @@ export const defaultRunner: CommandRunner;                        // createRunne
 
 // plan/apply.ts
 export const STAGING_DIR = '.izzy-ds/staging';
-export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pkgRoot?: string }
+export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pkgRoot?: string; confirmedDigest?: string; env?: NodeJS.ProcessEnv }
   // today: UTC YYYY-MM-DD for JournalEntry.appliedAt, default the UTC date now; pkgRoot: for the kitVersion check and the default runner
+  // confirmedDigest: the digest of the plan the CLI showed and the developer confirmed (or that needed no consent); env: for the
+  // per-user records (tests set XDG_CONFIG_HOME)
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
   applied: number; conflicts: Conflict[]; ran: string[][]; next: string[];
@@ -781,7 +818,8 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `applyPlan`**
 
-1. `readPlan`.
+1. `readPlan`, then Task 2's `assertPlanMadeHere(root, plan, opts.env)` (round 8, R7-4): a plan.json this machine's user didn't make (committed, planted, or edited with its digest recomputed) is `PlanError('tampered')`, `plan.json was not made by izzy-ds on this machine; re-run the command`. When `opts.confirmedDigest` is given, `assertConfirmedPlan(plan, opts.confirmedDigest)`: a plan swapped after the prompt is refused.
+   - `applyCommand` (and Task 16's confirmation) reads the plan, runs these checks, asks through `applyConfirmation(root, plan, …)` (the mark re-derived from the disk, not trusted from plan.json) and `ConfirmDeps`, and passes the digest it confirmed as `confirmedDigest`. Every planning command (Tasks 9, 12-16) calls `recordPlan(root, plan)` right after `writePlan`.
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
    - If a journal entry has `id === plan.digest`, return `'already-applied'`.
@@ -850,8 +888,11 @@ export function installStep(pm: PackageManager, packageDir?: string): ApplyStep;
   // else [binary, PM_COMMANDS[pm].dirFlag, packageDir, …install.slice(1)]
 
 // wire/gitignore.ts
-export const STATE_IGNORE_MARKER = 'izzy-ds-state';
+export const STATE_IGNORE_MARKER = 'izzy-ds-state';   // = Task 2's REGENERATED_KIT_BLOCKS entry { path: '.gitignore', marker: 'izzy-ds-state' }
 export function gitignoreStep(): ApplyStep;   // managed-block on .gitignore
+export function gitignoreBlock(): string;     // the block's fixed text: every planner passes it as kitBlocks['.gitignore#izzy-ds-state'] (Task 2,
+                                              // round 8, R7-8), so a block holding anything else (planted markers around .env) is
+                                              // replaced only after confirmation
 ```
 
 - Agents are detected by:
@@ -1211,7 +1252,14 @@ export function renderCodeownersBlock(input: { owners: string[]; implementations
 export async function codeownersPath(root: string): Promise<string>;   // the first existing candidate, else '.github/CODEOWNERS'
 export const NO_OWNERS_NOTE = 'set owners in .izzy-ds/codeowners to enable CODEOWNERS';
 export async function codeownersSteps(root: string, config: Config, specFiles: { path: string; text: string }[], owners: string[]):
-  Promise<{ steps: ApplyStep[]; notes: string[] }>;
+  Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }>;
+  // kitBlocks (round 8, R7-3): for the block key on codeownersPath(root), the existing block's content when it is the kit's
+  // (isKitCodeownersBlock), otherwise the regenerated block, so finalizePlan marks a block holding anything else
+  // needs-confirmation. The caller merges it into the draft's kitBlocks
+export function isKitCodeownersBlock(content: string, config: Config, specFiles: { path: string; text: string }[], owners: string[]): boolean;
+  // round 8, R7-3: every line is '<pattern> <owners>' where <pattern> is one of the kit's patterns below (or a spec
+  // implementation path, escaped as renderCodeownersBlock escapes it) and <owners> is exactly the configured owners joined
+  // by ' '. The same rule codeownersSteps and the build generator use
   // used by sync (Task 9) and a consumer's init / adopt --home (Task 12). The caller passes the owners: parseOwners of OWNERS_PATH
   // (or of the planned --owners). With owners [] it returns { steps: [], notes: [NO_OWNERS_NOTE] } and writes no block
 export const codeownersGenerator: Generator;   // name 'codeowners'
@@ -1225,7 +1273,7 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
 - A space in a path is escaped as `\ ` and a leading `#` as `\#`. A path with a newline throws.
 - The generator implements spec §7.6, where `build` regenerates the block:
   - It returns `[]` when `OWNERS_PATH` is absent or lists no owner. It also returns `[]` for role `consumer`, a defensive guard that `build` never reaches: the generator's `roles` is the default `['home']`, and the consumer's block comes from `sync`.
-  - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced.
+  - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced. An existing block that isn't the kit's (`isKitCodeownersBlock`: a line with another pattern, other owners or anything else, such as a team line a commit wrapped in the kit's markers) isn't replaced: the generator writes nothing for CODEOWNERS and reports the named problem `<path>: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again` (round 8, R7-3).
   - `codeownersSteps` parses each in-memory spec with `parseSpec` and skips any that throws, because Plan 2's spec stage reports those.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1239,6 +1287,8 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
   - appends a block that lists `/src/components/Button.tsx`
   - produces identical output when run again
   - returns `[]` without `OWNERS_PATH`, and `[]` when `OWNERS_PATH` holds only comments
+  - with the kit's markers around a team line (`/secrets/ @octo-org/security`, a test input) writes nothing and reports the named problem, the file byte-identical
+- `isKitCodeownersBlock` is true for `renderCodeownersBlock`'s own output and false with one foreign pattern, one other owner, or an extra line; `codeownersSteps` over a block holding a team line returns `kitBlocks` with the regenerated block, so `finalizePlan` marks the step `needs-confirmation`.
 - With only a root `CODEOWNERS`, `codeownersPath` picks it.
 
 - [ ] **Step 2: Run them to verify they fail**
@@ -1391,7 +1441,7 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
   - generated `create`s of the same bytes at the repo root, for the root copies (`homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar`: `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json`) when the artifact lists them. impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file, and its skill reads PRODUCT.md and DESIGN.md from the root. Without these copies a strict web consumer fails `not-run web:source:design-md` (Plan 4).
   - a `delete` for each file under `HOME_DIR` that the new artifact doesn't list, other than `<HOME_DIR>/dist/artifact.json`, which is never deleted
   - a `delete` for each root copy the new artifact no longer lists, when it equals `<HOME_DIR>/<path>` on disk (so a team's own file is never deleted)
-  - the CODEOWNERS block from the artifact's specs, through `codeownersSteps(root, config, <the artifact's spec files>, owners)`. With no owners it adds no block and returns the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
+  - the CODEOWNERS block from the artifact's specs, through `codeownersSteps(root, config, <the artifact's spec files>, owners)`. With no owners it adds no block and returns the note `set owners in .izzy-ds/codeowners to enable CODEOWNERS`. Its `kitBlocks` go into the draft (round 8, R7-3): an existing block that isn't the kit's by Task 7's line rule becomes a step marked `needs-confirmation`, and applying the sync plan goes through `planConfirmation` and Task 16's `ConfirmDeps` (`Type sync to apply this plan: `, or `--yes`; without a terminal, exit 2 with `izzy-ds sync would replace edited text in <path>; review the diff and re-run with --yes`). The planning run calls `recordPlan(root, plan)` after `writePlan`.
   - It never plans the `home` pin. A consumer's `init` and `adopt --home` write the pin into the config they create (Task 12), so `syncSteps` serves both commands.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1400,6 +1450,7 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
   - `loadRegistry(join(root, homeLayout(config).registryRoot))` and `loadSpecs(root, homeLayout(config).specs)` both read the mirror
   - the root `PRODUCT.md`, `DESIGN.md` and `.impeccable/design.json` are byte-identical to the home's
   - Task 8's check passes
+- A consumer whose `.github/CODEOWNERS` has the kit's markers around a team line (with a planted manifest digest; test inputs): the sync plan's CODEOWNERS step is `needs-confirmation`, `applyCommand` without a TTY and `--yes` returns 2 with the sync message and leaves the file unchanged, and `--yes` applies it.
 - With `.izzy-ds/codeowners` holding `@octo-org/design-system` (a test input), the applied consumer's `.github/CODEOWNERS` holds the `izzy-ds` block with the consumer patterns and the Button spec's implementation path. Without `.izzy-ds/codeowners`, no CODEOWNERS file is written and the plan notes `set owners in .izzy-ds/codeowners to enable CODEOWNERS`.
 - A consumer that already has its own root `DESIGN.md` gets the `in the way` conflict. Its file is unchanged, and every other step still applies.
 - `sync --ref izzy-ds-home@0.2.0` changes only `home` in config.json: `home.ref`, `home.commit` and `home.digest` differ, and `home.url` is unchanged.
@@ -1695,7 +1746,8 @@ export async function foundationSteps(root: string, config: Config, pkgRoot?: st
 // defaults.ts — proposed globs, from what exists on disk; Plans 4–6 own them and may correct them
 export async function proposePlatformConfig(root: string, p: Platform, level: Level): Promise<PlatformConfig>;
 // wire/product-facts.ts
-export const PRODUCT_FACTS_MARKER = 'izzy-ds-product';
+export const PRODUCT_FACTS_MARKER = 'izzy-ds-product';   // = Task 2's REGENERATED_KIT_BLOCKS entry { path: 'PRODUCT.md', marker: 'izzy-ds-product' };
+                                                         // productFactsBlock(config) goes into kitBlocks (round 8, R7-8)
 export function localeDirection(tag: string): 'ltr' | 'rtl';
 export function productFactsBlock(config: Config): string;
 // wire/wire.ts
@@ -1797,7 +1849,7 @@ izzy-ds settings, generated from `.izzy-ds/config.json` (change them there):
     - `--yes` skips the prompt;
     - without a terminal and without `--yes`, it exits 2 with `izzy-ds init would replace edited text in <path>; review the diff and re-run with --yes`.
     The planning run prints the re-rendered diff of the marked steps (`renderPlanDiff`).
-  - A planning run prints `Plan written to .izzy-ds/plan.json (<n> steps, <m> conflicts). Show .izzy-ds/plan.diff to the developer; after approval run <cli> apply.` and returns 0. `<cli>` is `cliCommand(root, packageDir)`: before the wire plan is applied, `npx izzy-ds@<kitVersion()>`; afterwards `<packageDir>/node_modules/.bin/izzy-ds`. A missing required flag returns 2, naming the flag.
+  - A planning run calls Task 2's `recordPlan(root, plan)` right after `writePlan` (round 8: `apply` refuses a plan this user didn't make), then prints `Plan written to .izzy-ds/plan.json (<n> steps, <m> conflicts). Show .izzy-ds/plan.diff to the developer; after approval run <cli> apply.` and returns 0. Its draft's `kitBlocks` holds every regenerated kit block it writes: `agentsBlock(pkgRoot)`, `@AGENTS.md`, `gitignoreBlock()`, `productFactsBlock(config)` and the CODEOWNERS block (Task 7's line rule). `<cli>` is `cliCommand(root, packageDir)`: before the wire plan is applied, `npx izzy-ds@<kitVersion()>`; afterwards `<packageDir>/node_modules/.bin/izzy-ds`. A missing required flag returns 2, naming the flag.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2082,7 +2134,8 @@ export interface ConfirmDeps {   // modelled on Task 17's TrustDeps
   - `impeccable stays installed; it was installed with <command>`
 - **Confirmation** (Task 2's accepted residual). For files outside every protected set, a planted journal can still make `remove` delete content the kit never added; a planted manifest can't, since its keys count only inside `KIT_CREATE_GLOBS`. The plan diff is the only place such a deletion shows. So:
   - `izzy-ds remove` prints the plan diff in full after writing the plan, every removed line included. The diff shown is re-rendered with `renderPlanDiff(root, plan)` from the finalised plan, never read from `plan.diff` on disk.
-  - Applying a `remove` plan needs explicit confirmation, decided by Task 2's `planConfirmation` and asked through `ConfirmDeps`. On a terminal (`isTTY`: stdin and stdout both TTYs), `izzy-ds apply` prints the re-rendered diff and calls `confirm('Type remove to apply this plan: ')`; the answer `remove` applies, any other answer returns 1 and writes nothing.
+  - The planning run calls Task 2's `recordPlan(root, plan)` after `writePlan`; `apply` refuses a plan.json this user didn't make, or one swapped after the prompt (Task 3 step 1, round 8).
+  - Applying a `remove` plan needs explicit confirmation, decided by Task 2's `applyConfirmation` (planConfirmation with the mark re-derived from the disk) and asked through `ConfirmDeps`. On a terminal (`isTTY`: stdin and stdout both TTYs), `izzy-ds apply` prints the re-rendered diff and calls `confirm('Type remove to apply this plan: ')`; the answer `remove` applies, any other answer returns 1 and writes nothing.
   - `--yes` skips the prompt, on a terminal too.
   - Without a terminal and without `--yes`, it refuses with exit 2: `a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading the plan diff`.
   - Other commands' plans are unchanged, except an `update` plan with steps marked `needs-confirmation` (Task 14), which uses the same seam.

@@ -295,9 +295,12 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
   const generatedGlobs = [...GENERATED, ...Object.values(config?.platforms ?? {}).flatMap((pc) => pc?.generated ?? [])];
   const kitMatchers = KIT_CREATE_GLOBS.map((g) => kitCreateMatcher(g, config?.packageDir ?? '.'));
   const isKitCreatePath = (p: string): boolean => kitMatchers.some((re) => re.test(p));
-  const shielded = (p: string): boolean =>
-    isProtectedProjectPath(p) ||
-    linkedNames([p], links).some((n) => (isAgentConfigPath(n) && !inKitSkillDir(n)) || (protectedKind(n) !== null && !isKitCreatePath(n)));
+  // A name is shielded when it is a protected file that isn't one of the kit's own creates; a path is shielded when it,
+  // or any name it has through a link, is (round 8, R7-2: `AGENTS.md -> .izzy-ds/android/AGENTS.md` makes the target an
+  // agent file, not kit).
+  const shieldedName = (n: string): boolean =>
+    !isKitCreatePath(n) && (isProtectedProjectPath(n) || (isAgentConfigPath(n) && !inKitSkillDir(n)) || protectedKind(n) !== null);
+  const shielded = (p: string): boolean => linkedNames([p], links).some(shieldedName);
   const own: Ownership = {
     role,
     packageDir: config?.packageDir ?? '.',
@@ -306,7 +309,7 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
       if (isStatePath(p)) return 'state';
       if (roleFiles.has(fold(p))) return roleClass;
       if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
-      if (isKitCreatePath(p)) return 'kit';
+      if (isKitCreatePath(p) && !shielded(p)) return 'kit';
       if (Object.hasOwn(manifest.files, manifestKey) && isKitCreatePath(manifestKey) && !shielded(p) && !shielded(manifestKey)) return 'kit';
       return 'project';
     },
@@ -410,10 +413,36 @@ async function symlinkOnPath(root: string, p: string): Promise<boolean> {
   return false;
 }
 
+// The documented agent-folder links (round 8, R7-1): `.claude`, `.agents` or `.cursor` at the root, strictly above the
+// skill folder (`.claude -> tools/claude`).
+const AGENT_FOLDER_LINKS = new Set(['.claude', '.agents', '.cursor']);
+
+/**
+ * True when no directory on `p`'s path is a symlink, except a documented agent-folder link as its first segment (round
+ * 8, R7-1). Only then is `p` kit by its spelled name: with `.izzy-ds/android -> ../src` or `.claude/skills/izzy-ds/x ->
+ * ../../../src`, a manifest key spelled through the link would make a team file kit. The leaf isn't looked at: a
+ * symlinked target is finalizePlan's conflict, and writeFileSafe and removeFileSafe refuse it.
+ */
+export async function kitPathTrusted(root: string, p: string): Promise<boolean> {
+  let dir = await resolveInside(root, '.');
+  const segments = p.split('/').slice(0, -1);
+  for (const [i, segment] of segments.entries()) {
+    dir = path.join(dir, segment);
+    try {
+      if ((await lstat(dir)).isSymbolicLink() && !(i === 0 && AGENT_FOLDER_LINKS.has(fold(segment)))) return false;
+    } catch (e) {
+      if (isMissing(e)) return true;
+      throw e;
+    }
+  }
+  return true;
+}
+
 // The step's real path must permit it as well as its spelled path, so a symlinked directory can't reach .git,
 // node_modules or any other class the spelling hides. The class comes from the real path; journal and manifest
 // entries are still matched by the spelled path, the one init wrote through. A real path that is the spelled one on a
 // folding volume (an NFD-stored folder, another letter case) with no symlink on the way is the same file: no re-check.
+// A manifest entry is matched by the spelled path only when kitPathTrusted holds for it (round 8, R7-1).
 async function assertRealPathAllowed(
   root: string,
   command: LifecycleCommand,
@@ -435,7 +464,8 @@ async function assertRealPathAllowed(
     throw new OwnershipError(CONFIG_PATH, command, rule, `${command} may not set-platform-config ${escapeControls(CONFIG_PATH)}: ${escapeControls(why)}, a ${cls} path (rule ${rule})`);
   }
   try {
-    checkStep(command, { ...step, path: real }, own, journal, spelled, current);
+    const manifestKey = (await kitPathTrusted(root, spelled)) ? spelled : real;
+    checkStep(command, { ...step, path: real }, own, journal, spelled, current, manifestKey);
   } catch (e) {
     if (!(e instanceof OwnershipError)) throw e;
     throw new OwnershipError(spelled, command, e.rule, `${e.message}; ${escapeControls(why)}`);
@@ -1075,7 +1105,21 @@ export const PROTECTED_KIT_BLOCKS: readonly { path: string; marker: string }[] =
   { path: 'AGENTS.md', marker: 'izzy-ds' },
   { path: 'CLAUDE.md', marker: 'izzy-ds-agents' },
 ];
-const isProtectedKitBlock = (p: string, marker: string): boolean => PROTECTED_KIT_BLOCKS.some((b) => b.path === p && b.marker === marker);
+/** True for one of PROTECTED_KIT_BLOCKS: the kit's own (path, marker) on a protected file, exact case. */
+export const isProtectedKitBlock = (p: string, marker: string): boolean => PROTECTED_KIT_BLOCKS.some((b) => b.path === p && b.marker === marker);
+
+/**
+ * The kit blocks a planner regenerates (round 8, R7-8): PROTECTED_KIT_BLOCKS, plus Task 4's `.gitignore` block
+ * (STATE_IGNORE_MARKER 'izzy-ds-state') and Task 12's PRODUCT.md product facts (PRODUCT_FACTS_MARKER 'izzy-ds-product'),
+ * whose text is fixed or derived from config. init, adopt, sync and update replace one of these without asking only
+ * while it holds that text (PlanDraft.kitBlocks); anything else needs confirmation.
+ */
+export const REGENERATED_KIT_BLOCKS: readonly { path: string; marker: string }[] = [
+  ...PROTECTED_KIT_BLOCKS,
+  { path: '.gitignore', marker: 'izzy-ds-state' },
+  { path: 'PRODUCT.md', marker: 'izzy-ds-product' },
+];
+export const isRegeneratedKitBlock = (p: string, marker: string): boolean => REGENERATED_KIT_BLOCKS.some((b) => b.path === p && b.marker === marker);
 
 /** The protected kind of `p`, by name or through AgentLinks ('agent' first), or null. finalizePlan uses it for blocks. */
 export function protectedKindVia(p: string, links: AgentLinks): ProtectedKind | null {
@@ -1120,7 +1164,15 @@ function protectedRefusal(
 
 // assertAllowed for `step`, whose path may be the real path of `spelled`: the class comes from step.path, journal
 // and manifest entries are matched by `spelled`. `current` is the content a remove delete of a hook host deletes.
-function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, journal: Journal, spelled: string, current: string | undefined): void {
+function checkStep(
+  command: LifecycleCommand,
+  step: ApplyStep,
+  own: Ownership,
+  journal: Journal,
+  spelled: string,
+  current: string | undefined,
+  manifestKey: string = spelled,
+): void {
   const setup = command === 'init' || command === 'adopt';
   if (step.kind === 'run') {
     if (command === 'migrate') {
@@ -1143,7 +1195,7 @@ function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, j
   if (step.kind === 'create' && step.owner === 'kit' && !isKitAuthoredPath(step.path)) {
     refuse(command, step, 'repo-path', "a kit file needs a kit-authored path (ASCII letters, digits, '.', '_', '-', '[' and ']', no segment ending in '.')");
   }
-  const cls = own.classify(step.path, spelled);
+  const cls = own.classify(step.path, manifestKey);
   if (cls === 'state') refuse(command, step, 'state', 'izzy-ds state files are never plan steps');
   if (cls === 'build-only') refuse(command, step, 'build-only', 'only izzy-ds build writes this file');
   const ctx = CONTEXT.get(own) ?? NO_CONTEXT;

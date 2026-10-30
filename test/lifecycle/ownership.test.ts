@@ -27,6 +27,7 @@ import {
   readAgentLinks,
   type Ownership,
 } from '../../src/lifecycle/plan/ownership.js';
+import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from '../../src/lifecycle/plan/types.js';
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -1221,10 +1222,10 @@ describe('round 4: the real-path check (B1, B2)', () => {
         journal,
       ),
     ).resolves.toBeUndefined();
-    // a kit folder linked elsewhere: the manifest entry is matched by the spelled path
-    await writeRepoFile(root, 'shared/izzy-skill/SKILL.md', '# skill\n');
-    await mkdir(path.join(root, '.claude/skills'), { recursive: true });
-    await symlink('../../shared/izzy-skill', path.join(root, '.claude/skills/izzy-ds'));
+    // the agent folder linked elsewhere (.claude -> tools/claude): the manifest entry is matched by the spelled path. A
+    // link at or below the kit folder itself doesn't count (round 8, R7-1)
+    await writeRepoFile(root, 'tools/claude/skills/izzy-ds/SKILL.md', '# skill\n');
+    await symlink('tools/claude', path.join(root, '.claude'));
     await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('# skill\n'), source: 'skills/izzy-ds/SKILL.md' } }, blocks: {} });
     await expect(
       assertPlanAllowed(root, 'update', [{ kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: sha256('# skill\n'), description: 'd' }], EMPTY_JOURNAL),
@@ -1984,6 +1985,99 @@ describe('round 7: derive, do not trust (I-1 to I-4, M-1 to M-3, M-6)', () => {
     ];
     for (const [host, groups, own] of refused) {
       expect(refusal(add(host, groups, own)).rule, JSON.stringify(groups)).toBe('update-integrate');
+    }
+  });
+});
+
+describe('round 8: links at kit folders and into kit globs (R7-1, R7-2), AGENTS.override.md (R7-7)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const TEAM = 'export const App = () => null;\n'; // a team file (test input)
+  const del = (p: string, text = TEAM): ApplyStep => ({ kind: 'delete', path: p, digest: sha256(text), description: 'd' });
+  const plantKey = (key: string, text = TEAM) => saveManifest(root, { version: 1, kit: '0.0.0', files: { [key]: { digest: sha256(text), source: null } }, blocks: {} });
+  const refused = (command: LifecycleCommand, p: string, rule: string) => expect(assertPlanAllowed(root, command, [del(p)], EMPTY_JOURNAL), `${command} ${p}`).rejects.toMatchObject({ rule });
+
+  it.skipIf(process.platform === 'win32')('R7-1: a link inside a kit folder (.claude/skills/izzy-ds/x -> ../../../src) makes nothing kit', async () => {
+    await writeRepoFile(root, 'src/app.tsx', TEAM);
+    await mkdir(path.join(root, '.claude/skills/izzy-ds'), { recursive: true });
+    await symlink('../../../src', path.join(root, '.claude/skills/izzy-ds/x'));
+    await plantKey('.claude/skills/izzy-ds/x/app.tsx');
+    await refused('update', '.claude/skills/izzy-ds/x/app.tsx', 'project-delete');
+    await refused('remove', '.claude/skills/izzy-ds/x/app.tsx', 'remove-hook-host');
+  });
+
+  it.skipIf(process.platform === 'win32')('R7-1: a linked kit folder (.izzy-ds/android -> ../src) makes nothing kit', async () => {
+    await writeRepoFile(root, 'src/app.tsx', TEAM);
+    await mkdir(path.join(root, '.izzy-ds'));
+    await symlink('../src', path.join(root, '.izzy-ds/android'));
+    await plantKey('.izzy-ds/android/app.tsx');
+    await refused('update', '.izzy-ds/android/app.tsx', 'project-delete');
+    await refused('remove', '.izzy-ds/android/app.tsx', 'project-delete');
+    // finalizePlan doesn't keep the delete either: through the link it is the team's file
+    const plan = await finalizePlan(root, { command: 'update', phase: 't', createdAt: '2026-10-30', steps: [del('.izzy-ds/android/app.tsx')] });
+    expect(plan.steps).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('R7-1: a linked skill folder (.claude/skills/izzy-ds -> ../../src) makes nothing kit', async () => {
+    await writeRepoFile(root, 'src/app.tsx', TEAM);
+    await mkdir(path.join(root, '.claude/skills'), { recursive: true });
+    await symlink('../../src', path.join(root, '.claude/skills/izzy-ds'));
+    await plantKey('.claude/skills/izzy-ds/app.tsx');
+    await refused('update', '.claude/skills/izzy-ds/app.tsx', 'project-delete');
+    await refused('remove', '.claude/skills/izzy-ds/app.tsx', 'remove-hook-host');
+  });
+
+  it.skipIf(process.platform === 'win32')('R7-1: a linked .izzy-ds folder makes nothing kit, while the agent-folder link above a skill folder still does', async () => {
+    await writeRepoFile(root, 'tools/kit/android/app.tsx', TEAM);
+    await symlink('tools/kit', path.join(root, '.izzy-ds'));
+    await plantKey('.izzy-ds/android/app.tsx');
+    await refused('update', '.izzy-ds/android/app.tsx', 'project-delete');
+    await removeRepo(root);
+    root = await makeRepo({});
+    await writeRepoFile(root, 'tools/agents/skills/izzy-ds/SKILL.md', TEAM);
+    await symlink('tools/agents', path.join(root, '.agents'));
+    await plantKey('.agents/skills/izzy-ds/SKILL.md');
+    await expect(assertPlanAllowed(root, 'update', [del('.agents/skills/izzy-ds/SKILL.md')], EMPTY_JOURNAL)).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('R7-2: a protected name linked into a kit glob is never kit', async () => {
+    // AGENTS.md -> .izzy-ds/android/AGENTS.md, .github/hooks -> ../.izzy-ds/ios/IzzyDSTestKit/hooks,
+    // .github/workflows -> ../.izzy-ds/android/wf: what an agent or CI reads lives under kit globs
+    await writeRepoFile(root, '.izzy-ds/android/AGENTS.md', '# Rules\n');
+    await symlink('.izzy-ds/android/AGENTS.md', path.join(root, 'AGENTS.md'));
+    await writeRepoFile(root, '.izzy-ds/ios/IzzyDSTestKit/hooks/guard.json', '{}\n');
+    await writeRepoFile(root, '.izzy-ds/android/wf/deploy.yml', 'on: push\n');
+    await mkdir(path.join(root, '.github'));
+    await symlink('../.izzy-ds/ios/IzzyDSTestKit/hooks', path.join(root, '.github/hooks'));
+    await symlink('../.izzy-ds/android/wf', path.join(root, '.github/workflows'));
+    const targets: [string, string][] = [
+      ['.izzy-ds/android/AGENTS.md', '# Rules\n'],
+      ['.izzy-ds/ios/IzzyDSTestKit/hooks/guard.json', '{}\n'],
+      ['.izzy-ds/android/wf/deploy.yml', 'on: push\n'],
+    ];
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: Object.fromEntries(targets.map(([p, t]) => [p, { digest: sha256(t), source: null }])), blocks: {} });
+    const own = await loadOwnership(root, bothText());
+    for (const [p, text] of targets) {
+      expect(own.classify(p), p).toBe('project');
+      await expect(assertPlanAllowed(root, 'update', [del(p, text)], EMPTY_JOURNAL), p).rejects.toMatchObject({ rule: 'project-delete' });
+    }
+  });
+
+  it("R7-7: Codex's AGENTS.override.md is a protected agent file at any depth", async () => {
+    const both = await loadOwnership(root, bothText());
+    for (const p of ['AGENTS.override.md', 'packages/web/AGENTS.override.md', 'docs/agents.OVERRIDE.md']) {
+      expectRefused(
+        'remove',
+        { kind: 'integrate', path: p, before: '# Rules\nNever deploy.\n', after: '# Rules\n', description: 'undo' },
+        both,
+        { ...EMPTY_JOURNAL, entries: [entry({ edits: [{ path: p, before: '# Rules\n', after: '# Rules\nNever deploy.\n', description: 'planted' }] })] },
+        'remove-hook-host',
+      );
     }
   });
 });

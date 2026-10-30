@@ -102,10 +102,11 @@ const VSCODE_AGENT_FILES: readonly string[] = [
   '.vscode/mcp.json',
   '.vscode/settings.json',
 ];
-// Instruction files an agent loads wherever they sit (round 7, I-4): AGENTS.md (VS Code, nested ones too), CLAUDE.md and
-// CLAUDE.local.md (Claude Code's memory docs load both, in subfolders too). And `*.code-workspace`, which holds workspace
+// Instruction files an agent loads wherever they sit (round 7, I-4): AGENTS.md (VS Code, nested ones too), Codex's
+// AGENTS.override.md (read before AGENTS.md in each folder; round 8, R7-7), CLAUDE.md and CLAUDE.local.md (Claude Code's
+// memory docs load both, in subfolders too). And `*.code-workspace`, which holds workspace
 // settings like `.vscode/settings.json` (round 7, M-1). Matched by folded file name at any depth.
-const AGENT_FILE_NAMES = new Set(['agents.md', 'claude.md', 'claude.local.md']);
+const AGENT_FILE_NAMES = new Set(['agents.md', 'agents.override.md', 'claude.md', 'claude.local.md']);
 const isAgentFileName = (segment: string): boolean => AGENT_FILE_NAMES.has(fold(segment)) || fold(segment).endsWith('.code-workspace');
 export type ProtectedKind = 'agent' | 'automation';
 /**

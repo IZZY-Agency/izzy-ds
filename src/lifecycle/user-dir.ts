@@ -28,3 +28,12 @@ export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Pla
   const dir = userStateDir(env, platform);
   return (platform ?? process.platform) === 'win32' ? path.win32.join(dir, 'pending.json') : path.posix.join(dir, 'pending.json');
 }
+
+/**
+ * The per-user record of the plans izzy-ds made on this machine (Task 2, round 8), beside `pending.json`: keyed by the
+ * repo's real path, it holds the digests of the plans this user's planning runs wrote. `applyPlan` applies only those.
+ */
+export function planRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string {
+  const dir = userStateDir(env, platform);
+  return (platform ?? process.platform) === 'win32' ? path.win32.join(dir, 'plans.json') : path.posix.join(dir, 'plans.json');
+}
