@@ -1056,21 +1056,24 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     expect(await cacheFiles(root)).toEqual(committed); // nothing written
   });
 
-  it('only staged, under a nested .izzy-ds/cache/, or spelled in another letter case → ignored the same way', async () => {
-    for (const where of ['staged', 'nested', 'case'] as const) {
-      const root = await repo();
-      initRepo(root);
-      await go(root, {}, { deps: { adapters: [webStub()] } });
-      const blob = git(root, 'hash-object', '-w', '.izzy-ds/config.json').trim();
-      if (where === 'staged') git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`);
-      // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
-      if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
-      if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
-      const web = failingRoute();
-      const r = await go(root, {}, { deps: { adapters: [web] } });
-      expect(renderedCalls(web), where).toEqual([{ all: true }]);
-      expect(byUnit(r, 'core:cache')?.outcome, where).toBe('not-run');
-    }
+  // One git repo per test: the three in one test outgrew the default timeout under load.
+  it.each([
+    { where: 'staged', files: 'only staged' },
+    { where: 'nested', files: 'under a nested .izzy-ds/cache/' },
+    { where: 'case', files: 'spelled in another letter case' },
+  ] as const)('cache files $files → ignored the same way', async ({ where }) => {
+    const root = await repo();
+    initRepo(root);
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    const blob = git(root, 'hash-object', '-w', '.izzy-ds/config.json').trim();
+    if (where === 'staged') git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`);
+    // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
+    if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
+    if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
+    const web = failingRoute();
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(byUnit(r, 'core:cache')?.outcome).toBe('not-run');
   });
 
   it('a git work tree with nothing tracked under .izzy-ds/cache/, or a root outside git → the cache is used; no core:cache unit', async () => {
