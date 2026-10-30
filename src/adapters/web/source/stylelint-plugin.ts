@@ -16,7 +16,7 @@ import {
   type PreprocessorNode,
   type StyleFacts,
 } from './preprocessor.js';
-import { RULES } from './stylelint-rules.js';
+import { RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import { checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type ValueScope, type Violation } from './value-check.js';
 
 export { pluginPath, RULES } from './stylelint-rules.js';
@@ -151,6 +151,14 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
       }
       if (!registry) {
         result.warn(`${ruleName}: set the "registry" or "registryPath" option`, { stylelintType: 'invalidOption' } as never);
+        return;
+      }
+      // a <style> block in a language izzy-ds can't check (the kit's postcss-html syntax leaves it an empty, marked
+      // root): said once, by the use rule; izzy-ds check puts the file in failed before it lints
+      if ((root.raws as Record<string, unknown>)[UNSUPPORTED_BLOCK] === true) {
+        const lang = (root.source as { lang?: string } | undefined)?.lang ?? 'unknown';
+        // an empty block has nothing to check
+        if (ruleName === RULES.use && (root.source?.input.css ?? '').trim() !== '') report({ result, ruleName, message: messages.rejected(unsupportedBlockMessage(lang)), node: root as never });
         return;
       }
       const facts = fileFacts(root, options, extraFeeds);

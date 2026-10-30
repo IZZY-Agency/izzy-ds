@@ -3,21 +3,23 @@
 // used in one passes only when every definition the run has seen is registry-clean.
 import path from 'node:path';
 import postcss, { type Document, type Root } from 'postcss';
-import { importFromProject } from '../tools.js';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { addStyleFacts, constrainedRefs, emptyFacts, type StyleFacts } from './preprocessor.js';
-import { SYNTAX_PACKAGES, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
+import { loadSyntaxOf, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites, type StyleSite } from './templates/index.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
 }
 
-/** The syntax module stylelint parses `kind` with: postcss for CSS, else the project's package (ToolMissingError when absent). */
+/**
+ * The syntax stylelint parses `kind` with: postcss for CSS, else the project's package, loaded by the kit
+ * (ToolMissingError when absent). Markup gets the kit's postcss-html syntax, which never loads a syntax itself and
+ * leaves a `<style>` block in a language izzy-ds can't check an empty, marked root (stylelint-config.ts).
+ */
 export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promise<StyleSyntax> {
   if (kind === 'css') return postcss;
-  const mod = await importFromProject<{ default?: StyleSyntax } & Partial<StyleSyntax>>(p.dir, SYNTAX_PACKAGES[kind]);
-  return (mod.default ?? mod) as StyleSyntax;
+  return loadSyntaxOf(p.dir, kind);
 }
 
 export type StyleScope = StyleFacts;
@@ -25,7 +27,8 @@ export type StyleScope = StyleFacts;
 /**
  * Across `files`: feeds (var() and preprocessor variable references, fallbacks and interpolations included, in
  * constrained properties), every SCSS `$x` / Less `@x` definition, and every SCSS function. It reads stylesheets,
- * `<style>` blocks and static style attributes (postcss-html), and template and JSX style and class sites. A file that
+ * `<style>` blocks and static style attributes (the kit's postcss-html syntax: a block in a language izzy-ds can't check
+ * adds nothing, and the stylelint run reports its file), and template and JSX style and class sites. A file that
  * can't be parsed adds nothing; the tool runs report it.
  */
 export async function collectScope(

@@ -10,6 +10,14 @@ export const RULES = {
   variable: 'izzy-ds/no-raw-preprocessor-variable',
 } as const;
 
+/**
+ * The raws key (set to true) the kit's postcss-html syntax marks a `<style>` block's root with when the block is in a
+ * language izzy-ds can't check; postcss-html records the block's lang in `root.source.lang`. Such a root is empty: its
+ * text never reaches a parser.
+ */
+export const UNSUPPORTED_BLOCK = 'izzyDsUnsupportedLang';
+export const unsupportedBlockMessage = (lang: string) => `unsupported <style lang="${lang}">; izzy-ds can't check it`;
+
 /** The built plugin file stylelint loads with import() (it can't load src/*.ts). */
 export function pluginPath(): string {
   return path.join(packageRoot(), 'dist/web/stylelint-plugin.js');

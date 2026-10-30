@@ -11,7 +11,7 @@ import { isRepoPath } from '../../../src/core/safe-fs.js';
 import { ALLOWED, STRICT_VALUE_PROPERTIES } from '../../../src/adapters/web/source/constrained.js';
 import { editorRoot } from '../../../src/adapters/web/source/editor-root.js';
 import { collectFeeds, collectScope } from '../../../src/adapters/web/source/feeds.js';
-import { kitStylelintConfig } from '../../../src/adapters/web/source/stylelint-config.js';
+import { kitStylelintConfig, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
@@ -558,10 +558,13 @@ describe('collectFeeds in markup and scripts', () => {
 
 describe('kitStylelintConfig', () => {
   const registry: Registry = { version: 1, prefix: 'fx', tokens: [], generated: { web: [], ios: [], android: [] } }; // test input
+  // test inputs: stand-ins for the syntax objects the kit loads (loadSyntaxes)
+  const htmlSyntax: KitSyntax = { parse: () => { throw new Error('test input'); } };
+  const scssSyntax: KitSyntax = { parse: () => { throw new Error('test input'); } };
   const input = {
     strictValuePlugin: '/abs/strict.js',
     izzyPlugin: '/abs/izzy.js',
-    syntaxes: { html: '/abs/html.js', scss: '/abs/scss.js', less: null },
+    syntaxes: { html: htmlSyntax, scss: scssSyntax, less: null },
     registry,
     tailwind: { '--color-x': 'color.x' },
     feeds: ['--gap'],
@@ -611,8 +614,8 @@ describe('kitStylelintConfig', () => {
   it('maps markup to postcss-html, .scss to postcss-scss and .less to postcss-less, when installed', () => {
     const overrides = kitStylelintConfig(input).overrides!;
     const syntaxFor = (file: string) => overrides.find((o) => [o.files].flat().some((g) => path.posix.matchesGlob(file, g)))?.customSyntax;
-    for (const f of ['src/a/Page.astro', 'src/Card.vue', 'src/Item.svelte', 'index.html']) expect(syntaxFor(f)).toBe('/abs/html.js');
-    expect(syntaxFor('src/b.scss')).toBe('/abs/scss.js');
+    for (const f of ['src/a/Page.astro', 'src/Card.vue', 'src/Item.svelte', 'index.html']) expect(syntaxFor(f)).toBe(htmlSyntax);
+    expect(syntaxFor('src/b.scss')).toBe(scssSyntax);
     expect(syntaxFor('src/c.less')).toBeUndefined();
   });
 });

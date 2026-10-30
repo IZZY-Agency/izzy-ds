@@ -11,10 +11,10 @@ import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { loadSyntax } from './feeds.js';
-import { compileEntries, markupStyleBlocks, type CompiledEntry } from './preprocessor-compile.js';
+import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
 import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
-import { compiledStylelintConfig, kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
+import { compiledStylelintConfig, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 
@@ -181,19 +181,11 @@ function styleComments(parsed: Root | Document, starts: readonly number[]): Mark
   return out;
 }
 
-// postcss-html 2.0.0 (lib/syntax/build-syntax-resolver.js) parses a block in a lang other than css (or `postcss`) only
-// with that syntax installed, and skips one it has no syntax for without a word. An external block has nothing inline.
-function unsupportedStyles(text: string, syntaxes: Syntaxes, astro: boolean): string[] {
-  const supported = (lang: string) =>
-    lang === 'css' || lang === 'postcss' || (lang === 'scss' && syntaxes.scss !== null) || (lang === 'less' && syntaxes.less !== null);
-  const langs = markupStyleBlocks(text, astro).filter((b) => !b.external).map((b) => b.lang);
-  return [...new Set(langs.filter((l) => !supported(l)))].map((l) => `unsupported <style lang="${l}">; izzy-ds can't check it`);
-}
-
 /** Lints each file with the project's stylelint and the kit config; a file stylelint can't parse ends in `failed`. */
 export async function runStylelint(p: WebProject, files: string[], opts: StylelintRunOptions): Promise<ToolRun> {
   const linter = (await importFromProject<{ default: typeof stylelint }>(p.dir, 'stylelint')).default;
-  const syntaxes = projectSyntaxes(p.dir);
+  // the kit's own syntax instances: stylelint never loads a syntax by name (PR #13 row 2)
+  const syntaxes = await loadSyntaxes(p.dir);
   const config = kitStylelintConfig({
     strictValuePlugin: resolveFromProject(p.dir, 'stylelint-declaration-strict-value'),
     izzyPlugin: pluginPath(),
@@ -236,12 +228,21 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     let result: stylelint.LintResult | undefined;
     try {
       text = await readTextSafe(p.root, file);
-      const unsupported = kind === 'html' ? unsupportedStyles(text, syntaxes, path.posix.extname(file) === '.astro') : [];
+      code = neutralisePostcssMarkers(text);
+      // the <style> blocks the kit's postcss-html syntax (the one stylelint lints with) leaves unchecked; a block that
+      // can't be parsed is stylelint's to report
+      let unsupported: string[] = [];
+      if (kind === 'html') {
+        try {
+          unsupported = unsupportedBlocks(syntaxes.html!.parse(code, { from: abs }));
+        } catch {
+          // reported by the lint below
+        }
+      }
       if (unsupported.length > 0) {
         fail(unsupported.join('\n'));
         continue;
       }
-      code = neutralisePostcssMarkers(text);
       const out = await linter.lint({
         code,
         codeFilename: abs,

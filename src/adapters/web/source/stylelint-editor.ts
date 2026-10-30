@@ -7,7 +7,7 @@ import { loadRegistry, REGISTRY_PATH, type Registry } from '../../../core/regist
 import { readTailwindMap } from '../tokens/output.js';
 import { resolveFromProject } from '../tools.js';
 import { editorRoot } from './editor-root.js';
-import { kitStylelintConfig, projectSyntaxes, resolveOptional } from './stylelint-config.js';
+import { kitStylelintConfig, loadSyntaxes, resolveOptional } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 
 // In a project, a missing registry is an error to fix: run the build.
@@ -24,6 +24,7 @@ async function registryAt(registryRoot: string): Promise<Registry> {
 // the config holds what needs no project data, and says so once on stderr: the built-in rules, plus strict-value where
 // its plugin resolves; no registry rules. Preprocessor variables are judged by the open file's own definitions only, and
 // one it doesn't define is unknown, never reported: only izzy-ds check, with the run's definitions, reports those.
+// Markup parses with the kit's postcss-html syntax, as in izzy-ds check: it never loads a syntax the kit didn't hand it.
 const { root, config, found } = await editorRoot(process.cwd());
 const dir = path.resolve(root, config.packageDir);
 const strictValue = 'stylelint-declaration-strict-value';
@@ -32,7 +33,7 @@ if (!found) process.stderr.write(`izzy-ds: no ${CONFIG_PATH} at or above ${root}
 export default kitStylelintConfig({
   strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
   izzyPlugin: pluginPath(),
-  syntaxes: projectSyntaxes(dir),
+  syntaxes: await loadSyntaxes(dir),
   registry: found ? await registryAt(path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await readTailwindMap(root, config),
   feeds: [],
