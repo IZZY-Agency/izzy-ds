@@ -3,9 +3,12 @@
 // the project's own package.json (Node's self-reference), and only one izzy-ds may read: its package.json is checked
 // before anything opens it (its real path in an allowed root; a regular file of at most 1 MiB), then read through
 // readTextSafe (contained, no-follow, non-blocking). The package found is the one the version comes from and the one
-// tools.ts loads from.
+// tools.ts loads from. Trust boundary (PR #13 re-review): node_modules as the package manager installed it is trusted,
+// as the project's own build trusts it; a tool package with files committed to git is not (a pull request could plant
+// one), so a tool lookup refuses it before anything reads or loads it.
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { GitError, trackedUnderSync } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -18,12 +21,14 @@ export const MANIFEST_MAX_BYTES = 1024 * 1024;
 
 /**
  * A bound on a package lookup: it never walks above `root`, and reads a package.json only when `allowed` lets it
- * (asked before the file is opened) and the file's real path lies in one of `readRoots` (default: `root`).
+ * (asked before the file is opened) and the file's real path lies in one of `readRoots` (default: `root`). With
+ * `trackedIn` (a tool lookup), a package with files git tracks in that repo is refused (`PackageCommitted`).
  */
 export interface PackageBound {
   root: string;
   allowed: (file: string) => boolean;
   readRoots?: readonly string[];
+  trackedIn?: string;
 }
 
 /**
@@ -38,6 +43,16 @@ export class PackageReadRefused extends Error {
     this.name = 'PackageReadRefused';
     this.file = file;
     this.reason = reason;
+  }
+}
+
+/** A tool package with files committed to git under node_modules: planted through the repository, not installed. */
+export class PackageCommitted extends PackageReadRefused {
+  readonly package: string;
+  constructor(file: string, name: string) {
+    super(file, 'has files committed to git under node_modules');
+    this.name = 'PackageCommitted';
+    this.package = name;
   }
 }
 
@@ -83,12 +98,14 @@ export function repoOf(dir: string): string {
 }
 
 /**
- * The default bound of a lookup from `dir`: Node's walk to the filesystem root, but a package.json is read only when
- * its real path lies in the repo (`repoOf(dir)`) or in izzy-ds's own install (its own dependencies, which already run).
- * So a package above the repo, or one linked out of it, is refused, never read.
+ * The default bound of a lookup from `dir`, the one every tool lookup uses: Node's walk to the filesystem root, but a
+ * package.json is read only when its real path lies in the repo (`repoOf(dir)`) or in izzy-ds's own install (its own
+ * dependencies, which already run). So a package above the repo, or one linked out of it, is refused, never read; and
+ * so is one with files committed to git in the repo (`trackedIn`).
  */
 export function projectBound(dir: string): PackageBound {
-  const readRoots = [repoOf(dir), (kitRoot ??= packageRoot())];
+  const repo = repoOf(dir);
+  const readRoots = [repo, (kitRoot ??= packageRoot())];
   const real = readRoots.map(realOrNull).filter((r): r is string => r !== null);
   return {
     root: path.parse(path.resolve(dir)).root,
@@ -97,14 +114,53 @@ export function projectBound(dir: string): PackageBound {
       return at === null || real.some((r) => inside(r, at)); // null: not there, so nothing is read
     },
     readRoots,
+    trackedIn: repo,
   };
+}
+
+// Each package's git verdict, once per package directory and repo for the life of the process (one run of the CLI):
+// null when nothing of it is tracked, else the refusal.
+const verdicts = new Map<string, PackageReadRefused | null>();
+
+/**
+ * Throws PackageCommitted when git tracks any file of the package at `pkgDir` in `repo`. Checked at the package
+ * directory as git sees it (its parent's real path, itself unresolved, so a tracked link counts) and, when it is a link,
+ * at its target when that lies under a node_modules in the repo (a package manager store such as pnpm's .pnpm). A
+ * directory outside the repo (izzy-ds's own install) isn't repository content and isn't asked about. Outside a git work
+ * tree there is nothing to check: a documented limitation. git failing in a work tree refuses the package (fail closed).
+ */
+function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
+  const key = `${repo}\0${pkgDir}`;
+  let verdict = verdicts.get(key);
+  if (verdict === undefined) {
+    verdict = null;
+    const realRepo = realOrNull(repo);
+    const parent = realOrNull(path.dirname(pkgDir));
+    const real = realOrNull(pkgDir);
+    const rel = (abs: string) => path.relative(realRepo!, abs).split(path.sep).join('/');
+    const roots = new Set<string>();
+    if (realRepo !== null && parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(rel(path.join(parent, path.basename(pkgDir))));
+    if (realRepo !== null && real !== null && inside(realRepo, real) && rel(real).split('/').includes('node_modules')) roots.add(rel(real));
+    if (realRepo !== null && roots.size > 0) {
+      try {
+        const tracked = trackedUnderSync(realRepo, [...roots]);
+        if (tracked !== null && tracked.length > 0) verdict = new PackageCommitted(manifest, name);
+      } catch (err) {
+        if (!(err instanceof GitError)) throw err;
+        verdict = new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
+      }
+    }
+    verdicts.set(key, verdict);
+  }
+  if (verdict !== null) throw verdict;
 }
 
 /**
  * Where `name` is: `<d>/node_modules/<name>` for `d` = `dir`, then each directory above it, never above `bound.root`
  * (default `projectBound(dir)`): the first whose package.json exists. Nothing is opened: a package.json the bound
  * refuses throws PackageReadRefused, and so does one that isn't a regular file (a FIFO would block the open, a device
- * never ends) or is larger than MANIFEST_MAX_BYTES.
+ * never ends) or is larger than MANIFEST_MAX_BYTES; with `bound.trackedIn`, a package git tracks files of throws
+ * PackageCommitted.
  */
 export function locatePackage(dir: string, name: string, bound: PackageBound = projectBound(dir)): { dir: string; manifest: string } | null {
   if (!PACKAGE_NAME.test(name)) return null;
@@ -124,6 +180,7 @@ export function locatePackage(dir: string, name: string, bound: PackageBound = p
         if (st !== null) {
           if (!st.isFile()) throw new PackageReadRefused(manifest, 'is not a regular file');
           if (st.size > MANIFEST_MAX_BYTES) throw new PackageReadRefused(manifest, 'is larger than 1 MiB');
+          if (bound.trackedIn !== undefined) assertNotCommitted(pkgDir, manifest, name, bound.trackedIn);
           return { dir: pkgDir, manifest };
         }
       }

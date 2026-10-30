@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import { webOptionsSchema } from './options.js';
-import { findPackage, installedVersion, locatePackage, PackageReadRefused } from './packages.js';
+import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused } from './packages.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
 
 export { installedVersion };
@@ -34,7 +34,13 @@ const within = (dir: string, file: string) => {
   const rel = path.relative(dir, file);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
-const refusedRead = (tool: string, err: PackageReadRefused) => new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
+const refusedRead = (tool: string, err: PackageReadRefused) =>
+  err instanceof PackageCommitted
+    ? new ToolRefusedError(
+        tool,
+        `${err.package} has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index and reinstall`,
+      )
+    : new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
 const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 
 // The package directory `specifier` loads from (packages.ts `locatePackage`: node_modules only, never the project's

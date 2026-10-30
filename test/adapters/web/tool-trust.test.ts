@@ -1,0 +1,92 @@
+// izzy-ds trusts node_modules as the package manager installed it, as the project's own build does, but never a tool
+// whose files are committed to git: that is how a pull request could plant code (PR #13 re-review P1). Every package,
+// payload and repo below is a test input; a payload that runs writes its marker.
+import * as childProcess from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installedVersion } from '../../../src/adapters/web/packages.js';
+import { importFromProject, resolveFromProject, ToolRefusedError, toolPackage } from '../../../src/adapters/web/tools.js';
+
+vi.mock(import('node:child_process'), { spy: true });
+
+let dir: string;
+let marker: string;
+beforeEach(async () => {
+  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-trust-')));
+  marker = path.join(dir, 'payload-ran');
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const write = async (file: string, body: string) => {
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, body);
+};
+const git = (...args: string[]) => childProcess.execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+// A stylelint package claiming the pinned version, whose own exports is a payload.
+const plantStylelint = async (pkgDir: string) => {
+  await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './payload.mjs' }));
+  await write(path.join(pkgDir, 'payload.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport default {};\n`);
+};
+const installStylelint = async (pkgDir: string) => {
+  await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
+  await write(path.join(pkgDir, 'lib/index.mjs'), 'export const installed = true;\n');
+};
+const committed =
+  "stylelint has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index and reinstall";
+
+describe('a tool whose files are committed to git', () => {
+  it('is refused before it is loaded or version-checked, and its payload never runs', async () => {
+    git('init', '-q');
+    await plantStylelint(path.join(dir, 'node_modules/stylelint'));
+    git('add', '-f', 'node_modules/stylelint');
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toBe(committed);
+    expect(() => resolveFromProject(dir, 'stylelint')).toThrow(committed);
+    await expect(toolPackage(dir, 'stylelint')).rejects.toThrow(committed);
+    await expect(installedVersion(dir, 'stylelint')).rejects.toThrow(/committed to git/);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('is refused when the committed files sit in the package manager store a link leads to', async () => {
+    git('init', '-q');
+    const store = path.join(dir, 'node_modules/.pnpm/stylelint@17.16.0/node_modules/stylelint'); // pnpm's layout
+    await plantStylelint(store);
+    git('add', '-f', 'node_modules/.pnpm');
+    await symlink('.pnpm/stylelint@17.16.0/node_modules/stylelint', path.join(dir, 'node_modules/stylelint'), 'dir'); // untracked, as pnpm makes it
+    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(committed);
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe('a tool the package manager installed', () => {
+  it('loads from an untracked install in a git repo, with one git call per package', async () => {
+    git('init', '-q');
+    await write(path.join(dir, '.gitignore'), 'node_modules/\n');
+    git('add', '.gitignore');
+    await installStylelint(path.join(dir, 'node_modules/stylelint'));
+    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
+    const before = calls();
+    expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
+    expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(dir, 'node_modules/stylelint/lib/index.mjs'));
+    expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
+    expect(calls() - before).toBe(1);
+  });
+
+  it('loads in a directory that is no git work tree (the check is skipped there)', async () => {
+    await installStylelint(path.join(dir, 'node_modules/stylelint'));
+    expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
+    expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
+  });
+
+  it('loads beside a .git folder git says holds no repository', async () => {
+    await mkdir(path.join(dir, '.git'));
+    await installStylelint(path.join(dir, 'node_modules/stylelint'));
+    expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
+  });
+});
