@@ -4,7 +4,7 @@
 // `--no-config` also turns off DESIGN.md (verified on 4.7.0, 2026-10-28), so the second pass can't recover a
 // `design-system-*` finding. A config ignore that hides one is reported as the ignore entry itself, located in the
 // config file. Every other finding a config ignore hides is recovered by the second pass at its real source line.
-import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
@@ -18,7 +18,7 @@ export interface ImpeccableFinding {
   suppression?: { marker: string; reason?: string };
 }
 
-const TIMEOUT_MS = 120_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
 const CONFIG_FILES = ['.impeccable/config.json', '.impeccable/config.local.json'] as const;
 const KINDS = ['ignoreRules', 'ignoreFiles', 'ignoreValues'] as const;
 type Kind = (typeof KINDS)[number];
@@ -165,8 +165,12 @@ function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
     rule = r;
     if (e.kind === 'ignoreValues' && isObject(e.value) && typeof e.value.value === 'string') detail = ` ${e.value.value}`;
   }
-  const message = `impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression`;
   const reason = reasonOf(e);
+  const fix = reason !== undefined ? ''
+    : e.kind === 'ignoreValues'
+      ? '; add a reason to the entry (impeccable ignores add-value --reason), or remove it and use an izzy-ds suppression'
+      : '; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"';
+  const message = `impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression${fix}`;
   const line = lineOfEntry(e);
   return {
     antipattern: rule,
@@ -182,6 +186,34 @@ function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
   };
 }
 
+// `detector.designSystem.enabled: false` in a config file: DESIGN.md drift is hidden wholesale, and impeccable has no
+// reason form for it, so the finding carries no reason and always fails.
+async function designSystemDisabled(root: string): Promise<ImpeccableFinding[]> {
+  const out: ImpeccableFinding[] = [];
+  for (const file of CONFIG_FILES) {
+    let text: string;
+    let parsed: unknown;
+    try {
+      text = await readTextSafe(root, file);
+      parsed = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    const detector = isObject(parsed) ? parsed.detector : undefined;
+    const ds = isObject(detector) ? detector.designSystem : undefined;
+    if (!isObject(ds) || ds.enabled !== false) continue;
+    const at = /"enabled"\s*:\s*false/.exec(text.slice(Math.max(text.indexOf('"designSystem"'), 0)));
+    const line = at === null ? 0 : text.slice(0, Math.max(text.indexOf('"designSystem"'), 0) + at.index).split('\n').length;
+    const message = 'impeccable config turns off design-system checks; remove detector.designSystem.enabled: false — izzy-ds checks DESIGN.md drift on every run';
+    out.push({
+      antipattern: 'design-system-disabled', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
+      file: path.join(root, file), line, snippet: '{"enabled":false}', selector: 'detector.designSystem.enabled',
+      suppression: { marker: 'impeccable-config:designSystem' },
+    });
+  }
+  return out;
+}
+
 // ---- running ----
 
 interface Spawned {
@@ -190,29 +222,32 @@ interface Spawned {
   stderr: string;
 }
 
-// execFile (no shell) in its own process group: the npm shim spawns the native engine, so a timeout kills the group.
-function spawnDetect(bin: string, args: string[], cwd: string): Promise<Spawned> {
+// spawn with an argv array and no shell, in its own process group (execFile drops `detached`): the npm shim spawns the
+// native engine, so a timeout kills the whole group. The process is gone when this resolves.
+function spawnDetect(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<Spawned & { timedOut: boolean }> {
   return new Promise((resolve) => {
-    let timer: NodeJS.Timeout | undefined;
-    // `detached` reaches spawn (a new process group) though ExecFileOptions doesn't declare it.
-    const options = { cwd, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8', detached: true } as const;
-    const child = execFile(
-      process.execPath,
-      [bin, ...args],
-      options as ExecFileOptionsWithStringEncoding,
-      (err, stdout, stderr) => {
-        if (timer !== undefined) clearTimeout(timer);
-        const code = err === null ? 0 : typeof (err as NodeJS.ErrnoException).code === 'number' ? ((err as unknown) as { code: number }).code : 1;
-        resolve({ code, stdout, stderr: err !== null && typeof (err as NodeJS.ErrnoException).code !== 'number' ? `${stderr}\n${err.message}` : stderr });
-      },
-    );
-    timer = setTimeout(() => {
+    const child = spawn(process.execPath, [bin, ...args], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
+    const timer = setTimeout(() => {
+      timedOut = true;
       try {
         process.kill(-child.pid!, 'SIGKILL');
       } catch {
         child.kill('SIGKILL');
       }
-    }, TIMEOUT_MS);
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ timedOut, code: 1, stdout, stderr: `${stderr}\n${err.message}` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ timedOut, code: code ?? 1, stdout, stderr });
+    });
   });
 }
 
@@ -227,8 +262,9 @@ function parseFindings(stdout: string): ImpeccableFinding[] | null {
   }
 }
 
-async function pass(bin: string, p: WebProject, targets: string[], extra: string[]): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
-  const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...targets], p.root);
+async function pass(bin: string, p: WebProject, targets: string[], extra: string[], timeoutMs: number): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+  const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...targets], p.root, timeoutMs);
+  if (out.timedOut) return { raw: [], error: `impeccable timed out after ${timeoutMs / 1000} s` };
   if (out.code !== 0 && out.code !== 2) return { raw: [], error: tail(out.stderr, 20) || `impeccable exited with ${out.code}` };
   const raw = parseFindings(out.stdout);
   if (raw === null) return { raw: [], error: `impeccable printed no JSON: ${tail(out.stdout + out.stderr, 20)}` };
@@ -258,16 +294,18 @@ async function annotateInline(raw: ImpeccableFinding[], root: string): Promise<I
 }
 
 /** Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root. */
-export async function runImpeccable(p: WebProject, targets: string[]): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+export async function runImpeccable(p: WebProject, targets: string[], opts: { timeoutMs?: number } = {}): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const bin = await binOf(p.dir, 'impeccable');
   const entries = await readConfigEntries(p.root);
 
-  const first = await pass(bin, p, targets, []);
+  const first = await pass(bin, p, targets, [], timeoutMs);
   if (first.error !== undefined) return { raw: [], error: first.error };
   let raw = first.raw;
 
+  raw = [...raw, ...(await designSystemDisabled(p.root))];
   if (entries.length > 0) {
-    const second = await pass(bin, p, targets, ['--no-config']);
+    const second = await pass(bin, p, targets, ['--no-config'], timeoutMs);
     if (second.error !== undefined) return { raw: [], error: second.error };
     const seen = new Set(raw.map(key));
     const hidden: ImpeccableFinding[] = [];

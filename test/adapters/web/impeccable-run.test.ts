@@ -1,7 +1,7 @@
-import { cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import {
   promote, runImpeccable, sourceFindings, toFinding, type ImpeccableFinding,
@@ -132,7 +132,7 @@ describe('config ignores in a copy of the fixture', () => {
     const entry = found.find((x) => x.rule === 'web/impeccable/ignore-files')!;
     expect(entry).toMatchObject({
       file: '.impeccable/config.json', line: 4, symbol: 'detector.ignoreFiles[0]', snippet: '"src/*.css"',
-      message: 'impeccable config hides ignore-files src/*.css; izzy-ds reports the ignore as a suppression',
+      message: 'impeccable config hides ignore-files src/*.css; izzy-ds reports the ignore as a suppression; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"',
     });
     expect(entry.suppression).toEqual({ marker: 'impeccable-config:ignoreFiles' });
     const font = found.find((x) => x.rule === 'web/impeccable/overused-font')!;
@@ -150,6 +150,22 @@ describe('config ignores in a copy of the fixture', () => {
     for (const e of entries) expect(e.suppression).toEqual({ marker: 'impeccable-config:ignoreRules' });
   });
 
+  it.each(['config.json', 'config.local.json'])('reports detector.designSystem.enabled: false in %s', async (file) => {
+    const found = await withConfig({ designSystem: { enabled: false } }, file);
+    const f = found.find((x) => x.rule === 'web/impeccable/design-system-disabled')!;
+    expect(f).toMatchObject({
+      file: `.impeccable/${file}`, line: 4, symbol: 'detector.designSystem.enabled',
+      message: 'impeccable config turns off design-system checks; remove detector.designSystem.enabled: false — izzy-ds checks DESIGN.md drift on every run',
+    });
+    expect(f.suppression).toEqual({ marker: 'impeccable-config:designSystem' });
+    expect(Object.hasOwn(f.suppression!, 'reason')).toBe(false);
+  });
+
+  it('does not report designSystem.enabled: true', async () => {
+    const found = await withConfig({ designSystem: { enabled: true } });
+    expect(found.some((x) => x.rule === 'web/impeccable/design-system-disabled')).toBe(false);
+  });
+
   it('gives an entry without a reason a suppression without a reason', async () => {
     const found = await withConfig({ ignoreValues: [{ rule: 'design-system-color', value: '#777' }] });
     const f = found.find((x) => x.rule === 'web/impeccable/design-system-color')!;
@@ -164,4 +180,43 @@ describe('runImpeccable errors', () => {
     expect(run.error).toMatch(/missing\.css/);
     expect(run.raw).toEqual([]);
   }, 60_000);
+});
+
+describe('runImpeccable timeout', () => {
+  const dirs: string[] = [];
+  let pids: number[] = [];
+  afterEach(() => {
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+    pids = [];
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  const gone = (pid: number) => {
+    try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
+  };
+
+  it('kills the engine and its grandchild and names the timeout', async () => {
+    // Test input: a stub impeccable whose bin spawns a grandchild `sleep 300`, records both pids and sleeps.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-stub-')));
+    dirs.push(root);
+    const pkg = path.join(root, 'node_modules/impeccable');
+    mkdirSync(path.join(pkg, 'cli/bin'), { recursive: true });
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' } }));
+    writeFileSync(path.join(pkg, 'cli/bin/cli.js'), `
+const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const g = spawn('sleep', ['300'], { stdio: 'ignore' });
+writeFileSync('pids.json', JSON.stringify([process.pid, g.pid]));
+setInterval(() => {}, 1000);
+`);
+    const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')], { timeoutMs: 1500 });
+    expect(existsSync(path.join(root, 'pids.json'))).toBe(true);
+    pids = JSON.parse(readFileSync(path.join(root, 'pids.json'), 'utf8')) as number[];
+    expect(run.error).toBe('impeccable timed out after 1.5 s');
+    expect(run.raw).toEqual([]);
+    for (let i = 0; i < 40 && !pids.every(gone); i++) await new Promise((r) => setTimeout(r, 50)); // init reaps the killed processes
+    expect(pids.map(gone)).toEqual([true, true]);
+  }, 20_000);
 });
