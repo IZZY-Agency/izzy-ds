@@ -18,7 +18,7 @@ import type { GeneratedFile, Generator } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ALIASES_CSS_PATH, loadAliases, renderAliasesCss } from './aliases.js';
 import { isSidecarObject, renderFrontmatter, renderSidecar, spliceFrontmatter } from './design-md/files.js';
-import { designMdMirror } from './design-md/mirror.js';
+import { designMdMirror, MIRRORS_PATH, mirrorRecordFor, readMirrorRecord, renderMirrorRecord } from './design-md/mirror.js';
 import { projectDesignMd, type Projection } from './design-md/projection.js';
 import { buildRegistry, renderRegistry } from './registry-build.js';
 import { loadTokenSource, type TokenSource } from './resolve.js';
@@ -174,6 +174,8 @@ export function createTokensGenerator(adapters: () => readonly TokenOutputAdapte
       const registry = buildRegistry(source.set, config.prefix, aliases, generated);
       const { designMd, sidecar } = await designMdOutputs(root, source, layout);
       const mirror = designMdMirror(config);
+      // the mirror record: written with a mirror, and kept (emptied) once a record exists, so its orphans stay known
+      const record = mirror !== null || (await readMirrorRecord(root)) !== null ? renderMirrorRecord(mirrorRecordFor(config, designMd, sidecar)) : null;
 
       // Each DESIGN.md (the home's, then its mirror in a web packageDir) before its sidecar, so a sidecar is never older
       // than its DESIGN.md (impeccable compares their mtimes).
@@ -185,6 +187,7 @@ export function createTokensGenerator(adapters: () => readonly TokenOutputAdapte
         ...(mirror === null ? [] : [{ path: mirror.design, contents: designMd }]),
         { path: layout.sidecar, contents: sidecar },
         ...(mirror === null ? [] : [{ path: mirror.sidecar, contents: sidecar }]),
+        ...(record === null ? [] : [{ path: MIRRORS_PATH, contents: record }]),
       ];
     },
   };

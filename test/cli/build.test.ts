@@ -47,6 +47,21 @@ describe('izzy-ds build', () => {
     expect(second).toEqual({ code: 0, out: ['izzy-ds build: wrote 8 files, removed 1\n'], err: [] });
   });
 
+  // PR #14 Codex (P1): a mirror no longer generated is removed only when it is still the build's own bytes; an edited
+  // one is kept, and the build says so.
+  it('reports a mirror it keeps because it was edited since the build wrote it', async () => {
+    editConfig((c) => void (c.packageDir = 'app'));
+    expect((await run()).code).toBe(0);
+    fs.appendFileSync(path.join(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
+    editConfig((c) => void (c.packageDir = 'web'));
+    const second = await run();
+    expect(second.code).toBe(0);
+    expect(second.out).toEqual([
+      'izzy-ds build: wrote 11 files, removed 1\n',
+      "izzy-ds build: kept app/DESIGN.md: izzy-ds no longer generates it, but it isn't the mirror izzy-ds wrote; delete it by hand once you've kept what you need\n",
+    ]);
+  });
+
   it('exits 2 with one line naming an unknown config key', async () => {
     editConfig((c) => {
       c.lvl = 1;

@@ -81,7 +81,11 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);
 
-  it('still fails any other copy impeccable would load', async () => {
+  it('refuses to rebuild over the hand-edited mirror; once it is deleted, still fails any other copy impeccable would load', async () => {
+    // PR #14 Codex (P1): the build never writes over a file it didn't write (design-md/mirror.ts)
+    await expect(runBuild(root, await loadConfig(root))).rejects.toThrow(/^app\/(DESIGN\.md|\.impeccable\/design\.json) exists and isn't izzy-ds's mirror; /);
+    rmSync(path.join(root, 'app/DESIGN.md'));
+    rmSync(path.join(root, 'app/.impeccable/design.json'));
     await runBuild(root, await loadConfig(root));
     writeFileSync(path.join(root, 'app/src/DESIGN.md'), '# A hand-written design system: test input\n');
     const report = await check();
@@ -89,8 +93,9 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     expect(outcomes(report.results, 'core:freshness:app/DESIGN.md')).toEqual([['core:freshness:app/DESIGN.md', 'pass']]);
   }, 120_000);
 
-  it('reports the old mirror once packageDir moves (app → web) and a token changes, and never deletes it', async () => {
+  it('a packageDir move (app → web) removes the old mirror files the build still owns, and keeps and reports an edited one', async () => {
     rmSync(path.join(root, 'app/src/DESIGN.md'));
+    appendFileSync(path.join(root, 'app/DESIGN.md'), '\nThe team wrote this: test input.\n');
     const write = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
       writeFileSync(path.join(root, rel), text);
@@ -105,8 +110,10 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     writeFileSync(configFile, JSON.stringify(config, null, 2));
     const scale = path.join(root, 'tokens/foundation/scale.tokens.json');
     writeFileSync(scale, readFileSync(scale, 'utf8').replace('"3": { "$value": { "value": 13, "unit": "px" } }', '"3": { "$value": { "value": 14, "unit": "px" } }'));
-    await runBuild(root, await loadConfig(root));
+    const { removed, kept } = await runBuild(root, await loadConfig(root));
     expect(readFileSync(path.join(root, 'web/DESIGN.md'))).toEqual(readFileSync(path.join(root, 'DESIGN.md')));
+    expect([removed, kept]).toEqual([['app/.impeccable/design.json'], ['app/DESIGN.md']]);
+    expect(existsSync(path.join(root, 'app/.impeccable/design.json'))).toBe(false);
     expect(existsSync(path.join(root, 'app/DESIGN.md'))).toBe(true);
     const report = await check();
     const old = report.results.find((r) => r.unit === 'web:source:design-md:app/DESIGN.md');
