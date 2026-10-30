@@ -76,7 +76,8 @@ const ARCH: Readonly<Record<string, string>> = { arm64: 'arm64', x64: 'x64' };
 /**
  * The absolute path of impeccable's native engine for this platform, found as impeccable 4.7.0's shim finds it from the
  * impeccable package: its optional dependency `@impeccable/cli-<os>-<arch>`, resolved from the impeccable package's
- * directory, at the version impeccable pins. Unlike the shim it never honours `IMPECCABLE_BIN`, never looks in the
+ * real directory (as Node resolves from a real path: pnpm's isolated layout puts it beside that folder only), at the
+ * version impeccable pins. Unlike the shim it never honours `IMPECCABLE_BIN`, never looks in the
  * user cache and never downloads: a missing engine is a ToolMissingError. Both packages are found as every tool is
  * (packages.ts, with the project's bound: their package.json read only in the repo or izzy-ds's install), and the
  * binary must lie in its package by real path, as a tool's entry must (tools.ts): otherwise a ToolRefusedError.
@@ -103,7 +104,17 @@ export async function engineBinary(dir: string): Promise<string> {
   const version = String(impeccable.json.version);
   if (typeof pinned !== 'string') throw new ToolMissingError(name, `impeccable ${version} has no native engine for ${target}`);
   const pin = pinned.replace(/^[^\d]*/, '');
-  const engine = await find(impeccable.dir, name);
+  // From impeccable's real folder, as Node resolves a dependency from the real path of the package that needs it: in
+  // pnpm's isolated layout node_modules/impeccable links into node_modules/.pnpm, and the engine is linked only beside
+  // that real folder; an install outside the repo keeps its own beside it too. The same bound, so every package.json is
+  // still read only in the repo or izzy-ds's install.
+  let from: string;
+  try {
+    from = await realpath(impeccable.dir);
+  } catch {
+    throw missing();
+  }
+  const engine = await find(from, name);
   if (engine === null) throw missing();
   if (engine.json.version !== pin) {
     throw new ToolMissingError(name, `impeccable's native engine for ${target} is ${String(engine.json.version)}, but impeccable ${version} needs ${pin}; run npm install`);

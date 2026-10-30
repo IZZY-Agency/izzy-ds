@@ -452,6 +452,43 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
   }, 20_000);
 
+  // pnpm's isolated layout: node_modules/impeccable links into node_modules/.pnpm, and the engine, impeccable's
+  // optional dependency, is linked only beside impeccable's real folder (nothing hoisted to node_modules/@impeccable).
+  it("finds the engine beside impeccable's real folder in pnpm's isolated layout", async () => {
+    const root = gitRoot('izzy-ds-impeccable-pnpm-');
+    dirs.push(root);
+    const store = path.join(root, 'node_modules/.pnpm');
+    const imp = path.join(store, 'impeccable@0.0.0/node_modules/impeccable');
+    mkdirSync(path.join(imp, 'cli/bin'), { recursive: true });
+    writeFileSync(path.join(imp, 'package.json'), JSON.stringify({
+      name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' }, optionalDependencies: { [`@impeccable/cli-${TARGET}`]: '0.0.1' },
+    }));
+    writeFileSync(path.join(imp, 'cli/bin/cli.js'), `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'shim-ran'))}, '');`);
+    const engine = path.join(store, `@impeccable+cli-${TARGET}@0.0.1/node_modules/@impeccable/cli-${TARGET}`);
+    mkdirSync(path.join(engine, 'bin'), { recursive: true });
+    writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: `@impeccable/cli-${TARGET}`, version: '0.0.1' }));
+    writeFileSync(path.join(engine, 'bin/impeccable'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');\n`, { mode: 0o755 });
+    mkdirSync(path.join(store, 'impeccable@0.0.0/node_modules/@impeccable'), { recursive: true });
+    symlinkSync(`../../../@impeccable+cli-${TARGET}@0.0.1/node_modules/@impeccable/cli-${TARGET}`, path.join(store, `impeccable@0.0.0/node_modules/@impeccable/cli-${TARGET}`), 'dir');
+    symlinkSync('.pnpm/impeccable@0.0.0/node_modules/impeccable', path.join(root, 'node_modules/impeccable'), 'dir');
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    expect(realpathSync(await engineBinary(root))).toBe(path.join(engine, 'bin/impeccable'));
+    const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]);
+    expect(run.error).toBeUndefined();
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
+    expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
+  }, 20_000);
+
+  // node_modules/impeccable linked to an install outside the repo that izzy-ds trusts (its own: here the kit's real
+  // impeccable 4.7.0, with the engine npm hoisted beside it there): the engine is found beside that real folder.
+  it('finds the engine beside an impeccable installed outside the repo', async () => {
+    const root = gitRoot('izzy-ds-impeccable-outside-');
+    dirs.push(root);
+    mkdirSync(path.join(root, 'node_modules'));
+    symlinkSync(path.join(repoRoot, 'node_modules/impeccable'), path.join(root, 'node_modules/impeccable'), 'dir');
+    expect(realpathSync(await engineBinary(root))).toBe(realpathSync(path.join(repoRoot, `node_modules/@impeccable/cli-${TARGET}/bin/impeccable`)));
+  });
+
   it('refuses an engine package linked to committed workspace code, and its binary never runs', async () => {
     // Test input: a real git repo whose committed tools/native is a native engine, linked (untracked, as a package
     // manager links a workspace) at node_modules/@impeccable/cli-<target>.
