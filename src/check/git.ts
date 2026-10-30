@@ -175,9 +175,22 @@ function hasDotGit(root: string): boolean {
  */
 export function trackedUnderSync(root: string, paths: readonly string[]): string[] | null {
   if (paths.length === 0) return [];
+  return lsFilesSync(root, paths.map((p) => `:(literal)${p}`));
+}
+
+/**
+ * Every path git tracks under any `node_modules` directory below `root` (a `glob,icase` pathspec, so the root's own
+ * node_modules and `Node_Modules` count too), relative to `root`, or null outside a git work tree: the web adapter's
+ * trust-boundary hook builds its per-run set from it (spec §7.2). Errors as trackedUnderSync.
+ */
+export function trackedNodeModulesSync(root: string): string[] | null {
+  return lsFilesSync(root, [':(glob,icase)**/node_modules/**']);
+}
+
+function lsFilesSync(root: string, pathspecs: readonly string[]): string[] | null {
   let listed: string;
   try {
-    listed = gitSync(root, ['ls-files', '-z', '--', ...paths.map((p) => `:(literal)${p}`)]);
+    listed = gitSync(root, ['ls-files', '-z', '--', ...pathspecs]);
   } catch (err) {
     const dubious = err instanceof GitError ? DUBIOUS.exec(err.message) : null;
     if (dubious !== null) throw new GitOwnershipError((err as GitError).message, dubious[1]!);

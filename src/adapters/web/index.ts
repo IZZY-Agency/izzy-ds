@@ -9,6 +9,7 @@ import { webDependencies } from './graph.js';
 import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './options.js';
 import { findWebPackageDirs } from './project.js';
 import { runSource } from './source/run-source.js';
+import { guardedSource } from './tool-guard.js';
 import { webTokenOutput } from './tokens/output.js';
 import { webToolVersions } from './tools.js';
 import { webTokenUsage } from './usage.js';
@@ -51,7 +52,8 @@ export const webAdapter = defineAdapter<WebOptions>({
   detect,
   toolVersions: (root) => webToolVersions(root),
   async run(ctx, stage) {
-    return stage === 'source' ? runSource(ctx) : [{ ...RENDERED_NOT_BUILT, findings: [] }];
+    // the source stage runs the project's tools in this process: under the trust-boundary hook (tool-guard.ts)
+    return stage === 'source' ? guardedSource(ctx.root, () => runSource(ctx)) : [{ ...RENDERED_NOT_BUILT, findings: [] }];
   },
   tokenUsage: webTokenUsage,
   dependencies: webDependencies,

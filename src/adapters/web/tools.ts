@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import { webOptionsSchema } from './options.js';
-import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, resetPackageChecks } from './packages.js';
+import { GitError } from '../../check/git.js';
+import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks } from './packages.js';
+import { guarded } from './tool-guard.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
 
 export { installedVersion };
@@ -84,11 +86,34 @@ export function resolveFromProject(dir: string, specifier: string): string {
   if (!within(realPkg, real) || within(path.join(realPkg, 'node_modules'), real)) {
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: its entry leads outside its package ${pkgDir}`);
   }
+  // the trust boundary (tool-guard.ts): inside the repo, only code under node_modules runs as a tool, so a
+  // node_modules link to a workspace folder (`node_modules/stylelint` → `tools/stylelint`) is refused here already
+  let repo: string;
+  try {
+    repo = realpathSync.native(repoOf(dir));
+  } catch {
+    repo = path.resolve(repoOf(dir));
+  }
+  if (within(repo, real) && !path.relative(repo, real).split(path.sep).includes('node_modules')) {
+    const rel = path.relative(repo, real).split(path.sep).join('/');
+    throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: it resolves to ${rel}, and inside the repo only installed code under node_modules runs as a tool`);
+  }
   return result.path;
 }
 
+/**
+ * Imports `specifier` (resolveFromProject) under the trust-boundary hook (tool-guard.ts), so everything its load pulls
+ * in is checked: a repo file outside node_modules, or one git tracks under it, rejects the import with a
+ * ToolRefusedError naming the file and its importer. git failing to answer in a work tree refuses the load too.
+ */
 export async function importFromProject<T = unknown>(dir: string, specifier: string): Promise<T> {
-  return (await import(pathToFileURL(resolveFromProject(dir, specifier)).href)) as T;
+  const entry = resolveFromProject(dir, specifier);
+  try {
+    return await guarded(repoOf(dir), async () => (await import(pathToFileURL(entry).href)) as T);
+  } catch (err) {
+    if (err instanceof GitError) throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: the repo can't be checked against git: ${err.message}`);
+    throw err;
+  }
 }
 
 /**

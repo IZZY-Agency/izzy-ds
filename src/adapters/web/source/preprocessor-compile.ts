@@ -647,7 +647,7 @@ export interface CompileRequest {
 /** The child's answer: the CSS, its source map and the files it loaded (absolute), or the error line to report. */
 export type CompileReply =
   | { id: number; ok: true; css: string; map?: object | string; loaded: string[] }
-  | { id: number; ok: false; error: string };
+  | { id: number; ok: false; error: string; refused?: true }; // refused: the trust-boundary hook refused a load (tool-guard.ts)
 
 /**
  * The compile a child runs for each request (exported for compile-child.ts, and for tests that watch its reads in
@@ -1095,6 +1095,9 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
         lines: lineSpecOf(sheet),
       });
       if (!reply.ok) {
+        // a load the trust-boundary hook refused in the child: the compiler can't be trusted for any entry, so the run
+        // fails as a whole (runStylelint rejects, and stylelint gets one error unit)
+        if (reply.refused === true) throw new ToolRefusedError(chosen.name, reply.error);
         failed.push({ file: sheet.file, error: reply.error + note(sheet) });
         return null;
       }

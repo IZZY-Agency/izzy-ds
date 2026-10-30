@@ -28,6 +28,11 @@ const WRITE_ALLOWLIST = [
 const LOADER_ALLOWLIST: string[] = [
   'src/adapters/web/tools.ts', // loads the project's own tool packages by resolved path
 ];
+// Files that may take the named import `registerHooks` from node:module, and nothing else from it beyond MODULE_OK.
+// One entry per line: the path, then `// <reason>`. It waives only that rule.
+const MODULE_HOOKS_ALLOWLIST: string[] = [
+  'src/adapters/web/tool-guard.ts', // the trust-boundary hook: while a project tool loads, only untracked node_modules code inside the repo may load (PR #13 ruling)
+];
 // Every node:fs API that creates, changes or removes something, and `open`: a FileHandle or fd can write, and reads
 // outside safe-fs use readFile, readdir, lstat, stat, realpath and existsSync, never open.
 const WRITE_BASE = ['writeFile', 'appendFile', 'createWriteStream', 'copyFile', 'rename', 'mkdir', 'rm', 'unlink',
@@ -148,8 +153,9 @@ const boundNames = (t: Node | null): string[] =>
 
 // Why the source fails the scan (it reaches a write API of node:fs or node:fs/promises, or holds an fs module or a
 // loader somewhere the scan can't follow; see the rules above), or null when it passes.
-// `computedImport` is LOADER_ALLOWLIST's waiver: an import() may take a computed specifier. Nothing else is waived.
-function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } = {}): string | null {
+// `computedImport` is LOADER_ALLOWLIST's waiver: an import() may take a computed specifier. `moduleHooks` is
+// MODULE_HOOKS_ALLOWLIST's: the named import `registerHooks` from node:module. Nothing else is waived.
+function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false, moduleHooks = false } = {}): string | null {
   let program: Node;
   try {
     program = parseAst(code, { lang, sourceType: 'module' }) as unknown as Node;
@@ -490,7 +496,8 @@ function scanWrites(code: string, lang: Lang = 'ts', { computedImport = false } 
       return fail(n, `uses a member loader \`.${memberName(n)}\``);
     // node:module: only the named imports MODULE_OK, and only `<module>.<MODULE_OK name>` on a namespace, default or load
     if (n.type === 'ImportDeclaration' && n.importKind !== 'type' && MODULE_MODULES.includes(specifierOf(n.source))) {
-      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !MODULE_OK.includes(nameOf(s.imported)));
+      const allowed = moduleHooks ? [...MODULE_OK, 'registerHooks'] : MODULE_OK;
+      const bad = n.specifiers.find((s: Node) => s.type === 'ImportSpecifier' && s.importKind !== 'type' && !allowed.includes(nameOf(s.imported)));
       if (bad) return fail(bad, `\`${nameOf(bad.imported)}\` from node:module isn't one of ${MODULE_OK.join(', ')}`);
     }
     // node:process: a named import of a denied member (`import { report } from 'node:process'`) fails like `.report`
@@ -1020,6 +1027,14 @@ describe('repo hygiene', () => {
       "await import('node:fs');", "import fs from 'node:fs';\nfs.readFileSync(p, { flag: 'w' });", 'eval(spec);'])
       expect(scanWrites(src, 'ts', waived), src).not.toBe(null);
     expect(scanWrites('const m = await import(spec);')).not.toBe(null); // not waived
+    // MODULE_HOOKS_ALLOWLIST waives only the named import registerHooks: any other file importing it still fails
+    const hooks = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve: (s, c, next) => next(s, c) });";
+    expect(scanWrites(hooks)).toBe("line 1: `registerHooks` from node:module isn't one of createRequire, isBuiltin, builtinModules");
+    expect(scanWrites(hooks, 'ts', { moduleHooks: true })).toBe(null);
+    for (const src of ["import mod from 'node:module';\nmod.registerHooks({});", "import { register } from 'node:module';",
+      "import { registerHooks, Module } from 'node:module';", "process.getBuiltinModule('node:module').registerHooks({});"])
+      expect(scanWrites(src, 'ts', { moduleHooks: true }), src).not.toBe(null);
+    expect(MODULE_HOOKS_ALLOWLIST).toEqual(['src/adapters/web/tool-guard.ts']);
     // semicolon-free code: the import clause must not run across two imports
     expect(importsWriteApi("import { readFile } from 'node:fs/promises'\nimport { rm } from './local'")).toBe(false);
     expect(importsWriteApi("import { x } from './local'\nimport { readFile } from 'node:fs/promises'\nconst rm = 1")).toBe(false);
@@ -1028,9 +1043,9 @@ describe('repo hygiene', () => {
       .map((f) => `src/${f.split('\\').join('/')}`)
       .filter((f) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(f) && statSync(f).isFile());
     const langOf = (f: string): Lang => (f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js');
-    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST]) expect(files, f).toContain(f);
+    for (const f of [...WRITE_ALLOWLIST, ...LOADER_ALLOWLIST, ...MODULE_HOOKS_ALLOWLIST]) expect(files, f).toContain(f);
     const failures = files.filter((f) => !WRITE_ALLOWLIST.includes(f))
-      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f) })] as const)
+      .map((f) => [f, scanWrites(readFileSync(f, 'utf8'), langOf(f), { computedImport: LOADER_ALLOWLIST.includes(f), moduleHooks: MODULE_HOOKS_ALLOWLIST.includes(f) })] as const)
       .filter(([, why]) => why !== null)
       .map(([f, why]) => `${f}: ${why}`);
     expect(failures).toEqual([]);

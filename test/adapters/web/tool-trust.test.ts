@@ -70,7 +70,8 @@ describe('a tool the package manager installed', () => {
     await write(path.join(dir, '.gitignore'), 'node_modules/\n');
     git('add', '.gitignore');
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
-    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
+    // the package's own check (a literal pathspec); the trust-boundary hook adds one run-wide ls-files of node_modules
+    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.some((a) => a.startsWith(':(literal)'))).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
     expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(dir, 'node_modules/stylelint/lib/index.mjs'));

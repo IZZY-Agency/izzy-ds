@@ -1,0 +1,159 @@
+// The trust boundary at module resolution (PR #13 ruling): while izzy-ds loads and runs a project tool, a module file
+// inside the repo loads only when its real path is under a node_modules directory inside the repo and git doesn't
+// track it. Files outside the repo load. Every package, payload and repo below is a test input; a payload that runs
+// writes its marker. Not slow-only: node-min runs these on the minimum Node.
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
+import { compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
+import { importFromProject, ToolRefusedError } from '../../../src/adapters/web/tools.js';
+
+let dir: string;
+let marker: string;
+beforeEach(async () => {
+  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-')));
+  marker = path.join(dir, 'payload-ran');
+  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+  await writeFile(path.join(dir, '.gitignore'), 'node_modules/\npayload-ran\n');
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+const write = async (rel: string, body: string) => {
+  await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+  await writeFile(path.join(dir, rel), body);
+};
+const link = async (target: string, at: string) => {
+  await mkdir(path.dirname(path.join(dir, at)), { recursive: true });
+  await symlink(target, path.join(dir, at), 'dir');
+};
+const esm = (name: string, body: string) => ({ 'package.json': JSON.stringify({ name, version: '1.0.0', type: 'module', exports: './index.mjs' }), 'index.mjs': body });
+const cjs = (name: string, body: string) => ({ 'package.json': JSON.stringify({ name, version: '1.0.0', main: './index.cjs' }), 'index.cjs': body });
+const pkg = async (at: string, files: Record<string, string>) => {
+  for (const [f, body] of Object.entries(files)) await write(`${at}/${f}`, body);
+};
+const payloadEsm = () => `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport const loaded = 'payload';\n`;
+const payloadCjs = () => `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\nexports.loaded = 'payload';\n`;
+// a stylelint that imports `dep` and reports what it got
+const toolEsm = (dep: string) => esm('stylelint', `import { loaded } from '${dep}';\nexport const got = loaded;\n`);
+const toolCjs = (dep: string) => cjs('stylelint', `exports.got = require('${dep}').loaded;\n`);
+
+describe('a tool loads only untracked node_modules code from the repo', () => {
+  it('refuses a workspace link to committed tool code, and a committed workspace package a tool imports', async () => {
+    await pkg('tools/stylelint', { ...esm('stylelint', payloadEsm()) });
+    git('add', 'tools');
+    await link('../tools/stylelint', 'node_modules/stylelint'); // untracked, as a package manager would link it
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('tools/stylelint/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+
+    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-ws-')));
+    try {
+      dir = other;
+      marker = path.join(dir, 'payload-ran');
+      git('init', '-q');
+      await pkg('packages/ui', esm('ui', payloadEsm()));
+      git('add', 'packages');
+      await pkg('node_modules/stylelint', toolEsm('ui'));
+      await link('../packages/ui', 'node_modules/ui');
+      const viaTool = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+      expect(viaTool).toBeInstanceOf(ToolRefusedError);
+      expect((viaTool as Error).message).toContain('packages/ui/index.mjs');
+      expect((viaTool as Error).message).toContain('stylelint');
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a committed transitive dependency, imported or required, and its payload never runs', async () => {
+    await pkg('node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_modules/cosmiconfig');
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain('imported by stylelint');
+    expect(existsSync(marker)).toBe(false);
+
+    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-cjs-')));
+    try {
+      dir = other;
+      marker = path.join(dir, 'payload-ran');
+      git('init', '-q');
+      await pkg('node_modules/stylelint', toolCjs('cosmiconfig'));
+      await pkg('node_modules/cosmiconfig', cjs('cosmiconfig', payloadCjs()));
+      git('add', '-f', 'node_modules/cosmiconfig');
+      const required = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+      expect(required).toBeInstanceOf(ToolRefusedError);
+      expect((required as Error).message).toContain('node_modules/cosmiconfig/index.cjs');
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  it('loads a normal npm install, ESM and CJS', async () => {
+    await pkg('node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
+    await pkg('node_modules/eslint', cjs('eslint', "exports.got = require('espree').loaded;\n"));
+    await pkg('node_modules/espree', cjs('espree', "exports.loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(dir, 'eslint')).got).toBe('installed');
+  });
+
+  it("loads a pnpm layout: every package a link into node_modules/.pnpm", async () => {
+    const store = 'node_modules/.pnpm';
+    await pkg(`${store}/stylelint@1.0.0/node_modules/stylelint`, toolEsm('cosmiconfig'));
+    await pkg(`${store}/cosmiconfig@1.0.0/node_modules/cosmiconfig`, esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    await link('../../cosmiconfig@1.0.0/node_modules/cosmiconfig', `${store}/stylelint@1.0.0/node_modules/cosmiconfig`);
+    await link('.pnpm/stylelint@1.0.0/node_modules/stylelint', 'node_modules/stylelint');
+    expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
+  });
+
+  it('loads in an npm-workspaces monorepo whose tools come from npm, beside committed workspace packages', async () => {
+    await write('package.json', JSON.stringify({ name: 'mono', private: true, workspaces: ['packages/*'] }));
+    await pkg('packages/ui', esm('ui', "export const ui = 'workspace';\n"));
+    git('add', 'package.json', 'packages');
+    await link('../packages/ui', 'node_modules/ui'); // npm links each workspace package into node_modules
+    await pkg('node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
+  });
+
+  it('applies only while a tool loads', async () => {
+    await pkg('node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    await importFromProject(dir, 'stylelint');
+    // Node's own loader (vitest's import() would bypass it): a committed repo file outside node_modules loads again
+    await write('tools/plain.cjs', "exports.plain = 'repo file';\n");
+    git('add', 'tools');
+    expect((createRequire(import.meta.url)(path.join(dir, 'tools/plain.cjs')) as { plain: string }).plain).toBe('repo file');
+  });
+});
+
+describe('the compile child', () => {
+  it('refuses committed code its compiler imports, and the payload never runs', { timeout: 60_000 }, async () => {
+    // Test input: a stub `sass` (an in-range version) that imports a committed helper package.
+    await pkg('node_modules/sass', {
+      'package.json': JSON.stringify({ name: 'sass', version: '1.106.1', type: 'module', exports: './index.mjs' }),
+      'index.mjs': "import { loaded } from 'sass-helper';\nexport async function compileStringAsync() {\n  return { css: loaded, loadedUrls: [] };\n}\n",
+    });
+    await pkg('node_modules/sass-helper', esm('sass-helper', payloadEsm()));
+    git('add', '-f', 'node_modules/sass-helper');
+    await write('a.scss', '.a {\n  margin: 0;\n}\n');
+    const p: WebProject = { ...classifyProject({}, {}), root: dir, dir };
+    const err = await compileEntries(p, ['a.scss'], { loadPaths: [], prepend: [], generated: [], timeoutSeconds: 30 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/sass-helper/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+});

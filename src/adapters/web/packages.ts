@@ -8,7 +8,7 @@
 // one), so a tool lookup refuses it before anything reads or loads it.
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { GitError, GitOwnershipError, trackedUnderSync } from '../../check/git.js';
+import { GitError, GitOwnershipError, trackedNodeModulesSync, trackedUnderSync } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -138,11 +138,40 @@ export function projectBound(dir: string): PackageBound {
 // the refusal. And each repo git refused to read, asked once per run.
 const verdicts = new Map<string, PackageReadRefused | null>();
 const refusedRepos = new Map<string, GitRefusedError>();
+const trackedSets = new Map<string, ReadonlySet<string>>();
 
 /** Forgets the git verdicts: a check run starts here (webToolVersions, the compat comparison that comes first). */
 export function resetPackageChecks(): void {
   verdicts.clear();
   refusedRepos.clear();
+  trackedSets.clear();
+}
+
+/**
+ * The files git tracks under the repo's node_modules directories, repo-relative POSIX and lower-cased (so a case
+ * variant on a case-insensitive disk matches too): one `git ls-files` per repo per run, for tool-guard.ts's O(1)
+ * checks. Empty outside a git work tree (the documented limitation). git refusing the repo (dubious ownership) throws
+ * the repo's one GitRefusedError, as a tool lookup does; any other git failure in a work tree throws GitError.
+ */
+export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
+  const realRepo = realOrNull(repo) ?? path.resolve(repo);
+  const unreadable = refusedRepos.get(realRepo);
+  if (unreadable !== undefined) throw unreadable;
+  let set = trackedSets.get(realRepo);
+  if (set === undefined) {
+    let listed: string[] | null;
+    try {
+      listed = trackedNodeModulesSync(realRepo);
+    } catch (err) {
+      if (!(err instanceof GitOwnershipError)) throw err;
+      const refused = new GitRefusedError(err.repo);
+      refusedRepos.set(realRepo, refused);
+      throw refused;
+    }
+    set = new Set((listed ?? []).map((p) => p.toLowerCase()));
+    trackedSets.set(realRepo, set);
+  }
+  return set;
 }
 
 /**
