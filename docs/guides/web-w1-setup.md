@@ -797,22 +797,25 @@ Tailwind class "<class>" (column <c>) compiles to "<property>: <value>": <what i
 ```
 
 - **Where classes are found:** `className` and `class` attributes, class directives, `@apply`, and the class helpers `clsx`, `cn`, `classnames`/`classNames`, `cva`, `tv`, `twMerge`, `twJoin`, `cx` and `tw`. Add your own helpers by name in `platforms.web.options.classHelpers` (for example `["sx"]`); they are read like `clsx`.
-- **Tailwind's default scale is reported.** A class such as `p-4` or `font-semibold` builds nothing once the kit's theme is imported, so the check fails it with `web/tailwind-off-scale` and lists up to five token classes for the same property, nearest value first: `"<class>" is Tailwind's default scale, not a design token; use <token classes> (at column <c>)`. When no token serves that property, it says which token to add.
+- **Tailwind's default scale is reported.** A class such as `p-4` or `font-semibold` builds nothing once the kit's theme is imported, so the check fails it with `web/tailwind-off-scale` and lists up to five token classes for the same property, nearest value first (for colours, the tokens of the utility's role first: surfaces for `bg-`, text colours for `text-`): `"<class>" is Tailwind's default scale, not a design token; use <token classes> (at column <c>)`. When no token serves that property, it says which token to add.
 - **Classes that carry their own value fail:** `rounded-full`, `border`, `p-px`, `duration-150`, `max-w-3xl` and `container`, for example. Use token classes (`rounded-control`, `p-inline-md`) instead.
 - **Transitions need motion tokens.** `transition` falls back to Tailwind's default easing and duration, which are raw. Declare `motion.easing.standard` in your tokens (izzy-ds maps it to Tailwind's default easing), or give the element `ease-<token>` and `duration-(--fx-motion-duration-<name>)` beside `transition-[<property>]`. The example token set has no easing token, so `transition` fails there.
 - **Opacity modifiers need alpha tokens.** `bg-action-primary/50` mixes the colour in the browser (`color-mix()`), which is a raw colour. Declare the translucent colour as its own token and use that class. This is the current ruling and may change.
 - **More than one stylesheet imports `tailwindcss`?** Name the one your app loads in `platforms.web.options.tailwindEntry`. Until then, the Tailwind check doesn't run (`NOT-RUN web:source:tailwind`), and says so.
 - **Not checked:** a class string kept in a plain constant and passed to `className` later, or built at run time.
 
-Classes added to the example's `Card.tsx` (one at a time), and to a `cn()` call in another file, gave:
+Classes added after `p-inline-md` in the example's `Card.tsx` (one at a time), and a `cn()` call in another file, gave:
 
 ```text
-FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "p-4" is Tailwind's default scale, not a design token; use p-inline-md (at column 78)
+FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "p-4" is Tailwind's default scale, not a design token; use p-inline-md (at column 90)
+FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "bg-zinc-50" is Tailwind's default scale, not a design token; use bg-surface-default (at column 90)
+FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "text-zinc-900" is Tailwind's default scale, not a design token; use text-text-default, text-text-on-action (at column 90)
 FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "font-semibold" is Tailwind's default scale, not a design token; no token utility of the registry fits font-*: add a font-weight token, or use an arbitrary value with a registry variable (at column 90)
-FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "rounded-full" (column 90) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" in "border-radius"; use a design token: var(--fx-<token>) from the registry.
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "rounded-full" (column 90) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" (part of "calc(infinity * 1px)") in "border-radius"; use a design token: var(--fx-<token>) from the registry.
 FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "max-w-3xl" (column 90) compiles to "max-width: var(--container-3xl)": "var(--container-3xl)" in "max-width" is not a registry token or an alias of one.
-FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "transition" (column 90) compiles to "transition-timing-function: var(--tw-ease, ease)": Raw fallback "ease" in "transition-timing-function"; a var() fallback must be a token too.; Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--fx-motion-duration-<name>) beside transition-[<property>]
-FAIL     web/tailwind-utility-value  src/components/Pill.tsx:2  Tailwind class "rounded-full" (column 63) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" in "border-radius"; use a design token: var(--fx-<token>) from the registry.
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "transition" (column 90) compiles to "transition-timing-function: var(--tw-ease, ease)": Raw fallback "ease" in "transition-timing-function"; a var() fallback must be a token too; Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--fx-motion-duration-<name>) beside transition-[<property>]
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "bg-action-primary/50" (column 90) compiles to "background-color: color-mix(in oklab, var(--fx-color-action-primary) 50%, transparent)": Raw value "color-mix(in oklab, var(--fx-color-action-primary) 50%, transparent)" in "background-color"; use a design token: var(--fx-<token>) from the registry; the /50 opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token) and use that utility
+FAIL     web/tailwind-utility-value  src/components/Pill.tsx:2  Tailwind class "rounded-full" (column 63) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" (part of "calc(infinity * 1px)") in "border-radius"; use a design token: var(--fx-<token>) from the registry.
 ```
 
 Each one exits 1. `container` gives one finding per breakpoint (`max-width: 40rem` … `96rem`).
@@ -992,9 +995,26 @@ These rules came out of the W1 build and the first real run.
 
 **2. An app in a subfolder: set `packageDir`, and never copy DESIGN.md by hand.** impeccable looks for `DESIGN.md` from each file's folder up to the nearest folder with a `package.json` or `.git`. `izzy-ds build` writes `DESIGN.md` at the repository root, which impeccable can't reach from an app in `app/` with its own `package.json`. So when `packageDir` isn't `"."`, the build also writes a mirror into the app: `<packageDir>/DESIGN.md` and `<packageDir>/.impeccable/design.json`. Commit them with the other generated files; the freshness check covers them.
 
-Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. One that differs from the generated file fails `web/design-md-copy`: `docs/DESIGN.md isn't generated by izzy-ds and differs from DESIGN.md; delete it`. A hand edit to the mirror itself fails as `core/stale-output`. A `DESIGN.md` that isn't an izzy-ds file (an architecture note in `docs/`, with no izzy-ds frontmatter) is left alone.
+The build records each mirror it writes, with a hash of its bytes, in `.izzy-ds/mirrors.json`; commit that file too. The build never overwrites a file it didn't write. If the app already has its own `DESIGN.md`, the build stops before writing anything (exit 2):
 
-In a copy of the example app moved to `app/`, with `"packageDir": "app"`, `"source": ["app/src/**/*"]` and the CSS imports pointed one folder further up, `izzy-ds build` wrote 10 files, the mirror included, and the check exited 0.
+```text
+izzy-ds build: app/DESIGN.md exists and isn't izzy-ds's mirror; move what you need into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build
+```
+
+Do what it says: move the notes you want to keep into the root `DESIGN.md`, then, from the repository root:
+
+```sh
+git rm -q app/DESIGN.md
+app/node_modules/.bin/izzy-ds build
+```
+
+In this layout izzy-ds is installed in `app/node_modules`, but the config is at the root, so run every izzy-ds command from the root through `app/node_modules/.bin/izzy-ds` (for example `app/node_modules/.bin/izzy-ds check --stage spec freshness source`). `npx --no-install izzy-ds build` run inside `app/` stops with `.izzy-ds/config.json not found`.
+
+A hand edit to the mirror fails the check as `core/stale-output` (`app/DESIGN.md is out of date; run izzy-ds build`), and the build then refuses it with the same message as above, because the bytes are no longer the ones it wrote. Delete the file and build again.
+
+Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. One that differs from the generated file fails `web/design-md-copy`: `docs/DESIGN.md isn't generated by izzy-ds and differs from DESIGN.md; delete it`. A `DESIGN.md` that isn't an izzy-ds file (an architecture note in `docs/`, with no izzy-ds frontmatter) is left alone.
+
+In a copy of the example app moved to `app/`, with `"packageDir": "app"`, `"source": ["app/src/**/*"]` and the CSS imports pointed one folder further up, `izzy-ds build` wrote 11 files (the mirror and `.izzy-ds/mirrors.json` included), and the check exited 0.
 
 **3. Keep JSX inside `packageDir`.** ESLint runs from the project in `packageDir`. A `.tsx` file outside it is an error until you take it out of `source`. With `"packageDir": "app"` and `shared/**/*` in `source`:
 
@@ -1032,10 +1052,15 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 izzy-ds runs only installed tools. While a tool runs, code inside the git work tree may load only from a `node_modules` folder that git doesn't track. A `node_modules` folder committed anywhere in the work tree (or in a submodule) is refused, and the refusal names the command that fixes it. With `stylelint-declaration-strict-value` committed by `git add -f`, the check exited 2 with:
 
 ```text
-ERROR    web:compat  package.json read refused: <path>/node_modules/stylelint-declaration-strict-value/package.json stylelint-declaration-strict-value has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index (git rm -r --cached ':(top)node_modules') and reinstall
+ERROR    web:compat:stylelint-declaration-strict-value  izzy-ds won't load stylelint-declaration-strict-value: node_modules/stylelint-declaration-strict-value is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value'
 ```
 
-After that `git rm -r --cached ':(top)node_modules'` and a commit, the check exited 0 again.
+After that command and a commit, the check exited 0 again:
+
+```sh
+git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value'
+git commit -m "Stop tracking node_modules"
+```
 
 ## What W2 adds
 
