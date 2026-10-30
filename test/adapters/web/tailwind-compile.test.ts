@@ -305,6 +305,16 @@ describe('Tailwind default-scale classes on test/fixtures/web-tailwind', () => {
     expect(out).toContain('.a { --x-*: 1; }'); // outside @theme: left alone
   });
 
+  // W1 guide replay N3: a colour suggestion matches the utility's role, as Plan 1's standard names spell it
+  // (color.surface.*, color.text.*, color.border.* / color.focus.*): other colours only when none matches
+  it('suggests the colour tokens of the utility role: surface for bg-, text for text-', async () => {
+    const root = copyOf((r) => write(r, 'src/components/Colours.tsx', '// test input\nexport const C = () => <p className="bg-zinc-50 text-zinc-900" />;\n'));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Colours.tsx' && f.rule === OFF_SCALE);
+    const use = (token: string) => /; use (.*) \(at column \d+\)$/.exec(found.find((f) => f.snippet === token)!.message)?.[1];
+    expect(use('bg-zinc-50')).toBe('bg-surface-default');
+    expect(use('text-zinc-900')).toBe('text-text-default, text-text-on-action');
+  });
+
   it('says so when no token utility of the registry fits the class', async () => {
     const root = copyOf((r) => write(r, 'src/components/Blur.tsx', '// test input\nexport const B = () => <p className="text-sm" />;\n'));
     const [f] = findingsOf(await tailwind(root)).filter((x) => x.file === 'src/components/Blur.tsx');

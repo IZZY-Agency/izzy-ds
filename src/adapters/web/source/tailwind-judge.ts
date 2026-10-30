@@ -249,14 +249,31 @@ function measure(value: string): { n: number; unit: 'px' | '' } | null {
  * The finding for a class that only Tailwind's default theme builds: its kit token utilities, nearest value first (code
  * point order where the values can't be compared), up to five.
  */
-function offScaleFinding(site: ClassSite, off: OffScale, tokenValue: (themeVar: string) => string | undefined): Finding {
+// A colour utility's role, in the segments Plan 1's standard names use for it (src/core/standard-tokens.ts:
+// color.surface.*, color.text.*, color.border.*, color.focus.ring). W1 guide replay N3: `bg-zinc-50` was offered text and
+// component colours.
+const ROLES: Record<string, readonly string[]> = {
+  bg: ['surface'], text: ['text'], border: ['border', 'focus'], outline: ['border', 'focus'], ring: ['border', 'focus'], divide: ['border'],
+};
+
+/** What the off-scale suggestions know of the kit's theme variables: each one's token value and token name. */
+export interface KitTokens {
+  value: (themeVar: string) => string | undefined;
+  name: (themeVar: string) => string | undefined;
+}
+
+function offScaleFinding(site: ClassSite, off: OffScale, kit: KitTokens): Finding {
   const target = measure(off.value);
   const distance = (themeVar: string) => {
-    const v = tokenValue(themeVar);
+    const v = kit.value(themeVar);
     const m = v === undefined ? null : measure(v);
     return target === null || m === null || m.unit !== target.unit ? Number.POSITIVE_INFINITY : Math.abs(m.n - target.n);
   };
-  const ranked = off.suggestions
+  // a colour suggestion of the utility's role first, and only those when there is one; then nearest value
+  const roles = groupsOf(off.property).includes('color') ? (ROLES[off.root] ?? []) : [];
+  const inRole = (themeVar: string) => roles.some((r) => (kit.name(themeVar) ?? '').split('.').includes(r));
+  const pool = roles.length > 0 && off.suggestions.some((s) => inRole(s.themeVar)) ? off.suggestions.filter((s) => inRole(s.themeVar)) : off.suggestions;
+  const ranked = pool
     .map((s) => ({ ...s, d: distance(s.themeVar) }))
     .sort((a, b) => a.d - b.d || byCodePoint(a.utility, b.utility))
     .slice(0, 5)
@@ -304,7 +321,7 @@ export interface PreparedTailwind {
   added: string[]; // the stylesheets the loader resolved that the source set lacked: the run adds them (re-review 1)
   sitesOf: Map<string, ClassSite[]>;
   markersOf: Map<string, Suppression[]>;
-  tokenValue?: (themeVar: string) => string | undefined; // a kit theme variable's token value (off-scale suggestions)
+  kit?: KitTokens; // the kit's theme variables' tokens (off-scale suggestions)
 }
 
 /**
@@ -331,11 +348,11 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     // only a custom property is ever a token definition, whatever a registry alias says (round 6 row 1)
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]).filter((n) => n.startsWith('--')));
     // the kit's Tailwind theme variables: the default scale is checked against them, a token's value orders them
-    const { themeVars, tokenValue } = await kitThemeOf(ctx);
+    const { themeVars, kit } = await kitThemeOf(ctx);
     return {
       ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars }))),
       added,
-      tokenValue,
+      kit,
     };
   } catch (err) {
     if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
@@ -390,18 +407,21 @@ async function prepareSites(
 
 /**
  * The kit's Tailwind theme variables (themes.json), which the default-scale check builds its suggestions from, and each
- * one's token value in the default permutation, which orders them.
+ * one's token: its name (a colour's role) and its value in the default permutation (the order).
  */
-async function kitThemeOf(ctx: AdapterContext<WebOptions>): Promise<{ themeVars: string[]; tokenValue: (themeVar: string) => string | undefined }> {
+async function kitThemeOf(ctx: AdapterContext<WebOptions>): Promise<{ themeVars: string[]; kit: KitTokens }> {
   const kitMap = await readTailwindMap(ctx.root, ctx.config);
   const byToken = new Map(ctx.registry.tokens.map((t) => [t.name, t.names.web]));
   const values = await defaultTokenValues(ctx);
-  const tokenValue = (themeVar: string) => {
-    const token = kitMap[themeVar];
-    const web = token === undefined ? undefined : byToken.get(token);
-    return web === undefined ? undefined : values.get(web);
+  const kit: KitTokens = {
+    name: (themeVar) => kitMap[themeVar],
+    value: (themeVar) => {
+      const token = kitMap[themeVar];
+      const web = token === undefined ? undefined : byToken.get(token);
+      return web === undefined ? undefined : values.get(web);
+    },
   };
-  return { themeVars: Object.keys(kitMap), tokenValue };
+  return { themeVars: Object.keys(kitMap), kit };
 }
 
 /**
@@ -437,7 +457,7 @@ export async function tailwindUnitsOf(
       ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported),
       ...list.flatMap((site) => {
         const off = build.offScale.get(site.token);
-        return off === undefined ? [] : [offScaleFinding(site, off, prepared.tokenValue ?? (() => undefined))];
+        return off === undefined ? [] : [offScaleFinding(site, off, prepared.kit ?? { value: () => undefined, name: () => undefined })];
       }),
     ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
