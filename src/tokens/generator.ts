@@ -1,7 +1,7 @@
 // The tokens generator (spec §5, §9.3): every file `izzy-ds build` derives from the token source in a home. In order:
 // the platform token outputs (Plans 4–6, through Plan 0's `adapters` registry), the project aliases' CSS, the registry,
-// the DESIGN.md frontmatter (spliced over the project's prose), its mirror in a web packageDir below the root
-// (design-md/mirror.ts) and the impeccable sidecar. It writes nothing:
+// the DESIGN.md frontmatter (spliced over the project's prose), the impeccable sidecar, and both mirrored into a web
+// packageDir below the root (design-md/mirror.ts). It writes nothing:
 // src/build/run-build.ts writes what it returns, after every generator has run.
 //
 // This module reads the `adapters` registry but never src/build/generators.ts, the registry that lists it, so
@@ -175,15 +175,16 @@ export function createTokensGenerator(adapters: () => readonly TokenOutputAdapte
       const { designMd, sidecar } = await designMdOutputs(root, source, layout);
       const mirror = designMdMirror(config);
 
-      // DESIGN.md (and its mirror in a web packageDir) before the sidecar, so the sidecar is never older than DESIGN.md
-      // (impeccable compares their mtimes).
+      // Each DESIGN.md (the home's, then its mirror in a web packageDir) before its sidecar, so a sidecar is never older
+      // than its DESIGN.md (impeccable compares their mtimes).
       return [
         ...platformFiles.sort((a, b) => byCodePoint(a.path, b.path)),
         ...(withAliases ? [{ path: ALIASES_CSS_PATH, contents: renderAliasesCss(aliases, registry) }] : []),
         { path: REGISTRY_PATH, contents: renderRegistry(registry) },
         { path: layout.design, contents: designMd },
-        ...(mirror === null ? [] : [{ path: mirror, contents: designMd }]),
+        ...(mirror === null ? [] : [{ path: mirror.design, contents: designMd }]),
         { path: layout.sidecar, contents: sidecar },
+        ...(mirror === null ? [] : [{ path: mirror.sidecar, contents: sidecar }]),
       ];
     },
   };

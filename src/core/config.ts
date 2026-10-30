@@ -219,15 +219,15 @@ const schema = z
     levelChanges: z.array(levelChange).default([]),
   })
   .superRefine((c, ctx) => {
-    // A gap excuses a not-run unit only at baseline (design §7.1); strict ignores gaps, so listing one is a mistake.
-    // observe keeps them: they are recorded there before the move to baseline (Plan 3 readiness).
+    // Gaps are allowed at observe (recorded there before the move to baseline: Plan 3 readiness) and baseline, where
+    // they excuse a not-run unit; strict ignores gaps, so listing one is a mistake (design §7.1).
     const scopes: [PropertyKey[], { level: Level; gaps: Gap[] } | undefined][] = [
       [['core'], c.core],
       ...(['web', 'ios', 'android'] as const).map((p): [PropertyKey[], { level: Level; gaps: Gap[] } | undefined] => [['platforms', p], c.platforms[p]]),
     ];
     for (const [at, policy] of scopes) {
       if (policy?.level === 'strict' && policy.gaps.length > 0) {
-        ctx.addIssue({ code: 'custom', path: [...at, 'gaps'], message: 'gaps are allowed only at level baseline (design §7.1)' });
+        ctx.addIssue({ code: 'custom', path: [...at, 'gaps'], message: 'gaps are allowed at levels observe and baseline, not at strict (design §7.1)' });
       }
     }
     if (!c.locales.includes(c.sourceLocale)) {

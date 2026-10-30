@@ -1007,7 +1007,7 @@ Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError
 - `rejects prefix 'Izzy-1'`, field `prefix`.
 - `checks levelChanges dates`: `2026-10-27` parses; `2026-13-01`, `2026-02-30` and `27/10/2026` are rejected with field `levelChanges.0.date`.
 - `policiesOf maps core and each platform to {level, gaps}`: core strict and `platforms.web` at baseline with gap `{ unit: 'web:rendered', reason: 'r' }` give exactly `{ core: { level: 'strict', gaps: [] }, web: { level: 'baseline', gaps: [{ unit: 'web:rendered', reason: 'r' }] } }`.
-- `refuses gaps at level strict` (W1 Next.js run, L4): a non-empty `core.gaps` with `core.level` `strict` → field `core.gaps`, message `gaps are allowed only at level baseline (design §7.1)`; the same for `platforms.<p>.gaps`. `baseline` and `observe` keep their gaps (Plan 3 records them at `observe` before the move to `baseline`).
+- `refuses gaps at level strict` (W1 Next.js run, L4): a non-empty `core.gaps` with `core.level` `strict` → field `core.gaps`, message `gaps are allowed at levels observe and baseline, not at strict (design §7.1)`; the same for `platforms.<p>.gaps`. `baseline` and `observe` keep their gaps (Plan 3 records them at `observe` before the move to `baseline`).
 - `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError`, field `(file)` and message `(file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (<SETUP_GUIDE_URL>)` (W1 Next.js run, M1; `src/core/setup-guide.ts` holds the guide URL and `SET_UP_BY_HAND`).
 
 - [ ] **Step 2: Run them to verify they fail**

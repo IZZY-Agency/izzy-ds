@@ -15,9 +15,10 @@ import type { Permutation } from '../../../src/core/seams.js';
 import { configJson, makeSet, tokensFor } from './token-sets.js';
 
 const TAILWIND_ROOT = path.dirname(createRequire(import.meta.url).resolve('tailwindcss/package.json'));
-// Tailwind defaults the reset must remove (W1 Next.js run), a registry utility, and a responsive variant it must keep.
-const DEFAULTS = ['p-4', 'max-w-3xl', 'font-semibold', 'tracking-tight', 'leading-10'];
-const CANDIDATES = ['bg-text-default', 'text-body', 'rounded-control', 'bg-red-500', ...DEFAULTS, 'p-inline-md', 'md:flex'];
+// Tailwind defaults the reset must remove (W1 Next.js run), a registry utility, and the responsive and container-query
+// variants it must keep. max-w-3xl (the kept --container namespace) is judged by Task 22, not by the reset.
+const DEFAULTS = ['p-4', 'font-semibold', 'tracking-tight', 'leading-10'];
+const CANDIDATES = ['bg-text-default', 'text-body', 'rounded-control', 'bg-red-500', ...DEFAULTS, 'p-inline-md', 'md:flex', '@md:p-inline-md'];
 
 // Test input: the shared tokens plus a body font size.
 const withBody = (p: Permutation) => tokensFor(p).set('font-size.body', { name: 'font-size.body', type: 'dimension', tier: 'semantic', value: { value: 16, unit: 'px' } });
@@ -67,12 +68,16 @@ describe('tailwind.css compiled by Tailwind v4', () => {
 
   it('produces no rule for the Tailwind defaults of the constrained namespaces, and no theme value for them', () => {
     for (const candidate of DEFAULTS) expect(ruleBody(built, candidate), candidate).toBeNull();
-    expect(built).not.toMatch(/--(spacing|container-3xl|font-weight-semibold|tracking-tight)\s*:/);
+    expect(built).not.toMatch(/--(spacing|font-weight-semibold|tracking-tight)\s*:/);
   });
 
   it('keeps registry utilities and the responsive variants', () => {
     expect(ruleBody(built, 'p-inline-md')).toBe('padding: var(--fx-space-inline-md);');
     expect(built).toMatch(/@media \(width >= 48rem\) \{\s*\.md\\:flex \{\s*display: flex;/);
+  });
+
+  it('keeps the named container-query variants: @md: on a registry utility emits its container rule', () => {
+    expect(built).toMatch(/@container \(width >= 28rem\) \{\s*\.\\@md\\:p-inline-md \{\s*padding: var\(--fx-space-inline-md\);/);
   });
 });
 
@@ -125,16 +130,23 @@ describe("the reset list against Tailwind's own utilities", () => {
       else expect([...set], namespace).toContain(property);
       // The row's property speaks for the namespace: it is constrained exactly when one the utilities set is.
       expect(property !== null && groupOf(property) !== null, namespace).toBe([...set].some((p) => groupOf(p) !== null));
-      if (keep !== undefined) expect(namespace).toBe('--breakpoint');
+      if (keep !== undefined) expect(['--breakpoint', '--container'], namespace).toContain(namespace);
     }
   });
 
-  it('leaves no Tailwind default in a constrained property but the breakpoint-driven container utility', { timeout: 60_000 }, async () => {
+  it('leaves Tailwind defaults in a constrained property only from the kept namespaces', { timeout: 60_000 }, async () => {
     const generated = await webTokenOutput.generate(makeSet(['a'], ['light'], { brand: 'a', appearance: 'light' }, () => new Map()), parseConfig(configJson({ outputOptions: { web: { tailwind: true } } })));
     const sheet = generated.find((f) => f.path === 'dist/css/tailwind.css')?.contents;
     if (typeof sheet !== 'string') throw new Error('tailwind.css missing');
-    const survivors = propertiesChanged(await rulesOf(sheet), await rulesOf('@theme {\n  --*: initial;\n}\n'));
-    const constrained = [...survivors].filter(([, props]) => props.some((p) => groupOf(p) !== null)).map(([selector]) => selector);
-    expect(constrained).toEqual(['.container']);
+    const kit = await rulesOf(sheet);
+    const constrained = [...propertiesChanged(kit, await rulesOf('@theme {\n  --*: initial;\n}\n'))]
+      .filter(([, props]) => props.some((p) => groupOf(p) !== null))
+      .map(([selector]) => selector);
+    // the utilities the kept rows drive: those that change when the kept namespaces are cleared too
+    const kept = TAILWIND_NAMESPACES.filter((n) => n.keep !== undefined).map((n) => n.namespace);
+    const fromKept = propertiesChanged(kit, await rulesOf(sheet.replace('@theme {\n', `@theme {\n${kept.map((n) => `  ${n}-*: initial;\n`).join('')}`)));
+    expect(constrained.length).toBeGreaterThan(0);
+    expect(constrained.filter((selector) => !fromKept.has(selector))).toEqual([]);
+    expect(constrained).toEqual(expect.arrayContaining(['.container', '.max-w-3xl']));
   });
 });

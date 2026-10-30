@@ -259,9 +259,9 @@ describe('parseConfig', () => {
       throw new Error('expected parseConfig to throw');
     };
     expect(message(cfg({ core: { level: 'strict', gaps: [{ unit: 'core:contrast', reason: 'r' }] } }))).toBe(
-      'core.gaps: gaps are allowed only at level baseline (design §7.1)',
+      'core.gaps: gaps are allowed at levels observe and baseline, not at strict (design §7.1)',
     );
-    expect(message(web({ level: 'strict', gaps }))).toBe('platforms.web.gaps: gaps are allowed only at level baseline (design §7.1)');
+    expect(message(web({ level: 'strict', gaps }))).toBe('platforms.web.gaps: gaps are allowed at levels observe and baseline, not at strict (design §7.1)');
     expect(parseConfig(web({ gaps })).platforms.web!.gaps).toEqual(gaps);
     expect(parseConfig(web({ level: 'observe', gaps })).platforms.web!.gaps).toEqual(gaps);
     expect(parseConfig(web({ level: 'strict', gaps: [] })).platforms.web!.gaps).toEqual([]);

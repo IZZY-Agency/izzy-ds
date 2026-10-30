@@ -31,12 +31,12 @@ const text = (f: GeneratedFile | undefined): string => {
 const file = (files: GeneratedFile[], name: string) => text(files.find((f) => f.path === `dist/css/${name}`));
 
 // The reset tailwind.css opens with: every Tailwind 4.3.3 theme namespace whose utilities set a constrained property,
-// in theme.css order. --breakpoint, --drop-shadow, --blur, --perspective, --aspect and the --default-font ones stay.
+// in theme.css order. --breakpoint and --container stay (responsive and container-query variants), and so do
+// --drop-shadow, --blur (filter isn't constrained), --perspective, --aspect and the --default-font ones.
 const RESET_LINES = [
   '  --font-*: initial;',
   '  --color-*: initial;',
   '  --spacing-*: initial;',
-  '  --container-*: initial;',
   '  --text-*: initial;',
   '  --font-weight-*: initial;',
   '  --tracking-*: initial;',

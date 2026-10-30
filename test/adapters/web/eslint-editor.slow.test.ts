@@ -1,6 +1,7 @@
 // izzy-ds/eslint/editor (built, through the fixtures' izzy-ds link) loaded by each fixture's own ESLint, run in the
 // fixture as an editor runs it (W1 Next.js run, M2). The fixtures and their configs are test inputs (their README.md).
-// Needs `npm run build` and `npm ci --prefix test/fixtures/<fixture>`.
+// Needs `npm run build`, `npm ci --prefix test/fixtures/web-react` and `npm ci --omit=optional --prefix
+// test/fixtures/web-next-eslint`.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';

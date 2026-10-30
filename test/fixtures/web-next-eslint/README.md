@@ -8,9 +8,11 @@ after `eslint-config-next` failed with `Cannot redefine plugin "jsx-a11y"`). Non
 - `hand.eslint.config.mjs`: jsx-a11y registered by hand, then `...withConfigs(hand)`.
 - `alone.eslint.config.mjs`: the kit's editor config alone, with eslint-config-next installed but unused.
 
-`package.json` pins the project's own tools exactly (`next` and `react-dom` because eslint-config-next's parser loads
-`next/dist/compiled/babel/eslint-parser`), and `package-lock.json` locks them. Install with
-`npm ci --prefix test/fixtures/web-next-eslint`. `node_modules` is gitignored. There is no `.izzy-ds/config.json`: the
+`package.json` pins the project's own tools exactly, and `package-lock.json` locks them. `next` and `react-dom` are
+there because eslint-config-next 16.4.3's parser loads `next/dist/compiled/babel/eslint-parser` (without `next` it
+fails with `Cannot find module`; `next` isn't one of its peerDependencies). Install with
+`npm ci --omit=optional --prefix test/fixtures/web-next-eslint`: that leaves out next's SWC binaries, which ESLint never
+loads (about 330 MB installed instead of 444 MB). `node_modules` is gitignored. There is no `.izzy-ds/config.json`: the
 editor config falls back to `packageDir` `.` (editor-root.ts).
 
 ESLint compares plugins by identity, and eslint-config-next registers its own wrapper of eslint-plugin-jsx-a11y

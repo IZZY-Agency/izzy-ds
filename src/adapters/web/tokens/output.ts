@@ -207,7 +207,8 @@ export function tailwindName(name: string, type: DtcgType): string | null {
 // Tailwind 4.3.3's theme namespaces: every variable of its theme.css belongs to one. `property` is one a namespace's
 // utilities set (null: no utility reads the namespace; preflight's html font follows --font-sans). The reset clears
 // each namespace whose utilities set a constrained property (groupOf), so p-4, max-w-3xl or font-semibold compile to
-// nothing and the registry's names are the only values there; a `keep` row stays whatever its utilities set. Tailwind
+// nothing and the registry's names are the only values there; a `keep` row (the namespaces variants read) stays
+// whatever its utilities set. Tailwind
 // clears by prefix (`--spacing-*` takes the bare `--spacing` too) and never across a namespace of its own, so
 // `--font-*` leaves `--font-weight-*` and `--text-*` leaves `--text-shadow-*`. The rows are checked against the
 // compiler and theme.css by token-output.test.ts and token-tailwind.slow.test.ts.
@@ -220,9 +221,10 @@ export const TAILWIND_NAMESPACES: readonly TailwindNamespace[] = [
   { namespace: '--font', property: 'font-family' },
   { namespace: '--color', property: 'background-color' },
   { namespace: '--spacing', property: 'padding' },
-  // Responsive variants (md:) read it. Its `container` utility's max-width values stay, a known limit.
+  // Variants read these two (md:, and the container queries @md:), so they stay. The utilities they also drive
+  // (container, max-w-3xl, w-md, ...) are judged in the compiled CSS (Task 22), not by the reset.
   { namespace: '--breakpoint', property: 'max-width', keep: 'responsive variants' },
-  { namespace: '--container', property: 'max-width' }, // container query variants (@md:) go with it
+  { namespace: '--container', property: 'max-width', keep: 'container query variants' },
   { namespace: '--text', property: 'font-size' },
   { namespace: '--font-weight', property: 'font-weight' },
   { namespace: '--tracking', property: 'letter-spacing' },
@@ -230,7 +232,7 @@ export const TAILWIND_NAMESPACES: readonly TailwindNamespace[] = [
   { namespace: '--radius', property: 'border-radius' },
   { namespace: '--shadow', property: 'box-shadow' },
   { namespace: '--inset-shadow', property: 'box-shadow' },
-  { namespace: '--drop-shadow', property: 'filter' },
+  { namespace: '--drop-shadow', property: 'filter' }, // filter isn't a constrained property: stays, as --blur
   { namespace: '--text-shadow', property: 'text-shadow' },
   { namespace: '--ease', property: 'transition-timing-function' },
   { namespace: '--animate', property: 'animation' },

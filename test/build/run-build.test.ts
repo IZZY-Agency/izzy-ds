@@ -123,15 +123,17 @@ describe('runBuild', () => {
   // W1 Next.js run (M3): impeccable's DESIGN.md lookup stops at the nearest package.json, so from a web packageDir
   // below the root it never reaches the root DESIGN.md. The build mirrors it there, as a generated file.
   describe('the DESIGN.md mirror in a web packageDir', () => {
-    it('writes <packageDir>/DESIGN.md with the root DESIGN.md bytes, after it and before the sidecar', async () => {
+    it('writes <packageDir>/DESIGN.md and <packageDir>/.impeccable/design.json with the root bytes, each sidecar after its DESIGN.md', async () => {
       const { written } = await runBuild(root, { ...config, packageDir: 'app' }, gens());
-      expect(written).toEqual([...EIGHT.slice(0, -1), 'app/DESIGN.md', '.impeccable/design.json']);
+      expect(written).toEqual([...EIGHT.slice(0, -2), 'DESIGN.md', 'app/DESIGN.md', '.impeccable/design.json', 'app/.impeccable/design.json']);
       expect(fs.readFileSync(file(root, 'app/DESIGN.md'))).toEqual(fs.readFileSync(file(root, 'DESIGN.md')));
+      // impeccable reads the sidecar beside the DESIGN.md it finds (`--no-design-system`: "local DESIGN.md / .impeccable/design.json")
+      expect(fs.readFileSync(file(root, 'app/.impeccable/design.json'))).toEqual(fs.readFileSync(file(root, '.impeccable/design.json')));
     });
 
     it("writes none when packageDir is '.'", async () => {
       const { written } = await runBuild(root, config, gens());
-      expect(written.filter((p) => p.endsWith('DESIGN.md'))).toEqual(['DESIGN.md']);
+      expect(written.filter((p) => p.endsWith('DESIGN.md') || p.endsWith('design.json'))).toEqual(['DESIGN.md', '.impeccable/design.json']);
     });
 
     it('writes none for a home with no web app of its own (no platforms.web)', async () => {

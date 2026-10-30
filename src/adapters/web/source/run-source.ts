@@ -7,12 +7,13 @@
 // - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
 //   an `error` for a file impeccable would read a stylesheet or DESIGN.md outside the repo for, which it isn't given;
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
-// - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file isn't the
-//   generated one and differs from it;
+// - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file, or any in
+//   the git work tree, isn't the home's or its current mirror and differs from the home's;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
 import path from 'node:path';
+import { workTreeDesignMdFiles } from '../../../check/git.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
@@ -280,40 +281,54 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
 const DESIGN_MD_NAMED = 3;
 
 /**
- * One unit `web:source:design-md:<path>` per DESIGN.md impeccable's lookup loads for a target, other than the
- * generated one and its generated mirror in packageDir: `fail` (web/design-md-copy) when its bytes differ from the generated DESIGN.md, `pass` when they are
- * the same. impeccable judges drift against the copy it finds, so a stale copy (a token changed, the build rewrote only
- * the generated file) would pass every drift rule silently (W1 Next.js run, M3). None before the first build.
+ * One unit `web:source:design-md:<path>` per DESIGN.md that isn't the home's (`homeLayout(config).design`) or the
+ * build's current mirror in packageDir (which freshness covers): every one impeccable's lookup loads for a target, and
+ * every one in the git work tree (tracked, or untracked and not ignored, outside node_modules), so a mirror left behind
+ * when packageDir moves counts too (W1 Next.js run, M3). `fail` (web/design-md-copy) when its bytes differ from the
+ * home's DESIGN.md, `pass` when they are the same; none before the first build. Under scope.files, a work-tree one
+ * counts only when it is in scope. izzy-ds never deletes one.
  */
-async function designMdCopies(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<CheckUnitResult[]> {
-  const generated = homeLayout(config).design;
-  // the build's mirror in packageDir is generated too: freshness reports it stale or edited
-  const accepted = new Set([generated, designMdMirror(config)]);
-  const copies = new Set<string>();
+async function designMdCopies(
+  ctx: AdapterContext<WebOptions>, targets: readonly string[], design: (target: string) => Promise<DesignLookup>,
+): Promise<CheckUnitResult[]> {
+  const { root, config, scope } = ctx;
+  const home = homeLayout(config).design;
+  const accepted = new Set([home, designMdMirror(config)?.design]);
+  const candidates = new Set<string>();
   for (const file of targets) {
     const found = await design(path.join(root, file));
-    if (found.kind !== 'found') continue;
-    const md = toRepoPath(root, found.reads[0]!);
-    if (!accepted.has(md)) copies.add(md);
+    if (found.kind === 'found') candidates.add(toRepoPath(root, found.reads[0]!));
   }
-  if (copies.size === 0) return [];
+  let listed: string[] | null;
+  try {
+    listed = await workTreeDesignMdFiles(root);
+  } catch (err) {
+    return [errorUnit('web:source:design-md-copy', `can't list the DESIGN.md files in the work tree: ${errorText(err)}`)];
+  }
+  const inScope = scope.all ? null : new Set(scope.files);
+  for (const md of listed ?? []) if (inScope === null || inScope.has(md)) candidates.add(md);
+  for (const md of accepted) if (md !== undefined) candidates.delete(md);
+  if (candidates.size === 0) return [];
   let want: Uint8Array;
   try {
-    want = await readBytesSafe(root, generated);
+    want = await readBytesSafe(root, home);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw err;
   }
   const units: CheckUnitResult[] = [];
-  for (const md of sorted(copies)) {
+  for (const md of sorted(candidates)) {
     const id = `web:source:design-md:${md}`;
+    let bytes: Uint8Array;
     try {
-      const same = Buffer.from(await readBytesSafe(root, md)).equals(Buffer.from(want));
-      const message = `${md} differs from the generated DESIGN.md; impeccable would judge against it; delete it or regenerate`;
-      units.push(result(id, same ? [] : [{ rule: 'web/design-md-copy', scope: 'web', stage: 'source', file: md, message }]));
+      bytes = await readBytesSafe(root, md);
     } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; // tracked, but deleted from the work tree
       units.push(errorUnit(id, errorText(err)));
+      continue;
     }
+    const message = `${md} isn't generated by izzy-ds and differs from ${home}; delete it`;
+    units.push(result(id, Buffer.from(bytes).equals(Buffer.from(want)) ? [] : [{ rule: 'web/design-md-copy', scope: 'web', stage: 'source', file: md, message }]));
   }
   return units;
 }
@@ -326,7 +341,7 @@ async function impeccableUnits(
   const design = designLookups(p.root);
   const gap = await designMdGap(ctx.root, ctx.config, targets, design);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
-  units.push(...(await designMdCopies(ctx.root, ctx.config, targets, design)));
+  units.push(...(await designMdCopies(ctx, targets, design)));
   try {
     // a file's markers come from the run's one parse of it
     const markers = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.markers);

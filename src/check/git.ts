@@ -196,6 +196,29 @@ function lsFilesSync(root: string, options: readonly string[], pathspecs: readon
   return [...new Set(listed.split('\0').filter((p) => p !== ''))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+// impeccable's DESIGN.md names (impeccable-design.ts DESIGN_NAMES).
+const DESIGN_MD_NAMES = new Set(['DESIGN.md', 'Design.md', 'design.md']);
+
+/**
+ * Every DESIGN.md git sees in the work tree below `root` (impeccable's three spellings): tracked, or untracked and not
+ * ignored, outside any node_modules, relative to `root` and in code-unit order; null outside a git work tree. A
+ * tracked file deleted from the work tree is still listed. The web adapter reports each one that isn't generated and
+ * differs from the home's DESIGN.md (W1 Next.js run, M3).
+ */
+export async function workTreeDesignMdFiles(root: string): Promise<string[] | null> {
+  let listed: string;
+  try {
+    listed = await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob,icase)**/design.md']);
+  } catch (err) {
+    if (err instanceof GitError && !(await insideWorkTree(root))) return null;
+    throw err;
+  }
+  const kept = listed
+    .split('\0')
+    .filter((p) => isRepoPath(p) && DESIGN_MD_NAMES.has(path.posix.basename(p)) && !p.split('/').some((s) => s.toLowerCase() === 'node_modules'));
+  return [...new Set(kept)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /**
  * Every path changed since the merge base of `base` and HEAD: the branch's commits plus the working tree. With
  * --no-renames, a rename lists both its sides.
