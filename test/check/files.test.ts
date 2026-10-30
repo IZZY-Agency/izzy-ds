@@ -1,11 +1,11 @@
 // File names, contents and bytes in this suite are test inputs.
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
 import { COMPONENT_PLACEHOLDER, expandGlobs, fold, galleryGlobs, matchesAny } from '../../src/check/files.js';
 import { readBytesSafe, sha256, UnsafePathError } from '../../src/core/safe-fs.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Every export keeps its real implementation; the spies only count calls (readBytesSafe is what a digest reads with).
 vi.mock(import('../../src/core/safe-fs.js'), { spy: true });
@@ -15,7 +15,7 @@ const noSymlinks = process.platform === 'win32'; // creating symlinks needs elev
 let tmp: string; // per-test scratch dir; `root` and everything "outside" it live here
 let root: string;
 beforeEach(async () => {
-  tmp = await mkdtemp(path.join(tmpdir(), 'izzy-ds-files-'));
+  tmp = tempDir('izzy-ds-files-');
   root = path.join(tmp, 'root');
   await mkdir(root);
   vi.mocked(readBytesSafe).mockClear();

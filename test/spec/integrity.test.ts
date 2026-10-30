@@ -1,6 +1,5 @@
 // Repos, specs, configs and registries below are test inputs.
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { coreChecks } from '../../src/check/core-checks.js';
@@ -17,6 +16,7 @@ import { loadSpecs } from '../../src/spec/load.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
+import { tempDir } from '../helpers/temp.js';
 
 const WEB = {
   level: 'baseline',
@@ -179,7 +179,7 @@ describe('spec integrity check', () => {
   });
 
   it('an implementation symlink resolving outside the repo -> missing with "outside the repo"', async () => {
-    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+    const outside = tempDir('izzy-ds-outside-');
     cleanup.push(outside);
     await writeFile(path.join(outside, 'Button.tsx'), 'x\n');
     const button = { ...BUTTON, implementations: { web: 'src/linked/Button.tsx' } };
@@ -253,7 +253,7 @@ describe('spec integrity check', () => {
       );
     });
     it('a symlink outside the repo reads "resolves outside the repo" without the path', async () => {
-      const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+      const outside = tempDir('izzy-ds-outside-');
       cleanup.push(outside);
       await writeFile(path.join(outside, 'Button.tsx'), 'x\n');
       missing(await withImpl((r) => symlink(outside, path.join(r, 'src/impl'))), 'resolves outside the repo');

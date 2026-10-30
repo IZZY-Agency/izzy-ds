@@ -1,9 +1,9 @@
-import { chmod, mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, fileKinds, findWebPackageDirs, readWebProject } from '../../../src/adapters/web/project.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Test inputs: literal package.json shapes and installed versions, not real projects.
 describe('classifyProject', () => {
@@ -58,7 +58,7 @@ describe('classifyProject', () => {
 
 describe('on disk', () => {
   let root: string;
-  beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'izzy-web-project-')); });
+  beforeEach(async () => { root = tempDir('izzy-web-project-'); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   const put = async (rel: string, body = '') => {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });

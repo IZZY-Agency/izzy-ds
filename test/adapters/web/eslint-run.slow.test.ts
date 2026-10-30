@@ -1,8 +1,7 @@
 // Needs both fixtures installed: npm ci --prefix test/fixtures/web-react && npm ci --prefix test/fixtures/web-react-eslint10,
 // and npm run build for the editor config.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,6 +14,7 @@ import { runEslint } from '../../../src/adapters/web/source/eslint-run.js';
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { readWebProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { importFromProject, resolveFromProject } from '../../../src/adapters/web/tools.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 const FILE = 'src/App.tsx';
@@ -149,7 +149,7 @@ describe.each(cases)('runEslint on test/fixtures/$name (ESLint $eslint)', ({ nam
 // A temporary project with a fixture's package.json and a link to its node_modules, holding `files` (test inputs).
 // Removing it removes the link, never what it points to.
 function linkedProject(name: string, files: Record<string, string>): string {
-  const dir = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-run-'))), 'project');
+  const dir = path.join(realpathSync(tempDir('izzy-eslint-run-')), 'project');
   mkdirSync(dir);
   const from = fixture(name);
   symlinkSync(path.join(from, 'node_modules'), path.join(dir, 'node_modules'));
@@ -307,7 +307,7 @@ describe('runEslint with a root reached through a symlinked parent', () => {
   beforeAll(async () => {
     const project = linkedProject('web-react', { 'src/Logo.jsx': '// Test input\nexport const Logo = () => <img src="logo.svg" />;\n' });
     real = path.dirname(project);
-    links = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-link-')));
+    links = realpathSync(tempDir('izzy-eslint-link-'));
     symlinkSync(real, path.join(links, 'parent'));
     const root = path.join(links, 'parent', path.basename(project)); // not canonical: realpath gives the project path
     expect(realpathSync(root)).toBe(project);
@@ -460,7 +460,7 @@ describe('izzy-ds/eslint/editor (built)', () => {
   });
 
   it('is an empty config in a directory with no .izzy-ds/config.json and no package.json', () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-editor-')));
+    const dir = realpathSync(tempDir('izzy-eslint-editor-'));
     try {
       const out = execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(editor)}); console.log(JSON.stringify(m.default));`], { cwd: dir, ...CHILD });
       expect(JSON.parse(out)).toEqual([]);

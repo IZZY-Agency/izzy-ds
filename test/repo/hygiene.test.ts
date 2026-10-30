@@ -1056,6 +1056,43 @@ describe('repo hygiene', () => {
     // glob.ts only reads directories
     expect(importsWriteApi(readFileSync('src/core/glob.ts', 'utf8'))).toBe(false);
   });
+  // A test's own `finally` doesn't run when it times out (vitest moves on and ends the worker), so a temp folder made
+  // with a raw mkdtemp is left behind. Tests make them only through test/helpers/temp.ts, whose tempDir registers the
+  // removal with vitest. The scan reads the parsed source: any identifier or property of that name counts (an import,
+  // a call, `fs.<name>`), a mention in a string or a comment doesn't.
+  it('makes temp folders in test/ only through test/helpers/temp.ts', () => {
+    const TEMP_HELPER = 'test/helpers/temp.ts';
+    const named = /^mkdte[m]p/; // mkdtemp, mkdtempSync, mkdtempDisposable, mkdtempDisposableSync
+    const uses = (code: string, lang: Lang): number[] => {
+      const lines: number[] = [];
+      const visit = (node: Node) => {
+        const hit = (node.type === 'Identifier' && named.test(String(node.name))) ||
+          (node.type === 'MemberExpression' && node.computed && node.property?.type === 'Literal' && named.test(String(node.property.value)));
+        if (hit) lines.push(code.slice(0, node.start).split('\n').length);
+        for (const v of Object.values(node)) for (const child of Array.isArray(v) ? v : [v]) if (isNode(child)) visit(child);
+      };
+      visit(parseAst(code, { lang, sourceType: 'module' }) as unknown as Node);
+      return [...new Set(lines)].sort((a, b) => a - b); // an import specifier is two identifiers on one line
+    };
+    // the scan itself: what it counts and what it doesn't
+    expect(uses("import { mkdtemp } from 'node:fs/promises';", 'ts')).toEqual([1]);
+    expect(uses("import fs from 'node:fs';\nfs.mkdtempSync(p);", 'ts')).toEqual([2]);
+    expect(uses("import * as fs from 'node:fs';\nfs['mkdtemp'](p);", 'ts')).toEqual([2]);
+    expect(uses("const s = 'mkdtemp'; // mkdtemp in a comment", 'ts')).toEqual([]);
+    // test/ without its fixtures (test inputs, installed packages among them) or any node_modules
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const at = `${dir}/${e.name}`;
+        if (e.isDirectory()) return at === 'test/fixtures' || e.name === 'node_modules' ? [] : walk(at);
+        return e.isFile() && /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(e.name) && at !== TEMP_HELPER ? [at] : [];
+      });
+    const files = walk('test');
+    expect(files).toContain('test/repo/hygiene.test.ts');
+    const offenders = files.flatMap((f) => uses(readFileSync(f, 'utf8'), f.endsWith('.tsx') ? 'tsx' : /\.[mc]?ts$/.test(f) ? 'ts' : 'js').map((l) => `${f}:${l}`));
+    expect(offenders).toEqual([]);
+    expect(uses(readFileSync(TEMP_HELPER, 'utf8'), 'ts').length).toBeGreaterThan(0); // the helper is the one maker
+  });
+
   it("credits spec §13's list item for item in CREDITS.md, and the same list in the README", () => {
     // test inputs for the phrase splitter
     expect(phrases('Google Labs — DESIGN.md format and CLI.')).toEqual(['Google Labs', 'DESIGN.md format', 'CLI']);

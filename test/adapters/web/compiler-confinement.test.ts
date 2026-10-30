@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import fs, { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +9,7 @@ import { packageRoot } from '../../../src/core/package-root.js';
 import { childCompiler, outsideTrace, readAllowed } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { LINTERS, linkKitPackages, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // The compilers run the project's SCSS and Less: nothing may load from outside the repo, run repo JavaScript, or
 // fetch over the network. Every file below is a test input.
@@ -19,7 +19,7 @@ let server: Server | undefined;
 let hits = 0;
 
 beforeEach(() => {
-  outside = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-outside-')));
+  outside = realpathSync(tempDir('izzy-outside-'));
   writeFileSync(path.join(outside, '_secret.scss'), `.s {\n  padding: 13px;\n  content: "${SECRET}";\n}\n`);
   writeFileSync(path.join(outside, 'secret.less'), `.s {\n  padding: 13px;\n  content: "${SECRET}";\n}\n`);
   writeFileSync(path.join(outside, 'secret.txt'), `${SECRET}\n`);
@@ -243,7 +243,7 @@ describe('Less never opens a file outside the repo', () => {
 
     // the child's own compile (childCompiler), run in process so spies see every read: nothing outside is opened.
     // Less reads through graceful-fs when it is installed (lib/less-node/fs.js): spy on that and on node:fs
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-less-reads-')));
+    const root = realpathSync(tempDir('izzy-less-reads-'));
     try {
       for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(root, file), text);
       outsideSources(root);
@@ -351,7 +351,7 @@ describe('preprocessor.prepend', () => {
 
 describe('a Sass error through an outside file (defence in depth)', () => {
   it('is recognised from its span, or from any file in its stack trace', () => {
-    const repo = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-repo-')));
+    const repo = realpathSync(tempDir('izzy-repo-'));
     try {
       const allowed = (f: string) => readAllowed(repo, f);
       const cwdRel = (f: string) => path.relative(process.cwd(), f); // Sass prints stack files relative to the cwd

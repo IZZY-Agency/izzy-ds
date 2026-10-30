@@ -1,6 +1,5 @@
 // Needs the web-react fixture installed: npm ci --prefix test/fixtures/web-react.
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -9,13 +8,14 @@ import { loadRegistry } from '../../../src/core/registry.js';
 import type { CheckUnitResult } from '../../../src/core/types.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const fixture = (name: string) => realpathSync(path.join(import.meta.dirname, '../../fixtures', name));
 
 // A temporary repo whose packageDir `app` links the web-react fixture's node_modules (ESLint 9 with the jsx-a11y and
 // i18next packs), with sources inside and outside it. Every file written here is a test input.
 function repo(): string {
-  const root = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-run-source-eslint-'))), 'repo');
+  const root = path.join(realpathSync(tempDir('izzy-run-source-eslint-')), 'repo');
   const write = (file: string, text: string) => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);

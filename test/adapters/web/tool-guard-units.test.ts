@@ -1,17 +1,17 @@
 // A refusal by the trust-boundary hook surfaces as one error unit per tool, in place of that tool's units, even when
 // the tool swallowed the error it got (PR #13 ruling). The repo and packages below are test inputs.
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { importFromProject } from '../../../src/adapters/web/tools.js';
 import type { CheckUnitResult } from '../../../src/core/types.js';
+import { tempDir } from '../../helpers/temp.js';
 
 let dir: string;
 beforeEach(async () => {
-  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-units-')));
+  dir = await realpath(tempDir('izzy-tool-guard-units-'));
   execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
   const write = async (rel: string, body: string) => {
     await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });

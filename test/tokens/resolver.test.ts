@@ -1,7 +1,6 @@
 // Resolver documents, refs, brand and file names in this suite are test inputs, edited on a copy of the
 // test/fixtures/tokens/basic fixture (see test/helpers/tokens-fixture.ts). None of them is a real brand.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseConfig } from '../../src/core/config.js';
@@ -16,6 +15,7 @@ import {
   permutationsOf,
 } from '../../src/tokens/resolver.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { tempDir } from '../helpers/temp.js';
 
 type Json = Record<string, any>;
 
@@ -176,7 +176,7 @@ describe('loadResolver', () => {
   describe.skipIf(process.platform === 'win32')('refuses a tokens/ symlink that does not stay a directory inside the repo', () => {
     let outside: string; // a directory outside the copy, holding the moved tokens/
     beforeEach(() => {
-      outside = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-tokens-outside-'));
+      outside = tempDir('izzy-ds-tokens-outside-');
     });
     afterEach(() => {
       fs.rmSync(outside, { recursive: true, force: true });

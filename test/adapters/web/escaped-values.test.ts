@@ -5,8 +5,7 @@
 // `\6f ` is "o", `\66 ` is "f", `\69` is "i", `\000067` is "g". Chrome renders each value below as its unescaped
 // spelling (checked with a page of these declarations). Every value, stylesheet, class, script and registry below is a
 // test input.
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import stylelint from 'stylelint';
 import { describe, expect, it } from 'vitest';
@@ -17,6 +16,7 @@ import { checkSites, extractSites } from '../../../src/adapters/web/source/templ
 import { checkCustomProperty, checkUse, variableUses, type ValueScope } from '../../../src/adapters/web/source/value-check.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { fixtureRoot } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Test input: a minimal registry with prefix `izzy`.
 const registry: Registry = {
@@ -123,7 +123,7 @@ describe('escaped value identifiers in stylesheets (PR #13 round 3, finding 1)',
   });
 
   it('an escaped @property in a .css file and in a .vue <style> block gives registry-redeclared through the kit run', async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-escaped-values-')));
+    const dir = realpathSync(tempDir('izzy-escaped-values-'));
     try {
       const rule = String.raw`@prop\65rty --izzy-font-weight-body { syntax: "<number>"; inherits: true; initial-value: 400; }`;
       writeFileSync(path.join(dir, 'a.css'), `/* Test input */\n${rule}\n`);

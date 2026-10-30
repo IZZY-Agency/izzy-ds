@@ -1,14 +1,14 @@
 // The DESIGN.md lookup mirror (src/adapters/web/source/impeccable-design.ts) against the engine itself: for each
 // workspace layout, the mirror finds the root's DESIGN.md exactly when impeccable reports drift from it. Every tree here
 // is a test input: a repo (with `.git`) whose root holds DESIGN.md and whose `apps/web` package uses Inter.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { classifyProject } from '../../../src/adapters/web/project.js';
 import { designLookups } from '../../../src/adapters/web/source/impeccable-design.js';
 import { runImpeccable } from '../../../src/adapters/web/source/impeccable-run.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Every fs/promises call goes through the real one; the outside tests check which folders and files were opened.
 vi.mock('node:fs/promises', { spy: true });
@@ -21,7 +21,7 @@ afterAll(() => {
 });
 
 function tree(files: Record<string, string>): string {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-workspace-')));
+  const root = realpathSync(tempDir('izzy-ds-impeccable-workspace-'));
   dirs.push(root);
   const all: Record<string, string> = {
     'DESIGN.md': design,
@@ -61,7 +61,7 @@ describe('the lookup never lists or reads anything outside the repo', () => {
   // A repo (with `.git` and turbo.json, so the engine lists `apps` and `packages` for a project folder) beside an
   // outside folder. Every tree here is a test input.
   function linked() {
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-outside-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-outside-'));
     dirs.push(base);
     const outside = path.join(base, 'outside');
     mkdirSync(path.join(outside, 'private-project'), { recursive: true });

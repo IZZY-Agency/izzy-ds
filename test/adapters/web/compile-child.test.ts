@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
@@ -8,6 +7,7 @@ import { COMPILE_TIMEOUT_SECONDS, compileEntries } from '../../../src/adapters/w
 import { runStylelint } from '../../../src/adapters/web/source/stylelint-run.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
+import { tempDir } from '../../helpers/temp.js';
 import { fixtureRoot } from './run-on.js';
 
 // PR #13 row 10: the compiled check compiles in a child process with a deadline, so a stylesheet whose compile never
@@ -45,8 +45,9 @@ const gone = (pid: number) => {
 const until = async (ok: () => boolean, ms: number) => {
   for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
 };
-// Each test's temp root and the stray pids it saw, removed and killed after it, however it ended: a test that times out
-// never reaches its own `finally` (vitest moves on and ends the worker), so cleanup there would leave them behind.
+// The stray pids each test saw, killed after it however it ended (a test that times out never reaches its own
+// `finally`: vitest moves on and ends the worker), with those a stub recorded in its temp root, which the temp helper
+// removes after this afterEach.
 const made: string[] = [];
 const stray: number[] = [];
 afterEach(() => {
@@ -57,13 +58,13 @@ afterEach(() => {
       /* the test's stub wrote none */
     }
   }
+  made.length = 0;
   for (const pid of new Set(stray.splice(0))) {
     try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
   }
-  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 const tempRoot = (prefix: string): string => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  const root = realpathSync(tempDir(prefix));
   made.push(root);
   return root;
 };

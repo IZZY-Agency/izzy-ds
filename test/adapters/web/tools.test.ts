@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +12,7 @@ import {
   type ToolNeeds,
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // Test inputs: literal traits and needs, not real projects.
@@ -141,7 +141,7 @@ describe('installedVersion', () => {
 describe('findPackage with a bound', () => {
   it('stops at the bound root, and refuses a package.json the bound refuses, unread', async () => {
     // test inputs: a package above the repo, and one in it whose package.json is refused
-    const outer = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-bound-')));
+    const outer = await realpath(tempDir('izzy-bound-'));
     try {
       const repo = path.join(outer, 'repo');
       await mkdir(path.join(outer, 'node_modules/above'), { recursive: true });
@@ -177,7 +177,7 @@ describe('webToolVersions', () => {
 // W1 Next.js run (L5): the rendered tools follow the stages a run selects. The project and its options are test inputs.
 describe('webToolVersions under options.rendered', () => {
   let dir: string;
-  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'izzy-web-rendered-tools-')); });
+  beforeEach(async () => { dir = tempDir('izzy-web-rendered-tools-'); });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
   const withGallery = async (gallery: Record<string, string>, extra: Record<string, unknown> = {}) => {
     await mkdir(path.join(dir, '.izzy-ds'));
@@ -210,7 +210,7 @@ describe('webToolVersions under options.rendered', () => {
 
 describe('resolving from a project', () => {
   let dir: string;
-  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'izzy-web-tools-')); });
+  beforeEach(async () => { dir = tempDir('izzy-web-tools-'); });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
   const pkg = async (name: string, json: object, files: Record<string, string> = {}) => {
     const d = path.join(dir, 'node_modules', name);
@@ -268,8 +268,8 @@ describe('a tool resolves only from its node_modules package (PR #13 row 1)', ()
   let outside: string;
   let marker: string;
   beforeEach(async () => {
-    dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-root-')));
-    outside = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-outside-')));
+    dir = await realpath(tempDir('izzy-web-tool-root-'));
+    outside = await realpath(tempDir('izzy-web-tool-outside-'));
     marker = path.join(outside, 'payload-ran');
   });
   afterEach(async () => {
@@ -360,7 +360,7 @@ describe('a tool resolves only from its node_modules package (PR #13 row 1)', ()
 // or izzy-ds's own install, and at most 1 MiB. Every package below is a test input.
 describe('package.json probes open only small regular files (PR #13 row 9)', () => {
   let dir: string;
-  beforeEach(async () => { dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-manifest-'))); });
+  beforeEach(async () => { dir = await realpath(tempDir('izzy-web-manifest-')); });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
   it('refuses a package.json linked to /dev/zero, quickly, in a project probe too', async () => {

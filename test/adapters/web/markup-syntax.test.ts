@@ -2,8 +2,7 @@
 // (lib/syntax/build-syntax-resolver.js), with createRequire from process.cwd(). Repo content is attacker-controlled,
 // so a package planted in the repo's node_modules must never load: izzy-ds hands postcss-html every syntax it may use.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,6 +13,7 @@ import { runStylelint } from '../../../src/adapters/web/source/stylelint-run.js'
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { resolveFromProject } from '../../../src/adapters/web/tools.js';
 import { fixtureRoot } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Test inputs: a package planted in the repo, whose code leaves a marker file when anything loads it.
 function plant(dir: string, name: string): string {
@@ -44,7 +44,7 @@ describe('postcss-html never loads a syntax izzy-ds did not hand it', () => {
   const inputs = () => Object.entries(SOURCES).map(([file, text]) => ({ path: file, text }));
 
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-markup-syntax-')));
+    dir = realpathSync(tempDir('izzy-markup-syntax-'));
     for (const [file, text] of Object.entries(SOURCES)) writeFileSync(path.join(dir, file), text);
     // postcss-html's own loader resolves from process.cwd(): the repo, as when izzy-ds runs there
     markers = [plant(dir, 'postcss-styl'), plant(dir, 'postcss-scss'), plant(dir, 'postcss-sass'), plant(dir, 'sugarss')];
@@ -83,7 +83,7 @@ describe('postcss-html never loads a syntax izzy-ds did not hand it', () => {
 
 describe('izzy-ds/stylelint/editor (built) parses markup with the same postcss-html instance', () => {
   it('never loads a planted syntax, and reports the block it can not check', () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-markup-editor-')));
+    const dir = realpathSync(tempDir('izzy-markup-editor-'));
     try {
       // Test inputs: the web-css fixture's config and registry, the kit's packages, and a planted postcss-styl.
       mkdirSync(path.join(dir, '.izzy-ds'));

@@ -2,8 +2,7 @@
 // devDependency) and judged. test/fixtures/web-tailwind is a test input (see its README.md); tests that need another
 // layout copy it to a temporary directory and change the copy, linking the kit's node_modules unless Tailwind must be
 // absent. Every expectation holds with and without the W1 fixes stream's wider theme reset (H1(a)).
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -20,6 +19,7 @@ import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
 import { buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 const ALL: CheckScope = { all: true };
@@ -42,7 +42,7 @@ const tailwind = async (root: string, scope: CheckScope = ALL) => tailwindUnits(
 const temps: string[] = [];
 /** A copy of the fixture in a temporary directory, changed by `edit`, with the kit's node_modules linked unless `link` is false. */
 function copyOf(edit: (root: string) => void, link = true): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-tailwind-')));
+  const dir = realpathSync(tempDir('izzy-tailwind-'));
   temps.push(dir);
   const root = path.join(dir, 'project');
   cpSync(fixture, root, { recursive: true });

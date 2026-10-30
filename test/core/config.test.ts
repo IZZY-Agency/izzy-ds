@@ -1,9 +1,9 @@
 // URLs, paths, hashes and file contents in this suite are test inputs, not real data.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, policiesOf } from '../../src/core/config.js';
+import { tempDir } from '../helpers/temp.js';
 
 const MIN = {
   version: 1,
@@ -317,7 +317,7 @@ describe('policiesOf', () => {
 describe('loadConfig', () => {
   let root: string;
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-config-'));
+    root = tempDir('izzy-ds-config-');
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });

@@ -3,19 +3,25 @@
 // track it. Files outside the repo load. Every package, payload and repo below is a test input; a payload that runs
 // writes its marker. Not slow-only: node-min runs these on the minimum Node.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
+import { boundaryRefusal, isKitCode } from '../../../src/adapters/web/packages.js';
 import { compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
+import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
+import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { importFromProject, ToolRefusedError } from '../../../src/adapters/web/tools.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import { fixtureRoot } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
 const foldsLongS = (() => {
-  const probe = mkdtempSync(path.join(tmpdir(), 'izzy-tool-guard-fold-'));
+  const probe = tempDir('izzy-tool-guard-fold-');
   try {
     mkdirSync(path.join(probe, 'node_module\u017f'));
     return existsSync(path.join(probe, 'node_modules'));
@@ -27,7 +33,7 @@ const foldsLongS = (() => {
 let dir: string;
 let marker: string;
 beforeEach(async () => {
-  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-')));
+  dir = await realpath(tempDir('izzy-tool-guard-'));
   marker = path.join(dir, 'payload-ran');
   execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
   await writeFile(path.join(dir, '.gitignore'), 'node_modules/\npayload-ran\n');
@@ -67,7 +73,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect(existsSync(marker)).toBe(false);
 
     const first = dir; // restored below, so afterEach removes it
-    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-ws-')));
+    const other = await realpath(tempDir('izzy-tool-guard-ws-'));
     try {
       dir = other;
       marker = path.join(dir, 'payload-ran');
@@ -98,7 +104,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect(existsSync(marker)).toBe(false);
 
     const first = dir; // restored below, so afterEach removes it
-    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-cjs-')));
+    const other = await realpath(tempDir('izzy-tool-guard-cjs-'));
     try {
       dir = other;
       marker = path.join(dir, 'payload-ran');
@@ -203,7 +209,7 @@ describe('a tool in a checked-out submodule', () => {
     });
   // a repository holding `files` (test inputs), committed, to add as a submodule
   const source = async (files: Record<string, string>): Promise<string> => {
-    const at = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-sub-')));
+    const at = await realpath(tempDir('izzy-tool-guard-sub-'));
     for (const [f, body] of Object.entries(files)) {
       await mkdir(path.dirname(path.join(at, f)), { recursive: true });
       await writeFile(path.join(at, f), body);
@@ -334,6 +340,64 @@ describe('an izzy-ds root below the git top level', () => {
     await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
     await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
     expect((await importFromProject<{ got: string }>(path.join(dir, 'app'), 'stylelint')).got).toBe('installed');
+  });
+});
+
+// izzy-ds's own code is exempt only as the running kit: the real path of its install's dist/ (packages.ts isKitCode,
+// from packageRoot(), which walks up from the kit's own module and resolves the real path), never a folder by its name.
+describe("izzy-ds's own code", () => {
+  it('refuses committed code in a folder named izzy-ds/dist that is not the running kit, and its payload never runs', async () => {
+    await write('vendor/izzy-ds/dist/x.mjs', payloadEsm()); // test input: a lookalike of the kit's dist/
+    git('add', 'vendor');
+    await pkg('node_modules/stylelint', esm('stylelint', "import { loaded } from '../../vendor/izzy-ds/dist/x.mjs';\nexport const got = loaded;\n"));
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('vendor/izzy-ds/dist/x.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a committed node_modules/izzy-ds/dist that the running kit is not', async () => {
+    await pkg('node_modules/izzy-ds', { 'package.json': JSON.stringify({ name: 'izzy-ds', version: '0.0.0', type: 'module' }), 'dist/x.mjs': payloadEsm() });
+    git('add', '-f', 'node_modules/izzy-ds');
+    await pkg('node_modules/stylelint', esm('stylelint', "import { loaded } from '../izzy-ds/dist/x.mjs';\nexport const got = loaded;\n"));
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/izzy-ds/dist/x.mjs');
+    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("is exempt by the running kit's real path: in a work tree that holds the kit, only the kit's own dist/ is", () => {
+    const kit = packageRoot();
+    const boundary = { top: path.dirname(kit), tracked: new Set<string>() }; // a work tree holding the kit's folder
+    expect(isKitCode(path.join(kit, 'dist/web/stylelint-plugin.js'))).toBe(true);
+    expect(boundaryRefusal(boundary, path.join(kit, 'dist/web/stylelint-plugin.js'))).toBeNull();
+    expect(boundaryRefusal(boundary, path.join(kit, 'src/adapters/web/packages.ts'))).toBe('not-installed');
+    expect(boundaryRefusal(boundary, path.join(path.dirname(kit), 'vendor/izzy-ds/dist/x.mjs'))).toBe('not-installed');
+  });
+
+  it("loads the running kit's stylelint plugin and compile child where the repo's work tree holds the kit", { timeout: 60_000 }, async () => {
+    // test/fixtures/web-css (a test input) lies in the kit's own checkout, so the boundary's work tree holds the kit's
+    // dist/: stylelint loads the plugin from there, and the compile child its own modules
+    const p: WebProject = { ...classifyProject({}, {}), root: fixtureRoot, dir: packageRoot() };
+    let run: ToolRun | undefined;
+    const units = await guardedSource(fixtureRoot, async () => {
+      run = await runStylelint(p, ['src/b.scss'], {
+        registry: await loadRegistry(fixtureRoot),
+        tailwind: {},
+        feeds: new Map(),
+        generated: [],
+        variables: new Map(),
+        functions: new Set(),
+        compile: true,
+        preprocessor: { loadPaths: [], prepend: [], timeoutSeconds: 30 },
+      });
+      return [];
+    });
+    expect(units).toEqual([]); // no refusal
+    expect(run!.failed).toEqual([]);
+    expect(run!.files).toEqual(['src/b.scss']);
+    expect(run!.findings.some((f) => f.rule.startsWith('web/'))).toBe(true); // the plugin ran
   });
 });
 

@@ -1,5 +1,4 @@
-import { cpSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
@@ -8,6 +7,7 @@ import { loadConfig } from '../../../src/core/config.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { webTokenUsage } from '../../../src/adapters/web/usage.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // test/fixtures/web-source is a test input (see its README.md).
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-source'));
@@ -45,7 +45,7 @@ describe('webTokenUsage on test/fixtures/web-source', () => {
 });
 
 describe('webTokenUsage on Tailwind arbitrary values and @apply', () => {
-  const temp = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-usage-')));
+  const temp = realpathSync(tempDir('izzy-usage-'));
   afterAll(() => rmSync(temp, { recursive: true, force: true }));
   // a copy of the fixture with the kit's packages linked, plus these test inputs
   const root = path.join(temp, 'project');

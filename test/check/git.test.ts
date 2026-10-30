@@ -1,13 +1,13 @@
 // Repos, files, file contents, branches, refs and environment values below are test inputs.
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { changedInWorkingTree, changedSince, GitError, trackedCacheFiles, trackedNodeModulesSync } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Every export spied on and still real, so a test can see whether git was spawned at all.
 vi.mock(import('node:child_process'), { spy: true });
@@ -239,7 +239,7 @@ describe('trackedNodeModulesSync', () => {
   describe.skipIf(process.platform === 'win32')('with a git too old to list submodule files', () => {
     const realGit = () => execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     const stubGit = (version: string): string => {
-      const dir = mkdtempSync(path.join(tmpdir(), 'izzy-git-stub-'));
+      const dir = tempDir('izzy-git-stub-');
       cleanup.push(dir);
       writeFileSync(
         path.join(dir, 'git'),

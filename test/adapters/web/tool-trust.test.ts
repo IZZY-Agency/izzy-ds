@@ -2,21 +2,21 @@
 // whose files are committed to git: that is how a pull request could plant code (PR #13 re-review P1). Every package,
 // payload and repo below is a test input; a payload that runs writes its marker.
 import * as childProcess from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertTrustedExecutable, installedVersion, locatePackage, PackageCommitted, PackageReadRefused } from '../../../src/adapters/web/packages.js';
 import { importFromProject, resolveFromProject, ToolRefusedError, toolPackage } from '../../../src/adapters/web/tools.js';
 import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
+import { tempDir } from '../../helpers/temp.js';
 
 vi.mock(import('node:child_process'), { spy: true });
 
 let dir: string;
 let marker: string;
 beforeEach(async () => {
-  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-trust-')));
+  dir = await realpath(tempDir('izzy-tool-trust-'));
   marker = path.join(dir, 'payload-ran');
 });
 afterEach(async () => {
@@ -219,7 +219,7 @@ describe.skipIf(process.platform === 'win32')('a git too old to list submodule f
     hermetic(root, 'submodule', 'add', '-q', sub, 'vendor');
     await installStylelint(path.join(root, 'node_modules/stylelint'));
     const realGit = childProcess.execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-    stub = mkdtempSync(path.join(dir, 'git-stub-'));
+    stub = tempDir('git-stub-', dir);
     writeFileSync(
       path.join(stub, 'git'),
       `#!/bin/sh\ncase " $* " in\n  *" --recurse-submodules "*) echo 'fatal: ls-files --recurse-submodules unsupported mode' >&2; exit 128;;\n  *" --version "*) echo 'git version 2.35.1'; exit 0;;\nesac\nexec '${realGit}' "$@"\n`,

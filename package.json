@@ -26,7 +26,8 @@
   "scripts": {
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:leaks": "node test/leak-check/check.mjs"
   },
   "dependencies": {
     "@google/design.md": "0.4.0",

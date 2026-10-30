@@ -1,14 +1,14 @@
 // W1 Next.js run (L2): a compat error said what was wrong but not how to fix it. The temp projects and their (empty)
 // lockfiles are test inputs.
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { installHint } from '../../src/check/install-hint.js';
+import { tempDir } from '../helpers/temp.js';
 
 let root: string;
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), 'izzy-ds-install-hint-'));
+  root = tempDir('izzy-ds-install-hint-');
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });

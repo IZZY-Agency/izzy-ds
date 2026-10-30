@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import stylelint from 'stylelint';
 import { describe, expect, it } from 'vitest';
 import type { Registry } from '../../../src/core/registry.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const resolvePackage = createRequire(import.meta.url).resolve;
 
@@ -118,7 +119,7 @@ describe('izzy-ds stylelint plugin', () => {
   });
 
   it('reads the registry from registryPath relative to the working directory', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'izzy-plugin-'));
+    const dir = tempDir('izzy-plugin-');
     try {
       writeFileSync(join(dir, 'registry.json'), JSON.stringify(registry));
       const abs = join(dir, 'registry.json');

@@ -2,8 +2,7 @@
 // definitions refer to, so a clean definition can't mask a raw value one alias away. Every stylesheet, script and
 // registry below is a test input.
 import { createRequire } from 'node:module';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import stylelint from 'stylelint';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +13,7 @@ import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-pl
 import { checkSites, extractSites } from '../../../src/adapters/web/source/templates/index.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { fixtureRoot, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const resolvePackage = createRequire(import.meta.url).resolve;
 
@@ -98,7 +98,7 @@ describe('across a run (round 2 row 3)', () => {
   });
 
   it('a JSX definition aliases a stylesheet definition, and a stylesheet alias reaches a JSX definition', async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-alias-feeds-')));
+    const dir = realpathSync(tempDir('izzy-alias-feeds-'));
     try {
       const sources = {
         'a.css': ':root { --raw: 950; --v: var(--tone); }\n.a { font-weight: var(--v); }\n',

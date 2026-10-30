@@ -6,13 +6,13 @@
 // every 2 s and writes an empty source map into it: a parse that reads the FIFO returns after about 2 s instead of
 // never. The writer logs each read it serves, outside the repo, and the test counts them.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { collectScope, loadSyntax } from '../../../src/adapters/web/source/feeds.js';
 import { fixtureRoot, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const ANNOTATION = '/*# sourceMappingURL=blocked.map */';
 
@@ -32,7 +32,7 @@ const STYLUS = `<template>\n  <i></i>\n</template>\n<style lang="stylus">\n.f\n 
  */
 function blockedMap(dir: string): { reads: () => number; stop: () => void } {
   execFileSync('mkfifo', [path.join(dir, 'blocked.map')]);
-  const logDir = mkdtempSync(path.join(tmpdir(), 'izzy-source-maps-log-'));
+  const logDir = tempDir('izzy-source-maps-log-');
   const log = path.join(logDir, 'reads.log');
   const writer = spawn('sh', ['-c', 'while :; do sleep 2; printf %s "$MAP" > blocked.map && echo read >> "$LOG"; done'], {
     cwd: dir,
@@ -61,7 +61,7 @@ async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; value: T }
 
 describe('a sourceMappingURL comment is never followed (PR #13 round 2 row 8)', () => {
   it('loadSyntax parses CSS, SCSS, Less and markup without reading the map', { timeout: 60_000 }, async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-source-maps-')));
+    const dir = realpathSync(tempDir('izzy-source-maps-'));
     const map = blockedMap(dir);
     try {
       const p: WebProject = { ...classifyProject({}, {}), root: dir, dir: fixtureRoot };
@@ -77,7 +77,7 @@ describe('a sourceMappingURL comment is never followed (PR #13 round 2 row 8)', 
   });
 
   it('collectScope reads every file without reading the map', { timeout: 60_000 }, async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-source-maps-')));
+    const dir = realpathSync(tempDir('izzy-source-maps-'));
     const map = blockedMap(dir);
     try {
       const files = { ...SOURCES, 'f.vue': STYLUS };

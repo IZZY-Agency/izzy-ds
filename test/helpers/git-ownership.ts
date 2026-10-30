@@ -4,15 +4,15 @@
 // even `*`) would lift it, so git reads an empty global config (GIT_CONFIG_GLOBAL) and no system config
 // (GIT_CONFIG_NOSYSTEM) meanwhile. The kit's git helper passes the process environment through, so production code
 // reads the user's real config; only these variables, set here, change what git sees. Returns the restore.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { tempDir } from './temp.js';
 
 const VARS = ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'] as const;
 
 export function simulateDubiousOwnership(): () => void {
   const saved = VARS.map((name) => [name, process.env[name]] as const);
-  const dir = mkdtempSync(path.join(tmpdir(), 'izzy-git-config-'));
+  const dir = tempDir('izzy-git-config-');
   const empty = path.join(dir, 'gitconfig'); // test input: an empty global git config
   writeFileSync(empty, '');
   process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';

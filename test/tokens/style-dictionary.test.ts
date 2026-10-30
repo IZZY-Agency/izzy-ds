@@ -1,6 +1,5 @@
 // Token documents and names in this suite are test inputs (test/fixtures/tokens/basic), not a real brand.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import StyleDictionary from 'style-dictionary';
 import type { FormatFn, Hooks, PlatformConfig as SdPlatformConfig } from 'style-dictionary/types';
@@ -13,6 +12,7 @@ import { HarnessError, isUiToken, runStyleDictionary } from '../../src/tokens/st
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { tempDir } from '../helpers/temp.js';
 
 let tokens: Map<string, ResolvedToken>;
 let source: Awaited<ReturnType<typeof loadTokenSource>>;
@@ -34,7 +34,7 @@ afterEach(() => {
 });
 beforeEach(() => {
   cwd = process.cwd();
-  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-sd-'));
+  scratch = tempDir('izzy-ds-sd-');
   process.chdir(scratch);
 });
 

@@ -2,8 +2,7 @@
 // compares it: the registry, feeds, redeclaration, @property, Tailwind arbitrary properties, and template style objects.
 // `\79` is "y", `\65 ` is "e", `\74` is "t", `\64 ` is "d" and `\2d` is "-". Every stylesheet, script and registry below is a
 // test input.
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import stylelint from 'stylelint';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +13,7 @@ import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-pl
 import { checkSites, extractSites } from '../../../src/adapters/web/source/templates/index.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { fixtureRoot } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Test input: a minimal registry with prefix `izzy`.
 const registry: Registry = {
@@ -89,7 +89,7 @@ describe('escaped names in templates and Tailwind classes (round 2 row 4)', () =
   });
 
   it('a template use feeds the decoded name across the run', async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-escaped-names-')));
+    const dir = realpathSync(tempDir('izzy-escaped-names-'));
     try {
       const sources = { 'a.css': ':root { --weight: 950; }\n', 'B.tsx': String.raw`export const B = () => <i style={{ fontWeight: 'var(--w\\65 ight)' }} />;` + '\n' };
       for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(dir, file), text);
