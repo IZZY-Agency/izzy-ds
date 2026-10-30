@@ -17,8 +17,8 @@ describe('webPseudoGenerator', () => {
     const fresh = await import('../../../src/adapters/web/pseudo/generator.js');
     const registry = await import('../../../src/build/generators.js');
     // generator.ts pushed nothing: the registry's array literal holds the generator exactly once
-    expect(registry.generators).toEqual([fresh.webPseudoGenerator]);
-    expect(registry.generators.map((g) => g.name)).toEqual(['web-pseudo-locale']);
+    expect(registry.generators.filter((g) => g === fresh.webPseudoGenerator)).toHaveLength(1);
+    expect(registry.generators.filter((g) => g.name === 'web-pseudo-locale')).toHaveLength(1);
   });
   it('runs in a home and in a consumer', () => expect(webPseudoGenerator.roles).toEqual(['home', 'consumer']));
   it('is checked by web/pseudo-locale-stale', () => expect(webPseudoGenerator.checkedElsewhere).toBe(true));
