@@ -3,10 +3,12 @@
 // loads and runs a project tool (stylelint and its plugins and syntaxes, ESLint and its packs, the postcss syntaxes,
 // the template compilers; sass and less in the compile child), a synchronous `module.registerHooks` resolve hook
 // (Node >= 22.15; it sees `import`, `import()` and `require` alike) checks every file it resolves: a file inside the
-// repo root loads only when its real path is under a node_modules directory inside the repo and git doesn't track it.
-// A node_modules directory is any segment that folds to `node_modules` (check/git.ts inNodeModulesFolder), as a
-// case-insensitive disk opens it. Files outside the repo (izzy-ds's own install, a global install, an npx cache) load.
-// The tracked set is listed once per repo per run (packages.ts trackedNodeModuleFiles), so each check is a lookup.
+// repo's git work tree (the whole of it, not only the izzy-ds root: Node's resolution walks every folder above an
+// importer) loads only when its real path is under a node_modules directory and git doesn't track it
+// (packages.ts boundaryRefusal). A node_modules directory is any segment that folds to `node_modules`
+// (check/git.ts inNodeModulesFolder), as a case-insensitive disk opens it. Files outside the work tree (a global
+// install, an npx cache) load, and so does izzy-ds's own built code. The tracked set is listed once per repo per run
+// (packages.ts trustBoundary), so each check is a lookup.
 //
 // Scope: `guarded` holds the hook while one tool loads (tools.ts importFromProject), `guardedSource` while the web
 // source stage runs, so a tool's lazy loads are checked too, and `holdToolGuard` for the compile child's whole life.
@@ -18,14 +20,12 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fold } from '../../check/files.js';
-import { inNodeModulesFolder } from '../../check/git.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { coveredByTracked, trackedNodeModuleFiles } from './packages.js';
+import { boundaryRefusal, isKitCode, trustBoundary, type TrustBoundary } from './packages.js';
 import { ToolRefusedError } from './tools.js';
 
 interface Guard {
-  root: string; // real path
-  tracked: ReadonlySet<string>; // folded (check/files.ts fold) repo-relative paths under node_modules that git tracks
+  boundary: TrustBoundary; // the work tree's real top and its folded tracked node_modules paths
   refusals: ToolRefusedError[];
 }
 
@@ -61,7 +61,7 @@ const packageOf = (file: string): string | null => {
   return parts[at + 1]!.startsWith('@') && at + 2 < parts.length ? `${parts[at + 1]}/${parts[at + 2]}` : parts[at + 1]!;
 };
 
-const NOT_INSTALLED = "inside the repo only installed code under node_modules runs while a tool runs, and this file isn't under node_modules";
+const NOT_INSTALLED = "inside the repo (its git work tree) only installed code under node_modules runs while a tool runs, and this file isn't under node_modules";
 const COMMITTED = "it is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall";
 
 // The policy, for one resolved file: throws (and records, in every active guard) the refusal of a repo file that isn't
@@ -70,14 +70,14 @@ function check(url: string, parentURL: string | undefined): void {
   const file = realOf(fileURLToPath(url));
   const parent = parentURL?.startsWith('file:') ? realOf(fileURLToPath(parentURL)) : null;
   // a file in a guarded repo was loaded for a tool; anything else that imports (izzy-ds itself) starts a tool's load
-  const fromProject = parent !== null && active.some((g) => within(g.root, parent));
+  const fromProject = parent !== null && !isKitCode(parent) && active.some((g) => within(g.boundary.top, parent));
   const tool = fromProject ? (toolOf.get(parent) ?? packageOf(parent) ?? 'a project file') : (packageOf(file) ?? path.basename(path.dirname(file)));
   for (const g of active) {
-    if (!within(g.root, file)) continue;
-    const rel = posix(g.root, file);
-    const reason = !inNodeModulesFolder(rel) ? NOT_INSTALLED : coveredByTracked(g.tracked, fold(rel)) ? COMMITTED : null;
-    if (reason === null) continue;
-    const importer = fromProject ? (packageOf(parent) ?? posix(g.root, parent)) : 'izzy-ds';
+    const refused = boundaryRefusal(g.boundary, file);
+    if (refused === null) continue;
+    const rel = posix(g.boundary.top, file);
+    const reason = refused === 'not-installed' ? NOT_INSTALLED : COMMITTED;
+    const importer = fromProject ? (packageOf(parent) ?? posix(g.boundary.top, parent)) : 'izzy-ds';
     const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);
     for (const each of active) each.refusals.push(refusal);
     throw refusal;
@@ -92,7 +92,7 @@ function enter(root: string): Guard {
   } catch {
     real = path.resolve(root);
   }
-  const guard: Guard = { root: real, tracked: trackedNodeModuleFiles(real), refusals: [] };
+  const guard: Guard = { boundary: trustBoundary(real), refusals: [] };
   active.push(guard);
   hooks ??= registerHooks({
     resolve(specifier, context, nextResolve) {

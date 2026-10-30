@@ -135,32 +135,44 @@ export function projectBound(dir: string): PackageBound {
   };
 }
 
-// Each repo git refused to read, and each repo's tracked node_modules files: one git call per repo per run.
+// Each repo git refused to read, and each repo's trust boundary: one listing per repo per run.
 const refusedRepos = new Map<string, GitRefusedError>();
-const trackedSets = new Map<string, ReadonlySet<string>>();
+const boundaries = new Map<string, TrustBoundary>();
 
 /** Forgets the git verdicts: a check run starts here (webToolVersions, the compat comparison that comes first). */
 export function resetPackageChecks(): void {
   refusedRepos.clear();
-  trackedSets.clear();
+  boundaries.clear();
 }
 
 /**
- * The files git tracks in the repo's node_modules folders (`trackedNodeModulesSync`: listed from the work tree's top,
- * any segment folding to node_modules, so `NODE_MODULES/…` and `node_module\u017f/…` count), repo-relative POSIX and
- * folded (`fold`: the index may name a file in another case or normalisation than the folder that holds it, and macOS
- * and Windows check it out into that folder, so tracked paths and disk paths are compared folded). Listed once per
- * repo per run, for the package check here and tool-guard.ts's O(1) checks. Empty outside a git work tree (the
- * documented limitation). git refusing the repo (dubious ownership) throws the repo's one GitRefusedError, as a tool
- * lookup does; any other git failure in a work tree throws GitError.
+ * Where a repo's trust boundary lies, and what git tracks inside it (spec §7.2). `top` is the real path of the git work
+ * tree that holds the repo, or of the repo itself outside git: the whole work tree, not only the izzy-ds root, since
+ * Node's resolution walks every folder above an importer, so a committed `<top>/node_modules/x` above an izzy-ds root
+ * is the same repository's content. `tracked` holds the paths git tracks in node_modules folders there
+ * (`trackedNodeModulesSync`: any segment folding to node_modules, so `NODE_MODULES/…` and `node_module\u017f/…`
+ * count), relative to `top` and folded (`fold`: the index may name a file in another case or normalisation than the
+ * folder that holds it, and macOS and Windows check it out into that folder, so tracked paths and disk paths are
+ * compared folded).
  */
-export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
+export interface TrustBoundary {
+  readonly top: string;
+  readonly tracked: ReadonlySet<string>;
+}
+
+/**
+ * The trust boundary of the repo at `repo`: listed once per repo per run, for the package and executable checks here
+ * and tool-guard.ts's O(1) checks. Nothing is tracked outside a git work tree (the documented limitation). git refusing
+ * the repo (dubious ownership) throws the repo's one GitRefusedError, as a tool lookup does; any other git failure in
+ * a work tree throws GitError.
+ */
+export function trustBoundary(repo: string): TrustBoundary {
   const realRepo = realOrNull(repo) ?? path.resolve(repo);
   const unreadable = refusedRepos.get(realRepo);
   if (unreadable !== undefined) throw unreadable;
-  let set = trackedSets.get(realRepo);
-  if (set === undefined) {
-    let listed: string[] | null;
+  let boundary = boundaries.get(realRepo);
+  if (boundary === undefined) {
+    let listed: { top: string; paths: string[] } | null;
     try {
       listed = trackedNodeModulesSync(realRepo);
     } catch (err) {
@@ -169,37 +181,66 @@ export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
       refusedRepos.set(realRepo, refused);
       throw refused;
     }
-    set = new Set((listed ?? []).map(fold));
-    trackedSets.set(realRepo, set);
+    boundary = listed === null ? { top: realRepo, tracked: new Set() } : { top: listed.top, tracked: new Set(listed.paths.map(fold)) };
+    boundaries.set(realRepo, boundary);
   }
-  return set;
+  return boundary;
+}
+
+const posixRel = (from: string, to: string) => path.relative(from, to).split(path.sep).join('/');
+let kitCode: string | undefined;
+
+/**
+ * Whether the real path `real` is izzy-ds's own built code (its install's `dist/`), which runs wherever izzy-ds is
+ * installed: it is the program already running, and what the tools load of it (the stylelint plugin, the compile
+ * child) comes from there. Its dependencies are held to the boundary as any package is.
+ */
+export function isKitCode(real: string): boolean {
+  kitCode ??= path.join((kitRoot ??= packageRoot()), 'dist'); // packageRoot is a real path
+  return inside(kitCode, real);
 }
 
 /**
- * Throws PackageCommitted when git tracks any file of the package at `pkgDir` in `repo`. Checked at the package
- * directory as git sees it (its parent's real path, itself unresolved, so a tracked link counts) and, when it is a link,
- * at its target when that lies under a node_modules in the repo (a package manager store such as pnpm's .pnpm). A
- * directory outside the repo (izzy-ds's own install) isn't repository content and isn't asked about. Outside a git work
- * tree there is nothing to check: a documented limitation. git failing in a work tree refuses the package (fail closed);
- * git refusing the repo itself (dubious ownership) refuses every tool of that repo with one GitRefusedError.
+ * Why code at the real path `real` may not run under `boundary`, or null when it may. Inside the work tree, only
+ * installed code runs: under a node_modules folder (`inNodeModulesFolder`; else 'not-installed') that no tracked entry
+ * covers (else 'committed'). Code outside the work tree runs (a global install, an npx cache), and so does izzy-ds's
+ * own (`isKitCode`).
  */
-function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
-  const realRepo = realOrNull(repo);
-  if (realRepo === null) return;
-  const parent = realOrNull(path.dirname(pkgDir));
-  const real = realOrNull(pkgDir);
-  const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
-  const roots = new Set<string>();
-  if (parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(fold(rel(path.join(parent, path.basename(pkgDir)))));
-  if (real !== null && inside(realRepo, real) && inNodeModulesFolder(rel(real))) roots.add(fold(rel(real)));
-  if (roots.size === 0) return;
-  let tracked: ReadonlySet<string>;
+export function boundaryRefusal(boundary: TrustBoundary, real: string): 'not-installed' | 'committed' | null {
+  if (!inside(boundary.top, real) || isKitCode(real)) return null;
+  const rel = posixRel(boundary.top, real);
+  if (!inNodeModulesFolder(rel)) return 'not-installed';
+  return coveredByTracked(boundary.tracked, fold(rel)) ? 'committed' : null;
+}
+
+// The boundary for a check that refuses through PackageReadRefused: git failing in a work tree refuses `file`
+// (fail closed); the repo's GitRefusedError propagates.
+function boundaryFor(repo: string, file: string): TrustBoundary {
   try {
-    tracked = trackedNodeModuleFiles(realRepo); // GitRefusedError, the repo's one, propagates
+    return trustBoundary(repo);
   } catch (err) {
     if (!(err instanceof GitError)) throw err;
-    throw new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
+    throw new PackageReadRefused(file, `can't be checked against git: ${err.message}`);
   }
+}
+
+/**
+ * Throws PackageCommitted when git tracks any file of the package at `pkgDir` in the repo's work tree
+ * (`trustBoundary`). Checked at the package directory as git sees it (its parent's real path, itself unresolved, so a
+ * tracked link counts) and, when it is a link, at its target when that lies under a node_modules in the work tree (a
+ * package manager store such as pnpm's .pnpm). A directory outside the work tree (izzy-ds's own install elsewhere)
+ * isn't repository content and isn't asked about. Outside a git work tree there is nothing to check: a documented
+ * limitation. git failing in a work tree refuses the package (fail closed); git refusing the repo itself (dubious
+ * ownership) refuses every tool of that repo with one GitRefusedError.
+ */
+function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
+  if (realOrNull(repo) === null) return;
+  const { top, tracked } = boundaryFor(repo, manifest);
+  const parent = realOrNull(path.dirname(pkgDir));
+  const real = realOrNull(pkgDir);
+  const roots = new Set<string>();
+  if (parent !== null && inside(top, path.join(parent, path.basename(pkgDir)))) roots.add(fold(posixRel(top, path.join(parent, path.basename(pkgDir)))));
+  if (real !== null && inside(top, real) && inNodeModulesFolder(posixRel(top, real))) roots.add(fold(posixRel(top, real)));
   for (const root of roots) if (coveredByTracked(tracked, root) || trackedBelow(tracked, root)) throw new PackageCommitted(manifest, name);
 }
 
@@ -220,32 +261,26 @@ const trackedBelow = (tracked: ReadonlySet<string>, root: string): boolean => {
 
 /**
  * Before izzy-ds spawns `file`, a native executable from the package at `pkgDir` (impeccable's engine), the trust
- * boundary the module hook applies to code: inside the repo `file`'s real path must be under a node_modules directory
- * (so a link to a committed workspace folder is refused), and no tracked entry may cover it, its package folder (as
- * git sees it, and its real path) or their ancestors, nor lie in that folder; outside the repo it may run. The same
- * per-run listing (trackedNodeModuleFiles). Throws PackageReadRefused for `file` with the reason, or the repo's
- * GitRefusedError.
+ * boundary the module hook applies to code (`boundaryRefusal`, the repo's whole work tree): inside the work tree
+ * `file`'s real path must be under a node_modules directory (so a link to a committed workspace folder is refused), and
+ * no tracked entry may cover it, its package folder (as git sees it, and its real path) or their ancestors, nor lie in
+ * that folder; outside the work tree it may run. The same per-run listing (trustBoundary). Throws PackageReadRefused
+ * for `file` with the reason, or the repo's GitRefusedError.
  */
 export function assertTrustedExecutable(file: string, pkgDir: string, repo: string): void {
-  const realRepo = realOrNull(repo);
   const real = realOrNull(file);
-  if (realRepo === null || real === null || !inside(realRepo, real)) return;
-  const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
-  if (!inNodeModulesFolder(rel(real))) {
-    throw new PackageReadRefused(file, `resolves to ${rel(real)}, and inside the repo only installed code under node_modules runs`);
-  }
-  let tracked: ReadonlySet<string>;
-  try {
-    tracked = trackedNodeModuleFiles(realRepo);
-  } catch (err) {
-    if (!(err instanceof GitError)) throw err;
-    throw new PackageReadRefused(file, `can't be checked against git: ${err.message}`);
+  if (realOrNull(repo) === null || real === null) return;
+  const boundary = boundaryFor(repo, file);
+  const { top, tracked } = boundary;
+  const refusal = boundaryRefusal(boundary, real);
+  if (refusal === null && (!inside(top, real) || isKitCode(real))) return;
+  if (refusal === 'not-installed') {
+    throw new PackageReadRefused(file, `resolves to ${posixRel(top, real)}, and inside the repo only installed code under node_modules runs`);
   }
   const parent = realOrNull(path.dirname(pkgDir));
   const realPkg = realOrNull(pkgDir);
-  const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(realRepo, d));
-  const committed = coveredByTracked(tracked, fold(rel(real))) ||
-    folders.some((d) => coveredByTracked(tracked, fold(rel(d))) || trackedBelow(tracked, fold(rel(d))));
+  const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(top, d));
+  const committed = refusal === 'committed' || folders.some((d) => coveredByTracked(tracked, fold(posixRel(top, d))) || trackedBelow(tracked, fold(posixRel(top, d))));
   if (committed) {
     throw new PackageReadRefused(file, "is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall");
   }

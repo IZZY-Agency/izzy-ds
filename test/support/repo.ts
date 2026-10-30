@@ -5,9 +5,15 @@ import path from 'node:path';
 import type { CommandIO } from '../../src/cli/command-io.js';
 import { writeFileSafe } from '../../src/core/safe-fs.js';
 
+/** A temp folder holding `files`; the caller removes it (removeRepo). One whose files can't be written is removed here. */
 export async function makeRepo(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'izzy-ds-test-'));
-  for (const [rel, text] of Object.entries(files)) await writeFileSafe(root, rel, text);
+  try {
+    for (const [rel, text] of Object.entries(files)) await writeFileSafe(root, rel, text);
+  } catch (err) {
+    await rm(root, { recursive: true, force: true });
+    throw err;
+  }
   return root;
 }
 

@@ -122,22 +122,50 @@ export async function changedInWorkingTree(root: string, onSkip?: OnSkip): Promi
 }
 
 /**
- * The paths git tracks (committed or staged) under any `.izzy-ds/cache/` below `root`, in code-unit order, or null
- * when `root` isn't inside a git work tree. The rendered cache must never come from the repository (spec §7.1): a
- * committed entry could hold a forged pass. With `:(glob)` the leading `**` segment also matches no directory, so
- * the root's own cache counts (a plain pathspec needs a `/` before `.izzy-ds`), and `icase` catches
- * `.IZZY-DS/Cache/…`, which a case-insensitive file system checks out into the real cache directory.
+ * The paths git tracks (committed or staged) at or under any `.izzy-ds/cache` below `root`, relative to `root` in the
+ * index's spelling, in code-unit order; or null when `root` isn't inside a git work tree. The rendered cache must
+ * never come from the repository (spec §7.1): a committed entry could hold a forged pass. git lists every path from
+ * the work tree's top and the matching is done here, on folded segments (`fold`), as for node_modules
+ * (trackedNodeModulesSync): a case-insensitive disk checks `.IZZY-DS/Cache/…`, `.izzy-d\u017f/cache/…` (U+017F, long
+ * s; git's `:(icase)` folds ASCII only) and, in a root below the top, `SITE/.izzy-ds/cache/…` (git compares the
+ * current folder's part of an index path exactly) out into the real cache directory.
  */
 export async function trackedCacheFiles(root: string): Promise<string[] | null> {
+  let shown: string;
   let listed: string;
   try {
-    listed = await git(root, ['ls-files', '-z', '--', ':(glob,icase)**/.izzy-ds/cache/**']);
+    shown = await git(root, ['rev-parse', '--show-toplevel']);
+    listed = await git(root, ['ls-files', '-z', '--full-name', '--', ':(top)']);
   } catch (err) {
-    // ls-files fails outside a work tree (and in a .git directory); any other failure is a real one
+    // git fails outside a work tree (and in a .git directory); any other failure is a real one
     if (err instanceof GitError && !(await insideWorkTree(root))) return null;
     throw err;
   }
-  return [...new Set(listed.split('\0').filter((p) => p !== ''))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const prefix = belowTop(topOf(shown), root);
+  const out = new Set<string>();
+  for (const entry of listed.split('\0')) {
+    if (entry === '') continue;
+    const at = underRoot(entry, prefix);
+    if (at !== null && at.folded.some((segment, i) => segment === '.izzy-ds' && at.folded[i + 1] === 'cache')) out.add(at.rel);
+  }
+  return sortedOf(out);
+}
+
+const sortedOf = (paths: Iterable<string>): string[] => [...paths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+const topOf = (shown: string): string => realOf(shown.replace(/\r?\n$/, ''));
+// `root`'s real path below the work tree's `top`, as folded segments ([] for the top itself); a GitError when git's
+// top doesn't hold it.
+function belowTop(top: string, root: string): string[] {
+  const below = path.relative(top, realOf(root));
+  if (below === '..' || below.startsWith(`..${path.sep}`) || path.isAbsolute(below)) throw new GitError(`git's work tree ${top} doesn't hold ${root}`);
+  return below === '' ? [] : fold(below.split(path.sep).join('/')).split('/');
+}
+// A top-relative index `entry` relative to root, when its leading segments fold to root's (`prefix`), with its folded
+// root-relative segments; else null. Folding keeps every '/', so the folded segments line up with `entry`'s.
+function underRoot(entry: string, prefix: readonly string[]): { rel: string; folded: string[] } | null {
+  const folded = fold(entry).split('/');
+  if (folded.length <= prefix.length || prefix.some((segment, i) => folded[i] !== segment)) return null;
+  return { rel: entry.split('/').slice(prefix.length).join('/'), folded: folded.slice(prefix.length) };
 }
 
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
@@ -186,37 +214,41 @@ const realOf = (p: string): string => {
   }
 };
 
+/** The oldest git that lists submodule files with their modes (`ls-files --stage --recurse-submodules`). */
+export const MIN_GIT_FOR_SUBMODULES = '2.36.0';
+
 /**
- * Every path git tracks in a node_modules folder below `root` (`inNodeModulesFolder`): files, links, and gitlinks such
- * as a submodule at `node_modules/cosmiconfig` or at `node_modules` itself. Relative to `root`, in the index's
- * spelling, in code-unit order; or null outside a git work tree. The web adapter's trust-boundary hook and package
- * checks build their per-run set from it (spec §7.2). Synchronous, for the web adapter's tool resolution.
+ * Every path git tracks in a node_modules folder (`inNodeModulesFolder`) anywhere in the work tree that holds `root`:
+ * files, links, and gitlinks such as a submodule at `node_modules/cosmiconfig` or at `node_modules` itself. `top` is
+ * the work tree's real path and `paths` are relative to it, in the index's spelling, in code-unit order; null outside
+ * a git work tree. The whole work tree, not only what lies below `root`: Node's resolution walks every folder above an
+ * importer, so a committed `<top>/node_modules/x` is the same repository's content. The web adapter's trust boundary
+ * (hook, package and executable checks) builds its per-run set from it (spec §7.2). Synchronous, for the web
+ * adapter's tool resolution.
  *
  * git lists every path from the work tree's top (`rev-parse --show-toplevel`; `ls-files --full-name -- ':(top)'`), and
- * the filtering is done here, on folded segments: in a root below the top, git would match pathspecs and print paths
- * relative to that folder, comparing the folder's part of each index path exactly, so it would miss
- * `APP/node_modules/…`, which a case-insensitive disk checks out into `app/node_modules/`; and `:(icase)` misses
- * `node_module\u017f/…`. An entry is root's when its leading segments fold to root's real path below the top.
+ * the filtering is done here, on folded segments: a pathspec would miss `node_module\u017f/…` (`:(icase)` folds ASCII
+ * only) and, run in a folder below the top, `APP/node_modules/…` (git compares that folder's part of an index path
+ * exactly), both of which a case-insensitive disk checks out into a real node_modules folder.
  *
  * Submodules: when the superproject has a gitlink, a second listing, with `--recurse-submodules`, adds the files
  * committed inside each checked-out submodule (`vendor/app/node_modules/…`, which the superproject lists only as the
  * gitlink), and the gitlink of each submodule git doesn't descend into, whatever its path. git descends only into an
  * active one, and a checkout stays on disk when it stops being active (a pull request can remove its .gitmodules
  * entry): the gitlink, which covers its folder, is all git can say of what that holds. So a repo without submodules
- * costs one listing, and one with them two.
+ * costs one listing, and one with them two. That listing needs git >= MIN_GIT_FOR_SUBMODULES; an older git that
+ * refuses it gives a GitError that says so.
  *
  * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
  * "nothing tracked"; git refusing the repo as of dubious ownership is a GitOwnershipError.
  */
-export function trackedNodeModulesSync(root: string): string[] | null {
+export function trackedNodeModulesSync(root: string): { top: string; paths: string[] } | null {
   const shown = trackedGitSync(root, ['rev-parse', '--show-toplevel']);
   if (shown === null) return null;
-  const top = realOf(shown.replace(/\r?\n$/, ''));
-  const below = path.relative(top, realOf(root));
-  if (below === '..' || below.startsWith(`..${path.sep}`) || path.isAbsolute(below)) throw new GitError(`git's work tree ${top} doesn't hold ${root}`);
-  const prefix = below === '' ? [] : fold(below.split(path.sep).join('/')).split('/');
+  const top = topOf(shown);
+  belowTop(top, root);
   const out = new Set<string>();
-  // Adds root's entries of one `ls-files -z --stage` output (`<mode> <object> <stage>\t<path>` records); true when it
+  // Adds the entries of one `ls-files -z --stage` output (`<mode> <object> <stage>\t<path>` records); true when it
   // holds a gitlink. With `covering`, every gitlink counts, wherever it is.
   const add = (listed: string, covering: boolean): boolean => {
     let gitlinks = false;
@@ -227,17 +259,44 @@ export function trackedNodeModulesSync(root: string): string[] | null {
       const gitlink = record.startsWith('160000 ');
       gitlinks ||= gitlink;
       const entry = record.slice(tab + 1);
-      const folded = fold(entry).split('/'); // folding keeps every '/', so the segments line up with `entry`'s
-      if (folded.length <= prefix.length || prefix.some((segment, i) => folded[i] !== segment)) continue;
-      if (folded.includes('node_modules') || (gitlink && covering)) out.add(entry.split('/').slice(prefix.length).join('/'));
+      if ((gitlink && covering) || inNodeModulesFolder(entry)) out.add(entry);
     }
     return gitlinks;
   };
   const listing = ['ls-files', '-z', '--stage', '--full-name'];
   const own = trackedGitSync(root, [...listing, '--', ':(top)']);
   if (own === null) return null;
-  if (add(own, false)) add(trackedGitSync(root, [...listing, '--recurse-submodules', '--', ':(top)']) ?? '', true);
-  return [...out].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (add(own, false)) add(submoduleListing(root, listing) ?? '', true);
+  return { top, paths: sortedOf(out) };
+}
+
+// The recursive listing; when git refuses it and is older than MIN_GIT_FOR_SUBMODULES, a GitError naming both
+// versions instead of git's own refusal ("ls-files --recurse-submodules unsupported mode" before 2.36.0).
+function submoduleListing(root: string, listing: readonly string[]): string | null {
+  try {
+    return trackedGitSync(root, [...listing, '--recurse-submodules', '--', ':(top)']);
+  } catch (err) {
+    if (err instanceof GitError && !(err instanceof GitOwnershipError)) {
+      const found = gitVersionSync(root);
+      if (found !== null && olderThan(found, MIN_GIT_FOR_SUBMODULES)) {
+        throw new GitError(`izzy-ds needs git \u2265 ${MIN_GIT_FOR_SUBMODULES} to list submodule files (found ${found})`);
+      }
+    }
+    throw err;
+  }
+}
+function gitVersionSync(root: string): string | null {
+  try {
+    return /\d+\.\d+(?:\.\d+)?/.exec(gitSync(root, ['--version']))?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+function olderThan(found: string, min: string): boolean {
+  const a = found.split('.').map(Number);
+  const b = min.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  return false;
 }
 
 // gitSync for the tracked listing: null where git answers that `root` is in no work tree; git refusing the repo as of

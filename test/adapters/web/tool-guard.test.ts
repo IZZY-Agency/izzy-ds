@@ -294,6 +294,39 @@ describe('an izzy-ds root below the git top level', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // Node's resolution walks every folder above the importer, so what git tracks above the izzy-ds root is the same
+  // repository: the whole work tree is inside the boundary.
+  it('refuses a dependency committed in node_modules above the root, in the same work tree, and its payload never runs', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: the izzy-ds root, one folder below the top level
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed, untracked; cosmiconfig isn't beside it
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_modules/cosmiconfig');
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a committed workspace package above the root that a tool imports through a link', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await pkg('packages/ui', esm('ui', payloadEsm()));
+    git('add', 'packages');
+    await pkg('app/node_modules/stylelint', toolEsm('ui'));
+    await link('../../packages/ui', 'app/node_modules/ui'); // untracked, as a workspace manager links it
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('packages/ui/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('loads an untracked install hoisted above the root', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(path.join(dir, 'app'), 'stylelint')).got).toBe('installed');
+  });
+
   it('loads an untracked install below it, beside tracked files above it', async () => {
     await write('app/.izzy-ds/config.json', '{}\n'); // test input
     await write('README.md', 'test input\n');

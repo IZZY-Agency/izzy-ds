@@ -5,9 +5,10 @@ import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
-import { GitError, inNodeModulesFolder } from '../../check/git.js';
+import { GitError } from '../../check/git.js';
 import {
-  assertTrustedExecutable, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
+  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
+  trustBoundary, type TrustBoundary,
 } from './packages.js';
 import { guarded } from './tool-guard.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
@@ -89,16 +90,18 @@ export function resolveFromProject(dir: string, specifier: string): string {
   if (!within(realPkg, real) || within(path.join(realPkg, 'node_modules'), real)) {
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: its entry leads outside its package ${pkgDir}`);
   }
-  // the trust boundary (tool-guard.ts): inside the repo, only code under node_modules runs as a tool, so a
-  // node_modules link to a workspace folder (`node_modules/stylelint` → `tools/stylelint`) is refused here already
-  let repo: string;
+  // the trust boundary (tool-guard.ts, packages.ts boundaryRefusal): inside the repo's work tree, only code under
+  // node_modules runs as a tool, so a node_modules link to a workspace folder (`node_modules/stylelint` →
+  // `tools/stylelint`) is refused here already
+  let boundary: TrustBoundary;
   try {
-    repo = realpathSync.native(repoOf(dir));
-  } catch {
-    repo = path.resolve(repoOf(dir));
+    boundary = trustBoundary(repoOf(dir));
+  } catch (err) {
+    if (err instanceof GitError) throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: the repo can't be checked against git: ${err.message}`);
+    throw err;
   }
-  const rel = path.relative(repo, real).split(path.sep).join('/');
-  if (within(repo, real) && !inNodeModulesFolder(rel)) {
+  if (boundaryRefusal(boundary, real) === 'not-installed') {
+    const rel = path.relative(boundary.top, real).split(path.sep).join('/');
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: it resolves to ${rel}, and inside the repo only installed code under node_modules runs as a tool`);
   }
   return result.path;

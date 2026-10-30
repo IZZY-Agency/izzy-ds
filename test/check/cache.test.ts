@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { CACHE_DIR, cacheKey, readCache, writeCache } from '../../src/check/cache.js';
+import { CACHE_DIR, cacheKey, cacheUse, readCache, writeCache } from '../../src/check/cache.js';
 import { readTextSafe, sha256, writeFileSafe } from '../../src/core/safe-fs.js';
 import type { CheckUnitResult } from '../../src/core/types.js';
+import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 
 // All values below are test inputs.
@@ -148,5 +149,34 @@ describe('rendered-result cache', () => {
     await writeCache(root, KEY, D2, [FAIL]);
     expect(await readCache(root, KEY, D1)).toBeNull();
     expect(await readCache(root, KEY, D2)).toEqual([FAIL]);
+  });
+});
+
+// The cache's git test lists from the work tree's top and matches folded segments: a case-insensitive disk checks
+// `SITE/.izzy-ds/cache/…` out into `site/.izzy-ds/cache/`, and opens `.izzy-d\u017f` (U+017F, long s) as `.izzy-ds`.
+// Index entries (update-index) stand for what such a checkout writes.
+describe('cacheUse and what git tracks', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const tracked = async (entry: string, at: string): Promise<{ read: boolean; write: boolean; outcome: string | undefined }> => {
+    isolateGit();
+    const top = await repo();
+    await writeFileSafe(top, 'site/a.txt', 'test input\n');
+    initRepo(top);
+    git(top, 'config', 'core.ignorecase', 'true');
+    const blob = git(top, 'hash-object', '-w', 'site/a.txt').trim();
+    git(top, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
+    const { use, unit } = await cacheUse(path.join(top, at), {}, { read: true, write: true });
+    return { ...use, outcome: unit?.outcome };
+  };
+
+  it.each([
+    ['.izzy-d\u017f/cache/rendered/x.json', '.'],
+    ['SITE/.izzy-ds/cache/rendered/x.json', 'site'],
+  ])('a tracked %s turns the cache off for the root at %s', async (entry, at) => {
+    expect(await tracked(entry, at)).toEqual({ read: false, write: false, outcome: 'not-run' });
+  });
+
+  it('a tracked cache file outside the root leaves its cache on', async () => {
+    expect(await tracked('.izzy-ds/cache/rendered/x.json', 'site')).toEqual({ read: true, write: true, outcome: undefined });
   });
 });

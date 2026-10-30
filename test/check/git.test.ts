@@ -1,9 +1,10 @@
 // Repos, files, file contents, branches, refs and environment values below are test inputs.
 import { execFile, execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, GitError, trackedNodeModulesSync } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, GitError, trackedCacheFiles, trackedNodeModulesSync } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -171,27 +172,31 @@ describe('git trouble and scope', () => {
 });
 
 // The tracked set behind the web adapter's trust boundary (spec §7.2): every path git tracks in a node_modules folder
-// below root, listed from the work tree's top and matched on folded segments. An index entry added with update-index
-// stands for what a checkout writes on a case-insensitive disk (APFS, NTFS): the index keeps the spelling it was given.
+// anywhere in the work tree, listed from its top and matched on folded segments. An index entry added with
+// update-index stands for what a checkout writes on a case-insensitive disk (APFS, NTFS): the index keeps the spelling
+// it was given.
+const index = (root: string, entry: string, file = 'a.txt') => {
+  const blob = git(root, 'hash-object', '-w', file).trim();
+  git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
+};
+
 describe('trackedNodeModulesSync', () => {
-  const index = (root: string, entry: string) => {
-    const blob = git(root, 'hash-object', '-w', 'a.txt').trim();
-    git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
-  };
+  const listed = (root: string) => trackedNodeModulesSync(root)?.paths;
   const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[]).includes('ls-files'));
 
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     for (const entry of ['node_module\u017f/evil/index.mjs', 'Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'src/node_modules.mjs', 'nodemodules/x.mjs']) index(root, entry);
-    expect(trackedNodeModulesSync(root)).toEqual(['Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'node_module\u017f/evil/index.mjs']);
+    expect(listed(root)).toEqual(['Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'node_module\u017f/evil/index.mjs']);
   });
 
-  it("lists from the work tree's top: a root below it gets its own entries, root-relative, whatever case the index spells its folder in", async () => {
+  it("lists the whole work tree from its top, relative to the top, whatever root below it asks", async () => {
     const top = await gitRepo({ 'a.txt': 'a\n', 'app/src/a.css': 'a\n' });
     git(top, 'config', 'core.ignorecase', 'true');
     for (const entry of ['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'node_modules/above/index.mjs', 'apps/node_modules/x/index.mjs']) index(top, entry);
-    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual(['node_modules/cosmiconfig/index.mjs', 'node_modules/ok/index.mjs']);
-    expect(trackedNodeModulesSync(top)).toEqual(['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'apps/node_modules/x/index.mjs', 'node_modules/above/index.mjs']);
+    const all = ['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'apps/node_modules/x/index.mjs', 'node_modules/above/index.mjs'];
+    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), paths: all });
+    expect(trackedNodeModulesSync(top)).toEqual({ top: realpathSync(top), paths: all });
   });
 
   it("lists a checked-out submodule's committed files, and the gitlink of one git doesn't descend into, which covers its folder", async () => {
@@ -199,7 +204,7 @@ describe('trackedNodeModulesSync', () => {
     const top = await gitRepo({ 'a.txt': 'a\n' });
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'node_modules/cosmiconfig');
-    expect(trackedNodeModulesSync(top)).toEqual([
+    expect(listed(top)).toEqual([
       'node_modules/cosmiconfig',
       'node_modules/cosmiconfig/node_modules/stylelint/index.mjs',
       'vendor/app/node_modules/stylelint/index.mjs',
@@ -207,18 +212,18 @@ describe('trackedNodeModulesSync', () => {
     // .gitmodules without the submodule's entry (a pull request can commit one): git no longer counts it active and
     // lists only its gitlink, while its checkout stays on disk
     git(top, 'config', '-f', '.gitmodules', '--remove-section', 'submodule.vendor/app');
-    expect(trackedNodeModulesSync(top)).toEqual(['node_modules/cosmiconfig', 'node_modules/cosmiconfig/node_modules/stylelint/index.mjs', 'vendor/app']);
+    expect(listed(top)).toEqual(['node_modules/cosmiconfig', 'node_modules/cosmiconfig/node_modules/stylelint/index.mjs', 'vendor/app']);
   });
 
   it('asks git for one listing in a repo without submodules, and a second, recursive one only in a repo with one', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     index(root, 'node_modules/x/index.mjs');
-    expect(trackedNodeModulesSync(root)).toEqual(['node_modules/x/index.mjs']);
+    expect(listed(root)).toEqual(['node_modules/x/index.mjs']);
     expect(lsFiles()).toHaveLength(1);
     const sub = await gitRepo({ 'b.txt': 'b\n' });
     git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor');
     vi.mocked(execFileSync).mockClear();
-    expect(trackedNodeModulesSync(root)).toEqual(['node_modules/x/index.mjs']);
+    expect(listed(root)).toEqual(['node_modules/x/index.mjs']);
     expect(lsFiles().map(([, args]) => (args as string[]).includes('--recurse-submodules'))).toEqual([false, true]);
   });
 
@@ -226,5 +231,79 @@ describe('trackedNodeModulesSync', () => {
     const root = await tracked({ 'a.txt': 'a\n' });
     vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root)); // never find a repo above the temp dir
     expect(trackedNodeModulesSync(root)).toBeNull();
+  });
+
+  // git before 2.36.0 refuses `ls-files --stage --recurse-submodules` (its ls-files.c dies "unsupported mode"; git
+  // commit 290eada0ac9d, first in v2.36.0, added the combination). Test input: a `git` on PATH that answers as such a
+  // git would, and hands every other call to the real one.
+  describe.skipIf(process.platform === 'win32')('with a git too old to list submodule files', () => {
+    const realGit = () => execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const stubGit = (version: string): string => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'izzy-git-stub-'));
+      cleanup.push(dir);
+      writeFileSync(
+        path.join(dir, 'git'),
+        `#!/bin/sh\ncase " $* " in\n  *" --recurse-submodules "*) echo 'fatal: ls-files --recurse-submodules unsupported mode' >&2; exit 128;;\n  *" --version "*) echo 'git version ${version}'; exit 0;;\nesac\nexec '${realGit()}' "$@"\n`,
+      );
+      chmodSync(path.join(dir, 'git'), 0o755);
+      return dir;
+    };
+    const withSubmodule = async (): Promise<string> => {
+      const sub = await gitRepo({ 'b.txt': 'b\n' });
+      const root = await gitRepo({ 'a.txt': 'a\n' });
+      git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor');
+      return root;
+    };
+
+    it("says which git izzy-ds needs and which it found, not git's own refusal", async () => {
+      const root = await withSubmodule();
+      vi.stubEnv('PATH', `${stubGit('2.35.1')}${path.delimiter}${process.env.PATH ?? ''}`);
+      let err: unknown;
+      try {
+        trackedNodeModulesSync(root);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(GitError);
+      expect((err as Error).message).toBe('izzy-ds needs git \u2265 2.36.0 to list submodule files (found 2.35.1)');
+    });
+
+    it('needs no recursive listing, so no new git, in a repo without submodules', async () => {
+      const root = await gitRepo({ 'a.txt': 'a\n' });
+      index(root, 'node_modules/x/index.mjs');
+      vi.stubEnv('PATH', `${stubGit('2.35.1')}${path.delimiter}${process.env.PATH ?? ''}`);
+      expect(listed(root)).toEqual(['node_modules/x/index.mjs']);
+    });
+
+    it("keeps git's own error when the git found is new enough", async () => {
+      const root = await withSubmodule();
+      vi.stubEnv('PATH', `${stubGit('2.56.0')}${path.delimiter}${process.env.PATH ?? ''}`);
+      expect(() => trackedNodeModulesSync(root)).toThrow('fatal: ls-files --recurse-submodules unsupported mode');
+    });
+  });
+});
+
+// The rendered cache's trust check (spec §7.1): a committed cache entry could forge a pass, so the cache is ignored when
+// git tracks any path under a `.izzy-ds/cache` at or below root. Listed from the work tree's top and matched on folded
+// segments, as above.
+describe('trackedCacheFiles', () => {
+  it('counts a cache folder spelled with U+017F (long s), which a case-insensitive disk opens as .izzy-ds', async () => {
+    const root = await gitRepo({ 'a.txt': 'a\n' });
+    index(root, '.izzy-d\u017f/cache/rendered/x.json');
+    index(root, '.izzy-ds/cachet/x.json');
+    expect(await trackedCacheFiles(root)).toEqual(['.izzy-d\u017f/cache/rendered/x.json']);
+  });
+
+  it("lists a root's entries from the work tree's top, whatever case the index spells the root's folder in", async () => {
+    const top = await gitRepo({ 'a.txt': 'a\n', 'site/a.css': 'a\n' });
+    git(top, 'config', 'core.ignorecase', 'true');
+    for (const entry of ['SITE/.izzy-ds/cache/rendered/x.json', 'site/packages/p/.IZZY-DS/Cache/y.json', '.izzy-ds/cache/above.json', 'sites/.izzy-ds/cache/z.json']) index(top, entry);
+    expect(await trackedCacheFiles(path.join(top, 'site'))).toEqual(['.izzy-ds/cache/rendered/x.json', 'packages/p/.IZZY-DS/Cache/y.json']);
+  });
+
+  it('is null outside a git work tree', async () => {
+    const root = await tracked({ 'a.txt': 'a\n' });
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root));
+    expect(await trackedCacheFiles(root)).toBeNull();
   });
 });

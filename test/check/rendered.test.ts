@@ -1061,6 +1061,7 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     { where: 'staged', files: 'only staged' },
     { where: 'nested', files: 'under a nested .izzy-ds/cache/' },
     { where: 'case', files: 'spelled in another letter case' },
+    { where: 'long-s', files: 'under .izzy-d\u017f (U+017F, long s), which a case-insensitive disk opens as .izzy-ds' },
   ] as const)('cache files $files → ignored the same way', async ({ where }) => {
     const root = await repo();
     initRepo(root);
@@ -1070,6 +1071,7 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
     if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
     if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
+    if (where === 'long-s') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},.izzy-d\u017f/cache/rendered/x.json`);
     const web = failingRoute();
     const r = await go(root, {}, { deps: { adapters: [web] } });
     expect(renderedCalls(web)).toEqual([{ all: true }]);

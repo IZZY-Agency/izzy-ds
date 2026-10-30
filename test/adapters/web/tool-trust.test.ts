@@ -2,12 +2,12 @@
 // whose files are committed to git: that is how a pull request could plant code (PR #13 re-review P1). Every package,
 // payload and repo below is a test input; a payload that runs writes its marker.
 import * as childProcess from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installedVersion } from '../../../src/adapters/web/packages.js';
+import { assertTrustedExecutable, installedVersion, locatePackage, PackageCommitted, PackageReadRefused } from '../../../src/adapters/web/packages.js';
 import { importFromProject, resolveFromProject, ToolRefusedError, toolPackage } from '../../../src/adapters/web/tools.js';
 import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
 
@@ -162,5 +162,72 @@ describe('a tool in an izzy-ds root below the git top level', () => {
     expect(() => resolveFromProject(root, 'stylelint')).toThrow(committed);
     await expect(importFromProject(root, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
     expect(existsSync(marker)).toBe(false);
+  });
+});
+
+// Node's resolution walks every folder above the importer, so the whole git work tree is the repository: the package
+// and executable checks hold what git tracks above an izzy-ds root to the same boundary as below it.
+describe('the work tree above an izzy-ds root', () => {
+  const app = () => path.join(dir, 'app');
+  beforeEach(async () => {
+    git('init', '-q');
+    await write(path.join(dir, 'app/.izzy-ds/config.json'), '{}\n'); // test input: the izzy-ds root, below the top level
+  });
+
+  it('refuses a package committed in node_modules above the root, when a lookup reaches it', async () => {
+    await plantStylelint(path.join(dir, 'node_modules/stylelint'));
+    git('add', '-f', 'node_modules/stylelint');
+    // a bound that reaches above the root (the default one refuses a hoisted tool's package.json before this check)
+    const bound = { root: dir, allowed: () => true, readRoots: [dir], trackedIn: app() };
+    expect(() => locatePackage(app(), 'stylelint', bound)).toThrow(PackageCommitted);
+  });
+
+  it('refuses an executable committed in node_modules above the root, and one outside node_modules there', async () => {
+    const pkgDir = path.join(dir, 'node_modules/@impeccable/cli-test');
+    await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@impeccable/cli-test', version: '0.0.1' }));
+    await write(path.join(pkgDir, 'bin/impeccable'), '#!/bin/sh\n'); // test input: a stand-in binary
+    git('add', '-f', 'node_modules/@impeccable');
+    expect(() => assertTrustedExecutable(path.join(pkgDir, 'bin/impeccable'), pkgDir, app())).toThrow(/committed to git under node_modules/);
+    const tools = path.join(dir, 'tools/native');
+    await write(path.join(tools, 'bin/impeccable'), '#!/bin/sh\n'); // test input
+    expect(() => assertTrustedExecutable(path.join(tools, 'bin/impeccable'), tools, app())).toThrow(PackageReadRefused);
+  });
+});
+
+// git before 2.36.0 refuses `ls-files --stage --recurse-submodules`. Test input: a `git` on PATH answering as git 2.35.1
+// would, handing every other call to the real one, in a repo with a submodule.
+describe.skipIf(process.platform === 'win32')('a git too old to list submodule files', () => {
+  let stub: string | undefined;
+  const saved = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = saved;
+    if (stub !== undefined) rmSync(stub, { recursive: true, force: true });
+    stub = undefined;
+  });
+
+  it('refuses the tool with what git izzy-ds needs and which it found', async () => {
+    const hermetic = (cwd: string, ...args: string[]) =>
+      childProcess.execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, stdio: 'ignore' });
+    const sub = path.join(dir, 'sub-source');
+    await write(path.join(sub, 'b.txt'), 'test input\n');
+    hermetic(sub, 'init', '-q');
+    hermetic(sub, 'add', '.');
+    hermetic(sub, 'commit', '-q', '-m', 'test input');
+    const root = path.join(dir, 'repo');
+    await write(path.join(root, '.gitignore'), 'node_modules/\n');
+    hermetic(root, 'init', '-q');
+    hermetic(root, 'submodule', 'add', '-q', sub, 'vendor');
+    await installStylelint(path.join(root, 'node_modules/stylelint'));
+    const realGit = childProcess.execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    stub = mkdtempSync(path.join(dir, 'git-stub-'));
+    writeFileSync(
+      path.join(stub, 'git'),
+      `#!/bin/sh\ncase " $* " in\n  *" --recurse-submodules "*) echo 'fatal: ls-files --recurse-submodules unsupported mode' >&2; exit 128;;\n  *" --version "*) echo 'git version 2.35.1'; exit 0;;\nesac\nexec '${realGit}' "$@"\n`,
+    );
+    chmodSync(path.join(stub, 'git'), 0o755);
+    process.env.PATH = `${stub}${path.delimiter}${saved ?? ''}`;
+    const err = await importFromProject(root, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('izzy-ds needs git \u2265 2.36.0 to list submodule files (found 2.35.1)');
   });
 });
