@@ -317,10 +317,12 @@ describe('untrackCommand', () => {
     const top = await gitRepo({ 'a.txt': 'a\n' });
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
     const real = realpathSync(top);
-    expect(untrackCommand(real, { path: 'web/node_modules/x/index.mjs', unlisted: false })).toBe("git rm -r --cached ':(top)web/node_modules'");
-    expect(untrackCommand(real, { path: 'vendor/app/node_modules/s/index.mjs', unlisted: false })).toBe(`git -C ${path.join(real, 'vendor/app')} rm -r --cached node_modules`);
+    expect(untrackCommand(real, { path: 'web/node_modules/x/index.mjs', unlisted: false })).toBe("git rm -r --cached ':(top)web/node_modules/x'");
+    expect(untrackCommand(real, { path: 'node_modules/@scope/pkg/index.js', unlisted: false })).toBe("git rm -r --cached ':(top)node_modules/@scope/pkg'");
+    expect(untrackCommand(real, { path: 'node_modules/cosmiconfig', unlisted: false })).toBe("git rm -r --cached ':(top)node_modules/cosmiconfig'");
+    expect(untrackCommand(real, { path: 'vendor/app/node_modules/s/index.mjs', unlisted: false })).toBe('git -C vendor/app rm -r --cached node_modules/s');
     expect(untrackCommand(real, { path: 'vendor/none', unlisted: true })).toBe("git rm -r --cached ':(top)vendor/none'");
-    expect(untrackCommand(real, { path: "it's/node_modules/x", unlisted: false })).toBe("git rm -r --cached ':(top)it'\\''s/node_modules'");
+    expect(untrackCommand(real, { path: "it's/node_modules/x", unlisted: false })).toBe("git rm -r --cached ':(top)it'\\''s/node_modules/x'");
   });
 });
 

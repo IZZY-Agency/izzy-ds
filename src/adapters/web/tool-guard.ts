@@ -77,9 +77,13 @@ function check(url: string, parentURL: string | undefined): void {
     if (refused === null) continue;
     const rel = posix(g.boundary.top, file);
     const entry = refused === 'committed' ? coveringEntry(g.boundary, file) : undefined;
-    const reason = entry === undefined ? NOT_INSTALLED : committedRefusal(g.boundary, entry, 'it is', 'it');
     const importer = fromProject ? (packageOf(parent) ?? posix(g.boundary.top, parent)) : 'izzy-ds';
-    const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);
+    const refusal = new ToolRefusedError(
+      tool,
+      entry === undefined
+        ? `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${NOT_INSTALLED}`
+        : `izzy-ds won't load ${tool}: ${committedRefusal(g.boundary, entry, `; ${rel} is imported by ${importer}`)}`,
+    );
     for (const each of active) each.refusals.push(refusal);
     throw refusal;
   }

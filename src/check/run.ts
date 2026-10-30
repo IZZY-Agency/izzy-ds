@@ -47,6 +47,7 @@ import { coreChecks as registeredCoreChecks } from './core-checks.js';
 import { canonicalJson, createDigester } from './digest.js';
 import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
+import { withHint } from './hints.js';
 import { installHint } from './install-hint.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
@@ -307,7 +308,7 @@ async function compareCompat(
           ? `${issue.tool} is not installed; compat.json requires ${issue.expected}`
           : `${issue.tool} ${issue.installed} installed, compat.json requires ${issue.expected}`;
       const hint = await installHint(p, root, pa.ctx.config.packageDir, issue.tool, issue.expected);
-      errors.push(errorUnit(`${p}:compat:${issue.tool}`, p, 'source', detail + hint));
+      errors.push(errorUnit(`${p}:compat:${issue.tool}`, p, 'source', withHint(detail, hint)));
     }
     return { tools: installed, errors: errors.sort((a, b) => compare(a.unit, b.unit)) };
   } catch (err) {

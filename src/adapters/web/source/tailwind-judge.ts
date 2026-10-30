@@ -19,6 +19,7 @@ import { applySitesOf, buildTailwindInChild, mergedFacts, NoUtilitiesError, type
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
+import { withHint } from '../../../check/hints.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 
@@ -71,11 +72,11 @@ function messageOf(decl: CompiledDecl, v: Violation): string {
 function hintFor(token: string, decl: CompiledDecl, decls: readonly CompiledDecl[], v: Violation, prefix: string): string {
   const transition = /^transition(?:-timing-function|-duration)?$/.test(decl.property) && decls.some((d) => d.property === 'transition-property');
   if (transition) {
-    return `; Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--${prefix}-motion-duration-<name>) beside transition-[<property>]`;
+    return `Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--${prefix}-motion-duration-<name>) beside transition-[<property>]`;
   }
   const modifier = /\/([^/\]]+)$/.exec(token)?.[1];
   if (modifier !== undefined && v.text.toLowerCase().includes('color-mix(')) {
-    return `; the /${modifier} opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token) and use that utility`;
+    return `the /${modifier} opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token) and use that utility`;
   }
   return '';
 }
@@ -156,9 +157,10 @@ export function judgeClasses(
       }
       for (const v of violations) {
         if (reportedAt(site, v, reported)) continue;
-        const hint = hintFor(site.token, decl, decls, v, scope.prefix);
-        const text = messageOf(decl, v);
-        const message = `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${hint === '' ? text : text.replace(/\.$/, '')}${hint}`;
+        const message = withHint(
+          `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${messageOf(decl, v)}`,
+          hintFor(site.token, decl, decls, v, scope.prefix),
+        );
         if (seen.has(message)) continue;
         seen.add(message);
         findings.push({ rule: TAILWIND_RULE, scope: 'web', stage: 'source', message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.token });

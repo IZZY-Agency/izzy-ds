@@ -43,7 +43,7 @@ const within = (dir: string, file: string) => {
 // A committed package's refusal is its own sentence, with the way out (packages.ts committedRefusal).
 const refusedRead = (tool: string, err: PackageReadRefused) =>
   err instanceof PackageCommitted
-    ? new ToolRefusedError(tool, err.refusal.startsWith(`${err.package} `) ? err.refusal : `izzy-ds doesn't load ${err.package}: ${err.refusal}`)
+    ? new ToolRefusedError(tool, err.message)
     : new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
 const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 
@@ -171,6 +171,7 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
   try {
     assertTrustedExecutable(file, found.dir, repoOf(dir));
   } catch (err) {
+    if (err instanceof PackageCommitted) throw new ToolRefusedError(pkg, `izzy-ds won't run ${pkg}: ${err.refusal}`);
     if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin ${err.reason ?? 'leads outside the repo'}`);
     throw err;
   }

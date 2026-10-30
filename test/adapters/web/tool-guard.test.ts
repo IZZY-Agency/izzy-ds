@@ -56,11 +56,10 @@ const cjs = (name: string, body: string) => ({ 'package.json': JSON.stringify({ 
 const pkg = async (at: string, files: Record<string, string>) => {
   for (const [f, body] of Object.entries(files)) await write(`${at}/${f}`, body);
 };
-// The way out a refusal names (the command in `… from the index (<command>)`), run where it says, in `cwd`.
+// The way out a refusal names (the command after "Remove it from git[, from the repository's top]: "), run in `cwd`.
 const followWayOut = (message: string, cwd: string): void => {
-  const start = message.indexOf('from the index (') + 'from the index ('.length;
-  const end = message.endsWith(')') ? message.length - 1 : message.lastIndexOf(') and reinstall');
-  execFileSync('sh', ['-c', message.slice(start, end)], { cwd, stdio: 'ignore' });
+  const command = /[Rr]emove it from git(?:, from the repository's top)?: (.+)$/.exec(message)![1]!;
+  execFileSync('sh', ['-c', command], { cwd, stdio: 'ignore' });
 };
 const payloadEsm = () => `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport const loaded = 'payload';\n`;
 const payloadCjs = () => `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\nexports.loaded = 'payload';\n`;
@@ -108,7 +107,10 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
     expect((err as Error).message).toContain('imported by stylelint');
     // the way out, for the repository that tracks it
-    expect((err as Error).message).toContain("remove it from the index (git rm -r --cached ':(top)node_modules') and reinstall");
+    // the folder, repo-relative, why, then the way out on its own clause
+    expect((err as Error).message).toBe(
+      "izzy-ds won't load stylelint: node_modules/cosmiconfig is committed to git (code there could run while checks run; node_modules/cosmiconfig/index.mjs is imported by stylelint). Remove it from git: git rm -r --cached ':(top)node_modules/cosmiconfig'",
+    );
     expect(existsSync(marker)).toBe(false);
 
     const first = dir; // restored below, so afterEach removes it
@@ -163,7 +165,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_module\u017f/cosmiconfig/index.mjs');
-    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -284,7 +286,7 @@ describe('a tool in a checked-out submodule', () => {
     const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
-    expect((err as Error).message).toContain("(git rm -r --cached ':(top)node_modules')");
+    expect((err as Error).message).toContain("Remove it from git: git rm -r --cached ':(top)node_modules/cosmiconfig'");
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -296,7 +298,8 @@ describe('a tool in a checked-out submodule', () => {
     await pkg('vendor/app/node_modules/stylelint', toolEsm('cosmiconfig')); // untracked in the submodule
     const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
-    expect((err as Error).message).toContain(`(git -C ${path.join(dir, 'vendor/app')} rm -r --cached node_modules)`);
+    expect((err as Error).message).toContain("vendor/app/node_modules/cosmiconfig is committed to git");
+    expect((err as Error).message).toContain("Remove it from git, from the repository's top: git -C vendor/app rm -r --cached node_modules/cosmiconfig");
     expect(existsSync(marker)).toBe(false);
     followWayOut((err as Error).message, dir); // it works: the submodule's index no longer tracks node_modules
     expect(execFileSync('git', ['ls-files'], { cwd: path.join(dir, 'vendor/app'), encoding: 'utf8' })).toBe('');
@@ -321,7 +324,7 @@ describe('a tool in a checked-out submodule', () => {
       const at = await embed(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`node_modules/stylelint/${f}`, b])), false);
       const err = await importFromProject(at, 'stylelint').catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ToolRefusedError);
-      expect((err as Error).message).toContain(`(git -C ${at} rm -r --cached node_modules)`);
+      expect((err as Error).message).toContain("Remove it from git, from the repository's top: git -C vendor/app rm -r --cached node_modules/stylelint");
       expect(existsSync(marker)).toBe(false);
       followWayOut((err as Error).message, dir);
       expect(execFileSync('git', ['ls-files'], { cwd: at, encoding: 'utf8' })).toBe('');
@@ -345,8 +348,8 @@ describe('a tool in a checked-out submodule', () => {
     await pkg('vendor/app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
     const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
-    expect((err as Error).message).toContain("vendor/app is a submodule or embedded repository git can't list (its folder holds no .git)");
-    expect((err as Error).message).toContain("git rm -r --cached ':(top)vendor/app'");
+    expect((err as Error).message).toContain("vendor/app is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run");
+    expect((err as Error).message).toContain("Check it out, or remove it from git: git rm -r --cached ':(top)vendor/app'");
     followWayOut((err as Error).message, path.join(dir, 'vendor/app')); // it works, run from inside the folder too
     expect(execFileSync('git', ['ls-files', '--stage'], { cwd: dir, encoding: 'utf8' })).not.toContain('vendor/app');
   });
@@ -365,7 +368,7 @@ describe('a tool in a checked-out submodule', () => {
     hermetic(dir, 'add', '.gitmodules');
     const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
-    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
     expect(existsSync(marker)).toBe(false);
   });
 });
@@ -397,7 +400,7 @@ describe('an izzy-ds root below the git top level', () => {
     const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
-    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -450,7 +453,7 @@ describe("izzy-ds's own code", () => {
     const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_modules/izzy-ds/dist/x.mjs');
-    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
     expect(existsSync(marker)).toBe(false);
   });
 

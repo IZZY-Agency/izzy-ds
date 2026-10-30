@@ -539,7 +539,7 @@ describe("impeccable's native engine, never its npm shim", () => {
     await expect(engineBinary(root)).rejects.toBeInstanceOf(ToolRefusedError);
     const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
-    expect((err as Error).message).toContain('committed to git under node_modules');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run)');
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
   }, 20_000);
 

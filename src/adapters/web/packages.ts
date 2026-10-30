@@ -9,7 +9,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
-import { GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
+import { committedPath, GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -48,8 +48,9 @@ export class PackageReadRefused extends Error {
 }
 
 /**
- * A tool package with files committed to git under node_modules: planted through the repository, not installed.
- * `refusal` says why and names the way out (`committedRefusal`), `them` being the package's files.
+ * A tool package (or executable) with files committed to git under node_modules: planted through the repository, not
+ * installed. `refusal` is `committedRefusal`'s sentence: the folder, repo-relative, why, and the way out; the message
+ * puts the package in front of it.
  */
 export class PackageCommitted extends PackageReadRefused {
   readonly package: string;
@@ -59,20 +60,22 @@ export class PackageCommitted extends PackageReadRefused {
     this.name = 'PackageCommitted';
     this.package = name;
     this.refusal = refusal;
+    this.message = `izzy-ds won't load ${name}: ${refusal}`;
   }
 }
 
 /**
- * Why code the tracked `entry` covers doesn't run, with the working way out (check/git.ts untrackCommand): for a
- * committed entry, `<subject> committed to git under node_modules; … — remove <object> from the index (<command>) and
- * reinstall`; for a gitlink git can't list, that it can't, naming the gitlink.
+ * Why code the tracked `entry` covers doesn't run, after `izzy-ds won't load <tool>: `: the folder, relative to the
+ * repository's top, is committed to git (or is a gitlink git can't list), why that matters (`detail` adds to it), then
+ * the way out on its own clause (check/git.ts untrackCommand), from the repository's top when it is a `git -C`.
  */
-export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, subject: string, object: string): string {
+export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, detail = ''): string {
   const command = untrackCommand(boundary.top, entry);
+  const where = command.startsWith('git -C ') ? ", from the repository's top" : '';
   if (entry.unlisted) {
-    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git), so izzy-ds can't tell what it commits — check it out, or remove it from the index (${command})`;
+    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}). Check it out, or remove it from git${where}: ${command}`;
   }
-  return `${subject} committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove ${object} from the index (${command}) and reinstall`;
+  return `${committedPath(entry)} is committed to git (code there could run while checks run${detail}). Remove it from git${where}: ${command}`;
 }
 
 /**
@@ -267,7 +270,7 @@ function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo
   if (real !== null && inside(top, real) && inNodeModulesFolder(posixRel(top, real))) roots.add(fold(posixRel(top, real)));
   for (const root of roots) {
     const entry = coveredByTracked(tracked, root) ?? trackedBelow(tracked, root);
-    if (entry !== undefined) throw new PackageCommitted(manifest, name, committedRefusal(boundary, entry, `${name} has files`, 'them'));
+    if (entry !== undefined) throw new PackageCommitted(manifest, name, committedRefusal(boundary, entry));
   }
 }
 
@@ -312,10 +315,7 @@ export function assertTrustedExecutable(file: string, pkgDir: string, repo: stri
   const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(top, d));
   let entry = refusal === 'committed' ? coveringEntry(boundary, real) : undefined;
   for (const d of folders) entry ??= coveredByTracked(tracked, fold(posixRel(top, d))) ?? trackedBelow(tracked, fold(posixRel(top, d)));
-  if (entry !== undefined) {
-    const why = committedRefusal(boundary, entry, 'is', 'it');
-    throw new PackageReadRefused(file, entry.unlisted ? `lies in ${entry.path}: ${why}` : why);
-  }
+  if (entry !== undefined) throw new PackageCommitted(file, path.basename(pkgDir), committedRefusal(boundary, entry));
 }
 
 /**

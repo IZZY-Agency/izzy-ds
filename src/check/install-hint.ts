@@ -34,8 +34,8 @@ async function addCommand(root: string, packageDir: string): Promise<string> {
   return DEFAULT_ADD;
 }
 
-/** `; install it in <packageDir>: <add command> <tool>@<version>` for a web tool, '' for any other platform's. */
+/** `install it in <packageDir>: <add command> <tool>@<version>` for a web tool, '' for any other platform's (a hint, for withHint). */
 export async function installHint(platform: Platform, root: string, packageDir: string, tool: string, version: string): Promise<string> {
   if (platform !== 'web') return '';
-  return `; install it in ${packageDir}: ${await addCommand(root, packageDir)} ${tool}@${version}`;
+  return `install it in ${packageDir}: ${await addCommand(root, packageDir)} ${tool}@${version}`;
 }

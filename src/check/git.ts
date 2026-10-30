@@ -344,29 +344,41 @@ function ownRepository(folder: string): boolean {
 const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 
 /**
+ * The folder a refusal names for the listing's `entry`, relative to the outermost top in the index's spelling: the
+ * package folder its first node_modules segment holds it in (`node_modules/x`, `node_modules/@scope/x`), or the entry
+ * itself when it is an unlisted gitlink or names no package.
+ */
+export function committedPath(entry: TrackedEntry): string {
+  if (entry.unlisted) return entry.path;
+  const segments = entry.path.split('/');
+  const at = fold(entry.path).split('/').indexOf('node_modules');
+  if (at === -1) return entry.path;
+  const end = segments[at + 1]?.startsWith('@') === true && at + 2 < segments.length ? at + 3 : at + 2;
+  return segments.slice(0, Math.min(end, segments.length)).join('/');
+}
+
+/**
  * The working way out of a refusal for the listing's `entry` in the outermost work tree at `top` (its real path): the
- * command that takes it out of the index of the work tree that tracks it, runnable from anywhere in the repository.
- * For an entry the outermost one tracks, `git rm -r --cached ':(top)<its node_modules folder>'`; for one a submodule
- * or embedded repository tracks, `git -C <its real path> rm -r --cached <the folder there>`; for an unlisted gitlink,
- * the gitlink itself, in the work tree that holds it.
+ * command that takes `committedPath(entry)` out of the index of the work tree that tracks it. For one the outermost
+ * work tree tracks, `git rm -r --cached ':(top)<folder>'`, which runs from anywhere in it; for one a submodule or
+ * embedded repository tracks, `git -C <its path, repo-relative> rm -r --cached <the folder there>`, from the top.
  */
 export function untrackCommand(top: string, entry: TrackedEntry): string {
   const segments = entry.path.split('/');
   // the work tree that tracks it holds its folder (a gitlink's is the one around it); the nearest folder on disk asks
   let dir = path.join(top, ...segments.slice(0, -1));
   while (dir !== top && !isDirectory(dir)) dir = path.dirname(dir);
-  let owner = top;
+  let below = '';
   try {
-    const shown = topOf(gitSync(dir, ['rev-parse', '--show-toplevel']));
-    const rel = path.relative(top, shown);
-    if (rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) owner = shown;
+    const rel = path.relative(top, topOf(gitSync(dir, ['rev-parse', '--show-toplevel'])));
+    if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) below = rel.split(path.sep).join('/');
   } catch {
     // git can't say: the outermost work tree's command
   }
-  const inOwner = segments.slice(owner === top ? 0 : path.relative(top, owner).split(path.sep).length);
-  const at = entry.unlisted ? -1 : fold(inOwner.join('/')).split('/').indexOf('node_modules');
-  const folder = (at === -1 ? inOwner : inOwner.slice(0, at + 1)).join('/');
-  return owner === top ? `git rm -r --cached '${`:(top)${folder}`.replaceAll("'", "'\\''")}'` : `git -C ${shellWord(owner)} rm -r --cached ${shellWord(folder)}`;
+  const owner = below === '' ? 0 : below.split('/').length;
+  const named = committedPath(entry).split('/');
+  const folder = (named.length > owner ? named : segments).slice(owner).join('/');
+  return owner === 0 ? `git rm -r --cached '${`:(top)${folder}`.replaceAll("'", "'\\''")}'` : `git -C ${shellWord(below)} rm -r --cached ${shellWord(folder)}`;
 }
 function isDirectory(p: string): boolean {
   try {

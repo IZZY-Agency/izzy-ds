@@ -39,10 +39,11 @@ import { annotate, suppressionsOf } from './suppressions.js';
 import { mergedFacts } from './tailwind-compile.js';
 import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { checkSites } from './templates/index.js';
+import { withHint } from '../../../check/hints.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
-const EXCLUDE_IT = '; exclude it from platforms.web.source';
-export const UNSUPPORTED_STYLESHEET = `unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it${EXCLUDE_IT}`;
+const EXCLUDE_IT = 'exclude it from platforms.web.source';
+export const UNSUPPORTED_STYLESHEET = withHint("unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it", EXCLUDE_IT);
 
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -59,8 +60,8 @@ const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, sc
 const UNSUPPORTED: Record<string, { tool: 'stylelint' | 'templates'; detail: string }> = {
   '.sass': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
   '.styl': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
-  '.sss': { tool: 'stylelint', detail: `unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it${EXCLUDE_IT}` },
-  '.mdx': { tool: 'templates', detail: `unsupported markup (.mdx); izzy-ds can't check it${EXCLUDE_IT}` },
+  '.sss': { tool: 'stylelint', detail: withHint("unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it", EXCLUDE_IT) },
+  '.mdx': { tool: 'templates', detail: withHint("unsupported markup (.mdx); izzy-ds can't check it", EXCLUDE_IT) },
 };
 const unsupportedUnits = (files: readonly string[], tool: 'stylelint' | 'templates') =>
   files.flatMap((file) => {

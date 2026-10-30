@@ -37,15 +37,15 @@ const installStylelint = async (pkgDir: string) => {
   await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
   await write(path.join(pkgDir, 'lib/index.mjs'), 'export const installed = true;\n');
 };
-// the refusal names the way out: the command that takes them out of the index of the repository that tracks them, for
-// the node_modules folder as the index spells it
+// The refusal: the committed folder, repo-relative, then why, then the way out on its own clause.
 const committedIn = (folder: string) =>
-  `stylelint has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index (git rm -r --cached ':(top)${folder}') and reinstall`;
-const committed = committedIn('node_modules');
-// Runs the way out a refusal names, in `cwd`, and returns what git still tracks there afterwards.
+  `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)${folder}'`;
+const committed = committedIn('node_modules/stylelint');
+// The command a refusal names (after "Remove it from git[, from the repository's top]: "), run in `cwd`; returns what
+// git still tracks there afterwards.
+const wayOut = (message: string): string => /[Rr]emove it from git(?:, from the repository's top)?: (.+)$/.exec(message)![1]!;
 const followWayOut = (message: string, cwd: string): string => {
-  const command = message.slice(message.indexOf('remove them from the index (') + 'remove them from the index ('.length, message.lastIndexOf(') and reinstall'));
-  childProcess.execFileSync('sh', ['-c', command], { cwd, stdio: 'ignore' });
+  childProcess.execFileSync('sh', ['-c', wayOut(message)], { cwd, stdio: 'ignore' });
   return childProcess.execFileSync('git', ['ls-files'], { cwd, encoding: 'utf8' });
 };
 
@@ -59,7 +59,10 @@ describe('a tool whose files are committed to git', () => {
     expect((err as Error).message).toBe(committed);
     expect(() => resolveFromProject(dir, 'stylelint')).toThrow(committed);
     await expect(toolPackage(dir, 'stylelint')).rejects.toThrow(committed);
-    await expect(installedVersion(dir, 'stylelint')).rejects.toThrow(/committed to git/);
+    // the version lookup (web:compat) says the same: no absolute path, the reason after a separator
+    const lookup = await installedVersion(dir, 'stylelint').catch((e: unknown) => e);
+    expect((lookup as Error).message).toBe(committed);
+    expect((lookup as Error).message).not.toContain(dir);
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -69,7 +72,7 @@ describe('a tool whose files are committed to git', () => {
     await plantStylelint(store);
     git('add', '-f', 'node_modules/.pnpm');
     await symlink('.pnpm/stylelint@17.16.0/node_modules/stylelint', path.join(dir, 'node_modules/stylelint'), 'dir'); // untracked, as pnpm makes it
-    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(committed);
+    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(committedIn('node_modules/.pnpm'));
     expect(existsSync(marker)).toBe(false);
   });
 });
@@ -138,9 +141,9 @@ describe('a repo git refuses to read', () => {
 describe('a tool whose committed index paths differ in case from its folder', () => {
   // U+017F (long s): APFS checks node_module\u017f/… out into node_modules/; git's icase doesn't fold it
   it.each([
-    ['NODE_MODULES/stylelint/lib/index.mjs', 'NODE_MODULES'],
-    ['node_modules/StyleLint/lib/index.mjs', 'node_modules'],
-    ['node_module\u017f/stylelint/lib/index.mjs', 'node_module\u017f'],
+    ['NODE_MODULES/stylelint/lib/index.mjs', 'NODE_MODULES/stylelint'],
+    ['node_modules/StyleLint/lib/index.mjs', 'node_modules/StyleLint'],
+    ['node_module\u017f/stylelint/lib/index.mjs', 'node_module\u017f/stylelint'],
   ])(
     'refuses it when the index holds %s, before any version check or load, and its payload never runs; the way out it names works',
     async (indexed, folder) => {
@@ -165,7 +168,7 @@ describe('a tool whose committed index paths differ in case from its folder', ()
 // a root below the top level it would miss `APP/node_modules/…`, which a case-insensitive disk checks out into `app/`.
 describe('a tool in an izzy-ds root below the git top level', () => {
   it("is refused when the index names its files under the root's folder in another case, and its payload never runs; the way out works", async () => {
-    const committed = committedIn('APP/node_modules');
+    const committed = committedIn('APP/node_modules/stylelint');
     git('init', '-q');
     git('config', 'core.ignorecase', 'true');
     const root = path.join(dir, 'app');
@@ -204,7 +207,7 @@ describe('the work tree above an izzy-ds root', () => {
     await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@impeccable/cli-test', version: '0.0.1' }));
     await write(path.join(pkgDir, 'bin/impeccable'), '#!/bin/sh\n'); // test input: a stand-in binary
     git('add', '-f', 'node_modules/@impeccable');
-    expect(() => assertTrustedExecutable(path.join(pkgDir, 'bin/impeccable'), pkgDir, app())).toThrow(/committed to git under node_modules/);
+    expect(() => assertTrustedExecutable(path.join(pkgDir, 'bin/impeccable'), pkgDir, app())).toThrow(/node_modules\/@impeccable\/cli-test is committed to git/);
     const tools = path.join(dir, 'tools/native');
     await write(path.join(tools, 'bin/impeccable'), '#!/bin/sh\n'); // test input
     expect(() => assertTrustedExecutable(path.join(tools, 'bin/impeccable'), tools, app())).toThrow(PackageReadRefused);
@@ -277,7 +280,11 @@ describe.skipIf(process.platform === 'win32')('a submodule git no longer recurse
       err = e;
     }
     expect(err).toBeInstanceOf(PackageReadRefused);
-    expect((err as PackageReadRefused).reason).toContain(`(git -C ${path.join(root, 'web')} rm -r --cached node_modules)`);
+    expect((err as PackageReadRefused).reason).toBe(
+      "web/node_modules/.bin is committed to git (code there could run while checks run). Remove it from git, from the repository's top: git -C web rm -r --cached node_modules/.bin",
+    );
     expect(existsSync(marker)).toBe(false);
+    followWayOut((err as PackageReadRefused).reason!, root); // it works, from the top
+    expect(childProcess.execFileSync('git', ['ls-files'], { cwd: path.join(root, 'web'), encoding: 'utf8' })).toBe('');
   });
 });

@@ -134,6 +134,7 @@ describe('the Tailwind check on test/fixtures/web-tailwind', () => {
   it("names the fix for a transition utility's default easing", () => {
     const [transition] = at(findings, 'src/components/Card.tsx', 7, 'transition');
     expect(transition!.message).toContain('declare motion.easing.standard in your tokens');
+    expect(transition!.message).not.toContain('.;'); // one sentence: the hint follows the violation without its full stop
     expect(transition!.message).toContain('duration-(--fx-motion-duration-<name>) beside transition-[<property>]');
   });
 
@@ -176,6 +177,7 @@ describe('the Tailwind check on test/fixtures/web-tailwind', () => {
     const [mix] = at(findings, 'src/components/Card.tsx', 14, 'bg-action-primary/50');
     expect(mix!.message).toContain('color-mix(in oklab, var(--fx-color-action-primary) 50%, transparent)');
     expect(mix!.message).toContain('the /50 opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token)');
+    expect(mix!.message).not.toContain('.;');
   });
 
   it('reports a declaration where it is written: @utility and hand-written rules at globals.css, not at their uses', () => {

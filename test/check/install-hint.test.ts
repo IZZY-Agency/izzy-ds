@@ -27,20 +27,20 @@ describe('installHint', () => {
     ['bun.lockb', 'bun add -d -E'],
   ])('picks the package manager from %s', async (file, add) => {
     await lockfile(file);
-    expect(await installHint('web', root, '.', 'stylelint', '17.16.0')).toBe(`; install it in .: ${add} stylelint@17.16.0`);
+    expect(await installHint('web', root, '.', 'stylelint', '17.16.0')).toBe(`install it in .: ${add} stylelint@17.16.0`);
   });
 
   it('defaults to npm without a lockfile', async () => {
-    expect(await installHint('web', root, '.', '@playwright/test', '1.64.1')).toBe('; install it in .: npm install --save-dev --save-exact @playwright/test@1.64.1');
+    expect(await installHint('web', root, '.', '@playwright/test', '1.64.1')).toBe('install it in .: npm install --save-dev --save-exact @playwright/test@1.64.1');
   });
 
   it('takes the nearest lockfile from packageDir up to the repo root', async () => {
     await lockfile('package-lock.json');
-    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('; install it in apps/web: npm install --save-dev --save-exact stylelint@17.16.0');
+    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('install it in apps/web: npm install --save-dev --save-exact stylelint@17.16.0');
     await lockfile('apps/pnpm-lock.yaml');
-    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('; install it in apps/web: pnpm add -D -E stylelint@17.16.0');
+    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('install it in apps/web: pnpm add -D -E stylelint@17.16.0');
     await lockfile('apps/web/yarn.lock');
-    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('; install it in apps/web: yarn add -D -E stylelint@17.16.0');
+    expect(await installHint('web', root, 'apps/web', 'stylelint', '17.16.0')).toBe('install it in apps/web: yarn add -D -E stylelint@17.16.0');
   });
 
   it('gives none for the platforms whose tools are not npm packages', async () => {
