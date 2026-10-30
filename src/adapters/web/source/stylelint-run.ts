@@ -15,7 +15,8 @@ import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
 import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
 import { compiledStylelintConfig, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
-import { pluginPath } from './stylelint-rules.js';
+import { labelledClass, pluginPath } from './stylelint-rules.js';
+import { applyTokens } from './tailwind.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 import type { Feeds } from './value-check.js';
 
@@ -42,10 +43,11 @@ export interface StylelintRunOptions {
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
 export const EMPTY_STYLELINTIGNORE = 'templates/web/empty.stylelintignore';
 
-// A finding's place for the compiled check's dedupe: rule, file, line and the property its snippet starts with.
+// A finding's place for the compiled check's dedupe: rule, file, line and the property its snippet starts with; for an
+// `@apply`, the one class its snippet names (a variant's `:` is no property).
 const atKey = (f: Finding) => {
   const snippet = f.snippet ?? '';
-  const property = (snippet.includes(':') ? snippet.slice(0, snippet.indexOf(':')) : snippet).trim().toLowerCase();
+  const property = (snippet.startsWith('@apply ') || !snippet.includes(':') ? snippet : snippet.slice(0, snippet.indexOf(':'))).trim().toLowerCase();
   return `${f.rule}\0${f.file}\0${f.line}\0${property}`;
 };
 const ruleId = (rule: string) => (rule.startsWith('izzy-ds/') ? `web/${rule.slice('izzy-ds/'.length)}` : `web/stylelint/${rule}`);
@@ -109,8 +111,14 @@ const isDefaultsAt = (n: ChildNode, pos: Pos) =>
   n.source?.start?.line === pos.line && n.source.start.column === pos.column && parameterDefaultsOf(n as PreprocessorNode).length > 0;
 
 // An `@apply` or `@property` at-rule: the izzy-ds rules report on it, and its snippet is the rule's head, written the
-// same in the source and in the compiled CSS, so the compiled check's dedupe matches them.
-const atRuleSite = (n: ChildNode) => (n.type === 'atrule' && /^(?:apply|property)$/i.test(n.name) ? `@${n.name} ${squash(n.params)}` : null);
+// same in the source and in the compiled CSS, so the compiled check's dedupe matches them. For an `@apply`, a finding
+// on one class (its message names it, classLabel) has `@apply <class>`: each raw class an `@apply` holds or expands
+// to is its own finding, with its own compiled dedupe key and baseline identity.
+function atRuleSite(n: ChildNode, text?: string): string | null {
+  if (n.type !== 'atrule' || !/^(?:apply|property)$/i.test(n.name)) return null;
+  const token = text === undefined || n.name.toLowerCase() !== 'apply' ? null : labelledClass(text);
+  return token !== null && applyTokens(n.params).includes(token) ? `@apply ${token}` : `@${n.name} ${squash(n.params)}`;
+}
 
 // The declaration (or Less variable, mixin call, mixin or function signature, `@apply` or `@property`) a warning points
 // into, the innermost if several span it, for its symbol and snippet.
@@ -123,7 +131,7 @@ function locate(parsed: Root | Document, w: stylelint.Warning, text: string, sta
   });
   if (decl !== undefined) {
     const node = decl as PreprocessorNode;
-    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? atRuleSite(decl) ?? decl.toString());
+    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? atRuleSite(decl, message(w)) ?? decl.toString());
     return { symbol: symbolOf(decl, text, starts), snippet };
   }
   let container: ChildNode | undefined;

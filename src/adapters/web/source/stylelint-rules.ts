@@ -19,6 +19,11 @@ export const RULES = {
 export const UNSUPPORTED_BLOCK = 'izzyDsUnsupportedLang';
 export const unsupportedBlockMessage = (lang: string) => `unsupported <style lang="${lang}">; izzy-ds can't check it`;
 
+/** How a finding on one Tailwind class names it: the message prefix of the template scanner and the `@apply` rules. */
+export const classLabel = (token: string) => `Tailwind arbitrary value "${token}": `;
+/** The class a finding's message names (classLabel), or null. A class never holds a space. */
+export const labelledClass = (message: string): string | null => /^Tailwind arbitrary value "(\S+)": /.exec(message)?.[1] ?? null;
+
 /** The built plugin file stylelint loads with import() (it can't load src/*.ts). */
 export function pluginPath(): string {
   return path.join(packageRoot(), 'dist/web/stylelint-plugin.js');

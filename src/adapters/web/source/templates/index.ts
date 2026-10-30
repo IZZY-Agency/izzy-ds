@@ -3,6 +3,7 @@ import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
 import { lineOf } from '../lines.js';
 import type { MarkerComment } from '../suppressions.js';
+import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
 import { htmlSitesOf } from './html.js';
@@ -214,7 +215,7 @@ export function checkSites(
         rule: isClass && !DEFINITION_KINDS.has(v.kind) ? 'web/tailwind-arbitrary-value' : STYLE_RULE[v.kind],
         scope: 'web',
         stage: 'source',
-        message: isClass ? `Tailwind arbitrary value "${site.snippet}": ${v.message}` : v.message,
+        message: isClass ? `${classLabel(site.snippet)}${v.message}` : v.message,
         file: site.file,
         line: site.line,
         symbol: site.symbol,

@@ -19,7 +19,7 @@ import {
   type PreprocessorNode,
   type StyleFacts,
 } from './preprocessor.js';
-import { RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
+import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
 } from './value-check.js';
@@ -207,7 +207,7 @@ function definitionsAt(n: ChildNode): { name: string; value: string; label: stri
   if (registered !== null && n.type === 'decl') return [{ name: registered, value: n.value, label: null }];
   return applyDeclarations(n as PreprocessorNode).filter((x) => x.prop.startsWith('--')).map((x) => ({ name: x.prop, value: x.value, label: x.token }));
 }
-const labelled = (label: string | null, v: Violation): Violation => (label === null ? v : { ...v, message: `Tailwind arbitrary value "${label}": ${v.message}` });
+const labelled = (label: string | null, v: Violation): Violation => (label === null ? v : { ...v, message: `${classLabel(label)}${v.message}` });
 
 // Declarations in constrained properties, and the arguments of mixin calls (`@include pad(13px)`, Less `.pad(13px)`).
 const registryOnly = defineRule(

@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { fingerprintAll } from '../../../src/check/baseline.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { collectScope } from '../../../src/adapters/web/source/feeds.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
@@ -72,6 +73,47 @@ describe('the compiled CSS reports nothing the source pass already did (rows 6, 
     const run = await runOn({ 'o.scss': scss }, { variables: 'run', compile: true });
     expect(compiledRows(run)).toEqual([]);
     expect(rows(run)).toEqual([['o.scss', 1, 'web/tailwind-arbitrary-value'], ['o.scss', 1, 'web/tailwind-arbitrary-value'], ['o.scss', 2, 'web/registry-redeclared']]);
+  });
+});
+
+describe('one finding per raw declaration an @apply expands to', () => {
+  // Test inputs: two variables that each expand to a raw arbitrary class (quoted: Sass reads an unquoted `p-[13px]`
+  // as `p-` and a bracketed list).
+  const scss = (a: string) => [`$a: "${a}";`, '$b: "m-[2px]";', '.x { @apply #{$a} #{$b}; }', ''].join('\n');
+  const applyFindings = (run: ToolRun) => run.findings.filter((f) => f.rule === 'web/tailwind-arbitrary-value');
+
+  it('reports each raw class of a compiled @apply on its own, the class named in the snippet and the message', async () => {
+    const run = await runOn({ 'p.scss': scss('p-[13px]') }, { variables: 'run', compile: true });
+    expect(compiledRows(run)).toEqual([
+      ['p.scss', 3, 'web/tailwind-arbitrary-value', '@apply m-[2px]', of('p.scss')],
+      ['p.scss', 3, 'web/tailwind-arbitrary-value', '@apply p-[13px]', of('p.scss')],
+    ]);
+    expect(applyFindings(run).map((f) => f.message.slice(0, f.message.indexOf(':')))).toEqual([
+      'Tailwind arbitrary value "p-[13px]"',
+      'Tailwind arbitrary value "m-[2px]"',
+    ]);
+  });
+
+  it('gives each its own baseline identity: accepting one leaves the other failing, whichever is fixed first', async () => {
+    const both = fingerprintAll(applyFindings(await runOn({ 'p.scss': scss('p-[13px]') }, { variables: 'run', compile: true })));
+    const [accepted, other] = [...both.values()].sort((x, y) => (x.identity.kind === 'source' && y.identity.kind === 'source' ? x.identity.snippetHash.localeCompare(y.identity.snippetHash) : 0));
+    expect(both.size).toBe(2);
+    expect(accepted!.id).not.toBe(other!.id);
+    expect(accepted!.identity).toMatchObject({ occurrence: 0 });
+    expect(other!.identity).toMatchObject({ occurrence: 0 });
+    // the accepted class fixed or not, the other keeps its own id, never the accepted one
+    for (const a of ['p-[13px]', 'p-[var(--fx-space-inline-md)]']) {
+      const run = await runOn({ 'p.scss': scss(a) }, { variables: 'run', compile: true });
+      const ids = [...fingerprintAll(applyFindings(run)).values()].map((x) => x.id);
+      expect(ids).toContain(a === 'p-[13px]' ? accepted!.id : other!.id);
+      expect(ids.filter((id) => id !== accepted!.id)).toEqual([other!.id]);
+    }
+  });
+
+  it('a source @apply with two raw classes gives two findings with their own snippets', async () => {
+    // Test input
+    const run = await runOn({ 'a.css': '.x { @apply p-[13px] m-[2px]; }\n' });
+    expect(applyFindings(run).map((f) => f.snippet).sort()).toEqual(['@apply m-[2px]', '@apply p-[13px]']);
   });
 });
 
