@@ -1,11 +1,13 @@
 // Token names, values and project names in this suite are test inputs, not a real brand: the fixture under
 // test/fixtures/tokens/basic (see test/helpers/tokens-fixture.ts) and the hand-built resolved sets below.
 import fs from 'node:fs';
+import { DtcgEmitterHandler, lint } from '@google/design.md/linter';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NameCollisionError } from '../../src/core/names.js';
 import type { DtcgType } from '../../src/core/names.js';
 import type { ResolvedSet, ResolvedToken } from '../../src/core/seams.js';
-import { projectDesignMd } from '../../src/tokens/design-md/projection.js';
+import { renderFrontmatter } from '../../src/tokens/design-md/files.js';
+import { plainNumber, projectDesignMd } from '../../src/tokens/design-md/projection.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 
@@ -376,6 +378,64 @@ describe('projectDesignMd on hand-built sets', () => {
     const tokens = [tok('color.text.default', 'color', 'semantic', srgb(0.2, 0.2, 0.2))];
     const { extensions } = projectDesignMd(setOf({ 'fixture-a/light': tokens, 'fixture-a/dark': tokens }), edge);
     expect(extensions.permutations).toEqual([]);
+  });
+});
+
+// JavaScript writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"). @google/design.md 0.4.0 reads a
+// dimension like "1e-7px" as no value at all, so every number in DESIGN.md is a plain decimal.
+describe('numbers in DESIGN.md', () => {
+  // test inputs: values whose shortest JavaScript form has an exponent, and ones whose form has none
+  const cases: [number, string][] = [
+    [1e-7, '0.0000001'],
+    [1.5e-7, '0.00000015'],
+    [-2.5e-8, '-0.000000025'],
+    [1e21, '1000000000000000000000'],
+    [1.2345e25, '12345000000000000000000000'],
+    [-1e21, '-1000000000000000000000'],
+    [123.45, '123.45'],
+    [0.000001, '0.000001'],
+    [0, '0'],
+    [-0, '0'],
+    [5e-324, `0.${'0'.repeat(323)}5`],
+    [1.7976931348623157e308, `17976931348623157${'0'.repeat(292)}`],
+  ];
+
+  it('plainNumber writes full precision with no exponent and no trailing zeros', () => {
+    for (const [n, text] of cases) {
+      expect(plainNumber(n), String(n)).toBe(text);
+      expect(Number(plainNumber(n)), String(n)).toBe(n === 0 ? 0 : n);
+    }
+  });
+
+  it('plainNumber refuses a number that is not finite', () => {
+    for (const n of [Number.NaN, Number.POSITIVE_INFINITY]) expect(() => plainNumber(n)).toThrow();
+  });
+
+  it('round-trips exponent-sized dimensions, lineHeight and letterSpacing through @google/design.md lint', () => {
+    const { frontmatter } = projectDesignMd(
+      oneSet([
+        tok('space.hairline', 'dimension', 'semantic', px(1e-7)),
+        tok('space.huge', 'dimension', 'semantic', px(1e21)),
+        tok('radius.pill', 'dimension', 'semantic', px(1.2345e25)),
+        tok('typography.tiny', 'typography', 'semantic', { ...BODY, fontSize: px(1.5e-7), lineHeight: 1e-7, letterSpacing: px(-2.5e-8) }),
+      ]),
+      edge,
+    );
+    const text = renderFrontmatter(frontmatter);
+    expect(text).not.toMatch(/\d[eE][+-]?\d/);
+    const report = lint(text);
+    expect(report.summary.errors).toBe(0);
+    const out = new DtcgEmitterHandler().execute(report.designSystem);
+    expect(out.success).toBe(true);
+    const data = (out as unknown as { data: Record<string, Record<string, { $value: unknown }>> }).data;
+    expect(data.spacing?.hairline?.$value).toEqual({ value: 1e-7, unit: 'px' });
+    expect(data.spacing?.huge?.$value).toEqual({ value: 1e21, unit: 'px' });
+    expect(data.rounded?.pill?.$value).toEqual({ value: 1.2345e25, unit: 'px' });
+    expect(data.typography?.tiny?.$value).toMatchObject({
+      fontSize: { value: 1.5e-7, unit: 'px' },
+      lineHeight: 1e-7,
+      letterSpacing: { value: -2.5e-8, unit: 'px' },
+    });
   });
 });
 

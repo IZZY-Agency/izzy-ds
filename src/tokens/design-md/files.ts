@@ -7,7 +7,7 @@
 // from file mtimes (skill-v4.7.0 crates/context/src/staleness.rs) and never reads `generatedAt`.
 import { parse } from 'yaml';
 import { yamlScalar } from '../../core/escape.js';
-import type { DesignMdFrontmatter, DesignMdTypography, Projection } from './projection.js';
+import { plainNumber, type DesignMdFrontmatter, type DesignMdTypography, type Projection } from './projection.js';
 
 export class DesignMdError extends Error {
   constructor(message: string) {
@@ -36,7 +36,10 @@ export function renderFrontmatter(fm: DesignMdFrontmatter): string {
     lines.push('typography:');
     for (const [name, t] of Object.entries(fm.typography)) {
       lines.push(`  ${q(name)}:`);
-      for (const key of TYPOGRAPHY_KEYS) lines.push(`    ${key}: ${q(String((t as DesignMdTypography)[key]))}`);
+      for (const key of TYPOGRAPHY_KEYS) {
+        const v = (t as DesignMdTypography)[key];
+        lines.push(`    ${key}: ${q(typeof v === 'number' ? plainNumber(v) : v)}`); // fontWeight, lineHeight: never an exponent
+      }
     }
   }
   map('rounded', Object.entries(fm.rounded));

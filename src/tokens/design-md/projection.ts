@@ -106,12 +106,34 @@ const COMPONENT_PROPS: Readonly<Record<string, ComponentProp>> = (() => {
 
 const MOTION_TYPES: readonly DtcgType[] = ['duration', 'cubicBezier', 'transition'];
 
+/**
+ * `n` as a plain decimal: every digit of its shortest round-trip form, no exponent, no trailing zeros. JavaScript
+ * writes a number below 1e-6 or from 1e21 up with an exponent ("1e-7"), and @google/design.md 0.4.0 reads a dimension
+ * such as "1e-7px" as no value, so every number written to DESIGN.md goes through here.
+ */
+export function plainNumber(n: number): string {
+  if (!Number.isFinite(n)) throw new Error(`not a finite number: ${n}`);
+  const text = String(n); // "-0" is written "0"
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (m === null) return text;
+  const [, sign, whole, fraction = '', exponent] = m as unknown as [string, string, string, string | undefined, string];
+  const digits = `${whole}${fraction}`;
+  const point = whole.length + Number(exponent); // where the decimal point falls in `digits`
+  const plain =
+    point <= 0
+      ? `0.${'0'.repeat(-point)}${digits}`
+      : point >= digits.length
+        ? `${digits}${'0'.repeat(point - digits.length)}`
+        : `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return `${sign}${plain}`;
+}
+
 // Values are fully resolved and passed validateValue (Task 3), so their shapes are known.
 const dimension = (v: unknown): string => {
   const d = v as Dimension;
-  return `${d.value}${d.unit}`;
+  return `${plainNumber(d.value)}${d.unit}`;
 };
-const cubicBezier = (v: unknown): string => `cubic-bezier(${(v as number[]).join(', ')})`;
+const cubicBezier = (v: unknown): string => `cubic-bezier(${(v as number[]).map(plainNumber).join(', ')})`;
 function typography(v: unknown): DesignMdTypography {
   const t = v as { fontFamily: string | string[]; fontSize: unknown; fontWeight: number | string; letterSpacing: unknown; lineHeight: number };
   return {
