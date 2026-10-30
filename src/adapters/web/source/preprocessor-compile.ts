@@ -10,6 +10,7 @@
 // { outputSourceFiles } })` → `{ css, map, imports }` (map a JSON string), errors `{ message, filename, line }`
 // (1-based).
 import { Parser } from 'htmlparser2';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Input, type Document, type Root } from 'postcss';
@@ -56,6 +57,76 @@ interface SassModule {
 }
 interface LessModule {
   render(input: string, options: Record<string, unknown>): Promise<{ css: string; map?: string; imports?: string[] }>;
+  FileManager: new () => LessFileManager;
+  LessError: new (e: { message: string }) => object;
+}
+interface LessFileManager {
+  supports(filename: string): boolean;
+  supportsSync(filename: string): boolean;
+  loadFile(filename: string, dir: string, options: object, environment: object, callback?: unknown): Promise<{ filename: string }> | { filename?: string };
+  loadFileSync(filename: string, dir: string, options: object, environment: object): { filename?: string; error?: unknown };
+}
+
+// Confinement. The compilers read what the project's stylesheets name, so a crafted import could pull a file from
+// anywhere into the compiled CSS, and from there into a finding's snippet or the CI log. Every file they load must have
+// a real path inside the repo (a node_modules link out of it, as a package store makes, counts as inside); Less
+// @plugin, which runs JavaScript, and remote imports are refused.
+const PLUGIN_BLOCKED = "Less @plugin runs JavaScript from the repo; izzy-ds doesn't run it";
+const REMOTE_BLOCKED = 'remote imports are not fetched';
+const refused = (root: string, file: string) => `import outside the repo refused: ${shown(root, file)}`;
+const REMOTE = /^(?:https?:)?\/\//i;
+
+function insideRepo(root: string, file: string): boolean {
+  const rel = path.relative(root, file);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  let real: string;
+  try {
+    real = realpathSync.native(file);
+  } catch {
+    return true; // not there: nothing is read
+  }
+  const realRel = path.relative(realpathSync.native(root), real);
+  return (!realRel.startsWith('..') && !path.isAbsolute(realRel)) || rel.split(path.sep).includes('node_modules');
+}
+
+// A Less plugin (`render` option) that installs the confinement: a plugin loader that refuses every @plugin, a file
+// manager that refuses remote imports, and one that loads files as Less does but refuses those outside the repo
+// (imports, `(inline)` included, and data-uri()).
+function lessGuard(less: LessModule, root: string) {
+  const base = new less.FileManager();
+  const fail = (message: string) => ({ type: 'File', message });
+  const confined: LessFileManager = Object.assign(Object.create(base) as LessFileManager, {
+    supports: (filename: string) => !REMOTE.test(filename),
+    supportsSync: (filename: string) => !REMOTE.test(filename),
+    loadFile(filename: string, dir: string, options: object, environment: object) {
+      return Promise.resolve(base.loadFile(filename, dir, options, environment)).then((loaded) => {
+        if (loaded.filename !== undefined && !insideRepo(root, loaded.filename)) throw fail(refused(root, loaded.filename));
+        return loaded;
+      });
+    },
+    loadFileSync(filename: string, dir: string, options: object, environment: object) {
+      const loaded = base.loadFileSync(filename, dir, options, environment);
+      if (loaded.filename !== undefined && !insideRepo(root, loaded.filename)) return { error: fail(refused(root, loaded.filename)) };
+      return loaded;
+    },
+  });
+  const remote = Object.assign(Object.create(base) as LessFileManager, {
+    supports: (filename: string) => REMOTE.test(filename),
+    supportsSync: (filename: string) => REMOTE.test(filename),
+    loadFile: () => Promise.reject(fail(REMOTE_BLOCKED)),
+    loadFileSync: () => ({ error: fail(REMOTE_BLOCKED) }),
+  });
+  return {
+    install(_less: unknown, pluginManager: { Loader: unknown; addFileManager(m: unknown): void }) {
+      pluginManager.Loader = {
+        loadPlugin: () => Promise.reject({ type: 'Plugin', message: PLUGIN_BLOCKED }),
+        loadPluginSync: () => ({ error: { type: 'Plugin', message: PLUGIN_BLOCKED } }),
+        evalPlugin: () => new less.LessError({ message: PLUGIN_BLOCKED }),
+      };
+      pluginManager.addFileManager(confined);
+      pluginManager.addFileManager(remote); // tried first: managers are asked newest-first
+    },
+  };
 }
 
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
@@ -370,9 +441,17 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
             ...(sass.Logger ? { logger: sass.Logger.silent } : {}),
           });
           const loaded = (out.loadedUrls ?? []).filter((u) => u.protocol === 'file:').map((u) => fileURLToPath(u));
+          const outside = loaded.find((f) => !insideRepo(p.root, f));
+          if (outside !== undefined) {
+            failed.push({ file: sheet.file, error: `${sheet.file}: ${refused(p.root, outside)}${note(sheet)}` });
+            continue; // its CSS holds that file: never linted, never shown
+          }
           compiled.push(entryOf(sheet, out.css, out.sourceMap, loaded));
         } catch (err) {
-          failed.push({ file: sheet.file, error: sassError(p.root, sheet.file, err, lineMapOf(sheet)) + note(sheet) });
+          const url = (err as { span?: { url?: URL } }).span?.url;
+          const at = url?.protocol === 'file:' ? fileURLToPath(url) : null;
+          const error = at !== null && !insideRepo(p.root, at) ? `${sheet.file}: ${refused(p.root, at)}` : sassError(p.root, sheet.file, err, lineMapOf(sheet));
+          failed.push({ file: sheet.file, error: error + note(sheet) });
         }
       }
     } else {
@@ -385,6 +464,7 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
             filename: sheet.abs,
             paths: [path.dirname(sheet.abs), ...paths],
             sourceMap: { outputSourceFiles: false },
+            plugins: [lessGuard(compiler, p.root)],
           });
           compiled.push(entryOf(sheet, out.css, out.map, (out.imports ?? []).map((f) => path.resolve(path.dirname(sheet.abs), f))));
         } catch (err) {
