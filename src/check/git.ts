@@ -45,9 +45,21 @@ function firstLine(text: string): string | undefined {
     .find((l) => l !== '');
 }
 
-// GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check only reads.
+// Every git the kit runs is hardened (PR #14 Codex round 3, P1), in this one runner: `protocol.allow=never` refuses
+// every transport, so nothing a repository configures can run a command (a promisor remote's lazy fetch of a missing
+// object, its core.sshCommand, a credential helper); `core.fsmonitor=false` runs no fsmonitor hook. GIT_NO_LAZY_FETCH
+// stops lazy fetching outright (git 2.44+; protocol.allow=never covers older gits down to the 2.36 minimum), and
+// GIT_TERMINAL_PROMPT=0 never asks. GIT_OPTIONAL_LOCKS=0: git diff may otherwise refresh and rewrite the index; check
+// only reads.
+const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'] as const;
 const gitOptions = (root: string) =>
-  ({ cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }) as const;
+  ({
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: MAX_BUFFER,
+    windowsHide: true,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+  }) as const;
 
 // The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.
 function failure(args: readonly string[], code: unknown, signal: string | null | undefined, stderr: string, message: string): GitError {
@@ -68,7 +80,7 @@ function failure(args: readonly string[], code: unknown, signal: string | null |
 /** git's stdout, or a GitError: git's first stderr line, or a fixed message when git printed none. */
 function git(root: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, gitOptions(root), (err, stdout, stderr) => {
+    execFile('git', [...HARDENED, ...args], gitOptions(root), (err, stdout, stderr) => {
       if (err === null) return resolve(stdout);
       reject(failure(args, err.code, err.signal, stderr, err.message));
     });
@@ -80,7 +92,7 @@ function gitSync(root: string, args: readonly string[]): string {
   try {
     // LC_ALL=C: insideWorkTreeSync reads git's own "not a git repository" line
     const options = gitOptions(root);
-    return execFileSync('git', args, { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('git', [...HARDENED, ...args], { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stderr?: unknown };
     throw failure(args, typeof e.status === 'number' ? e.status : e.code, e.signal, typeof e.stderr === 'string' ? e.stderr : '', e.message);
@@ -171,14 +183,17 @@ function underRoot(entry: string, prefix: readonly string[]): { rel: string; fol
 }
 
 /**
- * The bytes of the root-relative POSIX `rel` as committed at HEAD (`git show HEAD:./<rel>`, read-only), or null when
- * there are none to compare with: outside a git work tree, before the first commit, when HEAD doesn't hold the path,
- * or when git can't say. The DESIGN.md mirror's ownership compares with them (tokens/design-md/mirror.ts).
+ * The bytes of the root-relative POSIX `rel` as committed at HEAD (`git cat-file blob HEAD:./<rel>`, read-only, through
+ * the hardened runner: an object missing from a partial clone is never fetched), or null when there are none to compare
+ * with: outside a git work tree, before the first commit, when HEAD doesn't hold the path, when its object is missing,
+ * or when git can't say (fail closed). The DESIGN.md mirror's ownership compares with them (tokens/design-md/mirror.ts).
  */
 export async function committedBytes(root: string, rel: string): Promise<Buffer | null> {
   if (!isRepoPath(rel)) return null;
   return new Promise((resolve) => {
-    execFile('git', ['show', `HEAD:./${rel}`], { ...gitOptions(root), encoding: 'buffer' }, (err, stdout) => resolve(err === null ? stdout : null));
+    execFile('git', [...HARDENED, 'cat-file', 'blob', `HEAD:./${rel}`], { ...gitOptions(root), encoding: 'buffer' }, (err, stdout) =>
+      resolve(err === null ? stdout : null),
+    );
   });
 }
 

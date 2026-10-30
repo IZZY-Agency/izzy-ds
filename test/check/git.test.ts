@@ -1,9 +1,9 @@
 // Repos, files, file contents, branches, refs and environment values below are test inputs.
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, committedBytes, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -348,5 +348,52 @@ describe('trackedCacheFiles', () => {
     const root = await tracked({ 'a.txt': 'a\n' });
     vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root));
     expect(await trackedCacheFiles(root)).toBeNull();
+  });
+});
+
+// Every git the kit runs is hardened (PR #14 Codex round 3, P1): no transport at all, so nothing a repo configures (a
+// promisor remote's lazy fetch, core.sshCommand) can run a command; no fsmonitor hook; no lazy fetch; no prompt.
+describe('every kit git call', () => {
+  const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'];
+
+  it('carries -c protocol.allow=never -c core.fsmonitor=false and GIT_NO_LAZY_FETCH=1, GIT_TERMINAL_PROMPT=0', async () => {
+    const sub = await gitRepo({ 'node_modules/x/index.mjs': 'x\n' });
+    const root = await gitRepo({ 'a.txt': 'a\n', 'DESIGN.md': '# test input\n' });
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor');
+    git(root, 'commit', '-q', '-m', 'test input');
+    vi.mocked(execFile).mockClear();
+    vi.mocked(execFileSync).mockClear();
+    await changedInWorkingTree(root);
+    await changedSince(root, 'main');
+    await trackedCacheFiles(root);
+    trackedNodeModulesSync(root); // with a submodule: the recursive listing too
+    await committedBytes(root, 'DESIGN.md');
+    await workTreeDesignMdFiles(root);
+    const calls = [...vi.mocked(execFile).mock.calls, ...vi.mocked(execFileSync).mock.calls].filter(([cmd]) => cmd === 'git');
+    const argv = calls.map(([, args]) => args as string[]);
+    expect(argv.some((a) => a.includes('--recurse-submodules'))).toBe(true);
+    expect(argv.some((a) => a.includes('cat-file'))).toBe(true); // the HEAD blob, read with cat-file
+    for (const [, args, options] of calls) {
+      expect((args as string[]).slice(0, 4), JSON.stringify(args)).toEqual(HARDENED);
+      const env = (options as { env?: NodeJS.ProcessEnv }).env ?? {};
+      expect([env.GIT_NO_LAZY_FETCH, env.GIT_TERMINAL_PROMPT], JSON.stringify(args)).toEqual(['1', '0']);
+    }
+  });
+
+  // A real partial clone (test input): HEAD's DESIGN.md blob is missing, its promisor remote speaks ssh, and
+  // core.sshCommand is a script that leaves a marker. Reading HEAD must not fetch, so the script never runs.
+  it.skipIf(process.platform === 'win32')("doesn't lazily fetch a missing HEAD blob, so a promisor's sshCommand never runs", async () => {
+    const origin = await gitRepo({ 'DESIGN.md': '# the committed home: test input\n', 'a.txt': 'a\n' });
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    const clone = path.join(await tracked({}), 'clone');
+    git(path.dirname(clone), '-c', 'protocol.file.allow=always', 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${origin}`, clone);
+    const marker = path.join(path.dirname(clone), 'ssh-ran');
+    const script = path.join(path.dirname(clone), 'ssh.sh');
+    writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\nexit 1\n`);
+    chmodSync(script, 0o755);
+    git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo.git');
+    git(clone, 'config', 'core.sshCommand', script);
+    expect(await committedBytes(clone, 'DESIGN.md')).toBeNull(); // missing: the HEAD rule doesn't apply (fail closed)
+    expect(existsSync(marker)).toBe(false);
   });
 });
