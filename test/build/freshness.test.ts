@@ -14,6 +14,7 @@ import { createTokensGenerator } from '../../src/tokens/generator.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { tokenSourceCheck } from '../../src/tokens/source-check.js';
 import { fixtureAdapter } from '../fixtures/tokens/fixture-output.js';
+import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 
 const SIDECAR = '.impeccable/design.json';
@@ -39,6 +40,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  releaseFifos();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -47,6 +49,16 @@ const readJson = (rel: string): Record<string, any> => JSON.parse(fs.readFileSyn
 const unitOf = (units: Awaited<ReturnType<typeof checkFreshness>>, rel: string) => units.find((u) => u.unit === `core:freshness:${rel}`);
 
 describe('checkFreshness', () => {
+  // A FIFO's open waits for a writer: the check must report it, not hang on it.
+  it.skipIf(noFifos)('reports a FIFO at DESIGN.md without blocking', { timeout: 3000 }, async () => {
+    fs.rmSync(at('DESIGN.md'));
+    mkfifo(at('DESIGN.md'));
+    const units = await checkFreshness(root, config, gens);
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: 'core:freshness', outcome: 'error' });
+    expect(units[0]!.detail).toBe('"DESIGN.md" is not a regular file (a FIFO, socket or device)');
+  });
+
   it('all pass right after a build', async () => {
     const units = await checkFreshness(root, config, gens);
     expect(units.map((u) => u.unit)).toEqual(EIGHT.map((p) => `core:freshness:${p}`));

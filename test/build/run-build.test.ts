@@ -8,11 +8,13 @@ import { z } from 'zod';
 import { generators } from '../../src/build/generators.js';
 import { BuildError, findOrphans, runBuild } from '../../src/build/run-build.js';
 import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
+import { UnsafePathError } from '../../src/core/safe-fs.js';
 import { NameCollisionError } from '../../src/core/names.js';
 import { loadRegistry, REGISTRY_PATH } from '../../src/core/registry.js';
 import type { Generator } from '../../src/core/seams.js';
 import { createTokensGenerator, tokensGenerator, type TokenOutputAdapter } from '../../src/tokens/generator.js';
 import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
+import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 
 const FIXTURE_CSS = [
@@ -31,6 +33,7 @@ async function copy(): Promise<string> {
 }
 afterEach(() => {
   vi.restoreAllMocks();
+  releaseFifos();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -57,7 +60,8 @@ function listing(r: string): string[] {
       else if (st.isDirectory()) {
         out.push(`${child}/`);
         walk(child);
-      } else out.push(`${child} ${createHash('sha256').update(fs.readFileSync(path.join(r, child))).digest('hex')}`);
+      } else if (st.isFile()) out.push(`${child} ${createHash('sha256').update(fs.readFileSync(path.join(r, child))).digest('hex')}`);
+      else out.push(`${child} (not a file: never read)`); // a FIFO would block the read
     }
   };
   walk('');
@@ -278,8 +282,36 @@ describe('runBuild', () => {
     it('a directory where an output goes', async () => {
       fs.mkdirSync(file(root, 'DESIGN.md'));
       const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(UnsafePathError);
+      expect((err as UnsafePathError).path).toBe('DESIGN.md');
+      expect((err as Error).message).toBe('"DESIGN.md" is a directory, not a regular file');
+    });
+
+    // A FIFO's open waits for a writer, so reading one would hang the build. Each case has a short timeout.
+    it.skipIf(noFifos)('a FIFO at DESIGN.md, without blocking', { timeout: 3000 }, async () => {
+      mkfifo(file(root, 'DESIGN.md'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(UnsafePathError);
+      expect((err as UnsafePathError).path).toBe('DESIGN.md');
+      expect((err as Error).message).toBe('"DESIGN.md" is not a regular file (a FIFO, socket or device)');
+    });
+
+    it.skipIf(noFifos)('a FIFO at the sidecar, without blocking', { timeout: 3000 }, async () => {
+      fs.mkdirSync(file(root, '.impeccable'));
+      mkfifo(file(root, '.impeccable/design.json'));
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(UnsafePathError);
+      expect((err as UnsafePathError).path).toBe('.impeccable/design.json');
+    });
+
+    it.skipIf(noFifos)('a FIFO at dist/registry.json, without blocking', { timeout: 3000 }, async () => {
+      fs.mkdirSync(file(root, 'dist'));
+      mkfifo(file(root, REGISTRY_PATH));
+      const err = await refuses(() => runBuild(root, config, gens()));
       expect(err).toBeInstanceOf(BuildError);
-      expect((err as BuildError).path).toBe('DESIGN.md');
+      expect((err as Error).message).toBe(
+        'dist/registry.json is invalid: "dist/registry.json" is not a regular file (a FIFO, socket or device); fix it or delete it',
+      );
     });
 
     it('a file where an output directory goes', async () => {
