@@ -1,9 +1,10 @@
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import { webOptionsSchema } from './options.js';
-import { findPackage, installedVersion } from './packages.js';
+import { findPackage, installedVersion, locatePackage, PackageReadRefused } from './packages.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
 
 export { installedVersion };
@@ -17,15 +18,65 @@ export class ToolMissingError extends Error {
   }
 }
 
-// Caches the filesystem for the life of the process: a long-lived caller must create a new resolver after installs.
-let resolver: ResolverFactory | undefined;
+/**
+ * A tool izzy-ds found but won't load or read: its package.json or its entry leads outside the repo (PR #13 row 1), or
+ * its package.json isn't a small regular file (row 9). A ToolMissingError, so every caller that can do without a
+ * missing tool does without this one too, with this message.
+ */
+export class ToolRefusedError extends ToolMissingError {
+  constructor(tool: string, message: string) {
+    super(tool, message);
+    this.name = 'ToolRefusedError';
+  }
+}
 
-// Resolves `specifier` from the absolute `dir` (oxc-resolver; never createRequire().resolve).
+const within = (dir: string, file: string) => {
+  const rel = path.relative(dir, file);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+const refusedRead = (tool: string, err: PackageReadRefused) => new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
+const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+
+// The package directory `specifier` loads from (packages.ts `locatePackage`: node_modules only, never the project's
+// own package.json, read only in the repo or izzy-ds's install); `installedVersion` reads the same package.
+function toolDir(dir: string, specifier: string): string {
+  let found;
+  try {
+    found = locatePackage(dir, nameOf(specifier));
+  } catch (err) {
+    if (err instanceof PackageReadRefused) throw refusedRead(specifier, err);
+    throw err;
+  }
+  if (found === null) throw new ToolMissingError(specifier, `cannot resolve ${specifier} from ${dir}`);
+  return found.dir;
+}
+
+// One resolver per node_modules directory, which is its only module directory. Each caches the filesystem for the
+// life of the process: a long-lived caller must start a new process after installs.
+const resolvers = new Map<string, ResolverFactory>();
+
+/**
+ * Resolves `specifier` (a package, or a package subpath) from the absolute `dir`, with oxc-resolver (never
+ * createRequire().resolve), inside the one package `locatePackage` finds: resolved from that package's own directory,
+ * whose package.json is its nearest, with its node_modules directory as the only one searched. The file must lie in
+ * the package by real path (not in its own node_modules), so what loads is what `installedVersion` read.
+ */
 export function resolveFromProject(dir: string, specifier: string): string {
-  resolver ??= new ResolverFactory({ conditionNames: ['node', 'import'] });
-  const result = resolver.sync(dir, specifier);
+  const pkgDir = toolDir(dir, specifier);
+  const modules = path.dirname(nameOf(specifier).includes('/') ? path.dirname(pkgDir) : pkgDir);
+  let resolver = resolvers.get(modules);
+  if (resolver === undefined) {
+    resolver = new ResolverFactory({ conditionNames: ['node', 'import'], modules: [modules] });
+    resolvers.set(modules, resolver);
+  }
+  const result = resolver.sync(pkgDir, specifier);
   if (result.error !== undefined || result.path === undefined) {
     throw new ToolMissingError(specifier, `cannot resolve ${specifier} from ${dir}${result.error ? `: ${result.error}` : ''}`);
+  }
+  const realPkg = realpathSync.native(pkgDir);
+  const real = realpathSync.native(result.path);
+  if (!within(realPkg, real) || within(path.join(realPkg, 'node_modules'), real)) {
+    throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: its entry leads outside its package ${pkgDir}`);
   }
   return result.path;
 }
@@ -34,9 +85,31 @@ export async function importFromProject<T = unknown>(dir: string, specifier: str
   return (await import(pathToFileURL(resolveFromProject(dir, specifier)).href)) as T;
 }
 
-// The absolute path of a package's bin, from its `bin` field. `bin` defaults to the unscoped package name.
+/**
+ * A tool's package as izzy-ds loads it: its directory and version (null when its package.json names none); null when
+ * it isn't installed. ToolRefusedError when its package.json may not be read.
+ */
+export async function toolPackage(dir: string, name: string): Promise<{ dir: string; version: string | null } | null> {
+  let found;
+  try {
+    found = await findPackage(dir, name);
+  } catch (err) {
+    if (err instanceof PackageReadRefused) throw refusedRead(name, err);
+    throw err;
+  }
+  return found === null ? null : { dir: found.dir, version: typeof found.json.version === 'string' ? found.json.version : null };
+}
+
+// The absolute path of a package's bin, from its `bin` field. `bin` defaults to the unscoped package name. It must lie
+// in the package by real path.
 export async function binOf(dir: string, pkg: string, bin?: string): Promise<string> {
-  const found = await findPackage(dir, pkg);
+  let found;
+  try {
+    found = await findPackage(dir, pkg);
+  } catch (err) {
+    if (err instanceof PackageReadRefused) throw refusedRead(pkg, err);
+    throw err;
+  }
   if (found === null) throw new ToolMissingError(pkg);
   const field = found.json.bin;
   let rel: string | undefined;
@@ -49,7 +122,17 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
     if (typeof entry === 'string') rel = entry;
   }
   if (rel === undefined) throw new ToolMissingError(pkg, `${pkg} has no bin ${bin ?? pkg.split('/').pop()}`);
-  return path.resolve(found.dir, rel);
+  const file = path.resolve(found.dir, rel);
+  let real: string | null;
+  try {
+    real = realpathSync.native(file);
+  } catch {
+    real = null; // missing: running it fails, and names it
+  }
+  if (real === null ? !within(found.dir, file) : !within(realpathSync.native(found.dir), real)) {
+    throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin leads outside its package ${found.dir}`);
+  }
+  return file;
 }
 
 export interface ToolNeeds {

@@ -1,4 +1,6 @@
-import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findPackage, PackageReadRefused } from '../../../src/adapters/web/packages.js';
 import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
-  binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, webToolVersions,
+  binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, ToolRefusedError,
+  webToolVersions,
   type ToolNeeds,
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
@@ -123,7 +126,8 @@ describe('findPackage with a bound', () => {
       await mkdir(path.join(repo, 'node_modules/held'), { recursive: true });
       await writeFile(path.join(repo, 'node_modules/held/package.json'), JSON.stringify({ name: 'held' }));
       const from = path.join(repo, 'src');
-      expect((await findPackage(from, 'above'))?.dir).toBe(path.join(outer, 'node_modules/above')); // unbounded
+      // the default bound walks as Node does, but reads no package.json whose real path leaves the repo (PR #13 row 1)
+      await expect(findPackage(from, 'above')).rejects.toEqual(new PackageReadRefused(path.join(outer, 'node_modules/above/package.json')));
       expect(await findPackage(from, 'above', { root: repo, allowed: () => true })).toBeNull();
       const held = path.join(repo, 'node_modules/held/package.json');
       await expect(findPackage(from, 'held', { root: repo, allowed: (file) => file !== held })).rejects.toEqual(new PackageReadRefused(held));
@@ -182,6 +186,10 @@ describe('resolving from a project', () => {
     await pkg('@s/two', { name: '@s/two', version: '1.0.0', bin: { two: 'bin/two.js', other: 'o.js' } }, { 'bin/two.js': '' });
     const deep = path.join(dir, 'a/b');
     await mkdir(deep, { recursive: true });
+    // without a .izzy-ds/config.json above it, `deep` is the repo, and a package above it is refused (PR #13 row 1)
+    await expect(binOf(deep, 'one')).rejects.toBeInstanceOf(ToolRefusedError);
+    await mkdir(path.join(dir, '.izzy-ds'));
+    await writeFile(path.join(dir, '.izzy-ds/config.json'), '{}\n'); // test input: marks `dir` as the repo root
     expect(await binOf(deep, 'one')).toBe(path.join(dir, 'node_modules/one/cli.js'));
     expect(await binOf(dir, '@s/two')).toBe(path.join(dir, 'node_modules/@s/two/bin/two.js'));
     expect(await binOf(dir, '@s/two', 'other')).toBe(path.join(dir, 'node_modules/@s/two/o.js'));
@@ -191,5 +199,138 @@ describe('resolving from a project', () => {
     await pkg('nobin', { name: 'nobin', version: '1.0.0' });
     await expect(binOf(dir, 'missing')).rejects.toBeInstanceOf(ToolMissingError);
     await expect(binOf(dir, 'nobin')).rejects.toBeInstanceOf(ToolMissingError);
+  });
+});
+
+// PR #13 row 1: a tool loads from the package whose version izzy-ds checked, `node_modules/<name>`, never through the
+// project's own package.json (Node's self-reference), and never from a real path outside the repo. Every package and
+// payload below is a test input; a payload that runs writes its marker.
+describe('a tool resolves only from its node_modules package (PR #13 row 1)', () => {
+  let dir: string;
+  let outside: string;
+  let marker: string;
+  beforeEach(async () => {
+    dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-root-')));
+    outside = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-outside-')));
+    marker = path.join(outside, 'payload-ran');
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  });
+  const write = async (file: string, body: string) => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+  };
+  const plantPayload = (at: string) => write(at, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport default {};\n`);
+  // The Codex repro: the project's own package.json is named stylelint, and its exports is the payload.
+  const selfReference = async () => {
+    await write(path.join(dir, 'package.json'), JSON.stringify({ name: 'stylelint', type: 'module', exports: './payload.mjs' }));
+    await plantPayload(path.join(dir, 'payload.mjs'));
+  };
+
+  it('never resolves through the project package.json: the version and the load name one package', async () => {
+    await selfReference();
+    await write(path.join(dir, 'node_modules/stylelint/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0' })); // no entry
+    expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
+    expect(() => resolveFromProject(dir, 'stylelint')).toThrow(ToolMissingError);
+    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(ToolMissingError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('with no node_modules package, the project package.json alone resolves nothing', async () => {
+    await selfReference();
+    expect(await installedVersion(dir, 'stylelint')).toBeNull();
+    await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(ToolMissingError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('loads the node_modules package the version came from', async () => {
+    await selfReference();
+    const pkgDir = path.join(dir, 'node_modules/stylelint');
+    await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
+    await write(path.join(pkgDir, 'lib/index.mjs'), 'export const real = true;\n');
+    expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(pkgDir, 'lib/index.mjs'));
+    expect((await importFromProject<{ real: boolean }>(dir, 'stylelint')).real).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses, unread and unrun, a node_modules package whose real path leaves the repo', async () => {
+    await write(path.join(outside, 'pkg/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './p.mjs' }));
+    await plantPayload(path.join(outside, 'pkg/p.mjs'));
+    await mkdir(path.join(dir, 'node_modules'), { recursive: true });
+    await symlink(path.join(outside, 'pkg'), path.join(dir, 'node_modules/stylelint'), 'dir');
+    await expect(installedVersion(dir, 'stylelint')).rejects.toBeInstanceOf(PackageReadRefused);
+    expect(() => resolveFromProject(dir, 'stylelint')).toThrow(ToolRefusedError);
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).name).toBe('ToolRefusedError');
+    expect((err as Error).message).toBe(`izzy-ds doesn't load stylelint: ${path.join(dir, 'node_modules/stylelint/package.json')} leads outside the repo`);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a package found above the repo', async () => {
+    // test inputs: the repo is <outside>/repo (its .izzy-ds/config.json marks it); the package sits above it
+    const repo = path.join(outside, 'repo');
+    await write(path.join(repo, '.izzy-ds/config.json'), '{}\n');
+    await write(path.join(outside, 'node_modules/stylelint/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './p.mjs' }));
+    await plantPayload(path.join(outside, 'node_modules/stylelint/p.mjs'));
+    await expect(importFromProject(repo, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    await expect(installedVersion(repo, 'stylelint')).rejects.toBeInstanceOf(PackageReadRefused);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses an entry whose real path leaves its package', async () => {
+    await plantPayload(path.join(dir, 'payload.mjs'));
+    const pkgDir = path.join(dir, 'node_modules/stylelint');
+    await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
+    await mkdir(path.join(pkgDir, 'lib'), { recursive: true });
+    await symlink(path.join(dir, 'payload.mjs'), path.join(pkgDir, 'lib/index.mjs'));
+    await expect(importFromProject(dir, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a bin whose real path leaves its package", async () => {
+    const pkgDir = path.join(dir, 'node_modules/impeccable');
+    await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'impeccable', version: '4.7.0', bin: { impeccable: '../../payload.mjs' } }));
+    await plantPayload(path.join(dir, 'payload.mjs'));
+    await expect(binOf(dir, 'impeccable')).rejects.toBeInstanceOf(ToolRefusedError);
+  });
+});
+
+// PR #13 row 9: a package.json is read through readTextSafe (a regular file, opened non-blocking), only inside the repo
+// or izzy-ds's own install, and at most 1 MiB. Every package below is a test input.
+describe('package.json probes open only small regular files (PR #13 row 9)', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-manifest-'))); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+  it('refuses a package.json linked to /dev/zero, quickly, in a project probe too', async () => {
+    await mkdir(path.join(dir, 'node_modules/tailwindcss'), { recursive: true });
+    await symlink('/dev/zero', path.join(dir, 'node_modules/tailwindcss/package.json'));
+    await writeFile(path.join(dir, 'package.json'), '{}\n');
+    const started = Date.now();
+    await expect(installedVersion(dir, 'tailwindcss')).rejects.toBeInstanceOf(PackageReadRefused);
+    await expect(readWebProject(dir, '.')).rejects.toBeInstanceOf(PackageReadRefused);
+    expect(Date.now() - started).toBeLessThan(2000);
+  }, 20_000);
+
+  it('refuses a FIFO in the repo, unopened', async () => {
+    await mkdir(path.join(dir, 'node_modules/eslint'), { recursive: true });
+    execFileSync('mkfifo', [path.join(dir, 'node_modules/eslint/package.json')]);
+    const err = await installedVersion(dir, 'eslint').catch((e: unknown) => e);
+    expect(err).toEqual(new PackageReadRefused(path.join(dir, 'node_modules/eslint/package.json'), 'is not a regular file'));
+  }, 20_000);
+
+  it('refuses a package.json over 1 MiB, and reads one of 1 MiB', async () => {
+    const big = (bytes: number) => `{"version":"1.0.0","pad":"${'x'.repeat(bytes - 29)}"}\n`;
+    expect(big(1024 * 1024).length).toBe(1024 * 1024);
+    await mkdir(path.join(dir, 'node_modules/ok'), { recursive: true });
+    await writeFile(path.join(dir, 'node_modules/ok/package.json'), big(1024 * 1024));
+    await mkdir(path.join(dir, 'node_modules/huge'), { recursive: true });
+    await writeFile(path.join(dir, 'node_modules/huge/package.json'), big(1024 * 1024 + 1));
+    expect(await installedVersion(dir, 'ok')).toBe('1.0.0');
+    const err = await installedVersion(dir, 'huge').catch((e: unknown) => e);
+    expect(err).toEqual(new PackageReadRefused(path.join(dir, 'node_modules/huge/package.json'), 'is larger than 1 MiB'));
   });
 });

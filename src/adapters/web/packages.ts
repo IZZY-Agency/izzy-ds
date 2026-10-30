@@ -1,49 +1,171 @@
-import { readFile } from 'node:fs/promises';
+// Package lookups (Plan 4 Task 1; PR #13 rows 1 and 9). A leaf module: tools.ts, project.ts and the compiled check
+// build on it. A package is `node_modules/<name>` in the start directory or one above it, as Node finds one, but never
+// the project's own package.json (Node's self-reference), and only one izzy-ds may read: its package.json is checked
+// before anything opens it (its real path in an allowed root; a regular file of at most 1 MiB), then read through
+// readTextSafe (contained, no-follow, non-blocking). The package found is the one the version comes from and the one
+// tools.ts loads from.
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { CONFIG_PATH } from '../../core/config.js';
+import { packageRoot } from '../../core/package-root.js';
+import { readTextSafe } from '../../core/safe-fs.js';
 
 // A package name: `name` or `@scope/name`, nothing that climbs or is absolute.
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 
-/** A bound on a package lookup: it never walks above `root`, and reads a package.json only when `allowed` lets it. */
+/** The largest package.json izzy-ds reads. */
+export const MANIFEST_MAX_BYTES = 1024 * 1024;
+
+/**
+ * A bound on a package lookup: it never walks above `root`, and reads a package.json only when `allowed` lets it
+ * (asked before the file is opened) and the file's real path lies in one of `readRoots` (default: `root`).
+ */
 export interface PackageBound {
   root: string;
   allowed: (file: string) => boolean;
+  readRoots?: readonly string[];
 }
 
-/** A bounded lookup found a package whose package.json it may not read: `file` is that package.json. */
+/**
+ * A lookup found a package whose package.json izzy-ds won't read: `file` is that package.json; `reason` says why when
+ * it isn't the bound's refusal (its real path leads outside the allowed roots).
+ */
 export class PackageReadRefused extends Error {
   readonly file: string;
-  constructor(file: string) {
-    super(`package.json read refused: ${file}`);
+  readonly reason: string | undefined;
+  constructor(file: string, reason?: string) {
+    super(`package.json read refused: ${file}${reason === undefined ? '' : ` ${reason}`}`);
     this.name = 'PackageReadRefused';
     this.file = file;
+    this.reason = reason;
   }
 }
 
 const inside = (root: string, dir: string) => {
   const rel = path.relative(root, dir);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+const realOrNull = (file: string): string | null => {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    return null;
+  }
+};
+const isFile = (file: string) => {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+const lexists = (file: string) => {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const inNodeModules = (dir: string) => dir.split(path.sep).includes('node_modules');
+let kitRoot: string | undefined;
 
-// The directory of `name` in the nearest node_modules at or above `dir`, with its parsed package.json. With a bound,
-// the walk stops at `bound.root`, and a package.json `bound.allowed` refuses throws PackageReadRefused unread.
-export async function findPackage(dir: string, name: string, bound?: PackageBound): Promise<{ dir: string; json: Record<string, unknown> } | null> {
+/**
+ * The repo a lookup from `dir` belongs to: the nearest directory at or above it, outside every node_modules, that
+ * holds .izzy-ds/config.json (as the editor configs find their project); with none, `dir` itself.
+ */
+export function repoOf(dir: string): string {
+  const start = path.resolve(dir);
+  for (let cur = start; ; cur = path.dirname(cur)) {
+    if (!inNodeModules(cur) && isFile(path.join(cur, CONFIG_PATH))) return cur;
+    if (path.dirname(cur) === cur) return start;
+  }
+}
+
+/**
+ * The default bound of a lookup from `dir`: Node's walk to the filesystem root, but a package.json is read only when
+ * its real path lies in the repo (`repoOf(dir)`) or in izzy-ds's own install (its own dependencies, which already run).
+ * So a package above the repo, or one linked out of it, is refused, never read.
+ */
+export function projectBound(dir: string): PackageBound {
+  const readRoots = [repoOf(dir), (kitRoot ??= packageRoot())];
+  const real = readRoots.map(realOrNull).filter((r): r is string => r !== null);
+  return {
+    root: path.parse(path.resolve(dir)).root,
+    allowed: (file) => {
+      const at = realOrNull(file);
+      return at === null || real.some((r) => inside(r, at)); // null: not there, so nothing is read
+    },
+    readRoots,
+  };
+}
+
+/**
+ * Where `name` is: `<d>/node_modules/<name>` for `d` = `dir`, then each directory above it, never above `bound.root`
+ * (default `projectBound(dir)`): the first whose package.json exists. Nothing is opened: a package.json the bound
+ * refuses throws PackageReadRefused, and so does one that isn't a regular file (a FIFO would block the open, a device
+ * never ends) or is larger than MANIFEST_MAX_BYTES.
+ */
+export function locatePackage(dir: string, name: string, bound: PackageBound = projectBound(dir)): { dir: string; manifest: string } | null {
   if (!PACKAGE_NAME.test(name)) return null;
   for (let cur = path.resolve(dir); ; cur = path.dirname(cur)) {
-    if (bound !== undefined && !inside(bound.root, cur)) return null;
-    const pkgDir = path.join(cur, 'node_modules', name);
-    if (bound !== undefined && !bound.allowed(path.join(pkgDir, 'package.json'))) throw new PackageReadRefused(path.join(pkgDir, 'package.json'));
-    try {
-      const json: unknown = JSON.parse(await readFile(path.join(pkgDir, 'package.json'), 'utf8'));
-      if (json !== null && typeof json === 'object') return { dir: pkgDir, json: json as Record<string, unknown> };
-    } catch {
-      // not here: keep walking up
+    if (!inside(bound.root, cur)) return null;
+    if (path.basename(cur) !== 'node_modules') {
+      const pkgDir = path.join(cur, 'node_modules', name);
+      const manifest = path.join(pkgDir, 'package.json');
+      if (lexists(manifest)) {
+        if (!bound.allowed(manifest)) throw new PackageReadRefused(manifest);
+        let st;
+        try {
+          st = statSync(manifest);
+        } catch {
+          st = null; // a link to nothing: no package here
+        }
+        if (st !== null) {
+          if (!st.isFile()) throw new PackageReadRefused(manifest, 'is not a regular file');
+          if (st.size > MANIFEST_MAX_BYTES) throw new PackageReadRefused(manifest, 'is larger than 1 MiB');
+          return { dir: pkgDir, manifest };
+        }
+      }
     }
     if (path.dirname(cur) === cur) return null;
   }
 }
 
-// Reads node_modules/<name>/package.json up the tree; it ignores `exports`, so a package that hides its manifest still counts.
+// A package.json locatePackage accepted, read through readTextSafe from the read root its real path lies in. Not JSON,
+// or not an object: an empty manifest (the package is still the one found, so nothing above it is used instead).
+async function readManifest(manifest: string, bound: PackageBound): Promise<Record<string, unknown>> {
+  const real = realOrNull(manifest);
+  const at = (bound.readRoots ?? [bound.root]).map(realOrNull).find((r): r is string => r !== null && real !== null && inside(r, real));
+  if (real === null || at === undefined) throw new PackageReadRefused(manifest);
+  let text: string;
+  try {
+    text = await readTextSafe(at, path.relative(at, real).split(path.sep).join('/'));
+  } catch (err) {
+    throw new PackageReadRefused(manifest, `can't be read: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`);
+  }
+  if (Buffer.byteLength(text) > MANIFEST_MAX_BYTES) throw new PackageReadRefused(manifest, 'is larger than 1 MiB'); // it grew since
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  return json !== null && typeof json === 'object' && !Array.isArray(json) ? (json as Record<string, unknown>) : {};
+}
+
+/** `locatePackage`, with the package.json read and parsed. */
+export async function findPackage(dir: string, name: string, bound?: PackageBound): Promise<{ dir: string; json: Record<string, unknown> } | null> {
+  const b = bound ?? projectBound(dir);
+  const found = locatePackage(dir, name, b);
+  return found === null ? null : { dir: found.dir, json: await readManifest(found.manifest, b) };
+}
+
+/**
+ * The version in the package.json of `name` as `locatePackage` finds it from `dir` (it ignores `exports`, so a package
+ * that hides its manifest still counts); null when it isn't installed or names no version. PackageReadRefused when its
+ * package.json may not be read.
+ */
 export async function installedVersion(dir: string, name: string): Promise<string | null> {
   const found = await findPackage(dir, name);
   return typeof found?.json.version === 'string' ? found.json.version : null;
