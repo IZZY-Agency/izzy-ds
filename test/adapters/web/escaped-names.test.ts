@@ -65,7 +65,7 @@ describe('escaped names in stylesheets (round 2 row 4)', () => {
 
 describe('escaped names in templates and Tailwind classes (round 2 row 4)', () => {
   const project: WebProject = { ...classifyProject({}, {}), root: fixtureRoot, dir: fixtureRoot };
-  const scope = { index: indexRegistry(registry), feeds: new Map() };
+  const scope = { index: indexRegistry(registry), prefix: registry.prefix, feeds: new Map() };
   const rules = async (file: string, code: string) => checkSites(await extractSites(file, code, project), scope).map((f) => [f.rule, f.line]);
   const TRD = 'web/registry-redeclared';
 

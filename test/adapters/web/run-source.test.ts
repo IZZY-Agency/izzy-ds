@@ -145,7 +145,8 @@ describe('runSource on test/fixtures/web-source', () => {
       expect(unit(units, `web:source:stylelint:${file}`)).toMatchObject({
         outcome: 'error',
         findings: [],
-        detail: "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it",
+        // W1 Next.js run (L6): the message says what to do
+        detail: "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it; exclude it from platforms.web.source",
       });
     }
     expect((await sourceFiles(await ctxOf(fixture))).unsupported).toEqual(['src/legacy.sass', 'src/legacy.styl']);
@@ -422,8 +423,8 @@ describe('runSource on changed copies of the fixture', () => {
     expect(of('web:source:templates:src/x/f.xhtml')).toEqual(['pass', []]);
     expect(unit(units, 'web:source:stylelint:src/x/g.pcss').findings.map((f) => f.rule)).toContain('web/registry-only');
     expect(of('web:source:stylelint:src/x/h.postcss')).toEqual(['pass', []]);
-    expect(unit(units, 'web:source:stylelint:src/x/i.sss')).toMatchObject({ outcome: 'error', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it" });
-    expect(unit(units, 'web:source:templates:src/x/j.mdx')).toMatchObject({ outcome: 'error', detail: "unsupported markup (.mdx); izzy-ds can't check it" });
+    expect(unit(units, 'web:source:stylelint:src/x/i.sss')).toMatchObject({ outcome: 'error', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it; exclude it from platforms.web.source" });
+    expect(unit(units, 'web:source:templates:src/x/j.mdx')).toMatchObject({ outcome: 'error', detail: "unsupported markup (.mdx); izzy-ds can't check it; exclude it from platforms.web.source" });
     for (const f of Object.keys(files)) expect(units.some((u) => u.unit.endsWith(`:${f}`) && !u.unit.includes(':impeccable:'))).toBe(true);
     for (const f of Object.keys(files)) expect(unit(units, `web:source:impeccable:${f}`).outcome).toBe('pass');
   }, 60_000);

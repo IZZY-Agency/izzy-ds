@@ -7,6 +7,8 @@
 // - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
 //   an `error` for a file impeccable would read a stylesheet or DESIGN.md outside the repo for, which it isn't given;
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
+// - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file isn't the
+//   generated one and differs from it;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
@@ -14,7 +16,7 @@ import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
-import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
+import { readBytesSafe, readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
@@ -32,7 +34,9 @@ import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
 import { checkSites, type StyleBlock } from './templates/index.js';
 
-export const UNSUPPORTED_STYLESHEET = "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it";
+// Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
+const EXCLUDE_IT = '; exclude it from platforms.web.source';
+export const UNSUPPORTED_STYLESHEET = `unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it${EXCLUDE_IT}`;
 
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -49,8 +53,8 @@ const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, sc
 const UNSUPPORTED: Record<string, { tool: 'stylelint' | 'templates'; detail: string }> = {
   '.sass': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
   '.styl': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
-  '.sss': { tool: 'stylelint', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it" },
-  '.mdx': { tool: 'templates', detail: "unsupported markup (.mdx); izzy-ds can't check it" },
+  '.sss': { tool: 'stylelint', detail: `unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it${EXCLUDE_IT}` },
+  '.mdx': { tool: 'templates', detail: `unsupported markup (.mdx); izzy-ds can't check it${EXCLUDE_IT}` },
 };
 const unsupportedUnits = (files: readonly string[], tool: 'stylelint' | 'templates') =>
   files.flatMap((file) => {
@@ -274,6 +278,43 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
 // How many files the design-md detail names before it counts the rest.
 const DESIGN_MD_NAMED = 3;
 
+/**
+ * One unit `web:source:design-md:<path>` per DESIGN.md impeccable's lookup loads for a target, other than the
+ * generated one: `fail` (web/design-md-copy) when its bytes differ from the generated DESIGN.md, `pass` when they are
+ * the same. impeccable judges drift against the copy it finds, so a stale copy (a token changed, the build rewrote only
+ * the generated file) would pass every drift rule silently (W1 Next.js run, M3). None before the first build.
+ */
+async function designMdCopies(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<CheckUnitResult[]> {
+  const generated = homeLayout(config).design;
+  const copies = new Set<string>();
+  for (const file of targets) {
+    const found = await design(path.join(root, file));
+    if (found.kind !== 'found') continue;
+    const md = toRepoPath(root, found.reads[0]!);
+    if (md !== generated) copies.add(md);
+  }
+  if (copies.size === 0) return [];
+  let want: Uint8Array;
+  try {
+    want = await readBytesSafe(root, generated);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const units: CheckUnitResult[] = [];
+  for (const md of sorted(copies)) {
+    const id = `web:source:design-md:${md}`;
+    try {
+      const same = Buffer.from(await readBytesSafe(root, md)).equals(Buffer.from(want));
+      const message = `${md} differs from the generated DESIGN.md; impeccable would judge against it; delete it or regenerate`;
+      units.push(result(id, same ? [] : [{ rule: 'web/design-md-copy', scope: 'web', stage: 'source', file: md, message }]));
+    } catch (err) {
+      units.push(errorUnit(id, errorText(err)));
+    }
+  }
+  return units;
+}
+
 async function impeccableUnits(
   ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[], parses: ParseCache,
 ): Promise<CheckUnitResult[]> {
@@ -282,6 +323,7 @@ async function impeccableUnits(
   const design = designLookups(p.root);
   const gap = await designMdGap(ctx.root, ctx.config, targets, design);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
+  units.push(...(await designMdCopies(ctx.root, ctx.config, targets, design)));
   try {
     // a file's markers come from the run's one parse of it
     const markers = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.markers);

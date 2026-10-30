@@ -212,12 +212,25 @@ describe('contrastCheck', () => {
     expect(units[0]!.detail!.startsWith('tokens/contrast.json: ')).toBe(true);
   });
 
-  it('no contrast.json is one not-run unit', async () => {
+  // W1 Next.js run (L3): a missing file was reported as one that "declares no pairs".
+  it('no contrast.json is one not-run unit that says the file is missing', async () => {
     fs.rmSync(path.join(root, CONTRAST_PATH));
     const units = await contrastCheck.run(await contextFor());
     expect(units).toEqual([
-      { unit: 'core:contrast', scope: 'core', stage: 'spec', outcome: 'not-run', findings: [], detail: 'tokens/contrast.json declares no pairs' },
+      {
+        unit: 'core:contrast', scope: 'core', stage: 'spec', outcome: 'not-run', findings: [],
+        detail: 'tokens/contrast.json is missing; strict needs the pairs it declares (see the setup guide)',
+      },
     ]);
+  });
+
+  it('an empty pair list is an error naming the field, not a missing file', async () => {
+    fs.writeFileSync(path.join(root, CONTRAST_PATH), JSON.stringify({ version: 1, pairs: [] }));
+    const units = await contrastCheck.run(await contextFor());
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit: 'core:contrast', outcome: 'error' });
+    expect(units[0]!.detail).toMatch(/^tokens\/contrast\.json: pairs: /);
+    expect(units[0]!.detail).not.toContain('missing');
   });
 
   it('is listed in coreChecks', () => {

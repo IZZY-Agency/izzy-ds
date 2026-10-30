@@ -2,7 +2,7 @@ import type { ZodType } from 'zod';
 import type { Config } from './config.js';
 import type { Registry } from './registry.js';
 import type { CheckScope, InstallContext, PlanStep, PlatformTokenOutput, ScanSection, Spec } from './seams.js';
-import type { CheckUnitResult, Platform, Tier } from './types.js';
+import type { CheckUnitResult, Platform, Stage, Tier } from './types.js';
 
 // One-way: seams.ts never imports adapter.ts.
 export interface AdapterContext<O> {
@@ -24,7 +24,9 @@ export interface Adapter<O = unknown> {
   hosts?: NodeJS.Platform[];
   tokenOutput: PlatformTokenOutput;
   detect(root: string): Promise<boolean>; // read-only
-  toolVersions(root: string): Promise<Record<string, string | null>>; // a key for EVERY tool it drives; null = not installed
+  // a key for EVERY tool it drives; null = not installed. `stages`: the adapter stages the run selects, so a tool only
+  // one stage drives is asked for only when that stage runs; undefined = every stage (W1 Next.js run, L5)
+  toolVersions(root: string, stages?: readonly Stage[]): Promise<Record<string, string | null>>;
   run(ctx: AdapterContext<O>, stage: 'source' | 'rendered'): Promise<CheckUnitResult[]>;
   tokenUsage(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]>>; // file -> registry token names referenced
   dependencies(ctx: AdapterContext<O>, files: string[]): Promise<Record<string, string[]> | null>; // file -> import closure; null = can't resolve (spec §7.1)

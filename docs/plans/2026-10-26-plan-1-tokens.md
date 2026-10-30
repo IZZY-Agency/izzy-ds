@@ -1206,7 +1206,7 @@ Otherwise there is one unit per permutation and pair, `core:contrast:<brand>/<ap
 - A `fail` finding is `{ rule: 'core/contrast', file: 'tokens/contrast.json', symbol: '<fg>~<bg>', snippet: '<fg> on <bg> @ <brand>/<appearance>', message }`.
 - The message reads `<fg> on <bg> is <ratio floored to 2 dp>:1 in <brand>/<appearance>; <use> needs <threshold>:1 (WCAG 2.2 <level>)`.
 - A background with alpha < 1 fails with `background <bg> is translucent; contrast needs an opaque surface`.
-- An absent file gives one `not-run` unit `core:contrast` with `detail: 'tokens/contrast.json declares no pairs'`.
+- An absent file gives one `not-run` unit `core:contrast` with `detail: 'tokens/contrast.json is missing; strict needs the pairs it declares (see the setup guide)'` (W1 Next.js run: it said "declares no pairs", which reads as an empty file; an empty `pairs` list is a schema error).
 
 - [ ] **Step 1: Write the failing tests**
 

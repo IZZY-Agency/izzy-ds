@@ -32,6 +32,7 @@ export type Feeds = ReadonlyMap<string, ReadonlySet<FeedKey>>;
 
 export interface ValueScope {
   index: Map<string, RegistryToken>; // indexRegistry + Tailwind theme names from themes.json
+  prefix: string; // the registry's prefix, which messages name (var(--<prefix>-<token>))
   // custom properties declared in this file -> value; several declarations: a use is accepted when any one is
   locals: ReadonlyMap<string, string | readonly string[]>;
   feeds: Feeds; // custom properties and preprocessor variables used in constrained properties anywhere in the scanned set
@@ -339,8 +340,8 @@ export function rawKind(value: string): 'color' | 'length' | 'duration' | 'font'
 }
 
 const violation = (kind: ViolationKind, text: string, message: string): Violation => ({ kind, text, message });
-const rawMessage = (property: string, text: string) =>
-  `Raw value "${text}" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.` +
+const rawMessage = (property: string, text: string, prefix: string) =>
+  `Raw value "${text}" in "${property}"; use a design token: var(--${prefix}-<token>) from the registry.` +
   (/^(-(webkit|moz|ms|o)-)?font$/i.test(property.trim()) ? ' For the font shorthand, use a typography token.' : '');
 
 /** Whether `name` resolves to a registry token, directly or through this file's own custom properties. */
@@ -399,12 +400,12 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
         ? violation('raw-argument', text, argumentMessage(callee, text))
         : f.inFallback
           ? violation('raw-fallback', text, `Raw fallback "${text}" in "${property}"; a var() fallback must be a token too.`)
-          : violation('raw-value', text, rawMessage(property, text)),
+          : violation('raw-value', text, rawMessage(property, text, scope.prefix)),
     );
   }
   if (shadowRaw.length > 0) {
     const text = hole === undefined ? value.trim() : value.trim().split(hole).join('${…}');
-    out.push(violation('raw-value', text, rawMessage(property, text)));
+    out.push(violation('raw-value', text, rawMessage(property, text, scope.prefix)));
   }
   const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
   // Source order across groups, for display only: a repeated substring can misplace a finding, never drop one.

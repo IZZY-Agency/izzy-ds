@@ -1,8 +1,12 @@
 // Token sets, brands and config in this suite are test inputs (see token-sets.ts), not a real brand.
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
 import {
   projectionOf,
   selectorsFor,
+  TAILWIND_NAMESPACES,
   tailwindName,
   WEB_OUT,
   webDistDir,
@@ -25,6 +29,27 @@ const text = (f: GeneratedFile | undefined): string => {
   return typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('utf8');
 };
 const file = (files: GeneratedFile[], name: string) => text(files.find((f) => f.path === `dist/css/${name}`));
+
+// The reset tailwind.css opens with: every Tailwind 4.3.3 theme namespace whose utilities set a constrained property,
+// in theme.css order. --breakpoint, --drop-shadow, --blur, --perspective, --aspect and the --default-font ones stay.
+const RESET_LINES = [
+  '  --font-*: initial;',
+  '  --color-*: initial;',
+  '  --spacing-*: initial;',
+  '  --container-*: initial;',
+  '  --text-*: initial;',
+  '  --font-weight-*: initial;',
+  '  --tracking-*: initial;',
+  '  --leading-*: initial;',
+  '  --radius-*: initial;',
+  '  --shadow-*: initial;',
+  '  --inset-shadow-*: initial;',
+  '  --text-shadow-*: initial;',
+  '  --ease-*: initial;',
+  '  --animate-*: initial;',
+  '  --default-transition-*: initial;',
+  '  --max-width-*: initial;',
+];
 
 // tokens.css as blocks: the selector array each block was written with, and its declarations.
 interface Block {
@@ -257,16 +282,11 @@ describe('webTokenOutput.generate', () => {
     expect(await webTokenOutput.generate(shuffled, TAILWIND)).toEqual(first);
   });
 
-  it('writes tailwind.css as a fixed namespace reset, then @theme inline pointing at the registry variables', async () => {
+  it('writes tailwind.css as the namespace reset, then @theme inline pointing at the registry variables', async () => {
     expect(file(await webTokenOutput.generate(twoBrandSet(), TAILWIND), 'tailwind.css')).toBe(
       [
         '@theme {',
-        '  --color-*: initial;',
-        '  --font-*: initial;',
-        '  --text-*: initial;',
-        '  --radius-*: initial;',
-        '  --shadow-*: initial;',
-        '  --ease-*: initial;',
+        ...RESET_LINES,
         '}',
         '@theme inline {',
         '  --color-button-primary-background: var(--fx-button-primary-background);',
@@ -358,7 +378,7 @@ describe('webTokenOutput.generate', () => {
       ':root {\n\n}\n[data-theme="dark"] {\n\n}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme]) {\n\n  }\n}\n',
     );
     expect(file(files, 'tailwind.css')).toBe(
-      '@theme {\n  --color-*: initial;\n  --font-*: initial;\n  --text-*: initial;\n  --radius-*: initial;\n  --shadow-*: initial;\n  --ease-*: initial;\n}\n@theme inline {\n\n}\n',
+      `@theme {\n${RESET_LINES.join('\n')}\n}\n@theme inline {\n\n}\n`,
     );
     expect(JSON.parse(file(files, 'themes.json')).tailwind).toEqual({});
   });
@@ -368,10 +388,29 @@ describe('webTokenOutput.generate', () => {
       new Map([...tokensFor(q)].filter(([n, t]) => t.tier === 'primitive' || n === 'size.target.web' || n === 'motion.duration.base'));
     const files = await webTokenOutput.generate(makeSet(['a'], ['light'], A_LIGHT, unmapped), TAILWIND);
     expect(file(files, 'tailwind.css')).toBe(
-      '@theme {\n  --color-*: initial;\n  --font-*: initial;\n  --text-*: initial;\n  --radius-*: initial;\n  --shadow-*: initial;\n  --ease-*: initial;\n}\n@theme inline {\n\n}\n',
+      `@theme {\n${RESET_LINES.join('\n')}\n}\n@theme inline {\n\n}\n`,
     );
     expect(file(files, 'tokens.css')).toBe(':root {\n  --fx-motion-duration-base: 200ms;\n  --fx-size-target-web: 24px;\n}\n');
     expect(JSON.parse(file(files, 'themes.json')).tailwind).toEqual({});
+  });
+
+  it("classifies every variable of Tailwind's theme.css, so a Tailwind bump with a new namespace fails here", () => {
+    // The installed tailwindcss (a pinned devDependency) is the version the reset was derived from.
+    const req = createRequire(import.meta.url);
+    expect((req('tailwindcss/package.json') as { version: string }).version).toBe('4.3.3');
+    const vars: string[] = [];
+    postcss.parse(readFileSync(req.resolve('tailwindcss/theme.css'), 'utf8')).walkAtRules('theme', (rule) => {
+      rule.each((node) => {
+        if (node.type === 'decl' && node.prop.startsWith('--')) vars.push(node.prop);
+      });
+    });
+    expect(vars.length).toBeGreaterThan(300);
+    const names = TAILWIND_NAMESPACES.map((n) => n.namespace);
+    // Each variable's namespace: the longest one it is, or starts with followed by "-" (--font-weight-thin is
+    // --font-weight's, --text-xs--line-height is --text's).
+    const owner = (v: string) => names.filter((n) => v === n || v.startsWith(`${n}-`)).sort((a, b) => b.length - a.length)[0];
+    expect(vars.filter((v) => owner(v) === undefined)).toEqual([]);
+    expect(names.filter((n) => !vars.some((v) => owner(v) === n))).toEqual([]);
   });
 
   it('refuses two tokens with the same Tailwind name', async () => {

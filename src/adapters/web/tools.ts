@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
+import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
 import {
@@ -242,10 +243,12 @@ export function compilerVersionIssue(name: CompilerName, version: string): strin
   return below || above ? `${name} ${version} is outside izzy-ds's supported range ${shown}` : null;
 }
 
-// The installed version (null if absent) of every required tool.
+// The installed version (null if absent) of every required tool. The rendered tools are required only when `stages`
+// selects the rendered stage, or when no stages are given (Adapter.toolVersions).
 export async function webToolVersions(
   root: string,
   lookup: typeof installedVersion = installedVersion,
+  stages?: readonly Stage[],
 ): Promise<Record<string, string | null>> {
   // A check run compares its tools first, so the git verdicts of the tool lookups start afresh here: one per run.
   // A GitRefusedError thrown below becomes the platform's one compat error unit (its stages don't run).
@@ -271,7 +274,7 @@ export async function webToolVersions(
     markup: kinds.markup.length > 0,
     scss: kinds.css.some((f) => f.endsWith('.scss')),
     less: kinds.css.some((f) => f.endsWith('.less')),
-    rendered: options.rendered !== null,
+    rendered: options.rendered !== null && (stages === undefined || stages.includes('rendered')),
     storybook: options.rendered?.gallery.kind === 'storybook',
   };
   const versions: Record<string, string | null> = {};

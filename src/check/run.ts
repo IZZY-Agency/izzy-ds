@@ -47,6 +47,7 @@ import { coreChecks as registeredCoreChecks } from './core-checks.js';
 import { canonicalJson, createDigester } from './digest.js';
 import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
+import { installHint } from './install-hint.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
 } from './prepare.js';
@@ -174,7 +175,7 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   }
   let pinned: Promise<Compat> | undefined;
   const compat = () => (pinned ??= deps.compat ? Promise.resolve(deps.compat) : loadCompat());
-  const compared = await Promise.all(toRun.map(({ pa }) => compareCompat(pa, root, compat)));
+  const compared = await Promise.all(toRun.map(({ pa, stages: st }) => compareCompat(pa, root, compat, st)));
   // `tools` is also the rendered stage's tool versions (Task 11): toolVersions runs at most once per platform.
   const passed: { pa: PreparedAdapter; stages: AdapterStage[]; tools: Record<string, string | null> }[] = [];
   toRun.forEach((entry, i) => {
@@ -288,10 +289,11 @@ async function compareCompat(
   pa: PreparedAdapter,
   root: string,
   compat: () => Promise<Compat>,
+  stages: readonly AdapterStage[],
 ): Promise<{ tools?: Record<string, string | null>; errors: CheckUnitResult[] }> {
   const p = pa.platform;
   try {
-    const installed = await pa.adapter.toolVersions(root);
+    const installed = await pa.adapter.toolVersions(root, stages);
     const pins = await compat();
     const errors: CheckUnitResult[] = [];
     const pinnedTools: string[] = [];
@@ -304,7 +306,8 @@ async function compareCompat(
         issue.installed === null || issue.installed === ''
           ? `${issue.tool} is not installed; compat.json requires ${issue.expected}`
           : `${issue.tool} ${issue.installed} installed, compat.json requires ${issue.expected}`;
-      errors.push(errorUnit(`${p}:compat:${issue.tool}`, p, 'source', detail));
+      const hint = await installHint(p, root, pa.ctx.config.packageDir, issue.tool, issue.expected);
+      errors.push(errorUnit(`${p}:compat:${issue.tool}`, p, 'source', detail + hint));
     }
     return { tools: installed, errors: errors.sort((a, b) => compare(a.unit, b.unit)) };
   } catch (err) {

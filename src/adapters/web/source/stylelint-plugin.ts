@@ -175,6 +175,7 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
       const facts = fileFacts(root, options, extraFeeds);
       const scope: ValueScope = {
         index: indexOf(registry, options.tailwind),
+        prefix: registry.prefix,
         locals: fileLocals(root),
         feeds: facts.feeds,
         variables: facts.variables,

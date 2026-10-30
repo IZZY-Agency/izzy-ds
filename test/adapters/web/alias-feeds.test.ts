@@ -110,7 +110,8 @@ describe('across a run (round 2 row 3)', () => {
       const scope = await collectScope(Object.entries(sources).map(([file, text]) => ({ path: file, text })), p);
       const run = await runStylelint(p, ['a.css'], { registry: await loadRegistry(fixtureRoot), tailwind: {}, generated: [], compile: false, ...scope });
       expect(rows(run)).toEqual([['a.css', 1, 'web/no-raw-custom-property'], ['a.css', 2, 'web/registry-only']]);
-      const fx = { index: indexRegistry(await loadRegistry(fixtureRoot)), feeds: scope.feeds };
+      const fxRegistry = await loadRegistry(fixtureRoot);
+      const fx = { index: indexRegistry(fxRegistry), prefix: fxRegistry.prefix, feeds: scope.feeds };
       const c = checkSites(await extractSites('C.tsx', sources['C.tsx'], p), fx).map((f) => [f.rule, f.line]);
       expect(c).toEqual([['web/no-raw-custom-property', 1]]);
     } finally {

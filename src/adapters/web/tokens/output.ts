@@ -16,6 +16,7 @@ import { platformNames, type DtcgType } from '../../../core/names.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
 import { isUiToken, runStyleDictionary } from '../../../tokens/style-dictionary.js';
+import { groupOf } from '../source/constrained.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
 import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
@@ -203,16 +204,50 @@ export function tailwindName(name: string, type: DtcgType): string | null {
   return null;
 }
 
-// Clears Tailwind's defaults in the namespaces the registry fills, the way a later @theme clears the default theme, so
-// the registry names are the only theme values there (Tailwind docs, "Override a theme namespace").
+// Tailwind 4.3.3's theme namespaces: every variable of its theme.css belongs to one. `property` is one a namespace's
+// utilities set (null: no utility reads the namespace; preflight's html font follows --font-sans). The reset clears
+// each namespace whose utilities set a constrained property (groupOf), so p-4, max-w-3xl or font-semibold compile to
+// nothing and the registry's names are the only values there; a `keep` row stays whatever its utilities set. Tailwind
+// clears by prefix (`--spacing-*` takes the bare `--spacing` too) and never across a namespace of its own, so
+// `--font-*` leaves `--font-weight-*` and `--text-*` leaves `--text-shadow-*`. The rows are checked against the
+// compiler and theme.css by token-output.test.ts and token-tailwind.slow.test.ts.
+export interface TailwindNamespace {
+  namespace: string;
+  property: string | null;
+  keep?: string;
+}
+export const TAILWIND_NAMESPACES: readonly TailwindNamespace[] = [
+  { namespace: '--font', property: 'font-family' },
+  { namespace: '--color', property: 'background-color' },
+  { namespace: '--spacing', property: 'padding' },
+  // Responsive variants (md:) read it. Its `container` utility's max-width values stay, a known limit.
+  { namespace: '--breakpoint', property: 'max-width', keep: 'responsive variants' },
+  { namespace: '--container', property: 'max-width' }, // container query variants (@md:) go with it
+  { namespace: '--text', property: 'font-size' },
+  { namespace: '--font-weight', property: 'font-weight' },
+  { namespace: '--tracking', property: 'letter-spacing' },
+  { namespace: '--leading', property: 'line-height' },
+  { namespace: '--radius', property: 'border-radius' },
+  { namespace: '--shadow', property: 'box-shadow' },
+  { namespace: '--inset-shadow', property: 'box-shadow' },
+  { namespace: '--drop-shadow', property: 'filter' },
+  { namespace: '--text-shadow', property: 'text-shadow' },
+  { namespace: '--ease', property: 'transition-timing-function' },
+  { namespace: '--animate', property: 'animation' },
+  { namespace: '--blur', property: 'filter' },
+  { namespace: '--perspective', property: 'perspective' },
+  { namespace: '--aspect', property: 'aspect-ratio' },
+  { namespace: '--default-transition', property: 'transition-duration' },
+  { namespace: '--default-font', property: null },
+  { namespace: '--default-mono-font', property: null },
+  { namespace: '--max-width', property: 'max-width' }, // max-w-prose, in theme.css's deprecated block
+];
+
+// Written before the @theme inline block, the way a later @theme clears the default theme (Tailwind docs, "Override a
+// theme namespace").
 const TAILWIND_RESET = [
   '@theme {',
-  '  --color-*: initial;',
-  '  --font-*: initial;',
-  '  --text-*: initial;',
-  '  --radius-*: initial;',
-  '  --shadow-*: initial;',
-  '  --ease-*: initial;',
+  ...TAILWIND_NAMESPACES.filter((n) => n.keep === undefined && n.property !== null && groupOf(n.property) !== null).map((n) => `  ${n.namespace}-*: initial;`),
   '}',
   '',
 ].join('\n');

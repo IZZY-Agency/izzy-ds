@@ -63,4 +63,5 @@ jobs:
       - run: npm ci --prefix test/fixtures/web-react
       - run: npm ci --prefix test/fixtures/web-react-eslint10
       - run: npm ci --prefix test/fixtures/web-react-eslint8
+      - run: npm ci --prefix test/fixtures/web-next-eslint
       - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web

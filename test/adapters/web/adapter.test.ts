@@ -62,14 +62,14 @@ describe('webAdapter', () => {
     expect(scan).toBeInstanceOf(NotBuiltError);
     expect(scan).toMatchObject({
       name: 'NotBuiltError',
-      message: "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (see the W1 setup guide)",
+      message: "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
     });
     const ctx = { root: fixture('web-source') } as unknown as InstallContext; // test input: never read
     const steps = await webAdapter.installSteps(ctx).catch((e: unknown) => e);
     expect(steps).toBeInstanceOf(NotBuiltError);
     expect(steps).toMatchObject({
       name: 'NotBuiltError',
-      message: "the web install steps aren't built yet (Plan 4 Task 15); set the project up by hand (see the W1 setup guide)",
+      message: "the web install steps aren't built yet (Plan 4 Task 15); set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
     });
   });
 });

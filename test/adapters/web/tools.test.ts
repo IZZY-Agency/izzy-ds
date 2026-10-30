@@ -150,6 +150,40 @@ describe('webToolVersions', () => {
   });
 });
 
+// W1 Next.js run (L5): the rendered tools follow the stages a run selects. The project and its options are test inputs.
+describe('webToolVersions under options.rendered', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'izzy-web-rendered-tools-')); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+  const withGallery = async (gallery: Record<string, string>, extra: Record<string, unknown> = {}) => {
+    await mkdir(path.join(dir, '.izzy-ds'));
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo', private: true }));
+    await writeFile(path.join(dir, '.izzy-ds/config.json'), JSON.stringify({
+      version: 1, role: 'both', prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' },
+      outputs: ['web'], platforms: { web: { level: 'strict', options: { rendered: { gallery, ...extra } } } },
+    }));
+  };
+  const lookup = async () => '1.0.0';
+  const rendered = (v: Record<string, unknown>) => ['@playwright/test', '@axe-core/playwright'].filter((t) => Object.hasOwn(v, t));
+
+  it('asks for neither rendered tool when the run selects no rendered stage', async () => {
+    await withGallery({ kind: 'states-route', index: '/states', page: '/states/button' }, { serve: ['npm', 'start'], baseUrl: 'http://localhost:3100' });
+    expect(rendered(await webToolVersions(dir, lookup, ['source']))).toEqual([]);
+    expect(rendered(await webToolVersions(dir, lookup, []))).toEqual([]);
+  });
+
+  it('asks for both with the rendered stage, and with no stages given (the contract before the parameter)', async () => {
+    await withGallery({ kind: 'states-route', index: '/states', page: '/states/button' }, { serve: ['npm', 'start'], baseUrl: 'http://localhost:3100' });
+    expect(rendered(await webToolVersions(dir, lookup, ['source', 'rendered']))).toEqual(['@playwright/test', '@axe-core/playwright']);
+    expect(rendered(await webToolVersions(dir, lookup))).toEqual(['@playwright/test', '@axe-core/playwright']);
+  });
+
+  it('asks for Playwright alone for a storybook gallery with the rendered stage', async () => {
+    await withGallery({ kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' });
+    expect(rendered(await webToolVersions(dir, lookup, ['rendered']))).toEqual(['@playwright/test']);
+  });
+});
+
 describe('resolving from a project', () => {
   let dir: string;
   beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'izzy-web-tools-')); });

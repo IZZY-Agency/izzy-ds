@@ -904,8 +904,9 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
    - Run `prepareAdapters` with `platforms: opts.platforms` and `host` (keeping its errors).
    - A ready platform *runs* `source` when it's in the stages and, in `edit`, `scope.all` or some scope file matches its `source` globs. It runs `rendered` when that's in the stages.
    - An off-host adapter (`onHost` false) gets `offHostUnit(p, '<p>:<stage>', stage)` for each stage it runs, and is never passed to the source or rendered stage.
-   - Compat runs only for on-host platforms that run `source` or `rendered`. Call `toolVersions(root)`, then compare every key of `installed`: a key missing from `compat.tools` is error unit `<p>:compat:<tool>` with detail `<tool> is not pinned in compat.json`, and the rest go through `compareTools(installed, compat, those keys)`. The same result is the rendered stage's `tools` (Task 11), so `toolVersions` is called at most once per platform, and never for one that runs neither stage.
+   - Compat runs only for on-host platforms that run `source` or `rendered`. Call `toolVersions(root, stages)` (`stages`: the adapter stages this platform runs), then compare every key of `installed`: a key missing from `compat.tools` is error unit `<p>:compat:<tool>` with detail `<tool> is not pinned in compat.json`, and the rest go through `compareTools(installed, compat, those keys)`. The same result is the rendered stage's `tools` (Task 11), so `toolVersions` is called at most once per platform, and never for one that runs neither stage.
    - Each `compareTools` issue is error unit `<p>:compat:<tool>` with detail `<tool> <installed> installed, compat.json requires <expected>` (or `<tool> is not installed; compat.json requires <expected>` when the value is null or empty).
+   - For a web tool the detail goes on with how to install it (W1 Next.js run, L2; `src/check/install-hint.ts`): `; install it in <packageDir>: <add> <tool>@<expected>`, `<add>` from the nearest lockfile from `packageDir` up to the repo root: `package-lock.json` → `npm install --save-dev --save-exact`, `pnpm-lock.yaml` → `pnpm add -D -E`, `yarn.lock` → `yarn add -D -E`, `bun.lock` or `bun.lockb` → `bun add -d -E`; npm without one. iOS and Android tools aren't npm packages: no hint until Plans 5 and 6 give theirs.
    - A throw is error unit `<p>:compat`.
    - A platform with any compat error runs no source or rendered stage.
 4. **Graph.** Run `getGraph` with the ready adapters when `spec` or `rendered` is in the stages, and append `graph.errors`.
@@ -934,7 +935,7 @@ export function runCheck(opts: RunCheckOptions, extras?: RunCheckExtras): Promis
 - `pr records call order: freshness check, spec check, web source with {all:true}, web rendered`.
 - `a core check that throws → error 'core:<name>', exitCode 2`.
 - `run() throwing on source → error 'web:source', exitCode 2`.
-- `toolVersions { stylelint: '17.15.0' } against compat 17.16.0 → error 'web:compat:stylelint' with detail 'stylelint 17.15.0 installed, compat.json requires 17.16.0'; web run() never called; exitCode 2`.
+- `toolVersions { stylelint: '17.15.0' } against compat 17.16.0 → error 'web:compat:stylelint' with detail 'stylelint 17.15.0 installed, compat.json requires 17.16.0; install it in .: npm install --save-dev --save-exact stylelint@17.16.0'; web run() never called; exitCode 2`.
 - `toolVersions { foo: '1.0.0' } with foo absent from compat.tools → error 'web:compat:foo' with detail 'foo is not pinned in compat.json'; exitCode 2`.
 - `toolVersions throwing → error 'web:compat'; web run() never called`.
 - `a registry file that isn't valid JSON (loadRegistry rejects with RegistryError) → error 'core:registry' whose detail is the error's message; exitCode 2`. `No registry file (ENOENT) → no core:registry unit, and the core checks receive registry null`.

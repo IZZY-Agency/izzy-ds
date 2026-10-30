@@ -141,10 +141,10 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
 };
 
 const DEFINITION_KINDS = new Set<Violation['kind']>(['raw-custom-property', 'token-redeclared']);
-const dynamicViolation = (site: StyleSite, property: string): Violation => ({
+const dynamicViolation = (site: StyleSite, property: string, prefix: string): Violation => ({
   kind: 'dynamic-value',
   text: site.value,
-  message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
+  message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--${prefix}-<token>)) or a static registry value.`,
 });
 
 /**
@@ -155,7 +155,7 @@ const dynamicViolation = (site: StyleSite, property: string): Violation => ({
  */
 export function checkSites(
   sites: StyleSite[],
-  scope: Pick<ValueScope, 'index' | 'feeds'>,
+  scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>,
   locals: ValueScope['locals'] = new Map(),
 ): Finding[] {
   const own = new Map<string, string[]>([...locals].map(([k, v]) => [k, typeof v === 'string' ? [v] : [...v]]));
@@ -163,16 +163,16 @@ export function checkSites(
     if (site.property?.startsWith('--') !== true || site.dynamic === true || site.hole !== undefined) continue;
     own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
   }
-  const full: ValueScope = { index: scope.index, feeds: scope.feeds, locals: own };
+  const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
   const findings: Finding[] = [];
   for (const site of sites) {
     const property = site.property ?? '';
     const definition = property.startsWith('--');
     let violations: Violation[];
     if (site.dynamic === true) {
-      if (!definition) violations = [dynamicViolation(site, property)];
+      if (!definition) violations = [dynamicViolation(site, property, scope.prefix)];
       else if (scope.index.has(property)) violations = checkDeclaration(property, site.value, full);
-      else violations = scope.feeds.has(property) ? [dynamicViolation(site, property)] : [];
+      else violations = scope.feeds.has(property) ? [dynamicViolation(site, property, scope.prefix)] : [];
     } else {
       violations = checkDeclaration(property, site.value, full, site.hole);
     }

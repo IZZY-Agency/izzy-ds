@@ -30,7 +30,7 @@ const registry: Registry = {
   generated: { web: [], ios: [], android: [] },
 };
 // `--raw: 13px` is the file's own definition
-const scope: ValueScope = { index: indexRegistry(registry), locals: new Map([['--raw', '13px']]), feeds: new Map() };
+const scope: ValueScope = { index: indexRegistry(registry), prefix: registry.prefix, locals: new Map([['--raw', '13px']]), feeds: new Map() };
 const found = (property: string, value: string) => checkUse(property, value, scope).map((v) => [v.kind, v.text]);
 const kinds = (property: string, value: string) => checkUse(property, value, scope).map((v) => v.kind);
 
@@ -142,7 +142,7 @@ describe('escaped value identifiers in stylesheets (PR #13 round 3, finding 1)',
 
 describe('escaped value identifiers in templates and Tailwind classes (PR #13 round 3, finding 1)', () => {
   const project: WebProject = { ...classifyProject({}, {}), root: fixtureRoot, dir: fixtureRoot };
-  const sites = async (file: string, code: string) => checkSites(await extractSites(file, code, project), { index: indexRegistry(registry), feeds: new Map() });
+  const sites = async (file: string, code: string) => checkSites(await extractSites(file, code, project), { index: indexRegistry(registry), prefix: registry.prefix, feeds: new Map() });
   const rules = async (file: string, code: string) => (await sites(file, code)).map((f) => [f.rule, f.line]);
 
   it('a Tailwind hash colour and an arbitrary property holding an escaped rgb()', async () => {

@@ -55,6 +55,7 @@ describe('ci.yml', () => {
         'npm ci --prefix test/fixtures/web-react',
         'npm ci --prefix test/fixtures/web-react-eslint10',
         'npm ci --prefix test/fixtures/web-react-eslint8',
+        'npm ci --prefix test/fixtures/web-next-eslint', // eslint-editor.slow.test.ts (W1 Next.js run, M2)
         'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web',
       ]);
     });

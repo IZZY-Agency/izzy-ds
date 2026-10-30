@@ -277,7 +277,7 @@ describe('interpolated and merged property names', () => {
     // Test inputs
     const scss = ['.a {', '  padding-#{$side}: 13px;', '  #{$p}: 13px;', '  #{$q}: var(--fx-space-inline-md);', '}', ''].join('\n');
     const less = ['.a {', '  padding-@{side}: 13px;', '  @{prop}: 13px;', '  padding+: 13px;', '}', ''].join('\n');
-    const raw = (property: string) => `Raw value "13px" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.`;
+    const raw = (property: string) => `Raw value "13px" in "${property}"; use a design token: var(--fx-<token>) from the registry.`;
     expect(izzy(await runOn({ 'p.scss': scss }, { variables: 'run' }))).toEqual([
       [2, 'web/registry-only', raw('padding-#{$side}')],
       [3, 'web/registry-only', dynamic],

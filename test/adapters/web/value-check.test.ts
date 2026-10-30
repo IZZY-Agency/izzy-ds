@@ -28,12 +28,20 @@ const registry: Registry = {
 // `feeds`: names that feed a constrained property whose group isn't known (FeedKey 'unknown')
 const scope = (locals: [string, string | readonly string[]][] = [], feeds: string[] = []): ValueScope => ({
   index: indexRegistry(registry),
+  prefix: registry.prefix,
   locals: new Map(locals),
   feeds: new Map(feeds.map((f) => [f, new Set(['unknown'] as const)])),
 });
 const kinds = (v: { kind: string; text?: string }[]) => v.map((x) => [x.kind, x.text]);
 
 describe('checkUse', () => {
+  // W1 Next.js run (L1): the message printed `<prefix>` literally.
+  it("names the registry's prefix in a raw-value message", () => {
+    expect(checkUse('padding', '13px', scope()).map((v) => v.message)).toEqual([
+      'Raw value "13px" in "padding"; use a design token: var(--izzy-<token>) from the registry.',
+    ]);
+  });
+
   it.each([
     ['color', 'var(--izzy-color-text-default)'],
     ['background-color', 'var(--bg)'],

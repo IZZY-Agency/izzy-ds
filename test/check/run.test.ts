@@ -151,7 +151,8 @@ describe('runCheck: stages and tiers', () => {
     const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
     const r = await go(root, { tier: 'edit', scope }, { deps: { adapters: [web, ios] } });
     expect(r.stages).toEqual(['source']);
-    expect(web.calls).toEqual([{ method: 'toolVersions' }, { method: 'run', stage: 'source', scope }]);
+    // the adapter stages the run selects, so compat asks only for their tools (W1 Next.js run, L5)
+    expect(web.calls).toEqual([{ method: 'toolVersions', stages: ['source'] }, { method: 'run', stage: 'source', scope }]);
     expect(ios.calls).toEqual([]);
     expect(units(r)).toEqual(['web:source:src/a.css']);
     expect(evaluated(r).filter((x) => x.scope === 'ios')).toEqual([]);
@@ -268,7 +269,7 @@ describe('runCheck: compat', () => {
     const r = await go(root, {}, { deps: { adapters: [web] } });
     expect(byUnit(r, 'web:compat:stylelint')).toEqual({
       unit: 'web:compat:stylelint', scope: 'web', stage: 'source', outcome: 'error', findings: [],
-      detail: 'stylelint 17.15.0 installed, compat.json requires 17.16.0',
+      detail: 'stylelint 17.15.0 installed, compat.json requires 17.16.0; install it in .: npm install --save-dev --save-exact stylelint@17.16.0',
     });
     expect(runCalls(web)).toEqual([]);
     expect(r.evaluation.exitCode).toBe(2);
@@ -279,8 +280,8 @@ describe('runCheck: compat', () => {
     const web = passing('web', { toolVersions: { swiftlint: '', stylelint: null } });
     const r = await go(root, {}, { deps: { adapters: [web] } });
     expect(r.results.filter((x) => x.unit.startsWith('web:compat')).map((x) => [x.unit, x.detail])).toEqual([
-      ['web:compat:stylelint', 'stylelint is not installed; compat.json requires 17.16.0'],
-      ['web:compat:swiftlint', 'swiftlint is not installed; compat.json requires 0.65.1'],
+      ['web:compat:stylelint', 'stylelint is not installed; compat.json requires 17.16.0; install it in .: npm install --save-dev --save-exact stylelint@17.16.0'],
+      ['web:compat:swiftlint', 'swiftlint is not installed; compat.json requires 0.65.1; install it in .: npm install --save-dev --save-exact swiftlint@0.65.1'],
     ]);
     expect(runCalls(web)).toEqual([]);
   });
@@ -324,7 +325,7 @@ describe('runCheck: compat', () => {
     const ok = await run(passing('web', { toolVersions: { stylelint: pinned } }));
     expect(units(ok).filter((u) => u.startsWith('web:compat'))).toEqual([]);
     const off = await run(passing('web', { toolVersions: { stylelint: '0.0.1' } }));
-    expect(byUnit(off, 'web:compat:stylelint')?.detail).toBe(`stylelint 0.0.1 installed, compat.json requires ${pinned}`);
+    expect(byUnit(off, 'web:compat:stylelint')?.detail).toBe(`stylelint 0.0.1 installed, compat.json requires ${pinned}; install it in .: npm install --save-dev --save-exact stylelint@${pinned}`);
   });
 });
 

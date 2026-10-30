@@ -23,7 +23,7 @@ const registry: Registry = {
   tokens: [tok('color.text.default', 'color'), tok('color.surface.page', 'color'), tok('space.inline.md', 'dimension')],
   generated: { web: [], ios: [], android: [] },
 };
-const scope = { index: indexRegistry(registry), feeds: new Map() };
+const scope = { index: indexRegistry(registry), feeds: new Map(), prefix: registry.prefix };
 
 async function read(file: string): Promise<string> {
   return readFile(path.join(fixtures, file), 'utf8');
@@ -290,7 +290,7 @@ describe('dynamic var() templates (PR #13 row 12)', () => {
   it('keeps a dynamic site and judges the static fallback', async () => {
     const code = 'export const A = ({ id }) => <i style={{ color: `var(--missing-${id}, red)` }} />;\n';
     expect(await found(code)).toEqual([
-      [D, 1, 'Dynamic value "`var(--missing-${id}, red)`" in "color" cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.'],
+      [D, 1, 'Dynamic value "`var(--missing-${id}, red)`" in "color" cannot be checked; use a design token (var(--izzy-<token>)) or a static registry value.'],
       [R, 1, 'Raw fallback "red" in "color"; a var() fallback must be a token too.'],
     ]);
   });
@@ -312,7 +312,7 @@ describe('dynamic var() templates (PR #13 row 12)', () => {
 describe('custom-property declarations in JSX, Vue, Svelte and Tailwind (PR #13 row 7)', () => {
   const RD = 'web/registry-redeclared';
   const RC = 'web/no-raw-custom-property';
-  const fed = { index: scope.index, feeds: new Map([['--gap', new Set(['space'])]]) as never };
+  const fed = { index: scope.index, prefix: scope.prefix, feeds: new Map([['--gap', new Set(['space'])]]) as never };
   const rules = async (file: string, code: string, s: Parameters<typeof checkSites>[1] = scope) =>
     checkSites(await extractSites(file, code, project), s).map((f) => [f.rule, f.line]);
 
