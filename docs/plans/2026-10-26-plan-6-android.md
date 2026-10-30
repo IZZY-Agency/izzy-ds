@@ -1348,7 +1348,7 @@ export const androidAdapter: Adapter<AndroidOptions>;
    - `source`: `<gradleRoot>/<module dir>/src/{main,debug}/**/*.kt` and `…/src/main/res/layout*/**/*.xml`;
    - `generated`: `<dist>/**`;
    - `components`: `…/src/main/**/ui/components/*.kt`;
-   - `galleries`: `…/src/debug/kotlin/**/<component>Previews.kt`;
+   - `galleries`: `…/src/debug/kotlin/**/<component>Previews.kt` and `…/src/test/screenshots/**`. The second covers the goldens (Task 17's default `screenshotsDir`, `<module>/src/test/screenshots`, captured as `<screenshots>/<Component>/<state>/<key>.png`). It's a shared gallery glob: a re-recorded golden re-renders every Android component in the dependency graph (Plan 2 Task 5), and no result is reused against the old image;
    - `translations`: `…/src/main/res/values*/strings*.xml`;
    - `options`: `gradleRoot`, `module` and `variant` only. Every other per-app option has a default, so Plan 3 validates the patch with `optionsSchema` at plan time.
 
@@ -1361,13 +1361,16 @@ export const androidAdapter: Adapter<AndroidOptions>;
 - `detectAndroid`, `androidToolVersions`, `androidTokenOutput`, `scanAndroid`, `androidInstallSteps`;
 - `run`: `source` → `runAndroidSource(ctx, { run: runProcess, env: process.env, rulesJar: (e) => rulesJarPath(e) })`, and `rendered` → `runAndroidRendered`;
 - `tokenUsage` through `tokenUsageInSource`, with `androidAliases(await loadMaterialRoles(root, config))` (no aliases when the file is absent);
-- `dependencies` → `null`.
+- `dependencies` → `null` (Kotlin import closures aren't resolved in v1).
+  - When it gains closures, it returns a key for every requested file. Plan 2's graph also passes gallery files and shared gallery files, such as the goldens under `…/src/test/screenshots/`.
+  - A file that isn't Kotlin or XML source (an image, a font) maps to `[]`, never `null` or a throw.
+  - The same change adds `'android'` to Plan 2's `CLOSURE_PLATFORMS` (`src/check/graph.ts`), so an unresolved Android run stops `--update-baseline` from pruning `android:spec`.
 
 - [ ] **Step 1: Write the failing tests**
 
 - `androidInstallSteps` on `install-app` (with `kitDir` = `test/fixtures/android/kit-stub`, swapped for `native/android/kit` once Task 17 lands). The fixture has `android/settings.gradle.kts` without the `includeBuild` line and no `src/debug/AndroidManifest.xml`:
   - the step kinds, with consecutive duplicates collapsed, equal `['create', 'integrate', 'create', 'set-platform-config', 'run', 'managed-block']` (steps 1, 2–3, 4–6, 7, 8, 9);
-  - there is exactly one `set-platform-config`, and its `patch.options` deep-equals `{ gradleRoot, module, variant }` for the fixture;
+  - there is exactly one `set-platform-config`, and its `patch.options` deep-equals `{ gradleRoot, module, variant }` for the fixture, and its `patch.galleries` ends with `<gradleRoot>/<module dir>/src/test/screenshots/**`;
   - no `integrate` step targets `.izzy-ds/config.json`;
   - every kit file `create` has `source === 'native-dist/android/kit/<path>'` and contents byte-equal to that file under the kit dir, and the catalog `create` has no `source`;
   - the catalog contains `roborazzi = "1.77.0"`;
@@ -1908,7 +1911,7 @@ git commit -m "feat(native-android): add the izzy-ds Gradle plugin and gallery k
   - `source` `["android/app/src/main/**/*.kt","android/app/src/debug/**/*.kt","android/app/src/main/res/layout*/**/*.xml"]`.
   - `generated` `["dist/android/**"]`.
   - `components` `["android/app/src/main/kotlin/agency/izzy/ds/example/ui/components/*.kt"]`.
-  - `galleries` `["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt"]`.
+  - `galleries` `["android/app/src/debug/kotlin/agency/izzy/ds/example/gallery/<component>Previews.kt", "android/app/src/test/screenshots/**"]` (the second holds the goldens).
   - `translations` `["android/app/src/main/res/values*/strings*.xml"]`.
   - `options`: `gradleRoot` `android`. `brands` stays at its default, because IZZY ships its one brand.
 - **Config `outputOptions.android`** is omitted, so every default applies:

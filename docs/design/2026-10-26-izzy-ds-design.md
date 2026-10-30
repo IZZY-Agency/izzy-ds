@@ -333,6 +333,8 @@ Moving a platform to a lower level is a config change with a recorded reason, so
 
 - One simulator or emulator boot per job, with all states in one test run.
 - A cached result is reused only when the digest of every graph input reachable from its unit, plus its render configuration and tool versions, is unchanged.
+- The cache is local state, never repository content: its entries are plain JSON with computable keys, so a committed one could forge a pass. When git tracks any file under a `.izzy-ds/cache/`, or the cache's path or an entry in it is a symlink, the run ignores the whole cache (no reads, no writes) and reports it as not-run, until the files leave the index or the link is replaced.
+- In CI the cache is written but read only when `IZZY_DS_TRUST_CACHE=1` is set. Set it only when untrusted PRs cannot write the restored cache.
 
 ### 7.1a Coverage limits (v1)
 

@@ -1,0 +1,936 @@
+// Configs, registries, specs, adapter results, compat pins, baseline entries, reasons, hosts and environments below
+// are test inputs.
+import { readFileSync } from 'node:fs';
+import { readdir, symlink } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BaselineError, fingerprintAll, loadBaseline, pruned, saveBaseline, withAccepted, type BaselineEntry,
+} from '../../src/check/baseline.js';
+import { ranSuccessfullyIn } from '../../src/check/baseline-ops.js';
+import { getGraph } from '../../src/check/graph.js';
+import { prepareAdapters, selectionOf, type SelectedCoreCheckContext } from '../../src/check/prepare.js';
+import { buildCoverage, type CheckReport } from '../../src/check/report.js';
+import { LAST_REPORT_PATH, runCheck, stagesFor, type RunCheckExtras } from '../../src/check/run.js';
+import { loadCompat, type Compat } from '../../src/core/compat.js';
+import { ConfigError } from '../../src/core/config.js';
+import { loadRegistry, RegistryError } from '../../src/core/registry.js';
+import { readTextSafe } from '../../src/core/safe-fs.js';
+import type { CheckScope, CoreCheck, CoreCheckContext, RunCheckOptions } from '../../src/core/seams.js';
+import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
+import { loadSpecs } from '../../src/spec/load.js';
+import { testRegistry } from '../support/fixtures.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
+import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+
+// Real implementations, wrapped so a test can make one call reject. Every other export stays the original.
+vi.mock(import('../../src/spec/load.js'), async (importOriginal) => {
+  const mod = await importOriginal();
+  return { ...mod, loadSpecs: vi.fn(mod.loadSpecs) };
+});
+vi.mock(import('../../src/check/graph.js'), async (importOriginal) => {
+  const mod = await importOriginal();
+  return { ...mod, getGraph: vi.fn(mod.getGraph) };
+});
+
+const WEB = { level: 'strict', source: ['src/**/*.css'] };
+const IOS = { level: 'strict', source: ['Sources/**/*.swift'] };
+const WEB_IOS = { platforms: { web: WEB, ios: IOS }, outputs: ['web', 'ios'] };
+const HOME_PIN = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` };
+const REGISTRY = testRegistry(['color.action.primary', 'space.inline.md']);
+// the stylelint and swiftlint pins as compat.json has them; no other tool is pinned here
+const COMPAT: Compat = { izzyDs: '0.0.0', tools: { stylelint: '17.16.0', swiftlint: '0.65.1' } };
+const REASON_OK = 'Jane Doe: legacy colour, wave 3';
+const DATE = '2026-10-26';
+const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
+const LIGHT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
+
+// core is at observe by default, so a run without core checks isn't blocked by evaluate's synthetic 'core:none'
+function configText(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 1, role: 'both', prefix: 'izzy', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA',
+    core: { level: 'observe' }, platforms: { web: WEB }, outputs: ['web'], ...over,
+  });
+}
+
+const cleanup: string[] = [];
+async function tracked(files: Record<string, string>): Promise<string> {
+  const root = await makeRepo(files);
+  cleanup.push(root);
+  return root;
+}
+const repo = (over: Record<string, unknown> = {}, files: Record<string, string> = {}): Promise<string> =>
+  tracked({ '.izzy-ds/config.json': configText(over), 'dist/registry.json': JSON.stringify(REGISTRY), ...files });
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map(removeRepo));
+});
+
+const unit = (u: string, scope: Scope, stage: Stage, over: Partial<CheckUnitResult> = {}): CheckUnitResult => ({
+  unit: u, scope, stage, outcome: 'pass', findings: [], ...over,
+});
+const SOURCE_FILE: Record<Platform, string> = { web: 'src/a.css', ios: 'Sources/A.swift', android: 'src/A.kt' };
+const sourceUnit = (p: Platform, over: Partial<CheckUnitResult> = {}) => unit(`${p}:source:${SOURCE_FILE[p]}`, p, 'source', over);
+const renderedUnit = (p: Platform, over: Partial<CheckUnitResult> = {}) =>
+  unit(`${p}:rendered:Button/default@izzy,light,ltr,default,en`, p, 'rendered', over);
+const passing = (p: Platform, init: StubInit = {}): StubAdapter =>
+  stubAdapter(p, { run: (stage) => [stage === 'source' ? sourceUnit(p) : renderedUnit(p)], ...init });
+const sourceFinding = (over: Partial<Finding> = {}): Finding => ({
+  rule: 'web/registry-only', scope: 'web', stage: 'source', message: 'raw value 13px in padding',
+  file: 'src/a.css', line: 12, symbol: '.button', snippet: 'padding: 13px', ...over,
+});
+const failing = (findings: Finding[]) => sourceUnit('web', { outcome: 'fail', findings });
+const withSource = (units: CheckUnitResult[] | Error): StubInit['run'] => (stage) => (stage === 'source' ? units : [renderedUnit('web')]);
+
+function coreCheck(name: string, stage: 'freshness' | 'spec', result: CheckUnitResult[] | Error = [], seen: CoreCheckContext[] = []): CoreCheck {
+  return {
+    name,
+    stage,
+    async run(ctx) {
+      seen.push(ctx);
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  };
+}
+
+function go(root: string, opts: Partial<RunCheckOptions> = {}, extras: RunCheckExtras = {}): Promise<CheckReport> {
+  return runCheck(
+    { root, tier: 'pr', scope: { all: true }, ...opts },
+    { readOnly: true, host: 'darwin', env: {}, ...extras, deps: { adapters: [], coreChecks: [], compat: COMPAT, ...extras.deps } },
+  );
+}
+const units = (r: CheckReport) => r.results.map((x) => x.unit);
+const byUnit = (r: CheckReport, u: string) => r.results.find((x) => x.unit === u);
+const evaluated = (r: CheckReport): CheckUnitResult[] => [
+  ...r.evaluation.errors, ...r.evaluation.blockingNotRun, ...r.evaluation.blockingFails, ...r.evaluation.skippedLocally,
+];
+const runCalls = (a: StubAdapter) => a.calls.filter((c) => c.method === 'run');
+const callsOf = (a: StubAdapter, method: string) => a.calls.filter((c) => c.method === method);
+
+// one passing core unit per core stage
+const checks = () => [
+  coreCheck('fresh', 'freshness', [unit('core:freshness:tokens', 'core', 'freshness')]),
+  coreCheck('specs', 'spec', [unit('core:spec:Button', 'core', 'spec')]),
+];
+
+async function accept(root: string, findings: Finding[]): Promise<void> {
+  const ids = fingerprintAll(findings);
+  const fps = findings.map((f) => ({ ...f, ...ids.get(f)!, baselined: false }));
+  await saveBaseline(root, withAccepted({ version: 1, entries: [] }, fps, REASON_OK, DATE));
+}
+// What --update-baseline would remove by `complete` and the units alone: Task 8's `pruned` with Task 12's rule
+// (ranSuccessfullyIn), and seen = the ids of report.findings and report.withheld (findings that existed but were
+// dropped from the report). updateBaseline also prunes nothing after a run that exits 2.
+async function prunedBy(root: string, report: CheckReport): Promise<BaselineEntry[]> {
+  const b = await loadBaseline(root);
+  return pruned(b, new Set([...report.findings.map((f) => f.id), ...report.withheld]), ranSuccessfullyIn(report)).removed;
+}
+// A stale allowlist entry (Task 7) on platform p.
+const staleSpec = (p: Platform): Finding => ({
+  rule: `${p}/spec-token-stale`, scope: p, stage: 'spec', message: 'space.inline.md is allowlisted but unused',
+  file: 'specs/components/button.md', symbol: `tokens.${p}`, snippet: 'space.inline.md',
+});
+// A spec check whose Button unit passes in each scope given.
+const passingSpecs = (...scopes: Scope[]): CoreCheck => coreCheck('specs', 'spec', scopes.map((s) => unit(`${s}:spec:Button`, s, 'spec')));
+
+describe('stagesFor', () => {
+  it('edit is source only; pr and nightly run all four in order; a request narrows without reordering', () => {
+    expect(stagesFor('edit')).toEqual(['source']);
+    expect(stagesFor('pr')).toEqual(['freshness', 'spec', 'source', 'rendered']);
+    expect(stagesFor('nightly')).toEqual(['freshness', 'spec', 'source', 'rendered']);
+    expect(stagesFor('nightly', ['spec', 'freshness'])).toEqual(['freshness', 'spec']);
+    expect(stagesFor('edit', ['rendered'])).toEqual([]);
+  });
+});
+
+describe('runCheck: stages and tiers', () => {
+  it('edit with files [src/a.css] runs only web source with that scope; ios is not evaluated and its toolVersions is never called; exit 0', async () => {
+    const root = await repo(WEB_IOS);
+    const web = passing('web');
+    const ios = passing('ios');
+    const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
+    const r = await go(root, { tier: 'edit', scope }, { deps: { adapters: [web, ios] } });
+    expect(r.stages).toEqual(['source']);
+    expect(web.calls).toEqual([{ method: 'toolVersions' }, { method: 'run', stage: 'source', scope }]);
+    expect(ios.calls).toEqual([]);
+    expect(units(r)).toEqual(['web:source:src/a.css']);
+    expect(evaluated(r).filter((x) => x.scope === 'ios')).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it('pr records call order: freshness check, spec check, web source with {all:true}, web rendered with the graph-selected scope', async () => {
+    const root = await repo();
+    const log: string[] = [];
+    const fresh: CoreCheck = { name: 'fresh', stage: 'freshness', run: async () => (log.push('freshness check'), []) };
+    const specs: CoreCheck = { name: 'specs', stage: 'spec', run: async () => (log.push('spec check'), []) };
+    const web = stubAdapter('web', {
+      run: (stage, scope) => {
+        log.push(`web ${stage} ${JSON.stringify(scope)}`);
+        return [stage === 'source' ? sourceUnit('web') : renderedUnit('web')];
+      },
+    });
+    // a narrowed scope: pr still runs the source rules over everything; rendered gets the graph's selection (Task 11):
+    // no spec, so no component, and the scope's web files
+    const scope: CheckScope = { all: false, files: ['src/a.css'], components: [] };
+    const r = await go(root, { scope }, { deps: { adapters: [web], coreChecks: [specs, fresh] } });
+    expect(log).toEqual(['freshness check', 'spec check', 'web source {"all":true}', 'web rendered {"all":false,"files":["src/a.css"],"components":[]}']);
+    expect(r).toMatchObject({ version: 1, tier: 'pr', stages: ['freshness', 'spec', 'source', 'rendered'], scope });
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it('a core check that throws → error core:<name>, exit 2', async () => {
+    const root = await repo();
+    const boom = coreCheck('tokens-freshness', 'freshness', new Error('dist/registry.json differs from the tokens'));
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [boom] } });
+    expect(byUnit(r, 'core:tokens-freshness')).toEqual({
+      unit: 'core:tokens-freshness', scope: 'core', stage: 'freshness', outcome: 'error', findings: [],
+      detail: 'dist/registry.json differs from the tokens',
+    });
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('core checks receive root, config, registry, specs, tier, scope and the selection', async () => {
+    const root = await repo(WEB_IOS, { 'specs/components/button.md': BUTTON });
+    const seen: CoreCheckContext[] = [];
+    const scope: CheckScope = { all: false, files: ['src/a.css'], components: ['Button'] };
+    await go(root, { tier: 'nightly', scope }, {
+      host: 'linux', deps: { adapters: [passing('web'), passing('ios')], coreChecks: [coreCheck('specs', 'spec', [], seen)] },
+    });
+    const ctx = seen[0] as SelectedCoreCheckContext;
+    expect(ctx.root).toBe(root);
+    expect(Object.keys(ctx.config.platforms)).toEqual(['web', 'ios']);
+    expect(ctx.registry).toEqual(REGISTRY);
+    expect(ctx.specs.map((s) => s.name)).toEqual(['Button']);
+    expect(ctx.tier).toBe('nightly');
+    expect(ctx.scope).toEqual(scope);
+    expect(ctx.selection).toEqual({ platforms: ['web', 'ios'], host: 'linux' });
+    expect(selectionOf(ctx)).toEqual({ platforms: ['web', 'ios'], host: 'linux' });
+  });
+
+  it('run() throwing on source → error web:source, exit 2; rendered still runs', async () => {
+    const root = await repo();
+    const web = passing('web', { run: withSource(new Error('stylelint exited 2')) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, 'web:source')).toEqual({
+      unit: 'web:source', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: 'stylelint exited 2',
+    });
+    expect(units(r)).toContain('web:rendered:Button/default@izzy,light,ltr,default,en');
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('an adapter returning [] for source → not-run web:source:none; exit 1 at strict and 0 at observe', async () => {
+    const run = withSource([]);
+    const strict = await go(await repo(), {}, { deps: { adapters: [stubAdapter('web', { run })] } });
+    expect(byUnit(strict, 'web:source:none')).toEqual({
+      unit: 'web:source:none', scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail: 'adapter returned no results',
+    });
+    expect(strict.evaluation.exitCode).toBe(1);
+    const observe = await go(await repo({ platforms: { web: { ...WEB, level: 'observe' } } }), {}, { deps: { adapters: [stubAdapter('web', { run })] } });
+    expect(units(observe)).toContain('web:source:none');
+    expect(observe.evaluation.exitCode).toBe(0);
+  });
+
+  it('rendered follows the same rules: a throw → error web:rendered; [] → not-run web:rendered:none', async () => {
+    const root = await repo();
+    const throwing = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : new Error('browser did not start')) });
+    const r = await go(root, {}, { deps: { adapters: [throwing] } });
+    expect(byUnit(r, 'web:rendered')).toEqual({
+      unit: 'web:rendered', scope: 'web', stage: 'rendered', outcome: 'error', findings: [], detail: 'browser did not start',
+    });
+    const empty = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : []) });
+    const r2 = await go(root, {}, { deps: { adapters: [empty] } });
+    expect(byUnit(r2, 'web:rendered:none')).toEqual({
+      unit: 'web:rendered:none', scope: 'web', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'adapter returned no results',
+    });
+  });
+
+  it("stages ['freshness'] in pr (what doctor runs) → no adapter preparation, no toolVersions call and no synthetic not-run for built platforms", async () => {
+    const root = await repo(WEB_IOS);
+    // no ios adapter is registered: preparing adapters would report ios:adapter
+    const web = passing('web');
+    const fresh = coreCheck('fresh', 'freshness', [unit('core:freshness:tokens', 'core', 'freshness')]);
+    const r = await go(root, { stages: ['freshness'] }, { deps: { adapters: [web], coreChecks: [fresh] } });
+    expect(units(r)).toEqual(['core:freshness:tokens']);
+    expect(web.calls).toEqual([]);
+    expect(evaluated(r)).toEqual([]);
+    expect(r.coverage.platforms).toEqual({});
+    expect(r.evaluation.exitCode).toBe(0);
+    // with 'spec' in the stages, the adapters are prepared
+    const withSpec = await go(root, { stages: ['freshness', 'spec'] }, { deps: { adapters: [web], coreChecks: [fresh] } });
+    expect(units(withSpec)).toContain('ios:adapter');
+  });
+});
+
+describe('runCheck: compat', () => {
+  it("toolVersions { stylelint: '17.15.0' } against 17.16.0 → error web:compat:stylelint; web run() never called; exit 2", async () => {
+    const root = await repo();
+    const web = passing('web', { toolVersions: { stylelint: '17.15.0' } });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, 'web:compat:stylelint')).toEqual({
+      unit: 'web:compat:stylelint', scope: 'web', stage: 'source', outcome: 'error', findings: [],
+      detail: 'stylelint 17.15.0 installed, compat.json requires 17.16.0',
+    });
+    expect(runCalls(web)).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('a null or empty version reads as not installed', async () => {
+    const root = await repo();
+    const web = passing('web', { toolVersions: { swiftlint: '', stylelint: null } });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(r.results.filter((x) => x.unit.startsWith('web:compat')).map((x) => [x.unit, x.detail])).toEqual([
+      ['web:compat:stylelint', 'stylelint is not installed; compat.json requires 17.16.0'],
+      ['web:compat:swiftlint', 'swiftlint is not installed; compat.json requires 0.65.1'],
+    ]);
+    expect(runCalls(web)).toEqual([]);
+  });
+
+  it("toolVersions { foo: '1.0.0' } with foo absent from compat.tools → error web:compat:foo; exit 2", async () => {
+    const root = await repo();
+    const web = passing('web', { toolVersions: { foo: '1.0.0', stylelint: '17.16.0' } });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(r.results.filter((x) => x.unit.startsWith('web:compat'))).toEqual([
+      { unit: 'web:compat:foo', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: 'foo is not pinned in compat.json' },
+    ]);
+    expect(runCalls(web)).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('toolVersions throwing → error web:compat; web run() never called', async () => {
+    const root = await repo();
+    const web = passing('web', { toolVersions: new Error('npx exited 1') });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, 'web:compat')).toEqual({
+      unit: 'web:compat', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: 'npx exited 1',
+    });
+    expect(runCalls(web)).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('toolVersions is called once per platform, though source and rendered both run', async () => {
+    const root = await repo();
+    const web = passing('web', { toolVersions: { stylelint: '17.16.0' } });
+    await go(root, {}, { deps: { adapters: [web] } });
+    expect(callsOf(web, 'toolVersions')).toHaveLength(1);
+    expect(runCalls(web).map((c) => c.stage)).toEqual(['source', 'rendered']);
+  });
+
+  it("without deps.compat, the package's compat.json is the pin", async () => {
+    const real = await loadCompat();
+    const pinned = real.tools['stylelint']!;
+    const root = await repo();
+    const run = (web: StubAdapter) =>
+      runCheck({ root, tier: 'pr', scope: { all: true } }, { readOnly: true, host: 'darwin', env: {}, deps: { adapters: [web], coreChecks: [] } });
+    const ok = await run(passing('web', { toolVersions: { stylelint: pinned } }));
+    expect(units(ok).filter((u) => u.startsWith('web:compat'))).toEqual([]);
+    const off = await run(passing('web', { toolVersions: { stylelint: '0.0.1' } }));
+    expect(byUnit(off, 'web:compat:stylelint')?.detail).toBe(`stylelint 0.0.1 installed, compat.json requires ${pinned}`);
+  });
+});
+
+describe('runCheck: inputs', () => {
+  it('a registry file that is not valid JSON → error core:registry with the RegistryError message; exit 2', async () => {
+    const root = await repo({}, { 'dist/registry.json': '{ not json' });
+    const expected = await loadRegistry(root).then(() => null, (e: unknown) => e);
+    expect(expected).toBeInstanceOf(RegistryError);
+    const seen: CoreCheckContext[] = [];
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], seen)] } });
+    expect(byUnit(r, 'core:registry')).toMatchObject({ scope: 'core', outcome: 'error', findings: [], detail: (expected as Error).message });
+    expect(seen[0]!.registry).toBeNull();
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('a registry path that cannot be read (a directory) → error core:registry', async () => {
+    const root = await tracked({ '.izzy-ds/config.json': configText(), 'dist/registry.json/x': '' });
+    const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect(byUnit(r, 'core:registry')).toMatchObject({ outcome: 'error' });
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('no registry file (ENOENT) → no core:registry unit, and the core checks receive registry null', async () => {
+    const root = await tracked({ '.izzy-ds/config.json': configText() });
+    const seen: CoreCheckContext[] = [];
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], seen)] } });
+    expect(units(r)).not.toContain('core:registry');
+    expect(seen[0]!.registry).toBeNull();
+  });
+
+  it('a malformed spec → fail core:spec-file:<file> with one core/spec-format finding', async () => {
+    const root = await repo({}, { 'specs/components/button.md': 'no frontmatter here\n' });
+    const [problem] = (await loadSpecs(root)).problems;
+    expect(problem).toBeDefined();
+    const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    const u = byUnit(r, 'core:spec-file:specs/components/button.md');
+    expect(u).toMatchObject({ scope: 'core', stage: 'spec', outcome: 'fail' });
+    expect(u!.findings).toHaveLength(1);
+    expect(u!.findings[0]).toMatchObject({
+      rule: 'core/spec-format', scope: 'core', stage: 'spec', file: 'specs/components/button.md', line: problem!.line,
+      symbol: problem!.field, snippet: problem!.message, message: problem!.message,
+    });
+  });
+
+  it('spec-file units belong to the spec stage: a run without it reports none', async () => {
+    const root = await repo({}, { 'specs/components/button.md': 'no frontmatter here\n' });
+    const edit = await go(root, { tier: 'edit' }, { deps: { adapters: [passing('web')] } });
+    expect(units(edit).filter((u) => u.startsWith('core:spec-file:'))).toEqual([]);
+    const sourceOnly = await go(root, { stages: ['source'] }, { deps: { adapters: [passing('web')] } });
+    expect(units(sourceOnly).filter((u) => u.startsWith('core:spec-file:'))).toEqual([]);
+  });
+
+  it('loadSpecs rejecting → error core:specs, and the core checks receive no specs', async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    vi.mocked(loadSpecs).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    const seen: CoreCheckContext[] = [];
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], seen)] } });
+    expect(byUnit(r, 'core:specs')).toMatchObject({ scope: 'core', outcome: 'error', detail: 'EMFILE: too many open files' });
+    expect(seen[0]!.specs).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('role consumer reads specs from .izzy-ds/home/specs and the registry from .izzy-ds/home/dist/registry.json', async () => {
+    const root = await tracked({
+      '.izzy-ds/config.json': configText({ role: 'consumer', home: HOME_PIN, outputs: [] }),
+      '.izzy-ds/home/dist/registry.json': JSON.stringify(REGISTRY),
+      '.izzy-ds/home/specs/components/button.md': BUTTON,
+      '.izzy-ds/home/specs/components/broken.md': 'no frontmatter here\n',
+      // not the consumer's spec directory: never read
+      'specs/components/card.md': 'no frontmatter here\n',
+    });
+    const seen: CoreCheckContext[] = [];
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], seen)] } });
+    expect(seen[0]!.specs.map((s) => s.file)).toEqual(['.izzy-ds/home/specs/components/button.md']);
+    expect(seen[0]!.registry).toEqual(REGISTRY);
+    expect(units(r).filter((u) => u.startsWith('core:spec-file:'))).toEqual(['core:spec-file:.izzy-ds/home/specs/components/broken.md']);
+    expect(units(r).filter((u) => u.endsWith(':registry'))).toEqual([]);
+  });
+
+  it("a consumer's .izzy-ds/home symlinked outside the repo → error core:registry, and the registry outside is never used", async () => {
+    const outside = await tracked({ 'dist/registry.json': JSON.stringify(REGISTRY) });
+    const root = await tracked({ '.izzy-ds/config.json': configText({ role: 'consumer', home: HOME_PIN, outputs: [] }) });
+    await symlink(outside, path.join(root, '.izzy-ds/home'));
+    const seen: CoreCheckContext[] = [];
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [coreCheck('specs', 'spec', [], seen)] } });
+    expect(byUnit(r, 'core:registry')?.detail).toContain('resolves outside the root');
+    expect(seen[0]!.registry).toBeNull();
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('invalid config rejects with ConfigError; an invalid baseline rejects with BaselineError', async () => {
+    const badConfig = await tracked({ '.izzy-ds/config.json': '{"version":2}' });
+    await expect(go(badConfig)).rejects.toBeInstanceOf(ConfigError);
+    const badBaseline = await repo({}, { '.izzy-ds/baseline.json': '{"version":1,"entries":[{}]}' });
+    await expect(go(badBaseline, {}, { deps: { adapters: [passing('web')] } })).rejects.toBeInstanceOf(BaselineError);
+  });
+
+  it('a config that cannot be read for another reason → error core:config; no adapter is called', async () => {
+    const root = await tracked({ '.izzy-ds/config.json/x': '' });
+    const web = passing('web');
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(units(r)).toEqual(['core:config']);
+    expect(byUnit(r, 'core:config')).toMatchObject({ scope: 'core', outcome: 'error' });
+    expect(web.calls).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it('a baseline that cannot be read for another reason → error core:baseline; the rest still runs', async () => {
+    const root = await repo({}, { '.izzy-ds/baseline.json/x': '' });
+    const web = passing('web');
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, 'core:baseline')).toMatchObject({ scope: 'core', outcome: 'error' });
+    expect(runCalls(web).map((c) => c.stage)).toEqual(['source', 'rendered']);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+});
+
+describe('runCheck: findings and the baseline', () => {
+  it("an adapter finding with file '/abs/a.css' → its unit is an error and the path is never stored; exit 2", async () => {
+    const root = await repo();
+    const web = passing('web', { run: withSource([failing([sourceFinding({ file: '/abs/a.css' })])]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, 'web:source:src/a.css')).toEqual({
+      unit: 'web:source:src/a.css', scope: 'web', stage: 'source', outcome: 'error', findings: [],
+      detail: 'finding path is not repo-relative POSIX: /abs/a.css',
+    });
+    expect(r.findings).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  it("a reasonless suppression → its message starts with 'suppressed without a reason: ' and its id is fingerprintAll's for the original", async () => {
+    const root = await repo();
+    const quiet = sourceFinding({ suppression: { marker: 'stylelint-disable' } });
+    const blank = sourceFinding({ line: 20, suppression: { marker: 'stylelint-disable', reason: '  ' } });
+    const other = sourceFinding({ line: 30 });
+    const web = passing('web', { run: withSource([failing([quiet, blank, other])]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    const ids = fingerprintAll([quiet, blank, other]);
+    expect(r.findings.map((f) => [f.message, f.id])).toEqual([
+      ['suppressed without a reason: raw value 13px in padding', ids.get(quiet)!.id],
+      ['suppressed without a reason: raw value 13px in padding', ids.get(blank)!.id],
+      ['raw value 13px in padding', ids.get(other)!.id],
+    ]);
+    expect(r.suppressions).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('a reasoned suppression is reported under suppressions with its id and never fails', async () => {
+    const root = await repo();
+    const f = sourceFinding({ suppression: { marker: 'stylelint-disable', reason: 'legacy grid' } });
+    const web = passing('web', { run: withSource([failing([f])]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(r.suppressions).toEqual([{ ...f, ...fingerprintAll([f]).get(f)!, baselined: false }]);
+    expect(r.findings).toEqual([]);
+    expect(byUnit(r, 'web:source:src/a.css')).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it('a finding whose id is in the baseline → baselined, exit 0 at strict; a new one → 1 at baseline; at observe → 0 and observed', async () => {
+    const f = sourceFinding();
+    const run = withSource([failing([f])]);
+    const accepted = await repo();
+    await accept(accepted, [f]);
+    const r = await go(accepted, {}, { deps: { adapters: [stubAdapter('web', { run })] } });
+    expect(r.findings.map((x) => x.baselined)).toEqual([true]);
+    expect(r.evaluation.newFindings).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(0);
+
+    const fresh = await go(await repo({ platforms: { web: { ...WEB, level: 'baseline' } } }), {}, { deps: { adapters: [stubAdapter('web', { run })] } });
+    expect(fresh.findings.map((x) => x.baselined)).toEqual([false]);
+    expect(fresh.evaluation.newFindings).toEqual(fresh.findings);
+    expect(fresh.evaluation.newFindings[0]).toHaveProperty('id', fresh.findings[0]!.id);
+    expect(fresh.evaluation.exitCode).toBe(1);
+
+    const observe = await go(await repo({ platforms: { web: { ...WEB, level: 'observe' } } }), {}, { deps: { adapters: [stubAdapter('web', { run })] } });
+    expect(observe.evaluation.observed).toEqual(observe.findings);
+    expect(observe.evaluation.exitCode).toBe(0);
+  });
+
+  it("two findings identical apart from their line, one gaining a suppression reason: the other's id doesn't change", async () => {
+    const root = await repo();
+    const before = await go(root, {}, {
+      deps: { adapters: [passing('web', { run: withSource([failing([sourceFinding({ line: 10 }), sourceFinding({ line: 20 })])]) })] },
+    });
+    const idBefore = before.findings.find((f) => f.line === 20)!.id;
+    const reasoned = sourceFinding({ line: 10, suppression: { marker: 'stylelint-disable', reason: 'legacy grid' } });
+    const after = await go(root, {}, {
+      deps: { adapters: [passing('web', { run: withSource([failing([reasoned, sourceFinding({ line: 20 })])]) })] },
+    });
+    expect(after.suppressions.map((f) => f.line)).toEqual([10]);
+    expect(after.findings.map((f) => [f.line, f.id])).toEqual([[20, idBefore]]);
+  });
+
+  it('two findings with one id in one run → their units become errors (an adapter with a coarse render.element); exit 2', async () => {
+    const root = await repo();
+    const contrast = (element?: string): Finding => ({
+      rule: 'web/a11y-contrast', scope: 'web', stage: 'rendered', message: 'contrast 3.1:1 is below 4.5:1',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'a11y', ...(element ? { element } : {}) },
+    });
+    const at = (check: string, findings: Finding[]) =>
+      unit(`web:rendered:Button/default@izzy,light,ltr,default,en#${check}`, 'web', 'rendered', { outcome: 'fail', findings });
+    const adapter = (rendered: CheckUnitResult[]) => stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : rendered) });
+
+    const same = await go(root, {}, { deps: { adapters: [adapter([at('a11y', [contrast(), contrast()])])] } });
+    const sample = contrast();
+    const sharedId = fingerprintAll([sample]).get(sample)!.id;
+    const u = byUnit(same, 'web:rendered:Button/default@izzy,light,ltr,default,en#a11y')!;
+    expect(u).toMatchObject({ outcome: 'error', findings: [] });
+    expect(u.detail).toContain(sharedId);
+    expect(u.detail).toContain('render.element');
+    expect(same.findings).toEqual([]);
+    expect(same.evaluation.exitCode).toBe(2);
+
+    // across two units: both become errors
+    const across = await go(root, {}, { deps: { adapters: [adapter([at('a11y', [contrast()]), at('targets', [contrast()])])] } });
+    expect(across.results.filter((x) => x.stage === 'rendered').map((x) => x.outcome)).toEqual(['error', 'error']);
+
+    // distinct elements: two findings, two ids, no error
+    const distinct = await go(root, {}, { deps: { adapters: [adapter([at('a11y', [contrast('#save'), contrast('#cancel')])])] } });
+    expect(new Set(distinct.findings.map((f) => f.id)).size).toBe(2);
+    expect(distinct.evaluation.exitCode).toBe(1);
+  });
+
+  it('an element-less rendered finding is reported with an id and never throws for the run', async () => {
+    const root = await repo();
+    const f: Finding = {
+      rule: 'web/a11y-contrast', scope: 'web', stage: 'rendered', message: 'contrast 3.1:1 is below 4.5:1',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'a11y' },
+    };
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web', { outcome: 'fail', findings: [f] })]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(r.findings).toHaveLength(1);
+    expect(r.findings[0]!.identity).toMatchObject({ kind: 'rendered', element: '' });
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+});
+
+describe('runCheck: complete, pruning and the last report', () => {
+
+  it("complete holds 'core:spec' and 'web:source' after a clean pr run, drops 'web:source' when a web source unit is an error, and is [] in edit", async () => {
+    const root = await repo();
+    const clean = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: checks() } });
+    expect(clean.complete).toEqual(['core:freshness', 'core:spec', 'web:source']);
+    expect(clean.withheld).toEqual([]);
+
+    const failingRun = await go(root, {}, { deps: { adapters: [passing('web', { run: withSource([failing([sourceFinding()])]) })], coreChecks: checks() } });
+    expect(failingRun.complete).toContain('web:source');
+
+    const broken = [sourceUnit('web'), unit('web:source:src/b.css', 'web', 'source', { outcome: 'error', detail: 'stylelint crashed' })];
+    const withError = await go(root, {}, { deps: { adapters: [passing('web', { run: withSource(broken) })], coreChecks: checks() } });
+    expect(withError.complete).toEqual(['core:freshness', 'core:spec']);
+
+    const edit = await go(root, { tier: 'edit' }, { deps: { adapters: [passing('web')], coreChecks: checks() } });
+    expect(edit.complete).toEqual([]);
+  });
+
+  it('readOnly creates nothing under .izzy-ds/; otherwise .izzy-ds/cache/last-report.json parses to the returned report', async () => {
+    const root = await repo();
+    const tree = async () => (await readdir(path.join(root, '.izzy-ds'), { recursive: true })).sort();
+    const web = () => passing('web', { run: withSource([failing([sourceFinding()])]) });
+    await go(root, {}, { readOnly: true, deps: { adapters: [web()], coreChecks: checks() } });
+    expect(await tree()).toEqual(['config.json']);
+    const r = await go(root, {}, { readOnly: false, deps: { adapters: [web()], coreChecks: checks() } });
+    expect(JSON.parse(await readTextSafe(root, LAST_REPORT_PATH))).toEqual(r);
+    expect(r.findings).toHaveLength(1);
+  });
+
+  it('dependencies() throwing → exactly one web:dependencies error unit, even when a spec check builds the graph as Task 6 does', async () => {
+    const root = await repo();
+    const web = passing('web', { dependencies: new Error('tsc crashed') });
+    // shares runCheck's graph entry: same config object, same ready on-host platforms
+    const graphUser: CoreCheck = {
+      name: 'graph-user',
+      stage: 'spec',
+      async run(ctx) {
+        const { platforms, host } = selectionOf(ctx);
+        const { ready } = prepareAdapters({ ...ctx, adapters: [web], platforms, host });
+        await getGraph({ root: ctx.root, config: ctx.config, specs: ctx.specs, prepared: ready });
+        return [];
+      },
+    };
+    const r = await go(root, {}, { deps: { adapters: [web], coreChecks: [graphUser] } });
+    expect(r.results.filter((x) => x.unit === 'web:dependencies')).toEqual([
+      { unit: 'web:dependencies', scope: 'web', stage: 'spec', outcome: 'error', findings: [], detail: 'tsc crashed' },
+    ]);
+    expect(callsOf(web, 'dependencies')).toHaveLength(1);
+  });
+
+  it("dependencies() returning null for web in a clean pr run → complete lacks 'web:spec' and keeps 'web:source', so --update-baseline keeps web's spec-stage entries", async () => {
+    const stale = staleSpec('web');
+    const specs = passingSpecs('core', 'web');
+
+    const resolved = await repo();
+    await accept(resolved, [stale]);
+    const control = await go(resolved, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(control.complete).toEqual(['core:spec', 'web:spec', 'web:source']);
+    expect((await prunedBy(resolved, control)).map((e) => e.identity.rule)).toEqual(['web/spec-token-stale']);
+
+    const unresolved = await repo();
+    await accept(unresolved, [stale]);
+    const r = await go(unresolved, {}, { deps: { adapters: [passing('web', { dependencies: null })], coreChecks: [specs] } });
+    expect(r.complete).toEqual(['core:spec', 'web:source']);
+    expect(await prunedBy(unresolved, r)).toEqual([]);
+  });
+
+  it("ios dependencies() returning null (its v1 design) in a clean pr run on a web+ios repo → complete has 'ios:spec', and a stale ios spec-stage entry is pruned", async () => {
+    const root = await repo(WEB_IOS);
+    await accept(root, [staleSpec('ios')]);
+    const specs = passingSpecs('core', 'web', 'ios');
+    const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios', { dependencies: null })], coreChecks: [specs] } });
+    expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source', 'ios:spec', 'ios:source']);
+    expect((await prunedBy(root, r)).map((e) => e.identity.rule)).toEqual(['ios/spec-token-stale']);
+  });
+
+  it('getGraph rejecting → error core:graph, and no closure platform counts its spec stage complete', async () => {
+    const root = await repo();
+    vi.mocked(getGraph).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    const specs = coreCheck('specs', 'spec', [unit('web:spec:Button', 'web', 'spec')]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(byUnit(r, 'core:graph')).toMatchObject({ scope: 'core', outcome: 'error', detail: 'EMFILE: too many open files' });
+    expect(r.complete).not.toContain('web:spec');
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  // F1: a platform that isn't ready gets its allowlist skipped (Task 7) and runs no adapter stage, so its spec units
+  // can pass with the allowlist findings never computed. Its spec, source and rendered pairs are never complete.
+  describe("a selected platform that isn't ready never has its spec or source stage complete", () => {
+    it('ios:options (options its schema refuses) → complete lacks ios:spec and ios:source; the stale ios entry is kept', async () => {
+      const root = await repo({ ...WEB_IOS, platforms: { web: WEB, ios: { ...IOS, options: { simulator: 'iPhone 17' } } } });
+      await accept(root, [staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toContain('ios:options');
+      expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+
+    it('ios:adapter (no ios adapter registered) → complete lacks ios:spec and ios:source; the stale ios entry is kept', async () => {
+      const root = await repo(WEB_IOS);
+      await accept(root, [staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toContain('ios:adapter');
+      expect(r.complete).toEqual(['core:spec', 'web:spec', 'web:source']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+
+    it('no registry file (every platform gets <p>:registry) → no platform spec or source pair is complete; stale entries are kept', async () => {
+      const root = await tracked({ '.izzy-ds/config.json': configText(WEB_IOS) });
+      await accept(root, [staleSpec('web'), staleSpec('ios')]);
+      const r = await go(root, {}, { deps: { adapters: [passing('web'), passing('ios')], coreChecks: [passingSpecs('core', 'web', 'ios')] } });
+      expect(units(r)).toEqual(expect.arrayContaining(['web:registry', 'ios:registry']));
+      expect(r.complete).toEqual(['core:spec']);
+      expect(await prunedBy(root, r)).toEqual([]);
+    });
+  });
+
+  // F2: no spec check saw the specs or the registry, so no spec stage is complete in any scope.
+  it('loadSpecs rejecting (core:specs) → no <scope>:spec pair is complete; the stale web spec-stage entry is kept', async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    await accept(root, [staleSpec('web')]);
+    vi.mocked(loadSpecs).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:specs');
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // PR #10 C7: rendered entries are pruned only on a platform whose platform-wide rendered work all passed or failed.
+  it("renderedComplete: ['web'] after a clean pr run; [] beside a platform-wide not-run or a spec-less error, in edit, and without a graph", async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    const withRendered = (...extra: CheckUnitResult[]) =>
+      stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web'), ...extra]) });
+    const screen = (outcome: CheckUnitResult['outcome']) => unit('web:rendered:Screen/default@izzy,light,ltr,default,en', 'web', 'rendered', { outcome });
+    // Button's other states get coverage units: they don't count
+    expect((await go(root, {}, { deps: { adapters: [withRendered(screen('pass'))] } })).renderedComplete).toEqual(['web']);
+    expect((await go(root, {}, { deps: { adapters: [withRendered(unit('web:rendered:route-home', 'web', 'rendered', { outcome: 'not-run' }))] } })).renderedComplete).toEqual([]);
+    expect((await go(root, {}, { deps: { adapters: [withRendered(screen('error'))] } })).renderedComplete).toEqual([]);
+    expect((await go(root, { tier: 'edit', scope: { all: false, files: ['src/a.css'], components: [] } }, { deps: { adapters: [withRendered()] } })).renderedComplete).toEqual([]);
+    vi.mocked(getGraph).mockRejectedValueOnce(new Error('EMFILE: too many open files'));
+    expect((await go(root, {}, { deps: { adapters: [withRendered()] } })).renderedComplete).toEqual([]);
+  });
+
+  // PR #10 C6: a spec loadSpecs excluded was never checked, so its spec-stage entries can't be judged fixed.
+  it('a spec loadSpecs excludes (a missing required heading) → no <scope>:spec pair is complete; the stale entry is kept', async () => {
+    const root = await repo({}, {
+      'specs/components/button.md': BUTTON,
+      'specs/components/card.md': BUTTON.replace('name: Button', 'name: Card').replace('## Anatomy\n', '## Anatomie\n'),
+    });
+    await accept(root, [staleSpec('web')]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:spec-file:specs/components/card.md');
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it('an unreadable registry (core:registry) → no <scope>:spec pair is complete; the stale core spec-stage entry is kept', async () => {
+    const root = await repo({}, { 'dist/registry.json': '{ not json' });
+    const unknown: Finding = {
+      rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', message: 'color.action.secondary is not in the registry',
+      file: 'specs/components/button.md', symbol: 'tokens.web', snippet: 'color.action.secondary',
+    };
+    await accept(root, [unknown]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:registry');
+    expect(r.complete).toEqual([]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  // F3: a finding dropped by the shared-id or path rule existed. Its id is withheld (pruning counts it as seen), and its
+  // own scope's stage is never complete, whichever unit held it.
+  it('a duplicated web spec finding held by a core unit (P3b) → web:spec is not complete, its id is withheld, and its entry is kept', async () => {
+    const root = await repo();
+    const stale = staleSpec('web');
+    await accept(root, [stale]);
+    // the spec check reports one finding object twice, under the core unit
+    const specs = coreCheck('specs', 'spec', [
+      unit('core:spec:Button', 'core', 'spec', { outcome: 'fail', findings: [stale, stale] }), unit('web:spec:Button', 'web', 'spec'),
+    ]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(byUnit(r, 'core:spec:Button')).toMatchObject({ outcome: 'error', findings: [] });
+    expect(r.complete).toEqual(['web:source']);
+    expect(r.withheld).toEqual([fingerprintAll([stale]).get(stale)!.id]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it("a duplicated Button rendered finding held by a Card unit (P3d) → its id is withheld, so its entry is kept though Button's units passed", async () => {
+    const root = await repo();
+    const contrast = (): Finding => ({
+      rule: 'web/a11y-contrast', scope: 'web', stage: 'rendered', message: 'contrast 3.1:1 is below 4.5:1',
+      render: { component: 'Button', state: 'default', config: LIGHT, check: 'a11y', element: '#save' },
+    });
+    const accepted = contrast();
+    await accept(root, [accepted]);
+    const card = unit('web:rendered:Card/default@izzy,light,ltr,default,en#a11y', 'web', 'rendered', {
+      outcome: 'fail', findings: [contrast(), contrast()],
+    });
+    // renderedUnit('web') is Button/default in the same configuration, and it passes
+    const web = stubAdapter('web', { run: (stage) => (stage === 'source' ? [sourceUnit('web')] : [renderedUnit('web'), card]) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(byUnit(r, card.unit)).toMatchObject({ outcome: 'error', findings: [] });
+    expect(r.withheld).toEqual([fingerprintAll([accepted]).get(accepted)!.id]);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
+  it("a unit dropped by the path rule → every one of its findings' ids is withheld, and their scopes' stages are not complete", async () => {
+    const root = await repo();
+    const stale = staleSpec('web');
+    await accept(root, [stale]);
+    const outside: Finding = {
+      rule: 'core/spec-token-unknown', scope: 'core', stage: 'spec', message: 'color.action.secondary is not in the registry',
+      file: '/abs/specs/components/button.md', symbol: 'tokens.web', snippet: 'color.action.secondary',
+    };
+    const specs = coreCheck('specs', 'spec', [
+      unit('core:spec:Button', 'core', 'spec', { outcome: 'fail', findings: [stale, outside] }), unit('web:spec:Button', 'web', 'spec'),
+    ]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [specs] } });
+    expect(byUnit(r, 'core:spec:Button')).toMatchObject({ outcome: 'error', detail: 'finding path is not repo-relative POSIX: /abs/specs/components/button.md' });
+    const ids = fingerprintAll([stale, outside]);
+    expect(r.withheld).toEqual([ids.get(stale)!.id, ids.get(outside)!.id].sort());
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+});
+
+describe('runCheck: platform selection and hosts', () => {
+  it("platforms ['ios'] on a web+ios repo → no web call, unit or evaluated unit; ios source and rendered run; core checks get the selection", async () => {
+    const root = await repo(WEB_IOS);
+    const web = passing('web');
+    const ios = passing('ios');
+    const seen: CoreCheckContext[] = [];
+    const specs = coreCheck('specs', 'spec', [
+      unit('core:spec:Button', 'core', 'spec'), unit('web:spec:Button', 'web', 'spec'), unit('ios:spec:Button', 'ios', 'spec'),
+    ], seen);
+    const r = await go(root, { platforms: ['ios'] }, { host: 'darwin', deps: { adapters: [web, ios], coreChecks: [specs] } });
+    expect(web.calls).toEqual([]);
+    expect(r.results.filter((x) => x.scope === 'web')).toEqual([]);
+    expect(evaluated(r).filter((x) => x.scope === 'web')).toEqual([]);
+    expect(runCalls(ios).map((c) => c.stage)).toEqual(['source', 'rendered']);
+    expect((seen[0] as SelectedCoreCheckContext).selection).toEqual({ platforms: ['ios'], host: 'darwin' });
+    expect(units(r)).toContain('ios:spec:Button');
+    expect(r.coverage.platforms.web).toBeUndefined();
+    // no web:* pair: --update-baseline --platform ios never prunes a web entry
+    expect(r.complete).toEqual(['core:spec', 'ios:spec', 'ios:source']);
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it('a unit an adapter reports under an unselected platform never makes that platform active (its observe level never applies)', async () => {
+    const root = await repo({ platforms: { web: { ...WEB, level: 'observe' }, ios: IOS }, outputs: ['web', 'ios'] });
+    // an adapter bug: the ios adapter reports a web unit
+    const stray = unit('web:source:src/a.css', 'web', 'source', { outcome: 'fail', findings: [sourceFinding()] });
+    const ios = stubAdapter('ios', { run: (stage) => (stage === 'source' ? [sourceUnit('ios'), stray] : [renderedUnit('ios')]) });
+    const r = await go(root, { platforms: ['ios'] }, { deps: { adapters: [passing('web'), ios] } });
+    expect(r.evaluation.observed).toEqual([]);
+    expect(r.evaluation.newFindings).toHaveLength(1);
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('platforms [] → only the core checks run: no stub call, every result is core, and no <p>:none is evaluated', async () => {
+    const root = await repo({ ...WEB_IOS, core: { level: 'strict' } });
+    const web = passing('web');
+    const ios = passing('ios');
+    const r = await go(root, { platforms: [] }, { deps: { adapters: [web, ios], coreChecks: checks() } });
+    expect(web.calls).toEqual([]);
+    expect(ios.calls).toEqual([]);
+    expect(new Set(r.results.map((x) => x.scope))).toEqual(new Set(['core']));
+    expect(evaluated(r)).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(0);
+  });
+
+  it("platforms ['android'] on a web+ios repo → error android:platform; exit 2", async () => {
+    const root = await repo(WEB_IOS);
+    const web = passing('web');
+    const r = await go(root, { platforms: ['android'] }, { deps: { adapters: [web, passing('ios')] } });
+    expect(byUnit(r, 'android:platform')).toEqual({
+      unit: 'android:platform', scope: 'android', stage: 'source', outcome: 'error', findings: [],
+      detail: 'not configured in .izzy-ds/config.json',
+    });
+    expect(web.calls).toEqual([]);
+    expect(r.evaluation.exitCode).toBe(2);
+  });
+
+  describe("host 'linux', an ios adapter whose hosts is ['darwin']", () => {
+    const linux = async (opts: Partial<RunCheckOptions>, env: NodeJS.ProcessEnv) => {
+      const root = await repo(WEB_IOS);
+      const web = passing('web');
+      // a version mismatch the run must never see: an off-host adapter's tools are never compared
+      const ios = passing('ios', { hosts: ['darwin'], toolVersions: { swiftlint: '0.0.1' } });
+      const r = await go(root, opts, { host: 'linux', env, deps: { adapters: [web, ios] } });
+      return { r, web, ios };
+    };
+
+    it('ios toolVersions and run are never called; ios:source and ios:rendered are not-run for the CI environment; no ios:compat unit; web runs', async () => {
+      const { r, web, ios } = await linux({}, {});
+      expect(ios.calls).toEqual([]);
+      expect(byUnit(r, 'ios:source')).toEqual({
+        unit: 'ios:source', scope: 'ios', stage: 'source', outcome: 'not-run', findings: [], detail: 'runs on darwin', requires: 'ci-environment',
+      });
+      expect(byUnit(r, 'ios:rendered')).toEqual({
+        unit: 'ios:rendered', scope: 'ios', stage: 'rendered', outcome: 'not-run', findings: [], detail: 'runs on darwin', requires: 'ci-environment',
+      });
+      expect(units(r).filter((u) => u.startsWith('ios:compat'))).toEqual([]);
+      expect(runCalls(web).map((c) => c.stage)).toEqual(['source', 'rendered']);
+      // no ios:source: it didn't run here, so --update-baseline keeps every ios source entry
+      expect(r.complete).toEqual(['web:source']);
+    });
+
+    it("with CI 'true' and ios strict → exit 1, never 2; locally → 0 with both ios units skipped; with platforms ['web'] → 0 and no ios unit", async () => {
+      const ci = await linux({}, { CI: 'true' });
+      expect(ci.r.evaluation.errors).toEqual([]);
+      expect(ci.r.evaluation.blockingNotRun.map((x) => x.unit)).toEqual(['ios:source', 'ios:rendered']);
+      expect(ci.r.evaluation.exitCode).toBe(1);
+
+      const local = await linux({}, {});
+      expect(local.r.evaluation.skippedLocally.map((x) => x.unit)).toEqual(['ios:source', 'ios:rendered']);
+      expect(local.r.evaluation.exitCode).toBe(0);
+
+      const webOnly = await linux({ platforms: ['web'] }, { CI: 'true' });
+      expect(webOnly.r.results.filter((x) => x.scope === 'ios')).toEqual([]);
+      expect(webOnly.ios.calls).toEqual([]);
+      expect(webOnly.r.evaluation.exitCode).toBe(0);
+    });
+  });
+});
+
+describe('buildCoverage', () => {
+  const results: CheckUnitResult[] = [
+    sourceUnit('web'),
+    unit('web:source:src/b.css', 'web', 'source', { outcome: 'fail', findings: [sourceFinding({ file: 'src/b.css' })] }),
+    unit('web:source:src/c.css', 'web', 'source', { outcome: 'error', detail: 'stylelint crashed' }),
+    unit('web:rendered:Button/default@izzy,light,ltr,default,en', 'web', 'rendered'),
+    unit('web:rendered:Button/default@izzy,dark,ltr,default,en#a11y', 'web', 'rendered', { outcome: 'fail', findings: [] }),
+    unit('web:rendered:Button/disabled@izzy,light,ltr,default,en', 'web', 'rendered'),
+    unit('web:rendered:route-home', 'web', 'rendered'),
+    unit('web:rendered:Card/default@izzy,light,ltr,default,en', 'web', 'rendered', { outcome: 'error', detail: 'browser crashed' }),
+    unit('web:coverage:Card/disabled', 'web', 'rendered', { outcome: 'not-run', detail: 'no rendered unit for this state' }),
+    unit('ios:source', 'ios', 'source', { outcome: 'not-run', detail: 'runs on darwin', requires: 'ci-environment' }),
+    unit('core:spec:Button', 'core', 'spec'),
+  ];
+
+  it('counts what ran per platform: source units, states, configurations, other rendered units, and the not-run ids', () => {
+    expect(buildCoverage(results, ['source', 'rendered'])).toEqual({
+      stages: ['source', 'rendered'],
+      affected: 'all',
+      platforms: {
+        web: {
+          sourceUnits: 2,
+          states: ['Button/default', 'Button/disabled'],
+          configs: ['izzy,dark,ltr,default,en', 'izzy,light,ltr,default,en'],
+          other: ['web:rendered:route-home'],
+          cached: [],
+          notRun: ['web:coverage:Card/disabled'],
+        },
+        ios: { sourceUnits: 0, states: [], configs: [], other: [], cached: [], notRun: ['ios:source'] },
+      },
+    });
+  });
+
+  it('takes affected and cached from the rendered stage', () => {
+    const c = buildCoverage(results, ['rendered'], { affected: { web: ['Button'] }, cached: { web: ['Card', 'Button'] } });
+    expect(c.affected).toEqual({ web: ['Button'] });
+    expect(c.platforms.web!.cached).toEqual(['Button', 'Card']);
+  });
+
+  it('a run report carries the coverage of its results', async () => {
+    const root = await repo();
+    const r = await go(root, {}, { deps: { adapters: [passing('web')] } });
+    expect(r.coverage).toEqual(buildCoverage(r.results, r.stages));
+    expect(r.coverage.platforms.web).toMatchObject({ sourceUnits: 1, states: ['Button/default'], configs: ['izzy,light,ltr,default,en'] });
+  });
+});

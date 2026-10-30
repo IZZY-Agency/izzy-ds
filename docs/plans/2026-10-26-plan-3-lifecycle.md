@@ -1507,7 +1507,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
   - **web:**
     - `source`: `['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']`
     - `components`: `['src/components/**/*.{tsx,jsx,vue,svelte,astro}']`
-    - `galleries`: `['src/**/<component>.stories.{ts,tsx,js,jsx}']`, only when `.storybook/` exists
+    - `galleries`: `['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']`, only when `.storybook/` exists. `.storybook/**` is a shared gallery glob (Storybook's default config dir; Plan 4 Task 15 step 6 writes `posix.join(packageDir, configDir) + '/**'` for the configured dir). The Storybook config (`main`, `preview`, the kit decorator) renders every story, so the dependency graph treats it, and its import closure, as a web global input (Plan 2 Task 5).
     - `translations`: whichever of `src/i18n/**/*.json`, `src/locales/**/*.json`, `locales/**/*.json` and `public/locales/**/*.json` match
   - **ios:** `source` `['**/*.swift']`; `translations` `['**/*.xcstrings']`.
   - **android:** `source` `['**/src/main/**/*.kt']`; `translations` `['**/src/main/res/values*/strings.xml']`.
@@ -1565,7 +1565,7 @@ All use `lifecycleStub`, a fake `GitRunner`, `fakeIO`, and Plan 1's `copyFixture
   - for the consumer above, `plannedFiles.get('.izzy-ds/home/dist/registry.json')` equals the fixture home's registry text, and the file is absent on disk
   - with two stub adapters, the second one's `plannedFiles` holds the first one's `create`
 - `plannedContents` over a `create`, an `integrate` and a `managed-block` on an existing `AGENTS.md` maps them to the `contents`, the `after`, and the file's text with the block inserted. A `managed-block` over unbalanced markers is left out.
-- `proposePlatformConfig('web')` on a repo with `src/locales/en.json` and no `.storybook/` gives `translations: ['src/locales/**/*.json']` and `galleries: []`.
+- `proposePlatformConfig('web')` on a repo with `src/locales/en.json` and no `.storybook/` gives `translations: ['src/locales/**/*.json']` and `galleries: []`. With `.storybook/main.ts` and `src/components/Button.stories.tsx` added, `galleries` is `['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']`, and the config with it parses.
 - `localeDirection` gives `ar` and `he` as `rtl`, and `fr` as `ltr`. The product-facts block for `['en','fr','ar']` reads `Right-to-left locales: ar`.
 - Applying the wire plan with a fake runner, then writing the same plan again and applying it, gives `'already-applied'` the second time.
 - `initCommand` with `--scaffold` and no `--locales` returns 2, and its stderr names `--locales`.
