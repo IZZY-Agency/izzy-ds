@@ -54,7 +54,7 @@ export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> &
   };
 
 export class PlanError extends Error {
-  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir';
+  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts';
   constructor(code: PlanError['code'], message: string) {
     super(message);
     this.name = 'PlanError';

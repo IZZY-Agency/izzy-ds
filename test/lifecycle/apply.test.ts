@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,7 +19,7 @@ import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { planDigest, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { createRunner, defaultRunner, type CommandRunner } from '../../src/lifecycle/plan/run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan, type PlanDraft } from '../../src/lifecycle/plan/types.js';
-import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
+import { pendingRecordPath, planRecordPath } from '../../src/lifecycle/user-dir.js';
 import { testConfig } from '../support/fixtures.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
@@ -179,6 +179,50 @@ describe('applyPlan', () => {
     expect((err as Error).message).toContain('AGENTS.md');
     expect(await readTree(root)).toEqual(before);
     expect(await pendingRecords()).toEqual({});
+  });
+
+  it('refuses a plan that lists conflicts before writing anything: a home init over a foreign dist/registry.json', async () => {
+    await writeRepoFile(root, 'dist/registry.json', '{ "test input": "a dist/registry.json izzy-ds did not write" }\n');
+    const plan = await planned(
+      draft('init', [
+        { kind: 'create', path: CONFIG_PATH, contents: configText(), owner: 'project' },
+        { kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' },
+      ]),
+    );
+    expect(plan.conflicts).toEqual([{ path: 'dist/registry.json', reason: "dist/registry.json is in the way and isn't izzy-ds's" }]);
+    const before = await readTree(root);
+    const run = fakeRunner();
+    const err = await applyPlan(root, opts(plan, { runner: run.runner })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect(err).toMatchObject({ code: 'conflicts', message: 'the plan lists 1 conflict(s); resolve them and plan again' });
+    expect(await readTree(root)).toEqual(before); // nothing written, so nothing rolled back
+    expect(await pendingRecords()).toEqual({});
+    expect(run.calls).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('creates every per-user record file 0600 under umask 002, so a plan -> apply cycle succeeds', async () => {
+    const previous = process.umask(0o002); // a common default with user-private groups: new files 0664
+    try {
+      const modes: number[] = [];
+      const plan = await planned(
+        draft(
+          'init',
+          [
+            { kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' },
+            { kind: 'run', command: ['npm', 'install'], description: 'install' },
+          ],
+          { packageManager: 'npm' },
+        ),
+      );
+      modes.push(statSync(planRecordPath(realpathSync(root), env)).mode & 0o777);
+      // the pending record exists while the steps run
+      const run = fakeRunner(() => (modes.push(statSync(pendingRecordPath(env)).mode & 0o777), 0));
+      expect((await applyPlan(root, opts(plan, { runner: run.runner }))).status).toBe('applied');
+      expect(modes).toEqual([0o600, 0o600]);
+      expect(readFileSync(path.join(root, 'docs/a.md'), 'utf8')).toBe('a\n');
+    } finally {
+      process.umask(previous);
+    }
   });
 
   it('refuses a plan made by another izzy-ds version', async () => {
@@ -640,6 +684,30 @@ describe('applyCommand', () => {
     expect(await applyCommand({ rollback: true }, io, { confirm: noTTY })).toBe(0);
     expect(readFileSync(path.join(root, 'docs/a.md'), 'utf8')).toBe('a\n');
     expect(io.stdout.join('')).toContain('docs/a.md');
+  });
+
+  it('never asks about a plan that lists conflicts: it refuses it with exit 2', async () => {
+    // a step that needs consent (pre-existing markers around team text) and a conflict (a file in the way)
+    const team = upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Team text inside the markers.');
+    await writeRepoFile(root, 'AGENTS.md', team);
+    await writeRepoFile(root, 'docs/a.md', 'the team wrote this\n');
+    const plan = await planned(
+      draft(
+        'init',
+        [
+          { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: '## Design system' },
+          { kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' },
+        ],
+        { kitBlocks: { [blockKey('AGENTS.md', 'izzy-ds')]: '## Design system' } },
+      ),
+    );
+    expect(plan.conflicts).toHaveLength(1);
+    const asked: string[] = [];
+    const io = fakeIO(root, env);
+    expect(await applyCommand({}, io, { confirm: { isTTY: true, confirm: async (t) => (asked.push(t), 'init') } })).toBe(2);
+    expect(asked).toEqual([]);
+    expect(io.stderr.join('')).toContain('the plan lists 1 conflict(s); resolve them and plan again');
+    expect(readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toBe(team);
   });
 
   it('asks before replacing edited text: refuses without a terminal, applies with --yes or the typed answer', async () => {

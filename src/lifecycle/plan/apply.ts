@@ -25,7 +25,7 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { kitVersion } from '../package.js';
-import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withUserStateLock } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './consent.js';
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
@@ -150,7 +150,7 @@ async function updateRecords(root: string, env: NodeJS.ProcessEnv, change: (all:
     const all = await readRecords(dir, env);
     change(all, realRoot);
     if (all.size === 0) await removeFileSafe(dir, name);
-    else await writeFileSafe(dir, name, prettyJson({ version: 1, transactions: Object.fromEntries(all) }));
+    else await writeUserStateFile(name, prettyJson({ version: 1, transactions: Object.fromEntries(all) }), env); // 0600 under any umask
   });
 }
 
@@ -500,7 +500,7 @@ async function journalEntry(root: string, plan: Plan, expected: readonly (Expect
 /**
  * Applies `.izzy-ds/plan.json` (Task 3). Refuses, before writing anything: a plan this machine's user didn't make, one
  * other than `confirmedDigest`, one that needs consent the caller didn't give (re-derived from the disk), one made by
- * another izzy-ds version, a pending transaction this machine didn't start or of another plan, a step the ownership
+ * another izzy-ds version, one that lists conflicts (PlanError('conflicts')), a pending transaction this machine didn't start or of another plan, a step the ownership
  * table or the run allowlist refuses, and a stale file. Then runs the steps as one transaction (see the top of this
  * file); a failing step rolls back and throws ApplyError. A missing plan is 'nothing-to-apply' unless an apply is
  * pending, and a plan the journal already lists is 'already-applied'.
@@ -525,6 +525,9 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
   if (plan.kitVersion !== version) {
     throw new PlanError('invalid', `plan.json was made by izzy-ds ${plan.kitVersion}, but this is izzy-ds ${version}; re-run the command with izzy-ds ${version}`);
   }
+  // A plan with conflicts is never partly applied: what it would leave out can change what the rest means, and the
+  // checks at write time can see what the plan check couldn't (a foreign dist/registry.json under a home config).
+  if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
   let journal = await loadJournal(root);
   if (journal.entries.some((e) => e.id === plan.digest)) return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
   let record: PendingRecord | null = null;

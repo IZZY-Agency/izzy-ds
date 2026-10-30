@@ -21,7 +21,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
-    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), and `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`) (Task 2). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
+    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`) (Task 2), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
@@ -157,7 +157,7 @@ export interface Plan {
 export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
   // createdAt: the planner's `date` option (UTC YYYY-MM-DD from io.today()), so the plan digest never depends on the wall clock
 export class PlanError extends Error {
-  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir';   // 'user-dir': Task 2's ensureUserStateDir
+  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts';   // 'user-dir': Task 2's ensureUserStateDir; 'conflicts': Task 3's applyPlan
   constructor(code: PlanError['code'], message: string);
 }
 export const PLAN_PATH = '.izzy-ds/plan.json';
@@ -326,6 +326,10 @@ export async function checkUserStateFile(file: string, platform?: NodeJS.Platfor
 export async function withUserStateLock<T>(dir: string, name: string, fn: () => Promise<T>): Promise<T>;
   // holds <dir>/<name>.lock (mkdir is atomic) around fn, retrying for up to 10 s; a lock older than 30 s (a crashed run) is
   // removed. recordPlan re-reads and writes its record inside it (round 9, M-4)
+export async function writeUserStateFile(name: string, text: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): Promise<void>;
+  // (added by Task 3) writes the record file `name` (a plain file name) into ensureUserStateDir(env) with writeFileSafe, then
+  // chmod 0600 once lstat finds a regular file there, so a record is never group-writable under umask 002 (Windows: no chmod).
+  // recordPlan and Task 3's pending record write through it
 
 // plan/consent.ts (round 8, R7-4): plan.json is repo content, so authorship and consent are recorded per user
 export async function recordPlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
@@ -740,8 +744,15 @@ export const PM_COMMANDS: Readonly<Record<PackageManager, PmCommands>>;
 // pnpm           ['pnpm','install'] ['pnpm','install','--frozen-lockfile'] ['pnpm','add','--save-dev','--save-exact']    '--dir'
 // yarn-classic   ['yarn','install'] ['yarn','install','--frozen-lockfile'] ['yarn','add','--dev','--exact']               '--cwd'
 // yarn-berry     ['yarn','install'] ['yarn','install','--immutable']       ['yarn','add','--dev','--exact']               '--cwd'
-export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageManager | null, packageDir: string): void;   // throws OwnershipError with rule 'run-allowlist'
+export function assertRunAllowed(argv: string[], compat: Compat, pm: PackageManager | null, packageDir: string, command?: LifecycleCommand): void;
+  // throws OwnershipError with rule 'run-allowlist'; `command` (default 'init') only names the lifecycle command in the error
+  // (finalizePlan and applyPlan pass theirs)
+export function runPathArgs(argv: readonly string[]): string[];   // an allowed command's repo-path arguments (swift's package dir,
+  // xcodebuild's project or workspace, tools fetch --root): applyPlan runs each through resolveInside before the command runs
 export function createRunner(pkgRoot?: string): CommandRunner;   // pkgRoot default: Plan 0's packageRoot()
+  // any program but izzy-ds is looked up on PATH outside the repo (relative entries and entries inside `cwd`, by spelling or
+  // real path, are skipped), and the child gets that filtered PATH, so repo content can't plant a binary (Windows looks in
+  // the working directory first)
 export const defaultRunner: CommandRunner;                        // createRunner()
 
 // plan/apply.ts
@@ -759,9 +770,10 @@ export class ApplyError extends Error {
   constructor(message: string, detail: { stepIndex: number | null; restored: string[]; ran: string[][] });
 }
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult>;
-export async function beginTransaction(root: string, plan: Plan): Promise<void>;   // exported for crash tests
+export async function beginTransaction(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;   // exported for crash tests
 export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void>;
-export async function rollbackPending(root: string): Promise<string[]>;             // the restored paths
+export async function rollbackPending(root: string, env?: NodeJS.ProcessEnv): Promise<string[]>;             // the restored paths
+  // env (default process.env): for the per-user pending record, as ApplyOptions.env
 ```
 
 - **The run allowlist.** Anything else is refused. Every element must match `^[A-Za-z0-9@._/:=,+-]+$`, so no argument can carry shell syntax, even where cross-spawn routes a Windows `.cmd` shim through `cmd.exe` with its own escaping.
@@ -839,6 +851,8 @@ export async function rollbackPending(root: string): Promise<string[]>;         
 - A `set-platform-config` for `web`, with `stubAdapter('web')` registered, merges into config.json and is journaled. Options `{ "x": 1 }`, which the stub's strict schema rejects, throw `ApplyError` naming `platforms.web.options`, and config.json is unchanged.
 - `defaultRunner` runs `['npx','--version']` with exit code 0. `createRunner(pkgRoot)` runs `['izzy-ds','build']` with exit code 0, where `pkgRoot` is a temp package root whose `dist/cli/index.js` is a test-input script that checks `process.argv` ends with `build` and exits 0. This test runs on the `windows-latest` CI leg too, where `npx` resolves to `npx.cmd`.
 - `applyCommand` with `fakeIO` prints the `next` lines and returns 0. It returns 2 for a stale plan, and 0 with `--rollback`.
+- A home `init` over a foreign `dist/registry.json` (a test input): the plan lists the conflict, and `applyPlan` throws `PlanError('conflicts')` before writing anything; nothing is written or rolled back, and no command runs. `applyCommand` on a plan with a conflict and a step that needs consent returns 2 without calling `confirm`.
+- With `process.umask(0o002)`, a full plan → apply cycle succeeds, and the plan record and the pending record are each 0600 (skipped on Windows).
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -851,6 +865,7 @@ Expected: FAIL.
    - `applyCommand` (and Task 16's confirmation) reads the plan, runs these checks, asks through `applyConfirmation(root, plan, …)` (the mark re-derived from the disk, not trusted from plan.json) and `ConfirmDeps`, and passes the digest it confirmed as `confirmedDigest`. Every planning command (Tasks 9, 12-16) calls `recordPlan(root, plan)` right after `writePlan`.
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
+   - A plan that lists conflicts is never partly applied: `applyPlan` refuses it before writing anything with `PlanError('conflicts', 'the plan lists <n> conflict(s); resolve them and plan again')`, and `applyCommand` refuses it with exit 2 without asking for consent. (Without this, a home `init` over a foreign `dist/registry.json` lists the conflict at plan time but fails mid-apply, once the config it creates makes the per-write check read the registry.)
    - If a journal entry has `id === plan.digest`, return `'already-applied'`.
    - If a pending transaction has a different id, throw `PlanError('pending')`.
 2. Re-run Task 2's `assertPlanAllowed(root, plan.command, plan.steps, journal)` (the same per-step walk `finalizePlan` uses, never a second one, so the two can't drift) and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
@@ -2144,7 +2159,8 @@ export interface ConfirmDeps {   // modelled on Task 17's TrustDeps
   isTTY: boolean;                                // default: process.stdin.isTTY && process.stdout.isTTY ("on a terminal")
   confirm(text: string): Promise<string>;        // prints text and returns the typed answer; default: a readline question
 }
-// applyCommand(io, args, deps?: { confirm?: ConfirmDeps; … }) and removeCommand(io, args, deps?) take it through their deps
+// applyCommand(opts, io, deps?: { confirm?: ConfirmDeps; … }) and removeCommand(opts, io, deps?) take it through their deps
+// (the Global Constraints' `<name>Command(opts, io, deps?)`; ConfirmDeps is exported from src/cli/commands/apply.ts, Task 3)
 ```
 
 - **Steps, in order** (spec §9.5):

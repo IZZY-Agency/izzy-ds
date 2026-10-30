@@ -5,9 +5,9 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { checkUserStateFile, ensureUserStateDir, planRecordPath, withUserStateLock } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, planRecordPath, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -51,7 +51,8 @@ async function recordedDigests(dir: string, realRoot: string, env: NodeJS.Proces
 /**
  * Records `plan.digest` as made by izzy-ds for `root` on this machine, in the repo's own record file in the per-user
  * folder (ensureUserStateDir: 0700, the user's own). The update holds withUserStateLock and writes through
- * writeFileSafe (a temp file and a rename), so concurrent planning runs lose no digest. Every planning run calls it
+ * writeUserStateFile (writeFileSafe's temp file and rename, then mode 0600 under any umask), so concurrent planning runs
+ * lose no digest. Every planning run calls it
  * right after `writePlan` (Tasks 9, 12-16); `env` is for tests (XDG_CONFIG_HOME).
  */
 export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
@@ -60,7 +61,7 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
   const name = path.basename(planRecordPath(realRoot, env));
   await withUserStateLock(dir, name, async () => {
     const kept = (await recordedDigests(dir, realRoot, env)).filter((d) => d !== plan.digest);
-    await writeFileSafe(dir, name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }));
+    await writeUserStateFile(name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }), env);
   });
 }
 

@@ -1,11 +1,13 @@
 // The per-user izzy-ds directory, outside every repo (spec §9.6). Task 17's trust file, Task 3's per-user record of
 // pending apply transactions and Task 2's plan record sit side by side in it, so repo content alone can never vouch for
 // any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir -p of the state folder's parent,
-// mkdir and chmod 0700 of the state folder, and mkdir / rmdir of a lock folder inside it (withUserStateLock).
+// mkdir and chmod 0700 of the state folder, mkdir / rmdir of a lock folder inside it (withUserStateLock), and chmod 0600
+// of a record file writeUserStateFile has just written inside the state folder.
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { writeFileSafe } from '../core/safe-fs.js';
 import { PlanError } from './plan/types.js';
 
 /**
@@ -56,6 +58,24 @@ export async function ensureUserStateDir(
   }
   if ((st.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
   return dir;
+}
+
+/**
+ * Writes the record file `name` (a plain file name) into the per-user folder (ensureUserStateDir(env)) through
+ * writeFileSafe, then makes it 0600. writeFileSafe creates a file with the umask's mode, 0664 under umask 002, which
+ * checkUserStateFile refuses as writable by the group, and keeps an existing file's mode. The chmod (this file's
+ * WRITE_ALLOWLIST waiver) touches only the file this call has just written, inside the state folder, and only once
+ * lstat finds a regular file there. On Windows the mode is skipped: POSIX modes don't apply, and the %APPDATA% ACL does.
+ * Every record writer uses it: Task 2's plan record, Task 3's pending record.
+ */
+export async function writeUserStateFile(name: string, text: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<void> {
+  if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) throw new Error(`${JSON.stringify(name)} is not a record file name`);
+  const dir = await ensureUserStateDir(env, platform);
+  await writeFileSafe(dir, name, text);
+  if (platform === 'win32') return;
+  const file = path.join(dir, name);
+  if (!(await lstat(file)).isFile()) throw new PlanError('user-dir', `${file} is not a regular file; delete it and re-run`);
+  await chmod(file, 0o600);
 }
 
 /**

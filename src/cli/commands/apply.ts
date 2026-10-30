@@ -66,7 +66,8 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       if (!(e instanceof PlanError && e.code === 'missing')) throw e; // applyPlan says what a missing plan means
     }
     let consented = opts.yes === true;
-    if (plan !== null) {
+    // a plan with conflicts is refused by applyPlan whatever the answer, so nobody is asked about it
+    if (plan !== null && plan.conflicts.length === 0) {
       const confirm = deps.confirm ?? terminalConfirm();
       const needed = await applyConfirmation(io.root, plan, { isTTY: confirm.isTTY, yes: consented }, io.env);
       if (needed.kind === 'refuse') {
