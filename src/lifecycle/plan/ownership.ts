@@ -2,18 +2,18 @@
 // the gate between a planner (or a hand-edited plan.json) and the user's files: finalizePlan and applyPlan (Task 3)
 // both check a plan's steps with assertPlanAllowed, so the two can never drift.
 import { Buffer } from 'node:buffer';
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
-import { prettyJson, readJsonSource, type JsonNode } from '../json.js';
+import { lenientJsonText, prettyJson, readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, inClassGlob, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
+import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigName, isAgentConfigPath, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { ApplyStep, LifecycleCommand, Reversal } from './types.js';
 
@@ -77,17 +77,136 @@ function isProtectedProjectPath(p: string): boolean {
   return f === 'package.json' || f.endsWith('/package.json') || f === 'gradle/libs.versions.toml' || f.endsWith('/gradle/libs.versions.toml');
 }
 
+/**
+ * Agent configuration as it sits on disk (round 5, F1): every agent configuration folder or file (by name, at any
+ * depth: `.claude`, `.codex`, `.cursor`, `.gemini`, `.agents`, `.mcp.json`) and every symlink inside one, each with the
+ * repo path its real path resolves to ('' for the root). A path that is one of those real paths, or lies under one, is
+ * that agent path whatever it is called: with `.claude -> tools/claude`, `tools/claude/settings.json` is the hook host.
+ */
+export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
+
+const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
+
+/**
+ * Reads AgentLinks for `root`. `.git` and `node_modules` aren't searched, and symlinked folders outside agent
+ * configuration aren't followed (their targets inside the repo are searched where they are). A link that leaves the
+ * repo, dangles or loops names nothing a step can reach, and a folder the user can't read is one no agent of theirs
+ * reads, so both are skipped. finalizePlan and assertPlanAllowed read it once per call.
+ */
+export async function readAgentLinks(root: string): Promise<AgentLinks> {
+  const realRoot = await realpath(root);
+  const links: { path: string; real: string }[] = [];
+  const inRepo = (abs: string): string | null => {
+    const rel = path.relative(realRoot, abs);
+    if (rel === '') return '';
+    return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : rel.split(path.sep).join('/');
+  };
+  const list = async (dir: string) => {
+    try {
+      return await readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(codeOf(e))) return [];
+      throw e;
+    }
+  };
+  const resolved = async (abs: string): Promise<{ abs: string; rel: string } | null> => {
+    try {
+      const real = await realpath(abs);
+      const rel = inRepo(real);
+      return rel === null ? null : { abs: real, rel };
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(codeOf(e))) return null;
+      throw e;
+    }
+  };
+  const isDir = async (abs: string) => {
+    try {
+      return (await stat(abs)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const skipped = (name: string) => ['.git', 'node_modules'].includes(fold(name));
+  // Inside an agent folder: every symlink, and linked folders followed (each real folder once per agent folder).
+  async function agentFolder(alias: string, dir: string, seen: Set<string>): Promise<void> {
+    if (seen.has(dir)) return;
+    seen.add(dir);
+    for (const entry of await list(dir)) {
+      if (skipped(entry.name)) continue;
+      const p = `${alias}/${entry.name}`;
+      const abs = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await resolved(abs);
+        if (target === null) continue;
+        links.push({ path: p, real: target.rel });
+        if (await isDir(target.abs)) await agentFolder(p, target.abs, seen);
+      } else if (entry.isDirectory()) {
+        await agentFolder(p, abs, seen);
+      }
+    }
+  }
+  async function search(rel: string, dir: string): Promise<void> {
+    for (const entry of await list(dir)) {
+      if (skipped(entry.name)) continue;
+      const p = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      const abs = path.join(dir, entry.name);
+      if (isAgentConfigName(entry.name)) {
+        const target = entry.isSymbolicLink() ? await resolved(abs) : { abs, rel: p };
+        if (target === null) continue;
+        links.push({ path: p, real: target.rel });
+        if (await isDir(target.abs)) await agentFolder(p, target.abs, new Set());
+      } else if (entry.isDirectory()) {
+        await search(p, abs);
+      }
+    }
+  }
+  await search('', realRoot);
+  return links;
+}
+
+// The paths `p` also is through AgentLinks: a link's path plus what follows its real path in `p` (folded segments).
+// One that differs from `p` only by fold is `p` as the disk spells it (`.Claude` for `.claude`), the same file (as B1
+// rules for the real-path check), so it isn't another name: its exact case would only miss the kit's skill folders.
+function linkedPaths(p: string, links: AgentLinks): string[] {
+  const segments = p.split('/');
+  const out: string[] = [];
+  for (const link of links) {
+    const real = link.real === '' ? [] : link.real.split('/');
+    if (real.length > segments.length || !real.every((s, i) => fold(s) === fold(segments[i]!))) continue;
+    const linked = [link.path, ...segments.slice(real.length)].join('/');
+    if (fold(linked) !== fold(p)) out.push(linked);
+  }
+  return out;
+}
+
+/** The agent configuration paths among `paths` and what they are through AgentLinks. */
+function agentNames(paths: readonly string[], links: AgentLinks): string[] {
+  const names = new Set<string>();
+  for (const p of paths) for (const n of [p, ...linkedPaths(p, links)]) if (isAgentConfigPath(n)) names.add(n);
+  return [...names];
+}
+
+// What checkStep needs beyond the Ownership interface: the AgentLinks and the manifest it was built with.
+interface OwnershipContext {
+  links: AgentLinks;
+  manifest: KitManifest;
+}
+const CONTEXT = new WeakMap<Ownership, OwnershipContext>();
+const NO_CONTEXT: OwnershipContext = { links: [], manifest: { version: 1, kit: '', files: {}, blocks: {} } };
+
 // Classes in order: state, the role's root files, generated, the fixed kit list, the manifest's kit files, project.
 // Letter case is ignored only where a match tightens (state, build-only, the role files, generated); the kit class
 // grants update and remove their writes, so it needs an exact-case match. Neither the kit list nor a manifest entry
-// overrides the generated class, and a manifest entry never claims a protected project file.
-function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[]): Ownership {
+// overrides the generated class, and a manifest entry never claims a protected project file, nor agent configuration
+// (by name or through a link) outside the kit's own skill folders.
+function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[], links: AgentLinks): Ownership {
   const role = config?.role ?? 'both';
   const roleFiles = new Set((role === 'consumer' ? CONSUMER_ROOT_COPIES : BUILD_ONLY).map(fold));
   const roleClass: PathClass = role === 'consumer' ? 'generated' : 'build-only';
   const generatedFiles = new Set(registryPaths.map(fold));
   const generatedGlobs = [...GENERATED, ...Object.values(config?.platforms ?? {}).flatMap((pc) => pc?.generated ?? [])];
-  return {
+  const agentConfig = (p: string) => agentNames([p], links).some((n) => !inKitSkillDir(n));
+  const own: Ownership = {
     role,
     packageDir: config?.packageDir ?? '.',
     classify(p: string, manifestKey: string = p): PathClass {
@@ -96,10 +215,20 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
       if (roleFiles.has(fold(p))) return roleClass;
       if (generatedFiles.has(fold(p)) || generatedGlobs.some((g) => inClassGlob(p, g, true))) return 'generated';
       if (KIT.some((g) => inClassGlob(p, g, false))) return 'kit';
-      if (Object.hasOwn(manifest.files, manifestKey) && !isProtectedProjectPath(p) && !isProtectedProjectPath(manifestKey)) return 'kit';
+      if (
+        Object.hasOwn(manifest.files, manifestKey) &&
+        !isProtectedProjectPath(p) &&
+        !isProtectedProjectPath(manifestKey) &&
+        !agentConfig(p) &&
+        !agentConfig(manifestKey)
+      ) {
+        return 'kit';
+      }
       return 'project';
     },
   };
+  CONTEXT.set(own, { links, manifest });
+  return own;
 }
 
 const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
@@ -145,15 +274,15 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
  * The ownership of `root`'s paths, from its config, `.izzy-ds/manifest.json` and, for a home or both config only,
  * `dist/registry.json` (a foreign one in a new project is never read). `configText` is the virtual config when a plan
  * creates or changes it ('' when the plan removes it); otherwise the config on disk is read. With no config at all
- * the role is `both`. A config that doesn't parse throws ConfigError, and a broken registry in a repo whose config on
- * disk is home or both throws RegistryError.
+ * the role is `both`. `agentLinks` is readAgentLinks(root), read here when not given. A config that doesn't parse
+ * throws ConfigError, and a broken registry in a repo whose config on disk is home or both throws RegistryError.
  */
-export async function loadOwnership(root: string, configText?: string): Promise<Ownership> {
+export async function loadOwnership(root: string, configText?: string, agentLinks?: AgentLinks): Promise<Ownership> {
   const disk = await configTextOnDisk(root);
   const text = configText === undefined ? disk : configText;
   const config = text === null || text === '' ? null : parseConfig(text);
   const registry = config !== null && config.role !== 'consumer' ? await registryGenerated(root, isHomeConfig(disk)) : [];
-  return makeOwnership(config, await loadManifest(root), registry);
+  return makeOwnership(config, await loadManifest(root), registry, agentLinks ?? (await readAgentLinks(root)));
 }
 
 // The config text a step leaves, given the text before it (null = no config).
@@ -255,9 +384,11 @@ function textAfter(step: ApplyStep): string | null | undefined {
  * assertAllowed for each step in order, each classified with the config the steps before it leave (the disk's config
  * first), for its spelled path and for its real path through any symlinked directory. A `remove` delete of a hook
  * host is also checked against the content it deletes: the disk's, or what an earlier step of the plan leaves there.
+ * Agent configuration is matched by real path too (readAgentLinks, read once here unless `agentLinks` is given).
  * finalizePlan checks its kept steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
  */
-export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal): Promise<void> {
+export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal, agentLinks?: AgentLinks): Promise<void> {
+  const links = agentLinks ?? (await readAgentLinks(root));
   let config = await configTextOnDisk(root);
   let own: Ownership | null = null;
   let ownConfig: string | null = null;
@@ -266,14 +397,14 @@ export async function assertPlanAllowed(root: string, command: LifecycleCommand,
   const planned = new Map<string, string | null | undefined>();
   for (const step of steps) {
     if (own === null || config !== ownConfig) {
-      own = await loadOwnership(root, config ?? '');
+      own = await loadOwnership(root, config ?? '', links);
       ownConfig = config;
     }
     const spelled = step.kind === 'run' ? null : step.kind === 'set-platform-config' ? CONFIG_PATH : step.path;
     // a path that isn't a project-edit path is refused by the spelled check before anything is resolved
     const real = spelled !== null && isProjectEditPath(spelled) ? await realRepoPath(root, spelled) : null;
     let current: string | undefined;
-    if (command === 'remove' && step.kind === 'delete' && real !== null && (isHookHost(step.path) || isHookHost(real))) {
+    if (command === 'remove' && step.kind === 'delete' && real !== null && agentNames([step.path, real], links).some(isHookHost)) {
       const key = fold(real);
       const earlier = planned.get(key);
       current = !planned.has(key) ? await textWithDigest(root, step.path, step.digest) : typeof earlier === 'string' && sha256(earlier) === step.digest ? earlier : undefined;
@@ -349,43 +480,105 @@ function parseJson(text: string): { value: unknown } | null {
   }
 }
 
-// JSON in the original text's layout: its indent (none for a one-line file), line endings and final newline.
-function renderLike(value: unknown, original: string): string {
-  const indent = /^([ \t]+)\S/m.exec(original)?.[1] ?? (original.trimEnd().includes('\n') ? '  ' : '');
-  const eol = original.includes('\r\n') ? '\r\n' : '\n';
-  const out = JSON.stringify(value, null, indent).replace(/\n/g, eol);
-  return /\n$/.test(original) ? out + eol : out;
+// A cut out of a JSON text: the `index`th member or element of `container`.
+interface Cut {
+  container: JsonSpan;
+  index: number;
+}
+
+// `text` without that member or element and the comma and whitespace between it and its neighbour; every other byte is
+// kept. A child before others takes the gap up to the next one with it, the last of several the gap back to the one
+// before, and the only one the space inside the brackets (so `{ "a": 1 }` becomes `{}`).
+function cutChild(text: string, { container, index }: Cut): string {
+  const kids =
+    container.kind === 'object'
+      ? container.members.map((m) => ({ start: m.start, end: m.value.end }))
+      : container.kind === 'array'
+        ? container.items.map((v) => ({ start: v.start, end: v.end }))
+        : [];
+  if (kids.length === 1) return text.slice(0, container.start + 1) + text.slice(container.end - 1);
+  if (index < kids.length - 1) return text.slice(0, kids[index]!.start) + text.slice(kids[index + 1]!.start);
+  return text.slice(0, kids[index - 1]!.end) + text.slice(kids[index]!.end);
+}
+
+const valueAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice(span.start, span.end)) as unknown;
+
+// The next cut json-hook-strip makes in `doc` (the text's spans), or null when no izzy-ds hook entry is left. The same
+// choices stripIzzyHooks makes on the parsed value: a bare izzy-ds handler in an event list, a matcher group whose
+// handlers are all izzy-ds's, or one izzy-ds handler among others; a group that empties its event list takes the
+// event with it, and the last event takes `hooks`.
+function nextHookCut(text: string, doc: JsonSpan): Cut | null {
+  if (doc.kind !== 'object') return null;
+  const at = doc.members.findIndex((m) => m.key === 'hooks');
+  const hooks = at === -1 ? undefined : doc.members[at]!.value;
+  if (hooks?.kind !== 'object') return null;
+  for (const [e, event] of hooks.members.entries()) {
+    const groups = event.value;
+    if (groups.kind !== 'array') continue;
+    for (const [g, group] of groups.items.entries()) {
+      let cut: Cut | null = null;
+      if (isIzzyHookEntry(valueAt(text, group))) cut = { container: groups, index: g };
+      else if (group.kind === 'object') {
+        const handlers = group.members.find((m) => m.key === 'hooks')?.value;
+        if (handlers?.kind === 'array') {
+          const izzy = handlers.items.map((h) => isIzzyHookEntry(valueAt(text, h)));
+          if (izzy.length > 0 && izzy.every(Boolean)) cut = { container: groups, index: g };
+          else if (izzy.some(Boolean)) cut = { container: handlers, index: izzy.indexOf(true) };
+        }
+      }
+      if (cut === null) continue;
+      if (cut.container === groups && groups.items.length === 1) cut = hooks.members.length === 1 ? { container: doc, index: at } : { container: hooks, index: e };
+      return cut;
+    }
+  }
+  return null;
 }
 
 /**
  * `text` with a journal edit's reversal applied, or null when it no longer applies (Tasks 2 and 16):
  * - `json-unset` removes the key at `pointer` while it still deep-equals `value`;
- * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches. Its marker must be IZZY_HOOK_MARKER.
- * The result keeps the file's indent, line endings and final newline, and is always a strict subtraction of `text`:
- * a file with a duplicate key, or one the re-rendering would change (a number spelled `1.0`, an integer-like key
- * before others), gives null.
+ * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches, with the groups, event lists and `hooks`
+ *   object that leaves empty. Its marker must be IZZY_HOOK_MARKER.
+ * Both are surgical text edits: only the removed member or element goes, with the comma and whitespace that separate it,
+ * and every other byte stays (indent, line endings, number spellings, member order). The result must read as the
+ * document the reversal means and be a strict subtraction of `text`. A text that isn't JSON as written, has a
+ * duplicate key or nests too deep gives null.
  */
 export function applyReversal(text: string, r: Reversal): string | null {
-  if (!readJsonSource(text).ok) return null; // not JSON, a duplicate key, or nested too deep
-  const parsed = { value: JSON.parse(text) as unknown };
+  const read = readJsonSpans(text);
+  if (!read.ok) return null; // not JSON, a duplicate key, or nested too deep
+  const doc = JSON.parse(text) as unknown;
+  let out = text;
+  let expected: unknown;
   if (r.kind === 'json-hook-strip') {
     if (r.marker !== IZZY_HOOK_MARKER) return null;
-    const { value, changed } = stripIzzyHooks(parsed.value);
+    const { value, changed } = stripIzzyHooks(doc);
     if (!changed) return text;
-    const out = renderLike(value, text);
-    return isStrictSubtraction(out, text) ? out : null;
+    expected = value;
+    // one cut at a time, each on a fresh read of the text: every cut removes at least one izzy-ds entry
+    for (let cut = nextHookCut(out, read.tree); cut !== null; ) {
+      out = cutChild(out, cut);
+      const again = readJsonSpans(out);
+      if (!again.ok) return null;
+      cut = nextHookCut(out, again.tree);
+    }
+  } else {
+    if (r.pointer.length === 0) return null;
+    let parent: unknown = doc;
+    let node: JsonSpan | undefined = read.tree;
+    for (const seg of r.pointer.slice(0, -1)) {
+      if (!isObject(parent) || !Object.hasOwn(parent, seg) || node?.kind !== 'object') return null;
+      parent = parent[seg];
+      node = node.members.find((m) => m.key === seg)?.value;
+    }
+    const last = r.pointer[r.pointer.length - 1]!;
+    if (!isObject(parent) || !Object.hasOwn(parent, last) || node?.kind !== 'object' || prettyJson(parent[last]) !== prettyJson(r.value)) return null;
+    delete parent[last];
+    expected = doc;
+    out = cutChild(text, { container: node, index: node.members.findIndex((m) => m.key === last) });
   }
-  if (r.pointer.length === 0) return null;
-  let parent: unknown = parsed.value;
-  for (const seg of r.pointer.slice(0, -1)) {
-    if (!isObject(parent) || !Object.hasOwn(parent, seg)) return null;
-    parent = parent[seg];
-  }
-  const last = r.pointer[r.pointer.length - 1]!;
-  if (!isObject(parent) || !Object.hasOwn(parent, last) || prettyJson(parent[last]) !== prettyJson(r.value)) return null;
-  delete parent[last];
-  const out = renderLike(parsed.value, text);
-  return isStrictSubtraction(out, text) ? out : null;
+  const result = parseJson(out);
+  return result !== null && prettyJson(result.value) === prettyJson(expected) && isStrictSubtraction(out, text) ? out : null;
 }
 
 // '' is an absent file, the same as an empty object.
@@ -452,29 +645,32 @@ function sourceSubset(a: JsonNode, b: JsonNode): boolean {
   }
 }
 
+// True when a lenient reader takes `text` as JSON: after dropping a leading BOM, and comments and trailing commas
+// outside strings (lenientJsonText). Valid JSON always is.
+function readsAsJson(text: string): boolean {
+  return parseJson(lenientJsonText(text)) !== null;
+}
+
 /**
- * True when going from `after` back to `before` only removes content. When both are JSON, every member of `before`
- * is in `after` as written there: in the same order at every depth, with each number spelled the same. When neither
- * is, every line of `before` is in `after`, in order. Only one side JSON (whatever the file's name), a duplicate key
- * on either side, or nesting too deep is never one. An empty `before` (the file was absent) always is. A reversal
- * never adds content (Task 16 plans only these).
+ * True when going from `after` back to `before` only removes content. When both are JSON as written, every member of
+ * `before` is in `after` as written there: in the same order at every depth, with each number spelled the same. When
+ * neither reads as JSON even to a lenient reader (a leading BOM, comments and trailing commas dropped: npm, TypeScript,
+ * VS Code and the Gemini CLI read files so), every line of `before` is in `after`, in order. A side only a lenient
+ * reader takes as JSON, only one side JSON (whatever the file's name), a duplicate key on either side, or nesting too
+ * deep is never one: deleting lines there can move JSON members. An empty `before` (the file was absent) always is. A
+ * reversal never adds content (Task 16 plans only these).
  */
 export function isStrictSubtraction(before: string, after: string): boolean {
   if (before === '') return true;
   const a = readJsonSource(before);
   const b = readJsonSource(after);
-  const isText = (r: ReturnType<typeof readJsonSource>) => !r.ok && r.reason === 'not-json';
-  if (isText(a) && isText(b)) return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
-  if (!a.ok || !b.ok) return false;
-  return sourceSubset(a.tree, b.tree);
+  if (a.ok && b.ok) return sourceSubset(a.tree, b.tree);
+  if (readsAsJson(before) || readsAsJson(after)) return false;
+  return isSubsequence(before.split('\n'), after.split('\n'), (x, y) => x === y);
 }
 
 const HOOK_STRIP: Reversal = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER };
-// Agent config files izzy-ds never writes: impeccable's installer writes the first two (Task 4's table), nothing
-// writes the MCP files. `remove` never edits them.
-const UNOWNED_AGENT_CONFIGS: readonly string[] = ['.claude/settings.local.json', '.cursor/hooks.json', '.mcp.json', '.cursor/mcp.json'];
 const HOOK_HOST_NAMES = new Set(HOOK_HOSTS.map(fold));
-const UNOWNED_NAMES = new Set(UNOWNED_AGENT_CONFIGS.map(fold));
 // Letter case is ignored: on a folding volume `.Claude/Settings.json` is the hook host, and these checks only refuse.
 const isHookHost = (p: string): boolean => HOOK_HOST_NAMES.has(fold(p));
 
@@ -561,19 +757,50 @@ export function assertAllowed(command: LifecycleCommand, step: ApplyStep, own: O
 }
 
 const STRIP_ONLY = "remove changes a hook host only by stripping izzy-ds's own hook entries (json-hook-strip)";
+const KIT_SKILL_ONLY = "remove changes izzy-ds's own skill folders only by deleting the kit files the manifest lists";
+const AGENT_CONFIG_NEVER =
+  "remove never edits agent configuration (.claude, .codex, .cursor, .gemini, .agents, .mcp.json, at any depth) beyond izzy-ds's own hook entries and skill files: removing a line there can switch a hook on";
 
-// [rule, why] when `remove` may not make this step on an agent config file, else null. On a HOOK_HOSTS file (by
-// spelled or real path) remove may only strip izzy-ds's own hook entries (an integrate, checked after the journal
-// rule), or delete the file when a journal entry lists it as created and the strip leaves nothing; the other agent
-// config files it never edits. Anything else could switch a hook on: dropping `disableAllHooks`, a matcher or
-// `permissions.deny` only deletes content, yet makes a hook run.
-function agentConfigRefusal(step: Exclude<ApplyStep, { kind: 'run' | 'set-platform-config' }>, journal: Journal, spelled: string, current: string | undefined): [string, string] | null {
-  const paths = [step.path, spelled];
-  if (paths.some((p) => UNOWNED_NAMES.has(fold(p)))) return ['remove-hook-host', `remove never edits ${UNOWNED_AGENT_CONFIGS.join(', ')}: izzy-ds doesn't write them`];
-  if (!paths.some(isHookHost) || step.kind === 'integrate') return null;
-  if (step.kind !== 'delete') return ['remove-hook-host', STRIP_ONLY];
-  if (!journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return ['remove-hook-host', 'remove deletes a hook host only when a journal entry lists it as created'];
-  if (current === undefined || !stripLeavesNothing(current)) return ['remove-hook-host', "remove deletes a hook host only when stripping izzy-ds's hook entries from its content leaves nothing"];
+// True when `after` is the json-hook-strip of `before`: that text, or the same document as written (members in the same
+// order, numbers spelled the same) in another layout, such as the exact inverse of the kit's own edit.
+function isHookStripResult(before: string, after: string): boolean {
+  const stripped = applyReversal(before, HOOK_STRIP);
+  if (stripped === null) return false;
+  if (stripped === after) return true;
+  const a = readJsonSource(after);
+  const b = readJsonSource(stripped);
+  return a.ok && b.ok && sameJsonNode(a.tree, b.tree);
+}
+
+// [rule, why] when `remove` may not make this step on agent configuration, else null (rule `remove-hook-host`). The
+// step's agent names are its paths, spelled and real, that are agent configuration by name (isAgentConfigPath) or
+// through AgentLinks, and every one must permit the step:
+// - in the kit's own skill folders (KIT_SKILL_DIRS), only a delete of a kit file the manifest lists;
+// - on a HOOK_HOSTS file (letter case ignored), only the json-hook-strip result (an integrate, checked after the
+//   journal rule), or a delete of a file a journal entry lists as created whose content strips to nothing;
+// - anywhere else, nothing: dropping `disableAllHooks`, a matcher, `permissions.deny` or a line before an agent's
+//   frontmatter only deletes content, yet makes a hook run.
+// A create is left to the table, which refuses every remove create.
+function agentConfigRefusal(
+  step: Exclude<ApplyStep, { kind: 'run' | 'set-platform-config' }>,
+  cls: PathClass,
+  ctx: OwnershipContext,
+  journal: Journal,
+  spelled: string,
+  current: string | undefined,
+): [string, string] | null {
+  if (step.kind === 'create') return null;
+  for (const name of agentNames([step.path, spelled], ctx.links)) {
+    if (inKitSkillDir(name)) {
+      if (step.kind === 'delete' && cls === 'kit' && Object.hasOwn(ctx.manifest.files, spelled)) continue;
+      return ['remove-hook-host', KIT_SKILL_ONLY];
+    }
+    if (!isHookHost(name)) return ['remove-hook-host', AGENT_CONFIG_NEVER];
+    if (step.kind === 'integrate') continue;
+    if (step.kind !== 'delete') return ['remove-hook-host', STRIP_ONLY];
+    if (!journal.entries.some((e) => e.created.some((c) => c.path === spelled))) return ['remove-hook-host', 'remove deletes a hook host only when a journal entry lists it as created'];
+    if (current === undefined || !stripLeavesNothing(current)) return ['remove-hook-host', "remove deletes a hook host only when stripping izzy-ds's hook entries from its content leaves nothing"];
+  }
   return null;
 }
 
@@ -605,8 +832,9 @@ function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, j
   const cls = own.classify(step.path, spelled);
   if (cls === 'state') refuse(command, step, 'state', 'izzy-ds state files are never plan steps');
   if (cls === 'build-only') refuse(command, step, 'build-only', 'only izzy-ds build writes this file');
+  const ctx = CONTEXT.get(own) ?? NO_CONTEXT;
   if (command === 'remove') {
-    const refusal = agentConfigRefusal(step, journal, spelled, current);
+    const refusal = agentConfigRefusal(step, cls, ctx, journal, spelled, current);
     if (refusal) refuse(command, step, refusal[0], refusal[1]);
   }
   // sync's generated files: the mirror under .izzy-ds/home/ and a consumer's root copies
@@ -627,7 +855,7 @@ function checkStep(command: LifecycleCommand, step: ApplyStep, own: Ownership, j
       const refusal = integrateRefusal(command, step, own, journal, spelled);
       if (refusal) refuse(command, step, refusal[0], refusal[1]);
       // a hook host's one remove edit, once the journal rule allows it: the json-hook-strip result
-      if (command === 'remove' && (isHookHost(step.path) || isHookHost(spelled)) && applyReversal(step.before, HOOK_STRIP) !== step.after) {
+      if (command === 'remove' && agentNames([step.path, spelled], ctx.links).some(isHookHost) && !isHookStripResult(step.before, step.after)) {
         refuse(command, step, 'remove-hook-host', STRIP_ONLY);
       }
       return;

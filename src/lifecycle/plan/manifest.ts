@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
-import { DIGEST_PATTERN, MANIFEST_PATH, directoryInTheWay, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, MANIFEST_PATH, directoryInTheWay, fileInTheWay, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { PlanError } from './types.js';
 
 export { MANIFEST_PATH } from './paths.js';
@@ -61,6 +61,8 @@ export async function loadManifest(root: string): Promise<KitManifest> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, kit: '', files: {}, blocks: {} };
     if ((e as NodeJS.ErrnoException).code === 'EISDIR') throw directoryInTheWay(MANIFEST_PATH);
+    // a file at .izzy-ds, where the folder should be
+    if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
     throw e;
   }
   let json: unknown;

@@ -58,7 +58,21 @@ export type JsonNode =
   | { kind: 'string'; value: string }
   | { kind: 'literal'; value: boolean | null };
 
-// Deeper than any settings or package file; a deeper one is refused rather than walked.
+/**
+ * A JsonNode with where it sits in the text: `start` is its first character and `end` the one after its last (an
+ * object or array from its bracket to the one closing it); a member starts at its key's opening quote. Surgical edits
+ * (applyReversal) cut the text at these offsets and keep every other byte.
+ */
+export type JsonSpan = { start: number; end: number } & (
+  | { kind: 'object'; members: { key: string; start: number; value: JsonSpan }[] }
+  | { kind: 'array'; items: JsonSpan[] }
+  | { kind: 'number'; lexeme: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'literal'; value: boolean | null }
+);
+
+// Deeper than any settings or package file; a deeper one is refused rather than walked. Every value counts as a
+// level, the top one included, so 256 is the most a text may nest.
 const MAX_JSON_DEPTH = 256;
 
 class UnreadableJson extends Error {
@@ -67,12 +81,14 @@ class UnreadableJson extends Error {
   }
 }
 
+type JsonRead<T> = { ok: true; tree: T } | { ok: false; reason: 'not-json' | 'duplicate-key' | 'too-deep' };
+
 /**
- * `text` read as written. `not-json` when JSON.parse refuses it; `duplicate-key` when an object repeats a key
- * (JSON.parse keeps the last copy, other parsers the first, so two readers can see different documents);
- * `too-deep` past MAX_JSON_DEPTH levels.
+ * `text` read as written, with each value's place in it. `not-json` when JSON.parse refuses it; `duplicate-key` when
+ * an object repeats a key (JSON.parse keeps the last copy, other parsers the first, so two readers can see different
+ * documents); `too-deep` past MAX_JSON_DEPTH levels.
  */
-export function readJsonSource(text: string): { ok: true; tree: JsonNode } | { ok: false; reason: 'not-json' | 'duplicate-key' | 'too-deep' } {
+export function readJsonSpans(text: string): JsonRead<JsonSpan> {
   try {
     JSON.parse(text);
   } catch {
@@ -89,54 +105,58 @@ export function readJsonSource(text: string): { ok: true; tree: JsonNode } | { o
     i++;
     return JSON.parse(text.slice(start, i)) as string;
   };
-  const value = (depth: number): JsonNode => {
-    if (depth > MAX_JSON_DEPTH) throw new UnreadableJson('too-deep');
+  const value = (depth: number): JsonSpan => {
+    if (depth >= MAX_JSON_DEPTH) throw new UnreadableJson('too-deep');
     space();
+    const start = i;
     const c = text[i];
     if (c === '{') {
       i++;
       space();
-      const members: [string, JsonNode][] = [];
+      const members: { key: string; start: number; value: JsonSpan }[] = [];
       const seen = new Set<string>();
       if (text[i] === '}') {
         i++;
-        return { kind: 'object', members };
+        return { kind: 'object', start, end: i, members };
       }
       for (;;) {
         space();
+        const keyStart = i;
         const key = string();
         if (seen.has(key)) throw new UnreadableJson('duplicate-key');
         seen.add(key);
         space();
         i++; // ':'
-        members.push([key, value(depth + 1)]);
+        members.push({ key, start: keyStart, value: value(depth + 1) });
         space();
-        if (text[i++] === '}') return { kind: 'object', members }; // else ','
+        if (text[i++] === '}') return { kind: 'object', start, end: i, members }; // else ','
       }
     }
     if (c === '[') {
       i++;
       space();
-      const items: JsonNode[] = [];
+      const items: JsonSpan[] = [];
       if (text[i] === ']') {
         i++;
-        return { kind: 'array', items };
+        return { kind: 'array', start, end: i, items };
       }
       for (;;) {
         items.push(value(depth + 1));
         space();
-        if (text[i++] === ']') return { kind: 'array', items }; // else ','
+        if (text[i++] === ']') return { kind: 'array', start, end: i, items }; // else ','
       }
     }
-    if (c === '"') return { kind: 'string', value: string() };
+    if (c === '"') {
+      const decoded = string();
+      return { kind: 'string', start, end: i, value: decoded };
+    }
     if (c === 't' || c === 'f' || c === 'n') {
       const word = c === 't' ? 'true' : c === 'f' ? 'false' : 'null';
       i += word.length;
-      return { kind: 'literal', value: word === 'null' ? null : word === 'true' };
+      return { kind: 'literal', start, end: i, value: word === 'null' ? null : word === 'true' };
     }
-    const start = i;
     while (i < text.length && '-+.eE0123456789'.includes(text[i]!)) i++;
-    return { kind: 'number', lexeme: text.slice(start, i) };
+    return { kind: 'number', start, end: i, lexeme: text.slice(start, i) };
   };
   try {
     return { ok: true, tree: value(0) };
@@ -144,4 +164,101 @@ export function readJsonSource(text: string): { ok: true; tree: JsonNode } | { o
     if (e instanceof UnreadableJson) return { ok: false, reason: e.reason };
     throw e;
   }
+}
+
+function toNode(s: JsonSpan): JsonNode {
+  switch (s.kind) {
+    case 'object':
+      return { kind: 'object', members: s.members.map((m): [string, JsonNode] => [m.key, toNode(m.value)]) };
+    case 'array':
+      return { kind: 'array', items: s.items.map(toNode) };
+    case 'number':
+      return { kind: 'number', lexeme: s.lexeme };
+    case 'string':
+      return { kind: 'string', value: s.value };
+    case 'literal':
+      return { kind: 'literal', value: s.value };
+  }
+}
+
+/**
+ * `text` read as written. `not-json` when JSON.parse refuses it; `duplicate-key` when an object repeats a key
+ * (JSON.parse keeps the last copy, other parsers the first, so two readers can see different documents);
+ * `too-deep` past MAX_JSON_DEPTH levels.
+ */
+export function readJsonSource(text: string): JsonRead<JsonNode> {
+  const read = readJsonSpans(text);
+  return read.ok ? { ok: true, tree: toNode(read.tree) } : read;
+}
+
+/** True when `a` and `b` are the same document as written: members in the same order, numbers spelled the same. */
+export function sameJsonNode(a: JsonNode, b: JsonNode): boolean {
+  switch (a.kind) {
+    case 'object':
+      return (
+        b.kind === 'object' &&
+        a.members.length === b.members.length &&
+        a.members.every(([key, v], i) => key === b.members[i]![0] && sameJsonNode(v, b.members[i]![1]))
+      );
+    case 'array':
+      return b.kind === 'array' && a.items.length === b.items.length && a.items.every((v, i) => sameJsonNode(v, b.items[i]!));
+    case 'number':
+      return b.kind === 'number' && a.lexeme === b.lexeme;
+    case 'string':
+      return b.kind === 'string' && a.value === b.value;
+    case 'literal':
+      return b.kind === 'literal' && a.value === b.value;
+  }
+}
+
+/**
+ * `text` as a lenient JSON reader takes it (npm strips a BOM; JSONC readers such as TypeScript's, VS Code's and the
+ * Gemini CLI's drop comments and trailing commas): without a leading U+FEFF, and without comments and trailing commas
+ * outside strings. Used only to ask whether a reader would see JSON; never written.
+ */
+export function lenientJsonText(text: string): string {
+  const s = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  // comments out, strings kept as they are
+  let bare = '';
+  for (let i = 0; i < s.length; ) {
+    const c = s[i]!;
+    if (c === '"') {
+      let j = i + 1;
+      while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
+      bare += s.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === '/' && s[i + 1] === '/') {
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++;
+    } else if (c === '/' && s[i + 1] === '*') {
+      const close = s.indexOf('*/', i + 2);
+      i = close === -1 ? s.length : close + 2;
+      bare += ' ';
+    } else {
+      bare += c;
+      i++;
+    }
+  }
+  // then a ',' with only whitespace before the closing '}' or ']'
+  let out = '';
+  for (let i = 0; i < bare.length; ) {
+    const c = bare[i]!;
+    if (c === '"') {
+      let j = i + 1;
+      while (j < bare.length && bare[j] !== '"') j += bare[j] === '\\' ? 2 : 1;
+      out += bare.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < bare.length && ' \t\n\r'.includes(bare[j]!)) j++;
+      if (bare[j] === '}' || bare[j] === ']') {
+        i++;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return out;
 }

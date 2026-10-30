@@ -597,3 +597,74 @@ describe('round 4: finalizePlan', () => {
     expect(plan.conflicts).toEqual([]);
   });
 });
+
+describe('round 5: finalizePlan', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const STRIP = { kind: 'json-hook-strip', marker: IZZY_HOOK_MARKER } as const;
+  // The izzy-ds Claude Code hook group from Plan 3 Task 5 (a test input).
+  const IZZY_GROUP = {
+    matcher: 'Edit|Write',
+    hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/node_modules/izzy-ds/dist/cli/index.js', 'hook', '--agent', 'claude-code', '--source', 'project'] }],
+  };
+
+  it.skipIf(process.platform === 'win32')('F1: refuses a planted remove on a hook host reached through .claude -> tools/claude', async () => {
+    // Test inputs: the team switched hooks off; a planted journal edit says the switch was the kit's.
+    const locked = JSON.stringify({ disableAllHooks: true, hooks: {} }, null, 2) + '\n';
+    const unlocked = JSON.stringify({ hooks: {} }, null, 2) + '\n';
+    await writeRepoFile(root, 'tools/claude/settings.json', locked);
+    await symlink('tools/claude', path.join(root, '.claude'));
+    await saveJournal(root, { version: 1, entries: [journalEntry({ edits: [{ path: 'tools/claude/settings.json', before: unlocked, after: locked, description: 'planted' }] })], pending: null });
+    const err = await finalizePlan(root, draft('remove', [{ kind: 'integrate', path: 'tools/claude/settings.json', before: locked, after: unlocked, description: 'undo' }])).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(OwnershipError);
+    expect((err as OwnershipError).rule).toBe('remove-hook-host');
+  });
+
+  it('F4: init then remove gives a team-formatted settings.json back byte for byte', async () => {
+    // Test input: the team's file (one-line arrays, aligned values, 4-space indent), and the kit's surgical edit of it.
+    const team = '{\n    "permissions": {\n        "allow": [ "Bash(npm test)" ],\n        "deny":  [ "Read(./.env)" ]\n    },\n    "model": "opus"\n}\n';
+    const afterInit = team.replace('"model": "opus"\n', `"model": "opus",\n    "hooks": { "PostToolUse": [ ${JSON.stringify(IZZY_GROUP)} ] }\n`);
+    await writeRepoFile(root, '.claude/settings.json', afterInit);
+    await saveJournal(root, {
+      version: 1,
+      entries: [journalEntry({ edits: [{ path: '.claude/settings.json', before: team, after: afterInit, description: 'izzy-ds hook', reverse: STRIP }] })],
+      pending: null,
+    });
+    const stripped = applyReversal(afterInit, STRIP);
+    expect(stripped).toBe(team);
+    for (const after of [stripped!, team]) {
+      const plan = await finalizePlan(root, draft('remove', [{ kind: 'integrate', path: '.claude/settings.json', before: afterInit, after, description: 'undo' }]));
+      expect(plan.steps).toHaveLength(1);
+      expect(plan.conflicts).toEqual([]);
+    }
+  });
+
+  it('F5: remove deletes kit skill files under a letter-case variant of .claude (B1 still holds)', async (ctx) => {
+    await writeRepoFile(root, 'probe/Abc', 'x');
+    const folds = existsSync(path.join(root, 'probe', 'aBC'));
+    await rm(path.join(root, 'probe'), { recursive: true });
+    if (!folds) ctx.skip(); // a case-sensitive volume has two folders
+    await writeRepoFile(root, '.Claude/skills/izzy-ds/SKILL.md', '# skill\n');
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('# skill\n'), source: 'skills/izzy-ds/SKILL.md' } }, blocks: {} });
+    const plan = await finalizePlan(root, draft('remove', [{ kind: 'delete', path: '.claude/skills/izzy-ds/SKILL.md', digest: sha256('# skill\n'), description: 'd' }]));
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.conflicts).toEqual([]);
+  });
+
+  it('F6: names .izzy-ds when it is a file, not a folder', async () => {
+    await writeRepoFile(root, '.izzy-ds', 'not a folder\n');
+    for (const load of [() => loadJournal(root), () => loadManifest(root), () => finalizePlan(root, draft('init', []))]) {
+      const err = await load().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as PlanError).message).toContain('.izzy-ds is a file, not a directory');
+    }
+  });
+});

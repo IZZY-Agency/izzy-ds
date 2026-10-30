@@ -13,7 +13,7 @@ import { cliCommand, kitVersion } from '../package.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
-import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, loadOwnership, type Ownership } from './ownership.js';
+import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, loadOwnership, readAgentLinks, type Ownership } from './ownership.js';
 import { directoryInTheWay, isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
@@ -99,6 +99,8 @@ async function buildPlan(
 ): Promise<Omit<Plan, 'digest'>> {
   const manifest = await loadManifest(root);
   const command = draft.command;
+  // agent configuration by real path, read once for every ownership check below (round 5, F1)
+  const agentLinks = await readAgentLinks(root);
 
   const disk = new Map<string, DiskFile | null>();
   async function onDisk(p: string): Promise<DiskFile | null> {
@@ -146,7 +148,7 @@ async function buildPlan(
   async function ownershipNow(): Promise<Ownership> {
     const configText = virtual.has(CONFIG_PATH) ? virtual.get(CONFIG_PATH)! : undefined;
     if (ownership === null || configText !== ownershipConfig) {
-      ownership = await loadOwnership(root, configText === null ? '' : configText);
+      ownership = await loadOwnership(root, configText === null ? '' : configText, agentLinks);
       ownershipConfig = configText;
     }
     return ownership;
@@ -303,7 +305,7 @@ async function buildPlan(
     }
   }
 
-  await assertPlanAllowed(root, command, kept, journal);
+  await assertPlanAllowed(root, command, kept, journal, agentLinks);
 
   const base = new Map<string, string | null>();
   for (const step of kept) {

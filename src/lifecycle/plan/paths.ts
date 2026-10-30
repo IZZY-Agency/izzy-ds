@@ -33,6 +33,36 @@ export function directoryInTheWay(p: string): PlanError {
   return new PlanError('invalid', `${p} is a directory, not a file; fix or delete ${p}, then plan again`);
 }
 
+/** The PlanError for a file where izzy-ds needs a folder (`.izzy-ds`, when it reads its journal or manifest). */
+export function fileInTheWay(dir: string): PlanError {
+  return new PlanError('invalid', `${dir} is a file, not a directory; fix or delete ${dir}, then plan again`);
+}
+
+// Agent configuration (round 5, F5). Anything in these folders, at any depth, can switch an agent's hooks or
+// permissions: settings files, and the frontmatter of agent and skill definitions. An agent started in a subfolder
+// reads that folder's, so `web/.claude/settings.json` counts too. Matched by folded path segment.
+const AGENT_CONFIG_DIRS = new Set(['.claude', '.codex', '.cursor', '.gemini', '.agents']);
+const AGENT_CONFIG_FILES = new Set(['.mcp.json']); // '.cursor/mcp.json' is under .cursor
+/** True for a folded segment naming an agent configuration folder or file (`.claude`, …, `.mcp.json`). */
+export function isAgentConfigName(segment: string): boolean {
+  const f = fold(segment);
+  return AGENT_CONFIG_DIRS.has(f) || AGENT_CONFIG_FILES.has(f);
+}
+/**
+ * True for a path under `**\/.claude/**`, `**\/.codex/**`, `**\/.cursor/**`, `**\/.gemini/**` or `**\/.agents/**` (the
+ * folder's own path included), or a `**\/.mcp.json`: letter case ignored, at any depth.
+ */
+export function isAgentConfigPath(p: string): boolean {
+  const segments = p.split('/');
+  return segments.some((s, i) => AGENT_CONFIG_DIRS.has(fold(s)) || (i === segments.length - 1 && AGENT_CONFIG_FILES.has(fold(s))));
+}
+/** The folders izzy-ds copies its skill into (Task 5's SKILL_DIRS): the only agent configuration it owns. */
+export const KIT_SKILL_DIRS: readonly string[] = ['.claude/skills/izzy-ds', '.agents/skills/izzy-ds', '.cursor/skills/izzy-ds'];
+/** True for a path inside one of KIT_SKILL_DIRS, in exact case (the kit class grants writes). */
+export function inKitSkillDir(p: string): boolean {
+  return KIT_SKILL_DIRS.some((d) => p.startsWith(`${d}/`));
+}
+
 // Windows' reserved device names. A segment naming one opens the device whatever extension follows (NUL.txt is NUL);
 // Windows drops trailing dots and spaces first, and the spaces before the extension.
 const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i;
