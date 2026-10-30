@@ -4,8 +4,8 @@
 // apply the baseline and evaluate.
 //
 // Units this module adds (stage in brackets):
-// - core:config, core:baseline, core:registry [freshness]: an input that couldn't be read (ConfigError and
-//   BaselineError propagate instead; the CLI exits 2);
+// - core:config, core:baseline, core:registry [freshness]: an input that couldn't be read (ConfigError, a packageDir
+//   spelled other than on disk included, and BaselineError propagate instead; the CLI exits 2);
 // - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format problem;
 // - core:graph [spec]: the dependency graph couldn't be built; core:<check> [its stage]: a core check threw;
 // - core:cache [rendered]: the rendered cache is ignored this run: git tracks files under it (not-run) or couldn't
@@ -42,7 +42,7 @@ import {
 import { cacheUse } from './cache.js';
 import { coreChecks as registeredCoreChecks } from './core-checks.js';
 import { canonicalJson, createDigester } from './digest.js';
-import { matchesAny } from './files.js';
+import { checkPackageDir, matchesAny } from './files.js';
 import { CLOSURE_PLATFORMS, getGraph, type DependencyGraph, type DigestExtras } from './graph.js';
 import {
   builtPlatforms, offHostUnit, PLATFORM_ORDER, prepareAdapters, selectedPlatforms, type PreparedAdapter, type SelectedCoreCheckContext,
@@ -96,10 +96,12 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   const host = extras.host ?? process.platform;
   const results: CheckUnitResult[] = [];
 
-  // 1. Inputs.
+  // 1. Inputs. A packageDir whose real path isn't its spelling is a config error too (checkPackageDir).
   let config: Config | null = null;
   try {
-    config = await loadConfig(root);
+    const loaded = await loadConfig(root);
+    await checkPackageDir(root, loaded.packageDir);
+    config = loaded;
   } catch (err) {
     if (err instanceof ConfigError) throw err;
     results.push(errorUnit('core:config', 'core', 'freshness', messageOf(err)));

@@ -1,6 +1,8 @@
 // Configs, registries, adapter results, core checks, compat pins, findings, baseline entries, reasons, ids, refs,
 // file contents and environments below are test inputs.
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -36,6 +38,20 @@ const REASON_OK = 'Jane Doe: legacy colour, wave 3';
 const TODAY = '2026-10-26'; // fakeIO's today()
 const LIGHT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
 const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
+
+// What the temp directory's file system ignores when it looks a name up (APFS by default: letter case and Unicode
+// normalisation). Probed once with throwaway test files.
+function probe(stored: string, asked: string): boolean {
+  const dir = mkdtempSync(path.join(tmpdir(), 'izzy-ds-probe-'));
+  try {
+    writeFileSync(path.join(dir, stored), '');
+    return existsSync(path.join(dir, asked));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const CASE_INSENSITIVE = probe('apps', 'APPS');
+const NORMALISATION_INSENSITIVE = probe('cafe\u0301', 'caf\u00e9');
 
 // core is at observe, so a run without core checks isn't blocked by evaluate's synthetic 'core:none'
 function configText(over: Record<string, unknown> = {}): string {
@@ -602,6 +618,44 @@ describe('input errors', () => {
     expect(r.err).toMatch(/^baseline error at version: \S.*\n$/);
     expect(r.err.split('\n')).toHaveLength(2);
     expect(r.out).toBe('');
+  });
+
+  // PR #10 C5: a packageDir whose real path isn't its spelling would drop every web build input spelled from it.
+  it.runIf(CASE_INSENSITIVE)('a packageDir spelled in another letter case than on disk → 2 with the config error line', async () => {
+    const root = await repo({ packageDir: 'Apps/Web' }, { 'apps/web/package.json': '{}\n' });
+    const r = await check(root, {}, { adapters: [adapter('web')] });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe('config error at packageDir: "Apps/Web" is spelled "apps/web" on disk; use that\n');
+    expect(r.out).toBe('');
+  });
+
+  it.runIf(NORMALISATION_INSENSITIVE)('one stored in another Unicode normalisation → the same, with both spellings escaped', async () => {
+    const root = await repo({ packageDir: 'caf\u00e9' }, { 'cafe\u0301/package.json': '{}\n' });
+    const r = await check(root, {}, { adapters: [adapter('web')] });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe('config error at packageDir: "caf\\u00e9" is spelled "cafe\\u0301" on disk; use that\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('a symlinked packageDir, or one under a symlink → 2 naming the real path', async () => {
+    const root = await repo({ packageDir: 'linked' }, { 'site/package.json': '{}\n', 'packages/web/package.json': '{}\n' });
+    await symlink('site', path.join(root, 'linked'));
+    await symlink('packages', path.join(root, 'apps'));
+    const r = await check(root, {}, { adapters: [adapter('web')] });
+    expect(r.code).toBe(2);
+    expect(r.err).toBe('config error at packageDir: "linked" is a symlink to "site"; use that\n');
+    await writeRepoFile(root, '.izzy-ds/config.json', configText({ packageDir: 'apps/web' }));
+    const under = await check(root, {}, { adapters: [adapter('web')] });
+    expect(under.code).toBe(2);
+    expect(under.err).toBe('config error at packageDir: "apps/web" goes through the symlink "apps" to "packages/web"; use that\n');
+  });
+
+  it('a packageDir spelled as on disk, or not there yet → the run goes on', async () => {
+    for (const files of [{ 'site/package.json': '{}\n' }, {}] as Record<string, string>[]) {
+      const root = await repo({ packageDir: 'site' }, files);
+      const r = await check(root, {}, { adapters: [adapter('web')] });
+      expect(r.code, JSON.stringify(files)).toBe(0);
+      expect(r.err).toBe('');
+    }
   });
 
   it('--accept with an invalid baseline → 2 with the baseline error line', async () => {

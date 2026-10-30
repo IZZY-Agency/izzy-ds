@@ -3,8 +3,9 @@
 // Matching a single path (a changed or deleted file) uses the same matcher the walk uses, path.posix.matchesGlob, so a
 // file classifies the same way whether or not it still exists.
 import type { Dirent } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { ConfigError } from '../core/config.js';
 import { expandRepoGlobs } from '../core/glob.js';
 import { resolveInside, UnsafePathError } from '../core/safe-fs.js';
 
@@ -20,7 +21,8 @@ export function expandGlobs(root: string, globs: string[], exclude: string[] = [
  * repo-relative POSIX paths. One non-recursive listing: unlike a glob whose first segment has a wildcard (which
  * expandRepoGlobs walks from the root, through `.next/` and the rest of the tree), nothing below `dir` is read.
  * As in a walk, a symlink is never returned, and a `dir` that is missing, refused by resolveInside, or reached through
- * a symlinked directory gives [].
+ * a symlinked directory gives []. (runCheck refuses a packageDir that is a symlink or a spelling alias before the graph
+ * lists it: checkPackageDir.)
  */
 export async function filesInDir(root: string, dir: string, names: string[]): Promise<string[]> {
   let realRoot: string;
@@ -46,6 +48,63 @@ export async function filesInDir(root: string, dir: string, names: string[]): Pr
     .map((e) => (dir === '.' ? e.name : `${dir}/${e.name}`))
     .sort();
 }
+
+/** NFC, then full case folding (`ß` → `ss`, `ﬁ` → `fi`): the fold Plan 3 compares spelled and real paths with. */
+export const fold = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
+
+/**
+ * Throws ConfigError at `packageDir` when the directory's real path isn't its spelling. Every web build input is
+ * spelled from it (the root and packageDir listings, `<packageDir>/public/**`) and git spells changed paths as stored,
+ * so either way those inputs would silently drop out of selection and digests:
+ * - a spelling alias, which a case- or normalisation-insensitive file system (APFS) resolves: `fold` of both is the
+ *   same and no segment is a symlink;
+ * - a path through a symlink (an `lstat` of each segment), naming where it leads;
+ * - a path leading outside the repo, or through a symlink that can't be resolved.
+ * A packageDir that doesn't exist yet is fine when what exists of it is spelled as on disk.
+ */
+export async function checkPackageDir(root: string, packageDir: string): Promise<void> {
+  if (packageDir === '.') return;
+  const refuse = (message: string) => new ConfigError('packageDir', message);
+  let realRoot: string;
+  let abs: string;
+  try {
+    realRoot = await resolveInside(root, '.');
+    abs = await resolveInside(root, packageDir);
+  } catch (err) {
+    if (err instanceof UnsafePathError) throw refuse(err.message);
+    throw err;
+  }
+  if (abs === path.join(realRoot, ...packageDir.split('/'))) return;
+  const real = path.relative(realRoot, abs).split(path.sep).join('/');
+  const segments = packageDir.split('/');
+  for (let i = 1; i <= segments.length; i++) {
+    const spelled = segments.slice(0, i).join('/');
+    let isLink: boolean;
+    try {
+      isLink = (await lstat(path.join(realRoot, ...segments.slice(0, i)))).isSymbolicLink();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') break; // the rest doesn't exist yet
+      throw err;
+    }
+    if (!isLink) continue;
+    throw refuse(
+      spelled === packageDir
+        ? `${quote(packageDir)} is a symlink to ${quote(real)}; use that`
+        : `${quote(packageDir)} goes through the symlink ${quote(spelled)} to ${quote(real)}; use that`,
+    );
+  }
+  if (fold(real) === fold(packageDir)) {
+    // spellings that differ only in Unicode normalisation look the same: show their code points
+    const show = real.normalize('NFC') === packageDir.normalize('NFC') ? quoteAscii : quote;
+    throw refuse(`${show(packageDir)} is spelled ${show(real)} on disk; use that`);
+  }
+  throw refuse(`${quote(packageDir)} resolves to ${quote(real)} on disk; use that`);
+}
+
+const quote = (s: string): string => JSON.stringify(s);
+const quoteAscii = (s: string): string =>
+  JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 export function matchesAny(file: string, globs: string[]): boolean {
   return globs.some((g) => path.posix.matchesGlob(file, g));
