@@ -65,7 +65,7 @@ describe('postcss-html never loads a syntax izzy-ds did not hand it', () => {
     const run = await runStylelint(p(), Object.keys(SOURCES).sort(), {
       registry: await loadRegistry(fixtureRoot),
       tailwind: {},
-      feeds: new Set(),
+      feeds: new Map(),
       generated: [],
       variables: new Map(),
       functions: new Set(),

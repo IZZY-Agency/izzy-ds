@@ -20,11 +20,20 @@ export interface Violation {
   text: string;
   message: string;
 }
+/**
+ * What a custom property or preprocessor variable feeds: a constrained group it is used in, `<group>:math` when that use
+ * is a math function's operand (a unitless number is a factor there), and `unknown` for a property whose name is
+ * interpolated with no literal stem (`#{$p}`), where izzy-ds can't tell the group.
+ */
+export type FeedKey = Group | `${Group}:math` | 'unknown';
+/** Each custom property and preprocessor variable used in a constrained property, with what it feeds there. */
+export type Feeds = ReadonlyMap<string, ReadonlySet<FeedKey>>;
+
 export interface ValueScope {
   index: Map<string, RegistryToken>; // indexRegistry + Tailwind theme names from themes.json
   // custom properties declared in this file -> value; several declarations: a use is accepted when any one is
   locals: ReadonlyMap<string, string | readonly string[]>;
-  feeds: ReadonlySet<string>; // custom properties and preprocessor variables used in constrained properties anywhere in the scanned set
+  feeds: Feeds; // custom properties and preprocessor variables used in constrained properties anywhere in the scanned set
   // SCSS `$x` and Less `@x` definitions seen across the run, by bare name -> their values; absent: none
   variables?: ReadonlyMap<string, readonly string[]>;
   // 'skip' when `variables` holds only the open file's definitions (an editor): a variable it doesn't define is unknown,
@@ -227,6 +236,19 @@ export function variableRefs(value: string): { custom: string[]; preprocessor: s
   return { custom: vars.map((v) => v.name), preprocessor: pvars.map((v) => v.name) };
 }
 
+/** The custom properties and preprocessor variables a value refers to, each with whether it stands as a math operand. */
+export function variableUses(value: string): { name: string; inMath: boolean; preprocessor: boolean }[] {
+  const { vars, pvars } = parse(value);
+  return [...vars.map((v) => ({ name: v.name, inMath: v.inMath, preprocessor: false })), ...pvars.map((v) => ({ name: v.name, inMath: v.inMath, preprocessor: true }))];
+}
+
+/** What a reference in `property` feeds (FeedKey); none for a property outside the constrained groups. */
+export function feedKeysOf(property: string, inMath: boolean): FeedKey[] {
+  const stem = propertyStem(property);
+  if (stem === null) return ['unknown'];
+  return groupsOf(stem).map((g): FeedKey => (inMath ? `${g}:math` : g));
+}
+
 /** A preprocessor variable's value without SCSS's `!default` and `!global` flags. */
 export const variableValue = (value: string) => value.replace(/\s*!(?:default|global)\b/gi, '').trim();
 
@@ -419,7 +441,12 @@ export function checkUse(property: string, value: string, scope: ValueScope): Vi
 // because the group it feeds is unknown here.
 const SCALE_LENGTH = (unit: string) => !ALLOWED.size.units.includes(unit);
 
-export function checkCustomProperty(name: string, value: string, scope: ValueScope): Violation[] {
+/**
+ * A custom property definition (a declaration, an `@property` initial-value, an `@apply [--x:v]` class): a registry
+ * name is never redeclared; a raw colour always fails; any other raw value fails when it is raw in a group the
+ * property feeds (FeedKey), unitless numbers included.
+ */
+export function checkCustomProperty(name: string, value: string, scope: Pick<ValueScope, 'index' | 'feeds'>): Violation[] {
   if (scope.index.has(name)) {
     return [
       violation(
@@ -434,22 +461,31 @@ export function checkCustomProperty(name: string, value: string, scope: ValueSco
   if (color) {
     return [violation('raw-custom-property', color.text, `"${name}" holds the raw colour "${color.text}"; reference a color token with var() instead.`)];
   }
-  if (!scope.feeds.has(name)) return [];
-  const raw = rawScaleAtom(atoms);
+  const raw = rawForFeeds(atoms, scope.feeds.get(name));
   return raw === undefined
     ? []
     : [violation('raw-custom-property', raw.text, `"${name}" feeds a design-token property but holds the raw value "${raw.text}"; reference a token with var() instead.`)];
 }
 
-// The first atom that is a raw value on a closed scale (a length, a duration, an easing, a font).
-function rawScaleAtom(atoms: Found[]): Found | undefined {
-  return atoms.find(({ atom: a }) =>
-    (a.type === 'length' && !a.zero && SCALE_LENGTH(a.unit)) || (a.type === 'time' && !a.zero) || a.type === 'easing' || a.type === 'string' || a.type === 'font-generic');
+// Whether an atom is a raw value on a closed scale whatever its group (a length, a duration, an easing, a font): how a
+// definition is judged when the property it feeds has no known group.
+const rawOnAnyScale = (a: Atom) =>
+  (a.type === 'length' && !a.zero && SCALE_LENGTH(a.unit)) || (a.type === 'time' && !a.zero) || a.type === 'easing' || a.type === 'string' || a.type === 'font-generic';
+
+// The first atom, in source order, that is raw in some group `keys` names; undefined when it feeds nothing.
+function rawForFeeds(atoms: Found[], keys: ReadonlySet<FeedKey> | undefined): Found | undefined {
+  if (keys === undefined || keys.size === 0) return undefined;
+  return atoms.find((f) =>
+    [...keys].some((key) => {
+      if (key === 'unknown') return rawOnAnyScale(f.atom);
+      const [group, math] = key.split(':') as [Group, string | undefined];
+      return flag(group, math === undefined ? f : { ...f, inMath: true }, ALLOWED[group].units) !== null;
+    }));
 }
 
 /**
- * A preprocessor variable definition, judged as a custom property is: a raw colour always fails; a raw scale value
- * fails when the variable feeds a constrained property.
+ * A preprocessor variable definition, judged as a custom property is: a raw colour always fails; any other raw value
+ * fails when it is raw in a group the variable feeds.
  */
 export function checkPreprocessorVariable(name: string, value: string, scope: Pick<ValueScope, 'feeds'>): Violation[] {
   const { atoms } = parse(variableValue(value));
@@ -457,8 +493,7 @@ export function checkPreprocessorVariable(name: string, value: string, scope: Pi
   if (color) {
     return [violation('raw-preprocessor-variable', color.text, `"${name}" holds the raw colour "${color.text}"; define it from a registry custom property (var()) instead.`)];
   }
-  if (!scope.feeds.has(name)) return [];
-  const raw = rawScaleAtom(atoms);
+  const raw = rawForFeeds(atoms, scope.feeds.get(name));
   return raw === undefined
     ? []
     : [violation('raw-preprocessor-variable', raw.text, `"${name}" feeds a design-token property but holds the raw value "${raw.text}"; define it from a registry custom property (var()) instead.`)];

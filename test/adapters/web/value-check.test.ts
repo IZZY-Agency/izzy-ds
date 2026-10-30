@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../src/core/registry.js';
-import { checkCustomProperty, checkUse, rawKind, type ValueScope } from '../../../src/adapters/web/source/value-check.js';
+import { checkCustomProperty, checkPreprocessorVariable, checkUse, rawKind, type ValueScope } from '../../../src/adapters/web/source/value-check.js';
 import { ALLOWED, groupOf, STRICT_VALUE_PROPERTIES } from '../../../src/adapters/web/source/constrained.js';
 
 // Test inputs: a minimal registry with prefix `izzy` and the alias `--bg`.
@@ -25,10 +25,11 @@ const registry: Registry = {
   ],
   generated: { web: [], ios: [], android: [] },
 };
+// `feeds`: names that feed a constrained property whose group isn't known (FeedKey 'unknown')
 const scope = (locals: [string, string | readonly string[]][] = [], feeds: string[] = []): ValueScope => ({
   index: indexRegistry(registry),
   locals: new Map(locals),
-  feeds: new Set(feeds),
+  feeds: new Map(feeds.map((f) => [f, new Set(['unknown'] as const)])),
 });
 const kinds = (v: { kind: string; text?: string }[]) => v.map((x) => [x.kind, x.text]);
 
@@ -200,5 +201,34 @@ describe('constrained groups', () => {
     expect(ALLOWED.color.keywords).toContain('currentcolor');
     expect(ALLOWED.motion.keywords).toContain('0s');
     for (const g of Object.values(ALLOWED)) expect(g.keywords).toContain('revert-layer');
+  });
+});
+
+describe('definitions judged against the groups they feed (PR #13 row 14)', () => {
+  const fed = (entries: [string, string[]][]): ValueScope => ({
+    ...scope(),
+    feeds: new Map(entries.map(([name, keys]) => [name, new Set(keys)])) as never,
+  });
+
+  it('flags a unitless number fed into font-weight, and passes a token', () => {
+    const s = fed([['--weight', ['typography']]]);
+    expect(kinds(checkCustomProperty('--weight', '950', s))).toEqual([['raw-custom-property', '950']]);
+    expect(checkCustomProperty('--weight', 'var(--izzy-font-weight-body)', s)).toEqual([]);
+  });
+
+  it('judges each group the property feeds: 50% passes for a size and fails for a space', () => {
+    expect(checkCustomProperty('--w', '50%', fed([['--w', ['size']]]))).toEqual([]);
+    expect(kinds(checkCustomProperty('--w', '50%', fed([['--w', ['size', 'space']]])))).toEqual([['raw-custom-property', '50%']]);
+  });
+
+  it('passes a number that only ever stands as a math operand', () => {
+    expect(checkCustomProperty('--n', '2', fed([['--n', ['space:math']]]))).toEqual([]);
+    expect(kinds(checkCustomProperty('--n', '2', fed([['--n', ['space:math', 'space']]])))).toEqual([['raw-custom-property', '2']]);
+  });
+
+  it('judges a preprocessor variable definition the same way', () => {
+    const s = fed([['$weight', ['typography']]]);
+    expect(kinds(checkPreprocessorVariable('$weight', '950', s))).toEqual([['raw-preprocessor-variable', '950']]);
+    expect(checkPreprocessorVariable('$weight', 'var(--izzy-font-weight-body)', s)).toEqual([]);
   });
 });

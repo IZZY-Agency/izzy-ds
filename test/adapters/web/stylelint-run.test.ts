@@ -14,6 +14,7 @@ import { collectFeeds, collectScope } from '../../../src/adapters/web/source/fee
 import { kitStylelintConfig, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
+import type { Feeds } from '../../../src/adapters/web/source/value-check.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
@@ -46,7 +47,7 @@ const expectedRows = (): Row[] =>
 describe('runStylelint on test/fixtures/web-css', () => {
   let registry: Registry;
   let generated: string[];
-  let feeds: Set<string>;
+  let feeds: Feeds;
   let variables: Map<string, string[]>;
   let run: ToolRun;
   const texts = () => files.map((f) => ({ path: f, text: readFileSync(path.join(root, f), 'utf8') }));
@@ -87,7 +88,7 @@ describe('runStylelint on test/fixtures/web-css', () => {
   });
 
   it('collects feeds across files: custom properties and preprocessor variables used in constrained properties', async () => {
-    expect([...feeds].sort()).toEqual(['$edge', '$gap', '$ink', '$spacer', '--fx-color-text-default', '--gap', '@gap', '@ink', '@spacer']);
+    expect([...feeds.keys()].sort()).toEqual(['$edge', '$gap', '$ink', '$spacer', '--fx-color-text-default', '--gap', '@gap', '@ink', '@spacer']);
     expect(await collectFeeds(texts(), p)).toEqual(feeds);
   });
 
@@ -114,7 +115,7 @@ describe('runStylelint on test/fixtures/web-css', () => {
   });
 
   it('needs the cross-file feeds to report a raw custom property used in another file', async () => {
-    const alone = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds: new Set(), generated, variables: new Map(), functions: new Set() });
+    const alone = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds: new Map(), generated, variables: new Map(), functions: new Set() });
     expect(alone.findings.filter((f) => f.rule === 'web/no-raw-custom-property')).toEqual([]);
   });
 
@@ -547,12 +548,12 @@ describe('collectFeeds in markup and scripts', () => {
       '</style>',
     ].join('\n');
     const feeds = await collectFeeds([{ path: 'src/T.vue', text: vue }], p);
-    expect([...feeds].sort()).toEqual(['--w', '--x', '--y', '--z']);
+    expect([...feeds.keys()].sort()).toEqual(['--w', '--x', '--y', '--z']);
   });
 
   it('skips a file it cannot parse', async () => {
     const feeds = await collectFeeds([{ path: 'src/x.css', text: '.a { padding: var(--p);' }, { path: 'src/y.css', text: '.b { margin: var(--m); }' }], p);
-    expect([...feeds]).toEqual(['--m']);
+    expect([...feeds.keys()]).toEqual(['--m']);
   });
 });
 
@@ -567,7 +568,7 @@ describe('kitStylelintConfig', () => {
     syntaxes: { html: htmlSyntax, scss: scssSyntax, less: null },
     registry,
     tailwind: { '--color-x': 'color.x' },
-    feeds: ['--gap'],
+    feeds: { '--gap': ['space'] },
     generated: ['dist/**'],
     root: '/abs/repo',
     variables: { $gap: ['13px'] },
@@ -592,7 +593,7 @@ describe('kitStylelintConfig', () => {
     for (const r of ['property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) expect(rules[r]).toBe('flow-relative');
     for (const r of Object.values(RULES)) {
       expect(rules[r]).toEqual([true, {
-        registry, tailwind: input.tailwind, feeds: ['--gap'], generated: ['dist/**'], root: '/abs/repo',
+        registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['dist/**'], root: '/abs/repo',
         variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report',
       }]);
     }

@@ -24,7 +24,9 @@ describe('parseArbitrary', () => {
     ['duration-[200ms]', { utility: 'duration', property: 'transition-duration', value: '200ms' }],
     ['ease-[cubic-bezier(0.1,0.2,0.3,0.4)]', { utility: 'ease', property: 'transition-timing-function', value: 'cubic-bezier(0.1,0.2,0.3,0.4)' }],
     ['text-[length:var(--x)]', { utility: 'text', property: 'font-size', value: 'var(--x)' }],
-    ['[--gap:13px]', { utility: '--gap', property: null, value: '13px' }],
+    // an arbitrary property declaring a custom property is a definition, judged as one (PR #13 row 7)
+    ['[--gap:13px]', { utility: '--gap', property: '--gap', value: '13px' }],
+    ['[--myGap_2:13px]', { utility: '--myGap_2', property: '--myGap_2', value: '13px' }],
   ])('%s', (cls, expected) => {
     expect(parseArbitrary(cls)).toEqual(expected);
   });

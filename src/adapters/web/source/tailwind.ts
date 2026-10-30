@@ -3,7 +3,7 @@ import { groupsOf } from './constrained.js';
 
 export interface ArbitraryValue {
   utility: string;
-  property: string | null; // null: not a constrained property
+  property: string | null; // a constrained property, or the custom property `[--x:v]` declares; null: neither
   value: string;
 }
 
@@ -72,10 +72,11 @@ export function parseArbitrary(className: string): ArbitraryValue | null {
   const base = stripModifiers(splitVariants(className.trim()));
   if (base.startsWith('[')) {
     const inner = balanced(base, 0);
-    const m = inner === null ? null : /^([a-zA-Z-]+):(.+)$/s.exec(inner);
+    const m = inner === null ? null : /^(--[\w-]+|[a-zA-Z-]+):(.+)$/s.exec(inner);
     if (m === null) return null;
-    const name = m[1]!.toLowerCase();
-    return { utility: name, property: groupsOf(name).length > 0 ? name : null, value: unscore(m[2]!) };
+    // a custom property keeps its case: `[--myGap:4px]` declares --myGap
+    const name = m[1]!.startsWith('--') ? m[1]! : m[1]!.toLowerCase();
+    return { utility: name, property: name.startsWith('--') || groupsOf(name).length > 0 ? name : null, value: unscore(m[2]!) };
   }
   const at = base.search(/-[[(]/);
   if (at <= 0) return null;
@@ -98,6 +99,11 @@ export function parseArbitrary(className: string): ArbitraryValue | null {
   }
   const property = propertyOf(utility, value, hint);
   return { utility, property: property !== null && groupsOf(property).length > 0 ? property : null, value };
+}
+
+/** The classes of an `@apply` rule's params, without `!important`. */
+export function applyTokens(params: string): string[] {
+  return params.split(/\s+/).filter((t) => t !== '' && t.toLowerCase() !== '!important');
 }
 
 // Utility -> the Tailwind theme namespaces (spec §7.2) its named values come from.

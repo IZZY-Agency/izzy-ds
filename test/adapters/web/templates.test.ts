@@ -23,7 +23,7 @@ const registry: Registry = {
   tokens: [tok('color.text.default', 'color'), tok('color.surface.page', 'color'), tok('space.inline.md', 'dimension')],
   generated: { web: [], ios: [], android: [] },
 };
-const scope = { index: indexRegistry(registry), feeds: new Set<string>() };
+const scope = { index: indexRegistry(registry), feeds: new Map() };
 
 async function read(file: string): Promise<string> {
   return readFile(path.join(fixtures, file), 'utf8');

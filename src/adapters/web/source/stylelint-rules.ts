@@ -6,8 +6,9 @@ import { packageRoot } from '../../../core/package-root.js';
 export const RULES = {
   use: 'izzy-ds/registry-only',
   declaration: 'izzy-ds/no-raw-custom-property',
-  redeclare: 'izzy-ds/no-token-redeclare',
+  redeclare: 'izzy-ds/registry-redeclared',
   variable: 'izzy-ds/no-raw-preprocessor-variable',
+  apply: 'izzy-ds/tailwind-arbitrary-value',
 } as const;
 
 /**

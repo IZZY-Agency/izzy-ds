@@ -14,7 +14,7 @@ beforeAll(async () => {
 const scope = (variables: Record<string, string[]> = {}): ValueScope => ({
   index,
   locals: new Map(),
-  feeds: new Set(),
+  feeds: new Map(),
   variables: new Map(Object.entries(variables)),
 });
 

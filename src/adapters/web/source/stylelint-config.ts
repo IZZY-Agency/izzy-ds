@@ -37,7 +37,7 @@ export interface KitStylelintInput {
   syntaxes: Syntaxes; // null: not installed, no override
   registry: Registry | null; // null: no registry, so no izzy-ds rules (editor, no config)
   tailwind: Record<string, string>;
-  feeds: string[];
+  feeds: Record<string, string[]>; // what each custom property and preprocessor variable feeds (value-check's FeedKey)
   generated: string[]; // globs, relative to `root`
   root: string; // the repo root
   // Preprocessor variable definitions seen across the run; null in an editor, where only the open file's are known,
@@ -114,13 +114,18 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
 }
 
 /**
- * The config for the compiled CSS of an SCSS or Less entry: the registry rule only. The layout-mapping and
- * strict-value rules already ran on the source.
+ * The config for the compiled CSS of an SCSS or Less entry: the registry, custom-property declaration, redeclaration
+ * and `@apply` rules, with the run's feeds, so a definition the compiler generates (`@each … { --x-#{$k}: $v }`) is
+ * judged against every use in the run. The layout-mapping, strict-value and preprocessor-variable rules already ran on
+ * the source.
  */
-export function compiledStylelintConfig(input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated'> & { registry: Registry }): StylelintConfig {
+export function compiledStylelintConfig(
+  input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds'> & { registry: Registry },
+): StylelintConfig {
+  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated };
   return {
     plugins: [input.izzyPlugin],
-    rules: { [RULES.use]: [true, { registry: input.registry, tailwind: input.tailwind, root: input.root, generated: input.generated }] },
+    rules: Object.fromEntries([RULES.use, RULES.declaration, RULES.redeclare, RULES.apply].map((r) => [r, [true, options]])),
   };
 }
 

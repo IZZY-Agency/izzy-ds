@@ -36,7 +36,7 @@ export default kitStylelintConfig({
   syntaxes: await loadSyntaxes(dir),
   registry: found ? await registryAt(path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await readTailwindMap(root, config),
-  feeds: [],
+  feeds: {},
   generated: config.platforms.web?.generated ?? [],
   root,
   variables: null,

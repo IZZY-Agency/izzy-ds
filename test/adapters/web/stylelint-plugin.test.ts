@@ -35,7 +35,7 @@ const lint = async (opts: { generated?: string[]; registryPath?: string } = {}, 
       plugins: [pluginPath()],
       rules: {
         [RULES.use]: [true, { ...useRegistry, generated: opts.generated }],
-        [RULES.declaration]: [true, { ...useRegistry, feeds: ['--gap'], generated: opts.generated }],
+        [RULES.declaration]: [true, { ...useRegistry, feeds: { '--gap': ['space'] }, generated: opts.generated }],
         [RULES.redeclare]: [true, { ...useRegistry, generated: opts.generated }],
       },
     },
@@ -49,7 +49,7 @@ const expected = [
   ['izzy-ds/registry-only', 1, 6],
   ['izzy-ds/registry-only', 1, 19],
   ['izzy-ds/no-raw-custom-property', 2, 9],
-  ['izzy-ds/no-token-redeclare', 2, 22],
+  ['izzy-ds/registry-redeclared', 2, 22],
 ];
 
 describe('izzy-ds stylelint plugin', () => {
@@ -107,7 +107,7 @@ describe('izzy-ds stylelint plugin', () => {
         codeFilename: join(projectRoot, file),
         config: {
           plugins: [pluginPath()],
-          rules: { [RULES.use]: [true, options], [RULES.declaration]: [true, { ...options, feeds: ['--gap'] }], [RULES.redeclare]: [true, options] },
+          rules: { [RULES.use]: [true, options], [RULES.declaration]: [true, { ...options, feeds: { '--gap': ['space'] } }], [RULES.redeclare]: [true, options] },
         },
       });
       expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
@@ -142,10 +142,63 @@ describe('izzy-ds stylelint plugin', () => {
     expect(RULES).toEqual({
       use: 'izzy-ds/registry-only',
       declaration: 'izzy-ds/no-raw-custom-property',
-      redeclare: 'izzy-ds/no-token-redeclare',
+      redeclare: 'izzy-ds/registry-redeclared',
       variable: 'izzy-ds/no-raw-preprocessor-variable',
+      apply: 'izzy-ds/tailwind-arbitrary-value',
     });
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pluginPath())}).then(m => console.log(Array.isArray(m.default) ? m.default.length : -1))`]);
-    expect(out.toString().trim()).toBe('4');
+    expect(out.toString().trim()).toBe('5');
+  });
+});
+
+describe('PR #13: definitions, registrations and @apply', () => {
+  // Test inputs: the registry above plus a font weight token.
+  const withWeight: Registry = {
+    ...registry,
+    tokens: [...registry.tokens, { name: 'font.weight.body', type: 'fontWeight', tier: 'semantic', names: { web: '--izzy-font-weight-body', ios: 'x', android: 'x' }, aliases: [] }],
+  };
+  const warnings = async (text: string, rules: string[], customSyntax?: string) => {
+    const res = await stylelint.lint({
+      code: text,
+      codeFilename: customSyntax === undefined ? 'a.css' : 'a.scss',
+      config: { plugins: [pluginPath()], ...(customSyntax ? { customSyntax } : {}), rules: Object.fromEntries(rules.map((r) => [r, [true, { registry: withWeight }]])) },
+    });
+    expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+    return res.results[0]!.warnings.map((w) => [w.rule, w.line, w.column] as const).sort((a, b) => a[1] - b[1] || a[2] - b[2] || (a[0] < b[0] ? -1 : 1));
+  };
+  const all = () => Object.values(RULES);
+
+  it('row 14: every definition is judged against the groups its custom property feeds, unitless numbers included', async () => {
+    const css = '.ok { --weight: var(--izzy-font-weight-body); }\n.bad { --weight: 950; font-weight: var(--weight); }\n';
+    expect(await warnings(css, all())).toEqual([['izzy-ds/no-raw-custom-property', 2, 8]]);
+    const scss = '$weight: 950;\n.a { font-weight: $weight; }\n';
+    expect(await warnings(scss, all(), resolvePackage('postcss-scss'))).toEqual([['izzy-ds/no-raw-preprocessor-variable', 1, 1], ['izzy-ds/registry-only', 2, 6]]);
+  });
+
+  it('row 8: @property registering a registry name is registry-redeclared; another name has its initial-value judged', async () => {
+    const css = [
+      '@property --izzy-color-text-default { syntax: "<color>"; inherits: true; initial-value: red; }',
+      '@property --gap { syntax: "<length>"; inherits: false; initial-value: 13px; }',
+      '.a { padding: var(--gap); }',
+      '@property --tone { syntax: "<color>"; inherits: false; initial-value: #777; }',
+      '',
+    ].join('\n');
+    expect(await warnings(css, all())).toEqual([
+      ['izzy-ds/registry-redeclared', 1, 1],
+      ['izzy-ds/no-raw-custom-property', 2, 56],
+      ['izzy-ds/registry-only', 3, 6],
+      ['izzy-ds/no-raw-custom-property', 4, 56],
+    ]);
+  });
+
+  it('row 16: @apply arbitrary values go through the class checker', async () => {
+    const css = '.a { @apply p-[13px] hover:m-[var(--izzy-space-inline-md)] text-[#777] bg-surface; }\n.b { @apply [--izzy-color-text-default:red] [--gap:13px] p-(--gap); }\n';
+    expect(await warnings(css, all())).toEqual([
+      ['izzy-ds/tailwind-arbitrary-value', 1, 6],
+      ['izzy-ds/tailwind-arbitrary-value', 1, 6],
+      ['izzy-ds/no-raw-custom-property', 2, 6],
+      ['izzy-ds/registry-redeclared', 2, 6],
+      ['izzy-ds/tailwind-arbitrary-value', 2, 6],
+    ]);
   });
 });

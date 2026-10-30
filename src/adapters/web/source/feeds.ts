@@ -1,12 +1,13 @@
 // Feeds and preprocessor variable definitions across a run (Plan 4 Task 4). A custom property or preprocessor variable
-// that feeds a constrained property may not hold a raw design value, wherever it is declared; a preprocessor variable
-// used in one passes only when every definition the run has seen is registry-clean.
+// that feeds a constrained property may not hold a raw design value in any group it feeds, wherever it is defined; a
+// preprocessor variable used in one passes only when every definition the run has seen is registry-clean.
 import path from 'node:path';
 import postcss, { type Document, type Root } from 'postcss';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
-import { addStyleFacts, constrainedRefs, emptyFacts, type StyleFacts } from './preprocessor.js';
+import { addFeed, addStyleFacts, constrainedFeeds, emptyFacts, type StyleFacts } from './preprocessor.js';
 import { loadSyntaxOf, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites, type StyleSite } from './templates/index.js';
+import type { Feeds } from './value-check.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
@@ -26,10 +27,10 @@ export type StyleScope = StyleFacts;
 
 /**
  * Across `files`: feeds (var() and preprocessor variable references, fallbacks and interpolations included, in
- * constrained properties), every SCSS `$x` / Less `@x` definition, and every SCSS function. It reads stylesheets,
- * `<style>` blocks and static style attributes (the kit's postcss-html syntax: a block in a language izzy-ds can't check
- * adds nothing, and the stylelint run reports its file), and template and JSX style and class sites. A file that
- * can't be parsed adds nothing; the tool runs report it.
+ * constrained properties, each with the groups it feeds), every SCSS `$x` / Less `@x` definition, and every SCSS
+ * function. It reads stylesheets, `<style>` blocks and static style attributes (the kit's postcss-html syntax: a block in
+ * a language izzy-ds can't check adds nothing, and the stylelint run reports its file), `@apply` classes, and template
+ * and JSX style and class sites. A file that can't be parsed adds nothing; the tool runs report it.
  */
 export async function collectScope(
   files: { path: string; text: string }[],
@@ -51,7 +52,8 @@ export async function collectScope(
     if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
       try {
         for (const site of await sitesOf(file, text)) {
-          if (site.property !== undefined) for (const name of constrainedRefs({ prop: site.property, value: site.value })) facts.feeds.add(name);
+          if (site.property === undefined) continue;
+          for (const f of constrainedFeeds({ prop: site.property, value: site.value })) addFeed(facts.feeds, f.name, f.keys);
         }
       } catch {
         // unparseable, or its parser isn't installed
@@ -62,6 +64,6 @@ export async function collectScope(
 }
 
 /** The feeds of `collectScope`. */
-export async function collectFeeds(files: { path: string; text: string }[], p: WebProject): Promise<Set<string>> {
+export async function collectFeeds(files: { path: string; text: string }[], p: WebProject): Promise<Feeds> {
   return (await collectScope(files, p)).feeds;
 }

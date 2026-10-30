@@ -17,6 +17,7 @@ import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, 
 import { compiledStylelintConfig, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
+import type { Feeds } from './value-check.js';
 
 export interface ToolRun {
   findings: Finding[];
@@ -26,7 +27,7 @@ export interface ToolRun {
 export interface StylelintRunOptions {
   registry: Registry;
   tailwind: Record<string, string>;
-  feeds: ReadonlySet<string>; // collected across the whole run (collectScope)
+  feeds: Feeds; // collected across the whole run (collectScope)
   generated: string[]; // config globs, repo-relative
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
@@ -107,17 +108,22 @@ const isDefinition = (n: ChildNode) => definitionOf(n as PreprocessorNode) !== n
 const isDefaultsAt = (n: ChildNode, pos: Pos) =>
   n.source?.start?.line === pos.line && n.source.start.column === pos.column && parameterDefaultsOf(n as PreprocessorNode).length > 0;
 
-// The declaration (or Less variable, mixin call, or mixin or function signature) a warning points into, the innermost if
-// several span it, for its symbol and snippet.
+// An `@apply` or `@property` at-rule: the izzy-ds rules report on it, and its snippet is the rule's head, written the
+// same in the source and in the compiled CSS, so the compiled check's dedupe matches them.
+const atRuleSite = (n: ChildNode) => (n.type === 'atrule' && /^(?:apply|property)$/i.test(n.name) ? `@${n.name} ${squash(n.params)}` : null);
+
+// The declaration (or Less variable, mixin call, mixin or function signature, `@apply` or `@property`) a warning points
+// into, the innermost if several span it, for its symbol and snippet.
 function locate(parsed: Root | Document, w: stylelint.Warning, text: string, starts: readonly number[]): { symbol: string; snippet: string } {
   const pos = { line: w.line, column: w.column };
   let decl: ChildNode | undefined;
   parsed.walk((n) => {
-    if (isDefaultsAt(n, pos) || ((n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null) && spans(n, pos))) decl = n;
+    const site = n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null || atRuleSite(n) !== null;
+    if (isDefaultsAt(n, pos) || (site && spans(n, pos))) decl = n;
   });
   if (decl !== undefined) {
     const node = decl as PreprocessorNode;
-    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? decl.toString());
+    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? atRuleSite(decl) ?? decl.toString());
     return { symbol: symbolOf(decl, text, starts), snippet };
   }
   let container: ChildNode | undefined;
@@ -181,18 +187,23 @@ function styleComments(parsed: Root | Document, starts: readonly number[]): Mark
   return out;
 }
 
+// The feeds as plugin options: name -> what it feeds, both sorted.
+const feedOptions = (feeds: Feeds) =>
+  Object.fromEntries([...feeds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, keys]) => [name, [...keys].sort()]));
+
 /** Lints each file with the project's stylelint and the kit config; a file stylelint can't parse ends in `failed`. */
 export async function runStylelint(p: WebProject, files: string[], opts: StylelintRunOptions): Promise<ToolRun> {
   const linter = (await importFromProject<{ default: typeof stylelint }>(p.dir, 'stylelint')).default;
   // the kit's own syntax instances: stylelint never loads a syntax by name (PR #13 row 2)
   const syntaxes = await loadSyntaxes(p.dir);
+  const feeds = feedOptions(opts.feeds);
   const config = kitStylelintConfig({
     strictValuePlugin: resolveFromProject(p.dir, 'stylelint-declaration-strict-value'),
     izzyPlugin: pluginPath(),
     syntaxes,
     registry: opts.registry,
     tailwind: opts.tailwind,
-    feeds: [...opts.feeds].sort(),
+    feeds,
     generated: opts.generated,
     root: p.root,
     variables: Object.fromEntries([...opts.variables].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, [...v]])),
@@ -309,7 +320,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       generated: opts.generated,
     });
     failed.push(...outcome.failed);
-    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, root: p.root, generated: opts.generated });
+    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated });
     // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
     // column, when the map gives one), and it counts once: a partial that several entries include gives the same
     // (rule, file, line, snippet) each time.

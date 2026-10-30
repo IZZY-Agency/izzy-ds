@@ -3,7 +3,8 @@
 // 4.0.9's and postcss-less 6.0.0's (probed). value-check.ts judges the values.
 import type { Container, Document } from 'postcss';
 import { groupsOf } from './constrained.js';
-import { propertyStem, variableRefs, variableValue } from './value-check.js';
+import { applyTokens, parseArbitrary } from './tailwind.js';
+import { feedKeysOf, propertyStem, variableUses, variableValue, type FeedKey } from './value-check.js';
 
 /** The postcss node fields read here; postcss-less adds `variable`, `mixin`, `function` and `raws.identifier`. */
 export interface PreprocessorNode {
@@ -179,21 +180,42 @@ const constrains = (prop: string) => {
   return stem === null || groupsOf(stem).length > 0;
 };
 
-/** The custom properties and preprocessor variables a declaration uses in a constrained property; `locals` excepted. */
-export function constrainedRefs(decl: { prop: string; value: string }, locals: ReadonlySet<string> = new Set()): string[] {
+/**
+ * The custom properties and preprocessor variables a declaration uses in a constrained property, each with what it
+ * feeds there (FeedKey); `locals` excepted.
+ */
+export function constrainedFeeds(decl: { prop: string; value: string }, locals: ReadonlySet<string> = new Set()): { name: string; keys: FeedKey[] }[] {
   if (decl.prop.startsWith('--') || decl.prop.startsWith('$') || !constrains(decl.prop)) return [];
-  const refs = variableRefs(decl.value);
-  return [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))];
+  return variableUses(decl.value)
+    .filter((u) => !(u.preprocessor && locals.has(u.name)))
+    .map((u) => ({ name: u.name, keys: feedKeysOf(decl.prop, u.inMath) }));
+}
+
+/** Records that `name` feeds `keys`. */
+export function addFeed(feeds: Map<string, Set<FeedKey>>, name: string, keys: readonly FeedKey[]): void {
+  const set = feeds.get(name);
+  if (set === undefined) feeds.set(name, new Set(keys));
+  else for (const k of keys) set.add(k);
+}
+
+/** The declarations a Tailwind `@apply` makes: each arbitrary value or property among its classes. */
+export function applyDeclarations(node: PreprocessorNode): { token: string; prop: string; value: string }[] {
+  if (node.type !== 'atrule' || node.name?.toLowerCase() !== 'apply') return [];
+  return applyTokens(node.params ?? '').flatMap((token) => {
+    const arb = parseArbitrary(token);
+    return arb === null || arb.property === null ? [] : [{ token, prop: arb.property, value: arb.value }];
+  });
 }
 
 /** What one stylesheet tells a run: feeds, preprocessor variable definitions and SCSS functions. */
 export interface StyleFacts {
-  feeds: Set<string>; // custom properties and preprocessor variables (bare `$x`, `@x`) used in constrained properties
+  // custom properties and preprocessor variables (bare `$x`, `@x`) used in constrained properties, with what they feed
+  feeds: Map<string, Set<FeedKey>>;
   variables: Map<string, string[]>; // preprocessor variable definitions: bare name -> values, in source order
   functions: Set<string>; // SCSS functions defined (`@function name`)
 }
 
-export const emptyFacts = (): StyleFacts => ({ feeds: new Set(), variables: new Map(), functions: new Set() });
+export const emptyFacts = (): StyleFacts => ({ feeds: new Map(), variables: new Map(), functions: new Set() });
 
 /**
  * Adds a parsed stylesheet's facts to `facts`: the one walk feeds.ts (across the run) and the stylelint plugin (per
@@ -210,7 +232,10 @@ export function addStyleFacts(root: Container | Document, facts: StyleFacts): St
     const fn = functionDefinitionOf(node);
     if (fn !== null) facts.functions.add(fn);
     if (node.type === 'decl' && node.prop !== undefined && node.value !== undefined) {
-      for (const name of constrainedRefs({ prop: node.prop, value: node.value }, localVariablesOf(node))) facts.feeds.add(name);
+      for (const f of constrainedFeeds({ prop: node.prop, value: node.value }, localVariablesOf(node))) addFeed(facts.feeds, f.name, f.keys);
+    }
+    for (const d of applyDeclarations(node)) {
+      for (const f of constrainedFeeds(d, localVariablesOf(node))) addFeed(facts.feeds, f.name, f.keys);
     }
   });
   return facts;
