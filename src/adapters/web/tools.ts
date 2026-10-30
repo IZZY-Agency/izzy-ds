@@ -92,7 +92,8 @@ export interface CompilerRange {
   range: string;
 }
 const RANGES: Record<CompilerName, { min: [number, number, number]; belowMajor: number; range: string }> = {
-  // NodePackageImporter, which the compiled check passes, came in Sass 1.71.0
+  // Sass 1.71.0: the floor ruled when the compiled check passed NodePackageImporter (new in 1.71.0); its confining
+  // importer now resolves pkg: itself, through the importer API that 1.71.0 has
   sass: { min: [1, 71, 0], belowMajor: 2, range: '>=1.71.0 <2' },
   'sass-embedded': { min: [1, 71, 0], belowMajor: 2, range: '>=1.71.0 <2' },
   less: { min: [4, 0, 0], belowMajor: 5, range: '>=4.0.0 <5' },

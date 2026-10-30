@@ -4,9 +4,11 @@
 // them, and its source map leads back to the line that wrote them. Only the CLI path (runStylelint) uses this; the
 // editor config never compiles.
 //
-// APIs (installed types and docs): sass 1.106.1 `compileStringAsync(source, { syntax, url, loadPaths, importers,
-// sourceMap, sourceMapIncludeSources, logger })` → `{ css, sourceMap, loadedUrls }`, errors `Exception { sassMessage,
-// span: { url, start, text } }` (0-based lines); less 4.9.1 `render(input, { filename, paths, sourceMap:
+// APIs (installed types and docs): sass 1.106.1 `compileStringAsync(source, { syntax, url, importer, importers,
+// sourceMap, sourceMapIncludeSources, logger })` → `{ css, sourceMap, loadedUrls }`, an importer `{ canonicalize(url,
+// { fromImport }), load(url) → { contents, syntax, sourceMapUrl } }` (relative loads go to the entry's `importer`,
+// then `importers` in order; with no `loadPaths` nothing else is read), errors `Exception { sassMessage, span: { url,
+// start, text }, sassStack }` (0-based lines); less 4.9.1 `render(input, { filename, paths, sourceMap:
 // { outputSourceFiles } })` → `{ css, map, imports }` (map a JSON string), errors `{ message, filename, line }`
 // (1-based).
 import { Parser } from 'htmlparser2';
@@ -69,9 +71,9 @@ interface LessFileManager {
 }
 
 // Confinement. The compilers read what the project's stylesheets name, so a crafted import could pull a file from
-// anywhere into the compiled CSS, and from there into a finding's snippet or the CI log. Every file they load must have
-// a real path inside the repo (a node_modules link out of it, as a package store makes, counts as inside); Less
-// @plugin, which runs JavaScript, and remote imports are refused.
+// anywhere into the compiled CSS, and from there into a finding's snippet or the CI log. Every file they load is
+// checked with `readAllowed` before it is read (a package linked out of the repo's own, real node_modules, as a pnpm
+// store makes, is allowed); Less @plugin, which runs JavaScript, and remote imports are refused.
 const PLUGIN_BLOCKED = "Less @plugin runs JavaScript from the repo; izzy-ds doesn't run it";
 const REMOTE_BLOCKED = 'remote imports are not fetched';
 const refused = (root: string, file: string) => `import outside the repo refused: ${shown(root, file)}`;
@@ -109,7 +111,7 @@ export function readAllowed(root: string, packageDir: string | null, file: strin
   }
   return false;
 }
-type Allowed = (file: string) => boolean;
+export type Allowed = (file: string) => boolean;
 
 // A Less plugin (`render` option) that installs the confinement: a plugin loader that refuses every @plugin, a file
 // manager that refuses remote imports, and one that loads files as Less does but refuses those outside the repo
@@ -308,25 +310,43 @@ const isFile = (file: string) => {
 };
 
 // Sass's lookup on disk (https://sass-lang.com/documentation/at-rules/use#finding-the-module): the file as written,
-// its `_` partial, the .scss / .sass / .css extensions, then a folder's `index` / `_index`. The path stays as written.
-function sassLookup(at: string): string | null {
+// its `_` partial, the .scss / .sass / .css extensions, then a folder's `index` / `_index`; for `@import`, an
+// import-only file (`x.import.scss`) first. As the installed sass's `resolveImportPath`: the first step that finds
+// anything gives all it found (more than one is ambiguous). The path stays as written.
+function sassLookup(at: string, fromImport = false): string[] {
   const dir = path.dirname(at);
   const base = path.basename(at);
   const ext = path.extname(base);
-  if (ext === '.scss' || ext === '.sass' || ext === '.css') return [at, path.join(dir, `_${base}`)].find(isFile) ?? null;
-  for (const e of ['.scss', '.sass', '.css']) for (const f of [`${at}${e}`, path.join(dir, `_${base}${e}`)]) if (isFile(f)) return f;
-  for (const e of ['.scss', '.sass', '.css']) for (const f of [path.join(at, `index${e}`), path.join(at, `_index${e}`)]) if (isFile(f)) return f;
-  return null;
+  const both = (d: string, b: string) => [path.join(d, `_${b}`), path.join(d, b)].filter(isFile);
+  // .sass / .scss, then .css only when neither exists
+  const withExt = (d: string, b: string) => {
+    const sassy = [...both(d, `${b}.sass`), ...both(d, `${b}.scss`)];
+    return sassy.length > 0 ? sassy : both(d, `${b}.css`);
+  };
+  const steps: (() => string[])[] =
+    ext === '.scss' || ext === '.sass' || ext === '.css'
+      ? [() => (fromImport ? both(dir, `${base.slice(0, -ext.length)}.import${ext}`) : []), () => both(dir, base)]
+      : [
+          () => (fromImport ? withExt(dir, `${base}.import`) : []),
+          () => withExt(dir, base),
+          () => (fromImport ? withExt(at, 'index.import') : []),
+          () => withExt(at, 'index'),
+        ];
+  for (const step of steps) {
+    const found = step();
+    if (found.length > 0) return found;
+  }
+  return [];
 }
 
 // A package's stylesheet for `pkg:name[/path]` (as Sass's NodePackageImporter reads it): the path inside the package,
 // else its package.json `exports` (the `sass`, `style` or `default` condition of `.`), `sass` or `style` field, else its
 // index file.
-async function packageStylesheet(dir: string, spec: string): Promise<string | null> {
+async function packageStylesheet(dir: string, spec: string): Promise<string[]> {
   const name = packageOf(spec);
-  if (name === null) return null;
+  if (name === null) return [];
   const found = await findPackage(dir, name);
-  if (found === null) return null;
+  if (found === null) return [];
   const sub = spec.slice(name.length).replace(/^\//, '');
   if (sub !== '') return sassLookup(path.join(found.dir, sub));
   const json = found.json as { exports?: unknown; sass?: unknown; style?: unknown };
@@ -346,20 +366,21 @@ function confinedSassImporter(p: WebProject, loadPaths: readonly string[], allow
     if (!allowed(file)) throw new Error(refused(p.root, file));
     return pathToFileURL(file);
   };
+  // Every candidate is checked first, so even an ambiguity names no outside file it would have read.
+  const one = (found: string[]): URL | null => {
+    for (const f of found) check(f);
+    if (found.length > 1) throw new Error(`It's not clear which file to import. Found: ${found.map((f) => shown(p.root, f)).join(', ')}`);
+    return found.length === 0 ? null : check(found[0]!);
+  };
   return {
-    async canonicalize(url: string): Promise<URL | null> {
-      if (url.startsWith('file:')) {
-        const found = sassLookup(fileURLToPath(url));
-        return found === null ? null : check(found);
-      }
-      if (url.startsWith('pkg:') || url.startsWith('~')) {
-        const found = await packageStylesheet(p.dir, url.replace(/^pkg:/, '').replace(/^~/, ''));
-        return found === null ? null : check(found);
-      }
+    async canonicalize(url: string, context?: { fromImport?: boolean }): Promise<URL | null> {
+      const fromImport = context?.fromImport === true;
+      if (url.startsWith('file:')) return one(sassLookup(fileURLToPath(url), fromImport));
+      if (url.startsWith('pkg:') || url.startsWith('~')) return one(await packageStylesheet(p.dir, url.replace(/^pkg:/, '').replace(/^~/, '')));
       if (/^[a-z][\w+.-]*:/i.test(url)) return null; // another scheme (sass: is Sass's own)
       for (const dir of loadPaths) {
-        const found = sassLookup(path.join(dir, url));
-        if (found !== null) return check(found);
+        const found = one(sassLookup(path.join(dir, url), fromImport));
+        if (found !== null) return found;
       }
       return null;
     },
@@ -372,8 +393,8 @@ function confinedSassImporter(p: WebProject, loadPaths: readonly string[], allow
   };
 }
 
-// Whether a Sass error came through a file outside the repo: its span, or any file in its stack trace.
-function outsideTrace(err: unknown, allowed: Allowed): boolean {
+/** Whether a Sass error came through a file outside the repo: its span, or any file in its stack trace. */
+export function outsideTrace(err: unknown, allowed: Allowed): boolean {
   const e = err as { span?: { url?: URL }; sassStack?: unknown };
   const files: string[] = [];
   if (e.span?.url?.protocol === 'file:') files.push(fileURLToPath(e.span.url));

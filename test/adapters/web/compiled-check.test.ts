@@ -231,3 +231,22 @@ describe('the compiled check: transitive attribution', () => {
     expect(compiledRows(run)).toEqual([['chain.scss', 3, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of chain.scss, from lib/_b.scss)']]);
   });
 });
+
+describe('the compiled check: Sass lookup', () => {
+  it('loads an import-only file for @import, as Sass does', async () => {
+    const run = await runOn(
+      { 'imp.scss': "@import 'x';\n", '_x.scss': '.x {\n  margin: 0;\n}\n', '_x.import.scss': fnLeak('y') },
+      { variables: 'run', compile: true },
+    );
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([['_x.import.scss', 5, 'web/registry-only', 'padding: 13px', of('imp.scss')]]);
+  });
+
+  it('fails an ambiguous load, as Sass does', async () => {
+    const run = await runOn(
+      { 'amb.scss': "@use 'z';\n", '_z.scss': '.z {\n  margin: 0;\n}\n', 'z.scss': '.z {\n  margin: 0;\n}\n' },
+      { variables: 'run', compile: true, run: ['amb.scss'] },
+    );
+    expect(run.failed).toEqual([{ file: 'amb.scss', error: expect.stringMatching(/^amb\.scss:1: It's not clear which file to import/) }]);
+  });
+});

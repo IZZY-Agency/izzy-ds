@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { outsideTrace, readAllowed } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { LINTERS, linkKitPackages, runOn } from './run-on.js';
 
@@ -222,5 +223,23 @@ describe('preprocessor.prepend', () => {
     );
     expect(linked.failed).toEqual([{ file: 'a.scss', error: expect.stringMatching(/^preprocessor\.prepend link\.scss: \S/) }]);
     leaksNothing(linked);
+  });
+});
+
+describe('a Sass error through an outside file (defence in depth)', () => {
+  it('is recognised from its span, or from any file in its stack trace', () => {
+    const repo = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-repo-')));
+    try {
+      const allowed = (f: string) => readAllowed(repo, null, f);
+      const cwdRel = (f: string) => path.relative(process.cwd(), f); // Sass prints stack files relative to the cwd
+      const inRepo = path.join(repo, 'a.scss');
+      const out = path.join(outside, '_secret.scss');
+      expect(outsideTrace({ span: { url: pathToFileURL(out) } }, allowed)).toBe(true);
+      expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${cwdRel(out)} 1:1  @use\n${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(true);
+      expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${pathToFileURL(out).href} 1:1  @use\n${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(true);
+      expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
