@@ -278,11 +278,12 @@ function offScaleFinding(site: ClassSite, off: OffScale, kit: KitTokens): Findin
     .sort((a, b) => a.d - b.d || byCodePoint(a.utility, b.utility))
     .slice(0, 5)
     .map((s) => s.utility);
-  const head = `"${site.token}" is Tailwind's default scale, not a design token; `;
   const advice = ranked.length > 0
     ? `use ${ranked.join(', ')}`
     : `no token utility of the registry fits ${off.root}-*: add a ${off.property} token, or use an arbitrary value with a registry variable`;
-  return { rule: OFF_SCALE_RULE, scope: 'web', stage: 'source', message: `${head}${advice} (at column ${site.column})`, file: site.file, line: site.line, symbol: site.symbol, snippet: site.token };
+  // the suggestion is the finding's hint, appended the one shared way (src/check/hints.ts)
+  const message = withHint(`"${site.token}" is Tailwind's default scale, not a design token`, `${advice} (at column ${site.column})`);
+  return { rule: OFF_SCALE_RULE, scope: 'web', stage: 'source', message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.token };
 }
 
 /** Each registry custom property's value in the default permutation (the first `:root` block of tokens.css). */
