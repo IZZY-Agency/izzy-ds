@@ -9,10 +9,14 @@
 // `package.json` or `.impeccable` is the boundary: the walk ends there when it is a monorepo root or holds `.git`, and
 // otherwise goes on looking only for a monorepo root that owns the boundary (whose DESIGN.md it inherits) or a `.git`.
 // It also ends at the home folder and the filesystem root. Every folder the walk visits is one the engine reads, so a
-// walk that would go above the repo root is reported as leaving the repo; izzy-ds never looks there itself.
+// walk that would go above the repo root is reported as leaving the repo; izzy-ds never looks there itself. So is a walk
+// on which the engine would list a folder (a monorepo marker's `apps` or `packages`) or read a workspace file
+// (package.json, lerna.json, pnpm-workspace.yaml, `.impeccable/config*.json`) whose real path leaves the repo: izzy-ds
+// checks each one's real path first, and never lists or reads it.
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
+import { compileTerms, literal, type Term } from './linear-glob.js';
 
 /** Where the engine finds a target's design system. */
 export type DesignLookup =
@@ -27,6 +31,11 @@ const MONOREPO_MARKER_FILES = ['pnpm-workspace.yaml', 'turbo.json', 'nx.json', '
 const MONOREPO_FALLBACK_PROJECT_DIRS = ['apps', 'packages'];
 
 const isObject = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x);
+const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
+const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
+
+// The walk reaches a folder or file the engine would list or read, whose real path is outside the repo.
+class LeavesRepo extends Error {}
 const within = (dir: string, p: string) => {
   const rel = path.relative(dir, p);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -53,21 +62,33 @@ function stripYamlComment(s: string): string {
   return s;
 }
 
-// segment_matches and match_glob_segments: workspace globs, one path segment at a time.
+// segment_matches and match_glob_segments: workspace globs, one path segment at a time. The engine escapes a segment
+// pattern for Rust's regex crate and turns each `*` into `[^/]*`; that crate never backtracks, and neither do these: a
+// segment pattern is a linear-time pattern (linear-glob.ts), and the `**` recursion is memoised (one answer per pattern
+// and path position), so a pattern of many stars or many `**` segments can't stall the run.
+const NOT_SLASH = (cp: number) => cp !== 0x2f;
 function segmentMatches(pattern: string, segment: string): boolean {
   if (pattern === '*') return true;
   if (!pattern.includes('*')) return pattern === segment;
-  return new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`, 'u').test(segment);
+  const terms: Term[] = [...pattern].map((c) => (c === '*' ? { atom: NOT_SLASH, rep: 'star' } : { atom: literal(c), rep: 'one' }));
+  return compileTerms(terms).test(segment);
 }
-function matchGlobSegments(patterns: readonly string[], rel: readonly string[], pi = 0, ri = 0): boolean {
-  if (pi === patterns.length) return ri === rel.length;
-  if (patterns[pi] === '**') {
-    if (pi === patterns.length - 1) return true;
-    for (let k = ri; k <= rel.length; k++) if (matchGlobSegments(patterns, rel, pi + 1, k)) return true;
-    return false;
-  }
-  if (ri >= rel.length || !segmentMatches(patterns[pi]!, rel[ri]!)) return false;
-  return matchGlobSegments(patterns, rel, pi + 1, ri + 1);
+function matchGlobSegments(patterns: readonly string[], rel: readonly string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const rec = (pi: number, ri: number): boolean => {
+    const key = pi * (rel.length + 1) + ri;
+    const hit = memo.get(key);
+    if (hit !== undefined) return hit;
+    let out: boolean;
+    if (pi === patterns.length) out = ri === rel.length;
+    else if (patterns[pi] === '**') {
+      out = pi === patterns.length - 1;
+      for (let k = ri; !out && k <= rel.length; k++) out = rec(pi + 1, k);
+    } else out = ri < rel.length && segmentMatches(patterns[pi]!, rel[ri]!) && rec(pi + 1, ri + 1);
+    memo.set(key, out);
+    return out;
+  };
+  return rec(0, 0);
 }
 const normalizeWorkspacePattern = (pattern: string): string => {
   let s = stripEdgeQuotes(pattern.trim());
@@ -86,11 +107,26 @@ export function designLookups(root: string): (target: string) => Promise<DesignL
   const home = (process.platform === 'win32' ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE) ?? '';
   const realRoot = once('real', () => realpath(root));
 
-  // A repo file's text, or null when it is absent or izzy-ds can't read it inside the repo (read_json/read_text).
+  // The real path of a folder or file the engine would read, or null when it can't be resolved (the engine's read fails
+  // too). One outside the repo throws LeavesRepo: the walk that reaches it is `outside`.
+  const realInside = (abs: string) => once(`real:${abs}`, async (): Promise<string | null> => {
+    let real: string;
+    try {
+      real = await realpath(abs);
+    } catch {
+      return null;
+    }
+    if (!within(await realRoot, real)) throw new LeavesRepo();
+    return real;
+  });
+
+  // A repo file's text (read_json/read_text), or null when it is absent or izzy-ds can't read it inside the repo (not a
+  // regular file); one whose real path leaves the repo throws LeavesRepo.
   const text = (abs: string) => once(`text:${abs}`, async () => {
     try {
       return await readTextSafe(root, toRepoPath(root, abs));
-    } catch {
+    } catch (err) {
+      if (!isMissing(err)) await realInside(abs);
       return null;
     }
   });
@@ -154,10 +190,12 @@ export function designLookups(root: string): (target: string) => Promise<DesignL
     for (const f of MONOREPO_MARKER_FILES) if (await exists(path.join(dir, f))) marked = true;
     if (!marked) return false;
     for (const name of MONOREPO_FALLBACK_PROJECT_DIRS) {
+      const real = await realInside(path.join(dir, name)); // the engine lists it (read_dir follows a link): never outside
+      if (real === null) continue; // not there
       try {
-        if ((await readdir(path.join(dir, name), { withFileTypes: true })).some((e) => e.isDirectory())) return true;
+        if ((await readdir(real, { withFileTypes: true })).some((e) => e.isDirectory())) return true;
       } catch {
-        // not there
+        // not a folder
       }
     }
     return false;
@@ -235,8 +273,8 @@ export function designLookups(root: string): (target: string) => Promise<DesignL
     return { kind: 'found', dir, reads };
   };
 
-  // find_design_root, from the folder a target's walk starts in
-  const fromDir = (start: string) => once(`walk:${start}`, async (): Promise<DesignLookup> => {
+  // find_design_root, from the folder a target's walk starts in (fromDir memoises it)
+  const walk = async (start: string): Promise<DesignLookup> => {
     const cwd = await realRoot; // the engine's working directory, as getcwd reports it
     const homes = [path.resolve(cwd, home)];
     try {
@@ -260,7 +298,7 @@ export function designLookups(root: string): (target: string) => Promise<DesignL
       } else {
         if (!homes.includes(dir) && (await isMonorepoRoot(dir))) {
           // the engine reads this root's DESIGN.md when it owns the boundary; izzy-ds reads less of the workspace files
-          // than the engine might (only inside the repo), so the DESIGN.md is checked either way
+          // than the engine might (only regular files), so the DESIGN.md is checked either way
           const files = await designFiles(dir);
           const checked = files === null ? null : await foundAt(dir, files);
           if (checked?.kind === 'outside') return checked;
@@ -270,6 +308,15 @@ export function designLookups(root: string): (target: string) => Promise<DesignL
         if (await exists(path.join(dir, '.git'))) return { kind: 'none', dir: boundary };
       }
       if (homes.includes(dir) || path.dirname(dir) === dir) return { kind: 'none', dir: boundary ?? dir };
+    }
+  };
+  // a walk that would list or read a folder or file outside the repo is `outside`
+  const fromDir = (start: string) => once(`walk:${start}`, async (): Promise<DesignLookup> => {
+    try {
+      return await walk(start);
+    } catch (err) {
+      if (err instanceof LeavesRepo) return { kind: 'outside' };
+      throw err;
     }
   });
 

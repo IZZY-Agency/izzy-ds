@@ -1,13 +1,17 @@
 // The mirror of impeccable's detector config (src/adapters/web/source/impeccable-config.ts) against the engine's own
 // test vectors: impeccable engine-v0.1.16, crates/detect/src/config.rs `mod tests` (globs, colors, normalize,
 // detection_extensions). Configs and findings here are test inputs.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  findingValue, globToRegex, hiddenBy, readEffectiveConfig, usesHtmlEngine, type RawFinding,
+  canHide, findingValue, hiddenBy, readEffectiveConfig, usesHtmlEngine, type RawFinding,
 } from '../../../src/adapters/web/source/impeccable-config.js';
+import { engineBinary } from '../../../src/adapters/web/source/impeccable-run.js';
+
+const repoRoot = path.resolve(import.meta.dirname, '../../..');
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -33,10 +37,93 @@ describe('globs (config.rs tests::globs)', () => {
     expect(hiddenBy(config, finding({ file: path.isAbsolute(file) ? file : path.join(root, file) }), root)?.kind).toBe(hidden ? 'ignoreFiles' : undefined);
   });
 
-  it('skips a glob the regex engine rejects, as the engine does', () => {
-    expect(globToRegex('{*.css}')).toBeNull();
-    expect(globToRegex('src/**/x.css')!.test('src/a/b/x.css')).toBe(true);
+  it('skips a glob the regex engine rejects, as the engine does', async () => {
+    const { root, config } = await configOf({ 'config.json': { detector: { ignoreFiles: ['{*.css}', 'src/**/x.css'] } } });
+    expect(canHide(config.ignoreFiles[0]!)).toBe(false);
+    expect(hiddenBy(config, finding({ file: path.join(root, 'a.css') }), root)).toBeUndefined();
+    expect(hiddenBy(config, finding({ file: path.join(root, 'src/a/b/x.css') }), root)?.kind).toBe('ignoreFiles');
   });
+});
+
+describe('ignore globs match in linear time, where a backtracking regex would stall the run', () => {
+  // test inputs: a glob whose regex translation backtracks exponentially on a long run of `a`
+  const pathological = '*a'.repeat(32) + 'b';
+  const timed = <T>(f: () => T): { value: T; ms: number } => {
+    const t0 = performance.now();
+    const value = f();
+    return { value, ms: performance.now() - t0 };
+  };
+
+  it('an ignoreFiles glob against a 42-`a` file name', async () => {
+    const { root, config } = await configOf({ 'config.json': { detector: { ignoreFiles: [pathological] } } });
+    const miss = timed(() => hiddenBy(config, finding({ file: path.join(root, 'src', 'a'.repeat(42)) }), root));
+    expect(miss.value).toBeUndefined();
+    expect(miss.ms).toBeLessThan(50);
+    const hit = timed(() => hiddenBy(config, finding({ file: path.join(root, 'src', `${'a'.repeat(42)}b`) }), root));
+    expect(hit.value?.kind).toBe('ignoreFiles');
+    expect(hit.ms).toBeLessThan(50);
+  });
+
+  it("an ignoreValues entry's files glob, tried against every trailing run of segments", async () => {
+    const { root, config } = await configOf({
+      'config.json': { detector: { ignoreValues: [{ rule: 'overused-font', value: '*', files: [pathological] }] } },
+    });
+    const deep = path.join(root, ...Array.from({ length: 8 }, () => 'a'.repeat(42)));
+    const miss = timed(() => hiddenBy(config, finding({ file: deep }), root));
+    expect(miss.value).toBeUndefined();
+    expect(miss.ms).toBeLessThan(50);
+  });
+});
+
+describe("ignoreFiles globs agree with the engine's own matcher (impeccable 0.1.16)", () => {
+  // Each glob is a test input. The engine translates it to a regex for Rust's regex crate (config.rs glob_to_regex):
+  // nested repetition inside {…} compiles there, a lone quantifier or `{` doesn't. Every file holds `font-family: Inter`.
+  it.each<[string, string[]]>([
+    ['src/legacy/**', ['src/legacy/a.css', 'src/a.css']],
+    ['demo.css', ['src/demo.css', 'demo2.css']],
+    ['src/*.scss', ['src/a.css', 'src/a.scss']],
+    ['*.{css,scss}', ['a.scss', 'a.less']],
+    ['{a**.css,zzz}', ['aa.css', 'b.css']],
+    ['{a?*.css,zzz}', ['aa.css', 'b.css']],
+    ['{a*?.css,zzz}', ['aa.css', 'b.css']],
+    ['{a??.css,zzz}', ['a.css', 'aa.css', 'b.css']],
+    ['{x???.css,zzz}', ['x.css', 'xx.css']],
+    ['{*a.css,zzz}', ['a.css', 'b.css']],
+    ['{a{.css,zzz}', ['a.css', 'b.css']],
+    ['{a.css,b.css', ['a.css', 'b.css']],
+    ['*a*.css', ['xay.css', 'b.css']],
+    ['src/**/x.css', ['src/a/b/x.css', 'src/x.css', 'x.css']],
+    ['**x.css', ['src/a/x.css', 'ax.css', 'a.css']],
+    ['{,a}b.css', ['b.css', 'ab.css', 'cb.css']],
+    ['a?c.css', ['abc.css', 'a/c.css']],
+    ['}a.css', ['}a.css', 'a.css']],
+    ['{a}*.css', ['ab.css', 'b.css']],
+    ['src/*', ['src/a.css', 'src/b/c.css']],
+    ['**', ['a.css']],
+    ['{b/c,d}.css', ['b/c.css', 'd.css', 'e.css']],
+    ['{é?,zzz}.css', ['é.css', 'éé.css', 'e.css']],
+    ['?.css', ['é.css', 'ab.css']],
+    ['a.c+ss', ['a.c+ss', 'abcss']],
+    [`${'*a'.repeat(32)}b.css`, [`${'a'.repeat(42)}.css`, `${'a'.repeat(42)}b.css`]],
+  ])('%s', async (glob, files) => {
+    const { root, config } = await configOf({ 'config.json': { detector: { ignoreFiles: [glob] } } });
+    mkdirSync(path.join(root, '.git'));
+    for (const f of files) {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), '.a { font-family: Inter; }\n');
+    }
+    const bin = await engineBinary(repoRoot);
+    const detect = (extra: string[]) => {
+      const out = spawnSync(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...files], { cwd: root, encoding: 'utf8' });
+      return new Set((JSON.parse(out.stdout) as RawFinding[]).filter((f) => f.antipattern === 'overused-font').map((f) => f.file));
+    };
+    const all = [...detect(['--no-config'])];
+    expect(all.length).toBe(files.length); // the engine scans every file without the config
+    const kept = detect([]);
+    const engine = all.map((f) => [path.relative(root, f), !kept.has(f)]);
+    const mirror = all.map((f) => [path.relative(root, f), hiddenBy(config, finding({ file: f }), root)?.kind === 'ignoreFiles']);
+    expect(mirror).toEqual(engine);
+  }, 30_000);
 });
 
 describe('colors (config.rs tests::colors)', () => {

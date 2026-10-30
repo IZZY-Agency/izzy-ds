@@ -12,6 +12,7 @@ import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import type { MarkerComment } from './suppressions.js';
 import { commentsOf, parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
+import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import type { ValueScope } from './value-check.js';
 
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
@@ -52,12 +53,16 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
   return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep) };
 }
 
-/** What a run's readers take from a template or script: its style sites, markers, `<style>` blocks and line count. */
+/**
+ * What a run's readers take from a template or script: its style sites, markers, `<style>` blocks and line count, and
+ * the comments and `<style>` blocks its own parsers found, which impeccable's markers are read from (markerSourcesOf).
+ */
 export interface TemplateSummary {
   sites: StyleSite[];
   comments: MarkerComment[];
   styleBlocks: StyleBlock[];
   lines: number;
+  markers: MarkerSources;
 }
 /** A run's summaries, by file: each template or script is parsed once, and its parse tree dropped once summarised. */
 export type ParseCache = Map<string, Promise<TemplateSummary>>;
@@ -70,6 +75,7 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
       comments: commentsOf(parsed),
       styleBlocks: styleBlocksOf(parsed),
       lines: parsed.starts.length,
+      markers: markerSourcesOf(parsed),
     }));
     hit.catch(() => {}); // a failed parse is each reader's to report
     cache.set(file, hit);

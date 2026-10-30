@@ -26,10 +26,10 @@ import {
 } from './impeccable-config.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { lineStarts } from './lines.js';
-import { markupStyleBlocks } from './preprocessor-compile.js';
 import { styleComments } from './stylelint-run.js';
 import { annotate, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
-import { templateComments } from './templates/index.js';
+import { parseTemplate } from './templates/index.js';
+import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 
 export interface ImpeccableFinding {
   antipattern: string; name: string; description: string; severity: string; category: string;
@@ -399,11 +399,13 @@ const LANG_SYNTAX: Readonly<Record<string, 'css' | 'scss' | 'less'>> = { css: 'c
 
 /**
  * A file's impeccable markers, from the comments its parsers recognise, as the other runners read theirs: postcss
- * (postcss-scss, postcss-less) for a stylesheet and a markup file's `<style>` blocks, htmlparser2 for markup comments,
- * oxc and the framework parsers for scripts. Marker-like text in a string or an attribute is no comment, so it annotates
- * nothing; a file no parser reads (or one that doesn't parse) has no markers.
+ * (postcss-scss, postcss-less) for a stylesheet; for a markup file or a script, the comments and `<style>` blocks its own
+ * parser found (templates/markers.ts: oxc, the Astro, Vue and Svelte parsers, htmlparser2 for HTML), each block's CSS
+ * comments read by postcss in place. Marker-like text in a string or an attribute is no comment, and a `<style>` element
+ * in a template expression's string is no style block, so neither annotates anything. A file no parser reads (or one
+ * that doesn't parse) has no markers.
  */
-async function markersOf(p: WebProject, file: string, text: string, parsed: CommentsOf): Promise<Suppression[]> {
+async function markersOf(p: WebProject, file: string, text: string, sources: MarkerSourcesOf): Promise<Suppression[]> {
   const starts = lineStarts(text);
   const ext = path.posix.extname(file).toLowerCase();
   const comments: MarkerComment[] = [];
@@ -418,34 +420,34 @@ async function markersOf(p: WebProject, file: string, text: string, parsed: Comm
   };
   if (CSS_EXT.has(ext)) await css(ext.slice(1) === 'pcss' ? 'postcss' : ext.slice(1), text);
   else if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
+    let found: MarkerSources;
     try {
-      comments.push(...(await parsed(file, text)));
+      found = await sources(file, text);
     } catch {
-      // unparsable, or its parser isn't installed: no markers from it
+      return []; // unparsable, or its parser isn't installed: no markers
     }
+    comments.push(...found.comments);
     // each `<style>` block parsed in place: the rest of the file blanked, so offsets and lines are the file's
     const blank = (s: string) => s.replace(/[^\n]/g, ' ');
-    for (const b of MARKUP_EXT.has(ext) ? markupStyleBlocks(text, ext === '.astro') : []) {
-      if (b.external) continue;
-      const end = b.contentStart + b.content.length;
-      await css(b.lang, blank(text.slice(0, b.contentStart)) + b.content + blank(text.slice(end)));
+    for (const b of found.styles) {
+      await css(b.lang, blank(text.slice(0, b.contentStart)) + b.content + blank(text.slice(b.contentStart + b.content.length)));
     }
   }
   return suppressionsOf(comments, starts.length);
 }
 
-/** The comments a markup or script file's parsers find (templateComments); a run that parsed the file already hands its own. */
-export type CommentsOf = (file: string, text: string) => Promise<MarkerComment[]>;
+/** A markup or script file's comments and `<style>` blocks (markerSourcesOf); a run that parsed the file already hands its own. */
+export type MarkerSourcesOf = (file: string, text: string) => Promise<MarkerSources>;
 
 // Sets `suppression` on findings an inline impeccable marker of their file covers (Plan 4 Task 4); never honoured.
-async function annotateInline(raw: ImpeccableFinding[], p: WebProject, parsed: CommentsOf): Promise<ImpeccableFinding[]> {
+async function annotateInline(raw: ImpeccableFinding[], p: WebProject, sources: MarkerSourcesOf): Promise<ImpeccableFinding[]> {
   const byFile = new Map<string, Suppression[]>();
   for (const f of raw) {
     if (!path.isAbsolute(f.file) || f.suppression !== undefined) continue;
     const rel = toRepoPath(p.root, f.file);
     if (byFile.has(rel)) continue;
     try {
-      byFile.set(rel, await markersOf(p, rel, await readTextSafe(p.root, rel), parsed));
+      byFile.set(rel, await markersOf(p, rel, await readTextSafe(p.root, rel), sources));
     } catch {
       byFile.set(rel, []); // not readable inside the repo: no markers to report
     }
@@ -460,14 +462,14 @@ async function annotateInline(raw: ImpeccableFinding[], p: WebProject, parsed: C
 /**
  * Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root, in batches of `opts.batch`
  * (IMPECCABLE_BATCH by default). The timeout applies to each run. `failed` names the targets it wasn't given (a linked
- * stylesheet or a DESIGN.md outside the repo), each with why. `opts.comments` gives a markup or script file's parsed
- * comments, for its markers, and `opts.design` the run's DESIGN.md lookups (designLookups). Throws ToolMissingError
- * when the native engine isn't installed.
+ * stylesheet or a DESIGN.md outside the repo), each with why. `opts.markers` gives a markup or script file's parsed
+ * comments and `<style>` blocks, for its markers, and `opts.design` the run's DESIGN.md lookups (designLookups).
+ * Throws ToolMissingError when the native engine isn't installed.
  */
 export async function runImpeccable(
   p: WebProject, targets: string[],
   opts: {
-    timeoutMs?: number; batch?: { files: number; chars: number }; comments?: CommentsOf; design?: (target: string) => Promise<DesignLookup>;
+    timeoutMs?: number; batch?: { files: number; chars: number }; markers?: MarkerSourcesOf; design?: (target: string) => Promise<DesignLookup>;
   } = {},
 ): Promise<{ raw: ImpeccableFinding[]; error?: string; failed: { file: string; error: string }[] }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -511,5 +513,5 @@ export async function runImpeccable(
     ];
     raw = [...raw, ...hidden, ...listed];
   }
-  return { raw: await annotateInline(raw, p, opts.comments ?? ((file, text) => templateComments(file, text, p))), failed };
+  return { raw: await annotateInline(raw, p, opts.markers ?? (async (file, text) => markerSourcesOf(await parseTemplate(file, text, p)))), failed };
 }

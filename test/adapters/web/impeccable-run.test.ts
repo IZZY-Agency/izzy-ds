@@ -587,6 +587,19 @@ describe('impeccable markers come only from comments a parser recognises', () =>
         'src/comment.vue': '<template>\n  <!-- impeccable-disable-next-line overused-font -- a comment -->\n  <div style="font-family: Inter">x</div>\n</template>\n',
         'src/block.vue': '<template>\n  <div class="a">x</div>\n</template>\n<style>\n.a { font-family: Inter; } /* impeccable-disable-line overused-font -- a comment */\n</style>\n',
         'src/comment.scss': '.a {\n  font-family: Inter; // impeccable-disable-line overused-font -- a comment\n}\n',
+        // a `<style>` element or an HTML comment inside a template expression's string is text, not markup
+        'src/style-string.svelte': '<p>{"<style>/* impeccable-disable overused-font -- in a string */</style>"}</p>\n<div style="font-family: Inter">x</div>\n',
+        'src/style-string.vue': '<template>\n  <p>{{ "<style>/* impeccable-disable overused-font -- in a string */</style>" }}</p>\n  <div style="font-family: Inter">x</div>\n</template>\n',
+        'src/style-string.astro': '---\n---\n<p>{"<style>/* impeccable-disable overused-font -- in a string */</style>"}</p>\n<div style="font-family: Inter">x</div>\n',
+        'src/comment-string.svelte': '<p>{"<!-- impeccable-disable overused-font -- in a string -->"}</p>\n<div style="font-family: Inter">x</div>\n',
+        'src/comment-string.vue': '<template>\n  <p>{{ "<!-- impeccable-disable overused-font -- in a string -->" }}</p>\n  <div style="font-family: Inter">x</div>\n</template>\n',
+        'src/comment-string.astro': '---\n---\n<p>{"<!-- impeccable-disable overused-font -- in a string -->"}</p>\n<div style="font-family: Inter">x</div>\n',
+        // the same markers where the framework's parser finds a style block or a comment
+        'src/block.svelte': '<div class="a">x</div>\n<style>\n.a { font-family: Inter; } /* impeccable-disable-line overused-font -- a comment */\n</style>\n',
+        'src/head.svelte': '<svelte:head>\n<style>\n.a { font-family: Inter; } /* impeccable-disable-line overused-font -- a comment */\n</style>\n</svelte:head>\n',
+        'src/comment.svelte': '<!-- impeccable-disable-next-line overused-font -- a comment -->\n<div style="font-family: Inter">x</div>\n',
+        'src/block.astro': '---\n---\n<div class="a">x</div>\n<style>\n.a { font-family: Inter; } /* impeccable-disable-line overused-font -- a comment */\n</style>\n',
+        'src/comment.astro': '---\n---\n<!-- impeccable-disable-next-line overused-font -- a comment -->\n<div style="font-family: Inter">x</div>\n',
       };
       for (const [f, text] of Object.entries(files)) {
         mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
@@ -601,7 +614,11 @@ describe('impeccable markers come only from comments a parser recognises', () =>
   }, 60_000);
   const at = (file: string) => found.find((f) => f.file === file && f.rule === 'web/impeccable/overused-font');
 
-  it.each(['src/string.css', 'src/string.js', 'src/attr.vue'])('a marker in a string or attribute annotates nothing: %s', (file) => {
+  it.each([
+    'src/string.css', 'src/string.js', 'src/attr.vue',
+    'src/style-string.svelte', 'src/style-string.vue', 'src/style-string.astro',
+    'src/comment-string.svelte', 'src/comment-string.vue', 'src/comment-string.astro',
+  ])('a marker in a string or attribute annotates nothing, so the finding fails: %s', (file) => {
     expect(at(file)).toBeDefined();
     expect(at(file)!.suppression).toBeUndefined();
   });
@@ -611,6 +628,11 @@ describe('impeccable markers come only from comments a parser recognises', () =>
     ['src/comment.vue', 'impeccable-disable-next-line'],
     ['src/block.vue', 'impeccable-disable-line'],
     ['src/comment.scss', 'impeccable-disable-line'],
+    ['src/block.svelte', 'impeccable-disable-line'],
+    ['src/head.svelte', 'impeccable-disable-line'],
+    ['src/comment.svelte', 'impeccable-disable-next-line'],
+    ['src/block.astro', 'impeccable-disable-line'],
+    ['src/comment.astro', 'impeccable-disable-next-line'],
   ])('a marker in a comment is reported: %s', (file, marker) => {
     expect(at(file)!.suppression).toEqual({ marker, reason: 'a comment' });
   });

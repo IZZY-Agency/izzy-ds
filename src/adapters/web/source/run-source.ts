@@ -267,8 +267,8 @@ async function impeccableUnits(
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   try {
     // a file's markers come from the run's one parse of it
-    const comments = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.comments);
-    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { comments, design });
+    const markers = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.markers);
+    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { markers, design });
     if (out.error !== undefined) return [...units, errorUnit('web:source:impeccable', out.error)];
     return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: out.failed })];
   } catch (err) {

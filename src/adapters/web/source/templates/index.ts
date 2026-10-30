@@ -124,11 +124,6 @@ export async function extractSites(file: string, text: string, p: WebProject, cl
   return scan.sites;
 }
 
-/** The comments of a template or script, for its suppression markers (commentsOf). */
-export async function templateComments(file: string, text: string, p: WebProject): Promise<MarkerComment[]> {
-  return commentsOf(await parseTemplate(file, text, p));
-}
-
 /** Every class token of a template or script, in source order (class attributes, class expressions, class helpers). */
 export async function classTokens(file: string, text: string, p: WebProject): Promise<string[]> {
   return scanOf(await parseTemplate(file, text, p)).classes;

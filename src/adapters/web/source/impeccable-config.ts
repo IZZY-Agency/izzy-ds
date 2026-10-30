@@ -13,6 +13,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { lineOf, lineStarts } from './lines.js';
+import { compileTerms, literal, type Atom, type LinearPattern, type Term } from './linear-glob.js';
 
 export const CONFIG_FILES = ['.impeccable/config.json', '.impeccable/config.local.json'] as const;
 const SECTIONS = ['hook', 'detector'] as const;
@@ -25,7 +26,7 @@ export interface EntryAt {
   raw: unknown;
 }
 export interface RuleEntry { kind: 'ignoreRules'; rule: string; at: EntryAt } // rule: normalised
-export interface FileEntry { kind: 'ignoreFiles'; glob: string; re: RegExp | null; at: EntryAt } // re: null when the engine can't compile it
+export interface FileEntry { kind: 'ignoreFiles'; glob: string; pattern: LinearPattern | null; at: EntryAt } // pattern: null when the engine can't compile it
 export interface ValueEntry {
   kind: 'ignoreValues';
   rule: string; // normalised, as the value
@@ -185,7 +186,7 @@ function apply(config: EffectiveConfig, raw: Record<string, unknown>, src: Sourc
     raw.ignoreFiles.forEach((v, i) => {
       const glob = jsString(v);
       if (config.ignoreFiles.some((e) => e.glob === glob)) return;
-      config.ignoreFiles.push({ kind: 'ignoreFiles', glob, re: globToRegex(glob), at: entryAt(src, 'ignoreFiles', i, v) });
+      config.ignoreFiles.push({ kind: 'ignoreFiles', glob, pattern: compileGlob(glob), at: entryAt(src, 'ignoreFiles', i, v) });
     });
   }
   if (Array.isArray(raw.ignoreValues)) {
@@ -259,76 +260,99 @@ export interface RawFinding {
   detail?: unknown;
 }
 
-const ESCAPED = new Set(['.', '+', '^', '$', '(', ')', '|', '[', ']', '\\']);
-const escapeChar = (c: string) => (ESCAPED.has(c) ? `\\${c}` : c);
-const JS_DOT = '[^\\n\\r\\u2028\\u2029]';
+// The engine's glob dialect (config.rs glob_to_regex), matched without a regex. The engine turns a glob into a regex for
+// Rust's regex crate, which never backtracks: `**` (and a `/` right after it) is any run of characters but line
+// terminators (JS `.`), `*` a run without `/`, `?` one code point but `/`, and `{a,b}` a choice. Its alternatives are
+// escaped as the rest of the glob is (only `.+^$()|[]` and the backslash), so a `*` or `?` inside one repeats the
+// character before it. Every other character is itself, and the whole path must match. A glob whose regex the crate
+// rejects (a `*` or `?` with nothing before it in an alternative, or a `{` inside one, which opens a count that can't
+// close) is skipped by the engine: null.
+const NOT_SLASH: Atom = (cp) => cp !== 0x2f;
+const NOT_LINE_TERMINATOR: Atom = (cp) => cp !== 0x0a && cp !== 0x0d && cp !== 0x2028 && cp !== 0x2029;
+const once = (atom: Atom): Term => ({ atom, rep: 'one' });
 
-/** globToRegex: `**`, `*`, `?`, `{a,b}`, anchored; null when the regex doesn't compile (the engine skips the glob). */
-export function globToRegex(glob: string): RegExp | null {
+// One `{…}` alternative as the regex crate parses its escaped text. A `*` or `?` repeats the term before it, already
+// repeated or not (the crate takes `a**` and `a?*` as nested repetitions); a `?` right after a repetition makes it lazy,
+// which matches the same paths. So a run of them is any number of the character when it holds a `*`, else at most one.
+function alternative(part: string): Term[] | null {
+  const terms: { atom: Atom; rep: 'one' | 'star' | 'opt' }[] = [];
+  for (const c of part) {
+    if (c === '{') return null;
+    if (c === '*' || c === '?') {
+      const last = terms.at(-1);
+      if (last === undefined) return null; // nothing to repeat
+      if (c === '*') last.rep = 'star';
+      else if (last.rep === 'one') last.rep = 'opt';
+      continue;
+    }
+    terms.push({ atom: literal(c), rep: 'one' });
+  }
+  return terms;
+}
+
+/** globToRegex as a linear-time pattern (linear-glob.ts): `**`, `*`, `?`, `{a,b}`, anchored; null when the engine skips the glob. */
+export function compileGlob(glob: string): LinearPattern | null {
   const chars = [...glob];
-  let re = '^';
+  const terms: Term[] = [];
   for (let i = 0; i < chars.length; ) {
     const c = chars[i]!;
     if (c === '*') {
       if (chars[i + 1] === '*') {
-        re += `${JS_DOT}*`;
+        terms.push({ atom: NOT_LINE_TERMINATOR, rep: 'star' });
         i += 2;
         if (chars[i] === '/') i++;
       } else {
-        re += '[^/]*';
+        terms.push({ atom: NOT_SLASH, rep: 'star' });
         i++;
       }
     } else if (c === '?') {
-      re += '[^/]';
+      terms.push(once(NOT_SLASH));
       i++;
     } else if (c === '{') {
       const end = chars.indexOf('}', i);
       if (end === -1) {
-        re += '\\{';
+        terms.push(once(literal('{')));
         i++;
       } else {
-        const parts = chars.slice(i + 1, end).join('').split(',').map((p) => [...p].map(escapeChar).join(''));
-        re += `(?:${parts.join('|')})`;
+        const alts = chars.slice(i + 1, end).join('').split(',').map(alternative);
+        if (alts.some((a) => a === null)) return null;
+        terms.push({ alt: alts as Term[][] });
         i = end + 1;
       }
     } else {
-      re += c === '}' ? '\\}' : escapeChar(c);
+      terms.push(once(literal(c)));
       i++;
     }
   }
-  try {
-    return new RegExp(`${re}$`, 'u'); // the engine's regex crate is Unicode-aware: one `?` is one code point
-  } catch {
-    return null;
-  }
+  return compileTerms(terms);
 }
 
 const toPosix = (p: string) => p.split(path.sep).join('/');
 // matchesAnyGlob for one glob: the path, or its last segment.
-function globMatches(file: string, re: RegExp): boolean {
+function globMatches(file: string, glob: LinearPattern): boolean {
   const normalized = toPosix(file);
-  return re.test(normalized) || re.test(normalized.slice(normalized.lastIndexOf('/') + 1));
+  return glob.test(normalized) || glob.test(normalized.slice(normalized.lastIndexOf('/') + 1));
 }
 
 // shouldIgnoreDetectionFile for one glob; `cwd` is the engine's working directory, the repo root's real path.
-function fileIgnored(file: string, cwd: string, re: RegExp): boolean {
+function fileIgnored(file: string, cwd: string, glob: LinearPattern): boolean {
   const raw = file.trim();
   if (raw === '') return false;
-  if (globMatches(raw, re)) return true;
+  if (globMatches(raw, glob)) return true;
   const abs = path.isAbsolute(raw) ? raw : path.resolve(cwd, raw);
-  if (globMatches(abs, re)) return true;
+  if (globMatches(abs, glob)) return true;
   const rel = path.relative(cwd, abs);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && globMatches(rel, re);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && globMatches(rel, glob);
 }
 
 // findingMatchesScopedIgnoreFile: the finding's path, or any of its trailing segment runs, matches a glob.
 function scopedMatches(f: RawFinding, globs: readonly string[]): boolean {
   const file = f.file.trim();
   if (file === '') return false;
-  const res = globs.map(globToRegex).filter((r): r is RegExp => r !== null);
-  if (res.some((re) => globMatches(file, re))) return true;
+  const patterns = globs.map(compileGlob).filter((g): g is LinearPattern => g !== null);
+  if (patterns.some((g) => globMatches(file, g))) return true;
   const parts = toPosix(file).split('/').filter((p) => p !== '');
-  return parts.some((_, i) => res.some((re) => globMatches(parts.slice(i).join('/'), re)));
+  return parts.some((_, i) => patterns.some((g) => globMatches(parts.slice(i).join('/'), g)));
 }
 
 /** The rules whose value an ignoreValues entry can name (config.rs DIRECT_VALUE_RULES); others take only `*`. */
@@ -503,7 +527,7 @@ function valueHides(e: ValueEntry, f: RawFinding): boolean {
  * then ignoreRules filters the findings, then ignoreValues. `cwd` is the real path of the repo root (the engine's cwd).
  */
 export function hiddenBy(config: EffectiveConfig, f: RawFinding, cwd: string): ConfigEntry | undefined {
-  const byFile = config.ignoreFiles.find((e) => e.re !== null && fileIgnored(f.file, cwd, e.re));
+  const byFile = config.ignoreFiles.find((e) => e.pattern !== null && fileIgnored(f.file, cwd, e.pattern));
   if (byFile !== undefined) return byFile;
   const rule = normalizeRule(f.antipattern);
   return config.ignoreRules.find((e) => e.rule === rule) ?? config.ignoreValues.find((e) => valueHides(e, f));
@@ -511,7 +535,7 @@ export function hiddenBy(config: EffectiveConfig, f: RawFinding, cwd: string): C
 
 /** Whether an entry can hide a finding at all (a `*` value needs files; a named value needs a rule that has one). */
 export function canHide(e: ConfigEntry): boolean {
-  if (e.kind === 'ignoreFiles') return e.re !== null;
+  if (e.kind === 'ignoreFiles') return e.pattern !== null;
   if (e.kind === 'ignoreRules') return true;
   return e.value === '*' ? e.files !== null : DIRECT_VALUE_RULES.has(e.rule);
 }

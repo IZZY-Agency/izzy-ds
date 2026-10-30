@@ -363,6 +363,22 @@ describe('runSource on changed copies of the fixture', () => {
     ]);
   }, 60_000);
 
+  it("reads impeccable markers from the framework parser's style blocks and comments, never from a string", async () => {
+    // Test inputs: a `<style>` element and an HTML comment inside Svelte and Vue template strings, beside a real comment
+    const root = copyOf((r) => {
+      write(r, 'src/Leak.svelte', '<p>{"<style>/* impeccable-disable overused-font -- in a string */</style>"}</p>\n<p>{"<!-- impeccable-disable overused-font -- in a string -->"}</p>\n<div style="font-family: Inter">x</div>\n');
+      write(r, 'src/Leak.vue', '<template>\n  <p>{{ "<style>/* impeccable-disable overused-font -- in a string */</style>" }}</p>\n  <div style="font-family: Inter">x</div>\n</template>\n');
+      write(r, 'src/Kept.svelte', '<!-- impeccable-disable-next-line overused-font -- a comment -->\n<div style="font-family: Inter">x</div>\n');
+    });
+    const files = ['src/Leak.svelte', 'src/Leak.vue', 'src/Kept.svelte'];
+    const units = await runSource(await ctxOf(root, { all: false, files, components: [] }));
+    const font = (file: string) => unit(units, `web:source:impeccable:${file}`).findings.filter((f) => f.rule === 'web/impeccable/overused-font');
+    expect(font('src/Leak.svelte').map((f) => [f.line, f.suppression])).toEqual([[3, undefined]]);
+    expect(font('src/Leak.vue').map((f) => [f.line, f.suppression])).toEqual([[3, undefined]]);
+    expect(unit(units, 'web:source:impeccable:src/Leak.svelte').outcome).toBe('fail');
+    expect(font('src/Kept.svelte').map((f) => [f.line, f.suppression])).toEqual([[2, { marker: 'impeccable-disable-next-line', reason: 'a comment' }]]);
+  }, 60_000);
+
   it('scans JSX in .js files, and gives a script oxc cannot parse an error unit', async () => {
     const root = copyOf((r) => {
       write(r, 'src/page.js', "// Test input: JSX in a .js file\nexport const Page = () => <div style={{ padding: '13px' }} />;\n");

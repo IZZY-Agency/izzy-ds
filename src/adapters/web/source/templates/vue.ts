@@ -12,7 +12,7 @@ export interface Descriptor {
   styles: SfcBlock[];
 }
 interface Sfc {
-  parse(source: string, options?: { filename?: string }): { descriptor: Descriptor };
+  parse(source: string, options?: { filename?: string; templateParseOptions?: { comments?: boolean } }): { descriptor: Descriptor };
 }
 const loaded = new Map<string, Promise<Sfc>>();
 
@@ -34,7 +34,9 @@ export function loadVue(p: WebProject): Promise<Sfc> {
 export const vueScriptLang = (lang: string | undefined): ScriptLang => (lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js');
 
 export async function vueDescriptor(file: string, text: string, p: WebProject): Promise<Descriptor> {
-  return (await loadVue(p)).parse(text, { filename: file }).descriptor;
+  // the template's comments kept whatever NODE_ENV is (compiler-core keeps them only in its development build): they
+  // carry inline markers
+  return (await loadVue(p)).parse(text, { filename: file, templateParseOptions: { comments: true } }).descriptor;
 }
 
 export function vueScripts(d: Descriptor): { code: string; lang: ScriptLang }[] {
