@@ -704,6 +704,19 @@ describe('runCheck: complete, pruning and the last report', () => {
     expect(await prunedBy(root, r)).toEqual([]);
   });
 
+  // PR #10 C6: a spec loadSpecs excluded was never checked, so its spec-stage entries can't be judged fixed.
+  it('a spec loadSpecs excludes (a missing required heading) → no <scope>:spec pair is complete; the stale entry is kept', async () => {
+    const root = await repo({}, {
+      'specs/components/button.md': BUTTON,
+      'specs/components/card.md': BUTTON.replace('name: Button', 'name: Card').replace('## Anatomy\n', '## Anatomie\n'),
+    });
+    await accept(root, [staleSpec('web')]);
+    const r = await go(root, {}, { deps: { adapters: [passing('web')], coreChecks: [passingSpecs('core', 'web')] } });
+    expect(units(r)).toContain('core:spec-file:specs/components/card.md');
+    expect(r.complete).toEqual(['web:source']);
+    expect(await prunedBy(root, r)).toEqual([]);
+  });
+
   it('an unreadable registry (core:registry) → no <scope>:spec pair is complete; the stale core spec-stage entry is kept', async () => {
     const root = await repo({}, { 'dist/registry.json': '{ not json' });
     const unknown: Finding = {

@@ -20,8 +20,9 @@
 //
 // `complete` lists the '<scope>:<stage>' pairs --update-baseline may prune, so a pair this run didn't compute in full
 // never enters it: the spec, source and rendered pairs of a platform that isn't ready; the spec pair of a closure
-// platform left unresolved; every spec pair when the specs or the registry couldn't be read; and the pair of every
-// finding dropped above (its own scope and stage, whichever unit held it). Rendered units are never in it: a rendered
+// platform left unresolved; every spec pair when the registry couldn't be read or loadSpecs failed or reported any
+// problem (a spec it left out was never checked); and the pair of every finding dropped above (its own scope and
+// stage, whichever unit held it). Rendered units are never in it: a rendered
 // entry is judged by the units at its state (Task 12), and a unit served from the cache is a pass or fail of identical
 // inputs, so it counts there exactly as the fresh unit it reuses.
 import { adapters as registeredAdapters } from '../adapters/index.js';
@@ -121,12 +122,14 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
   const layout = homeLayout(config);
   const { registry, error: registryError } = await readRegistry(root, layout.registryRoot);
   if (registryError) results.push(registryError);
-  // false once core:registry or core:specs is reported: no spec check saw the inputs it checks
+  // false once core:registry or core:specs is reported, or loadSpecs has any problem (a spec it excluded, couldn't
+  // read or found invalid): no spec check saw every input it checks, so a missing finding proves nothing fixed
   let specInputsRead = registryError === undefined;
   let specs: Spec[] = [];
   try {
     const loaded = await loadSpecs(root, layout.specs);
     specs = loaded.specs;
+    if (loaded.problems.length > 0) specInputsRead = false;
     if (has('spec')) results.push(...specFileUnits(loaded.problems));
   } catch (err) {
     specInputsRead = false;

@@ -1,6 +1,6 @@
 // Configs, registries, adapter results, core checks, compat pins, findings, baseline entries, reasons, ids, refs,
 // file contents and environments below are test inputs.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,7 @@ import { checkCommand, type CheckCliOptions } from '../../src/cli/commands/check
 import type { Compat } from '../../src/core/compat.js';
 import { readTextSafe } from '../../src/core/safe-fs.js';
 import type { CoreCheck } from '../../src/core/seams.js';
+import { specIntegrityCheck } from '../../src/spec/integrity.js';
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Scope, Stage } from '../../src/core/types.js';
 import { testRegistry } from '../support/fixtures.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
@@ -38,6 +39,7 @@ const REASON_OK = 'Jane Doe: legacy colour, wave 3';
 const TODAY = '2026-10-26'; // fakeIO's today()
 const LIGHT: RenderConfig = { brand: 'izzy', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
 const DARK: RenderConfig = { ...LIGHT, appearance: 'dark' };
+const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', import.meta.url), 'utf8');
 
 // What the temp directory's file system ignores when it looks a name up (APFS by default: letter case and Unicode
 // normalisation). Probed once with throwaway test files.
@@ -439,6 +441,23 @@ describe('--update-baseline', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('baseline: removed 1');
     expect(await entries(root)).toEqual([]);
+  });
+});
+
+// PR #10 C6, Codex's repro with the real spec-integrity check: core is at observe, so the run exits 0.
+describe('--update-baseline after a spec stops loading', () => {
+  it("a spec loadSpecs excludes (a missing required heading) → --core-only --update-baseline keeps its unknown-token entries", async () => {
+    const root = await repo({}, { 'specs/components/button.md': BUTTON });
+    await check(root, { coreOnly: true }, { coreChecks: [specIntegrityCheck] });
+    const unknown = (await lastReport()).findings.filter((f) => f.rule === 'core/spec-token-unknown');
+    expect(unknown.map((f) => f.snippet)).toEqual(['color.text.on-action', 'radius.control', 'color.text.on-action', 'radius.control', 'color.text.on-action', 'radius.control']);
+    await saveBaseline(root, withAccepted({ version: 1, entries: [] }, unknown, REASON_OK, TODAY));
+    await writeRepoFile(root, 'specs/components/button.md', BUTTON.replace('## Anatomy\n', '## Anatomie\n'));
+    const r = await check(root, { coreOnly: true, updateBaseline: true }, { coreChecks: [specIntegrityCheck] });
+    expect(r.code).toBe(0);
+    expect((await lastReport()).results.map((u) => u.unit)).toContain('core:spec-file:specs/components/button.md');
+    expect(r.out).toMatch(/baseline: removed 0\n$/);
+    expect((await entries(root)).map((e) => e.id).sort()).toEqual(unknown.map((f) => f.id).sort());
   });
 });
 
