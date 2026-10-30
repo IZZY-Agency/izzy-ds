@@ -12,7 +12,7 @@ import { sidecarGeneratedPart } from '../tokens/design-md/files.js';
 import { handEditedMirror, mirrorHomes, mirrorWritable } from '../tokens/design-md/mirror.js';
 import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
-import { assertPlainPath, findOrphans, generateAll, unownedOrphan } from './run-build.js';
+import { assertPlainPath, findOrphans, generateAll, unownedOrphan, withRegistryOrphans } from './run-build.js';
 import { generators } from './generators.js';
 
 const UNIT = 'core:freshness';
@@ -90,7 +90,10 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
       },
     });
     const all = await generateAll(root, config, run);
-    const files = all.filter((f) => !elsewhere.has(f.path));
+    // A consumer's only registry is the synced home's; runBuild removes no orphans there either. The orphans the build
+    // keeps are listed in the registry it writes, so it is compared with them (run-build.ts withRegistryOrphans).
+    const orphans = config.role === 'consumer' ? { deletable: [], unowned: [] } : await findOrphans(root, all);
+    const files = withRegistryOrphans(all.filter((f) => !elsewhere.has(f.path)), orphans.unowned);
     const sidecar = homeLayout(config).sidecar;
     const mirrors = mirrorHomes(config); // a stale mirror the build won't overwrite was edited by hand (design-md/mirror.ts)
     const out: CheckUnitResult[] = [];
@@ -105,9 +108,7 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
         out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
       }
     }
-    // A consumer's only registry is the synced home's; runBuild removes no orphans there either. An orphan the build
-    // removes says to rebuild; one it can't tell it wrote (findOrphans) is a person's to delete.
-    const orphans = config.role === 'consumer' ? { deletable: [], unowned: [] } : await findOrphans(root, all);
+    // An orphan the build removes says to rebuild; one it can't tell it wrote (findOrphans) is a person's to delete.
     for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
     for (const rel of orphans.unowned) out.push(fail(rel, 'core/orphaned-output', unownedOrphan(rel)));
     return out;

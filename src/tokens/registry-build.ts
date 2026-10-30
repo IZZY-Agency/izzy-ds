@@ -55,7 +55,7 @@ export function buildRegistry(
   };
 }
 
-/** Fixed key order, two-space JSON, trailing newline. */
+/** Fixed key order, two-space JSON, trailing newline; `orphans` only when there are some. */
 export function renderRegistry(r: Registry): string {
   const out = {
     version: r.version,
@@ -68,6 +68,7 @@ export function renderRegistry(r: Registry): string {
       aliases: t.aliases,
     })),
     generated: { web: r.generated.web, ios: r.generated.ios, android: r.generated.android },
+    ...(r.orphans !== undefined && r.orphans.length > 0 ? { orphans: r.orphans } : {}),
   };
   return `${JSON.stringify(out, null, 2)}\n`;
 }

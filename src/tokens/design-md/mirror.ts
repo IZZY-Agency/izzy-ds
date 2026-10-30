@@ -15,12 +15,22 @@
 // the same trust as HEAD's: a destination that differs from the home is never overwritten. Anything else is a
 // BuildError before the first write. The build never deletes a mirror: one no longer generated stays, and
 // `izzy-ds check` reports it (web/design-md-copy).
+//
+// Keys (PR #14 Codex round 3, P1). Equality alone would let a pull request copy a team's own DESIGN.md (frontmatter
+// metadata of its own) into the home and have the build overwrite the team file. The kit owns all of a DESIGN.md
+// frontmatter (spec §9.3), so a destination whose frontmatter holds any key renderFrontmatter doesn't write, or a sidecar
+// with a top-level key the home's sidecar (as the build writes it) doesn't have, is never overwritten, whatever
+// equality holds. Beyond that the build trusts the reviewed home and config (design §7): a pull request that rewrites
+// the root DESIGN.md or .izzy-ds/config.json changes what the build produces, visibly in review; the kit guarantees
+// only that the build never silently overwrites a file that differs from what the reviewed home produces, and never
+// deletes one.
 import { BuildError } from '../../build/build-error.js';
 import { committedBytes } from '../../check/git.js';
 import type { Config } from '../../core/config.js';
 import { homeLayout } from '../../core/layout.js';
 import { readBytesSafe } from '../../core/safe-fs.js';
 import type { GeneratedFile } from '../../core/seams.js';
+import { FRONTMATTER_KEYS, frontmatterKeys } from './files.js';
 
 export interface DesignMdMirror {
   design: string; // <packageDir>/DESIGN.md
@@ -66,11 +76,36 @@ async function bytesOrNull(root: string, rel: string): Promise<Buffer | null> {
  */
 export async function mirrorWritable(root: string, mirror: string, home: string, contents: string | Uint8Array): Promise<boolean> {
   const current = await bytesOrNull(root, mirror);
-  if (current === null || current.equals(Buffer.from(contents))) return true;
+  if (current === null) return true;
+  if (!onlyKitKeys(mirror, current, contents)) return false;
+  if (current.equals(Buffer.from(contents))) return true;
   const onDisk = await bytesOrNull(root, home);
   if (onDisk !== null && current.equals(onDisk)) return true;
   const committed = await committedBytes(root, home);
   return committed !== null && current.equals(committed);
+}
+
+// Whether the bytes at a mirror destination hold only keys the kit writes there: a DESIGN.md frontmatter with nothing
+// but renderFrontmatter's keys, or a sidecar whose top-level keys are all the home sidecar's (`contents`, the bytes the
+// build writes for both). One izzy-ds can't read counts as holding others.
+function onlyKitKeys(mirror: string, current: Buffer, contents: string | Uint8Array): boolean {
+  const text = current.toString('utf8');
+  if (!mirror.endsWith('.json')) {
+    const keys = frontmatterKeys(text);
+    return keys !== null && keys.every((k) => FRONTMATTER_KEYS.includes(k));
+  }
+  const own = objectKeys(text);
+  const home = objectKeys(typeof contents === 'string' ? contents : Buffer.from(contents).toString('utf8'));
+  return own !== null && home !== null && own.every((k) => home.includes(k));
+}
+function objectKeys(json: string): string[] | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.keys(value) : null;
 }
 
 /** Throws BuildError, before anything is written (so the home is read as it was), for the first mirror in `files` the build may not write. */

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { generators } from '../../src/build/generators.js';
+import { checkFreshness } from '../../src/build/freshness.js';
 import { BuildError, findOrphans, runBuild } from '../../src/build/run-build.js';
 import { ConfigError, loadConfig, type Config } from '../../src/core/config.js';
 import { UnsafePathError } from '../../src/core/safe-fs.js';
@@ -249,6 +250,65 @@ describe('runBuild', () => {
 
       // PR #14 Codex re-review (P1): a pull request can edit any committed record, so a forged entry made the build
       // delete an unrelated file as an orphan, or authorised overwriting a team file. No record is read any more.
+      // PR #14 Codex round 3 (P1): a pull request copies a team's app/DESIGN.md, which carries its own frontmatter
+      // metadata, into the root DESIGN.md; the home-equality rule then allowed overwriting the team file. The kit owns all
+      // of a DESIGN.md frontmatter (spec §9.3): a destination with any other key is never overwritten.
+      it("refuses a team file with its own frontmatter key, even when a pull request copies it into the home: Codex's repro", async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        const home = fs.readFileSync(file(root, 'DESIGN.md'), 'utf8');
+        // test input: the team's file, its frontmatter carrying a key of its own, and its own prose
+        const team = home.replace(/^---\n/, '---\nowner: "team-a"\n') + '\n## Team notes\n\nOurs: test input.\n';
+        write('app/DESIGN.md', team);
+        write('DESIGN.md', team); // the pull request's copy into the home
+        commit();
+        const before = listing(root);
+        const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
+        expect((err as Error).message).toBe(refusal('app/DESIGN.md'));
+        expect(fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8')).toBe(team);
+        expect(listing(root)).toEqual(before);
+      });
+
+      it("refuses a mirrored sidecar holding a top-level key the home's sidecar no longer has", async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        const sidecar = (rel: string) => JSON.parse(fs.readFileSync(file(root, rel), 'utf8')) as Record<string, unknown>;
+        write('.impeccable/design.json', `${JSON.stringify({ ...sidecar('.impeccable/design.json'), team: 'test input' }, null, 2)}\n`);
+        await runBuild(root, APP(), gens()); // the home keeps its own key, and so does the mirror
+        expect(sidecar('app/.impeccable/design.json').team).toBe('test input');
+        commit();
+        const { team: _dropped, ...rest } = sidecar('.impeccable/design.json');
+        write('.impeccable/design.json', `${JSON.stringify(rest, null, 2)}\n`); // the home drops it by hand
+        const before = fs.readFileSync(file(root, 'app/.impeccable/design.json'));
+        const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
+        expect((err as Error).message).toBe(refusal('app/.impeccable/design.json'));
+        expect(fs.readFileSync(file(root, 'app/.impeccable/design.json'))).toEqual(before);
+      });
+
+      // PR #14 Codex round 3 (P1): reading HEAD's home lazily fetched a missing blob from a promisor remote, running its
+      // core.sshCommand. Every kit git call now refuses every transport, so the lookup fails closed.
+      it.skipIf(process.platform === 'win32')('refuses the overwrite in a partial clone missing HEAD\'s home, and never runs the promisor\'s sshCommand', async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        git(root, 'config', 'uploadpack.allowFilter', 'true');
+        const clone = path.join(await copy(), 'clone');
+        git(path.dirname(clone), '-c', 'protocol.file.allow=always', 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${root}`, clone);
+        fs.cpSync(root, clone, { recursive: true, filter: (src) => !src.split(path.sep).includes('.git') }); // the working tree, without fetching
+        const marker = path.join(path.dirname(clone), 'ssh-ran');
+        const script = path.join(path.dirname(clone), 'ssh.sh');
+        fs.writeFileSync(script, `#!/bin/sh\necho ran > '${marker}'\nexit 1\n`); // test input: what a repo-configured command would do
+        fs.chmodSync(script, 0o755);
+        git(clone, 'remote', 'set-url', 'origin', 'ssh://example.invalid/repo.git');
+        git(clone, 'config', 'core.sshCommand', script);
+        fs.appendFileSync(file(clone, 'DESIGN.md'), '\nEdited by hand: test input.\n'); // so only HEAD could vouch for the mirror
+        const err = await runBuild(clone, APP(), gens()).catch((e: unknown) => e);
+        expect((err as Error).message).toBe(refusal('app/DESIGN.md'));
+        expect(fs.existsSync(marker)).toBe(false);
+      });
+
       it("never deletes a file a forged record names, and refuses a forged overwrite: Codex's repro", async () => {
         initRepo(root);
         await runBuild(root, APP(), gens());
@@ -930,5 +990,43 @@ describe('runBuild', () => {
     expect(generators).toContain(tokensGenerator);
     expect(tokensGenerator.name).toBe('tokens');
     expect(tokensGenerator.roles).toBeUndefined();
+  });
+});
+
+// PR #14 Codex round 3 (P2): an orphan the build keeps and reports (it can't tell it wrote it) went off the registry
+// after one build, so later builds and checks never named it again. dist/registry.json now lists such orphans under
+// `orphans` while the file exists; each build and freshness run reports them. An `orphans` entry is never removed.
+describe('a retained orphan', () => {
+  const withTailwind = (on: boolean): Config => ({ ...config, outputOptions: { ...config.outputOptions, web: { tailwind: on } } });
+
+  it('is reported by every build and check until its file is gone (outputOptions.web.tailwind true, then false)', async () => {
+    await runBuild(root, withTailwind(true));
+    expect(fs.existsSync(file(root, 'dist/css/tailwind.css'))).toBe(true);
+    for (let round = 0; round < 2; round++) {
+      const { unowned, removed } = await runBuild(root, withTailwind(false));
+      expect([unowned, removed], `build ${round + 1}`).toEqual([['dist/css/tailwind.css'], []]);
+      expect(readJson(root, REGISTRY_PATH).orphans).toEqual(['dist/css/tailwind.css']);
+      const units = await checkFreshness(root, withTailwind(false));
+      expect(units.find((u) => u.unit === 'core:freshness:dist/css/tailwind.css'), `check ${round + 1}`).toMatchObject({
+        outcome: 'fail',
+        findings: [{ rule: 'core/orphaned-output', message: "dist/css/tailwind.css is listed in dist/registry.json but izzy-ds can't tell it wrote it; delete it if it's stale" }],
+      });
+      expect(units.find((u) => u.unit === `core:freshness:${REGISTRY_PATH}`)?.outcome).toBe('pass');
+    }
+    fs.rmSync(file(root, 'dist/css/tailwind.css'));
+    expect((await runBuild(root, withTailwind(false))).unowned).toEqual([]);
+    expect(readJson(root, REGISTRY_PATH).orphans).toBeUndefined();
+    const after = await checkFreshness(root, withTailwind(false));
+    expect(after.filter((u) => u.outcome !== 'pass')).toEqual([]);
+  });
+
+  it('never removes a path a forged `orphans` entry names, even one carrying the marker: it only reports it', async () => {
+    await runBuild(root, config, gens());
+    const registry = readJson(root, REGISTRY_PATH);
+    writeJson(root, REGISTRY_PATH, { ...registry, orphans: ['dist/fixture/forged.css'] });
+    fs.writeFileSync(file(root, 'dist/fixture/forged.css'), '/* Generated by izzy-ds from a test input. Do not edit. */\n:root {}\n');
+    const { unowned, removed } = await runBuild(root, config, gens());
+    expect([unowned, removed]).toEqual([['dist/fixture/forged.css'], []]);
+    expect(fs.existsSync(file(root, 'dist/fixture/forged.css'))).toBe(true);
   });
 });

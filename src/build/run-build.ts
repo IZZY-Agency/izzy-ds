@@ -18,6 +18,7 @@ import { isRepoPath, readBytesSafe, removeFileSafe, resolveInside, UnsafePathErr
 import type { GeneratedFile, Generator } from '../core/seams.js';
 import { KIT_OUTPUT_MARKER } from '../tokens/aliases.js';
 import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
+import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
 
@@ -134,7 +135,14 @@ export const unownedOrphan = (rel: string) => `${rel} is listed in ${REGISTRY_PA
 
 async function orphansOf(root: string, registry: Registry, produced: readonly GeneratedFile[]): Promise<Orphans> {
   const made = new Set(produced.map((f) => f.path));
+  // a listed path that is the same file as one the build writes (a case variant on a case-insensitive filesystem) is no orphan
+  const madeFiles = new Set<string>();
+  for (const rel of made) {
+    const st = await entry(root, rel);
+    if (st !== null) madeFiles.add(identity(st));
+  }
   const listed = new Set([...registry.generated.web, ...registry.generated.ios, ...registry.generated.android]);
+  const kept = new Set(registry.orphans ?? []); // reported before: only ever reported again
   const out: Orphans = { deletable: [], unowned: [] };
   let output: string | null;
   try {
@@ -142,11 +150,28 @@ async function orphansOf(root: string, registry: Registry, produced: readonly Ge
   } catch {
     output = null;
   }
-  for (const rel of [...listed].sort(byCodePoint)) {
-    if (made.has(rel) || (await entry(root, rel)) === null) continue;
-    (output !== null && rel.startsWith(`${OUTPUT_DIR}/`) && (await ownOutput(root, rel, output)) ? out.deletable : out.unowned).push(rel);
+  for (const rel of [...new Set([...listed, ...kept])].sort(byCodePoint)) {
+    if (made.has(rel)) continue;
+    const st = await entry(root, rel);
+    if (st === null || madeFiles.has(identity(st))) continue;
+    const deletable = listed.has(rel) && !kept.has(rel) && output !== null && rel.startsWith(`${OUTPUT_DIR}/`) && (await ownOutput(root, rel, output));
+    (deletable ? out.deletable : out.unowned).push(rel);
   }
   return out;
+}
+
+/**
+ * `files` with the registry the build writes listing `unowned` under `orphans` (registry-build.ts renderRegistry), so
+ * every later build and freshness run still knows them while their files exist (PR #14 Codex round 3). The same in
+ * runBuild and freshness, so a fresh registry compares equal.
+ */
+export function withRegistryOrphans(files: readonly GeneratedFile[], unowned: readonly string[]): GeneratedFile[] {
+  if (unowned.length === 0) return [...files];
+  return files.map((f) => {
+    if (f.path !== REGISTRY_PATH) return f;
+    const registry = JSON.parse(typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('utf8')) as Registry;
+    return { ...f, contents: renderRegistry({ ...registry, orphans: [...unowned].sort(byCodePoint) }) };
+  });
 }
 
 // Whether the listed `rel` is an output the build can remove: its real path lies in the output folder, and it carries
@@ -176,11 +201,12 @@ export interface Orphans {
 }
 
 /**
- * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated that still exist and that
- * `produced` no longer contains, sorted, split by what the build may do with them. The registry is committed, so a
+ * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated, or as orphans it kept before,
+ * that still exist and that `produced` no longer contains, sorted, split by what the build may do with them. The registry is committed, so a
  * pull request can list any path in it: a path is `deletable` only when its real path lies in the output folder
  * (`dist/` under the root's real path) and it carries the kit's marker (`KIT_OUTPUT_MARKER`); any other is `unowned`,
- * reported and never removed. Only the tokens generator's `dist/css/aliases.css` carries the marker; the web adapter's
+ * reported and never removed, and so is every path the registry lists under `orphans` (a forged entry can only cause a
+ * report). Only the tokens generator's `dist/css/aliases.css` carries the marker; the web adapter's
  * token outputs (`dist/css/tokens.css`, `tailwind.css`, `themes.json`) carry none, so their orphans are report-only.
  * A missing or unreadable registry has none (runBuild refuses an unreadable one itself).
  */
@@ -232,12 +258,13 @@ export async function runBuild(
   config: Config,
   gens: readonly Generator[] = generators,
 ): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
-  const files = await generateAll(root, config, gens);
+  const generatedFiles = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
   // the DESIGN.md mirrors' ownership, decided before the first write (design-md/mirror.ts); a mirror is never removed
-  if (config.role !== 'consumer') await assertMirrorsWritable(root, config, files);
-  const found = registry === null ? { deletable: [], unowned: [] } : await orphansOf(root, registry, files);
+  if (config.role !== 'consumer') await assertMirrorsWritable(root, config, generatedFiles);
+  const found = registry === null ? { deletable: [], unowned: [] } : await orphansOf(root, registry, generatedFiles);
   const orphans = found.deletable;
+  const files = withRegistryOrphans(generatedFiles, found.unowned); // kept orphans stay listed, so later runs report them
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
 
@@ -259,11 +286,5 @@ export async function runBuild(
     await removeFileSafe(root, rel);
     removed.push(rel);
   }
-  // a listed file izzy-ds can't tell it wrote is reported, unless it is the same file as one just written (a case alias)
-  const unowned: string[] = [];
-  for (const rel of found.unowned) {
-    const st = await entry(root, rel);
-    if (st !== null && !written.has(identity(st))) unowned.push(rel);
-  }
-  return { written: files.map((f) => f.path), removed, unowned };
+  return { written: files.map((f) => f.path), removed, unowned: found.unowned };
 }

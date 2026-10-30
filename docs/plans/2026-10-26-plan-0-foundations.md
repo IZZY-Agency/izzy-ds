@@ -1301,6 +1301,7 @@ export interface Registry {
   version: 1; prefix: string;
   tokens: RegistryToken[];
   generated: Record<Platform, string[]>;   // repo-relative POSIX paths of generated files per platform
+  orphans?: string[];                       // listed outputs izzy-ds build kept and reported (Plan 1 Task 9; PR #14 Codex round 3), repo-relative POSIX
 }
 export const REGISTRY_PATH = 'dist/registry.json';
 export class RegistryError extends Error {             // name = 'RegistryError'
