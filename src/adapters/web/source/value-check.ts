@@ -55,7 +55,12 @@ const NAMED_COLORS = new Set(
   ).split(' '),
 );
 const COLOR_FUNCTIONS = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix']);
-const MATH_FUNCTIONS = new Set(['calc', 'min', 'max', 'clamp', 'abs', 'sign', 'round', 'mod', 'rem', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot', 'log', 'exp']);
+const MATH_FUNCTIONS = new Set(['calc', 'min', 'max', 'clamp', 'abs', 'sign', 'round', 'mod', 'rem', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot', 'log', 'exp',
+  // SCSS's global math functions and Less's math functions: their unitless operands are factors, not raw values.
+  'percentage', 'ceil', 'floor', 'div', 'pi']);
+// SCSS built-in modules (`@use 'sass:math'`): their members are built-ins, not user functions. `math.*` is math.
+const SASS_MODULES = /^(?:math|list|map|string|color|meta|selector)\./i;
+const isMath = (name: string) => MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, '')) || /^math\./i.test(name);
 const EASING_KEYWORDS = new Set(['ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear', 'step-start', 'step-end']);
 const EASING_FUNCTIONS = new Set(['cubic-bezier', 'steps', 'linear']);
 const FONT_GENERICS = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong']);
@@ -177,7 +182,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       } else if (name === 'env' || name === 'attr' || name === 'url') {
         // platform-provided or an asset reference: not a design value
       } else {
-        const inMath = ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, ''));
+        const inMath = ctx.inMath || isMath(name);
         scan(valueNodes(node), { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
       }
     }
@@ -293,7 +298,10 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
       out.push(violation('unknown-variable', v.written, `preprocessor variable ${v.written} has no registry-clean definition in this repo; use the registry custom property`));
       continue;
     }
-    const clean = !seen.has(v.name) && defs.every((d) => collect(property, variableValue(d), scope, new Set([...seen, v.name])).length === 0);
+    // A definition that refers to the variable itself (`$c: map.merge($c, …)`, `$g: $g !default`) adds only its other
+    // parts: the self-reference is the earlier definitions, judged on their own.
+    if (seen.has(v.name)) continue;
+    const clean = defs.every((d) => collect(property, variableValue(d), scope, new Set([...seen, v.name])).length === 0);
     if (!clean) {
       out.push(violation('raw-variable', v.written, `preprocessor variable ${v.written} has a definition in this repo that is not registry-clean for "${property}"; define it from the registry custom property`));
     }
@@ -325,8 +333,10 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   return out.sort((a, b) => pos(a) - pos(b));
 }
 
-// A call of an SCSS function the run defines, or of a module member (`math.div`, `fns.twice`); never a CSS function.
-const isPreprocessorFunction = (name: string, scope: ValueScope) => name.includes('.') || (scope.functions?.has(name) ?? false);
+// A call of an SCSS function the run defines, or of a user module's member (`fns.twice`); never a CSS function, and
+// never a member of Sass's built-in modules (`math.div`, `map.get`).
+const isPreprocessorFunction = (name: string, scope: ValueScope) =>
+  (name.includes('.') && !SASS_MODULES.test(name)) || (scope.functions?.has(name) ?? false);
 const argumentMessage = (callee: string, argument: string) => `pass a registry custom property to ${callee} (got ${argument})`;
 
 // Units any group allows: an argument's group is unknown at the call.
@@ -350,7 +360,7 @@ function argumentClean(value: string, scope: ValueScope, seen: ReadonlySet<strin
     if (scope.localVariables?.has(v.name)) return true;
     const defs = v.name.startsWith('@@') ? [] : (scope.variables?.get(v.name) ?? []);
     if (defs.length === 0) return scope.unknownVariables === 'skip';
-    return !seen.has(v.name) && defs.every((d) => argumentClean(d, scope, new Set([...seen, v.name])));
+    return seen.has(v.name) || defs.every((d) => argumentClean(d, scope, new Set([...seen, v.name]))); // self-reference: see collect
   });
 }
 
