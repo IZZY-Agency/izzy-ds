@@ -8,11 +8,16 @@ import { indexRegistry, type Registry, type RegistryToken } from '../../../core/
 import { groupsOf } from './constrained.js';
 import { RULES } from './stylelint-rules.js';
 import {
+  callOf,
+  checkArguments,
   checkCustomProperty,
   checkPreprocessorVariable,
   checkUse,
   definitionOf,
+  functionDefinitionOf,
+  localVariablesOf,
   variableRefs,
+  type PreprocessorNode,
   type ValueScope,
   type Violation,
 } from './value-check.js';
@@ -27,6 +32,8 @@ export interface PluginOptions {
   tailwind?: Record<string, string>; // Tailwind theme variable -> registry token name
   feeds?: string[]; // custom properties and preprocessor variables (`$x`, `@x`) used in constrained properties in the run
   variables?: Record<string, string[]>; // preprocessor variable definitions seen across the run: bare name -> values
+  functions?: string[]; // SCSS functions the run defines; the file's own are added
+  unknownVariables?: 'report' | 'skip'; // 'skip' in an editor, where `variables` holds only the open file's definitions
   generated?: string[]; // globs, relative to `root`: generated files are exempt
   root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
 }
@@ -42,6 +49,8 @@ const POSSIBLE_OPTIONS = {
   generated: [isString],
   root: [isString],
   variables: [isObject],
+  functions: [isString],
+  unknownVariables: ['report', 'skip'],
 };
 
 const fileRegistries = new Map<string, { mtimeMs: number; registry: Registry }>();
@@ -88,15 +97,33 @@ function fileLocals(root: Root): Map<string, string[]> {
   return locals;
 }
 
-// Custom properties and preprocessor variables this file uses in constrained properties.
+// Custom properties and preprocessor variables this file uses in constrained properties (a mixin's or loop's own
+// variables feed nothing outside it).
 function fileFeeds(root: Root): Set<string> {
   const feeds = new Set<string>();
   root.walkDecls((d) => {
     if (groupsOf(d.prop).length === 0) return;
     const refs = variableRefs(d.value);
-    for (const name of [...refs.custom, ...refs.preprocessor]) feeds.add(name);
+    const locals = localVariablesOf(d as PreprocessorNode);
+    for (const name of [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))]) feeds.add(name);
   });
   return feeds;
+}
+
+// The run's SCSS functions, with this file's own added.
+function fileFunctions(root: Root, run: string[] | undefined): Set<string> {
+  const functions = new Set(run ?? []);
+  root.walkAtRules('function', (a) => {
+    const name = functionDefinitionOf(a as PreprocessorNode);
+    if (name !== null) functions.add(name);
+  });
+  return functions;
+}
+
+// The scope for one node: the variables its enclosing mixin, function or loop binds are never judged.
+function withLocals(node: ChildNode, scope: ValueScope): ValueScope {
+  const localVariables = localVariablesOf(node as PreprocessorNode);
+  return localVariables.size === 0 ? scope : { ...scope, localVariables };
 }
 
 // The run's preprocessor variable definitions, with this file's own added (the editor passes none of the run's).
@@ -147,6 +174,8 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
         locals: fileLocals(root),
         feeds,
         variables: fileVariables(root, options.variables),
+        unknownVariables: options.unknownVariables ?? 'report',
+        functions: fileFunctions(root, options.functions),
       };
       root.walk((node) => {
         for (const v of check(node, scope)) report({ result, ruleName, message: messages.rejected(v.message), node });
@@ -161,9 +190,14 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
 
 const customProperty = (n: ChildNode) => (n.type === 'decl' && n.prop.startsWith('--') ? n : null);
 
+// Declarations in constrained properties, and the arguments of mixin calls (`@include pad(13px)`, Less `.pad(13px)`).
 const registryOnly = defineRule(
   RULES.use,
-  (n, scope) => (n.type === 'decl' && !n.prop.startsWith('--') ? checkUse(n.prop, n.value, scope) : []),
+  (n, scope) => {
+    if (n.type === 'decl') return n.prop.startsWith('--') ? [] : checkUse(n.prop, n.value, withLocals(n, scope));
+    const call = callOf(n as PreprocessorNode);
+    return call === null ? [] : checkArguments(call.callee, call.args, withLocals(n, scope));
+  },
   false,
 );
 const noRawCustomProperty = defineRule(

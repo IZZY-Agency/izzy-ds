@@ -46,7 +46,8 @@ async function registryAt(registryRoot: string): Promise<Registry> {
 
 // With a config, every tool and the registry are required. With none (an editor opened outside any izzy-ds project),
 // the config holds what needs no project data, and says so once on stderr: the built-in rules, plus strict-value where
-// its plugin resolves; no registry rules. Preprocessor variables are judged by the file's own definitions only.
+// its plugin resolves; no registry rules. Preprocessor variables are judged by the open file's own definitions only, and
+// one it doesn't define is unknown, never reported: only izzy-ds check, with the run's definitions, reports those.
 const { root, config, found } = await editorRoot(process.cwd());
 const dir = path.resolve(root, config.packageDir);
 const strictValue = 'stylelint-declaration-strict-value';
@@ -61,5 +62,6 @@ export default kitStylelintConfig({
   feeds: [],
   generated: config.platforms.web?.generated ?? [],
   root,
-  variables: {},
+  variables: null,
+  functions: [],
 });

@@ -15,7 +15,7 @@ import { lineOf, lineStarts } from './lines.js';
 import { kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment } from './suppressions.js';
-import { definitionOf } from './value-check.js';
+import { callOf, definitionOf, type PreprocessorNode } from './value-check.js';
 
 export interface ToolRun {
   findings: Finding[];
@@ -28,6 +28,7 @@ export interface StylelintRunOptions {
   feeds: ReadonlySet<string>; // collected across the whole run (collectScope)
   generated: string[]; // config globs, repo-relative
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
+  functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
 }
 
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
@@ -89,14 +90,17 @@ function symbolOf(node: ChildNode, text: string, starts: readonly number[]): str
 
 const isDefinition = (n: ChildNode) => definitionOf(n as Parameters<typeof definitionOf>[0]) !== null;
 
-// The declaration (or Less variable) a warning points into, the innermost if several span it, for its symbol and snippet.
+// The declaration (or Less variable, or mixin call) a warning points into, the innermost if several span it, for its
+// symbol and snippet.
 function locate(parsed: Root | Document, w: stylelint.Warning, text: string, starts: readonly number[]): { symbol: string; snippet: string } {
   const pos = { line: w.line, column: w.column };
   let decl: ChildNode | undefined;
   parsed.walk((n) => {
-    if ((n.type === 'decl' || isDefinition(n)) && spans(n, pos)) decl = n;
+    if ((n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null) && spans(n, pos)) decl = n;
   });
-  if (decl !== undefined) return { symbol: symbolOf(decl, text, starts), snippet: decl.toString() };
+  if (decl !== undefined) {
+    return { symbol: symbolOf(decl, text, starts), snippet: callOf(decl as PreprocessorNode)?.snippet ?? decl.toString() };
+  }
   let container: ChildNode | undefined;
   parsed.walk((n) => {
     if ((n.type === 'rule' || n.type === 'atrule') && spans(n, pos)) container = n;
@@ -206,6 +210,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     generated: opts.generated,
     root: p.root,
     variables: Object.fromEntries([...opts.variables].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, [...v]])),
+    functions: [...opts.functions].sort(),
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
 

@@ -35,7 +35,10 @@ export interface KitStylelintInput {
   feeds: string[];
   generated: string[]; // globs, relative to `root`
   root: string; // the repo root
-  variables: Record<string, string[]>; // preprocessor variable definitions seen across the run ({} in an editor)
+  // Preprocessor variable definitions seen across the run; null in an editor, where only the open file's are known,
+  // so a variable it doesn't define is unknown and not reported (only izzy-ds check reports undefined variables).
+  variables: Record<string, string[]> | null;
+  functions: string[]; // SCSS functions the run defines ([] in an editor: the open file's are added by the plugin)
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -76,7 +79,9 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     feeds: input.feeds,
     generated: input.generated,
     root: input.root,
-    variables: input.variables,
+    variables: input.variables ?? {},
+    functions: input.functions,
+    unknownVariables: input.variables === null ? 'skip' : 'report',
   };
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
   for (const kind of ['html', 'scss', 'less'] as const) {

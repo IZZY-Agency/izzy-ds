@@ -12,7 +12,8 @@ export type ViolationKind =
   | 'dynamic-value'
   | 'unknown-variable' // a preprocessor variable with no definition in the run
   | 'raw-variable' // a preprocessor variable with a definition that isn't registry-clean
-  | 'raw-preprocessor-variable'; // a preprocessor variable definition holding a raw value
+  | 'raw-preprocessor-variable' // a preprocessor variable definition holding a raw value
+  | 'raw-argument'; // a raw argument to a mixin or a preprocessor function
 export interface Violation {
   kind: ViolationKind;
   text: string;
@@ -25,6 +26,11 @@ export interface ValueScope {
   feeds: ReadonlySet<string>; // custom properties and preprocessor variables used in constrained properties anywhere in the scanned set
   // SCSS `$x` and Less `@x` definitions seen across the run, by bare name -> their values; absent: none
   variables?: ReadonlyMap<string, readonly string[]>;
+  // 'skip' when `variables` holds only the open file's definitions (an editor): a variable it doesn't define is unknown,
+  // not reported. Default 'report' (izzy-ds check, with the run's definitions).
+  unknownVariables?: 'report' | 'skip';
+  localVariables?: ReadonlySet<string>; // bound by the enclosing mixin, function or loop: never judged (localVariablesOf)
+  functions?: ReadonlySet<string>; // SCSS functions the run defines: their arguments are judged as a mixin's
 }
 type RawKind = 'color' | 'length' | 'duration' | 'font' | 'shadow' | 'easing';
 
@@ -92,6 +98,7 @@ function classifyWord(value: string): Atom {
 interface Ctx {
   inMath: boolean;
   inFallback: boolean;
+  calls: readonly string[]; // the enclosing function names, outermost first
 }
 
 interface Found {
@@ -99,6 +106,7 @@ interface Found {
   text: string;
   inFallback: boolean;
   inMath: boolean;
+  calls: readonly string[];
 }
 interface VarRef {
   name: string;
@@ -147,7 +155,8 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       } else if (name === 'env' || name === 'attr' || name === 'url') {
         // platform-provided or an asset reference: not a design value
       } else {
-        scan(node.nodes, { ...ctx, inMath: ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, '')) }, atoms, vars, pvars);
+        const inMath = ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, ''));
+        scan(node.nodes, { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
       }
     }
   }
@@ -178,7 +187,7 @@ function parse(value: string): { atoms: Found[]; vars: VarRef[]; pvars: Preproce
   const atoms: Found[] = [];
   const vars: VarRef[] = [];
   const pvars: PreprocessorRef[] = [];
-  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath: false, inFallback: false }, atoms, vars, pvars);
+  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath: false, inFallback: false, calls: [] }, atoms, vars, pvars);
   return { atoms, vars, pvars };
 }
 
@@ -254,8 +263,10 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   }
   // A preprocessor variable passes only when every definition the run has seen is registry-clean for this property.
   for (const v of pvars) {
+    if (scope.localVariables?.has(v.name)) continue;
     const defs = v.name.startsWith('@@') ? [] : (scope.variables?.get(v.name) ?? []);
     if (defs.length === 0) {
+      if (scope.unknownVariables === 'skip') continue;
       out.push(violation('unknown-variable', v.written, `preprocessor variable ${v.written} has no registry-clean definition in this repo; use the registry custom property`));
       continue;
     }
@@ -273,10 +284,13 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
       shadowRaw.push(text);
       continue;
     }
+    const callee = f.calls.findLast((c) => isPreprocessorFunction(c, scope));
     out.push(
-      f.inFallback
-        ? violation('raw-fallback', text, `Raw fallback "${text}" in "${property}"; a var() fallback must be a token too.`)
-        : violation('raw-value', text, rawMessage(property, text)),
+      callee !== undefined
+        ? violation('raw-argument', text, argumentMessage(callee))
+        : f.inFallback
+          ? violation('raw-fallback', text, `Raw fallback "${text}" in "${property}"; a var() fallback must be a token too.`)
+          : violation('raw-value', text, rawMessage(property, text)),
     );
   }
   if (shadowRaw.length > 0) {
@@ -286,6 +300,130 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   const pos = (v: Violation) => Math.max(0, value.indexOf(v.text.replace(/^var\(|\)$/g, '')));
   // Source order across groups, for display only: a repeated substring can misplace a finding, never drop one.
   return out.sort((a, b) => pos(a) - pos(b));
+}
+
+// A call of an SCSS function the run defines, or of a module member (`math.div`, `fns.twice`); never a CSS function.
+const isPreprocessorFunction = (name: string, scope: ValueScope) => name.includes('.') || (scope.functions?.has(name) ?? false);
+const argumentMessage = (callee: string) => `pass a registry custom property to ${callee}`;
+
+// Units any group allows: an argument's group is unknown at the call.
+const ARGUMENT_UNITS = new Set(Object.values(ALLOWED).flatMap((g) => g.units));
+
+// Whether an argument is registry-clean: no raw length or colour, every var() a registry token, and every
+// preprocessor variable local or with only clean definitions.
+function argumentClean(value: string, scope: ValueScope, seen: ReadonlySet<string>): boolean {
+  const { atoms, vars, pvars } = parse(variableValue(value));
+  if (atoms.some(({ atom: a }) => a.type === 'color' || (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit)))) return false;
+  if (vars.some((v) => !scope.index.has(v.name))) return false;
+  return pvars.every((v) => {
+    if (scope.localVariables?.has(v.name)) return true;
+    const defs = v.name.startsWith('@@') ? [] : (scope.variables?.get(v.name) ?? []);
+    if (defs.length === 0) return scope.unknownVariables === 'skip';
+    return !seen.has(v.name) && defs.every((d) => argumentClean(d, scope, new Set([...seen, v.name])));
+  });
+}
+
+/** The arguments of a mixin call (`@include pad(13px)`, Less `.pad(13px)`): each one that isn't registry-clean. */
+export function checkArguments(callee: string, args: readonly string[], scope: ValueScope): Violation[] {
+  const KEYWORD = /^\s*[$@][A-Za-z_][\w-]*\s*:\s*([\s\S]*)$/; // `$edge: #777` passes `#777`
+  return args
+    .map((a) => a.trim())
+    .filter((a) => a !== '' && !argumentClean(KEYWORD.exec(a)?.[1] ?? a, scope, new Set()))
+    .map((a) => violation('raw-argument', a, argumentMessage(callee)));
+}
+
+// Splits on `sep` outside brackets and quotes.
+function splitTop(text: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== null) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === sep && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+// The text inside the first balanced parentheses from `from`, with where it opens; null without any.
+function parenGroup(text: string, from = 0): { open: number; inner: string } | null {
+  const open = text.indexOf('(', from);
+  if (open === -1) return null;
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return { open, inner: text.slice(open + 1, i) };
+  }
+  return null;
+}
+
+// Less separates arguments with `;` when any is there, else `,`.
+const argumentsOf = (inner: string, less: boolean) => splitTop(inner, less && splitTop(inner, ';').length > 1 ? ';' : ',');
+
+/** The postcss node fields mixins, functions and loops are read from (postcss-scss, postcss-less). */
+export interface PreprocessorNode {
+  type: string;
+  parent?: PreprocessorNode | undefined;
+  name?: string;
+  params?: string;
+  selector?: string;
+  mixin?: boolean;
+  raws?: { identifier?: string; afterName?: string };
+}
+
+/** A mixin call: SCSS `@include name(args)`, or a postcss-less mixin call `.name(args);` (`mixin: true`). */
+export function callOf(node: PreprocessorNode): { callee: string; args: string[]; snippet: string } | null {
+  if (node.type !== 'atrule') return null;
+  const less = node.mixin === true;
+  if (!less && node.name !== 'include') return null;
+  const text = less ? `${node.raws?.identifier ?? '.'}${node.name ?? ''}${node.raws?.afterName ?? ''}${node.params ?? ''}` : (node.params ?? '');
+  const group = parenGroup(text);
+  if (group === null) return null;
+  return { callee: text.slice(0, group.open).trim(), args: argumentsOf(group.inner, less), snippet: less ? text.trim() : `@include ${text.trim()}` };
+}
+
+/** The SCSS function an `@function name(…)` at-rule defines. */
+export function functionDefinitionOf(node: PreprocessorNode): string | null {
+  return node.type === 'atrule' && node.name === 'function' ? (/^\s*([A-Za-z_][\w-]*)/.exec(node.params ?? '')?.[1] ?? null) : null;
+}
+
+/**
+ * The preprocessor variables bound around a node: SCSS `@mixin` and `@function` parameters, `@each` and `@for`
+ * variables, `@include … using (…)` parameters, and Less mixin parameters (with `@arguments`).
+ */
+export function localVariablesOf(node: PreprocessorNode): Set<string> {
+  const names = new Set<string>();
+  const param = (p: string) => {
+    const m = /^\s*([$@][A-Za-z_][\w-]*)/.exec(p);
+    if (m) names.add(m[1]!);
+  };
+  for (let n = node.parent; n !== undefined; n = n.parent) {
+    const params = n.params ?? '';
+    if (n.type === 'atrule' && (n.name === 'mixin' || n.name === 'function')) {
+      for (const p of splitTop(parenGroup(params)?.inner ?? '', ',')) param(p);
+    } else if (n.type === 'atrule' && n.name === 'each') {
+      for (const m of (params.split(/\sin\s/)[0] ?? '').matchAll(/\$[A-Za-z_][\w-]*/g)) names.add(m[0]);
+    } else if (n.type === 'atrule' && n.name === 'for') {
+      param(params);
+    } else if (n.type === 'atrule' && n.name === 'include') {
+      const using = /\busing\s*(\()/.exec(params);
+      if (using) for (const p of splitTop(parenGroup(params, using.index)?.inner ?? '', ',')) param(p);
+    } else if (n.type === 'rule' && /^\s*[.#][\w-]+\s*\(/.test(n.selector ?? '')) {
+      for (const p of argumentsOf(parenGroup(n.selector!)?.inner ?? '', true)) param(p);
+      names.add('@arguments');
+    }
+  }
+  return names;
 }
 
 // The text of the raw atom if `f` is one in `group`, else null.

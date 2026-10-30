@@ -8,7 +8,7 @@ import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { groupOf } from './constrained.js';
 import { SYNTAX_PACKAGES, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites } from './templates/index.js';
-import { definitionOf, variableRefs } from './value-check.js';
+import { definitionOf, functionDefinitionOf, localVariablesOf, variableRefs, type PreprocessorNode } from './value-check.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
@@ -21,15 +21,17 @@ export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promi
   return (mod.default ?? mod) as StyleSyntax;
 }
 
-function addRefs(property: string, value: string, feeds: Set<string>): void {
+// `locals`: preprocessor variables bound by the enclosing mixin, function or loop, which feed nothing outside it.
+function addRefs(property: string, value: string, feeds: Set<string>, locals: ReadonlySet<string> = new Set()): void {
   if (groupOf(property) === null) return;
   const refs = variableRefs(value);
-  for (const name of [...refs.custom, ...refs.preprocessor]) feeds.add(name);
+  for (const name of [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))]) feeds.add(name);
 }
 
 export interface StyleScope {
   feeds: Set<string>; // custom properties and preprocessor variables (bare `$x`, `@x`) used in constrained properties
   variables: Map<string, string[]>; // preprocessor variable definitions: bare name -> values, in file and source order
+  functions: Set<string>; // SCSS functions defined (`@function name`)
 }
 
 /**
@@ -41,6 +43,7 @@ export interface StyleScope {
 export async function collectScope(files: { path: string; text: string }[], p: WebProject): Promise<StyleScope> {
   const feeds = new Set<string>();
   const variables = new Map<string, string[]>();
+  const functions = new Set<string>();
   for (const { path: file, text } of files) {
     const kind = syntaxKindOf(file);
     if (kind !== null) {
@@ -48,12 +51,14 @@ export async function collectScope(files: { path: string; text: string }[], p: W
         const syntax = await loadSyntax(p, kind);
         syntax.parse(text, { from: path.join(p.root, file) }).walk((node) => {
           const def = definitionOf(node as Parameters<typeof definitionOf>[0]);
+          const fn = functionDefinitionOf(node as PreprocessorNode);
+          if (fn !== null) functions.add(fn);
           if (def !== null) {
             const list = variables.get(def.name);
             if (list === undefined) variables.set(def.name, [def.value]);
             else if (!list.includes(def.value)) list.push(def.value);
           } else if (node.type === 'decl') {
-            addRefs(node.prop, node.value, feeds);
+            addRefs(node.prop, node.value, feeds, localVariablesOf(node as PreprocessorNode));
           }
         });
       } catch {
@@ -69,7 +74,7 @@ export async function collectScope(files: { path: string; text: string }[], p: W
       }
     }
   }
-  return { feeds, variables };
+  return { feeds, variables, functions };
 }
 
 /** The feeds of `collectScope`. */
