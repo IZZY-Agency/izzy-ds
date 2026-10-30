@@ -98,6 +98,8 @@ function assertFrontmatter(span: string): void {
   );
 }
 
+// The one parse of an existing sidecar: its top-level object, or null when `json` isn't one (JSON.parse also refuses a
+// leading byte order mark). renderSidecar, sidecarGeneratedPart and isSidecarObject all go through it.
 function parseObject(json: string | null): Record<string, unknown> | null {
   if (json === null) return null;
   try {
@@ -106,6 +108,11 @@ function parseObject(json: string | null): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/** True when renderSidecar keeps `json`'s project-owned part: it parses as a JSON object. */
+export function isSidecarObject(json: string): boolean {
+  return parseObject(json) !== null;
 }
 
 /**

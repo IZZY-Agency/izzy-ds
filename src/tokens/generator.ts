@@ -16,7 +16,7 @@ import { isRepoPath, readBytesSafe, UnsafePathError } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ALIASES_CSS_PATH, loadAliases, renderAliasesCss } from './aliases.js';
-import { renderFrontmatter, renderSidecar, spliceFrontmatter } from './design-md/files.js';
+import { isSidecarObject, renderFrontmatter, renderSidecar, spliceFrontmatter } from './design-md/files.js';
 import { projectDesignMd, type Projection } from './design-md/projection.js';
 import { buildRegistry, renderRegistry } from './registry-build.js';
 import { loadTokenSource, type TokenSource } from './resolve.js';
@@ -62,14 +62,6 @@ async function readOrNull(root: string, rel: string): Promise<string | null> {
   }
 }
 
-function isJsonObject(text: string): boolean {
-  try {
-    const v: unknown = JSON.parse(text);
-    return typeof v === 'object' && v !== null && !Array.isArray(v);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * The DESIGN.md projection and both files it lands in, from the current `layout.design` and `layout.sidecar` (absent:
@@ -84,8 +76,14 @@ export async function designMdOutputs(
 ): Promise<{ projection: Projection; designMd: string; sidecar: string }> {
   const existingDesign = await readOrNull(root, layout.design);
   const existingSidecar = await readOrNull(root, layout.sidecar);
-  // renderSidecar treats such a sidecar as absent (Task 8); the build refuses it instead.
-  if (existingSidecar !== null && !isJsonObject(existingSidecar))
+  // renderSidecar treats such a sidecar as absent (Task 8); the build refuses it instead. A byte order mark is the
+  // likeliest cause from an editor, so it gets its own fix.
+  if (existingSidecar?.startsWith('\uFEFF'))
+    throw new BuildError(`${layout.sidecar} starts with a byte order mark; save it as UTF-8 without a BOM`, {
+      generator: NAME,
+      path: layout.sidecar,
+    });
+  if (existingSidecar !== null && !isSidecarObject(existingSidecar))
     throw new BuildError(
       `${q(layout.sidecar)} is not a JSON object, so izzy-ds build can't keep its components and narrative; fix the file or delete it`,
       { generator: NAME, path: layout.sidecar },

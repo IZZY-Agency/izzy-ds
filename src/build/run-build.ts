@@ -126,24 +126,31 @@ export async function findOrphans(root: string, produced: readonly GeneratedFile
   return registry === null ? [] : orphansOf(root, registry, produced);
 }
 
-// Refuses, before any write or removal, a path writeFileSafe or removeFileSafe would act on through a symlink or fail
-// on midway: an existing directory above it that is a symlink (even one that stays in the repo) or not a directory,
-// and an existing entry at the path that is a symlink or not a regular file. `fail` words the refusal.
-async function assertPlainPath(root: string, rel: string, fail: (why: string) => BuildError): Promise<void> {
+// Refuses a path writeFileSafe or removeFileSafe would act on through a symlink or fail on midway: an existing
+// directory above it that is a symlink (even one that stays in the repo) or not a directory, and an existing entry at
+// the path that is a symlink or not a regular file. runBuild runs it on every path before the first write, and again
+// right before each write and each removal, so a symlink swapped in meanwhile is refused too. That leaves only the
+// window between this check and the safe-fs call, the same race safe-fs's own threat model already accepts.
+async function assertPlainPath(root: string, rel: string, action: 'write' | 'remove'): Promise<void> {
+  const fail = (why: string, fix?: string) =>
+    new BuildError(
+      `${action === 'write' ? `${q(rel)} can't be written` : `${q(rel)} is no longer generated, but can't be removed`}: ${why}` +
+        (fix === undefined ? '' : `; ${fix}`),
+      { path: rel },
+    );
   for (const dir of ancestors(rel)) {
     const st = await entry(root, dir);
     if (st === null) return; // nothing below it exists either
-    if (st.isSymbolicLink()) throw fail(`${q(dir)} is a symlink, and izzy-ds build never goes through one`);
+    // The file below is the project's, or the build's own output: the symlink is what needs fixing, never the file.
+    if (st.isSymbolicLink())
+      throw fail(`${q(dir)} is a symlink, and izzy-ds build never goes through one`, `replace the symlink ${q(dir)} with a real directory`);
     if (!st.isDirectory()) throw fail(`${q(dir)} is not a directory`);
   }
+  const byHand = action === 'remove' ? 'remove it by hand' : undefined;
   const leaf = await entry(root, rel);
-  if (leaf?.isSymbolicLink()) throw fail('it is a symlink, and izzy-ds build never goes through one');
-  if (leaf !== null && !leaf.isFile()) throw fail('it is not a regular file');
+  if (leaf?.isSymbolicLink()) throw fail('it is a symlink, and izzy-ds build never goes through one', byHand);
+  if (leaf !== null && !leaf.isFile()) throw fail('it is not a regular file', byHand);
 }
-
-const cantWrite = (rel: string) => (why: string) => new BuildError(`${q(rel)} can't be written: ${why}`, { path: rel });
-const cantRemove = (rel: string) => (why: string) =>
-  new BuildError(`${q(rel)} is no longer generated, but can't be removed: ${why}; remove it by hand`, { path: rel });
 
 /**
  * Generates everything (generateAll), checks every destination and orphan, then writes each file in order and removes
@@ -159,10 +166,13 @@ export async function runBuild(
   const files = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
   const orphans = registry === null ? [] : await orphansOf(root, registry, files);
-  for (const f of files) await assertPlainPath(root, f.path, cantWrite(f.path));
-  for (const rel of orphans) await assertPlainPath(root, rel, cantRemove(rel));
+  for (const f of files) await assertPlainPath(root, f.path, 'write');
+  for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
 
-  for (const f of files) await writeFileSafe(root, f.path, f.contents);
+  for (const f of files) {
+    await assertPlainPath(root, f.path, 'write'); // again, right before it is written
+    await writeFileSafe(root, f.path, f.contents);
+  }
 
   const written = new Set<string>();
   for (const f of files) {
@@ -173,6 +183,7 @@ export async function runBuild(
   for (const rel of orphans) {
     const st = await entry(root, rel); // compared right before its removal
     if (st === null || written.has(identity(st))) continue;
+    await assertPlainPath(root, rel, 'remove'); // again, right before it is removed
     await removeFileSafe(root, rel);
     removed.push(rel);
   }

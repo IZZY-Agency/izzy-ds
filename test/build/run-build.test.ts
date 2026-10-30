@@ -286,6 +286,7 @@ describe('runBuild', () => {
       const err = await refuses(() => runBuild(root, config, gens()));
       expect(err).toBeInstanceOf(BuildError);
       expect((err as BuildError).path).toBe('dist/fixture/fixture-c-light.css');
+      expect((err as Error).message).toContain('remove it by hand');
     });
 
     // A project-owned file the registry lists through a symlinked directory: removing the "orphan" would delete it.
@@ -326,6 +327,8 @@ describe('runBuild', () => {
       const err = await refuses(() => runBuild(root, config, gens()));
       expect(err).toBeInstanceOf(BuildError);
       expect((err as BuildError).path).toBe('dist/fixture/sub/app.tsx');
+      expect((err as Error).message).toContain('replace the symlink "dist/fixture/sub" with a real directory');
+      expect((err as Error).message).not.toContain('remove it by hand');
       expect(fs.existsSync(file(root, 'src/app.tsx'))).toBe(true);
     });
 
@@ -336,6 +339,8 @@ describe('runBuild', () => {
       const err = await refuses(() => runBuild(root, config, gens()));
       expect(err).toBeInstanceOf(BuildError);
       expect((err as BuildError).path).toBe('dist/fixture/fixture-a-dark.css');
+      expect((err as Error).message).toContain('replace the symlink "dist/fixture" with a real directory');
+      expect((err as Error).message).not.toContain('remove it by hand');
     });
 
     it('a sidecar write through a symlinked .impeccable', async () => {
@@ -366,6 +371,15 @@ describe('runBuild', () => {
         expect((err as BuildError).path).toBe('.impeccable/design.json');
         expect((err as Error).message).toContain('fix the file or delete it');
       }
+    });
+
+    it('a sidecar that starts with a byte order mark', async () => {
+      fs.mkdirSync(file(root, '.impeccable'));
+      fs.writeFileSync(file(root, '.impeccable/design.json'), '\uFEFF{ "components": [] }\n'); // test input: an editor-added BOM
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(BuildError);
+      expect((err as BuildError).path).toBe('.impeccable/design.json');
+      expect((err as Error).message).toBe('.impeccable/design.json starts with a byte order mark; save it as UTF-8 without a BOM');
     });
 
     it('an invalid on-disk registry', async () => {
@@ -400,6 +414,68 @@ describe('runBuild', () => {
     const text = fs.readFileSync(file(root, 'DESIGN.md'), 'utf8');
     expect(text.startsWith('\uFEFF---\n')).toBe(true);
     expect(text.endsWith('---\n## Overview\n')).toBe(true);
+  });
+
+  describe('re-checks each path right before acting on it', () => {
+    // run-build.ts with writeFileSafe wrapped: once the first write has landed, `swap` runs. It stands in for a change
+    // made between the up-front checks and the writes (another process, an editor, a sync tool).
+    async function buildWithSwapAfterFirstWrite(swap: () => void): Promise<typeof import('../../src/build/run-build.js')> {
+      vi.resetModules();
+      vi.doMock('../../src/core/safe-fs.js', async (importOriginal) => {
+        const real = await importOriginal<typeof import('../../src/core/safe-fs.js')>();
+        let swapped = false;
+        return {
+          ...real,
+          writeFileSafe: async (r: string, rel: string, data: string | Uint8Array) => {
+            await real.writeFileSafe(r, rel, data);
+            if (!swapped) {
+              swapped = true;
+              swap();
+            }
+          },
+        };
+      });
+      try {
+        return await import('../../src/build/run-build.js');
+      } finally {
+        vi.doUnmock('../../src/core/safe-fs.js');
+      }
+    }
+    afterEach(() => vi.resetModules());
+    const srcFiles = () => fs.readdirSync(file(root, 'src')).sort();
+
+    it('a symlink swapped into dist/fixture before the second write', async () => {
+      fs.mkdirSync(file(root, 'src'));
+      fs.writeFileSync(file(root, 'src/app.tsx'), 'export {};\n'); // test input: a stand-in for app source
+      const build = await buildWithSwapAfterFirstWrite(() => {
+        fs.renameSync(file(root, 'dist/fixture'), file(root, 'dist/fixture-moved'));
+        fs.symlinkSync('../src', file(root, 'dist/fixture'));
+      });
+      const err = await failure(() => build.runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(build.BuildError);
+      expect((err as BuildError).path).toBe('dist/fixture/fixture-a-light.css');
+      expect(srcFiles()).toEqual(['app.tsx']);
+    });
+
+    it('a symlink swapped above an orphan before its removal', async () => {
+      await runBuild(root, config, gens());
+      const registry = readJson(root, REGISTRY_PATH) as { generated: { web: string[] } };
+      registry.generated.web.push('dist/old/x.css');
+      writeJson(root, REGISTRY_PATH, registry);
+      fs.mkdirSync(file(root, 'dist/old'));
+      fs.writeFileSync(file(root, 'dist/old/x.css'), ':root {}\n');
+      fs.mkdirSync(file(root, 'src'));
+      fs.writeFileSync(file(root, 'src/x.css'), 'a {}\n'); // test input: a project stylesheet that shares the orphan's name
+      const build = await buildWithSwapAfterFirstWrite(() => {
+        fs.renameSync(file(root, 'dist/old'), file(root, 'dist/old-moved'));
+        fs.symlinkSync('../src', file(root, 'dist/old'));
+      });
+      const err = await failure(() => build.runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(build.BuildError);
+      expect((err as BuildError).path).toBe('dist/old/x.css');
+      expect(srcFiles()).toEqual(['x.css']);
+      expect(fs.readFileSync(file(root, 'src/x.css'), 'utf8')).toBe('a {}\n');
+    });
   });
 
   describe('orphans', () => {

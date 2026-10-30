@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
   DesignMdError,
+  isSidecarObject,
   renderFrontmatter,
   renderSidecar,
   sidecarGeneratedPart,
@@ -187,6 +188,28 @@ describe('renderSidecar', () => {
   it('treats unparseable existing JSON as absent', () => {
     expect(renderSidecar(projection, title, 'not json')).toBe(renderSidecar(projection, title, null));
     expect(renderSidecar(projection, title, '[]')).toBe(renderSidecar(projection, title, null));
+  });
+});
+
+describe('isSidecarObject', () => {
+  // test inputs: sidecar texts that do and don't parse as a JSON object, each carrying a project-owned components list
+  const cases: [string, boolean][] = [
+    ['{ "components": [1] }', true],
+    ['\n{ "components": [1] }\n', true],
+    ['\uFEFF{ "components": [1] }', false],
+    ['[{ "components": [1] }]', false],
+    ['{ "components": [1] ', false],
+    ['"{ \\"components\\": [1] }"', false],
+    ['null', false],
+    ['', false],
+  ];
+
+  it('accepts exactly the texts renderSidecar keeps the project part of', () => {
+    for (const [text, isObject] of cases) {
+      expect(isSidecarObject(text), JSON.stringify(text)).toBe(isObject);
+      const components = JSON.parse(renderSidecar(projection, 'Design System: Fixture System', text)).components;
+      expect(components, JSON.stringify(text)).toEqual(isObject ? [1] : []);
+    }
   });
 });
 
