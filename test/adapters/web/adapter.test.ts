@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adapters } from '../../../src/adapters/index.js';
-import { webAdapter } from '../../../src/adapters/web/index.js';
+import { NotBuiltError, webAdapter } from '../../../src/adapters/web/index.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -36,7 +36,8 @@ describe('webAdapter', () => {
 
   it('detects a configured or a framework web project, and not a Swift package', async () => {
     expect(await webAdapter.detect(fixture('web-source'))).toBe(true); // .izzy-ds/config.json has platforms.web
-    expect(await webAdapter.detect(fixture('web-react'))).toBe(true); // package.json lists react
+    expect(await webAdapter.detect(fixture('web-react'))).toBe(true); // .izzy-ds/config.json has platforms.web too
+    expect(await webAdapter.detect(fixture('web-react-eslint8'))).toBe(true); // no config: its package.json lists react
     expect(await webAdapter.detect(fixture('web-detect/none'))).toBe(false); // only Package.swift
   });
 
@@ -57,13 +58,19 @@ describe('webAdapter', () => {
   });
 
   it('refuses the adoption scan and the install steps, which W1 does not build, rather than return empty data', async () => {
-    await expect(webAdapter.scan(fixture('web-source'))).rejects.toThrow(
-      "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (see the W1 setup guide)",
-    );
+    const scan = await webAdapter.scan(fixture('web-source')).catch((e: unknown) => e);
+    expect(scan).toBeInstanceOf(NotBuiltError);
+    expect(scan).toMatchObject({
+      name: 'NotBuiltError',
+      message: "the web adoption scan isn't built yet (Plan 4 Task 14); set the project up by hand (see the W1 setup guide)",
+    });
     const ctx = { root: fixture('web-source') } as unknown as InstallContext; // test input: never read
-    await expect(webAdapter.installSteps(ctx)).rejects.toThrow(
-      "the web install steps aren't built yet (Plan 4 Task 15); set the project up by hand (see the W1 setup guide)",
-    );
+    const steps = await webAdapter.installSteps(ctx).catch((e: unknown) => e);
+    expect(steps).toBeInstanceOf(NotBuiltError);
+    expect(steps).toMatchObject({
+      name: 'NotBuiltError',
+      message: "the web install steps aren't built yet (Plan 4 Task 15); set the project up by hand (see the W1 setup guide)",
+    });
   });
 });
 
