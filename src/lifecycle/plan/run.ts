@@ -227,9 +227,11 @@ async function trackedNodeModules(root: string): Promise<{ files: string[] } | {
 }
 
 /**
- * Throws PlanError('run', '<path> is committed under node_modules; izzy-ds won't run <argv>') while git tracks any path
- * with a node_modules segment anywhere in the repo (Task 3, round 2, I-2 and M-4, the tool-trust ruling): npm's ancestor
- * PATH walk and Node's ancestor `require` walk reach node_modules folders above packageDir too, so no run step runs then.
+ * Throws PlanError('run') while git tracks any path with a node_modules segment anywhere in the repo (Task 3, round 2,
+ * I-2 and M-4, the tool-trust ruling; round 3: every run step, `izzy-ds build` included). Every run step executes code
+ * reached through the project's node_modules: npm and npx put its `.bin` on PATH, and Node's `require` walks ancestor
+ * folders, above packageDir too. The message names the tracked path and the way out: `git rm -r --cached <folder>`, or
+ * running the step by hand.
  * One `git ls-files` per call; applyPlan makes it once. Outside a git work tree nothing is tracked; a repo with a `.git`
  * that git can't read is refused too.
  */
@@ -243,7 +245,15 @@ export async function assertNoCommittedNodeModules(root: string, argv: readonly 
     return; // not a git work tree: nothing under node_modules is committed
   }
   const first = listed.files[0];
-  if (first !== undefined) throw new PlanError('run', `${first} is committed under node_modules; izzy-ds won't run ${cmd}`);
+  if (first !== undefined) {
+    const segments = first.split('/');
+    const folder = segments.slice(0, segments.findIndex((s) => s.toLowerCase() === 'node_modules') + 1).join('/');
+    throw new PlanError(
+      'run',
+      `${first} is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, ` +
+        `Node's require walks up to it), so izzy-ds won't run ${cmd}; remove ${folder} from git (git rm -r --cached ${folder}), or run the step yourself`,
+    );
+  }
 }
 
 const STDERR_KEPT = 64 * 1024; // the tail of a command's stderr kept for the error message

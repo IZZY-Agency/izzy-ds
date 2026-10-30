@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs, { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, utimes } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { hostname } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
@@ -12,7 +13,7 @@ import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, withApplyLock } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
 // Security review I-4: one apply (or rollback) per repo at a time. The lock is held in the per-user folder, keyed by the
 // repo's real path; it is stale only when the process that holds it is gone, never because it is old. Every repo,
@@ -154,4 +155,103 @@ describe('follow-up: the apply lock is created with its owner in one rename', ()
     expect(left).toEqual([`${path.basename(lock)}.tmp-live`, `${path.basename(lock)}.tmp-young`]);
     expect(existsSync(lock)).toBe(false);
   });
+});
+
+describe('round 3: the lock is released by rename, so its name is never ownerless', () => {
+  const lockOf = () => applyLockPath(realpathSync(f.root), f.env);
+
+  it('refuses a planted lock folder with no owner record, and never takes it over', async () => {
+    const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
+    const lock = lockOf();
+    await mkdir(lock, { recursive: true }); // test input: planted, or left corrupt
+    const message = `${lock} has no owner record; if no izzy-ds apply is running, delete it and re-run`;
+    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({ name: 'PlanError', code: 'user-dir', message });
+    await expect(finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).rejects.toMatchObject({ code: 'user-dir', message });
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(path.join(f.root, 'docs/a.md'))).toBe(false);
+  });
+
+  it('a run killed right after its release rename leaves nothing that blocks the next apply', async () => {
+    const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
+    const lock = lockOf();
+    const undo = selfReadsAsDead(); // the killed run's pid is gone
+    try {
+      const { stopped } = await stopAt([f.home, realpathSync(f.home)], { n: 1, after: true }, () => withApplyLock(realpathSync(f.root), f.env, async () => undefined), (op, args) => op === 'rename' && args[0] === lock);
+      expect(stopped).toBe(true);
+      expect(existsSync(lock)).toBe(false);
+      expect(existsSync(`${lock}.tmp-${process.pid}-released`)).toBe(true); // released by rename, owner record still inside
+      expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+      expect(readdirSync(path.dirname(lock)).filter((n) => n.startsWith(path.basename(lock)))).toEqual([]);
+    } finally {
+      undo();
+    }
+  });
+
+  it('reads a lock swapped while its owner record is read again, never as ownerless', async () => {
+    const lock = lockOf();
+    const owner = JSON.stringify({ pid: process.ppid, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n'; // test input: a live holder
+    await mkdir(lock, { recursive: true });
+    await writeRepoFile(lock, 'owner.json', owner);
+    const next = `${lock}.prepared`;
+    await mkdir(next);
+    await writeRepoFile(next, 'owner.json', owner);
+    // the first holder releases (its folder leaves the name) right after its owner record was looked at, and the next
+    // holder's folder takes the name right before the lock is looked at again
+    const fsp = fs.promises as unknown as { lstat: (p: string, o?: unknown) => Promise<unknown> };
+    const real = fsp.lstat;
+    let step = 0;
+    fsp.lstat = async (p, o) => {
+      if (step === 1 && p === lock) {
+        step = 2;
+        fs.renameSync(next, lock);
+      }
+      const result = await real(p, o);
+      if (step === 0 && p === path.join(lock, 'owner.json')) {
+        step = 1;
+        fs.renameSync(lock, `${lock}.released-by-test`);
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+    try {
+      await expect(finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).rejects.toMatchObject({ code: 'locked' });
+    } finally {
+      fsp.lstat = real;
+      syncBuiltinESMExports();
+    }
+    expect(step).toBe(2);
+  });
+
+  it('50 take/release cycles across 4 processes, under a CPU stress child, never have two holders at once', async () => {
+    const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'helpers/lock-child.mjs');
+    const log = path.join(f.home, 'holds.log');
+    await mkdir(path.join(f.home, 'config'), { recursive: true });
+    const stress = spawn(process.execPath, ['-e', 'for (;;) {}'], { stdio: 'ignore' }); // test input: a busy CPU
+    try {
+      const runs = [13, 13, 12, 12].map(
+        (cycles) =>
+          new Promise<number>((resolve) => {
+            const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', child, realpathSync(f.root), path.join(f.home, 'config'), String(cycles), log], { stdio: ['ignore', 'ignore', 'inherit'] });
+            p.on('close', (code) => resolve(code ?? 1));
+          }),
+      );
+      expect(await Promise.all(runs)).toEqual([0, 0, 0, 0]);
+    } finally {
+      stress.kill('SIGKILL');
+    }
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(100);
+    let holder: string | null = null;
+    for (const line of lines) {
+      const [pid, what] = line.split(' ');
+      if (what === 'in') {
+        expect(holder, `${pid} took the lock while ${holder} held it`).toBeNull();
+        holder = pid!;
+      } else {
+        expect(holder).toBe(pid);
+        holder = null;
+      }
+    }
+    expect(existsSync(lockOf())).toBe(false);
+  }, 120_000);
 });

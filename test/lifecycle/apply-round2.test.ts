@@ -81,7 +81,10 @@ describe('I-2, M-4: no run step while git tracks anything under a node_modules f
     const r = fakeRunner();
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: r.runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
-    expect(err).toMatchObject({ code: 'run', message: "node_modules/.bin/husky is committed under node_modules; izzy-ds won't run npm --prefix web install" });
+    expect(err).toMatchObject({
+      code: 'run',
+      message: "node_modules/.bin/husky is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run npm --prefix web install; remove node_modules from git (git rm -r --cached node_modules), or run the step yourself",
+    });
     expect(r.calls).toEqual([]);
     expect(existsSync(path.join(f.root, 'husky-ran'))).toBe(false);
     expect(await readTree(f.root)).toEqual(before);
@@ -91,7 +94,10 @@ describe('I-2, M-4: no run step while git tracks anything under a node_modules f
     await writeRepoFile(f.root, 'packages/x/node_modules/y/index.js', 'module.exports = 1;\n');
     git(f.root, 'add', '-f', 'packages');
     const plan = await planned(f, draft('init', [run], { packageManager: 'npm' }));
-    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({ code: 'run', message: "packages/x/node_modules/y/index.js is committed under node_modules; izzy-ds won't run npm install" });
+    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
+      code: 'run',
+      message: "packages/x/node_modules/y/index.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run npm install; remove packages/x/node_modules from git (git rm -r --cached packages/x/node_modules), or run the step yourself",
+    });
   });
 });
 
