@@ -17,6 +17,7 @@ import { createTokensGenerator, tokensGenerator, type TokenOutputAdapter } from 
 import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { git, initRepo, isolateGit } from '../support/git.js';
 
 const FIXTURE_CSS = [
   'dist/fixture/fixture-a-dark.css',
@@ -121,11 +122,12 @@ describe('runBuild', () => {
   });
 
   // W1 Next.js run (M3): impeccable's DESIGN.md lookup stops at the nearest package.json, so from a web packageDir
-  // below the root it never reaches the root DESIGN.md. The build mirrors it there, as a generated file.
+  // below the root it never reaches the root DESIGN.md. The build mirrors it there, as a generated file. Ownership
+  // (PR #14 Codex, P1, and its re-review): from facts a pull request can't forge, never from a committed record. A
+  // mirror is written only over an absent file, the bytes it is about to write, or the home's file as committed at
+  // HEAD; the build never deletes one.
   describe('the DESIGN.md mirror in a web packageDir', () => {
     const APP = () => ({ ...config, packageDir: 'app' });
-    const sha = (rel: string) => `sha256:${createHash('sha256').update(fs.readFileSync(file(root, rel))).digest('hex')}`;
-    const record = () => readJson(root, '.izzy-ds/mirrors.json');
     const write = (rel: string, text: string) => {
       fs.mkdirSync(path.dirname(file(root, rel)), { recursive: true });
       fs.writeFileSync(file(root, rel), text);
@@ -134,20 +136,16 @@ describe('runBuild', () => {
       const scale = file(root, 'tokens/foundation/scale.tokens.json');
       fs.writeFileSync(scale, fs.readFileSync(scale, 'utf8').replace(/"3": \{ "\$value": \{ "value": \d+, "unit": "px" \} \}/, `"3": { "$value": { "value": ${value}, "unit": "px" } }`));
     };
+    const refusal = (mirror: string) =>
+      `${mirror} exists and isn't izzy-ds's mirror; move what you need into ${mirror.endsWith('DESIGN.md') ? 'DESIGN.md' : '.impeccable/design.json'}, delete ${mirror}, then run izzy-ds build`;
 
-    it('writes <packageDir>/DESIGN.md and <packageDir>/.impeccable/design.json with the root bytes, each sidecar after its DESIGN.md, then the record', async () => {
+    it('writes <packageDir>/DESIGN.md and <packageDir>/.impeccable/design.json with the root bytes, each sidecar after its DESIGN.md, and no record', async () => {
       const { written } = await runBuild(root, APP(), gens());
-      expect(written).toEqual([...EIGHT.slice(0, -2), 'DESIGN.md', 'app/DESIGN.md', '.impeccable/design.json', 'app/.impeccable/design.json', '.izzy-ds/mirrors.json']);
+      expect(written).toEqual([...EIGHT.slice(0, -2), 'DESIGN.md', 'app/DESIGN.md', '.impeccable/design.json', 'app/.impeccable/design.json']);
       expect(fs.readFileSync(file(root, 'app/DESIGN.md'))).toEqual(fs.readFileSync(file(root, 'DESIGN.md')));
       // impeccable reads the sidecar beside the DESIGN.md it finds (`--no-design-system`: "local DESIGN.md / .impeccable/design.json")
       expect(fs.readFileSync(file(root, 'app/.impeccable/design.json'))).toEqual(fs.readFileSync(file(root, '.impeccable/design.json')));
-    });
-
-    // PR #14 Codex (P1): the build replaced a team's app/DESIGN.md without asking. A committed record names each mirror
-    // with the sha256 of the bytes the build last wrote there; only an absent file or that one is overwritten.
-    it('records each mirror it writes with the sha256 of its bytes', async () => {
-      await runBuild(root, APP(), gens());
-      expect(record()).toEqual({ version: 1, mirrors: { 'app/.impeccable/design.json': sha('app/.impeccable/design.json'), 'app/DESIGN.md': sha('app/DESIGN.md') } });
+      expect(fs.existsSync(file(root, '.izzy-ds/mirrors.json'))).toBe(false);
     });
 
     it.each(['app/DESIGN.md', 'app/.impeccable/design.json'])('refuses a pre-existing team %s, writes nothing, and leaves it byte-identical', async (team) => {
@@ -155,64 +153,23 @@ describe('runBuild', () => {
       const before = listing(root);
       const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BuildError);
-      const home = team.endsWith('DESIGN.md') ? 'DESIGN.md' : '.impeccable/design.json';
-      expect((err as Error).message).toBe(`${team} exists and isn't izzy-ds's mirror; move what you need into ${home}, delete ${team}, then run izzy-ds build`);
+      expect((err as Error).message).toBe(refusal(team));
       expect(listing(root)).toEqual(before);
     });
 
-    it('overwrites its own mirror on a rebuild after a token change', async () => {
+    // Outside a git work tree there is no committed home: an existing mirror is rewritten only while it already holds
+    // the bytes the build writes.
+    it('outside git, writes an absent mirror and rewrites one only when it already holds the bytes', async () => {
       await runBuild(root, APP(), gens());
-      const first = fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8');
-      editSpace3(13);
-      await runBuild(root, APP(), gens());
-      const second = fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8');
-      expect(second).not.toBe(first);
-      expect(second).toBe(fs.readFileSync(file(root, 'DESIGN.md'), 'utf8'));
-      expect(record().mirrors).toEqual({ 'app/.impeccable/design.json': sha('app/.impeccable/design.json'), 'app/DESIGN.md': sha('app/DESIGN.md') });
-    });
-
-    it('refuses a hand-edited mirror, and writes nothing', async () => {
-      await runBuild(root, APP(), gens());
-      fs.appendFileSync(file(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
+      await runBuild(root, APP(), gens()); // the same bytes: nothing to refuse
       editSpace3(13);
       const before = listing(root);
       const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
-      expect((err as Error).message).toBe("app/DESIGN.md exists and isn't izzy-ds's mirror; move what you need into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build");
+      expect((err as Error).message).toBe(refusal('app/DESIGN.md'));
       expect(listing(root)).toEqual(before);
     });
 
-    it('removes a mirror that is no longer generated when it is still its own, and keeps and reports an edited one', async () => {
-      await runBuild(root, APP(), gens());
-      fs.appendFileSync(file(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
-      const edited = fs.readFileSync(file(root, 'app/DESIGN.md'));
-      const result = await runBuild(root, { ...config, packageDir: 'web' }, gens());
-      expect(result.removed).toContain('app/.impeccable/design.json');
-      expect(fs.existsSync(file(root, 'app/.impeccable/design.json'))).toBe(false);
-      expect(result.kept).toEqual(['app/DESIGN.md']);
-      expect(fs.readFileSync(file(root, 'app/DESIGN.md'))).toEqual(edited);
-      expect(Object.keys(record().mirrors as object)).toEqual(['web/.impeccable/design.json', 'web/DESIGN.md']);
-    });
-
-    it('rebuilds cleanly from a fresh clone that has the committed record and mirrors', async () => {
-      await runBuild(root, APP(), gens());
-      const clone = await copy();
-      for (const rel of ['DESIGN.md', '.impeccable/design.json', 'app/DESIGN.md', 'app/.impeccable/design.json', '.izzy-ds/mirrors.json', 'dist/registry.json']) {
-        fs.mkdirSync(path.dirname(file(clone, rel)), { recursive: true });
-        fs.copyFileSync(file(root, rel), file(clone, rel));
-      }
-      const before = fs.readFileSync(file(clone, 'app/DESIGN.md'));
-      await runBuild(clone, APP(), gens());
-      expect(fs.readFileSync(file(clone, 'app/DESIGN.md'))).toEqual(before);
-    });
-
-    it('refuses an invalid record before writing anything', async () => {
-      write('.izzy-ds/mirrors.json', '{ not json');
-      const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(BuildError);
-      expect((err as Error).message).toMatch(/^\.izzy-ds\/mirrors\.json is not a mirror record/);
-    });
-
-    it("writes none when packageDir is '.', and no record", async () => {
+    it("writes none when packageDir is '.'", async () => {
       const { written } = await runBuild(root, config, gens());
       expect(written.filter((p) => p.endsWith('DESIGN.md') || p.endsWith('design.json') || p.endsWith('mirrors.json'))).toEqual(['DESIGN.md', '.impeccable/design.json']);
     });
@@ -220,6 +177,83 @@ describe('runBuild', () => {
     it('writes none for a home with no web app of its own (no platforms.web)', async () => {
       const { written } = await runBuild(root, { ...config, role: 'home', packageDir: 'app', platforms: {}, outputs: ['web'] }, gens());
       expect(written.filter((p) => p.endsWith('DESIGN.md'))).toEqual(['DESIGN.md']);
+    });
+
+    describe('in a git work tree', () => {
+      beforeEach(() => isolateGit());
+      afterEach(() => vi.unstubAllEnvs());
+      const commit = (r = root) => {
+        git(r, 'add', '-A');
+        git(r, 'commit', '-q', '--allow-empty', '-m', 'test input');
+      };
+
+      it("overwrites the mirror after a home change, while it equals the home's file as committed at HEAD", async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        const first = fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8');
+        editSpace3(13);
+        await runBuild(root, APP(), gens());
+        const second = fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8');
+        expect(second).not.toBe(first);
+        expect(second).toBe(fs.readFileSync(file(root, 'DESIGN.md'), 'utf8'));
+        expect(fs.readFileSync(file(root, 'app/.impeccable/design.json'))).toEqual(fs.readFileSync(file(root, '.impeccable/design.json')));
+      });
+
+      it('refuses a hand-edited mirror (neither the committed home nor the output), and writes nothing', async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        fs.appendFileSync(file(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
+        editSpace3(13);
+        const before = listing(root);
+        const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
+        expect((err as Error).message).toBe(refusal('app/DESIGN.md'));
+        expect(listing(root)).toEqual(before);
+      });
+
+      // PR #14 Codex re-review (P1): a pull request can edit any committed record, so a forged entry made the build
+      // delete an unrelated file as an orphan, or authorised overwriting a team file. No record is read any more.
+      it("never deletes a file a forged record names, and refuses a forged overwrite: Codex's repro", async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        const sha = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+        const team = '# The team\'s design notes: test input\n';
+        write('docs/team/DESIGN.md', team);
+        fs.rmSync(file(root, 'app/DESIGN.md'));
+        write('app/DESIGN.md', team);
+        // test input: the record a pull request could commit, naming both with their hashes
+        write('.izzy-ds/mirrors.json', `${JSON.stringify({ version: 1, mirrors: { 'app/DESIGN.md': sha(team), 'docs/team/DESIGN.md': sha(team) } }, null, 2)}\n`);
+        commit();
+        const err = await runBuild(root, APP(), gens()).catch((e: unknown) => e);
+        expect((err as Error).message).toBe(refusal('app/DESIGN.md'));
+        expect(fs.readFileSync(file(root, 'app/DESIGN.md'), 'utf8')).toBe(team);
+        fs.rmSync(file(root, 'app/DESIGN.md'));
+        const { removed } = await runBuild(root, APP(), gens());
+        expect(removed).toEqual([]);
+        expect(fs.readFileSync(file(root, 'docs/team/DESIGN.md'), 'utf8')).toBe(team);
+      });
+
+      it('never deletes a mirror it no longer generates, even one identical to the home', async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        const { removed } = await runBuild(root, { ...config, packageDir: 'web' }, gens());
+        expect(removed).toEqual([]);
+        expect(fs.readFileSync(file(root, 'app/DESIGN.md'))).toEqual(fs.readFileSync(file(root, 'DESIGN.md')));
+        expect(fs.existsSync(file(root, 'app/.impeccable/design.json'))).toBe(true);
+      });
+
+      it('rebuilds cleanly in a fresh clone of the committed home and mirror', async () => {
+        initRepo(root);
+        await runBuild(root, APP(), gens());
+        commit();
+        const clone = path.join(await copy(), 'clone');
+        git(path.dirname(clone), 'clone', '-q', root, clone);
+        const before = fs.readFileSync(file(clone, 'app/DESIGN.md'));
+        await runBuild(clone, APP(), gens());
+        expect(fs.readFileSync(file(clone, 'app/DESIGN.md'))).toEqual(before);
+      });
     });
   });
 

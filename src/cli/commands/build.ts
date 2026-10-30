@@ -29,11 +29,8 @@ export async function buildCommand(o: {
 }): Promise<0 | 2> {
   try {
     const config = await loadConfig(o.root);
-    const { written, removed, kept } = await runBuild(o.root, config, o.generators);
+    const { written, removed } = await runBuild(o.root, config, o.generators);
     o.out(`izzy-ds build: wrote ${written.length} files${removed.length > 0 ? `, removed ${removed.length}` : ''}\n`);
-    for (const rel of kept) {
-      o.out(`izzy-ds build: kept ${oneLine(rel)}: izzy-ds no longer generates it, but it isn't the mirror izzy-ds wrote; delete it by hand once you've kept what you need\n`);
-    }
     return 0;
   } catch (err) {
     o.err(`izzy-ds build: ${oneLine(err instanceof Error ? err.message : String(err))}\n`);

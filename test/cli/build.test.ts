@@ -47,19 +47,18 @@ describe('izzy-ds build', () => {
     expect(second).toEqual({ code: 0, out: ['izzy-ds build: wrote 8 files, removed 1\n'], err: [] });
   });
 
-  // PR #14 Codex (P1): a mirror no longer generated is removed only when it is still the build's own bytes; an edited
-  // one is kept, and the build says so.
-  it('reports a mirror it keeps because it was edited since the build wrote it', async () => {
+  // PR #14 Codex re-review (P1): the build never deletes a mirror; one no longer generated stays, and izzy-ds check
+  // reports it (web/design-md-copy).
+  it('removes no mirror when packageDir moves, and says nothing of it', async () => {
     editConfig((c) => void (c.packageDir = 'app'));
-    expect((await run()).code).toBe(0);
+    expect((await run()).out).toEqual(['izzy-ds build: wrote 10 files\n']);
     fs.appendFileSync(path.join(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
+    const edited = fs.readFileSync(path.join(root, 'app/DESIGN.md'));
     editConfig((c) => void (c.packageDir = 'web'));
     const second = await run();
-    expect(second.code).toBe(0);
-    expect(second.out).toEqual([
-      'izzy-ds build: wrote 11 files, removed 1\n',
-      "izzy-ds build: kept app/DESIGN.md: izzy-ds no longer generates it, but it isn't the mirror izzy-ds wrote; delete it by hand once you've kept what you need\n",
-    ]);
+    expect(second).toEqual({ code: 0, out: ['izzy-ds build: wrote 10 files\n'], err: [] });
+    expect(fs.readFileSync(path.join(root, 'app/DESIGN.md'))).toEqual(edited);
+    expect(fs.existsSync(path.join(root, 'app/.impeccable/design.json'))).toBe(true);
   });
 
   it('exits 2 with one line naming an unknown config key', async () => {

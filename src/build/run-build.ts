@@ -13,7 +13,7 @@ import type { Config } from '../core/config.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
 import { isRepoPath, removeFileSafe, resolveInside, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
-import { mirrorPlan } from '../tokens/design-md/mirror.js';
+import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
 
@@ -185,12 +185,12 @@ export async function runBuild(
   root: string,
   config: Config,
   gens: readonly Generator[] = generators,
-): Promise<{ written: string[]; removed: string[]; kept: string[] }> {
+): Promise<{ written: string[]; removed: string[] }> {
   const files = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
-  // the DESIGN.md mirrors' ownership, decided before the first write (design-md/mirror.ts)
-  const mirrors = config.role === 'consumer' ? { orphans: [], kept: [] } : await mirrorPlan(root, config, files);
-  const orphans = [...(registry === null ? [] : await orphansOf(root, registry, files)), ...mirrors.orphans];
+  // the DESIGN.md mirrors' ownership, decided before the first write (design-md/mirror.ts); a mirror is never removed
+  if (config.role !== 'consumer') await assertMirrorsWritable(root, config, files);
+  const orphans = registry === null ? [] : await orphansOf(root, registry, files);
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
 
@@ -212,5 +212,5 @@ export async function runBuild(
     await removeFileSafe(root, rel);
     removed.push(rel);
   }
-  return { written: files.map((f) => f.path), removed, kept: mirrors.kept };
+  return { written: files.map((f) => f.path), removed };
 }

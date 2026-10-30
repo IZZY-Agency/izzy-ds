@@ -170,6 +170,18 @@ function underRoot(entry: string, prefix: readonly string[]): { rel: string; fol
   return { rel: entry.split('/').slice(prefix.length).join('/'), folded: folded.slice(prefix.length) };
 }
 
+/**
+ * The bytes of the root-relative POSIX `rel` as committed at HEAD (`git show HEAD:./<rel>`, read-only), or null when
+ * there are none to compare with: outside a git work tree, before the first commit, when HEAD doesn't hold the path,
+ * or when git can't say. The DESIGN.md mirror's ownership compares with them (tokens/design-md/mirror.ts).
+ */
+export async function committedBytes(root: string, rel: string): Promise<Buffer | null> {
+  if (!isRepoPath(rel)) return null;
+  return new Promise((resolve) => {
+    execFile('git', ['show', `HEAD:./${rel}`], { ...gitOptions(root), encoding: 'buffer' }, (err, stdout) => resolve(err === null ? stdout : null));
+  });
+}
+
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
 // or above it still counts as a work tree: git refusing a repo (dubious ownership, a broken index) must not read as
 // "no repo here" and let a committed cache through.

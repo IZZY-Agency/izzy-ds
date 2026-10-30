@@ -5,17 +5,18 @@
 // the sidecar beside it: impeccable reads `.impeccable/design.json` next to the DESIGN.md it finds (`impeccable detect
 // --help`: --no-design-system "Do not load local DESIGN.md / .impeccable/design.json context").
 //
-// Ownership (PR #14 Codex, P1). Those paths may already hold a team's own files, so the build never writes over a file
-// it didn't write. The committed `.izzy-ds/mirrors.json` records each mirror path with the sha256 of the bytes the
-// build last wrote there (a generated output, so freshness covers it). A mirror is written only over an absent file,
-// the recorded bytes, or the very bytes it is about to write (nothing changes, and a build interrupted between its
-// writes can finish). Anything else is a BuildError before the first write. A recorded mirror that is no longer
-// generated (packageDir moved) is removed only while it still holds the recorded bytes; otherwise it is kept and
-// reported. The record can only name mirror-shaped paths, so a planted record can't make the build delete other files.
+// Ownership (PR #14 Codex, P1, and its re-review). Those paths may hold a team's own files, and anything committed is a
+// pull request's to edit, a record of what the build wrote included: a forged one made the build delete an unrelated
+// file as an orphan, or overwrite a team file. So ownership comes only from facts a pull request can't forge. A mirror
+// is written only at a destination the current config generates, and only over an absent file, the bytes it is about
+// to write, or the home's file as committed at HEAD (`git show`, read-only; outside git, or before the first commit,
+// that condition doesn't apply). Anything else is a BuildError before the first write. The build never deletes a
+// mirror: one no longer generated stays, and `izzy-ds check` reports it (web/design-md-copy).
 import { BuildError } from '../../build/build-error.js';
+import { committedBytes } from '../../check/git.js';
 import type { Config } from '../../core/config.js';
 import { homeLayout } from '../../core/layout.js';
-import { isRepoPath, readBytesSafe, sha256 } from '../../core/safe-fs.js';
+import { readBytesSafe } from '../../core/safe-fs.js';
 import type { GeneratedFile } from '../../core/seams.js';
 
 export interface DesignMdMirror {
@@ -30,68 +31,24 @@ export function designMdMirror(config: Pick<Config, 'role' | 'packageDir' | 'pla
   return { design: `${config.packageDir}/${layout.design}`, sidecar: `${config.packageDir}/${layout.sidecar}` };
 }
 
-export const MIRRORS_PATH = '.izzy-ds/mirrors.json';
-/** Mirror path → `sha256:<hex>` of the bytes the build last wrote there. */
-export type MirrorRecord = Record<string, string>;
-
-const SHA = /^sha256:[0-9a-f]{64}$/;
-// A mirror path: a DESIGN.md or a sidecar in a folder below the root (never the home's own files).
-const isMirrorPath = (p: string) => isRepoPath(p) && /^.+\/(DESIGN\.md|\.impeccable\/design\.json)$/.test(p);
-const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
-const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
-const invalid = (why: string): BuildError =>
-  new BuildError(`${MIRRORS_PATH} is not a mirror record: ${why}; fix it or delete it`, { path: MIRRORS_PATH });
-
-function parseRecord(text: string): MirrorRecord {
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch (err) {
-    throw invalid(`not valid JSON (${(err as Error).message})`);
-  }
-  const mirrors = (json as { version?: unknown; mirrors?: unknown } | null)?.mirrors;
-  if ((json as { version?: unknown } | null)?.version !== 1 || mirrors === null || typeof mirrors !== 'object' || Array.isArray(mirrors)) {
-    throw invalid('expected { "version": 1, "mirrors": { "<path>": "sha256:<hex>" } }');
-  }
-  const out: MirrorRecord = {};
-  for (const [p, sha] of Object.entries(mirrors)) {
-    if (!isMirrorPath(p)) throw invalid(`${JSON.stringify(p)} is not a <folder>/DESIGN.md or <folder>/.impeccable/design.json path`);
-    if (typeof sha !== 'string' || !SHA.test(sha)) throw invalid(`the sha of ${JSON.stringify(p)} is not sha256:<64 lowercase hex characters>`);
-    out[p] = sha;
-  }
-  return out;
-}
-
-/** The committed record, or null when there is none. An unreadable or invalid one is a BuildError. */
-export async function readMirrorRecord(root: string): Promise<MirrorRecord | null> {
-  let bytes: Uint8Array;
-  try {
-    bytes = await readBytesSafe(root, MIRRORS_PATH);
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw invalid(`it can't be read (${err instanceof Error ? err.message : String(err)})`);
-  }
-  return parseRecord(Buffer.from(bytes).toString('utf8'));
-}
-
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-
-/** The record's bytes: paths in code-point order, `JSON.stringify(x, null, 2) + '\n'`. */
-export function renderMirrorRecord(mirrors: MirrorRecord): string {
-  const sorted: MirrorRecord = {};
-  for (const p of Object.keys(mirrors).sort(byCodePoint)) sorted[p] = mirrors[p]!;
-  return `${JSON.stringify({ version: 1, mirrors: sorted }, null, 2)}\n`;
-}
-
-/** The record the build writes for `config`: each mirror with the sha256 of its contents. */
-export function mirrorRecordFor(config: Pick<Config, 'role' | 'packageDir' | 'platforms'>, designMd: string, sidecar: string): MirrorRecord {
+/** Each mirror path the current config generates, with the home file it mirrors. */
+export function mirrorHomes(config: Pick<Config, 'role' | 'packageDir' | 'platforms'>): Map<string, string> {
   const mirror = designMdMirror(config);
-  return mirror === null ? {} : { [mirror.design]: sha256(designMd), [mirror.sidecar]: sha256(sidecar) };
+  if (mirror === null) return new Map();
+  const layout = homeLayout(config);
+  return new Map([
+    [mirror.design, layout.design],
+    [mirror.sidecar, layout.sidecar],
+  ]);
 }
 
-async function bytesOrNull(root: string, rel: string): Promise<Uint8Array | null> {
+const isMissing = (err: unknown) => {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+async function bytesOrNull(root: string, rel: string): Promise<Buffer | null> {
   try {
-    return await readBytesSafe(root, rel);
+    return Buffer.from(await readBytesSafe(root, rel));
   } catch (err) {
     if (isMissing(err)) return null;
     throw err;
@@ -99,31 +56,28 @@ async function bytesOrNull(root: string, rel: string): Promise<Uint8Array | null
 }
 
 /**
- * What runBuild may do with the mirrors, decided before anything is written: throws BuildError for a mirror whose
- * destination holds bytes the build didn't write; returns the recorded mirrors no longer generated that it removes
- * (`orphans`, still the recorded bytes) and keeps (`kept`, changed since).
+ * Whether the build may write `contents` at the mirror `mirror` (the home file it mirrors: `home`): its destination is
+ * absent, already holds `contents`, or holds the home's file as committed at HEAD. Otherwise it holds bytes the build
+ * didn't write: a team's own file, or a mirror edited by hand.
  */
-export async function mirrorPlan(root: string, config: Config, files: readonly GeneratedFile[]): Promise<{ orphans: string[]; kept: string[] }> {
-  const previous = (await readMirrorRecord(root)) ?? {};
-  const recordFile = files.find((f) => f.path === MIRRORS_PATH);
-  const next = recordFile === undefined ? {} : parseRecord(typeof recordFile.contents === 'string' ? recordFile.contents : Buffer.from(recordFile.contents).toString('utf8'));
-  const layout = homeLayout(config);
-  const mirror = designMdMirror(config);
-  for (const p of Object.keys(next).sort(byCodePoint)) {
-    const current = await bytesOrNull(root, p);
-    if (current === null || sha256(current) === previous[p]) continue;
-    const contents = files.find((f) => f.path === p)?.contents;
-    if (contents !== undefined && Buffer.from(current).equals(Buffer.from(contents))) continue;
-    const home = p === mirror?.sidecar ? layout.sidecar : layout.design;
-    throw new BuildError(`${p} exists and isn't izzy-ds's mirror; move what you need into ${home}, delete ${p}, then run izzy-ds build`, { path: p });
+export async function mirrorWritable(root: string, mirror: string, home: string, contents: string | Uint8Array): Promise<boolean> {
+  const current = await bytesOrNull(root, mirror);
+  if (current === null || current.equals(Buffer.from(contents))) return true;
+  const committed = await committedBytes(root, home);
+  return committed !== null && current.equals(committed);
+}
+
+/** Throws BuildError, before anything is written, for the first mirror in `files` the build may not write. */
+export async function assertMirrorsWritable(root: string, config: Config, files: readonly GeneratedFile[]): Promise<void> {
+  const homes = mirrorHomes(config);
+  for (const f of files) {
+    const home = homes.get(f.path);
+    if (home === undefined || (await mirrorWritable(root, f.path, home, f.contents))) continue;
+    throw new BuildError(`${f.path} exists and isn't izzy-ds's mirror; move what you need into ${home}, delete ${f.path}, then run izzy-ds build`, { path: f.path });
   }
-  const orphans: string[] = [];
-  const kept: string[] = [];
-  for (const p of Object.keys(previous).sort(byCodePoint)) {
-    if (Object.hasOwn(next, p)) continue;
-    const current = await bytesOrNull(root, p);
-    if (current === null) continue;
-    (sha256(current) === previous[p] ? orphans : kept).push(p);
-  }
-  return { orphans, kept };
+}
+
+/** Freshness's message for a stale mirror the build won't overwrite (mirrorWritable is false): edited by hand. */
+export function handEditedMirror(mirror: string, home: string): string {
+  return `${mirror} was edited by hand, so izzy-ds build won't overwrite it: move your changes into ${home}, delete ${mirror}, then run izzy-ds build`;
 }

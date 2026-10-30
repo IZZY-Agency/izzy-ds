@@ -9,6 +9,7 @@ import type { CoreCheck, GeneratedFile, Generator } from '../core/seams.js';
 import type { CheckUnitResult } from '../core/types.js';
 import { SOURCE_INVALID } from '../tokens/check-support.js';
 import { sidecarGeneratedPart } from '../tokens/design-md/files.js';
+import { handEditedMirror, mirrorHomes, mirrorWritable } from '../tokens/design-md/mirror.js';
 import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
 import { assertPlainPath, findOrphans, generateAll } from './run-build.js';
@@ -91,11 +92,15 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
     const all = await generateAll(root, config, run);
     const files = all.filter((f) => !elsewhere.has(f.path));
     const sidecar = homeLayout(config).sidecar;
+    const mirrors = mirrorHomes(config); // a stale mirror the build won't overwrite was edited by hand (design-md/mirror.ts)
     const out: CheckUnitResult[] = [];
     for (const f of files) {
       const state = await compare(root, f, sidecar);
+      const home = mirrors.get(f.path);
       if (state === 'same') out.push(unit(`${UNIT}:${f.path}`, [], 'pass'));
-      else {
+      else if (state === 'stale' && home !== undefined && !(await mirrorWritable(root, f.path, home, f.contents))) {
+        out.push(fail(f.path, 'core/stale-output', handEditedMirror(f.path, home)));
+      } else {
         const what = state === 'missing' ? 'is missing' : state === 'not-plain' ? 'is not a plain file (a symlink or a directory)' : 'is out of date';
         out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
       }

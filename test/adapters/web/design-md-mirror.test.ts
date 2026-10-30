@@ -14,6 +14,13 @@ import { packageRoot } from '../../../src/core/package-root.js';
 import { copyFixture } from '../../helpers/tokens-fixture.js';
 
 let root: string;
+// The home and its mirror are committed, as a team's repo holds them: the build rewrites a mirror that still holds the
+// home's file as committed at HEAD (design-md/mirror.ts).
+const commit = () => {
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'ignore' });
+  git('add', '-A');
+  git('commit', '-q', '--allow-empty', '-m', 'test input');
+};
 const check = () => runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['spec', 'freshness', 'source'] }, { readOnly: true, env: {} });
 const outcomes = (results: { unit: string; outcome: string }[], prefix: string) =>
   results.filter((r) => r.unit.startsWith(prefix)).map((r) => [r.unit, r.outcome]);
@@ -25,6 +32,7 @@ beforeAll(async () => {
     writeFileSync(path.join(root, rel), text);
   };
   execFileSync('git', ['init', '-q'], { cwd: root });
+  write('.gitignore', 'node_modules\n'); // the app's node_modules is a link to the kit's: never committed
   write('app/package.json', JSON.stringify({ name: 'izzy-ds-test-app', private: true, type: 'module' }));
   symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'app/node_modules'), 'dir');
   const config = JSON.parse(readFileSync(path.join(root, '.izzy-ds/config.json'), 'utf8')) as Record<string, unknown> & { platforms: { web: { source: string[] } } };
@@ -33,6 +41,7 @@ beforeAll(async () => {
   write('.izzy-ds/config.json', JSON.stringify(config, null, 2));
   write('app/src/a.css', '/* Test input */\n.a {\n  color: var(--fx-color-text-default);\n}\n');
   await runBuild(root, await loadConfig(root));
+  commit();
 }, 120_000);
 afterAll(() => {
   if (root) rmSync(root, { recursive: true, force: true });
@@ -61,13 +70,18 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     const report = await check();
     const stale = report.results.find((r) => r.unit === 'core:freshness:app/DESIGN.md');
     expect(stale).toMatchObject({ outcome: 'fail' });
-    expect(stale!.findings.map((f) => f.rule)).toEqual(['core/stale-output']);
+    expect(stale!.findings.map((f) => [f.rule, f.message])).toEqual([['core/stale-output', 'app/DESIGN.md is out of date; run izzy-ds build']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);
 
-  it('fails freshness on a hand-edited mirror and mirrored sidecar once rebuilt, and only freshness', async () => {
+  it("rebuilds over the mirror after the token change: it still held the home's committed bytes", async () => {
     await runBuild(root, await loadConfig(root));
+    expect(readFileSync(path.join(root, 'app/DESIGN.md'))).toEqual(readFileSync(path.join(root, 'DESIGN.md')));
+    commit();
+  }, 120_000);
+
+  it('fails freshness on a hand-edited mirror and mirrored sidecar, saying the build won\'t overwrite them, and only freshness', async () => {
     appendFileSync(path.join(root, 'app/DESIGN.md'), '\nEdited by hand: test input.\n');
     const sidecar = path.join(root, 'app/.impeccable/design.json');
     appendFileSync(sidecar, '\n'); // test input: a hand edit
@@ -75,6 +89,13 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     expect(outcomes(report.results, 'core:freshness:app/')).toEqual([
       ['core:freshness:app/DESIGN.md', 'fail'],
       ['core:freshness:app/.impeccable/design.json', 'fail'],
+    ]);
+    const message = (unit: string) => report.results.find((r) => r.unit === unit)!.findings.map((f) => [f.rule, f.message]);
+    expect(message('core:freshness:app/DESIGN.md')).toEqual([
+      ['core/stale-output', "app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build"],
+    ]);
+    expect(message('core:freshness:app/.impeccable/design.json')).toEqual([
+      ['core/stale-output', "app/.impeccable/design.json was edited by hand, so izzy-ds build won't overwrite it: move your changes into .impeccable/design.json, delete app/.impeccable/design.json, then run izzy-ds build"],
     ]);
     expect(outcomes(report.results, 'core:freshness:DESIGN.md')).toEqual([['core:freshness:DESIGN.md', 'pass']]);
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([]);
@@ -87,15 +108,18 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     rmSync(path.join(root, 'app/DESIGN.md'));
     rmSync(path.join(root, 'app/.impeccable/design.json'));
     await runBuild(root, await loadConfig(root));
+    commit();
     writeFileSync(path.join(root, 'app/src/DESIGN.md'), '# A hand-written design system: test input\n');
     const report = await check();
     expect(outcomes(report.results, 'web:source:design-md')).toEqual([['web:source:design-md:app/src/DESIGN.md', 'fail']]);
+    expect(report.results.find((r) => r.unit === 'web:source:design-md:app/src/DESIGN.md')!.findings[0]!.message).toBe(
+      "app/src/DESIGN.md isn't generated by izzy-ds any more (or never was); delete it",
+    );
     expect(outcomes(report.results, 'core:freshness:app/DESIGN.md')).toEqual([['core:freshness:app/DESIGN.md', 'pass']]);
   }, 120_000);
 
-  it('a packageDir move (app → web) removes the old mirror files the build still owns, and keeps and reports an edited one', async () => {
+  it('a packageDir move (app → web) deletes nothing: the old mirror and its sidecar, identical to the home, are reported', async () => {
     rmSync(path.join(root, 'app/src/DESIGN.md'));
-    appendFileSync(path.join(root, 'app/DESIGN.md'), '\nThe team wrote this: test input.\n');
     const write = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
       writeFileSync(path.join(root, rel), text);
@@ -108,18 +132,21 @@ describe('the generated DESIGN.md mirror in a web packageDir below the root', ()
     config.packageDir = 'web';
     config.platforms.web.source = ['web/src/**/*'];
     writeFileSync(configFile, JSON.stringify(config, null, 2));
-    const scale = path.join(root, 'tokens/foundation/scale.tokens.json');
-    writeFileSync(scale, readFileSync(scale, 'utf8').replace('"3": { "$value": { "value": 13, "unit": "px" } }', '"3": { "$value": { "value": 14, "unit": "px" } }'));
-    const { removed, kept } = await runBuild(root, await loadConfig(root));
+    const { removed } = await runBuild(root, await loadConfig(root));
+    expect(removed).toEqual([]);
     expect(readFileSync(path.join(root, 'web/DESIGN.md'))).toEqual(readFileSync(path.join(root, 'DESIGN.md')));
-    expect([removed, kept]).toEqual([['app/.impeccable/design.json'], ['app/DESIGN.md']]);
-    expect(existsSync(path.join(root, 'app/.impeccable/design.json'))).toBe(false);
-    expect(existsSync(path.join(root, 'app/DESIGN.md'))).toBe(true);
+    expect(readFileSync(path.join(root, 'app/DESIGN.md'))).toEqual(readFileSync(path.join(root, 'DESIGN.md'))); // identical, and kept
+    expect(existsSync(path.join(root, 'app/.impeccable/design.json'))).toBe(true);
     const report = await check();
-    const old = report.results.find((r) => r.unit === 'web:source:design-md:app/DESIGN.md');
-    expect(old).toMatchObject({ outcome: 'fail' });
-    expect(old!.findings[0]).toMatchObject({ rule: 'web/design-md-copy', message: "app/DESIGN.md isn't generated by izzy-ds and differs from DESIGN.md; delete it" });
-    expect(outcomes(report.results, 'web:source:design-md')).toEqual([['web:source:design-md:app/DESIGN.md', 'fail']]);
+    expect(outcomes(report.results, 'web:source:design-md')).toEqual([
+      ['web:source:design-md:app/.impeccable/design.json', 'fail'],
+      ['web:source:design-md:app/DESIGN.md', 'fail'],
+    ]);
+    for (const rel of ['app/DESIGN.md', 'app/.impeccable/design.json']) {
+      expect(report.results.find((r) => r.unit === `web:source:design-md:${rel}`)!.findings.map((f) => [f.rule, f.file, f.message])).toEqual([
+        ['web/design-md-copy', rel, `${rel} isn't generated by izzy-ds any more (or never was); delete it`],
+      ]);
+    }
     expect(report.evaluation.exitCode).toBe(1);
   }, 120_000);
 });
