@@ -304,6 +304,27 @@ describe('runSource on changed copies of the fixture', () => {
     ]);
   }, 60_000);
 
+  it("reads a Svelte file's markers from its parser's comments, template expressions included", async () => {
+    const root = copyOf((r) =>
+      write(r, 'src/Item.svelte', [
+        '<!-- Test input: markers in a Svelte file -->',
+        '<script>',
+        '  const pad = 1;',
+        '</script>',
+        "{/* stylelint-disable-next-line -- test input */ ''}",
+        '<div class="p-[13px]"></div>',
+        "<div title={'/* stylelint-disable-next-line -- a string, not a comment */'}></div>",
+        '<div class="m-[13px]" data-pad={pad}></div>',
+        '',
+      ].join('\n')),
+    );
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/Item.svelte'], components: [] }));
+    expect(unit(units, 'web:source:templates:src/Item.svelte').findings.map((f) => [f.line, f.snippet, f.suppression])).toEqual([
+      [6, 'p-[13px]', { marker: 'stylelint-disable-next-line', reason: 'test input' }],
+      [8, 'm-[13px]', undefined],
+    ]);
+  }, 60_000);
+
   it('scans JSX in .js files, and gives a script oxc cannot parse an error unit', async () => {
     const root = copyOf((r) => {
       write(r, 'src/page.js', "// Test input: JSX in a .js file\nexport const Page = () => <div style={{ padding: '13px' }} />;\n");
