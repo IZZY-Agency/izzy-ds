@@ -324,6 +324,18 @@ describe('runRenderedStage through runCheck: errors', () => {
     expect(await cacheKeys(root)).toEqual([]);
   });
 
+  it("run() throwing while other components come from the cache → 'web:rendered', and no coverage units for the requested ones", async () => {
+    const root = await repo();
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    await writeRepoFile(root, 'src/components/Card.tsx', 'export const Card = 2;\n');
+    const web = webStub({ run: (stage) => (stage === 'source' ? [] : new Error('browser did not start')) });
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: false, files: WEB_SOURCES, components: ['Card'] }]);
+    expect(byUnit(r, 'web:rendered')).toMatchObject({ outcome: 'error', detail: 'browser did not start' });
+    expect(coverageUnits(r)).toEqual([]);
+    expect(r.coverage.platforms.web!.cached).toEqual(['Button', 'FormRow', 'Icon']);
+  });
+
   it("run() returning [] when components were requested → not-run 'web:rendered:none', no coverage units, nothing cached", async () => {
     const root = await repo();
     const web = webStub({ run: () => [] });
@@ -585,14 +597,48 @@ describe('runRenderedStage through runCheck: the cache', () => {
     expect(units(after)).toEqual(expectedUnits('web', ALL_WEB));
   });
 
-  it('a unit of a component with no spec is never cached, under its name or under @platform', async () => {
+  // A gallery entry with no spec (a screen) is platform-wide work: rendered, like the routes, when the call has `all` or
+  // files. No digest covers it, so it's never stored, and a call that rendered one never writes @platform either: the
+  // next run then misses @platform and renders the routes and the screens again.
+  const screenOf = (over: Partial<CheckUnitResult> = {}) => pass(renderedUnitId('web', 'Screen', 'default', LIGHT), 'web', over);
+  const withScreen = (screen: CheckUnitResult): StubInit['run'] => (stage, scope) => [
+    ...(gallery('web')!(stage, scope) as CheckUnitResult[]),
+    ...(stage === 'rendered' && (scope.all || scope.files.length > 0) ? [screen] : []),
+  ];
+
+  it('a spec-less screen that passes is never cached, and blocks @platform: the second identical run renders it again', async () => {
     const root = await repo();
-    const screen = pass(renderedUnitId('web', 'ServicesList', 'default', LIGHT), 'web');
-    const web = webStub({ run: (stage, scope) => [...(gallery('web')!(stage, scope) as CheckUnitResult[]), ...(stage === 'rendered' && scope.all ? [screen] : [])] });
+    const screen = screenOf();
+    const web = webStub({ run: withScreen(screen) });
     const first = await go(root, {}, { deps: { adapters: [web] } });
     expect(units(first)).toContain(screen.unit);
-    expect((await cacheKeys(root)).map((k) => k[2])).toEqual(['@platform', ...ALL_WEB]);
-    expect((await cacheEntry(root, '@platform'))?.results.map((u) => u.unit)).toEqual([ROUTE]);
+    expect((await cacheKeys(root)).map((k) => k[2])).toEqual(ALL_WEB);
+    const second = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: [] }]);
+    expect(units(second)).toEqual(units(first));
+    expect(second.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+  });
+
+  it('a spec-less screen that fails → both identical runs report it and exit 1', async () => {
+    const root = await repo();
+    const finding: Finding = {
+      rule: 'web/axe/color-contrast', scope: 'web', stage: 'rendered', message: 'contrast 3.1:1 is below 4.5:1',
+      render: { component: 'Screen', state: 'default', config: LIGHT, element: 'main h1' },
+    };
+    const screen = screenOf({ outcome: 'fail', findings: [finding] });
+    const web = webStub({ run: withScreen(screen) });
+    const first = await go(root, {}, { deps: { adapters: [web] } });
+    const second = await go(root, {}, { deps: { adapters: [web] } });
+    expect(first.evaluation.exitCode).toBe(1);
+    expect(second.evaluation.exitCode).toBe(1);
+    expect(second.findings.map((f) => f.rule)).toEqual(['web/axe/color-contrast']);
+  });
+
+  it('a spec-less screen that errors → nothing is stored for the platform in that run', async () => {
+    const root = await repo();
+    const web = webStub({ run: withScreen(screenOf({ outcome: 'error', detail: 'page crashed' })) });
+    await go(root, {}, { deps: { adapters: [web] } });
+    expect(await cacheKeys(root)).toEqual([]);
   });
 
   it('an adapter that renders more than it was asked → its fresh units replace the cached ones, never duplicated', async () => {

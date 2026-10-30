@@ -119,6 +119,7 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
       if (got && got.length > 0 && got.every((u) => isRenderedOn(u, p) && componentOf(u, p) === n)) hits.set(n, got);
     });
     const got = await readCache(root, cacheKey(p, PLATFORM_SUBJECT, tier), d.platform);
+    // only non-component units: a call that rendered a spec-less gallery entry never writes '@platform' (see store)
     if (got && got.every((u) => isRenderedOn(u, p) && componentOf(u, p) === null)) platformHit = got;
   }
   const toRun = targets.filter((n) => !hits.has(n));
@@ -131,8 +132,8 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     if (platformHit !== null) files = [];
     else if (scope.all || globalChange) files = graph.sourceFiles[p] ?? [];
     else {
-      const changed = new Set(scope.files);
-      const importers = Object.entries(graph.sourceClosures[p] ?? {}).filter(([, deps]) => deps.some((d) => changed.has(d)));
+      const changedFiles = new Set(scope.files);
+      const importers = Object.entries(graph.sourceClosures[p] ?? {}).filter(([, deps]) => deps.some((d) => changedFiles.has(d)));
       files = sortedUnique([...scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p))), ...importers.map(([f]) => f)]);
     }
     call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
@@ -153,7 +154,7 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   }
 
   if (call !== null && failed === null && digests !== null && extras !== undefined && !input.readOnly) {
-    await store(input, p, call, toRun, fresh, digests, extras);
+    await store(input, p, call, toRun, new Set(onP), fresh, digests, extras);
   }
 
   // Fresh units win over cached ones with the same id (an adapter that rendered more than it was asked), so no unit id
@@ -170,27 +171,35 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     return { results: [unaffected], targets, cached: [] };
   }
   const servedFrom = sortedUnique(reused.flatMap((u) => componentOf(u, p) ?? []));
-  const rendered = sortedUnique([...toRun, ...hits.keys()]);
+  // after a failed call (a throw, or none) the failed unit explains every requested component: coverage is the hits'
+  const rendered = sortedUnique(failed !== null ? hits.keys() : [...toRun, ...hits.keys()]);
   return { results: [...platformResults, ...stateCoverage(input.specs, p, rendered, platformResults)], targets, cached: servedFrom };
 }
 
 // Component units under their component, for each component the call rendered, when it returned at least one unit
 // and every one passed or failed. The rest under '@platform', when the call started the platform-wide work. A unit
-// of a component that wasn't asked for (a gallery entry with no spec) is never stored: no digest covers it. Each
-// entry is re-digested with a fresh digester (the run's own one remembers the first reads) and written only when
-// nothing changed during the render.
+// of a gallery entry with no spec on `p` (a screen) is platform-wide work that no digest covers: it's never stored,
+// and a call that rendered one never writes '@platform', so the next run renders the routes and the screens again.
+// Any platform-wide unit (non-component or spec-less) that isn't pass or fail stores nothing at all. Each entry is
+// re-digested with a fresh digester (the run's own one remembers the first reads) and written only when nothing
+// changed during the render.
 async function store(
   input: RenderedStageInput,
   p: Platform,
   call: CheckScope,
   toRun: string[],
+  specced: ReadonlySet<string>, // the components on `p` that have a spec
   fresh: CheckUnitResult[],
   digests: { components: Map<string, string>; platform: string },
   extras: DigestExtras,
 ): Promise<void> {
   const { root, tier, graph } = input;
+  const specless = (u: CheckUnitResult) => {
+    const name = componentOf(u, p);
+    return name !== null && !specced.has(name);
+  };
   // a platform-wide gap: this run's results aren't complete for the platform, so none of them is stored
-  if (fresh.some((u) => componentOf(u, p) === null && !ran(u))) return;
+  if (fresh.some((u) => (componentOf(u, p) === null || specless(u)) && !ran(u))) return;
   const after = createDigester(root);
   // false when an input changed, or can no longer be read, since the digest before the render
   const unchanged = (digest: () => Promise<string>, before: string) => digest().then((d) => d === before, () => false);
@@ -211,7 +220,7 @@ async function store(
       writes.push(write(n, () => componentDigest(graph, after, p, n, extras), digests.components.get(n)!, us));
     }
   }
-  if ((call.all || call.files.length > 0) && storable(platformWide)) {
+  if ((call.all || call.files.length > 0) && storable(platformWide) && !fresh.some(specless)) {
     writes.push(write(PLATFORM_SUBJECT, () => platformDigest(graph, after, p, extras), digests.platform, platformWide));
   }
   await Promise.all(writes); // a failed write is a miss next run, never an error
