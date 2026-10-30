@@ -182,26 +182,44 @@ describe('checkFreshness', () => {
     });
   });
 
-  it('skips generators checked elsewhere', async () => {
-    const elsewhereStub = {
-      name: 'elsewhere-stub',
-      checkedElsewhere: true,
-      generate: vi.fn(async () => [{ path: 'dist/elsewhere.txt', contents: 'x\n' }]),
-    } satisfies Generator;
-    const units = await checkFreshness(root, config, [...gens, elsewhereStub]);
-    expect(units.slice(0, 8).map((u) => u.unit)).toEqual(EIGHT.map((p) => `core:freshness:${p}`));
-    expect(units.slice(0, 8).every((u) => u.outcome === 'pass')).toBe(true);
-    expect(units.slice(8)).toEqual([
+  // A generator checked elsewhere (the spec index, the pseudo-locale) is run for its paths only: another check reports
+  // its staleness, and the orphan check needs every produced path. Test inputs: the stub and its file.
+  const elsewhere = (generate: Generator['generate']) => ({ name: 'elsewhere-stub', checkedElsewhere: true, generate: vi.fn(generate) }) satisfies Generator;
+  const listInRegistry = (rel: string, text: string) => {
+    const registry = readJson(REGISTRY_PATH);
+    registry.generated.web.push(rel);
+    fs.writeFileSync(at(REGISTRY_PATH), `${JSON.stringify(registry, null, 2)}\n`);
+    fs.writeFileSync(at(rel), text);
+  };
+
+  it("never compares a checked-elsewhere generator's file, nor counts it as an orphan", async () => {
+    const stub = elsewhere(async () => [{ path: 'dist/elsewhere.txt', contents: 'x\n' }]);
+    // on disk with other bytes (stale), and listed as generated: without its paths it would read as an orphan
+    listInRegistry('dist/elsewhere.txt', 'stale\n');
+    const units = await checkFreshness(root, config, [...gens, stub]);
+    expect(stub.generate).toHaveBeenCalledTimes(1);
+    expect(units.map((u) => u.unit)).toEqual(EIGHT.map((p) => `core:freshness:${p}`));
+    expect(units.filter((u) => u.outcome !== 'pass').map((u) => u.unit)).toEqual(['core:freshness:dist/registry.json']); // edited above
+  });
+
+  it('still names a real orphan beside a checked-elsewhere generator', async () => {
+    const stub = elsewhere(async () => [{ path: 'dist/elsewhere.txt', contents: 'x\n' }]);
+    listInRegistry('dist/fixture/fixture-c-light.css', ':root {}\n');
+    const units = await checkFreshness(root, config, [...gens, stub]);
+    expect(unitOf(units, 'dist/fixture/fixture-c-light.css')).toMatchObject({ outcome: 'fail', findings: [{ rule: 'core/orphaned-output' }] });
+    expect(units.some((u) => u.unit === 'core:freshness:orphans')).toBe(false);
+  });
+
+  it("gives one error unit when a checked-elsewhere generator can't produce its paths", async () => {
+    const stub = elsewhere(async () => {
+      throw new Error('source catalog src/i18n/en.json does not exist'); // test input
+    });
+    expect(await checkFreshness(root, config, [...gens, stub])).toEqual([
       {
-        unit: 'core:freshness:orphans',
-        scope: 'core',
-        stage: 'freshness',
-        outcome: 'not-run',
-        findings: [],
-        detail: 'orphans are checked once every generator runs here',
+        unit: 'core:freshness', scope: 'core', stage: 'freshness', outcome: 'error', findings: [],
+        detail: 'generator "elsewhere-stub": source catalog src/i18n/en.json does not exist',
       },
     ]);
-    expect(elsewhereStub.generate).not.toHaveBeenCalled();
   });
 
   it('invalid tokens make freshness not-run and the source check error', async () => {
