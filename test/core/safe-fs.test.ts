@@ -44,20 +44,31 @@ async function expectUnsafe(p: Promise<unknown>, rel: string): Promise<void> {
 const tmpFiles = (dir: string) => fs.readdirSync(dir).filter((f) => f.includes('.izzy-tmp-'));
 const read = (...parts: string[]) => fs.readFileSync(path.join(...parts), 'utf8');
 
-// Runs `fn` while each hooked fs.promises function also runs its hook once its real call returns: a stand-in for
-// a concurrent process changing the tree between safe-fs's check and its use. syncBuiltinESMExports carries the
-// patch to `import * as fsp from 'node:fs/promises'` in safe-fs.
+// Runs `fn` while each hooked fs.promises function also runs its hook once its real call returns (a hook in
+// `rejected`: once it rejects): a stand-in for a concurrent process changing the tree between safe-fs's check and
+// its use. syncBuiltinESMExports carries the patch to `import * as fsp from 'node:fs/promises'` in safe-fs.
 type Hooked = 'mkdir' | 'lstat' | 'open' | 'realpath' | 'stat';
+type Hook = (p: string) => void;
 type FsCall = (p: string, ...rest: unknown[]) => Promise<unknown>;
-async function withRace(hooks: Partial<Record<Hooked, (p: string) => void>>, fn: () => Promise<void>): Promise<void> {
+async function withRace(
+  hooks: Partial<Record<Hooked, Hook>>,
+  fn: () => Promise<void>,
+  rejected: Partial<Record<Hooked, Hook>> = {},
+): Promise<void> {
   const fsp = fs.promises as unknown as Record<Hooked, FsCall>;
   const saved = new Map<Hooked, FsCall>();
-  for (const [name, after] of Object.entries(hooks) as [Hooked, (p: string) => void][]) {
+  for (const name of new Set([...Object.keys(hooks), ...Object.keys(rejected)] as Hooked[])) {
     const real = fsp[name];
     saved.set(name, real);
     fsp[name] = async (p, ...rest) => {
-      const result = await real(p, ...rest);
-      after(String(p));
+      let result: unknown;
+      try {
+        result = await real(p, ...rest);
+      } catch (err) {
+        rejected[name]?.(String(p));
+        throw err;
+      }
+      hooks[name]?.(String(p));
       return result;
     };
   }
@@ -109,6 +120,48 @@ describe('containment', () => {
 
   it('resolveInside returns the real path of a file that does not exist yet', async () => {
     expect(await resolveInside(root, 'a/b/c.txt')).toBe(path.join(fs.realpathSync.native(root), 'a', 'b', 'c.txt'));
+  });
+
+  // Concurrent writes into one new directory (the rendered cache's entries in one run): a write's realpath of the
+  // missing directory fails just before another write's mkdir creates it, and its lstat then finds a real directory,
+  // not a symlink that can't be resolved.
+  const createOnFailedRealpath = (rel: string) => {
+    let created = 0;
+    const hook = (p: string) => {
+      if (created > 0 || p !== path.join(fs.realpathSync.native(root), ...rel.split('/'))) return;
+      created++;
+      fs.mkdirSync(path.join(root, ...rel.split('/')), { recursive: true });
+    };
+    return { hook, created: () => created };
+  };
+
+  it('a write whose directory another write creates while it resolves the path still writes', async () => {
+    const race = createOnFailedRealpath('a/b');
+    await withRace({}, async () => {
+      await writeFileSafe(root, 'a/b/f.txt', 'x');
+    }, { realpath: race.hook });
+    expect(race.created()).toBe(1);
+    expect(read(root, 'a', 'b', 'f.txt')).toBe('x');
+  });
+
+  it('resolveInside resolves a directory that appears while it resolves the path', async () => {
+    const race = createOnFailedRealpath('a/b');
+    await withRace({}, async () => {
+      expect(await resolveInside(root, 'a/b/c.txt')).toBe(path.join(fs.realpathSync.native(root), 'a', 'b', 'c.txt'));
+    }, { realpath: race.hook });
+    expect(race.created()).toBe(1);
+  });
+
+  it('a directory that keeps appearing and vanishing while the path resolves is refused after a few looks, not looped on', async () => {
+    const dir = path.join(root, 'a');
+    const real = path.join(fs.realpathSync.native(root), 'a');
+    let flips = 0;
+    // every failed realpath of root/a is followed by root/a appearing, and every lstat that finds it by it vanishing
+    await withRace({ lstat: (p) => { if (p === real) fs.rmdirSync(dir); } }, async () => {
+      await expectUnsafe(resolveInside(root, 'a/c.txt'), 'a/c.txt');
+    }, { realpath: (p) => { if (p === real) { flips++; fs.mkdirSync(dir); } } });
+    expect(flips).toBeGreaterThan(1);
+    expect(flips).toBeLessThan(10);
   });
 
   it.skipIf(noSymlinks)('rejects a path through a directory symlink that points outside root', async () => {

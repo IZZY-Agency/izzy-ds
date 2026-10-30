@@ -1,6 +1,7 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1055,34 +1056,38 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     expect(await cacheFiles(root)).toEqual(committed); // nothing written
   });
 
-  it('only staged, under a nested .izzy-ds/cache/, or spelled in another letter case → ignored the same way', async () => {
-    for (const where of ['staged', 'nested', 'case'] as const) {
-      const root = await repo();
-      initRepo(root);
-      await go(root, {}, { deps: { adapters: [webStub()] } });
-      const blob = git(root, 'hash-object', '-w', '.izzy-ds/config.json').trim();
-      if (where === 'staged') git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`);
-      // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
-      if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
-      if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
-      const web = failingRoute();
-      const r = await go(root, {}, { deps: { adapters: [web] } });
-      expect(renderedCalls(web), where).toEqual([{ all: true }]);
-      expect(byUnit(r, 'core:cache')?.outcome, where).toBe('not-run');
-    }
+  // One git repo per test: the three in one test outgrew the default timeout under load.
+  it.each([
+    { where: 'staged', files: 'only staged' },
+    { where: 'nested', files: 'under a nested .izzy-ds/cache/' },
+    { where: 'case', files: 'spelled in another letter case' },
+  ] as const)('cache files $files → ignored the same way', async ({ where }) => {
+    const root = await repo();
+    initRepo(root);
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    const blob = git(root, 'hash-object', '-w', '.izzy-ds/config.json').trim();
+    if (where === 'staged') git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`);
+    // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
+    if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
+    if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
+    const web = failingRoute();
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(byUnit(r, 'core:cache')?.outcome).toBe('not-run');
   });
 
-  it('a git work tree with nothing tracked under .izzy-ds/cache/, or a root outside git → the cache is used; no core:cache unit', async () => {
-    for (const inGit of [true, false]) {
-      const root = await repo({ '.gitignore': '**/.izzy-ds/cache/\n' });
-      if (inGit) initRepo(root);
-      await go(root, {}, { deps: { adapters: [webStub()] } });
-      const web = failingRoute();
-      const r = await go(root, {}, { deps: { adapters: [web] } });
-      expect(renderedCalls(web), String(inGit)).toEqual([]);
-      expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
-      expect(units(r)).not.toContain('core:cache');
-    }
+  it.each([
+    { inGit: true, root: 'a git work tree with nothing tracked under .izzy-ds/cache/' },
+    { inGit: false, root: 'a root outside git' },
+  ])('$root → the cache is used; no core:cache unit', async ({ inGit }) => {
+    const root = await repo({ '.gitignore': '**/.izzy-ds/cache/\n' });
+    if (inGit) initRepo(root);
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    const web = failingRoute();
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([]);
+    expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+    expect(units(r)).not.toContain('core:cache');
   });
 
   // Codex re-review: a committed symlink (`.izzy-ds/cache -> ../seed`) passes the git test, since the pathspec
@@ -1142,25 +1147,26 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
       expect(await snapshot(path.join(root, 'seed'))).toEqual(seed);
     });
 
-    it('a file where a cache directory belongs, or a directory among the entries → ignored the same way', async () => {
-      for (const where of ['dir', 'file'] as const) {
-        const root = await repo();
-        await go(root, {}, { deps: { adapters: [webStub()] } });
-        const odd = where === 'dir' ? `${CACHE_DIR}/rendered/sub` : `${CACHE_DIR}/rendered`;
-        if (where === 'dir') await mkdir(path.join(root, odd));
-        else {
-          await rm(path.join(root, odd), { recursive: true });
-          writeFileSync(path.join(root, odd), 'not a directory\n');
-        }
-        const web = failingRoute();
-        const r = await go(root, {}, { deps: { adapters: [web] } });
-        expect(renderedCalls(web), where).toEqual([{ all: true }]);
-        expect(byUnit(r, 'core:cache')?.detail, where).toBe(
-          where === 'dir'
-            ? `the rendered cache path ${odd} is not a regular file; the cache is ignored — delete it`
-            : `the rendered cache path ${odd} is not a directory; the cache is ignored — replace it with a real directory`,
-        );
+    it.each([
+      { where: 'file', odd: 'a file where a cache directory belongs' },
+      { where: 'dir', odd: 'a directory among the entries' },
+    ] as const)('$odd → ignored the same way', async ({ where }) => {
+      const root = await repo();
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      const odd = where === 'dir' ? `${CACHE_DIR}/rendered/sub` : `${CACHE_DIR}/rendered`;
+      if (where === 'dir') await mkdir(path.join(root, odd));
+      else {
+        await rm(path.join(root, odd), { recursive: true });
+        writeFileSync(path.join(root, odd), 'not a directory\n');
       }
+      const web = failingRoute();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)).toEqual([{ all: true }]);
+      expect(byUnit(r, 'core:cache')?.detail).toBe(
+        where === 'dir'
+          ? `the rendered cache path ${odd} is not a regular file; the cache is ignored — delete it`
+          : `the rendered cache path ${odd} is not a directory; the cache is ignored — replace it with a real directory`,
+      );
     });
   });
 
@@ -1181,6 +1187,53 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     expect(renderedCalls(trusted)).toEqual([]);
     expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
     expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+  });
+});
+
+describe('runRenderedStage through runCheck: concurrent cache writes', () => {
+  // A run writes its entries concurrently into a .izzy-ds/cache/rendered none of them has created yet. Under load, one
+  // write's realpath of the missing directory failed just before another's mkdir created it; its lstat then found the
+  // directory and the write was refused as a path through an unresolvable symlink, so that entry (often '@platform',
+  // the last to finish re-digesting) was silently never written and the next run missed it. The stand-in for that
+  // timing: once the render has run, the first failed realpath of the directory is followed by the directory appearing.
+  it("every entry is written when another entry's write creates the cache directory while it resolves the path", async () => {
+    const root = await repo({ 'README.md': '# Readme\n' });
+    const dir = path.join(realpathSync.native(root), ...CACHE_DIR.split('/'), 'rendered');
+    const render = gallery('web')!;
+    let rendered = false;
+    let created = false;
+    const web = webStub({
+      run: (stage, scope) => {
+        if (stage === 'rendered') rendered = true;
+        return render(stage, scope);
+      },
+    });
+    const fsp = fsPromises as unknown as { realpath: (p: string, ...rest: unknown[]) => Promise<string> };
+    const real = fsp.realpath;
+    fsp.realpath = async (p, ...rest) => {
+      try {
+        return await real(p, ...rest);
+      } catch (err) {
+        if (rendered && !created && String(p) === dir) {
+          created = true;
+          await mkdir(dir, { recursive: true });
+        }
+        throw err;
+      }
+    };
+    syncBuiltinESMExports(); // carries the patch to safe-fs's `import * as fsp from 'node:fs/promises'`
+    try {
+      await go(root, {}, { deps: { adapters: [web] } });
+    } finally {
+      fsp.realpath = real;
+      syncBuiltinESMExports();
+    }
+    expect(created).toBe(true);
+    expect(await cacheKeys(root)).toEqual(keysOf('web', ALL_WEB, 'pr'));
+    // the narrowed run that flaked is the full hit it should be
+    const r = await go(root, { scope: { all: false, files: ['README.md'], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(units(r)).toEqual([ROUTE]);
   });
 });
 
