@@ -17,10 +17,20 @@ const rendered = (over: Record<string, unknown> = {}) => ({
 
 describe('webOptionsSchema', () => {
   it('takes optional preprocessor load paths, repo-relative POSIX (Task 4)', () => {
-    expect(webOptionsSchema.parse({ preprocessor: { loadPaths: ['vendor', 'node_modules'] } }).preprocessor).toEqual({ loadPaths: ['vendor', 'node_modules'], prepend: [] });
+    expect(webOptionsSchema.parse({ preprocessor: { loadPaths: ['vendor', 'node_modules'] } }).preprocessor).toEqual({ loadPaths: ['vendor', 'node_modules'], prepend: [], timeoutSeconds: 60 });
     expect(webOptionsSchema.parse({}).preprocessor).toBeUndefined();
     expect(() => webOptionsSchema.parse({ preprocessor: { loadPaths: ['../outside'] } })).toThrow();
     expect(() => webOptionsSchema.parse({ preprocessor: { loadPaths: ['/abs'] } })).toThrow();
+  });
+
+  it('takes preprocessor.timeoutSeconds, a whole number of seconds from 1 to 600, default 60 (PR #13 row 10)', () => {
+    const timeout = (t: unknown) => webOptionsSchema.parse({ preprocessor: { timeoutSeconds: t } }).preprocessor?.timeoutSeconds;
+    expect(webOptionsSchema.parse({ preprocessor: {} }).preprocessor?.timeoutSeconds).toBe(60);
+    expect(timeout(1)).toBe(1);
+    expect(timeout(600)).toBe(600);
+    for (const bad of [0, 601, 1.5, -1, '60', null]) {
+      expect(issuesOf(webOptionsSchema, { preprocessor: { timeoutSeconds: bad } }).map((i) => i.split(':')[0])).toEqual(['preprocessor.timeoutSeconds']);
+    }
   });
 
   it('parses {} to the defaults', () => {

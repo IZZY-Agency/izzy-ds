@@ -173,7 +173,7 @@ describe('preprocessor.prepend', () => {
   });
 
   it('takes repo-relative POSIX paths', () => {
-    expect(webOptionsSchema.parse({ preprocessor: { prepend: ['src/_globals.scss'] } }).preprocessor).toEqual({ loadPaths: [], prepend: ['src/_globals.scss'] });
+    expect(webOptionsSchema.parse({ preprocessor: { prepend: ['src/_globals.scss'] } }).preprocessor).toEqual({ loadPaths: [], prepend: ['src/_globals.scss'], timeoutSeconds: 60 });
     expect(() => webOptionsSchema.parse({ preprocessor: { prepend: ['../g.scss'] } })).toThrow();
   });
 });

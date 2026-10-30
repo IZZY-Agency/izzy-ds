@@ -35,7 +35,7 @@ export interface StylelintRunOptions {
   // places findings on them, while the source-level pass stays on `files`. Under an edit scope (Task 9) they are the
   // entries whose import closure holds a scoped file, with those closures.
   compileFiles?: string[];
-  preprocessor?: { loadPaths: string[]; prepend: string[] }; // web option `preprocessor`: load paths and prepended files, repo-relative
+  preprocessor?: { loadPaths: string[]; prepend: string[]; timeoutSeconds?: number }; // web option `preprocessor`: load paths and prepended files, repo-relative; one compile's deadline
 }
 
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
@@ -304,6 +304,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     const outcome = await compileEntries(p, compileFiles, {
       loadPaths: opts.preprocessor?.loadPaths ?? [],
       prepend: opts.preprocessor?.prepend ?? [],
+      ...(opts.preprocessor?.timeoutSeconds !== undefined ? { timeoutSeconds: opts.preprocessor.timeoutSeconds } : {}),
       generated: opts.generated,
     });
     failed.push(...outcome.failed);

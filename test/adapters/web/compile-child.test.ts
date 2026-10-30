@@ -5,7 +5,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { COMPILE_TIMEOUT_SECONDS, compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
+import { runStylelint } from '../../../src/adapters/web/source/stylelint-run.js';
 import { packageRoot } from '../../../src/core/package-root.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import { fixtureRoot } from './run-on.js';
 
 // PR #13 row 10: the compiled check compiles in a child process with a deadline, so a stylesheet whose compile never
 // ends can't hang the check. Every stylesheet below is a test input.
@@ -135,5 +138,27 @@ export async function compileStringAsync(source) {
 
   it('gives a compile 60 s unless preprocessor.timeoutSeconds says otherwise', () => {
     expect(COMPILE_TIMEOUT_SECONDS).toBe(60);
+  });
+
+  it('takes the deadline from the web option preprocessor.timeoutSeconds, through runStylelint', { timeout: 30_000 }, async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-compile-option-')));
+    try {
+      writeFileSync(path.join(root, 'hang.scss'), '@while true {}\n');
+      const p: WebProject = { ...classifyProject({}, {}), root, dir: packageRoot() };
+      const run = await runStylelint(p, ['hang.scss'], {
+        registry: await loadRegistry(fixtureRoot), // test input: the web-css fixture's registry
+        tailwind: {},
+        feeds: new Set(),
+        generated: [],
+        variables: new Map(),
+        functions: new Set(),
+        compile: true,
+        preprocessor: { loadPaths: [], prepend: [], timeoutSeconds: 1 },
+      });
+      expect(run.failed).toEqual([{ file: 'hang.scss', error: "hang.scss: compile didn't finish in 1 s" }]);
+      expect(processesNaming(root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
