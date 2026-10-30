@@ -30,7 +30,7 @@ import { pseudoFiles } from '../pseudo/catalogs.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { markupLocals } from './feeds.js';
-import { generatedOf, narrow, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
@@ -90,11 +90,14 @@ function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'f
 export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
   const texts = new Map<string, string>();
   const parses: ParseCache = new Map();
-  const { scope: sourceScope, tailwind, project, whole, tailwindEntry } = await runScope(ctx, texts, parses);
-  const files = narrow(whole, ctx.scope);
+  const scoped = await runScope(ctx, texts, parses);
+  const { tailwind, project } = scoped;
   // Tailwind first (PR #14 row 5): what its output feeds (`--tw-duration` read by `transition-opacity`) reaches every
-  // definition the source pass and the templates judge
-  const tw = await prepareTailwind(ctx, { project, whole, texts, parses, entry: tailwindEntry });
+  // definition the source pass and the templates judge; and the stylesheets its loader resolves that the source globs
+  // miss (an entry outside them, a `#` import) join the run (re-review 1)
+  const tw = await prepareTailwind(ctx, { project, whole: scoped.whole, texts, parses, entry: scoped.tailwindEntry });
+  const { whole, scope: sourceScope } = await withResolvedStylesheets(ctx, { project, whole: scoped.whole, scope: scoped.scope, texts, parses }, tw.added);
+  const files = narrow(whole, ctx.scope);
   const scope = tw.build === undefined ? sourceScope : { ...sourceScope, ...mergedFacts(tw.build, sourceScope) };
   const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts);
   // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged

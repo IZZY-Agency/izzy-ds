@@ -32,9 +32,15 @@ export class ToolMissingError extends Error {
  * missing tool does without this one too, with this message.
  */
 export class ToolRefusedError extends ToolMissingError {
-  constructor(tool: string, message: string) {
+  // the refused file (repo-relative) and why, when the module hook refused a load (PR #14 re-review 3: they cross the
+  // compile child's channel as structured fields)
+  readonly file: string | undefined;
+  readonly reason: string | undefined;
+  constructor(tool: string, message: string, detail: { file?: string; reason?: string } = {}) {
     super(tool, message);
     this.name = 'ToolRefusedError';
+    this.file = detail.file;
+    this.reason = detail.reason;
   }
 }
 

@@ -15,6 +15,7 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
@@ -265,4 +266,58 @@ describe('the message of a compiled declaration', () => {
     expect(transition!.message).toMatch(/a var\(\) fallback must be a token too; Tailwind's transition utilities fall back/);
     for (const f of findings) expect(f.message, f.message).not.toContain('.;');
   }, 30_000);
+});
+
+// PR #14 Codex re-review (0c2273a..84e0ff3), three P2s.
+describe('re-review 1: coverage comes from the files the loader resolved', () => {
+  it('lints and judges a stylesheet the entry imports through a package.json "#" import', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'package.json', (json) => {
+        json.imports = { '#hidden': './styles/hidden.css' };
+      });
+      write(r, 'styles/hidden.css', '/* test input */\n.hidden-box {\n  padding: 13px;\n}\n.hidden-apply {\n  @apply p-px;\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "#hidden";'));
+    });
+    const units = await source(root);
+    const lint = unitOf(units, 'web:source:stylelint:styles/hidden.css');
+    expect(lint?.findings.some((f) => f.rule === 'web/registry-only' && f.line === 3)).toBe(true);
+    const tw = unitOf(units, 'web:source:tailwind:styles/hidden.css');
+    expect(tw?.findings.map((f) => [f.rule, f.line, f.snippet])).toEqual([['web/tailwind-utility-value', 6, 'p-px']]);
+  }, 60_000);
+});
+
+describe('re-review 2: a replacement drops a fallback only where it applies', () => {
+  it('keeps the default easing of transition beside a utility that sets --tw-ease only inside a media query', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      appendEntry(r, '/* test input */\n@utility calm-ease {\n  @media (prefers-reduced-motion: no-preference) {\n    --tw-ease: var(--fx-motion-easing-emphasized);\n    transition-timing-function: var(--fx-motion-easing-emphasized);\n  }\n}\n');
+      write(r, 'src/components/Calm.tsx', [
+        '// test input',
+        'export const A = () => <p className="transition calm-ease" />;',
+        'export const B = () => <p className="transition ease-emphasized" />;',
+        '',
+      ].join('\n'));
+    });
+    await runBuild(root, await loadConfig(root));
+    const ease = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Calm.tsx' && f.snippet === 'transition' && f.message.includes('transition-timing-function'));
+    expect(ease.map((f) => f.line)).toEqual([2]);
+  }, 60_000);
+});
+
+describe('re-review 3: a refusal in the compile child keeps its tool', () => {
+  it("reports an installed plugin that imports a repo module under the plugin's compat unit", async () => {
+    const root = copyOf((r) => {
+      // test inputs: a Tailwind plugin package that imports a repo file outside node_modules
+      write(r, 'node_modules/tw-plugin-x/package.json', JSON.stringify({ name: 'tw-plugin-x', version: '1.0.0', type: 'module', exports: './index.js' }));
+      write(r, 'node_modules/tw-plugin-x/index.js', "import '../../src/lib/committed.js';\nexport default function plugin() {}\n");
+      write(r, 'src/lib/committed.js', '// test input\nexport const committed = 1;\n');
+      appendEntry(r, '/* test input */\n@plugin "tw-plugin-x";\n');
+    }, 'own');
+    const units = await guardedSource(root, async () => runSource(await ctxOf(root)));
+    const compat = unitOf(units, 'web:compat:tw-plugin-x');
+    expect(compat?.outcome).toBe('error');
+    expect(compat!.detail).toContain("izzy-ds doesn't load src/lib/committed.js (imported by tw-plugin-x) for tw-plugin-x");
+  }, 60_000);
 });

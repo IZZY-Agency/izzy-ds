@@ -10,12 +10,13 @@ import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
+import { cssIdentName } from './css-ident.js';
 import { loadSyntax, markupLocals } from './feeds.js';
-import { narrow, readTexts, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { applySitesOf, buildTailwindInChild, mergedFacts, NoUtilitiesError, type CompiledDecl, type TailwindBuild } from './tailwind-compile.js';
+import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
@@ -94,6 +95,25 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
   );
 }
 
+// A compiled declaration's conditions (PR #14 re-review 2): every enclosing at-rule (`@media …`, `@supports …`) and
+// selector, its own class written `&`, so a sibling's `.ease-x` and the consumer's `.transition` read alike and a
+// condition the utility adds itself (`@utility x { @media … { --tw-ease: … } }`, `&:hover`) stays one.
+const SELECTOR_CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
+function compiledConditions(decl: CompiledDecl, token: string): string[] {
+  if (decl.context === '') return [];
+  return decl.context.split(' » ').map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
+}
+// Whether a replacement applies wherever the consumer does: each of its conditions is one of the consumer's.
+function coveredBy(replacement: readonly string[], consumer: readonly string[]): boolean {
+  const left = [...consumer];
+  for (const c of replacement) {
+    const at = left.indexOf(c);
+    if (at === -1) return false;
+    left.splice(at, 1);
+  }
+  return true;
+}
+
 // The variants of a class (`md:hover:` of `md:hover:p-px`), split at top-level colons.
 function variantsOf(token: string): string {
   let depth = 0;
@@ -125,13 +145,23 @@ export function judgeClasses(
   // PR #14 row 6: a slot a sibling fills makes a fallback dead only when both always apply together: the same group,
   // the same variant stack, and neither under a condition (`on && 'x'`, an object key, a cva/tv variant)
   const conditionsOf = (site: ClassSite) => `${site.group}\u0000${variantsOf(site.token)}`;
-  const filledBy = new Map<string, Set<string>>();
+  // each slot an unconditional sibling assigns, with the compiled conditions of each assignment (re-review 2)
+  const filledBy = new Map<string, Map<string, string[][]>>();
   for (const site of sites) {
     if (site.conditional === true) continue;
-    const set = filledBy.get(conditionsOf(site)) ?? new Set<string>();
-    for (const d of declsOf(site)) if (d.property.startsWith('--tw-')) set.add(d.property);
-    filledBy.set(conditionsOf(site), set);
+    const slots = filledBy.get(conditionsOf(site)) ?? new Map<string, string[][]>();
+    for (const d of declsOf(site)) if (d.property.startsWith('--tw-')) slots.set(d.property, [...(slots.get(d.property) ?? []), compiledConditions(d, site.token)]);
+    filledBy.set(conditionsOf(site), slots);
   }
+  // the slots a replacement fills wherever `decl` applies: an assignment whose compiled conditions are all the consumer's
+  const filledFor = (site: ClassSite, decl: CompiledDecl): Set<string> => {
+    const mine = compiledConditions(decl, site.token);
+    const out = new Set<string>();
+    for (const [slot, assignments] of filledBy.get(conditionsOf(site)) ?? []) {
+      if (assignments.some((a) => coveredBy(a, mine))) out.add(slot);
+    }
+    return out;
+  };
   const findings: Finding[] = [];
   for (const site of sites) {
     const decls = declsOf(site);
@@ -147,7 +177,7 @@ export function judgeClasses(
         if (decls.some((o) => isConstrained(o.property) && o.value === decl.value)) continue;
         violations = checkCustomProperty(decl.property, decl.value, scope);
       } else {
-        const value = site.conditional === true ? decl.value : withoutDeadFallbacks(decl.value, filledBy.get(conditionsOf(site)) ?? new Set());
+        const value = site.conditional === true ? decl.value : withoutDeadFallbacks(decl.value, filledFor(site, decl));
         const scoped = new Map<string, string | readonly string[]>(locals);
         for (const [name, v] of build.theme) if (!scoped.has(name)) scoped.set(name, v);
         for (const [name, v] of own) scoped.set(name, v);
@@ -187,6 +217,7 @@ export interface TailwindRun {
 export interface PreparedTailwind {
   final?: CheckUnitResult[]; // the run's only Tailwind units: a not-run or an error
   build?: TailwindBuild;
+  added: string[]; // the stylesheets the loader resolved that the source set lacked: the run adds them (re-review 1)
   sitesOf: Map<string, ClassSite[]>;
   markersOf: Map<string, Suppression[]>;
 }
@@ -199,8 +230,32 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
   const { project, whole, texts, parses, entry: choice } = run;
   const sitesOf = new Map<string, ClassSite[]>();
   const markersOf = new Map<string, Suppression[]>();
-  if (choice === null) return { final: [], sitesOf, markersOf };
-  if ('notRun' in choice) return { final: [unit('web:source:tailwind', 'not-run', [], choice.notRun)], sitesOf, markersOf };
+  if (choice === null) return { final: [], sitesOf, markersOf, added: [] };
+  if ('notRun' in choice) return { final: [unit('web:source:tailwind', 'not-run', [], choice.notRun)], sitesOf, markersOf, added: [] };
+  const seconds = ctx.options.preprocessor?.timeoutSeconds ?? COMPILE_TIMEOUT_SECONDS;
+  const session = tailwindSession(project, seconds);
+  try {
+    // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
+    const added = resolvedAdditions(ctx, whole, await session.resolve(choice.entry));
+    const scanned = { ...whole, css: [...whole.css, ...added] };
+    return { ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css)))), added };
+  } catch (err) {
+    if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
+    return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf, added: [] };
+  } finally {
+    await session.close();
+  }
+}
+
+async function prepareSites(
+  ctx: AdapterContext<WebOptions>,
+  run: Omit<TailwindRun, 'files' | 'scope'>,
+  whole: SourceFiles,
+  sitesOf: Map<string, ClassSite[]>,
+  markersOf: Map<string, Suppression[]>,
+  build: (candidates: string[]) => Promise<TailwindBuild>,
+): Promise<Omit<PreparedTailwind, 'added'>> {
+  const { project, texts, parses } = run;
   const add = (file: string, list: readonly ClassSite[]) => {
     if (list.length > 0) sitesOf.set(file, [...(sitesOf.get(file) ?? []), ...list]);
   };
@@ -229,17 +284,10 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     }
   }
   const candidates = [...new Set([...sitesOf.values()].flat().map((s) => s.token))].sort(byCodePoint);
-  const seconds = ctx.options.preprocessor?.timeoutSeconds ?? COMPILE_TIMEOUT_SECONDS;
-  let build: TailwindBuild;
-  try {
-    build = await buildTailwindInChild(project, choice.entry, candidates, new Set(whole.css), seconds);
-  } catch (err) {
-    if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf };
-    return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf };
-  }
-  for (const i of build.inline) add(i.site.file, [i.site]);
-  for (const i of build.inline) if (!markersOf.has(i.site.file) && texts.has(i.site.file)) markersOf.set(i.site.file, findSuppressions(texts.get(i.site.file)!));
-  return { build, sitesOf, markersOf };
+  const built = await build(candidates);
+  for (const i of built.inline) add(i.site.file, [i.site]);
+  for (const i of built.inline) if (!markersOf.has(i.site.file) && texts.has(i.site.file)) markersOf.set(i.site.file, findSuppressions(texts.get(i.site.file)!));
+  return { build: built, sitesOf, markersOf };
 }
 
 /**
@@ -285,10 +333,11 @@ export async function tailwindUnitsOf(
 export async function tailwindUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
   const texts = new Map<string, string>();
   const parses: ParseCache = new Map();
-  const r = await runScope(ctx, texts, parses);
-  const files = narrow(r.whole, ctx.scope);
-  const prepared = await prepareTailwind(ctx, { project: r.project, whole: r.whole, texts, parses, entry: r.tailwindEntry });
+  const first = await runScope(ctx, texts, parses);
+  const prepared = await prepareTailwind(ctx, { project: first.project, whole: first.whole, texts, parses, entry: first.tailwindEntry });
   if (prepared.final !== undefined) return prepared.final;
+  const r = { ...first, ...(await withResolvedStylesheets(ctx, { ...first, texts, parses }, prepared.added)) };
+  const files = narrow(r.whole, ctx.scope);
   const facts = mergedFacts(prepared.build!, r.scope);
   const reported: Finding[] = [];
   for (const file of [...files.markup, ...files.scripts]) {

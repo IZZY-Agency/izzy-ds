@@ -17,7 +17,8 @@ import { loadCompat } from '../../../core/compat.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { locatePackage, PackageReadRefused, projectBound } from '../packages.js';
 import type { WebProject } from '../project.js';
-import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
+import { reportRefusal } from '../tool-guard.js';
+import { importFromProject, toolPackage, ToolMissingError, ToolRefusedError, versionRangeIssue } from '../tools.js';
 import { cssIdentName } from './css-ident.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, type Alias, type Aliases, type StyleFacts } from './preprocessor.js';
 import { childRunner } from './preprocessor-compile.js';
@@ -40,6 +41,7 @@ export interface TailwindBuild {
   inline: readonly { site: ClassSite; decls: readonly CompiledDecl[] }[]; // what each `@source inline(…)` generates
   theme: ReadonlyMap<string, string>; // the build's `@layer theme` definitions (the locals a use resolves to)
   facts: StyleFacts; // the candidates' rules: what each custom property feeds, closed over their aliases
+  resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules: the run scans them
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -118,6 +120,7 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
   const readRoots = (bound.readRoots ?? [p.root]).map(realOr).filter((r): r is string => r !== null);
   const repo = realOr(p.root) ?? p.root;
   const packages: string[] = []; // the real directories of the packages a bare import resolved into
+  const resolved = new Set<string>(); // the real path of every stylesheet returned, the entry's included (re-review 1)
   const resolvers: StyleResolvers = { forPackage: new Map() };
   const guard = { total: 0 };
   let loads = 0;
@@ -176,6 +179,7 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
     }
     const shown = within(repo, path.resolve(abs)) ? posix(p.root, path.resolve(abs)) : id;
     const file = await read(abs, shown);
+    resolved.add(file.path);
     guardSources(file.content, shown, guard);
     return { path: file.path, base: path.dirname(file.path), content: stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility) };
   };
@@ -190,10 +194,11 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
 
   const entryText = async () => {
     const file = await read(path.join(p.root, entry), entry);
+    resolved.add(file.path);
     guardSources(file.content, entry, guard);
     return file;
   };
-  return { loadStylesheet, loadModule, entryText };
+  return { loadStylesheet, loadModule, entryText, resolved };
 }
 
 // ---- @source brace expansions (PR #14 row 2) ----
@@ -370,12 +375,53 @@ interface Split {
   nodes: Map<CompiledDecl, Declaration>;
 }
 
-function split(css: string, baseline: string, candidates: ReadonlySet<string>): Split {
-  const seen = new Map<string, number>();
-  postcss.parse(baseline, { map: false }).walkDecls((d) => {
+/**
+ * The entry's own output (`build([])`), split by where each rule is written (re-review 1): `covered`, a rule in a
+ * stylesheet the run scans (the source pass judges it there, and its `@apply` classes are candidates), subtracted from
+ * the build; `other`, a rule from anywhere else (a CSS package), never subtracted: a class that owns it is judged with
+ * it, and one no class owns is left alone. Without a source map every rule is `other`.
+ */
+export interface Baseline {
+  covered: Map<string, number>;
+  other: Map<string, number>;
+}
+function baselineOf(css: string, map: SourceMap | null, scanned: (file: string) => boolean): Baseline {
+  const out: Baseline = { covered: new Map(), other: new Map() };
+  const byLine = new Map<number, SourceMap['mappings']>();
+  for (const m of map?.mappings ?? []) {
+    const list = byLine.get(m.generatedPosition.line);
+    if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
+    else list.push(m);
+  }
+  const origin = (node: ChildNode): string | null => {
+    const start = node.source?.start;
+    if (start === undefined) return null;
+    const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
+    const url = near?.originalPosition?.source.url;
+    if (url === null || url === undefined) return null;
+    const abs = url.startsWith('file://') ? new URL(url).pathname : url;
+    return realOr(abs) ?? abs;
+  };
+  postcss.parse(css, { map: false }).walkDecls((d) => {
     const { context } = contextOf(d);
-    seen.set(declKey(d, context), (seen.get(declKey(d, context)) ?? 0) + 1);
+    const key = declKey(d, context);
+    let rule: ChildNode = d;
+    for (let cur = d.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
+      if (cur.type === 'rule') {
+        rule = cur as ChildNode;
+        break;
+      }
+    }
+    const from = origin(rule);
+    const into = from !== null && scanned(from) ? out.covered : out.other;
+    into.set(key, (into.get(key) ?? 0) + 1);
   });
+  return out;
+}
+
+function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>): Split {
+  const seen = new Map(baseline.covered);
+  const other = new Map(baseline.other);
   const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map() };
   postcss.parse(css, { map: false }).walkDecls((d) => {
     const { context, skipped, theme } = contextOf(d);
@@ -392,6 +438,11 @@ function split(css: string, baseline: string, candidates: ReadonlySet<string>): 
     }
     const owner = ownerOf(d, candidates);
     if (owner === null) {
+      const rest = other.get(key) ?? 0;
+      if (rest > 0) {
+        other.set(key, rest - 1); // a CSS package's own rule no class uses
+        return;
+      }
       out.orphans.push(context === '' ? `${d.prop}: ${d.value}` : context);
       return;
     }
@@ -462,7 +513,15 @@ async function loadTailwind(p: WebProject, entry: string): Promise<{ compile: Co
   return { compile: mod.compile as Compile, version: pkg.version };
 }
 
-async function compileOnce(compile: Compile, p: WebProject, entry: string, keepInline: string | null, onInline: (s: InlineSource) => void, onUtility: () => void) {
+async function compileOnce(
+  compile: Compile,
+  p: WebProject,
+  entry: string,
+  keepInline: string | null,
+  onInline: (s: InlineSource) => void,
+  onUtility: () => void,
+  resolved?: Set<string>, // filled with the real path of every stylesheet the loader returned
+) {
   const l = loaders(p, entry, keepInline, onInline, onUtility);
   try {
     const file = await l.entryText();
@@ -470,6 +529,8 @@ async function compileOnce(compile: Compile, p: WebProject, entry: string, keepI
     return await compile(text, { base: path.dirname(file.path), from: file.path, loadStylesheet: l.loadStylesheet, loadModule: l.loadModule });
   } catch (err) {
     throw new TailwindCompileError(entry, firstLine(err));
+  } finally {
+    for (const f of l.resolved) resolved?.add(f);
   }
 }
 
@@ -491,11 +552,17 @@ export async function buildTailwind(p: WebProject, entry: string, candidates: re
   const { compile, version } = await loadTailwind(p, entry);
   const inlineSources: InlineSource[] = [];
   let utilities = false;
-  const compiler = await compileOnce(compile, p, entry, null, (s) => inlineSources.push(s), () => (utilities = true));
+  const loaded = new Set<string>();
+  const compiler = await compileOnce(compile, p, entry, null, (s) => inlineSources.push(s), () => (utilities = true), loaded);
   if (typeof compiler?.build !== 'function') throw new ToolMissingError('tailwindcss', `tailwindcss ${version} doesn't have the compile API izzy-ds uses (no build())`);
   if ((compiler.features & FEATURE_UTILITIES) === 0) throw new NoUtilitiesError(entry);
   const set = new Set(candidates);
-  const baseline = apiCall(entry, version, () => compiler.build([]));
+  // re-review 1: the repo stylesheets the loader returned are the run's to scan; only their rules leave the build
+  const repo = realOr(p.root) ?? p.root;
+  const scanned = (file: string) => loaded.has(file) && within(repo, file) && !path.relative(repo, file).split(path.sep).includes('node_modules');
+  const resolved = [...loaded].filter(scanned).map((f) => posix(repo, f)).sort();
+  const baselineCss = apiCall(entry, version, () => compiler.build([]));
+  const baseline = baselineOf(baselineCss, apiCall(entry, version, () => compiler.buildSourceMap()), scanned);
   const css = apiCall(entry, version, () => compiler.build([...set]));
   const parts = split(css, baseline, set);
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
@@ -523,7 +590,7 @@ export async function buildTailwind(p: WebProject, entry: string, candidates: re
     }
   }
 
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -535,6 +602,7 @@ export interface BuildWire {
   inline: { site: ClassSite; decls: CompiledDecl[] }[];
   theme: [string, string][];
   facts: { feeds: [string, string[]][]; aliases: [string, Alias[]][]; variables: [string, string[]][]; functions: string[] };
+  resolved: string[];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -549,6 +617,7 @@ export function toWire(b: TailwindBuild): BuildWire {
       variables: [...b.facts.variables],
       functions: [...b.facts.functions],
     },
+    resolved: [...b.resolved],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -564,6 +633,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
       variables: new Map(w.facts.variables),
       functions: new Set(w.facts.functions),
     },
+    resolved: w.resolved,
   };
 }
 
@@ -630,19 +700,43 @@ export function mergedFacts(build: TailwindBuild, run: { feeds: Feeds; aliases?:
 /** A Tailwind build sent to the compile child, and its answer. */
 export interface TailwindRequest {
   id: number;
+  mode?: 'resolve'; // only compile the entry and answer the repo stylesheets the loader returned (re-review 1)
   entry: string;
   candidates: string[];
   runStylesheets: string[];
 }
 export type TailwindReply =
   | { id: number; ok: true; build: BuildWire; heapUsed: number }
-  | { id: number; ok: false; error: string; noUtilities?: true; refused?: true };
+  | { id: number; ok: true; resolved: string[] }
+  | { id: number; ok: false; error: string; noUtilities?: true; refused?: true; refusal?: ChildRefusal };
+/** A refusal of the module hook in the child, as it crosses the channel (PR #14 re-review 3). */
+export interface ChildRefusal {
+  kind: 'refused';
+  tool: string;
+  file: string;
+  reason: string;
+}
+/** The child's ChildRefusal of a ToolRefusedError. */
+export function childRefusal(r: ToolRefusedError): ChildRefusal {
+  return { kind: 'refused', tool: r.tool, file: r.file ?? '', reason: r.reason ?? r.message };
+}
+// The parent's check of what crossed: a tool named as npm names a package (or the hook's own fallbacks), short plain
+// text everywhere, so a child can't name a unit `web:compat:<anything>`.
+function validRefusal(v: unknown): ChildRefusal | null {
+  if (v === null || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const text = (x: unknown, max: number) => typeof x === 'string' && x.length <= max && !/[\u0000-\u001f\u007f]/.test(x);
+  if (r.kind !== 'refused' || !text(r.tool, 214) || !text(r.file, 4096) || !text(r.reason, 4096)) return null;
+  if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(r.tool as string) && r.tool !== 'a project file') return null;
+  return { kind: 'refused', tool: r.tool as string, file: r.file as string, reason: r.reason as string };
+}
 
 /**
  * The child's side: one build, every outcome a reply. `NoUtilitiesError` keeps its kind, so the run says not-run.
  */
 export async function childTailwind(p: WebProject, req: TailwindRequest): Promise<TailwindReply> {
   try {
+    if (req.mode === 'resolve') return { id: req.id, ok: true, resolved: await resolveTailwind(p, req.entry) };
     const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets));
     return { id: req.id, ok: true, build: toWire(build), heapUsed: process.memoryUsage().heapUsed };
   } catch (err) {
@@ -657,12 +751,21 @@ export async function childTailwind(p: WebProject, req: TailwindRequest): Promis
 // instead of the machine's memory.
 export const TAILWIND_HEAP_MB = 512;
 
+/** The repo stylesheets (outside node_modules, repo-relative) the confined loader returns compiling `entry`. */
+export async function resolveTailwind(p: WebProject, entry: string): Promise<string[]> {
+  const { compile } = await loadTailwind(p, entry);
+  const loaded = new Set<string>();
+  await compileOnce(compile, p, entry, null, () => {}, () => {}, loaded);
+  const repo = realOr(p.root) ?? p.root;
+  return [...loaded].filter((f) => within(repo, f) && !path.relative(repo, f).split(path.sep).includes('node_modules')).map((f) => posix(repo, f)).sort();
+}
+
 /**
- * Builds in the compile child, under the run's deadline (`preprocessor.timeoutSeconds`) and the heap cap: a build that
- * doesn't finish, or a child that runs out of heap, is an error naming the entry, never a hang. The child holds the
- * module hook for its whole life. No child outlives the call.
+ * One compile child for a run's Tailwind requests (re-review 1: resolve, then build, in the same child), under the
+ * run's deadline (`preprocessor.timeoutSeconds`) and the heap cap: a request that doesn't finish, or a child that runs
+ * out of heap, is an error naming the entry, never a hang. The child holds the module hook for its whole life. Close it.
  */
-export async function buildTailwindInChild(p: WebProject, entry: string, candidates: readonly string[], runStylesheets: ReadonlySet<string>, seconds: number): Promise<TailwindBuild> {
+export function tailwindSession(p: WebProject, seconds: number) {
   const runner = childRunner<Omit<TailwindRequest, 'id'>, TailwindReply>(
     ['tailwind', p.root, p.dir],
     [`--max-old-space-size=${TAILWIND_HEAP_MB}`],
@@ -674,13 +777,41 @@ export async function buildTailwindInChild(p: WebProject, entry: string, candida
     },
     (id, error) => ({ id, ok: false, error }),
   );
-  try {
-    const reply = await runner.send({ entry, candidates: [...candidates], runStylesheets: [...runStylesheets] }, entry);
-    if (reply.ok) return fromWire(reply.build);
+  const failed = (entry: string, reply: Extract<TailwindReply, { ok: false }>): never => {
     if (reply.noUtilities === true) throw new NoUtilitiesError(entry);
+    const refusal = reply.refused === true ? validRefusal(reply.refusal) : null;
+    if (refusal !== null) {
+      // the hook refused a load in the child: reported as in process, under the tool's compat unit
+      const err = new ToolRefusedError(refusal.tool, reply.error, { file: refusal.file, reason: refusal.reason });
+      reportRefusal(err);
+      throw err;
+    }
     throw new TailwindChildError(reply.error);
+  };
+  return {
+    async resolve(entry: string): Promise<string[]> {
+      const reply = await runner.send({ mode: 'resolve', entry, candidates: [], runStylesheets: [] }, entry);
+      if (!reply.ok) return failed(entry, reply);
+      if (!('resolved' in reply)) throw new TailwindChildError(`${entry}: the compile child answered a resolve with a build`);
+      return reply.resolved;
+    },
+    async build(entry: string, candidates: readonly string[], runStylesheets: ReadonlySet<string>): Promise<TailwindBuild> {
+      const reply = await runner.send({ entry, candidates: [...candidates], runStylesheets: [...runStylesheets] }, entry);
+      if (!reply.ok) return failed(entry, reply);
+      if (!('build' in reply)) throw new TailwindChildError(`${entry}: the compile child answered a build without one`);
+      return fromWire(reply.build);
+    },
+    close: () => runner.close(),
+  };
+}
+
+/** One build in its own compile child (`tailwindSession`); no child outlives the call. */
+export async function buildTailwindInChild(p: WebProject, entry: string, candidates: readonly string[], runStylesheets: ReadonlySet<string>, seconds: number): Promise<TailwindBuild> {
+  const session = tailwindSession(p, seconds);
+  try {
+    return await session.build(entry, candidates, runStylesheets);
   } finally {
-    await runner.close();
+    await session.close();
   }
 }
 

@@ -1,8 +1,6 @@
-// The Tailwind entry of a run and its import closure (Plan 4 Task 22; PR #14 row 3). Found before anything else is
-// checked, so the entry and every repo stylesheet it imports are in the source stage's scope (stylelint, `@apply`,
-// `@source inline` sites), whatever the source globs say. No import of files.ts here: files.ts calls this.
-import { realpathSync, statSync } from 'node:fs';
-import path from 'node:path';
+// The Tailwind entry of a run (Plan 4 Task 22). The stylesheets it imports join the source stage's scope from what the
+// confined loader resolves compiling it (PR #14 row 3, re-review 1; files.ts withResolvedStylesheets). No import of
+// files.ts here: files.ts calls this.
 import postcss, { type Root } from 'postcss';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
@@ -64,59 +62,6 @@ export async function findTailwindEntry(
   return null;
 }
 
-const within = (dir: string, file: string) => {
-  const rel = path.relative(dir, file);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-};
-const realOr = (file: string): string | null => {
-  try {
-    return realpathSync.native(file);
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The entry and every repo stylesheet it reaches through relative `@import` / `@reference`, repo-relative POSIX, the
- * entry first. A package import (a bare or `#` id) isn't the project's source and isn't followed; neither is a file
- * outside the repo, which the compile refuses itself. `.css` is tried after a name without it, as Tailwind does.
- */
-export async function entryClosure(root: string, entry: string, read: (file: string) => Promise<string | undefined>): Promise<string[]> {
-  const repo = realOr(root) ?? root;
-  const out: string[] = [];
-  const queue = [entry];
-  while (queue.length > 0) {
-    const file = queue.shift()!;
-    if (out.includes(file)) continue;
-    out.push(file);
-    const text = await read(file);
-    if (text === undefined || !/@(?:import|reference)\b/i.test(text)) continue;
-    let parsed: Root;
-    try {
-      parsed = postcss.parse(text, { map: false });
-    } catch {
-      continue; // stylelint reports it
-    }
-    parsed.walkAtRules((rule) => {
-      const name = cssIdentName(rule.name).toLowerCase();
-      if (name !== 'import' && name !== 'reference') return;
-      const target = importTarget(rule.params);
-      if (target === undefined || !(target.startsWith('.') || target.startsWith('/'))) return;
-      const plain = path.resolve(path.dirname(path.join(root, file)), target);
-      const abs = realOr(plain) === null && realOr(`${plain}.css`) !== null ? `${plain}.css` : plain;
-      const real = realOr(abs);
-      if (real === null || !within(repo, real) || !within(root, abs)) return;
-      try {
-        if (!statSync(real).isFile()) return;
-      } catch {
-        return;
-      }
-      const rel = path.relative(root, abs).split(path.sep).join('/');
-      if (!out.includes(rel) && !queue.includes(rel)) queue.push(rel);
-    });
-  }
-  return out;
-}
 
 /** `readTextSafe` through a run's text cache; undefined for a file that can't be read. */
 export function cachedReader(root: string, texts: Map<string, string>): (file: string) => Promise<string | undefined> {

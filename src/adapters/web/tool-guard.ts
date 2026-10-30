@@ -78,11 +78,11 @@ function check(url: string, parentURL: string | undefined): void {
     const rel = posix(g.boundary.top, file);
     const entry = refused === 'committed' ? coveringEntry(g.boundary, file) : undefined;
     const importer = fromProject ? (packageOf(parent) ?? posix(g.boundary.top, parent)) : 'izzy-ds';
+    const reason = entry === undefined ? NOT_INSTALLED : committedRefusal(g.boundary, entry, `; ${rel} is imported by ${importer}`);
     const refusal = new ToolRefusedError(
       tool,
-      entry === undefined
-        ? `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${NOT_INSTALLED}`
-        : `izzy-ds won't load ${tool}: ${committedRefusal(g.boundary, entry, `; ${rel} is imported by ${importer}`)}`,
+      entry === undefined ? `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}` : `izzy-ds won't load ${tool}: ${reason}`,
+      { file: rel, reason },
     );
     for (const each of active) each.refusals.push(refusal);
     throw refusal;
@@ -135,6 +135,14 @@ export async function guarded<T>(root: string, run: () => Promise<T>): Promise<T
   } finally {
     leave(guard);
   }
+}
+
+/**
+ * Records a refusal the module hook made in another process (the compile child), in every active guard, so the source
+ * stage reports it under `web:compat:<tool>` exactly as a refusal made here.
+ */
+export function reportRefusal(refusal: ToolRefusedError): void {
+  for (const each of active) each.refusals.push(refusal);
 }
 
 /** Holds the hook for the rest of the process (the compile child): its refusals, as they happen. */

@@ -10,11 +10,11 @@ import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
-import type { Aliases } from './preprocessor.js';
+import { propagateFeeds, type Aliases } from './preprocessor.js';
 import { parseTemplate, scanOf, styleBlocksOf, type ClassSite, type StyleBlock, type StyleSite } from './templates/index.js';
-import { cachedReader, entryClosure, findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
+import { cachedReader, findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
-import type { ValueScope } from './value-check.js';
+import type { FeedKey, ValueScope } from './value-check.js';
 
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
 export interface SourceFiles extends FileKinds {
@@ -152,7 +152,8 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   tailwindEntry: TailwindEntry;
 }> {
   const project = await webProjectOf(ctx);
-  const { whole, entry: tailwindEntry } = await withTailwindClosure(ctx, project, await wholeSourceFiles(ctx), texts);
+  const whole = await wholeSourceFiles(ctx);
+  const tailwindEntry = await findTailwindEntry(ctx, project, whole.css, cachedReader(ctx.root, texts));
   const files = [...whole.css, ...whole.markup, ...whole.scripts, ...(ctx.options.preprocessor?.prepend ?? [])];
   await readTexts(ctx.root, files, texts);
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
@@ -163,18 +164,36 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
 }
 
 /**
- * The source set with the Tailwind entry and every repo stylesheet it imports added (PR #14 row 3): an entry outside
- * the source globs is linted, and its `@apply` and `@source inline` classes judged, as any source stylesheet's.
- * Generated files stay out (the kit's own `tailwind.css`).
+ * The run with the stylesheets Tailwind's loader resolved that the source globs miss (PR #14 row 3, re-review 1: the
+ * entry and what it imports, through a relative, package or `#` import): added to the source set, and their facts
+ * (feeds, aliases, preprocessor variables) to the run's, closed again. Generated files stay out.
  */
-async function withTailwindClosure(ctx: AdapterContext<WebOptions>, project: WebProject, whole: SourceFiles, texts: Map<string, string>): Promise<{ whole: SourceFiles; entry: TailwindEntry }> {
-  const read = cachedReader(ctx.root, texts);
-  const entry = await findTailwindEntry(ctx, project, whole.css, read);
-  if (entry === null || !('entry' in entry)) return { whole, entry };
+export async function withResolvedStylesheets(
+  ctx: AdapterContext<WebOptions>,
+  run: { project: WebProject; whole: SourceFiles; scope: RunScope; texts: Map<string, string>; parses: ParseCache },
+  added: readonly string[],
+): Promise<{ whole: SourceFiles; scope: RunScope }> {
+  if (added.length === 0) return { whole: run.whole, scope: run.scope };
+  await readTexts(ctx.root, added, run.texts);
+  const inputs = added.filter((f) => run.texts.has(f)).map((f) => ({ path: f, text: run.texts.get(f)! }));
+  const facts = await collectScope(inputs, run.project, async (file, text) => (await summaryOf(run.parses, file, text, run.project)).sites);
+  const feeds = new Map<string, Set<FeedKey>>([...run.scope.feeds].map(([k, v]) => [k, new Set(v)]));
+  for (const [k, v] of facts.feeds) feeds.set(k, new Set([...(feeds.get(k) ?? []), ...v]));
+  const aliases: Aliases = new Map(run.scope.aliases);
+  for (const [k, v] of facts.aliases) aliases.set(k, [...(aliases.get(k) ?? []), ...v]);
+  const variables = new Map<string, string[]>([...(run.scope.variables ?? new Map())].map(([k, v]) => [k, [...v]]));
+  for (const [k, v] of facts.variables) variables.set(k, [...(variables.get(k) ?? []), ...v]);
+  propagateFeeds(feeds, aliases);
+  return {
+    whole: { ...run.whole, css: kindsOf([...run.whole.css, ...added]).css },
+    scope: { ...run.scope, feeds, aliases, variables, functions: new Set([...(run.scope.functions ?? []), ...facts.functions]) },
+  };
+}
+
+/** The stylesheets of `resolved` the source set lacks: not generated, a kind the source pass checks. */
+export function resolvedAdditions(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'registry'>, whole: SourceFiles, resolved: readonly string[]): string[] {
   const generated = generatedOf(ctx);
   const isGenerated = (f: string) => generated.files.has(f) || generated.globs.some((g) => path.posix.matchesGlob(f, g));
   const known = new Set(whole.css);
-  const extra = (await entryClosure(ctx.root, entry.entry, read)).filter((f) => !known.has(f) && !isGenerated(f) && kindsOf([f]).css.length === 1);
-  if (extra.length === 0) return { whole, entry };
-  return { whole: { ...whole, css: kindsOf([...whole.css, ...extra]).css }, entry };
+  return resolved.filter((f) => !known.has(f) && !isGenerated(f) && kindsOf([f]).css.length === 1);
 }

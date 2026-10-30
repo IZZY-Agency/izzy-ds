@@ -14,7 +14,7 @@ import { classifyProject } from '../project.js';
 import { holdToolGuard } from '../tool-guard.js';
 import type { CompilerName, ToolRefusedError } from '../tools.js';
 import { childCompiler, type CompileReply, type CompileRequest } from './preprocessor-compile.js';
-import { childTailwind, type TailwindReply, type TailwindRequest } from './tailwind-compile.js';
+import { childRefusal, childTailwind, type TailwindReply, type TailwindRequest } from './tailwind-compile.js';
 
 const COMPILERS: Record<'scss' | 'less', readonly CompilerName[]> = { scss: ['sass', 'sass-embedded'], less: ['less'] };
 
@@ -43,7 +43,7 @@ function tailwindChild([root, dir, ...rest]: string[]): void {
     const before = refusals.length;
     void childTailwind(project, req).then((reply) => {
       const refusal = refusals[before];
-      process.send?.(refusal !== undefined ? ({ id: req.id, ok: false, error: refusal.message, refused: true } satisfies TailwindReply) : reply);
+      process.send?.(refusal !== undefined ? ({ id: req.id, ok: false, error: refusal.message, refused: true, refusal: childRefusal(refusal) } satisfies TailwindReply) : reply);
     });
   });
   process.on('disconnect', () => process.exit(0));
