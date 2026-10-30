@@ -131,7 +131,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     for (let n = 1; n <= ops; n++) {
       for (const after of [false, true]) {
         if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0) continue;
-        for (const recover of ['rollback', 'apply'] as const) {
+        for (const recover of ['rollback', 'apply', 'apply still failing'] as const) {
           const s = await scenario();
           const undo = selfReadsAsDead();
           const point = `${after ? 'after' : 'before'} call ${n} of the failing apply, then ${recover}`;
@@ -141,6 +141,11 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
             points += 1;
             if (recover === 'rollback') {
               await rollbackPending(s.f.root, s.f.env);
+              if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
+            } else if (recover === 'apply still failing') {
+              // round 4, row 9: applied again while the command still fails, it ends as before the plan, pending cleared
+              const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })).catch((e: unknown) => e);
+              if (!(r instanceof Error)) failures.push(`${point}: reported ${(r as { status: string }).status}`);
               if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
             } else {
               const rollingBack = ((await loadJournal(s.f.root)).pending as { rollingBack?: boolean } | null)?.rollingBack === true;
@@ -164,7 +169,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
         }
       }
     }
-    if (STRIDE === 1) console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 2} kill points, each recovered by rollback and by apply`);
+    if (STRIDE === 1) console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 3} kill points, each recovered by rollback, by apply, and by apply still failing`);
     expect(failures).toEqual([]);
   }, 600_000);
 

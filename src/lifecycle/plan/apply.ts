@@ -124,6 +124,10 @@ const transactionSchema = z.strictObject({
   // round 3, row 1: each path's folder as it was, never folded: its real repo path NFC-normalised ('.' for the root), and
   // its device and inode when it existed (null for a folder the apply creates)
   real: z.record(z.string(), z.strictObject({ dir: z.string(), dev: z.string().nullable(), ino: z.string().nullable() })).optional(),
+  // round 4, row 3: for a path whose folder the apply creates, the lstat identity of every segment of its folder path as
+  // it was when the transaction began (dev, ino, and whether it was a link), plus each folder the apply created, recorded
+  // right after the step that created it. A restore checks every segment against this.
+  segments: z.record(z.string(), z.strictObject({ dev: z.string(), ino: z.string(), link: z.boolean() })).optional(),
   kit: z.array(z.string()).optional(), // the plan's kit-owned creates: restored only while kitPathTrusted holds
   journal: digestSchema.nullable().optional(), // the journal's digest when it began; null: there was none (round 2, M-1)
 });
@@ -186,6 +190,25 @@ async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.P
   return record;
 }
 
+// Records, in the per-user record, the identity of each folder the plan needed that a step has now created (round 4,
+// row 3: the preferred form, so a restore can tell the folder it created from one put in its place).
+async function noteCreatedFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
+  const known = record.segments ?? {};
+  const realRoot = await resolveInside(root, '.');
+  const added: [string, SegmentId][] = [];
+  for (const rel of record.folders ?? []) {
+    if (Object.hasOwn(known, rel)) continue;
+    const st = await lstat(path.join(realRoot, ...rel.split('/')), { bigint: true }).catch(() => null);
+    if (st?.isDirectory() === true) added.push([rel, { dev: String(st.dev), ino: String(st.ino), link: false }]);
+  }
+  if (added.length === 0) return record;
+  const next: PendingRecord = { ...record, segments: { ...known, ...Object.fromEntries(added) } };
+  await updateRecords(root, env, (all, realRoot2) => {
+    if (all.get(realRoot2)?.id === record.id) all.set(realRoot2, next);
+  });
+  return next;
+}
+
 // This repo's per-user transaction record, whatever the journal says, or null.
 async function ownRecord(root: string, env: NodeJS.ProcessEnv): Promise<PendingRecord | null> {
   const dir = await ensureUserStateDir(env);
@@ -201,6 +224,21 @@ async function assertStateFolderReal(root: string): Promise<void> {
   if (st === null || st.isDirectory()) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a folder';
   throw new PlanError('ownership', `.izzy-ds is ${what}; restore the folder, then run izzy-ds apply --rollback`);
+}
+
+// Round 4, row 1: every state file izzy-ds reads under `.izzy-ds` (the journal, the manifest, plan.json, plan.diff, the
+// staging copies) must be a regular file or absent before it is read: through a link, the file read is another one, and
+// the transaction would look like it had no pending, or another plan.
+async function assertRegularStateFile(root: string, rel: string): Promise<void> {
+  const abs = path.join(await resolveInside(root, '.'), ...rel.split('/'));
+  const st = await lstat(abs).catch(() => null);
+  if (st === null || st.isFile()) return;
+  const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a regular file';
+  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run izzy-ds apply --rollback`);
+}
+async function assertStateFilesReal(root: string): Promise<void> {
+  await assertStateFolderReal(root);
+  for (const rel of [JOURNAL_PATH, MANIFEST_PATH, PLAN_PATH, PLAN_DIFF_PATH]) await assertRegularStateFile(root, rel);
 }
 
 const stagingExists = async (root: string, id: string): Promise<boolean> =>
@@ -266,6 +304,7 @@ async function stagedCopies(root: string, record: PendingRecord): Promise<Map<st
       copies.set(p, null);
       continue;
     }
+    await assertRegularStateFile(root, copy); // a copy that is a link is never read through (round 4, row 1)
     let data: Bytes;
     try {
       data = await readBytesSafe(root, copy);
@@ -331,6 +370,22 @@ async function placeOf(root: string, p: string): Promise<{ dir: string; dev: str
   return { dir: (abs === realRoot ? '.' : toRepoPath(realRoot, abs)).normalize('NFC'), dev: isDir ? String(st!.dev) : null, ino: isDir ? String(st!.ino) : null };
 }
 
+type SegmentId = { dev: string; ino: string; link: boolean };
+// The lstat identity of each existing folder on `p`'s spelled folder path (round 4, row 3), never following a link.
+async function segmentIds(root: string, p: string): Promise<Map<string, SegmentId>> {
+  const realRoot = await resolveInside(root, '.');
+  const out = new Map<string, SegmentId>();
+  const segments = p.split('/').slice(0, -1);
+  for (let i = 1; i <= segments.length; i++) {
+    const rel = segments.slice(0, i).join('/');
+    const st = await lstat(path.join(realRoot, ...segments.slice(0, i)), { bigint: true }).catch(() => null);
+    if (st === null) break;
+    out.set(rel, { dev: String(st.dev), ino: String(st.ino), link: st.isSymbolicLink() });
+    if (st.isSymbolicLink()) break; // what lies beyond a link is the link's target's
+  }
+  return out;
+}
+
 // What writeFileSafe leaves when a run is killed between its temp file and the rename.
 const TEMP_FILE = /^\.izzy-tmp-[0-9a-f]{16}$/;
 
@@ -364,6 +419,7 @@ const manifestCopy = (id: string) => backupPath(id, MANIFEST_PATH);
 // there was no manifest; undefined for a record from before the manifest was staged.
 async function stagedManifest(root: string, record: PendingRecord): Promise<Bytes | null | undefined> {
   if (record.manifest === undefined || record.manifest === null) return record.manifest;
+  await assertRegularStateFile(root, manifestCopy(record.id));
   const data = await readOrNull(root, manifestCopy(record.id));
   if (data === null || sha256(data) !== record.manifest) {
     throw new PlanError('tampered', `${manifestCopy(record.id)} doesn't hold the copy izzy-ds made of ${MANIFEST_PATH} before applying; restore it by hand`);
@@ -379,8 +435,8 @@ interface Restored {
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
 // manifest. Every copy is checked before anything is written. Only paths that differ are written, each on its own: one
 // that can't be restored (its folder now leads out of the repo, or into `.git`, `node_modules` or izzy-ds's state) is
-// listed in `left` and the rest go on (review I-3). A null copy whose path no longer resolves inside the repo is skipped:
-// izzy-ds wrote nothing there.
+// listed in `left` and the rest go on (review I-3). Every path the record has is accounted for, a created file whose
+// folder now leads out of the repo included: it is left with the reason, never skipped (round 3, row 6).
 async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Bytes | null>, manifest: Bytes | null | undefined): Promise<Restored> {
   const restored: string[] = [];
   const left: string[] = [];
@@ -394,6 +450,15 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
       const moved = recorded !== undefined && (place.dir !== recorded.dir || (recorded.dev !== null && (place.dev !== recorded.dev || place.ino !== recorded.ino)));
       if (moved) throw new PlanError('invalid', `it now resolves to ${real}, not to the folder it was in when the apply began`);
+      if (recorded !== undefined && recorded.dev === null) {
+        // the folder didn't exist when the apply began (round 4, row 3): every segment must still be the one recorded,
+        // and a folder the apply created is never a link (an NFD-named sibling's link keeps the NFC-normalised path)
+        for (const [rel, now] of await segmentIds(root, p)) {
+          const was = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
+          const same = was === undefined ? !now.link : was.dev === now.dev && was.ino === now.ino && was.link === now.link;
+          if (!same) throw new PlanError('invalid', `its folder ${rel} isn't the one ${was === undefined ? 'the apply created' : 'that was there when the apply began'}`);
+        }
+      }
       if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new PlanError('invalid', 'a symlinked folder leads this kit file elsewhere');
       // the manifest is izzy-ds's own state file, under a `.izzy-ds` assertStagingReal found no link at
       if (p !== MANIFEST_PATH && isStatePath(real)) throw new PlanError('invalid', `it now resolves to ${real}, where izzy-ds restores nothing`);
@@ -427,9 +492,14 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   const outcome = await restore(root, record, copies, manifest);
   await removeDebris(root, record, true);
   if (outcome.left.length > 0) return outcome;
-  // a journal this transaction created goes with it (round 2, M-1); one that was there keeps its entries
-  if (record.journal === null && journal.entries.length === 0) await removeFileSafe(root, JOURNAL_PATH);
-  else await saveJournal(root, { ...journal, pending: null });
+  // a journal this transaction created goes with it (round 2, M-1); one that was there keeps its entries. If that save
+  // fails, `pending` stays on disk marked rolling back, and --rollback finishes it (round 4, row 5)
+  try {
+    if (record.journal === null && journal.entries.length === 0) await removeFileSafe(root, JOURNAL_PATH);
+    else await saveJournal(root, { ...journal, pending: null });
+  } catch (e) {
+    throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run izzy-ds apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
+  }
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
@@ -616,7 +686,12 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   await sweepState(root, null); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null }][] = [];
-  for (const p of Object.keys(plan.base)) real.push([p, await placeOf(root, p)]);
+  const segments = new Map<string, SegmentId>();
+  for (const p of Object.keys(plan.base)) {
+    const place = await placeOf(root, p);
+    real.push([p, place]);
+    if (place.dev === null) for (const [rel, id] of await segmentIds(root, p)) segments.set(rel, id);
+  }
   const backups: [string, string | null][] = [];
   const base: [string, string | null][] = [];
   for (const [p, want] of Object.entries(plan.base)) {
@@ -636,6 +711,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     manifest: digestOf(manifest),
     folders: await missingFolders(root, Object.keys(plan.base)),
     real: Object.fromEntries(real),
+    segments: Object.fromEntries(segments),
     kit: plan.steps.flatMap((st) => (st.kind === 'create' && st.owner === 'kit' ? [st.path] : [])),
     journal: journalBefore,
   };
@@ -670,7 +746,7 @@ export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = pro
 }
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
-  await assertStateFolderReal(root); // round 3, row 2: never read the journal, or drop the record, through a link
+  await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1: never read state, or drop the record, through a link
   const journal = await loadJournal(root);
   if (journal.pending === null) {
     // No journal `pending`. A per-user record of this repo's is either an applied plan's (the journal lists it), or a
@@ -751,7 +827,7 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
 }
 
 async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.ProcessEnv): Promise<ApplyResult> {
-  await assertStateFolderReal(root); // round 3, row 2
+  await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1
   let plan: Plan;
   try {
     plan = await readPlan(root);
@@ -844,6 +920,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
           // a file step whose target already holds its result is done (a run killed before its journal save)
           if (now !== digestOf(e.before)) throw new Error(`${e.path} changed while izzy-ds was applying the plan`);
           await writeStep({ ...ctx, journal }, step, e.after);
+          record = await noteCreatedFolders(root, record, env);
         }
       }
       done.add(i);
@@ -854,14 +931,19 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     index = null;
     await saveManifest(root, manifestAfter(await loadManifest(root), plan, final, version));
     const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
-    journal = { ...journal, entries: [...journal.entries, entry], pending: null };
-    await saveJournal(root, journal);
+    // saved first, assigned after (round 4, row 5): if the save fails, the rollback works on the journal as it is on disk
+    const next: Journal = { ...journal, entries: [...journal.entries, entry], pending: null };
+    await saveJournal(root, next);
+    journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, journal, env); // the staged manifest too (review M-1)
     } catch (again) {
+      if (again instanceof ApplyError && again.message.startsWith('rolling back finished')) {
+        throw new ApplyError(`${failed} failed: ${messageOf(err)}; ${again.message}`, { stepIndex: index, restored: again.restored, ran });
+      }
       throw new ApplyError(`${failed} failed: ${messageOf(err)}; rolling back failed too: ${messageOf(again)}; run izzy-ds apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${messageOf(err)}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });

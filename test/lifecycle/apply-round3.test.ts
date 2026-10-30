@@ -267,6 +267,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
     try {
       outcomes.push(settle(withApplyLock(realRoot, f.env, hold('A'))));
       await Promise.race([first.held, until(() => false, 3000)]);
+      expect(first.hit(), 'A was held right before it moved the dead lock').toBe(true);
       // B takes the dead lock over meanwhile, and holds it
       const b = withApplyLock(realRoot, f.env, hold('B'));
       outcomes.push(settle(b));
@@ -277,6 +278,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
       try {
         first.release();
         await Promise.race([second.held, until(() => false, 1500)]);
+        expect(second.hit(), 'the next rename into the name was held').toBe(true);
         // C takes the name while it is free
         outcomes.push(settle(withApplyLock(realRoot, f.env, hold('C'))));
         await until(() => inside.has('C'), 1500);
@@ -331,7 +333,11 @@ describe('row 9: a record is staged only in its own lock folder', () => {
     const elsewhere = path.join(f.home, 'elsewhere');
     await mkdir(elsewhere);
     await expect(writeUserStateFile('pending.json', '{}\n', f.env, undefined, elsewhere)).rejects.toThrow();
-    await expect(writeUserStateFile('pending.json', '{}\n', f.env, undefined, path.join(userStateDir(f.env), 'plans-x.json.lock'))).rejects.toThrow();
+    // another record's lock folder, present in the state folder: refused for its name, not because it is missing
+    const other = path.join(userStateDir(f.env), 'plans-x.json.lock');
+    await mkdir(other, { recursive: true });
+    await expect(writeUserStateFile('pending.json', '{}\n', f.env, undefined, other)).rejects.toMatchObject({ name: 'PlanError', code: 'user-dir' });
+    expect(readdirSync(other)).toEqual([]);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(existsSync(pendingRecordPath(f.env))).toBe(false);
   });
