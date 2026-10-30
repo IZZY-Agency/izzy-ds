@@ -1,6 +1,7 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1181,6 +1182,53 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     expect(renderedCalls(trusted)).toEqual([]);
     expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
     expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+  });
+});
+
+describe('runRenderedStage through runCheck: concurrent cache writes', () => {
+  // A run writes its entries concurrently into a .izzy-ds/cache/rendered none of them has created yet. Under load, one
+  // write's realpath of the missing directory failed just before another's mkdir created it; its lstat then found the
+  // directory and the write was refused as a path through an unresolvable symlink, so that entry (often '@platform',
+  // the last to finish re-digesting) was silently never written and the next run missed it. The stand-in for that
+  // timing: once the render has run, the first failed realpath of the directory is followed by the directory appearing.
+  it("every entry is written when another entry's write creates the cache directory while it resolves the path", async () => {
+    const root = await repo({ 'README.md': '# Readme\n' });
+    const dir = path.join(realpathSync.native(root), ...CACHE_DIR.split('/'), 'rendered');
+    const render = gallery('web')!;
+    let rendered = false;
+    let created = false;
+    const web = webStub({
+      run: (stage, scope) => {
+        if (stage === 'rendered') rendered = true;
+        return render(stage, scope);
+      },
+    });
+    const fsp = fsPromises as unknown as { realpath: (p: string, ...rest: unknown[]) => Promise<string> };
+    const real = fsp.realpath;
+    fsp.realpath = async (p, ...rest) => {
+      try {
+        return await real(p, ...rest);
+      } catch (err) {
+        if (rendered && !created && String(p) === dir) {
+          created = true;
+          await mkdir(dir, { recursive: true });
+        }
+        throw err;
+      }
+    };
+    syncBuiltinESMExports(); // carries the patch to safe-fs's `import * as fsp from 'node:fs/promises'`
+    try {
+      await go(root, {}, { deps: { adapters: [web] } });
+    } finally {
+      fsp.realpath = real;
+      syncBuiltinESMExports();
+    }
+    expect(created).toBe(true);
+    expect(await cacheKeys(root)).toEqual(keysOf('web', ALL_WEB, 'pr'));
+    // the narrowed run that flaked is the full hit it should be
+    const r = await go(root, { scope: { all: false, files: ['README.md'], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(units(r)).toEqual([ROUTE]);
   });
 });
 

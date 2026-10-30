@@ -75,9 +75,14 @@ async function lexicalTarget(root: string, rel: string): Promise<{ realRoot: str
 
 // The real path of `target` (lexically inside `realRoot`): the realpath of its deepest existing ancestor with the
 // missing tail re-appended, which must still be inside `realRoot`. An entry that exists but can't be resolved
-// (a dangling symlink, a loop) is refused: where it would lead can't be checked.
+// (a dangling symlink, a loop) is refused: where it would lead can't be checked. Any other entry the lstat finds was
+// created after realpath missed it (concurrent writes into one new directory: another write's mkdir landed in
+// between), so it's resolved again, up to RESOLVE_ATTEMPTS times in all; an entry that keeps vanishing and
+// reappearing is refused.
+const RESOLVE_ATTEMPTS = 3;
 async function realInside(realRoot: string, target: string, rel: string): Promise<string> {
   const tail: string[] = [];
+  let reappeared = 0;
   for (let cur = target; ; ) {
     let real: string;
     try {
@@ -85,7 +90,12 @@ async function realInside(realRoot: string, target: string, rel: string): Promis
     } catch (err) {
       if (codeOf(err) === 'ELOOP') throw new UnsafePathError(rel, `${q(rel)} passes through a symlink loop`);
       if (!isMissing(err)) throw err;
-      if (await lstatOrNull(cur)) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink that cannot be resolved`);
+      const found = await lstatOrNull(cur);
+      if (found?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} passes through a symlink that cannot be resolved`);
+      if (found) {
+        if (++reappeared >= RESOLVE_ATTEMPTS) throw new UnsafePathError(rel, `${q(rel)} kept changing while it was being resolved`);
+        continue; // created since realpath looked: resolve it again
+      }
       const parent = path.dirname(cur);
       if (parent === cur) throw err;
       tail.unshift(path.basename(cur));
