@@ -5,10 +5,9 @@ import path from 'node:path';
 import postcss, { type Document, type Root } from 'postcss';
 import { importFromProject } from '../tools.js';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
-import { groupOf } from './constrained.js';
+import { addStyleFacts, constrainedRefs, emptyFacts, type StyleFacts } from './preprocessor.js';
 import { SYNTAX_PACKAGES, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites } from './templates/index.js';
-import { definitionOf, functionDefinitionOf, localVariablesOf, variableRefs, type PreprocessorNode } from './value-check.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
@@ -21,46 +20,21 @@ export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promi
   return (mod.default ?? mod) as StyleSyntax;
 }
 
-// `locals`: preprocessor variables bound by the enclosing mixin, function or loop, which feed nothing outside it.
-function addRefs(property: string, value: string, feeds: Set<string>, locals: ReadonlySet<string> = new Set()): void {
-  if (groupOf(property) === null) return;
-  const refs = variableRefs(value);
-  for (const name of [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))]) feeds.add(name);
-}
-
-export interface StyleScope {
-  feeds: Set<string>; // custom properties and preprocessor variables (bare `$x`, `@x`) used in constrained properties
-  variables: Map<string, string[]>; // preprocessor variable definitions: bare name -> values, in file and source order
-  functions: Set<string>; // SCSS functions defined (`@function name`)
-}
+export type StyleScope = StyleFacts;
 
 /**
  * Across `files`: feeds (var() and preprocessor variable references, fallbacks and interpolations included, in
- * constrained properties) and every SCSS `$x` / Less `@x` definition. It reads stylesheets, `<style>` blocks and static
- * style attributes (postcss-html), and template and JSX style and class sites. A file that can't be parsed adds
- * nothing; the tool runs report it.
+ * constrained properties), every SCSS `$x` / Less `@x` definition, and every SCSS function. It reads stylesheets,
+ * `<style>` blocks and static style attributes (postcss-html), and template and JSX style and class sites. A file that
+ * can't be parsed adds nothing; the tool runs report it.
  */
 export async function collectScope(files: { path: string; text: string }[], p: WebProject): Promise<StyleScope> {
-  const feeds = new Set<string>();
-  const variables = new Map<string, string[]>();
-  const functions = new Set<string>();
+  const facts = emptyFacts();
   for (const { path: file, text } of files) {
     const kind = syntaxKindOf(file);
     if (kind !== null) {
       try {
-        const syntax = await loadSyntax(p, kind);
-        syntax.parse(text, { from: path.join(p.root, file) }).walk((node) => {
-          const def = definitionOf(node as Parameters<typeof definitionOf>[0]);
-          const fn = functionDefinitionOf(node as PreprocessorNode);
-          if (fn !== null) functions.add(fn);
-          if (def !== null) {
-            const list = variables.get(def.name);
-            if (list === undefined) variables.set(def.name, [def.value]);
-            else if (!list.includes(def.value)) list.push(def.value);
-          } else if (node.type === 'decl') {
-            addRefs(node.prop, node.value, feeds, localVariablesOf(node as PreprocessorNode));
-          }
-        });
+        addStyleFacts((await loadSyntax(p, kind)).parse(text, { from: path.join(p.root, file) }), facts);
       } catch {
         // unparseable, or its parser isn't installed
       }
@@ -68,13 +42,15 @@ export async function collectScope(files: { path: string; text: string }[], p: W
     const ext = path.posix.extname(file).toLowerCase();
     if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
       try {
-        for (const site of await extractSites(file, text, p)) if (site.property !== undefined) addRefs(site.property, site.value, feeds);
+        for (const site of await extractSites(file, text, p)) {
+          if (site.property !== undefined) for (const name of constrainedRefs({ prop: site.property, value: site.value })) facts.feeds.add(name);
+        }
       } catch {
         // unparseable, or its parser isn't installed
       }
     }
   }
-  return { feeds, variables, functions };
+  return facts;
 }
 
 /** The feeds of `collectScope`. */

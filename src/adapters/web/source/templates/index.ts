@@ -92,6 +92,7 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
   'raw-variable': 'web/registry-only',
   'raw-preprocessor-variable': 'web/registry-only',
   'raw-argument': 'web/registry-only',
+  'dynamic-property': 'web/registry-only',
 };
 
 /** Judges sites against the registry. `locals` are the custom properties the file declares itself. */

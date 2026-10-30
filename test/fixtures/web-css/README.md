@@ -17,15 +17,17 @@ Test inputs for `test/adapters/web/stylelint-run.test.ts` (Plan 4 Task 4). None 
 ## Expected findings
 
 Written with the fixture, before the runner (Plan 4 Task 4, Step 1), and not edited after, except for one
-controller-approved change in the review round: the `src/vars.scss` and `src/vars.less` rows, added before the fix
-they test. The test compares the
+controller-approved changes in the review rounds: the `src/vars.scss` and `src/vars.less` rows, added before the fix
+they test; then, in the re-review, the strict-value rows for `#{$gap}` and `~"@{gap}"`, removed because strict-value
+leaves interpolations to the registry rule. The test compares the
 whole multiset of rows (file, line, rule, symbol, snippet, marker, reason) with what `runStylelint` returns for every
 file under `src/`.
 
 - Symbol: the enclosing rules and at-rules, outermost first, joined by ` > `; a style attribute is `<tag>[style]`.
 - Snippet: the declaration text.
 - Marker and Reason: `suppression.marker` and `suppression.reason`; empty when the finding has none.
-- `scale-unlimited/declaration-strict-value` ignores the allowed keywords and the allowed units (`50%` for a size).
+- `scale-unlimited/declaration-strict-value` ignores the allowed keywords and the allowed units (`50%` for a size), and
+  SCSS `#{…}` and Less `~"…"` interpolations, which the registry rule judges.
 
 | File | Line | Rule | Symbol | Snippet | Marker | Reason |
 |---|---|---|---|---|---|---|
@@ -56,13 +58,11 @@ file under `src/`.
 | src/vars.scss | 6 | web/stylelint/color-no-hex | `(root)` | `$edge: #777` | | |
 | src/vars.scss | 6 | web/no-raw-preprocessor-variable | `(root)` | `$edge: #777` | | |
 | src/vars.scss | 8 | web/registry-only | `.panel` | `padding: $gap` | | |
-| src/vars.scss | 9 | web/stylelint/scale-unlimited/declaration-strict-value | `.panel` | `padding-inline-start: #{$gap}` | | |
 | src/vars.scss | 9 | web/registry-only | `.panel` | `padding-inline-start: #{$gap}` | | |
 | src/vars.scss | 11 | web/registry-only | `.panel` | `border-color: $edge` | | |
 | src/vars.scss | 12 | web/registry-only | `.panel` | `margin: bootstrap.$spacer` | | |
 | src/vars.less | 3 | web/no-raw-preprocessor-variable | `(root)` | `@gap: 13px` | | |
 | src/vars.less | 6 | web/registry-only | `.card` | `padding: @gap` | | |
-| src/vars.less | 7 | web/stylelint/scale-unlimited/declaration-strict-value | `.card` | `padding-inline-start: ~"@{gap}"` | | |
 | src/vars.less | 7 | web/registry-only | `.card` | `padding-inline-start: ~"@{gap}"` | | |
 | src/vars.less | 9 | web/registry-only | `.card` | `margin: @spacer` | | |
 

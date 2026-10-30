@@ -46,12 +46,15 @@ const unique = (xs: readonly string[]) => [...new Set(xs)];
 const DIMENSION = /^[-+]?(?:\d+|\d*\.\d+)[a-z%]+$/i;
 
 // What declaration-strict-value lets through besides var() and functions: every group's allowed keywords and numbers
-// in its allowed units (a size may be 50%), case-insensitively. The registry rule judges each group exactly.
+// in its allowed units (a size may be 50%), case-insensitively, and whole SCSS `#{…}` / Less `~"…"` interpolations. The
+// registry rule judges each group exactly, and reads inside interpolations.
 const KEYWORDS = unique(Object.values(ALLOWED).flatMap((g) => g.keywords));
 const UNITS = unique(Object.values(ALLOWED).flatMap((g) => g.units));
 const IGNORE_VALUES = [
   `/^(?:${KEYWORDS.map(escape).join('|')})$/i`,
   `/^[-+]?(?:\\d+|\\d*\\.\\d+)(?:${UNITS.map(escape).join('|')})$/i`,
+  '/^#\\{[\\s\\S]*\\}$/', // SCSS `#{…}`
+  '/^~(["\'])[\\s\\S]*\\1$/', // Less `~"…"`, as in `~"@{gap}"`
 ];
 
 // Units each group's properties may use. A group whose allowed keywords carry a unit (motion's `0s`) is left to the

@@ -190,9 +190,9 @@ describe('preprocessor mixins, functions and loops', () => {
       '',
     ].join('\n');
     expect(izzy(await runOn({ 'm.scss': scss }, { variables: 'run' }))).toEqual([
-      [16, 'web/registry-only', 'pass a registry custom property to pad'],
-      [18, 'web/registry-only', 'pass a registry custom property to pad'],
-      [19, 'web/registry-only', 'pass a registry custom property to twice'],
+      [16, 'web/registry-only', 'pass a registry custom property to pad (got 13px)'],
+      [18, 'web/registry-only', 'pass a registry custom property to pad (got $edge: #777)'],
+      [19, 'web/registry-only', 'pass a registry custom property to twice (got 13px)'],
     ]);
   });
 
@@ -237,7 +237,120 @@ describe('preprocessor mixins, functions and loops', () => {
       '}',
       '',
     ].join('\n');
-    expect(izzy(await runOn({ 'm.less': less }, { variables: 'run' }))).toEqual([[6, 'web/registry-only', 'pass a registry custom property to .pad']]);
+    expect(izzy(await runOn({ 'm.less': less }, { variables: 'run' }))).toEqual([[6, 'web/registry-only', 'pass a registry custom property to .pad (got 13px)']]);
+  });
+
+  it('reject raw times and easings as arguments, naming each', async () => {
+    // Test input
+    const scss = [
+      '@mixin fade($d) { transition-duration: $d; }',
+      '@mixin ease($e) { transition-timing-function: $e; }',
+      '.a {',
+      '  @include fade(300ms);',
+      '  @include ease(ease-in);',
+      '  @include fade(0s);',
+      '  @include ease(var(--fx-space-inline-md));',
+      '}',
+      '',
+    ].join('\n');
+    expect(izzy(await runOn({ 'a.scss': scss }, { variables: 'run' }))).toEqual([
+      [4, 'web/registry-only', 'pass a registry custom property to fade (got 300ms)'],
+      [5, 'web/registry-only', 'pass a registry custom property to ease (got ease-in)'],
+    ]);
+  });
+
+  it('read `using (…)` as content parameters, and judge @content(…) arguments as a call', async () => {
+    // Test input
+    const scss = [
+      '@mixin each-gap {',
+      '  @content(13px);',
+      '  @content(var(--fx-space-inline-md));',
+      '}',
+      '.a {',
+      '  @include each-gap using ($v) {',
+      '    padding: $v;',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    expect(izzy(await runOn({ 'c.scss': scss }, { variables: 'run' }))).toEqual([
+      [2, 'web/registry-only', 'pass a registry custom property to @content (got 13px)'],
+    ]);
+  });
+});
+
+describe('interpolated and merged property names', () => {
+  const izzy = (run: ToolRun) => run.findings.filter((f) => !f.rule.startsWith('web/stylelint/')).map((f) => [f.line, f.rule, f.message]);
+  const dynamic = "dynamic property name; izzy-ds can't tell which scale applies — write the property literally";
+
+  it('are judged against their literal stem, or reported when there is none and the value is raw', async () => {
+    // Test inputs
+    const scss = ['.a {', '  padding-#{$side}: 13px;', '  #{$p}: 13px;', '  #{$q}: var(--fx-space-inline-md);', '}', ''].join('\n');
+    const less = ['.a {', '  padding-@{side}: 13px;', '  @{prop}: 13px;', '  padding+: 13px;', '}', ''].join('\n');
+    const raw = (property: string) => `Raw value "13px" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.`;
+    expect(izzy(await runOn({ 'p.scss': scss }, { variables: 'run' }))).toEqual([
+      [2, 'web/registry-only', raw('padding-#{$side}')],
+      [3, 'web/registry-only', dynamic],
+    ]);
+    expect(izzy(await runOn({ 'p.less': less }, { variables: 'run' }))).toEqual([
+      [2, 'web/registry-only', raw('padding-@{side}')],
+      [3, 'web/registry-only', dynamic],
+      [4, 'web/registry-only', raw('padding+')],
+    ]);
+  });
+});
+
+describe('preprocessor maps and lists', () => {
+  it('judge values, never keys or indexes: Bootstrap-style maps from registry custom properties give no findings', async () => {
+    // Test inputs
+    const scss = [
+      '$spacer: var(--fx-space-inline-md);',
+      '$primary: var(--fx-color-text-default);',
+      '$spacers: (0: 0, 1: $spacer, 2: $spacer);',
+      '$theme-colors: ("primary": $primary);',
+      '$tones: (white: var(--fx-color-text-default));',
+      '$list: (var(--fx-space-inline-md), var(--fx-space-inline-md));',
+      '.a {',
+      '  padding: map-get($spacers, 1);',
+      '  margin: nth($list, 1);',
+      '  margin-block: list.nth($list, 2);',
+      '  color: map-get($theme-colors, "primary");',
+      '  border-color: map-get($tones, white);',
+      '}',
+      '',
+    ].join('\n');
+    const less = [
+      '@spacer: var(--fx-space-inline-md);',
+      '@list: var(--fx-space-inline-md), var(--fx-space-inline-md);',
+      '@spacers: { 1: @spacer; primary: @spacer; };',
+      '.a {',
+      '  padding: extract(@list, 1);',
+      '  margin: @spacers[1];',
+      '}',
+      '',
+    ].join('\n');
+    const run = await runOn({ 'maps.scss': scss, 'maps.less': less }, { variables: 'run' });
+    expect(run.failed).toEqual([]);
+    expect(run.findings.filter((f) => !f.rule.startsWith('web/stylelint/'))).toEqual([]);
+  });
+
+  it('still judge a raw map value', async () => {
+    // Test input
+    const scss = ['$spacers: (1: 13px);', '.a { padding: map-get($spacers, 1); }', ''].join('\n');
+    const run = await runOn({ 'raw.scss': scss }, { variables: 'run' });
+    expect(run.findings.filter((f) => !f.rule.startsWith('web/stylelint/')).map((f) => [f.line, f.rule])).toEqual([
+      [1, 'web/no-raw-preprocessor-variable'],
+      [2, 'web/registry-only'],
+    ]);
+  });
+});
+
+describe('Less each()', () => {
+  it('puts the file in failed', async () => {
+    // Test input
+    const less = ['.a {', '  each(@list, {', '    margin: @value;', '  });', '}', ''].join('\n');
+    const run = await runOn({ 'e.less': less }, { variables: 'run' });
+    expect(run.failed).toEqual([{ file: 'e.less', error: "Less each() bodies can't be checked; unroll it or use a mixin" }]);
   });
 });
 
@@ -268,6 +381,13 @@ describe('suppression markers stylelint never sees', () => {
     const hex = run.findings.filter((f) => f.rule === 'web/stylelint/color-no-hex');
     expect(hex.map((f) => [f.file, f.line])).toEqual([['s.css', 3], ['t.vue', 6]]);
     for (const f of hex) expect(f.suppression).toBeUndefined();
+  });
+
+  it('do not annotate: a postcss directive inside a script string', async () => {
+    // Test input
+    const vue = ['<template><p>test input</p></template>', '<script>', "const marker = '<!-- postcss-ignore -->';", '</script><style>.a { color: #777; }</style>', ''].join('\n');
+    const hex = (await runOn({ 'w.vue': vue })).findings.filter((f) => f.rule === 'web/stylelint/color-no-hex');
+    expect(hex.map((f) => [f.line, f.suppression])).toEqual([[4, undefined]]);
   });
 
   it('annotate: a marker in a // comment, and one inside a declaration value', async () => {
@@ -341,6 +461,7 @@ describe('kitStylelintConfig', () => {
     for (const k of new Set(Object.values(ALLOWED).flatMap((g) => g.keywords))) expect(ignored.some((re) => re.test(k))).toBe(true);
     expect(ignored.some((re) => re.test('currentColor'))).toBe(true);
     expect(ignored.some((re) => re.test('13px'))).toBe(false);
+    for (const v of ['#{$gap}', '~"@{gap}"']) expect(ignored.some((re) => re.test(v)), v).toBe(true);
     expect(rules['color-no-hex']).toBe(true);
     const units = rules['declaration-property-unit-allowed-list'] as Record<string, string[]>;
     expect(Object.values(units)).toContainEqual([...ALLOWED.size.units]);

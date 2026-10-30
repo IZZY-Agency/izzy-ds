@@ -1,5 +1,6 @@
 // Inline suppression markers (Plan 4 Task 4, spec §7.5). Every tool runs with its own markers off; izzy-ds finds the
 // markers itself and reports each finding they would have hidden, with the marker and its reason. Never honoured.
+import { Parser } from 'htmlparser2';
 import type { Finding } from '../../../core/types.js';
 import { lineOf, lineStarts } from './lines.js';
 
@@ -30,7 +31,6 @@ type Command = 'disable' | 'disable-line' | 'disable-next-line' | 'enable' | 'ig
 // Block, HTML and line comments. A `//` counts only at a line start or after whitespace, `;`, `{` or `}`, so a URL
 // (`https://`, `url(//cdn)`) is not a comment. An unclosed block or HTML comment runs to the end of the text.
 const COMMENT = /\/\*([\s\S]*?)(?:\*\/|$)|<!--([\s\S]*?)(?:-->|$)|(?<=^|[\s;{}])\/\/([^\n]*)/g;
-const HTML_COMMENT = /<!--([\s\S]*?)(?:-->|$)/g;
 // stylelint, ESLint and impeccable: the marker starts the comment and ends at whitespace or the comment's end.
 const TOOL_MARKER = /^(stylelint|eslint|impeccable)-(disable-next-line|disable-line|disable|enable)(?=\s|$)([\s\S]*)$/;
 // postcss-html 2.0.0 (lib/html/extract-styles.js) reads the first such word in an HTML comment.
@@ -180,9 +180,24 @@ const commentAt = (starts: readonly number[], index: number, length: number, bod
   ...(block ? { block: true as const } : {}),
 });
 
-/** The HTML comments of a markup file, read for postcss-html's directives only (stylelint never sees them). */
-export function htmlComments(text: string, starts: readonly number[] = lineStarts(text)): MarkerComment[] {
-  return [...text.matchAll(HTML_COMMENT)].map((m) => commentAt(starts, m.index, m[0].length, m[1] ?? '', 'postcss'));
+// Astro frontmatter is code, not markup: blanked, keeping offsets and line breaks.
+const blankFrontmatter = (text: string) => text.replace(/^(\s*---\r?\n[\s\S]*?\r?\n---)/, (block) => block.replace(/[^\n]/g, ' '));
+
+/**
+ * The HTML comments of a markup file, read for postcss-html's directives only (stylelint never sees them). They are
+ * found as postcss-html finds them, with htmlparser2, which leaves `<script>` and `<style>` text alone: a directive in a
+ * script string or template literal is not a comment.
+ */
+export function htmlComments(text: string, starts: readonly number[] = lineStarts(text), astro = false): MarkerComment[] {
+  const out: MarkerComment[] = [];
+  const parser = new Parser({
+    oncomment(data) {
+      out.push(commentAt(starts, parser.startIndex, parser.endIndex - parser.startIndex + 1, data, 'postcss'));
+    },
+  });
+  parser.write(astro ? blankFrontmatter(text) : text);
+  parser.end();
+  return out;
 }
 
 /**

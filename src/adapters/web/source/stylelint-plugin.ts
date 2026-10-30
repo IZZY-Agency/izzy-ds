@@ -5,23 +5,19 @@ import path from 'node:path';
 import type { ChildNode, Container, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
-import { groupsOf } from './constrained.js';
-import { RULES } from './stylelint-rules.js';
 import {
+  addStyleFacts,
   callOf,
-  checkArguments,
-  checkCustomProperty,
-  checkPreprocessorVariable,
-  checkUse,
+  constrainedRefs,
   definitionOf,
-  functionDefinitionOf,
+  emptyFacts,
   localVariablesOf,
   parameterDefaultsOf,
-  variableRefs,
   type PreprocessorNode,
-  type ValueScope,
-  type Violation,
-} from './value-check.js';
+  type StyleFacts,
+} from './preprocessor.js';
+import { RULES } from './stylelint-rules.js';
+import { checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type ValueScope, type Violation } from './value-check.js';
 
 export { pluginPath, RULES } from './stylelint-rules.js';
 
@@ -98,55 +94,35 @@ function fileLocals(root: Root): Map<string, string[]> {
   return locals;
 }
 
-// Custom properties and preprocessor variables this file uses in constrained properties (a mixin's or loop's own
-// variables feed nothing outside it).
-function fileFeeds(root: Root): Set<string> {
-  const feeds = new Set<string>();
-  root.walkDecls((d) => {
-    if (groupsOf(d.prop).length === 0) return;
-    const refs = variableRefs(d.value);
-    const locals = localVariablesOf(d as PreprocessorNode);
-    for (const name of [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))]) feeds.add(name);
-  });
-  return feeds;
-}
-
-// The preprocessor variables a mixin's or function's own body uses in constrained properties: what its parameters feed.
+// What a mixin's or function's own body uses in constrained properties: what its parameters feed.
 function bodyFeeds(node: Container): Set<string> {
   const feeds = new Set<string>();
   node.walkDecls((d) => {
-    if (groupsOf(d.prop).length > 0) for (const name of variableRefs(d.value).preprocessor) feeds.add(name);
+    for (const name of constrainedRefs(d)) feeds.add(name);
   });
   return feeds;
 }
 
-// The run's SCSS functions, with this file's own added.
-function fileFunctions(root: Root, run: string[] | undefined): Set<string> {
-  const functions = new Set(run ?? []);
-  root.walkAtRules('function', (a) => {
-    const name = functionDefinitionOf(a as PreprocessorNode);
-    if (name !== null) functions.add(name);
-  });
-  return functions;
+// The run's facts (feeds, variable definitions, functions) with this file's own added (an editor passes none).
+function fileFacts(root: Root, options: PluginOptions, extraFeeds: boolean): StyleFacts {
+  const own = addStyleFacts(root, emptyFacts());
+  const variables = new Map(Object.entries(options.variables ?? {}).map(([name, values]) => [name, [...values]]));
+  for (const [name, values] of own.variables) {
+    const list = variables.get(name);
+    if (list === undefined) variables.set(name, [...values]);
+    else for (const v of values) if (!list.includes(v)) list.push(v);
+  }
+  return {
+    feeds: new Set([...(options.feeds ?? []), ...(extraFeeds ? own.feeds : [])]),
+    variables,
+    functions: new Set([...(options.functions ?? []), ...own.functions]),
+  };
 }
 
 // The scope for one node: the variables its enclosing mixin, function or loop binds are never judged.
 function withLocals(node: ChildNode, scope: ValueScope): ValueScope {
   const localVariables = localVariablesOf(node as PreprocessorNode);
   return localVariables.size === 0 ? scope : { ...scope, localVariables };
-}
-
-// The run's preprocessor variable definitions, with this file's own added (the editor passes none of the run's).
-function fileVariables(root: Root, run: Record<string, string[]> | undefined): Map<string, string[]> {
-  const variables = new Map(Object.entries(run ?? {}).map(([name, values]) => [name, [...values]]));
-  root.walk((node) => {
-    const def = definitionOf(node);
-    if (def === null) return;
-    const list = variables.get(def.name);
-    if (list === undefined) variables.set(def.name, [def.value]);
-    else if (!list.includes(def.value)) list.push(def.value);
-  });
-  return variables;
 }
 
 type Check = (node: ChildNode, scope: ValueScope) => Violation[];
@@ -177,15 +153,14 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
         result.warn(`${ruleName}: set the "registry" or "registryPath" option`, { stylelintType: 'invalidOption' } as never);
         return;
       }
-      const feeds = new Set(options.feeds ?? []);
-      if (extraFeeds) for (const f of fileFeeds(root)) feeds.add(f);
+      const facts = fileFacts(root, options, extraFeeds);
       const scope: ValueScope = {
         index: indexOf(registry, options.tailwind),
         locals: fileLocals(root),
-        feeds,
-        variables: fileVariables(root, options.variables),
+        feeds: facts.feeds,
+        variables: facts.variables,
         unknownVariables: options.unknownVariables ?? 'report',
-        functions: fileFunctions(root, options.functions),
+        functions: facts.functions,
       };
       root.walk((node) => {
         for (const v of check(node, scope)) report({ result, ruleName, message: messages.rejected(v.message), node });
@@ -231,7 +206,7 @@ const noTokenRedeclare = defineRule(
 const noRawPreprocessorVariable = defineRule(
   RULES.variable,
   (n, scope) => {
-    const def = definitionOf(n as Parameters<typeof definitionOf>[0]);
+    const def = definitionOf(n as PreprocessorNode);
     if (def !== null) return checkPreprocessorVariable(def.name, def.value, scope);
     const defaults = parameterDefaultsOf(n as PreprocessorNode);
     if (defaults.length === 0) return [];

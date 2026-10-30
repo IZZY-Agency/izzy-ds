@@ -12,10 +12,10 @@ import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import { lineOf, lineStarts } from './lines.js';
+import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
 import { kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment } from './suppressions.js';
-import { callOf, definitionOf, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './value-check.js';
 
 export interface ToolRun {
   findings: Finding[];
@@ -88,7 +88,7 @@ function symbolOf(node: ChildNode, text: string, starts: readonly number[]): str
   return (root && attributeSymbol(root, text, starts)) ?? '(root)';
 }
 
-const isDefinition = (n: ChildNode) => definitionOf(n as Parameters<typeof definitionOf>[0]) !== null;
+const isDefinition = (n: ChildNode) => definitionOf(n as PreprocessorNode) !== null;
 
 // A mixin or function definition with parameter defaults, when the warning is at its start (where the plugin reports).
 const isDefaultsAt = (n: ChildNode, pos: Pos) =>
@@ -279,11 +279,19 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       fail(errorText(err));
       continue;
     }
+    let body = false;
+    parsed.walk((n) => {
+      body ||= hasParamsBody(n as PreprocessorNode);
+    });
+    if (body) {
+      fail("Less each() bodies can't be checked; unroll it or use a mixin");
+      continue;
+    }
     const starts = lineStarts(text);
     const own: Finding[] = [...result.warnings]
       .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
       .map((w) => ({ rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) }));
-    const comments = [...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts) : [])];
+    const comments = [...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, path.posix.extname(file) === '.astro') : [])];
     findings.push(...annotate(own, new Map([[file, suppressionsOf(comments, starts.length)]])));
   }
   return { findings, files: [...files], failed };

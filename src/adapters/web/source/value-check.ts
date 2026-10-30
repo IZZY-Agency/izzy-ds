@@ -13,7 +13,8 @@ export type ViolationKind =
   | 'unknown-variable' // a preprocessor variable with no definition in the run
   | 'raw-variable' // a preprocessor variable with a definition that isn't registry-clean
   | 'raw-preprocessor-variable' // a preprocessor variable definition holding a raw value
-  | 'raw-argument'; // a raw argument to a mixin or a preprocessor function
+  | 'raw-argument' // a raw argument to a mixin or a preprocessor function
+  | 'dynamic-property'; // an interpolated property name with no literal stem, holding a value that isn't clean
 export interface Violation {
   kind: ViolationKind;
   text: string;
@@ -130,6 +131,27 @@ function preprocessorRefs(word: string): { name: string; written: string }[] | n
   return written.length === 0 ? null : written.map((w) => ({ name: bareName(w), written: w }));
 }
 
+// List and map lookups: past their first argument come indexes and keys.
+const LOOKUPS = new Set(['nth', 'list.nth', 'extract', 'map-get', 'map.get', 'map-has-key', 'map.has-key']);
+
+// The children of a call or a parenthesised group that hold values. A word or string followed by `:` is a map key or a
+// keyword name, never a value; past the first argument of a lookup, an index or key (a unitless integer, a bare or
+// quoted string) isn't one either.
+function valueNodes(fn: valueParser.FunctionNode): valueParser.Node[] {
+  const nodes = fn.nodes;
+  const keyAt = (i: number) => {
+    const next = nodes.slice(i + 1).find((n) => n.type !== 'space');
+    return next?.type === 'div' && next.value === ':';
+  };
+  const lookup = LOOKUPS.has(fn.value.toLowerCase());
+  let argument = 0;
+  return nodes.filter((n, i) => {
+    if (n.type === 'div' && n.value === ',') argument++;
+    if ((n.type === 'word' || n.type === 'string') && keyAt(i)) return false;
+    return !(lookup && argument > 0 && (n.type === 'string' || (n.type === 'word' && /^(?:-?\d+|[A-Za-z_][\w-]*)$/.test(n.value))));
+  });
+}
+
 // Every atom, var() reference and preprocessor variable reference in a value, recursing into function arguments and
 // var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom.
 function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
@@ -156,7 +178,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
         // platform-provided or an asset reference: not a design value
       } else {
         const inMath = ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, ''));
-        scan(node.nodes, { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
+        scan(valueNodes(node), { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
       }
     }
   }
@@ -201,15 +223,16 @@ export function variableRefs(value: string): { custom: string[]; preprocessor: s
 export const variableValue = (value: string) => value.replace(/\s*!(?:default|global)\b/gi, '').trim();
 
 /**
- * The preprocessor variable a postcss node defines, if any: an SCSS `$x: …` declaration, or a Less `@x: …` variable
- * at-rule (postcss-less sets `variable`; a detached ruleset, with no value, defines no value).
+ * The literal part of a property name built by interpolation or Less merge, which decides its group: `padding-#{$side}`
+ * and `padding-@{side}` → `padding`, `padding+` / `padding+_` → `padding`. Null when nothing literal comes first
+ * (`#{$p}`, `@{prop}`): izzy-ds can't tell which scale applies.
  */
-export function definitionOf(node: { type: string; prop?: string; value?: string; name?: string; variable?: boolean }): { name: string; value: string } | null {
-  if (node.type === 'decl' && node.prop?.startsWith('$') && node.value !== undefined) return { name: node.prop, value: variableValue(node.value) };
-  if (node.type === 'atrule' && node.variable === true && typeof node.value === 'string' && node.value.trim() !== '') {
-    return { name: `@${node.name}`, value: variableValue(node.value) };
-  }
-  return null;
+export function propertyStem(property: string): string | null {
+  const merged = property.replace(/\+_?$/, '');
+  const at = merged.search(/[#@]\{/);
+  if (at === -1) return merged;
+  const stem = merged.slice(0, at).replace(/-+$/, '');
+  return stem === '' ? null : stem;
 }
 
 /** The raw design value `value` is, if it is one; null for keywords, plain numbers and anything built on var(). */
@@ -251,7 +274,7 @@ function varKnown(name: string, property: string, scope: ValueScope, seen: Set<s
 }
 
 function collect(property: string, value: string, scope: ValueScope, seen: Set<string>): Violation[] {
-  const groups = groupsOf(property);
+  const groups = groupsOf(propertyStem(property) ?? '');
   if (groups.length === 0) return [];
   const out: Violation[] = [];
   const { atoms, vars, pvars } = parse(value);
@@ -287,7 +310,7 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     const callee = f.calls.findLast((c) => isPreprocessorFunction(c, scope));
     out.push(
       callee !== undefined
-        ? violation('raw-argument', text, argumentMessage(callee))
+        ? violation('raw-argument', text, argumentMessage(callee, text))
         : f.inFallback
           ? violation('raw-fallback', text, `Raw fallback "${text}" in "${property}"; a var() fallback must be a token too.`)
           : violation('raw-value', text, rawMessage(property, text)),
@@ -304,16 +327,19 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
 
 // A call of an SCSS function the run defines, or of a module member (`math.div`, `fns.twice`); never a CSS function.
 const isPreprocessorFunction = (name: string, scope: ValueScope) => name.includes('.') || (scope.functions?.has(name) ?? false);
-const argumentMessage = (callee: string) => `pass a registry custom property to ${callee}`;
+const argumentMessage = (callee: string, argument: string) => `pass a registry custom property to ${callee} (got ${argument})`;
 
 // Units any group allows: an argument's group is unknown at the call.
 const ARGUMENT_UNITS = new Set(Object.values(ALLOWED).flatMap((g) => g.units));
 
-// Whether an argument is registry-clean: no raw length or colour, every var() a registry token, and every
-// preprocessor variable local or with only clean definitions.
+// Whether a value is registry-clean whatever group it lands in (a call argument, a dynamic property): no raw colour,
+// length, time or easing, every var() a registry token, and every preprocessor variable local or with only clean
+// definitions. Strings and generic families pass: arguments are often media names or keys.
 function argumentClean(value: string, scope: ValueScope, seen: ReadonlySet<string>): boolean {
   const { atoms, vars, pvars } = parse(variableValue(value));
-  if (atoms.some(({ atom: a }) => a.type === 'color' || (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit)))) return false;
+  const raw = (a: Atom) =>
+    a.type === 'color' || a.type === 'easing' || (a.type === 'time' && !a.zero) || (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit));
+  if (atoms.some(({ atom }) => raw(atom))) return false;
   if (vars.some((v) => !scope.index.has(v.name))) return false;
   return pvars.every((v) => {
     if (scope.localVariables?.has(v.name)) return true;
@@ -329,127 +355,7 @@ export function checkArguments(callee: string, args: readonly string[], scope: V
   return args
     .map((a) => a.trim())
     .filter((a) => a !== '' && !argumentClean(KEYWORD.exec(a)?.[1] ?? a, scope, new Set()))
-    .map((a) => violation('raw-argument', a, argumentMessage(callee)));
-}
-
-// Splits on `sep` outside brackets and quotes.
-function splitTop(text: string, sep: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let quote: string | null = null;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (quote !== null) {
-      if (c === '\\') i++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === '(' || c === '[') depth++;
-    else if (c === ')' || c === ']') depth--;
-    else if (c === sep && depth === 0) {
-      parts.push(text.slice(start, i));
-      start = i + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
-}
-
-// The text inside the first balanced parentheses from `from`, with where it opens; null without any.
-function parenGroup(text: string, from = 0): { open: number; inner: string } | null {
-  const open = text.indexOf('(', from);
-  if (open === -1) return null;
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === '(') depth++;
-    else if (text[i] === ')' && --depth === 0) return { open, inner: text.slice(open + 1, i) };
-  }
-  return null;
-}
-
-// Less separates arguments with `;` when any is there, else `,`.
-const argumentsOf = (inner: string, less: boolean) => splitTop(inner, less && splitTop(inner, ';').length > 1 ? ';' : ',');
-
-/** The postcss node fields mixins, functions and loops are read from (postcss-scss, postcss-less). */
-export interface PreprocessorNode {
-  type: string;
-  parent?: PreprocessorNode | undefined;
-  name?: string;
-  params?: string;
-  selector?: string;
-  mixin?: boolean;
-  raws?: { identifier?: string; afterName?: string };
-}
-
-/** A mixin call: SCSS `@include name(args)`, or a postcss-less mixin call `.name(args);` (`mixin: true`). */
-export function callOf(node: PreprocessorNode): { callee: string; args: string[]; snippet: string } | null {
-  if (node.type !== 'atrule') return null;
-  const less = node.mixin === true;
-  if (!less && node.name !== 'include') return null;
-  const text = less ? `${node.raws?.identifier ?? '.'}${node.name ?? ''}${node.raws?.afterName ?? ''}${node.params ?? ''}` : (node.params ?? '');
-  const group = parenGroup(text);
-  if (group === null) return null;
-  return { callee: text.slice(0, group.open).trim(), args: argumentsOf(group.inner, less), snippet: less ? text.trim() : `@include ${text.trim()}` };
-}
-
-// A Less mixin definition: a rule whose selector is `.name(…)` or `#name(…)` (postcss-less).
-const LESS_MIXIN_DEFINITION = /^\s*[.#][\w-]+\s*\(/;
-
-// The parameter list of an SCSS `@mixin` / `@function` or a Less mixin definition, split; null for any other node.
-function parametersOf(node: PreprocessorNode): string[] | null {
-  if (node.type === 'atrule' && (node.name === 'mixin' || node.name === 'function')) return splitTop(parenGroup(node.params ?? '')?.inner ?? '', ',');
-  if (node.type === 'rule' && LESS_MIXIN_DEFINITION.test(node.selector ?? '')) return argumentsOf(parenGroup(node.selector!)?.inner ?? '', true);
-  return null;
-}
-
-/**
- * The parameters given a default value (`@mixin pad($size: 13px)`, Less `.pad(@size: 13px)`): each default is judged
- * as a variable definition is (checkPreprocessorVariable).
- */
-export function parameterDefaultsOf(node: PreprocessorNode): { name: string; value: string }[] {
-  return (parametersOf(node) ?? []).flatMap((p) => {
-    const m = /^\s*([$@][A-Za-z_][\w-]*)\s*:\s*([\s\S]*\S)\s*$/.exec(p);
-    return m ? [{ name: m[1]!, value: variableValue(m[2]!) }] : [];
-  });
-}
-
-/** How a mixin or function definition is written: `@mixin pad($size: 13px)`, `.pad(@size: 13px)`. */
-export function signatureOf(node: PreprocessorNode): string {
-  const text = node.type === 'atrule' ? `@${node.name ?? ''} ${node.params ?? ''}` : (node.selector ?? '');
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-/** The SCSS function an `@function name(…)` at-rule defines. */
-export function functionDefinitionOf(node: PreprocessorNode): string | null {
-  return node.type === 'atrule' && node.name === 'function' ? (/^\s*([A-Za-z_][\w-]*)/.exec(node.params ?? '')?.[1] ?? null) : null;
-}
-
-/**
- * The preprocessor variables bound around a node: SCSS `@mixin` and `@function` parameters, `@each` and `@for`
- * variables, `@include … using (…)` parameters, and Less mixin parameters (with `@arguments`).
- */
-export function localVariablesOf(node: PreprocessorNode): Set<string> {
-  const names = new Set<string>();
-  const param = (p: string) => {
-    const m = /^\s*([$@][A-Za-z_][\w-]*)/.exec(p);
-    if (m) names.add(m[1]!);
-  };
-  for (let n = node.parent; n !== undefined; n = n.parent) {
-    const params = n.params ?? '';
-    const definition = parametersOf(n);
-    if (definition !== null) {
-      for (const p of definition) param(p);
-      if (n.type === 'rule') names.add('@arguments'); // Less binds @arguments in every mixin
-    } else if (n.type === 'atrule' && n.name === 'each') {
-      for (const m of (params.split(/\sin\s/)[0] ?? '').matchAll(/\$[A-Za-z_][\w-]*/g)) names.add(m[0]);
-    } else if (n.type === 'atrule' && n.name === 'for') {
-      param(params);
-    } else if (n.type === 'atrule' && n.name === 'include') {
-      const using = /\busing\s*(\()/.exec(params);
-      if (using) for (const p of splitTop(parenGroup(params, using.index)?.inner ?? '', ',')) param(p);
-    }
-  }
-  return names;
+    .map((a) => violation('raw-argument', a, argumentMessage(callee, a)));
 }
 
 // The text of the raw atom if `f` is one in `group`, else null.
@@ -482,7 +388,12 @@ function flag(group: Group, f: Found, units: readonly string[]): string | null {
   }
 }
 
+const DYNAMIC_PROPERTY = "dynamic property name; izzy-ds can't tell which scale applies — write the property literally";
+
 export function checkUse(property: string, value: string, scope: ValueScope): Violation[] {
+  if (propertyStem(property) === null) {
+    return argumentClean(value, scope, new Set()) ? [] : [violation('dynamic-property', property, DYNAMIC_PROPERTY)];
+  }
   return collect(property, value, scope, new Set());
 }
 
