@@ -174,3 +174,60 @@ describe('preprocessor.prepend', () => {
     expect(() => webOptionsSchema.parse({ preprocessor: { prepend: ['../g.scss'] } })).toThrow();
   });
 });
+
+describe('the compiled check: entries come from what was loaded', () => {
+  it('compiles a sheet whose only "import" loaded nothing, or loaded another file', async () => {
+    const run = await runOn(
+      {
+        'a1.scss': "@import 'b1.css';\n",
+        'b1.scss': fnLeak('b1'),
+        'a2.scss': "@import 'b2' screen;\n",
+        'b2.scss': fnLeak('b2'),
+        'a3.scss': "@import url('b3');\n",
+        'b3.scss': fnLeak('b3'),
+        'a4.scss': "@use 'b4.css';\n",
+        'b4.css': '.x {\n  margin: 0;\n}\n',
+        'b4.scss': fnLeak('b4'),
+        'a5.scss': "@use 'b5';\n",
+        '_b5.scss': '$x: 0;\n',
+        'lp/b5.scss': fnLeak('b5'),
+      },
+      { variables: 'run', compile: true, preprocessor: { loadPaths: ['lp'] } },
+    );
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([
+      ['b1.scss', 5, 'web/registry-only', 'padding: 13px', of('b1.scss')],
+      ['b2.scss', 5, 'web/registry-only', 'padding: 13px', of('b2.scss')],
+      ['b3.scss', 5, 'web/registry-only', 'padding: 13px', of('b3.scss')],
+      ['b4.scss', 5, 'web/registry-only', 'padding: 13px', of('b4.scss')],
+      ['lp/b5.scss', 5, 'web/registry-only', 'padding: 13px', of('lp/b5.scss')],
+    ]);
+  });
+});
+
+describe('the compiled check: same-line findings', () => {
+  it('keeps a compiled finding on a line where a source finding of the same rule names another property', async () => {
+    const scss = ['@function gap() {', '  @return 13px;', '}', '.a { color: #777; padding: gap(); }', ''].join('\n');
+    const run = await runOn({ 'line.scss': scss }, { variables: 'run', compile: true });
+    const registry = run.findings.filter((f) => f.rule === 'web/registry-only').map((f) => [f.line, f.snippet, f.message.includes('compiled')]);
+    expect(registry).toEqual([
+      [4, 'color: #777', false],
+      [4, 'padding: 13px', true],
+    ]);
+  });
+});
+
+describe('the compiled check: transitive attribution', () => {
+  it('walks loaded files back to the run file import that brought a finding in', async () => {
+    const run = await runOn(
+      {
+        'chain.scss': ["@use 'other';", '// test input', "@use 'lib/a';", ''].join('\n'),
+        '_other.scss': '$o: 0;\n',
+        'lib/_a.scss': "@use 'b';\n",
+        'lib/_b.scss': ['.b {', '  padding: 13px;', '}', ''].join('\n'),
+      },
+      { variables: 'run', compile: true, run: ['chain.scss', '_other.scss'] },
+    );
+    expect(compiledRows(run)).toEqual([['chain.scss', 3, 'web/registry-only', 'padding: 13px', '(in the compiled CSS of chain.scss, from lib/_b.scss)']]);
+  });
+});

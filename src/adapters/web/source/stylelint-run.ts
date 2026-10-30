@@ -37,6 +37,12 @@ export interface StylelintRunOptions {
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
 export const EMPTY_STYLELINTIGNORE = 'templates/web/empty.stylelintignore';
 
+// A finding's place for the compiled check's dedupe: rule, file, line and the property its snippet starts with.
+const atKey = (f: Finding) => {
+  const snippet = f.snippet ?? '';
+  const property = (snippet.includes(':') ? snippet.slice(0, snippet.indexOf(':')) : snippet).trim().toLowerCase();
+  return `${f.rule}\0${f.file}\0${f.line}\0${property}`;
+};
 const ruleId = (rule: string) => (rule.startsWith('izzy-ds/') ? `web/${rule.slice('izzy-ds/'.length)}` : `web/stylelint/${rule}`);
 const message = (w: stylelint.Warning) => (w.text.endsWith(` (${w.rule})`) ? w.text.slice(0, -` (${w.rule})`.length) : w.text);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -202,6 +208,8 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
   const suppressions = new Map<string, Suppression[]>();
+  // Where each source-level finding sits, for the compiled check: (rule, file, line, property) → its columns.
+  const sourceAt = new Map<string, Set<number>>();
   for (const file of files) {
     const fail = (error: string) => failed.push({ file, error });
     const kind = syntaxKindOf(file);
@@ -270,7 +278,13 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     const starts = lineStarts(text);
     const own: Finding[] = [...result.warnings]
       .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
-      .map((w) => ({ rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) }));
+      .map((w) => {
+        const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) };
+        const key = atKey(finding);
+        if (!sourceAt.has(key)) sourceAt.set(key, new Set());
+        sourceAt.get(key)!.add(w.column);
+        return finding;
+      });
     const comments = [...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, path.posix.extname(file) === '.astro') : [])];
     suppressions.set(file, suppressionsOf(comments, starts.length));
     findings.push(...annotate(own, new Map([[file, suppressions.get(file)!]])));
@@ -284,12 +298,12 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     });
     failed.push(...outcome.failed);
     const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, root: p.root, generated: opts.generated });
-    // A compiled finding is new only where no source-level finding of its rule sits, and only once: a partial that
-    // several entries include gives the same (rule, file, line, snippet) each time.
-    const atSource = new Set(findings.map((f) => `${f.rule}\0${f.file}\0${f.line}`));
+    // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
+    // column, when the map gives one), and it counts once: a partial that several entries include gives the same
+    // (rule, file, line, snippet) each time.
     const seen = new Set<string>();
     for (const entry of outcome.compiled) {
-      let own: Finding[] | string;
+      let own: { finding: Finding; column: number | undefined }[] | string;
       try {
         own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);
       } catch (err) {
@@ -299,12 +313,13 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
         failed.push({ file: entry.entry, error: own });
         continue;
       }
-      const fresh = own.filter((f) => {
+      const fresh = own.filter(({ finding: f, column }) => {
         const key = `${f.rule}\0${f.file}\0${f.line}\0${f.snippet}`;
-        if (atSource.has(`${f.rule}\0${f.file}\0${f.line}`) || seen.has(key)) return false;
+        const columns = sourceAt.get(atKey(f));
+        if ((columns !== undefined && (column === undefined || columns.has(column))) || seen.has(key)) return false;
         seen.add(key);
         return true;
-      });
+      }).map((x) => x.finding);
       findings.push(...annotate(fresh, suppressions));
     }
   }
@@ -327,7 +342,7 @@ async function lintCompiled(
   root: string,
   entry: CompiledEntry,
   ignorePath: string,
-): Promise<Finding[] | string> {
+): Promise<{ finding: Finding; column: number | undefined }[] | string> {
   const out = await linter.lint({
     code: entry.css,
     codeFilename: path.join(root, `${entry.entry}.compiled.css`),
@@ -350,6 +365,7 @@ async function lintCompiled(
     if (at === null) return []; // a generated file: exempt
     const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
     const where = at.from === undefined ? `in the compiled CSS of ${entry.label}` : `in the compiled CSS of ${entry.label}, from ${at.from}`;
-    return [{ rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet } satisfies Finding];
+    const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet };
+    return [{ finding, column: at.column }];
   });
 }

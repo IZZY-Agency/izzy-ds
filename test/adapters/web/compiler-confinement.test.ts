@@ -45,9 +45,11 @@ describe('Less @plugin', () => {
       { variables: 'run', compile: true, run: ['a.less', 'b.less', 'c.less'] },
     );
     const blocked = "Less @plugin runs JavaScript from the repo; izzy-ds doesn't run it";
+    // b.less fails, so it loaded nothing, and c.less is compiled on its own: its own @plugin is refused too
     expect(run.failed).toEqual([
       { file: 'a.less', error: `a.less:4: ${blocked}` },
       { file: 'b.less', error: `c.less:1: ${blocked}` },
+      { file: 'c.less', error: `c.less:1: ${blocked}` },
     ]);
     expect(existsSync(marker)).toBe(false);
   });

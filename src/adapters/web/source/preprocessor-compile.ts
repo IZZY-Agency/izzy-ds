@@ -29,6 +29,7 @@ import { blankFrontmatter } from './suppressions.js';
 export interface Place {
   file: string;
   line: number;
+  column?: number; // the mapped column, when the finding sits in a run file
   from?: string;
 }
 
@@ -465,17 +466,28 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   // Where a compiled finding goes. A run file is itself; a generated file is exempt; anything else (node_modules, a
   // repo file outside the run) goes to the import line that brought it in, matched exactly: first the import that
   // names the file, else one that names its package, among the entry and the run files it loaded.
-  const placeOf = (sheet: Sheet, loaded: readonly string[], at: { file: string; line: number } | null): Place | null => {
+  const placeOf = (sheet: Sheet, loaded: readonly string[], outsideRun: readonly Sheet[], at: { file: string; line: number; column?: number } | null): Place | null => {
     const entryLine = sheet.imports[0]?.line ?? sheet.block?.tagLine ?? 1;
     if (at === null) return { file: sheet.file, line: entryLine, from: 'an unmapped part of the output' };
     const rel = shown(p.root, at.file);
-    if (inRun.has(rel)) return { file: rel, line: at.line };
+    if (inRun.has(rel)) return { file: rel, line: at.line, ...(at.column !== undefined ? { column: at.column } : {}) };
     if (!path.isAbsolute(rel) && generated(rel)) return null;
     const pkg = path.isAbsolute(rel) ? null : packageOfFile(rel);
     const from = pkg ?? rel;
+    // The loaded files outside the run that lead to it, through their own imports: a run file's import of any of them
+    // is the one that brought it in.
+    const reaching = new Set([rel]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const s of outsideRun) {
+        if (reaching.has(s.file) || !s.imports.some((i) => candidates(s, i.target, opts.loadPaths).some((c) => reaching.has(c)))) continue;
+        reaching.add(s.file);
+        grew = true;
+      }
+    }
     const closure = [sheet, ...sheets.filter((s) => s !== sheet && loaded.includes(s.abs))];
     for (const s of closure) {
-      const hit = s.imports.find((i) => candidates(s, i.target, opts.loadPaths).includes(rel));
+      const hit = s.imports.find((i) => candidates(s, i.target, opts.loadPaths).some((c) => reaching.has(c)));
       if (hit) return { file: s.file, line: hit.line, from };
     }
     if (pkg !== null) {
@@ -488,13 +500,27 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   };
 
   // The compiled entry: mapping through the source map, then the line map.
-  const entryOf = (sheet: Sheet, css: string, map: object | string | undefined, loaded: readonly string[]): CompiledEntry => {
+  const entryOf = async (sheet: Sheet, css: string, map: object | string | undefined, loaded: readonly string[]): Promise<CompiledEntry> => {
     const lineMap = lineMapOf(sheet);
     const input = map === undefined ? null : new Input(css, { from: `${sheet.abs}.css`, map: { prev: map } });
     const origin = (line: number, column: number) => {
       const at = input?.origin(line, column);
-      return at === undefined || at === false || at.file === undefined ? null : lineMap(at.file, at.line);
+      if (at === undefined || at === false || at.file === undefined) return null;
+      const mapped = lineMap(at.file, at.line);
+      return { ...mapped, column: at.column };
     };
+    // The stylesheets it loaded from outside the run (in the repo, or the repo's node_modules), read for their imports.
+    const outsideRun: Sheet[] = [];
+    for (const file of loaded) {
+      const rel = shown(p.root, file);
+      const lang = extOf(rel) === '.less' ? 'less' : extOf(rel) === '.scss' ? 'scss' : null;
+      if (lang === null || inRun.has(rel) || path.isAbsolute(rel) || !allowed(file)) continue;
+      try {
+        outsideRun.push(await readSheet(p, rel, lang, await readFile(file, 'utf8'), 0));
+      } catch {
+        // unreadable: attribution falls back
+      }
+    }
     const covered = new Map<string, Set<number>>();
     input?.map.consumer().eachMapping((m) => {
       const at = origin(m.generatedLine, m.generatedColumn + 1);
@@ -508,7 +534,7 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       entry: sheet.file,
       label,
       css,
-      place: (line, column) => placeOf(sheet, loaded, origin(line, column)),
+      place: (line, column) => placeOf(sheet, loaded, outsideRun, origin(line, column)),
       covers: (file, from, to) => [...(covered.get(file) ?? [])].some((l) => l >= from && l <= to),
     };
   };
@@ -536,10 +562,23 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       continue;
     }
     const note = (s: Sheet) => (s.block ? ` (<style lang="${s.lang}"> at line ${s.block.tagLine})` : '');
+    // Entries come from what was loaded: first every sheet no import names, then every other non-partial file sheet no
+    // compiled entry actually loaded (a plain-CSS `@import`, a media query, `url()`, a `.css` file or a shadowed load
+    // path names a sheet without loading it).
+    const passes = async (compileOne: (sheet: Sheet) => Promise<readonly string[] | null>): Promise<Sheet[]> => {
+      const first = own.filter(isEntry);
+      const loadedAll = new Set<string>();
+      for (const sheet of first) for (const f of (await compileOne(sheet)) ?? []) loadedAll.add(f);
+      const second = own.filter(
+        (s) => !first.includes(s) && s.block === undefined && !(s.lang === 'scss' && path.posix.basename(s.file).startsWith('_')) && !loadedAll.has(s.abs),
+      );
+      for (const sheet of second) await compileOne(sheet);
+      return [...first, ...second];
+    };
     if (need.language === 'scss') {
       const mod = await importFromProject<SassModule & { default?: SassModule }>(p.dir, chosen.name);
       const sass = typeof mod.compileStringAsync === 'function' ? mod : mod.default!;
-      for (const sheet of own.filter(isEntry)) {
+      await passes(async (sheet) => {
         try {
           const importer = confinedSassImporter(p, [path.dirname(sheet.abs), ...paths], allowed);
           const out = await sass.compileStringAsync(pre.text + sheet.text, {
@@ -556,20 +595,21 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
           const outside = loaded.find((f) => !allowed(f)); // defence in depth: the importer refuses these first
           if (outside !== undefined) {
             failed.push({ file: sheet.file, error: `${sheet.file}: ${refused(p.root, outside)}${note(sheet)}` });
-            continue; // its CSS holds that file: never linted, never shown
+            return null; // its CSS holds that file: never linted, never shown
           }
-          compiled.push(entryOf(sheet, out.css, out.sourceMap, loaded));
+          compiled.push(await entryOf(sheet, out.css, out.sourceMap, loaded));
+          return [sheet.abs, ...loaded];
         } catch (err) {
           // Defence in depth: an error that came through an outside file says so, and nothing it printed.
           const error = outsideTrace(err, allowed) ? `${sheet.file}: compile error in an import outside the repo` : sassError(p.root, sheet.file, err, lineMapOf(sheet));
           failed.push({ file: sheet.file, error: error + note(sheet) });
+          return null;
         }
-      }
+      });
     } else {
       const mod = await importFromProject<{ default?: LessModule } & Partial<LessModule>>(p.dir, chosen.name);
       const compiler = (typeof mod.render === 'function' ? mod : mod.default) as LessModule;
-      const entries = own.filter(isEntry);
-      for (const sheet of entries) {
+      const entries = await passes(async (sheet) => {
         try {
           const out = await compiler.render(pre.text + sheet.text, {
             filename: sheet.abs,
@@ -577,11 +617,14 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
             sourceMap: { outputSourceFiles: false },
             plugins: [lessGuard(compiler, p.root, allowed)],
           });
-          compiled.push(entryOf(sheet, out.css, out.map, (out.imports ?? []).map((f) => path.resolve(path.dirname(sheet.abs), f))));
+          const loaded = (out.imports ?? []).map((f) => path.resolve(path.dirname(sheet.abs), f));
+          compiled.push(await entryOf(sheet, out.css, out.map, loaded));
+          return [sheet.abs, ...loaded];
         } catch (err) {
           failed.push({ file: sheet.file, error: lessError(p.root, sheet.file, err, lineMapOf(sheet)) + note(sheet) });
+          return null;
         }
-      }
+      });
       // A Less each() body is checked only in compiled CSS: one no compiled entry covers can't pass silently.
       const lessCompiled = compiled.filter((c) => entries.some((s) => s.file === c.entry));
       const broken = new Set(failed.map((f) => f.file));
