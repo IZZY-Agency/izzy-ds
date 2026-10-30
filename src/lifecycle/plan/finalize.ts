@@ -92,6 +92,36 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   return { ...plan, digest: planDigest(plan) };
 }
 
+/** What applying `plan` needs from the developer (Tasks 14 and 16 act on it through their ConfirmDeps seam). */
+export type Confirmation =
+  | { kind: 'none' }
+  // on a terminal: show the re-rendered diff of `paths`' steps, then confirm(prompt) must return `answer`
+  | { kind: 'ask'; paths: string[]; prompt: string; answer: 'update' | 'remove' }
+  | { kind: 'refuse'; exitCode: 2; message: string };
+
+/**
+ * Whether applying `plan` needs confirmation. Every `remove` plan does (Task 2's accepted residual); an `update` plan
+ * does when a step is marked `needs-confirmation` (a protected kit block holding text the kit can't regenerate). `yes`
+ * (`--yes`) skips the prompt, on a terminal too; with neither a terminal nor `yes` it refuses with exit 2.
+ */
+export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolean }): Confirmation {
+  const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
+  let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
+  let refusal = '';
+  if (plan.command === 'remove') {
+    ask = { kind: 'ask', paths: paths(plan.steps), prompt: 'Type remove to apply this plan: ', answer: 'remove' };
+    refusal = 'a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading the plan diff';
+  } else if (plan.command === 'update') {
+    const marked = plan.steps.filter((st) => st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation');
+    if (marked.length > 0) {
+      ask = { kind: 'ask', paths: paths(marked), prompt: 'Type update to apply this plan: ', answer: 'update' };
+      refusal = `izzy-ds update would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes`;
+    }
+  }
+  if (ask === null || opts.yes) return { kind: 'none' };
+  return opts.isTTY ? ask : { kind: 'refuse', exitCode: 2, message: refusal };
+}
+
 async function buildPlan(
   root: string,
   draft: PlanDraft,
@@ -242,6 +272,7 @@ async function buildPlan(
       }
 
       case 'managed-block': {
+        let needsConfirmation = false;
         if (!virtual.has(step.path) && (await onDisk(step.path))?.utf8 === false) {
           conflict(step.path, 'is not valid UTF-8 text; not changed');
           break;
@@ -263,6 +294,12 @@ async function buildPlan(
               conflict(step.path, 'edited by hand');
               break;
             }
+          } else if (found && command === 'update' && step.block !== '' && PROTECTED_KIT_BLOCKS.some((b) => b.path === step.path && b.marker === step.marker)) {
+            // Replacing a protected kit block (round 7): silently only while it holds the kit's own text as the planner
+            // regenerates it (draft.kitBlocks: the installed version's, or the current one), never by the manifest's
+            // digest. Anything else is replaced only after the developer confirms (planConfirmation).
+            const expected = draft.kitBlocks !== undefined && Object.hasOwn(draft.kitBlocks, key) ? draft.kitBlocks[key] : undefined;
+            if (expected === undefined || asFound(expected) !== found.content) needsConfirmation = true;
           } else {
             const recorded = knownBlock(key);
             if (found && recorded !== undefined && !blocksWritten.has(key) && blockDigest(found.content) !== recorded) {
@@ -278,7 +315,7 @@ async function buildPlan(
           break;
         }
         if (next === text) break;
-        keep();
+        kept.push(needsConfirmation ? { ...step, confirm: 'needs-confirmation' } : step);
         virtual.set(step.path, next);
         blocksWritten.add(key);
         break;

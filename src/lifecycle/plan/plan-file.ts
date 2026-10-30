@@ -51,6 +51,7 @@ const step = z.discriminatedUnion('kind', [
       marker: z.string().regex(MARKER_PATTERN, { message: `must match ${MARKER_PATTERN.source}` }),
       block: z.string(),
       reverse: reversal.optional(),
+      confirm: z.literal('needs-confirmation').optional(),
     })
     .superRefine((st, ctx) => {
       const problem = blockTextProblem(st.block, st.path);
