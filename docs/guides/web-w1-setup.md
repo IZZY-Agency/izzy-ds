@@ -10,7 +10,7 @@ W1 is the first web milestone. It gives you:
 
 W1 has no working `init` command and no rendered checks. `izzy-ds init` only points to this guide. You write the setup files yourself, and you run the check with an explicit list of stages.
 
-The run behind this guide used macOS, Node 22.23.4, npm 10.9.9, Next.js 16.4.3 (from `create-next-app`), Tailwind CSS 4.3.3, ESLint 9.39.5 and Storybook 10.6.5.
+The run behind this guide used macOS, Node 22.23.4, npm 10.9.9, git 2.56.0, Next.js 16.4.3 (from `create-next-app`), Tailwind CSS 4.3.3, ESLint 9.39.5 and Storybook 10.6.5.
 
 ## Contents
 
@@ -33,7 +33,7 @@ The run behind this guide used macOS, Node 22.23.4, npm 10.9.9, Next.js 16.4.3 (
 ## Prerequisites
 
 - **Node 22.20 or later.** izzy-ds's `package.json` sets `"engines": { "node": ">=22.20" }`.
-- **git 2.36.0 or later.** The project must be a git work tree. `izzy-ds check --base` and `--changed` read git. Each run also uses git to make sure no tool it loads is committed under `node_modules` (see [Committed `node_modules`](#committed-node_modules)). With an older git, that listing stops with `izzy-ds needs git ≥ 2.36.0 to list submodule files (found <version>)`. Outside a git work tree the plain check still runs, but that safety check is skipped.
+- **git 2.36.0 or later.** The project must be a git work tree. `izzy-ds check --base` and `--changed` read git. Each run also uses git to make sure no tool it loads is committed under `node_modules` (see [Committed `node_modules`](#committed-node_modules)). With an older git, that listing stops with an error that names the version izzy-ds needs. Outside a git work tree the plain check still runs, but that safety check is skipped.
 - **A web project with its own `package.json`**, at the root of the repository or in a subfolder. This guide's example is at the root. See [Rules for a W1 setup](#rules-for-a-w1-setup) for a project in a subfolder.
 
 The example project in this guide is a new Next.js app:
@@ -558,7 +558,7 @@ body {
 }
 ```
 
-`dist/css/tailwind.css` clears every Tailwind theme scale whose utilities set a constrained property: colours, fonts, text sizes, spacing, font weights, letter spacing, line heights, radii, shadows, easings, animations and the default transition. Only token names are left there. A class from a cleared scale (`p-4`, `bg-zinc-50`, `text-3xl`, `font-semibold`) compiles to nothing. The breakpoint and container scales are kept, so `md:` and `@md:` variants still work; the classes they drive, such as `max-w-3xl` and `container`, are judged instead (see [Tailwind classes](#tailwind-classes)).
+`dist/css/tailwind.css` clears every Tailwind theme scale whose utilities set a constrained property: colours, fonts, text sizes, spacing, font weights, letter spacing, line heights, radii, shadows, easings, animations and the default transition. Only token names are left there. A class from a cleared scale (`p-4`, `bg-zinc-50`, `text-3xl`, `font-semibold`) compiles to nothing, and the check reports it with the token classes to use instead (see [Tailwind classes](#tailwind-classes)). The breakpoint and container scales are kept, so `md:` and `@md:` variants still work; the classes they drive, such as `max-w-3xl` and `container`, are judged instead (see [Tailwind classes](#tailwind-classes)).
 
 `src/app/layout.tsx` imports `globals.css`. The brand and appearance attributes, when you set them, go on `<html>`:
 
@@ -740,7 +740,7 @@ export default function Home() {
 }
 ```
 
-The starter's own `page.tsx` and `globals.css` are full of raw values. The first check of the untouched starter, with Storybook's samples still in place, reports them with the `.mdx` error and exits 2. Replace them as above.
+The starter's own `page.tsx` and `globals.css` are full of raw values. On the first check of the untouched starter (after `izzy-ds build`, with Storybook's samples still in place), izzy-ds reported 286 findings and one error, the `.mdx` file, and exited 2. Replace them as above.
 
 `next build` then succeeds. Its CSS holds the `--fx-…` custom properties for every brand and appearance block, and the module classes use them:
 
@@ -797,11 +797,25 @@ Tailwind class "<class>" (column <c>) compiles to "<property>: <value>": <what i
 ```
 
 - **Where classes are found:** `className` and `class` attributes, class directives, `@apply`, and the class helpers `clsx`, `cn`, `classnames`/`classNames`, `cva`, `tv`, `twMerge`, `twJoin`, `cx` and `tw`. Add your own helpers by name in `platforms.web.options.classHelpers` (for example `["sx"]`); they are read like `clsx`.
+- **Tailwind's default scale is reported.** A class such as `p-4` or `font-semibold` builds nothing once the kit's theme is imported, so the check fails it with `web/tailwind-off-scale` and lists up to five token classes for the same property, nearest value first: `"<class>" is Tailwind's default scale, not a design token; use <token classes> (at column <c>)`. When no token serves that property, it says which token to add.
 - **Classes that carry their own value fail:** `rounded-full`, `border`, `p-px`, `duration-150`, `max-w-3xl` and `container`, for example. Use token classes (`rounded-control`, `p-inline-md`) instead.
 - **Transitions need motion tokens.** `transition` falls back to Tailwind's default easing and duration, which are raw. Declare `motion.easing.standard` in your tokens (izzy-ds maps it to Tailwind's default easing), or give the element `ease-<token>` and `duration-(--fx-motion-duration-<name>)` beside `transition-[<property>]`. The example token set has no easing token, so `transition` fails there.
 - **Opacity modifiers need alpha tokens.** `bg-action-primary/50` mixes the colour in the browser (`color-mix()`), which is a raw colour. Declare the translucent colour as its own token and use that class. This is the current ruling and may change.
 - **More than one stylesheet imports `tailwindcss`?** Name the one your app loads in `platforms.web.options.tailwindEntry`. Until then, the Tailwind check doesn't run (`NOT-RUN web:source:tailwind`), and says so.
 - **Not checked:** a class string kept in a plain constant and passed to `className` later, or built at run time.
+
+Classes added to the example's `Card.tsx` (one at a time), and to a `cn()` call in another file, gave:
+
+```text
+FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "p-4" is Tailwind's default scale, not a design token; use p-inline-md (at column 78)
+FAIL     web/tailwind-off-scale  src/components/Card.tsx:6  "font-semibold" is Tailwind's default scale, not a design token; no token utility of the registry fits font-*: add a font-weight token, or use an arbitrary value with a registry variable (at column 90)
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "rounded-full" (column 90) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" in "border-radius"; use a design token: var(--fx-<token>) from the registry.
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "max-w-3xl" (column 90) compiles to "max-width: var(--container-3xl)": "var(--container-3xl)" in "max-width" is not a registry token or an alias of one.
+FAIL     web/tailwind-utility-value  src/components/Card.tsx:6  Tailwind class "transition" (column 90) compiles to "transition-timing-function: var(--tw-ease, ease)": Raw fallback "ease" in "transition-timing-function"; a var() fallback must be a token too.; Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--fx-motion-duration-<name>) beside transition-[<property>]
+FAIL     web/tailwind-utility-value  src/components/Pill.tsx:2  Tailwind class "rounded-full" (column 63) compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" in "border-radius"; use a design token: var(--fx-<token>) from the registry.
+```
+
+Each one exits 1. `container` gives one finding per breakpoint (`max-width: 40rem` … `96rem`).
 
 ### What a finding looks like
 
@@ -978,7 +992,9 @@ These rules came out of the W1 build and the first real run.
 
 **2. An app in a subfolder: set `packageDir`, and never copy DESIGN.md by hand.** impeccable looks for `DESIGN.md` from each file's folder up to the nearest folder with a `package.json` or `.git`. `izzy-ds build` writes `DESIGN.md` at the repository root, which impeccable can't reach from an app in `app/` with its own `package.json`. So when `packageDir` isn't `"."`, the build also writes a mirror into the app: `<packageDir>/DESIGN.md` and `<packageDir>/.impeccable/design.json`. Commit them with the other generated files; the freshness check covers them.
 
-Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. One that differs from the generated file fails `web/design-md-copy`: `<path> isn't generated by izzy-ds and differs from DESIGN.md; delete it`.
+Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. One that differs from the generated file fails `web/design-md-copy`: `docs/DESIGN.md isn't generated by izzy-ds and differs from DESIGN.md; delete it`. A hand edit to the mirror itself fails as `core/stale-output`. A `DESIGN.md` that isn't an izzy-ds file (an architecture note in `docs/`, with no izzy-ds frontmatter) is left alone.
+
+In a copy of the example app moved to `app/`, with `"packageDir": "app"`, `"source": ["app/src/**/*"]` and the CSS imports pointed one folder further up, `izzy-ds build` wrote 10 files, the mirror included, and the check exited 0.
 
 **3. Keep JSX inside `packageDir`.** ESLint runs from the project in `packageDir`. A `.tsx` file outside it is an error until you take it out of `source`. With `"packageDir": "app"` and `shared/**/*` in `source`:
 
@@ -1005,7 +1021,7 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 - **No `init`, `scan` or `doctor`.** `izzy-ds init` and `izzy-ds scan` print that they aren't built yet, with a link to this guide, and exit 2. A missing config says the same.
 - **CSS-in-JS isn't checked** (spec §7.1a): styled-components, Emotion, Stitches, Linaria, goober, styled-jsx, vanilla-extract and Panda CSS. The example app uses none, and this guide doesn't cover one. If you add one, its styles are not checked, and W1 doesn't warn you.
 - **Unsupported files are errors**, not skips: `.mdx` markup, and `.sass`, `.styl` and `.sss` stylesheets. Keep them out of `source`.
-- **Tailwind.** `izzy-ds check` compiles each class with your own Tailwind and fails raw values, so utilities that carry their own value (`rounded-full`, `border`, `p-px`, `duration-150`, `transition`, `max-w-3xl`, `container`) fail too. A class string outside a class attribute, class directive or class helper (`clsx`, `cn`, `cva`, `tv`, …, or one you list in `platforms.web.options.classHelpers`), such as a constant passed to `className` later, isn't checked.
+- **Tailwind.** Tailwind's default-scale classes (`p-4`, `font-semibold`) fail as `web/tailwind-off-scale`, with the token classes to use. `izzy-ds check` compiles each class with your own Tailwind and fails raw values, so utilities that carry their own value (`rounded-full`, `border`, `p-px`, `duration-150`, `transition`, `max-w-3xl`, `container`) fail too. A class string outside a class attribute, class directive or class helper (`clsx`, `cn`, `cva`, `tv`, …, or one you list in `platforms.web.options.classHelpers`), such as a constant passed to `className` later, isn't checked.
 - **Opacity modifiers** (`bg-action-primary/50`) fail until you declare an alpha token. This is the current ruling and may change.
 - **The required standard tokens** (spec §5.2) aren't enforced in W1.
 - **Gaps** are refused at `strict`. At `baseline`, a gap for `web:rendered` lets a plain `izzy-ds check` exit 0.
@@ -1013,11 +1029,13 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 
 ## Committed `node_modules`
 
-izzy-ds runs only installed tools. While a tool runs, code inside the git work tree may load only from a `node_modules` folder that git doesn't track. A `node_modules` folder committed anywhere in the work tree (or in a submodule) is refused, and the refusal names the command that fixes it:
+izzy-ds runs only installed tools. While a tool runs, code inside the git work tree may load only from a `node_modules` folder that git doesn't track. A `node_modules` folder committed anywhere in the work tree (or in a submodule) is refused, and the refusal names the command that fixes it. With `stylelint-declaration-strict-value` committed by `git add -f`, the check exited 2 with:
 
 ```text
-<package> committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove <files> from the index (git rm -r --cached ':(top)node_modules') and reinstall
+ERROR    web:compat  package.json read refused: <path>/node_modules/stylelint-declaration-strict-value/package.json stylelint-declaration-strict-value has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index (git rm -r --cached ':(top)node_modules') and reinstall
 ```
+
+After that `git rm -r --cached ':(top)node_modules'` and a commit, the check exited 0 again.
 
 ## What W2 adds
 
