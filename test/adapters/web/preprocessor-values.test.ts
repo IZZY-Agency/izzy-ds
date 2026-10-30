@@ -43,6 +43,12 @@ describe('preprocessor math', () => {
     expect(checkUse('padding', 'round(var(--fx-space-inline-md) * 2)', scope())).toEqual([]);
   });
 
+  it('judges a variable used as a math operand in that math context', () => {
+    expect(checkUse('width', 'percentage(math.div(1, $grid-columns))', scope({ '$grid-columns': ['12 !default'] }))).toEqual([]);
+    expect(checkUse('padding', 'calc(var(--fx-space-inline-md) * $factor)', scope({ $factor: ['2'] }))).toEqual([]);
+    expect(checkUse('width', 'percentage(math.div(1, $n))', scope({ $n: ['13px'] })).map((v) => v.kind)).toEqual(['raw-variable']);
+  });
+
   it('still flags a raw length inside them', () => {
     expect(checkUse('padding', 'math.div(13px, 2)', scope()).map((v) => [v.kind, v.text])).toEqual([['raw-value', '13px']]);
   });

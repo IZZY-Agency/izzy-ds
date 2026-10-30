@@ -117,11 +117,13 @@ interface Found {
 interface VarRef {
   name: string;
   inFallback: boolean;
+  inMath: boolean; // an operand of a math function: its definitions are judged as one
 }
 interface PreprocessorRef {
   name: string; // the bare name definitions are keyed by: `$x`, `@x` (`@@x` is Less's dynamic lookup)
   written: string; // as written, with a module namespace (`bootstrap.$spacer`)
   inFallback: boolean;
+  inMath: boolean; // an operand of a math function: its definitions are judged as one (`math.div(1, $columns)`)
 }
 
 // SCSS `$x` / `module.$x` and Less `@x` / `@@x`, alone in a value word (with a sign), or several in one (`$a+$b`).
@@ -163,7 +165,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
   for (const node of nodes) {
     if (node.type === 'word') {
       const refs = preprocessorRefs(node.value);
-      if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback });
+      if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback, inMath: ctx.inMath });
       else atoms.push({ atom: classifyWord(node.value), text: node.value, ...ctx });
     } else if (node.type === 'string') {
       atoms.push({ atom: { type: 'string', text: valueParser.stringify(node) }, text: valueParser.stringify(node), ...ctx });
@@ -173,7 +175,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       if (name === 'var') {
         const first = node.nodes.find((n) => n.type === 'word');
         const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
-        if (first) vars.push({ name: first.value, inFallback: ctx.inFallback });
+        if (first) vars.push({ name: first.value, inFallback: ctx.inFallback, inMath: ctx.inMath });
         if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
         atoms.push({ atom: { type: 'color', text }, text, ...ctx });
@@ -210,11 +212,12 @@ function unwrapInterpolation(value: string): string {
   return text;
 }
 
-function parse(value: string): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
+// `inMath`: the value stands where a math function's operand does, so its unitless numbers are factors.
+function parse(value: string, inMath = false): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
   const atoms: Found[] = [];
   const vars: VarRef[] = [];
   const pvars: PreprocessorRef[] = [];
-  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath: false, inFallback: false, calls: [] }, atoms, vars, pvars);
+  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath, inFallback: false, calls: [] }, atoms, vars, pvars);
   return { atoms, vars, pvars };
 }
 
@@ -267,25 +270,25 @@ const rawMessage = (property: string, text: string) =>
   (/^(-(webkit|moz|ms|o)-)?font$/i.test(property.trim()) ? ' For the font shorthand, use a typography token.' : '');
 
 /** Whether `name` resolves to a registry token, directly or through this file's own custom properties. */
-function varKnown(name: string, property: string, scope: ValueScope, seen: Set<string>): boolean {
+function varKnown(name: string, property: string, scope: ValueScope, seen: Set<string>, inMath = false): boolean {
   if (scope.index.has(name)) return true;
   const local = scope.locals.get(name);
   if (local === undefined || seen.has(name)) return false;
   seen.add(name);
   const values = typeof local === 'string' ? [local] : local;
-  const ok = values.some((v) => collect(property, v, scope, new Set(seen)).length === 0);
+  const ok = values.some((v) => collect(property, v, scope, new Set(seen), inMath).length === 0);
   seen.delete(name);
   return ok;
 }
 
-function collect(property: string, value: string, scope: ValueScope, seen: Set<string>): Violation[] {
+function collect(property: string, value: string, scope: ValueScope, seen: Set<string>, inMath = false): Violation[] {
   const groups = groupsOf(propertyStem(property) ?? '');
   if (groups.length === 0) return [];
   const out: Violation[] = [];
-  const { atoms, vars, pvars } = parse(value);
+  const { atoms, vars, pvars } = parse(value, inMath);
 
   for (const v of vars) {
-    if (!varKnown(v.name, property, scope, seen)) {
+    if (!varKnown(v.name, property, scope, seen, v.inMath)) {
       out.push(violation('unknown-var', `var(${v.name})`, `"var(${v.name})" in "${property}" is not a registry token or an alias of one.`));
     }
   }
@@ -301,7 +304,7 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
     // A definition that refers to the variable itself (`$c: map.merge($c, …)`, `$g: $g !default`) adds only its other
     // parts: the self-reference is the earlier definitions, judged on their own.
     if (seen.has(v.name)) continue;
-    const clean = defs.every((d) => collect(property, variableValue(d), scope, new Set([...seen, v.name])).length === 0);
+    const clean = defs.every((d) => collect(property, variableValue(d), scope, new Set([...seen, v.name]), v.inMath).length === 0);
     if (!clean) {
       out.push(violation('raw-variable', v.written, `preprocessor variable ${v.written} has a definition in this repo that is not registry-clean for "${property}"; define it from the registry custom property`));
     }
