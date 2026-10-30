@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
-  binOf, importFromProject, installedVersion, requiredTools, resolveFromProject, ToolMissingError, webToolVersions,
+  binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, webToolVersions,
   type ToolNeeds,
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
@@ -71,6 +71,30 @@ describe('requiredTools', () => {
     expect((await loadCompat()).tools['playwright-image']).toMatch(
       /^mcr\.microsoft\.com\/playwright:v1\.64\.1-noble@sha256:[0-9a-f]{64}$/,
     );
+  });
+});
+
+describe('requiredCompilers', () => {
+  it("names the project's own compilers, with their supported ranges, only when the run has SCSS or Less", () => {
+    expect(requiredCompilers({ scss: false, less: false })).toEqual([]);
+    expect(requiredCompilers({ scss: true, less: true })).toEqual([
+      { language: 'scss', anyOf: [{ name: 'sass', range: '>=1.70.0 <2' }, { name: 'sass-embedded', range: '>=1.70.0 <2' }] },
+      { language: 'less', anyOf: [{ name: 'less', range: '>=4.0.0 <5' }] },
+    ]);
+  });
+
+  it('are not compat-pinned tools', async () => {
+    const { tools } = await loadCompat();
+    for (const name of ['sass', 'sass-embedded', 'less']) expect(Object.hasOwn(tools, name)).toBe(false);
+  });
+
+  it('judge a version against the range', () => {
+    expect(compilerVersionIssue('sass', '1.106.1')).toBeNull();
+    expect(compilerVersionIssue('sass', '1.70.0')).toBeNull();
+    expect(compilerVersionIssue('sass', '1.69.5')).toBe("sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2");
+    expect(compilerVersionIssue('sass-embedded', '2.0.0')).toBe("sass-embedded 2.0.0 is outside izzy-ds's supported range >=1.70.0 <2");
+    expect(compilerVersionIssue('less', '4.9.1')).toBeNull();
+    expect(compilerVersionIssue('less', '5.0.0-beta.1')).toBe("less 5.0.0-beta.1 is outside izzy-ds's supported range >=4.0.0 <5");
   });
 });
 

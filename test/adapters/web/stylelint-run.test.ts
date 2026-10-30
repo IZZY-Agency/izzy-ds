@@ -439,6 +439,53 @@ describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
     expect(run.findings.filter((f) => f.file === 'bad.scss' || f.file === 'bad.less')).toEqual([]);
   });
 
+  it('compiles <style lang="scss"> and <style lang="less"> blocks in markup, reported at the markup line', async () => {
+    // Test inputs
+    const vue = ['<template><p>test input</p></template>', '<style lang="scss">', '@each $k, $v in (sm: 4px) {', '  .p-#{$k} {', '    padding: $v;', '  }', '}', '</style>', ''].join('\n');
+    // (A one-value list would hit a Less 4.9.1 source-map crash in each(); two values compile.)
+    const svelte = ['<p>test input</p>', '<style lang="less">', '@list: 13px, 14px;', '.a {', '  each(@list, {', '    margin-block: @value;', '  });', '}', '</style>', ''].join('\n');
+    const run = await runOn({ 'C.vue': vue, 'L.svelte': svelte }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([]);
+    expect(compiled(run)).toEqual([
+      ['C.vue', 5, 'web/registry-only', 'padding: 4px', '(in the compiled CSS of C.vue <style lang="scss"> at line 2)'],
+      ['L.svelte', 6, 'web/registry-only', 'margin-block: 13px', '(in the compiled CSS of L.svelte <style lang="less"> at line 2)'],
+      ['L.svelte', 6, 'web/registry-only', 'margin-block: 14px', '(in the compiled CSS of L.svelte <style lang="less"> at line 2)'],
+    ]);
+  });
+
+  it('puts a markup file whose style block does not compile in failed, naming the block line', async () => {
+    // Test input
+    const vue = ['<template><p>test input</p></template>', '<style lang="scss">', "@use 'nope';", '</style>', ''].join('\n');
+    const run = await runOn({ 'B.vue': vue }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([{ file: 'B.vue', error: 'B.vue:3: Can\'t find stylesheet to import. (<style lang="scss"> at line 2)' }]);
+  });
+
+  it('puts the files of a compiler outside its supported range in failed', async () => {
+    // The project's packages: the linters link to the kit's; sass and less are test-input manifests at old versions.
+    const tools = (dir: string) => {
+      mkdirSync(path.join(dir, 'node_modules'));
+      for (const pkg of ['stylelint', 'stylelint-declaration-strict-value', 'postcss-scss', 'postcss-less', 'postcss-html']) {
+        symlinkSync(path.join(packageRoot(), 'node_modules', pkg), path.join(dir, 'node_modules', pkg), 'dir');
+      }
+      for (const [name, version] of [['sass', '1.69.5'], ['less', '3.13.1']]) {
+        mkdirSync(path.join(dir, 'node_modules', name));
+        writeFileSync(path.join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name, version, main: 'index.js' }));
+        writeFileSync(path.join(dir, 'node_modules', name, 'index.js'), '');
+      }
+      return dir;
+    };
+    // Test inputs
+    const run = await runOn(
+      { 'a.scss': '.a { margin: 0; }\n', 'b.less': '.b { margin: 0; }\n', 'V.vue': '<style lang="scss">\n.v { margin: 0; }\n</style>\n' },
+      { variables: 'run', compile: true, tools },
+    );
+    expect(run.failed).toEqual([
+      { file: 'V.vue', error: "sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2" },
+      { file: 'a.scss', error: "sass 1.69.5 is outside izzy-ds's supported range >=1.70.0 <2" },
+      { file: 'b.less', error: "less 3.13.1 is outside izzy-ds's supported range >=4.0.0 <5" },
+    ]);
+  });
+
   it('puts every .scss and .less file in failed when its compiler is not installed', async () => {
     // The project's packages, without sass or less: the linters and syntaxes link to the kit's.
     const tools = (dir: string) => {
@@ -450,10 +497,14 @@ describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
     };
     // Test inputs
     const run = await runOn(
-      { 'a.scss': '.a { margin: 0; }\n', '_p.scss': '$x: 0;\n', 'b.less': '.b { margin: 0; }\n', 'c.css': '.c { margin: 0; }\n' },
+      {
+        'a.scss': '.a { margin: 0; }\n', '_p.scss': '$x: 0;\n', 'b.less': '.b { margin: 0; }\n', 'c.css': '.c { margin: 0; }\n',
+        'S.vue': '<style lang="scss">\n.s { margin: 0; }\n</style>\n', 'P.vue': '<style>\n.p { margin: 0; }\n</style>\n',
+      },
       { variables: 'run', compile: true, tools },
     );
     expect(run.failed).toEqual([
+      { file: 'S.vue', error: "sass isn't installed; the compiled check can't run" },
       { file: '_p.scss', error: "sass isn't installed; the compiled check can't run" },
       { file: 'a.scss', error: "sass isn't installed; the compiled check can't run" },
       { file: 'b.less', error: "less isn't installed; the compiled check can't run" },

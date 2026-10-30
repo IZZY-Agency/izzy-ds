@@ -181,7 +181,7 @@ const commentAt = (starts: readonly number[], index: number, length: number, bod
 });
 
 // Astro frontmatter is code, not markup: blanked, keeping offsets and line breaks.
-const blankFrontmatter = (text: string) => text.replace(/^(\s*---\r?\n[\s\S]*?\r?\n---)/, (block) => block.replace(/[^\n]/g, ' '));
+export const blankFrontmatter = (text: string) => text.replace(/^(\s*---\r?\n[\s\S]*?\r?\n---)/, (block) => block.replace(/[^\n]/g, ' '));
 
 /**
  * The HTML comments of a markup file, read for postcss-html's directives only (stylelint never sees them). They are

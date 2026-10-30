@@ -1,6 +1,5 @@
 // The stylelint runner (Plan 4 Task 4): the project's stylelint with the kit config, its own disables, ignore file and
 // postcss-html markers off. Suppression markers are reported on the findings they cover, never honoured.
-import { Parser } from 'htmlparser2';
 import path from 'node:path';
 import { parse as postcssParse } from 'postcss';
 import type { ChildNode, Document, Root } from 'postcss';
@@ -12,7 +11,7 @@ import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { loadSyntax } from './feeds.js';
-import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
+import { compileEntries, markupStyleBlocks, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
 import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
 import { compiledStylelintConfig, kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
@@ -172,38 +171,13 @@ function styleComments(parsed: Root | Document, starts: readonly number[]): Mark
   return out;
 }
 
-// postcss-html 2.0.0 (lib/html/extract-styles.js, lib/syntax/build-syntax-resolver.js): a <style>'s lang is the subtype
-// of its `type`, else its `lang`, else css, and `postcss` means css. A block in any other lang is parsed only with that
-// syntax installed, and one it has no syntax for is skipped without a word. An external block (`src`, no content) has
-// nothing inline to check.
-function styleLangs(text: string): string[] {
-  const sub = (v: string | undefined, re: RegExp) => (v === undefined ? undefined : re.exec(v)?.[1]?.toLowerCase());
-  const langs: string[] = [];
-  let open: { lang: string; external: boolean; content: string } | null = null;
-  const parser = new Parser({
-    onopentag(name, attrs) {
-      if (name !== 'style') return;
-      const lang = sub(attrs.type, /^\w+\/(?:x-)?(\w+)$/i) ?? sub(attrs.lang, /^(\w+)(?:\?.+)?$/) ?? 'css';
-      open = { lang, external: attrs.src !== undefined || attrs.href !== undefined, content: '' };
-    },
-    ontext(data) {
-      if (open !== null) open.content += data;
-    },
-    onclosetag(name) {
-      if (name !== 'style' || open === null) return;
-      if (!(open.external && open.content.trim() === '')) langs.push(open.lang);
-      open = null;
-    },
-  });
-  parser.write(text);
-  parser.end();
-  return langs;
-}
-
-function unsupportedStyles(text: string, syntaxes: Syntaxes): string[] {
+// postcss-html 2.0.0 (lib/syntax/build-syntax-resolver.js) parses a block in a lang other than css (or `postcss`) only
+// with that syntax installed, and skips one it has no syntax for without a word. An external block has nothing inline.
+function unsupportedStyles(text: string, syntaxes: Syntaxes, astro: boolean): string[] {
   const supported = (lang: string) =>
     lang === 'css' || lang === 'postcss' || (lang === 'scss' && syntaxes.scss !== null) || (lang === 'less' && syntaxes.less !== null);
-  return [...new Set(styleLangs(text).filter((l) => !supported(l)))].map((l) => `unsupported <style lang="${l}">; izzy-ds can't check it`);
+  const langs = markupStyleBlocks(text, astro).filter((b) => !b.external).map((b) => b.lang);
+  return [...new Set(langs.filter((l) => !supported(l)))].map((l) => `unsupported <style lang="${l}">; izzy-ds can't check it`);
 }
 
 /** Lints each file with the project's stylelint and the kit config; a file stylelint can't parse ends in `failed`. */
@@ -245,7 +219,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     let result: stylelint.LintResult | undefined;
     try {
       text = await readTextSafe(p.root, file);
-      const unsupported = kind === 'html' ? unsupportedStyles(text, syntaxes) : [];
+      const unsupported = kind === 'html' ? unsupportedStyles(text, syntaxes, path.posix.extname(file) === '.astro') : [];
       if (unsupported.length > 0) {
         fail(unsupported.join('\n'));
         continue;
@@ -374,7 +348,7 @@ async function lintCompiled(
   return result.warnings.map((w) => {
     const at = attribute(root, entry.entry, entryText, entry.origin(w.line, w.column));
     const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
-    const where = at.from === undefined ? `in the compiled CSS of ${entry.entry}` : `in the compiled CSS of ${entry.entry}, from ${at.from}`;
+    const where = at.from === undefined ? `in the compiled CSS of ${entry.label}` : `in the compiled CSS of ${entry.label}, from ${at.from}`;
     return { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet } satisfies Finding;
   });
 }

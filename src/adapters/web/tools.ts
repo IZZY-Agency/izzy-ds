@@ -82,6 +82,41 @@ export function requiredTools(t: ProjectTraits, needs: ToolNeeds): string[] {
   return tools;
 }
 
+// The project's own SCSS and Less compilers, which only the compiled check runs (Plan 4 Task 4). They are required only
+// when a run has SCSS or Less (files or <style> blocks), checked against a supported range, and never pinned in
+// compat.json: the project chooses its compiler version, so they stay out of requiredTools, whose every name compat
+// pins.
+export type CompilerName = 'sass' | 'sass-embedded' | 'less';
+export interface CompilerRange {
+  name: CompilerName;
+  range: string;
+}
+const RANGES: Record<CompilerName, { min: [number, number, number]; belowMajor: number; range: string }> = {
+  sass: { min: [1, 70, 0], belowMajor: 2, range: '>=1.70.0 <2' },
+  'sass-embedded': { min: [1, 70, 0], belowMajor: 2, range: '>=1.70.0 <2' },
+  less: { min: [4, 0, 0], belowMajor: 5, range: '>=4.0.0 <5' },
+};
+const range = (name: CompilerName): CompilerRange => ({ name, range: RANGES[name].range });
+
+/** The compilers a run needs, each language with the ones that serve it (any one installed will do). */
+export function requiredCompilers(needs: { scss: boolean; less: boolean }): { language: 'scss' | 'less'; anyOf: CompilerRange[] }[] {
+  const out: { language: 'scss' | 'less'; anyOf: CompilerRange[] }[] = [];
+  if (needs.scss) out.push({ language: 'scss', anyOf: [range('sass'), range('sass-embedded')] });
+  if (needs.less) out.push({ language: 'less', anyOf: [range('less')] });
+  return out;
+}
+
+/** Why an installed compiler version is unsupported, or null when it is in range. A pre-release counts as below its version. */
+export function compilerVersionIssue(name: CompilerName, version: string): string | null {
+  const { min, belowMajor, range: shown } = RANGES[name];
+  const m = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(version.trim());
+  const v = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const cmp = v === null ? -1 : v[0]! - min[0] || v[1]! - min[1] || v[2]! - min[2];
+  const below = v === null || cmp < 0 || (cmp === 0 && m![4] !== undefined);
+  const above = v !== null && v[0]! >= belowMajor;
+  return below || above ? `${name} ${version} is outside izzy-ds's supported range ${shown}` : null;
+}
+
 // The installed version (null if absent) of every required tool.
 export async function webToolVersions(
   root: string,
