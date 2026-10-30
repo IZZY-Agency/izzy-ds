@@ -167,21 +167,11 @@ function hasDotGit(root: string): boolean {
 }
 
 /**
- * The paths git tracks (committed or staged) at or under any of `paths` (relative to `root`, each taken literally), or
- * null when `root` isn't inside a git work tree. Synchronous, for the web adapter's tool resolution: a tool whose files
- * are tracked under node_modules was planted through the repository, not installed (spec §7.2). As for the cache, git
- * failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never "nothing tracked"; git
- * refusing the repo as of dubious ownership is a GitOwnershipError.
- */
-export function trackedUnderSync(root: string, paths: readonly string[]): string[] | null {
-  if (paths.length === 0) return [];
-  return lsFilesSync(root, paths.map((p) => `:(literal)${p}`));
-}
-
-/**
  * Every path git tracks under any `node_modules` directory below `root` (a `glob,icase` pathspec, so the root's own
  * node_modules and `Node_Modules` count too), relative to `root`, or null outside a git work tree: the web adapter's
- * trust-boundary hook builds its per-run set from it (spec §7.2). Errors as trackedUnderSync.
+ * trust-boundary hook builds its per-run set from it (spec §7.2). Synchronous, for the web adapter's tool resolution.
+ * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
+ * "nothing tracked"; git refusing the repo as of dubious ownership is a GitOwnershipError.
  */
 export function trackedNodeModulesSync(root: string): string[] | null {
   return lsFilesSync(root, [':(glob,icase)**/node_modules/**']);

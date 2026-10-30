@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  canHide, findingValue, hiddenBy, readEffectiveConfig, usesHtmlEngine, type RawFinding,
+  canHide, findingValue, GLOB_MAX, globTooLong, hiddenBy, readEffectiveConfig, usesHtmlEngine, type RawFinding,
 } from '../../../src/adapters/web/source/impeccable-config.js';
 import { engineBinary } from '../../../src/adapters/web/source/impeccable-run.js';
 
@@ -62,6 +62,29 @@ describe('ignore globs match in linear time, where a backtracking regex would st
     const hit = timed(() => hiddenBy(config, finding({ file: path.join(root, 'src', `${'a'.repeat(42)}b`) }), root));
     expect(hit.value?.kind).toBe('ignoreFiles');
     expect(hit.ms).toBeLessThan(50);
+  });
+
+  // the matcher's cost is the text times the pattern, so a huge glob stalls each finding it is tried against
+  it('a glob longer than 4096 code points matches nothing, and costs nothing', async () => {
+    const huge = '**/'.repeat(100000) + 'x';
+    const { root, config } = await configOf({
+      'config.json': { detector: { ignoreFiles: [huge], ignoreValues: [{ rule: 'overused-font', value: '*', files: [huge] }] } },
+    });
+    const run = timed(() => hiddenBy(config, finding({ file: path.join(root, 'src/x') }), root));
+    expect(run.value).toBeUndefined();
+    expect(run.ms).toBeLessThan(50);
+    // the cap counts code points: 4096 astral characters (8192 UTF-16 units) are within it, one more is not
+    expect(GLOB_MAX).toBe(4096);
+    expect(globTooLong('\u{1F600}'.repeat(4096))).toBe(false);
+    expect(globTooLong('\u{1F600}'.repeat(4097))).toBe(true);
+    // at the cap a glob still matches; past it, the same match is never tried
+    const at = `{a.css,${'z'.repeat(4096 - 8)}}`;
+    const past = `{a.css,${'z'.repeat(4096 - 7)}}`;
+    expect([[...at].length, [...past].length]).toEqual([4096, 4097]);
+    const both = await configOf({ 'config.json': { detector: { ignoreFiles: [at, past] } } });
+    expect(hiddenBy(both.config, finding({ file: path.join(both.root, 'a.css') }), both.root)).toMatchObject({ kind: 'ignoreFiles', glob: at });
+    const only = await configOf({ 'config.json': { detector: { ignoreFiles: [past] } } });
+    expect(hiddenBy(only.config, finding({ file: path.join(only.root, 'a.css') }), only.root)).toBeUndefined();
   });
 
   it("an ignoreValues entry's files glob, tried against every trailing run of segments", async () => {

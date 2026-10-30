@@ -290,8 +290,33 @@ function alternative(part: string): Term[] | null {
   return terms;
 }
 
-/** globToRegex as a linear-time pattern (linear-glob.ts): `**`, `*`, `?`, `{a,b}`, anchored; null when the engine skips the glob. */
+/**
+ * The longest ignore glob izzy-ds evaluates, in code points. The matcher is linear in the text but also in the pattern,
+ * so a huge glob (a hundred thousand `**` segments) costs seconds for every finding it is tried against. A longer one matches
+ * nothing here: what it hides can't be attributed, so those findings stay and fail (over-reporting only), and the
+ * runner reports the entry itself.
+ */
+export const GLOB_MAX = 4096;
+
+/** Whether a glob has more than GLOB_MAX code points (counted without building an array of them). */
+export function globTooLong(glob: string): boolean {
+  if (glob.length <= GLOB_MAX) return false; // never fewer UTF-16 units than code points
+  let points = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const unit = glob.charCodeAt(i);
+    // a low surrogate right after a high one completes that code point
+    const low = unit >= 0xdc00 && unit <= 0xdfff && i > 0 && glob.charCodeAt(i - 1) >= 0xd800 && glob.charCodeAt(i - 1) <= 0xdbff;
+    if (!low && ++points > GLOB_MAX) return true;
+  }
+  return false;
+}
+
+/**
+ * globToRegex as a linear-time pattern (linear-glob.ts): `**`, `*`, `?`, `{a,b}`, anchored; null when the engine skips
+ * the glob, and when it is longer than GLOB_MAX, which izzy-ds doesn't evaluate.
+ */
 export function compileGlob(glob: string): LinearPattern | null {
+  if (globTooLong(glob)) return null;
   const chars = [...glob];
   const terms: Term[] = [];
   for (let i = 0; i < chars.length; ) {

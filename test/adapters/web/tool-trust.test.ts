@@ -65,13 +65,13 @@ describe('a tool whose files are committed to git', () => {
 });
 
 describe('a tool the package manager installed', () => {
-  it('loads from an untracked install in a git repo, with one git call per package', async () => {
+  it('loads from an untracked install in a git repo, with one git ls-files per run', async () => {
     git('init', '-q');
     await write(path.join(dir, '.gitignore'), 'node_modules/\n');
     git('add', '.gitignore');
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
-    // the package's own check (a literal pathspec); the trust-boundary hook adds one run-wide ls-files of node_modules
-    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.some((a) => a.startsWith(':(literal)'))).length;
+    // one listing of every tracked path under node_modules serves the package check and the trust-boundary hook
+    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
     expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(dir, 'node_modules/stylelint/lib/index.mjs'));
@@ -116,4 +116,25 @@ describe('a repo git refuses to read', () => {
     expect(asked.flat().some((a) => a.includes('safe.directory'))).toBe(false);
     expect(existsSync(marker)).toBe(false);
   });
+});
+
+// On a case-insensitive disk (macOS, Windows) the index can name a package's files in another case, or another
+// Unicode normalisation, than the folder that holds them; `git ls-files -- :(literal)…` then lists nothing.
+describe('a tool whose committed index paths differ in case from its folder', () => {
+  it.each([['NODE_MODULES/stylelint/lib/index.mjs'], ['node_modules/StyleLint/lib/index.mjs']])(
+    'refuses it when the index holds %s, before any version check or load, and its payload never runs',
+    async (indexed) => {
+      git('init', '-q');
+      git('config', 'core.ignorecase', 'true');
+      await write(path.join(dir, 'node_modules/stylelint/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
+      await write(path.join(dir, 'node_modules/stylelint/lib/index.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\n`);
+      const blob = childProcess.execFileSync('git', ['hash-object', '-w', 'node_modules/stylelint/lib/index.mjs'], { cwd: dir, encoding: 'utf8' }).trim();
+      git('update-index', '--add', '--cacheinfo', `100644,${blob},${indexed}`);
+      await expect(toolPackage(dir, 'stylelint')).rejects.toThrow(committed);
+      await expect(installedVersion(dir, 'stylelint')).rejects.toThrow(/committed to git/);
+      expect(() => resolveFromProject(dir, 'stylelint')).toThrow(committed);
+      await expect(importFromProject(dir, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
 });

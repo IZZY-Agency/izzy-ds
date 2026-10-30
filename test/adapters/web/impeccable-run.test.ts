@@ -161,6 +161,20 @@ describe('config ignores in a copy of the fixture', () => {
     expect(font.suppression).toEqual({ marker: 'impeccable-config:ignoreFiles' });
   });
 
+  it('reports an ignoreFiles glob past 4096 code points as an entry it does not evaluate; what it hides stays unattributed', async () => {
+    const glob = `{a.css,${'z'.repeat(4096 - 7)}}`; // 4097 code points, matching src/a.css by its last segment
+    const found = await withConfig({ ignoreFiles: [glob] });
+    const entry = found.find((x) => x.rule === 'web/impeccable/ignore-files')!;
+    expect(entry).toMatchObject({
+      file: '.impeccable/config.json', symbol: 'detector.ignoreFiles[0]',
+      message: "impeccable ignore glob is longer than 4096 characters; izzy-ds doesn't evaluate it",
+    });
+    expect(entry.suppression).toBeUndefined();
+    const font = found.find((x) => x.rule === 'web/impeccable/overused-font')!;
+    expect(font).toMatchObject({ file: 'src/a.css', line: 1 });
+    expect(font.suppression).toEqual({ marker: 'impeccable-config:unattributed' });
+  });
+
   it('reports an ignoreRules entry naming a design-system rule as a finding in config.local.json; a wildcard hides nothing', async () => {
     // engine-v0.1.16 compares rule ids exactly after case folding (config.rs filter_detection_findings): `*` is no wildcard
     const found = await withConfig({ ignoreRules: ['design-system-radius', '*'] }, 'config.local.json');

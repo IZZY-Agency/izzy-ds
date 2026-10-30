@@ -8,7 +8,7 @@
 // one), so a tool lookup refuses it before anything reads or loads it.
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { GitError, GitOwnershipError, trackedNodeModulesSync, trackedUnderSync } from '../../check/git.js';
+import { GitError, GitOwnershipError, trackedNodeModulesSync } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -134,23 +134,29 @@ export function projectBound(dir: string): PackageBound {
   };
 }
 
-// Each package's git verdict, once per package directory and repo per run: null when nothing of it is tracked, else
-// the refusal. And each repo git refused to read, asked once per run.
-const verdicts = new Map<string, PackageReadRefused | null>();
+// Each repo git refused to read, and each repo's tracked node_modules files: one git call per repo per run.
 const refusedRepos = new Map<string, GitRefusedError>();
 const trackedSets = new Map<string, ReadonlySet<string>>();
 
 /** Forgets the git verdicts: a check run starts here (webToolVersions, the compat comparison that comes first). */
 export function resetPackageChecks(): void {
-  verdicts.clear();
   refusedRepos.clear();
   trackedSets.clear();
 }
 
 /**
- * The files git tracks under the repo's node_modules directories, repo-relative POSIX and lower-cased (so a case
- * variant on a case-insensitive disk matches too): one `git ls-files` per repo per run, for tool-guard.ts's O(1)
- * checks. Empty outside a git work tree (the documented limitation). git refusing the repo (dubious ownership) throws
+ * A repo-relative path as a case-insensitive disk compares it: NFC, then case-folded (upper- then lower-casing, so `ß`
+ * and `SS` agree). The index may name a file in another case or normalisation than the folder that holds it (macOS
+ * and Windows check it out into the same folder), so tracked paths and disk paths are compared folded.
+ */
+export function foldPath(p: string): string {
+  return p.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+}
+
+/**
+ * The files git tracks under the repo's node_modules directories (`:(glob,icase)`, so `NODE_MODULES/…` counts),
+ * repo-relative POSIX and folded (`foldPath`): one `git ls-files` per repo per run, for the package check here and
+ * tool-guard.ts's O(1) checks. Empty outside a git work tree (the documented limitation). git refusing the repo (dubious ownership) throws
  * the repo's one GitRefusedError, as a tool lookup does; any other git failure in a work tree throws GitError.
  */
 export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
@@ -168,7 +174,7 @@ export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
       refusedRepos.set(realRepo, refused);
       throw refused;
     }
-    set = new Set((listed ?? []).map((p) => p.toLowerCase()));
+    set = new Set((listed ?? []).map(foldPath));
     trackedSets.set(realRepo, set);
   }
   return set;
@@ -183,36 +189,25 @@ export function trackedNodeModuleFiles(repo: string): ReadonlySet<string> {
  * git refusing the repo itself (dubious ownership) refuses every tool of that repo with one GitRefusedError.
  */
 function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
-  const key = `${repo}\0${pkgDir}`;
-  const unreadable = refusedRepos.get(realOrNull(repo) ?? repo);
-  if (unreadable !== undefined) throw unreadable;
-  let verdict = verdicts.get(key);
-  if (verdict === undefined) {
-    verdict = null;
-    const realRepo = realOrNull(repo);
-    const parent = realOrNull(path.dirname(pkgDir));
-    const real = realOrNull(pkgDir);
-    const rel = (abs: string) => path.relative(realRepo!, abs).split(path.sep).join('/');
-    const roots = new Set<string>();
-    if (realRepo !== null && parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(rel(path.join(parent, path.basename(pkgDir))));
-    if (realRepo !== null && real !== null && inside(realRepo, real) && rel(real).split('/').includes('node_modules')) roots.add(rel(real));
-    if (realRepo !== null && roots.size > 0) {
-      try {
-        const tracked = trackedUnderSync(realRepo, [...roots]);
-        if (tracked !== null && tracked.length > 0) verdict = new PackageCommitted(manifest, name);
-      } catch (err) {
-        if (err instanceof GitOwnershipError) {
-          const refused = new GitRefusedError(err.repo);
-          refusedRepos.set(realRepo, refused);
-          throw refused;
-        }
-        if (!(err instanceof GitError)) throw err;
-        verdict = new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
-      }
-    }
-    verdicts.set(key, verdict);
+  const realRepo = realOrNull(repo);
+  if (realRepo === null) return;
+  const parent = realOrNull(path.dirname(pkgDir));
+  const real = realOrNull(pkgDir);
+  const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
+  const roots = new Set<string>();
+  if (parent !== null && inside(realRepo, path.join(parent, path.basename(pkgDir)))) roots.add(foldPath(rel(path.join(parent, path.basename(pkgDir)))));
+  if (real !== null && inside(realRepo, real) && rel(real).split('/').includes('node_modules')) roots.add(foldPath(rel(real)));
+  if (roots.size === 0) return;
+  let tracked: ReadonlySet<string>;
+  try {
+    tracked = trackedNodeModuleFiles(realRepo); // GitRefusedError, the repo's one, propagates
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    throw new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
   }
-  if (verdict !== null) throw verdict;
+  for (const file of tracked) {
+    for (const root of roots) if (file === root || file.startsWith(`${root}/`)) throw new PackageCommitted(manifest, name);
+  }
 }
 
 /**

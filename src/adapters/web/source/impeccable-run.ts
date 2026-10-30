@@ -21,7 +21,7 @@ import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js'
 import { ToolMissingError, ToolRefusedError } from '../tools.js';
 import { loadSyntax } from './feeds.js';
 import {
-  canHide, hiddenBy, ImpeccableConfigError, readEffectiveConfig, reroutes, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
+  canHide, GLOB_MAX, globTooLong, hiddenBy, ImpeccableConfigError, readEffectiveConfig, reroutes, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
   type EntryAt, type Extension,
 } from './impeccable-config.js';
 import { designLookups, type DesignLookup } from './impeccable-design.js';
@@ -127,8 +127,24 @@ export async function engineBinary(dir: string): Promise<string> {
 const reasonOf = (e: ConfigEntry): string | undefined => (e.kind === 'ignoreValues' ? e.reason : undefined);
 const located = (at: EntryAt, root: string) => ({ file: path.join(root, at.file), line: at.line ?? 0, selector: at.selector });
 
+// An entry whose glob is longer than GLOB_MAX, which izzy-ds doesn't evaluate: what it hides stays unattributed (and
+// fails), and the entry itself is reported, as a plain finding. Its snippet is the glob's start, not the whole value.
+function overLongGlob(e: ConfigEntry, root: string): ImpeccableFinding | null {
+  const globs = e.kind === 'ignoreFiles' ? [e.glob] : e.kind === 'ignoreValues' ? (e.files ?? []) : [];
+  const glob = globs.find(globTooLong);
+  if (glob === undefined) return null;
+  const message = `impeccable ignore glob is longer than ${GLOB_MAX} characters; izzy-ds doesn't evaluate it`;
+  return {
+    antipattern: e.kind === 'ignoreValues' ? e.rule : 'ignore-files', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
+    ...located(e.at, root),
+    snippet: `${[...glob.slice(0, 2 * 64)].slice(0, 64).join('')}…`,
+  };
+}
+
 // An entry that may hide a `design-system-*` finding (which no config pass can recover), as a finding in its config file.
 function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
+  const overLong = overLongGlob(e, root);
+  if (overLong !== null) return overLong;
   if (!canHide(e)) return null;
   let rule: string;
   let detail = '';

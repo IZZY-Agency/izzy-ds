@@ -101,6 +101,22 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     }
   });
 
+  it.each([
+    ['cosmiconfig', 'node_modules/CosmiConfig/index.mjs'],
+    ['caf\u00e9', 'node_modules/cafe\u0301/index.mjs'], // the folder NFC, the index path decomposed (NFD)
+  ])('refuses a committed transitive dependency %s whose index path is %s', async (name, indexed) => {
+    git('config', 'core.ignorecase', 'true');
+    git('config', 'core.precomposeunicode', 'false'); // keep the decomposed index path as given
+    await pkg('node_modules/stylelint', toolEsm(name));
+    await pkg(`node_modules/${name}`, esm(name, payloadEsm()));
+    const blob = execFileSync('git', ['hash-object', '-w', `node_modules/${name}/index.mjs`], { cwd: dir, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},${indexed}`);
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('imported by stylelint');
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('loads a normal npm install, ESM and CJS', async () => {
     await pkg('node_modules/stylelint', toolEsm('cosmiconfig'));
     await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
