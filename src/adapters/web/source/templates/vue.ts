@@ -90,13 +90,13 @@ function templateNames(node: VueNode, out: Set<string>): void {
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) templateNames(child as VueNode, out);
 }
 
-export async function extractVue(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
+export async function extractVue(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const d = await vueDescriptor(file, text, p);
   const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [{ root: parseProgram(b.content, scriptLang(b.lang)), base: b.loc.start.offset }] : []));
   const shadowed = new Set<string>();
   const ast = d.template?.ast as unknown as VueNode | null | undefined;
   if (ast) templateNames(ast, shadowed);
-  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root)));
+  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root)), classes);
   if (ast) walk(ast, scan, rootState());
   return sitesOf(scan);
 }

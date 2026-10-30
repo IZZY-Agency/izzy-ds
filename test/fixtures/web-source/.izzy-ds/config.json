@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "role": "home",
+  "prefix": "izzy",
+  "sourceLocale": "en",
+  "locales": ["en"],
+  "a11yLevel": "AA",
+  "core": { "level": "strict" },
+  "platforms": {
+    "web": {
+      "level": "strict",
+      "source": ["src/**/*", "dist/css/**"],
+      "generated": ["src/i18n/*-XA.json"],
+      "options": { "i18n": { "catalogs": [{ "path": "src/i18n/{locale}.json" }] } }
+    }
+  },
+  "outputs": ["web"],
+  "packageDir": "."
+}

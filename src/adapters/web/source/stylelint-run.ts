@@ -31,6 +31,10 @@ export interface StylelintRunOptions {
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
   compile?: boolean; // the compiled check of SCSS and Less entries; default true (izzy-ds check)
+  // The compiled check's files (default `files`): it chooses its entries among them, resolves imports against them and
+  // places findings on them, while the source-level pass stays on `files`. Under an edit scope (Task 9) they are the
+  // entries whose import closure holds a scoped file, with those closures.
+  compileFiles?: string[];
   preprocessor?: { loadPaths: string[]; prepend: string[] }; // web option `preprocessor`: load paths and prepended files, repo-relative
 }
 
@@ -291,7 +295,12 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   }
 
   if (compile) {
-    const outcome = await compileEntries(p, files, {
+    const compileFiles = opts.compileFiles ?? files;
+    // A compiled finding can land on a compiled file the source pass didn't lint: read its markers too.
+    for (const file of compileFiles) {
+      if (!suppressions.has(file)) suppressions.set(file, await markersOf(p, file));
+    }
+    const outcome = await compileEntries(p, compileFiles, {
       loadPaths: opts.preprocessor?.loadPaths ?? [],
       prepend: opts.preprocessor?.prepend ?? [],
       generated: opts.generated,
@@ -333,6 +342,21 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     files: [...files],
     failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
   };
+}
+
+// The markers of a file the source pass didn't lint, read as it reads them; none when it can't be read or parsed.
+async function markersOf(p: WebProject, file: string): Promise<Suppression[]> {
+  const kind = syntaxKindOf(file);
+  if (kind === null) return [];
+  try {
+    const text = await readTextSafe(p.root, file);
+    const parsed = (await loadSyntax(p, kind)).parse(neutralisePostcssMarkers(text), { from: path.join(p.root, file) });
+    const starts = lineStarts(text);
+    const astro = path.posix.extname(file) === '.astro';
+    return suppressionsOf([...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, astro) : [])], starts.length);
+  } catch {
+    return [];
+  }
 }
 
 // Lints an entry's compiled CSS with the registry rule, each finding mapped to its source; a string is a failure.

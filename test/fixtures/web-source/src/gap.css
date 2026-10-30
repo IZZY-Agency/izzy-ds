@@ -1,0 +1,4 @@
+/* Test input: a raw custom property; src/b.css uses it in padding. */
+:root {
+  --gap: 13px;
+}

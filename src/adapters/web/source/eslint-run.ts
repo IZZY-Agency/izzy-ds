@@ -142,6 +142,29 @@ function locator(file: string, text: string) {
   };
 }
 
+/**
+ * Runs `make` (constructing an ESLint) with `process.emitWarning` dropping only ESLint's `ESLintIgnoreWarning`, and
+ * restores it afterwards. ESLint 9 and 10 warn on stderr when the cwd holds an `.eslintignore`, which izzy-ds never
+ * reads (ignores are off), so the warning would only pollute the output. ESLint's WarningService takes
+ * `process.emitWarning` when the constructor runs, and checks for the file right then; every other warning it emits
+ * later still goes through to the original. Construction is synchronous, so nothing else sees the swap.
+ */
+function withoutIgnoreWarning<T>(make: () => T): T {
+  const emit = process.emitWarning;
+  const filtered = (warning: string | Error, ...rest: unknown[]): void => {
+    const first = rest[0];
+    const type = typeof first === 'string' ? first : typeof first === 'object' && first !== null ? (first as { type?: unknown }).type : undefined;
+    if (type === 'ESLintIgnoreWarning' || (warning instanceof Error && warning.name === 'ESLintIgnoreWarning')) return;
+    (emit as (warning: string | Error, ...rest: unknown[]) => void)(warning, ...rest);
+  };
+  process.emitWarning = filtered as typeof process.emitWarning;
+  try {
+    return make();
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
 const byPosition = (a: LintMessage, b: LintMessage) =>
   (a.line ?? 0) - (b.line ?? 0) || (a.column ?? 0) - (b.column ?? 0) || ((a.ruleId ?? '') < (b.ruleId ?? '') ? -1 : (a.ruleId ?? '') > (b.ruleId ?? '') ? 1 : 0);
 
@@ -178,7 +201,7 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
       for (const file of texts.keys()) fail(file, "the project's ESLint has no flat-config API (loadESLint); the packs need ESLint 8.57 or later");
     } else {
       const ESLint = await eslint.loadESLint({ useFlatConfig: true });
-      const linter = new ESLint({
+      const options = {
         cwd: p.dir,
         overrideConfigFile: true, // never the project's eslint.config.*
         overrideConfig: await kitEslintConfig(p, packs),
@@ -187,7 +210,8 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
         // ESLint 10's Node.js API can apply eslint-suppressions.json. ESLint 8 and 9 never apply it there (only their
         // CLI does), and their option validation refuses the key ("Unknown options: applySuppressions").
         ...((p.eslintMajor ?? 0) >= 10 ? { applySuppressions: false } : {}),
-      });
+      };
+      const linter = withoutIgnoreWarning(() => new ESLint(options));
       // From the real root, as p.dir (ESLint's cwd) is: a file reached through a symlinked parent of the root would
       // otherwise sit outside ESLint's base path, which ignores it.
       const realRoot = await realpath(p.root);

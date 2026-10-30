@@ -113,12 +113,12 @@ function templateNames(node: unknown, out: Set<string>): void {
   for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) templateNames(v, out);
 }
 
-export async function extractSvelte(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
+export async function extractSvelte(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const ast = await svelteAst(file, text, p);
   const programs = [ast.module, ast.instance].flatMap((s: Node | null) => (isNode(s) && isNode(s.content) ? [s.content] : []));
   const shadowed = new Set<string>();
   templateNames(ast.fragment, shadowed);
-  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs));
+  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs), classes);
   walk(ast.fragment, scan, rootState());
   return sitesOf(scan);
 }

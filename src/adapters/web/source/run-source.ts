@@ -1,0 +1,311 @@
+// The web source stage (Plan 4 Task 9): what `izzy-ds check --platform web` runs on the project's source files. Units:
+// - web:source:stylelint:<file>: stylelint and the compiled SCSS/Less check (stylesheets and markup), plus an `error`
+//   for each `.sass` / `.styl` file izzy-ds can't check;
+// - web:source:templates:<file>: the template/JSX scanner (markup and scripts);
+// - web:source:eslint:<file>: the ESLint packs, when one applies (JS/JSX/TSX inside packageDir; one outside it is an
+//   `error` and never reaches ESLint);
+// - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
+// - web:source:design-md: `not-run` when impeccable has no DESIGN.md to judge drift against;
+// - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
+// Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
+// `error` unit web:source:<tool>.
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import postcss from 'postcss';
+import type { AdapterContext } from '../../../core/adapter.js';
+import type { Config } from '../../../core/config.js';
+import { homeLayout } from '../../../core/layout.js';
+import { readBytesSafe, readTextSafe } from '../../../core/safe-fs.js';
+import type { CheckUnitResult, Finding } from '../../../core/types.js';
+import { webDependencies } from '../graph.js';
+import { MARKUP_EXT, type WebProject } from '../project.js';
+import { pseudoLocaleOf, type WebOptions } from '../options.js';
+import { pseudoFiles } from '../pseudo/catalogs.js';
+import { choosePacks } from './eslint-packs.js';
+import { runEslint } from './eslint-run.js';
+import { loadSyntax } from './feeds.js';
+import { generatedOf, narrow, runScope, type RunScope, type SourceFiles } from './files.js';
+import { runImpeccable, sourceFindings } from './impeccable-run.js';
+import { markupStyleBlocks } from './preprocessor-compile.js';
+import { runStylelint, type ToolRun } from './stylelint-run.js';
+import { annotate, findSuppressions } from './suppressions.js';
+import { checkSites, extractSites, styleBlocksWithLang } from './templates/index.js';
+
+export const UNSUPPORTED_STYLESHEET = "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it";
+export const NO_DESIGN_MD = 'impeccable found no DESIGN.md; design-system drift rules did not run';
+
+// UTF-8 byte order is code point order.
+const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+const sorted = (xs: Iterable<string>) => [...new Set(xs)].sort(byCodePoint);
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const extOf = (file: string) => path.posix.extname(file).toLowerCase();
+
+const result = (unit: string, findings: Finding[]): CheckUnitResult => ({
+  unit, scope: 'web', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings,
+});
+const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });
+const notRun = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail });
+
+/** A tool run as units: each of `files` passes or fails, a failed file is an error, and any other file a finding lands on fails. */
+function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'findings' | 'failed'>): CheckUnitResult[] {
+  const byFile = new Map<string, Finding[]>();
+  const loose: Finding[] = [];
+  for (const f of run.findings) {
+    if (f.file === undefined) loose.push(f);
+    else byFile.set(f.file, [...(byFile.get(f.file) ?? []), f]);
+  }
+  const failed = new Map(run.failed.map((x) => [x.file, x.error]));
+  const units = sorted([...files, ...byFile.keys(), ...failed.keys()]).map((file) => {
+    const error = failed.get(file);
+    return error !== undefined ? errorUnit(`web:source:${tool}:${file}`, error) : result(`web:source:${tool}:${file}`, byFile.get(file) ?? []);
+  });
+  if (loose.length > 0) units.push(result(`web:source:${tool}`, loose));
+  return units;
+}
+
+export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  const texts = new Map<string, string>();
+  const { scope, tailwind, project, whole } = await runScope(ctx, texts);
+  const files = narrow(whole, ctx.scope);
+  const units = [
+    ...(await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts)),
+    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts)),
+    ...(await eslintUnits(ctx, project, files.scripts)),
+    ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]))),
+    ...(await pseudoUnits(ctx)),
+  ];
+  return units.sort((a, b) => byCodePoint(a.unit, b.unit));
+}
+
+// ---- stylelint and the compiled check ----
+
+async function stylelintUnits(
+  ctx: AdapterContext<WebOptions>,
+  p: WebProject,
+  files: SourceFiles,
+  whole: SourceFiles,
+  scope: RunScope,
+  tailwind: Record<string, string>,
+  texts: Map<string, string>,
+): Promise<CheckUnitResult[]> {
+  const units = files.unsupported.map((file) => errorUnit(`web:source:stylelint:${file}`, UNSUPPORTED_STYLESHEET));
+  const lint = sorted([...files.css, ...files.markup]);
+  const compileFiles = ctx.scope.all ? undefined : await compiledScope(ctx, whole, texts);
+  if (lint.length === 0 && (compileFiles ?? []).length === 0) return units;
+  const generated = generatedOf(ctx);
+  let run: ToolRun;
+  try {
+    run = await runStylelint(p, lint, {
+      registry: ctx.registry,
+      tailwind,
+      feeds: scope.feeds,
+      generated: [...generated.globs, ...generated.files],
+      variables: scope.variables ?? new Map(),
+      functions: scope.functions ?? new Set(),
+      ...(ctx.options.preprocessor ? { preprocessor: ctx.options.preprocessor } : {}),
+      ...(compileFiles ? { compileFiles } : {}),
+    });
+  } catch (err) {
+    return [...units, errorUnit('web:source:stylelint', errorText(err))];
+  }
+  return [...units, ...toolUnits('stylelint', lint, run)];
+}
+
+const isPreprocessed = (file: string) => extOf(file) === '.scss' || extOf(file) === '.less';
+
+/**
+ * The compiled check's files under `scope.files`: every entry of the whole source set (a superset: each `.scss` and
+ * `.less` file, and each markup file with a scss or less `<style>` block; compileEntries applies the entry rule) whose
+ * import closure, or itself, holds a scoped file (every entry when a scoped file is a `preprocessor.prepend` file),
+ * with those entries' closures, within the source set. Without a resolved import graph, the whole set.
+ */
+async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles, texts: Map<string, string>): Promise<string[]> {
+  if (ctx.scope.all) return [];
+  const runFiles = new Set([...whole.css, ...whole.markup]);
+  const entries = [
+    ...whole.css.filter(isPreprocessed),
+    ...whole.markup.filter((file) => {
+      const text = texts.get(file);
+      return text !== undefined && markupStyleBlocks(text, extOf(file) === '.astro').some((b) => !b.external && (b.lang === 'scss' || b.lang === 'less'));
+    }),
+  ];
+  if (entries.length === 0) return [];
+  let closures: Record<string, string[]> | null;
+  try {
+    closures = await webDependencies(ctx, entries);
+  } catch {
+    closures = null;
+  }
+  if (closures === null) return sorted(runFiles);
+  const scoped = new Set(ctx.scope.files);
+  const every = (ctx.options.preprocessor?.prepend ?? []).some((f) => scoped.has(f));
+  const chosen = new Set<string>();
+  for (const entry of entries) {
+    const closure = closures[entry] ?? [];
+    if (!every && !scoped.has(entry) && !closure.some((f) => scoped.has(f))) continue;
+    chosen.add(entry);
+    for (const f of closure) if (runFiles.has(f)) chosen.add(f);
+  }
+  return sorted(chosen);
+}
+
+// ---- the template and JSX scanner ----
+
+/** The custom properties a markup file's own `<style>` blocks declare, each with every value it is given. */
+async function markupLocals(file: string, text: string, p: WebProject): Promise<Map<string, string[]>> {
+  const locals = new Map<string, string[]>();
+  for (const block of await styleBlocksWithLang(file, text, p)) {
+    try {
+      const syntax = block.lang === 'scss' || block.lang === 'less' ? await loadSyntax(p, block.lang) : postcss;
+      syntax.parse(block.css).walkDecls(/^--/, (d) => {
+        locals.set(d.prop, [...(locals.get(d.prop) ?? []), d.value]);
+      });
+    } catch {
+      // unparseable, or its parser isn't installed: stylelint reports the block
+    }
+  }
+  return locals;
+}
+
+async function templateUnits(p: WebProject, files: readonly string[], scope: RunScope, texts: Map<string, string>): Promise<CheckUnitResult[]> {
+  const units: CheckUnitResult[] = [];
+  for (const file of files) {
+    const id = `web:source:templates:${file}`;
+    try {
+      const text = texts.get(file) ?? (await readTextSafe(p.root, file));
+      const sites = await extractSites(file, text, p);
+      const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(file, text, p) : new Map<string, string[]>();
+      const findings = checkSites(sites, scope, locals);
+      units.push(result(id, annotate(findings, new Map([[file, findSuppressions(text)]]))));
+    } catch (err) {
+      units.push(errorUnit(id, errorText(err)));
+    }
+  }
+  return units;
+}
+
+// ---- ESLint ----
+
+// What the ESLint packs lint (eslint-run.ts): JavaScript that may hold JSX, and TSX. TypeScript without JSX is left out.
+const ESLINT_FILE = /\.(?:jsx|tsx|js|mjs|cjs)$/i;
+
+async function eslintUnits(ctx: AdapterContext<WebOptions>, p: WebProject, scripts: readonly string[]): Promise<CheckUnitResult[]> {
+  if (choosePacks(p).length === 0) return [];
+  const packageDir = ctx.config.packageDir;
+  const inside = (file: string) => packageDir === '.' || file.startsWith(`${packageDir}/`);
+  const lintable = scripts.filter((f) => ESLINT_FILE.test(f));
+  const units = lintable
+    .filter((f) => !inside(f))
+    .map((f) => errorUnit(`web:source:eslint:${f}`, `outside packageDir ${packageDir}: ESLint runs from the project there, so izzy-ds does not lint this file`));
+  const files = lintable.filter(inside);
+  if (files.length === 0) return units;
+  let run: ToolRun | null;
+  try {
+    run = await runEslint(p, files);
+  } catch (err) {
+    return [...units, errorUnit('web:source:eslint', errorText(err))];
+  }
+  return run === null ? units : [...units, ...toolUnits('eslint', files, run)];
+}
+
+// ---- impeccable and DESIGN.md ----
+
+const exists = async (abs: string) => {
+  try {
+    await stat(abs);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Why impeccable's design-system rules can't run, or null when they can. impeccable finds DESIGN.md by walking up from
+ * each file it scans, so one at packageDir or above it, up to the root, serves. A consumer's DESIGN.md is the home's
+ * (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
+ */
+async function designMdGap(root: string, config: Config): Promise<string | null> {
+  if (config.role === 'consumer') {
+    return `impeccable can't read the home's DESIGN.md (${homeLayout(config).design}); design-system drift rules did not run`;
+  }
+  for (let dir = config.packageDir; ; dir = path.posix.dirname(dir)) {
+    if (await exists(path.join(root, dir, 'DESIGN.md'))) return null;
+    if (dir === '.' || dir === '/' || dir === '') return NO_DESIGN_MD;
+  }
+}
+
+async function impeccableUnits(ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[]): Promise<CheckUnitResult[]> {
+  if (targets.length === 0) return []; // impeccable with no target would scan its working directory
+  const units: CheckUnitResult[] = [];
+  const gap = await designMdGap(ctx.root, ctx.config);
+  if (gap !== null) units.push(notRun('web:source:design-md', gap));
+  try {
+    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)));
+    if (out.error !== undefined) return [...units, errorUnit('web:source:impeccable', out.error)];
+    return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: [] })];
+  } catch (err) {
+    return [...units, errorUnit('web:source:impeccable', errorText(err))];
+  }
+}
+
+// ---- the pseudo-locale ----
+
+const inPackage = (config: Config, rel: string) => (config.packageDir === '.' ? rel : path.posix.join(config.packageDir, rel));
+
+/**
+ * One unit per pseudo-locale file: `fail` (web/pseudo-locale-stale) when its committed bytes differ from what
+ * `pseudoFiles` derives from the source catalogs. This is the pseudo files' only staleness report (the generator is
+ * `checkedElsewhere`). Under `scope.files` it runs only for a catalog whose source or pseudo file is in scope.
+ */
+async function pseudoUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  const catalogs = ctx.options.i18n.catalogs;
+  if (catalogs.length === 0) return [];
+  const pseudo = pseudoLocaleOf(ctx.options, ctx.config);
+  const pairs = catalogs.map((c) => ({
+    source: inPackage(ctx.config, c.path.replaceAll('{locale}', ctx.config.sourceLocale)),
+    pseudo: inPackage(ctx.config, c.path.replaceAll('{locale}', pseudo)),
+  }));
+  const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
+  const wanted = (pair: { source: string; pseudo: string }) => scoped === null || scoped.has(pair.source) || scoped.has(pair.pseudo);
+  if (!pairs.some(wanted)) return [];
+  let generated;
+  try {
+    generated = await pseudoFiles(ctx.root, ctx.config);
+  } catch (err) {
+    return [errorUnit('web:source:pseudo-locale', errorText(err))];
+  }
+  const units: CheckUnitResult[] = [];
+  for (const file of generated) {
+    const pair = pairs.find((x) => x.pseudo === file.path) ?? { source: '', pseudo: file.path };
+    if (!wanted(pair)) continue;
+    const id = `web:source:pseudo-locale:${file.path}`;
+    let committed: Uint8Array | null;
+    try {
+      committed = await readBytesSafe(ctx.root, file.path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        units.push(errorUnit(id, errorText(err)));
+        continue;
+      }
+      committed = null;
+    }
+    const expected = Buffer.from(file.contents);
+    if (committed !== null && Buffer.compare(Buffer.from(committed), expected) === 0) {
+      units.push(result(id, []));
+      continue;
+    }
+    const from = pair.source === '' ? 'its source catalog' : pair.source;
+    units.push(result(id, [{
+      rule: 'web/pseudo-locale-stale',
+      scope: 'web',
+      stage: 'source',
+      message: committed === null
+        ? `${file.path}, the pseudo-locale of ${from}, is missing; run izzy-ds build`
+        : `${file.path} is not the pseudo-locale of ${from}; run izzy-ds build`,
+      file: file.path,
+      symbol: '(file)',
+      snippet: file.path,
+    }]));
+  }
+  return units;
+}

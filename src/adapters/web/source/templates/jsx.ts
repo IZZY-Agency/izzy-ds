@@ -28,6 +28,7 @@ export interface Scan {
   found: { offset: number; site: StyleSite }[];
   seen: Set<string>;
   lineStarts: number[];
+  classes?: string[]; // when set, every class token met, arbitrary or not (token usage reads it)
 }
 export interface State {
   fn: string | null;
@@ -41,8 +42,11 @@ export function newScan(
   bindings: Bindings,
   numberUnit: 'px' | '',
   classFns: ReadonlyMap<string, string> = defaultClassFns(),
+  classes?: string[],
 ): Scan {
-  return { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts: lineStarts(text) };
+  const scan: Scan = { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts: lineStarts(text) };
+  if (classes !== undefined) scan.classes = classes;
+  return scan;
 }
 export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineStarts, offset);
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
@@ -202,10 +206,11 @@ export function collectClassFns(root: unknown): Map<string, string> {
 }
 const CLASS_ATTRS = new Set(['className', 'class', 'class:list', 'classList']);
 
-/** Records each Tailwind arbitrary value in `value`, which starts at `start` in the file. */
+/** Records each Tailwind arbitrary value in `value`, which starts at `start` in the file (and every token in `scan.classes`). */
 export function addClassString(scan: Scan, value: string, start: number, st: State): void {
   for (const m of value.matchAll(/\S+/g)) {
     const token = m[0];
+    scan.classes?.push(token);
     if (!token.includes('[') && !token.includes('(')) continue;
     const arb = parseArbitrary(token);
     if (arb === null || arb.property === null) continue;

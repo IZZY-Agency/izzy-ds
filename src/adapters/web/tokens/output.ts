@@ -13,6 +13,7 @@ import { ConfigError, type Config } from '../../../core/config.js';
 import { cssString, EscapeError } from '../../../core/escape.js';
 import { homeLayout } from '../../../core/layout.js';
 import { platformNames, type DtcgType } from '../../../core/names.js';
+import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
 import { isUiToken, runStyleDictionary } from '../../../tokens/style-dictionary.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
@@ -34,6 +35,33 @@ export interface ThemesManifest {
   default: Permutation;
   projection: Permutation;
   tailwind: Record<string, string>; // Tailwind theme variable → registry token name ({} without Tailwind)
+}
+
+/**
+ * The Tailwind theme map of `<webDistDir(config)>/themes.json`: none without Tailwind or before the first build (no
+ * file). A file that isn't JSON, or whose `tailwind` isn't a map of strings, throws naming the file.
+ */
+export async function readTailwindMap(root: string, config: Pick<Config, 'role'>): Promise<Record<string, string>> {
+  const file = `${webDistDir(config)}/themes.json`;
+  let text: string;
+  try {
+    text = await readTextSafe(root, file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw err;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${file}: not valid JSON: ${(err as Error).message}`, { cause: err });
+  }
+  const map: unknown = (json as { tailwind?: unknown } | null)?.tailwind;
+  if (map === undefined) return {};
+  if (map === null || typeof map !== 'object' || Array.isArray(map) || Object.values(map).some((v) => typeof v !== 'string')) {
+    throw new Error(`${file}: "tailwind" is not a map of theme variables to token names`);
+  }
+  return map as Record<string, string>;
 }
 
 // Selectors ----------------------------------------------------------------------------------------------------

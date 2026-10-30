@@ -39,9 +39,9 @@ export async function astroAst(text: string, p: WebProject): Promise<Node> {
   return (await loadAstro(p)).parse(text).ast;
 }
 
-export async function extractAstro(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
+export async function extractAstro(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const ast = await astroAst(text, p);
-  const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast));
+  const scan = newScan(file, text, collectBindings([{ root: ast, base: 0 }]), '', collectClassFns(ast), classes);
   walkJs(ast, scan, 0, rootState());
   return sitesOf(scan);
 }

@@ -29,22 +29,32 @@ export interface ScriptBlock {
 const SCRIPT_LANG: Record<string, ScriptLang> = { '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.jsx': 'jsx' };
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 
-/** Every dynamic style value and Tailwind arbitrary value in a template or script. Throws ToolMissingError when its parser is not installed. */
-export async function extractSites(file: string, text: string, p: WebProject): Promise<StyleSite[]> {
+/**
+ * Every dynamic style value and Tailwind arbitrary value in a template or script. Throws ToolMissingError when its
+ * parser is not installed. `classes`, when given, receives every class token the scan meets, arbitrary or not.
+ */
+export async function extractSites(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const ext = extOf(file);
   if (ext in SCRIPT_LANG) {
     const program = parseProgram(text, SCRIPT_LANG[ext]!);
-    const scan = newScan(file, text, collectBindings([{ root: program, base: 0 }]), 'px', collectClassFns(program));
+    const scan = newScan(file, text, collectBindings([{ root: program, base: 0 }]), 'px', collectClassFns(program), classes);
     walkJs(program, scan, 0, rootState());
     return sitesOf(scan);
   }
   switch (ext) {
-    case '.astro': return extractAstro(file, text, p);
-    case '.vue': return extractVue(file, text, p);
-    case '.svelte': return extractSvelte(file, text, p);
-    case '.html': return extractHtml(file, text);
+    case '.astro': return extractAstro(file, text, p, classes);
+    case '.vue': return extractVue(file, text, p, classes);
+    case '.svelte': return extractSvelte(file, text, p, classes);
+    case '.html': return extractHtml(file, text, classes);
     default: return [];
   }
+}
+
+/** Every class token of a template or script, in source order (class attributes, class expressions, class helpers). */
+export async function classTokens(file: string, text: string, p: WebProject): Promise<string[]> {
+  const classes: string[] = [];
+  await extractSites(file, text, p, classes);
+  return classes;
 }
 
 /** The script blocks of a file: Astro frontmatter and `<script>`, Vue and Svelte `<script>`, a script file whole. */
@@ -95,11 +105,14 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
   'dynamic-property': 'web/registry-only',
 };
 
-/** Judges sites against the registry. `locals` are the custom properties the file declares itself. */
+/**
+ * Judges sites against the registry. `locals` are the custom properties the file declares itself; with several
+ * declarations of one, a use is accepted when any of them is (as ValueScope.locals).
+ */
 export function checkSites(
   sites: StyleSite[],
   scope: Pick<ValueScope, 'index' | 'feeds'>,
-  locals: ReadonlyMap<string, string> = new Map(),
+  locals: ValueScope['locals'] = new Map(),
 ): Finding[] {
   const full: ValueScope = { index: scope.index, feeds: scope.feeds, locals };
   const findings: Finding[] = [];
