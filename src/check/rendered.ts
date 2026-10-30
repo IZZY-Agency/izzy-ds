@@ -26,7 +26,7 @@
 // never leaves a result keyed to inputs it may not have seen.
 import type { CheckScope, Spec } from '../core/seams.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
-import { cacheKey, readCache, writeCache } from './cache.js';
+import { cacheKey, readCache, writeCache, type CacheUse } from './cache.js';
 import { createDigester, type Digester } from './digest.js';
 import { galleryGlobs, matchesAny } from './files.js';
 import {
@@ -47,6 +47,8 @@ export interface RenderedStageInput {
   // without extras never reads or writes the cache.
   extras: Partial<Record<Platform, DigestExtras>>;
   readOnly: boolean;
+  // what cacheUse allows (cache.ts); absent: read and write. Nightly never reads, and readOnly never writes, either way.
+  cache?: CacheUse;
 }
 export interface RenderedStageOutput {
   results: CheckUnitResult[];
@@ -93,12 +95,15 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   const targets = nightly || scope.all ? sortedUnique(onP) : sortedUnique([...changed, ...scope.components.filter((n) => onP.includes(n))]);
 
   // Digests, when the cache is in play: a resolved platform (a known closure) with digest extras, unless nothing
-  // would read or write (nightly never reads; readOnly never writes). A digest that rejects (a path refused because
-  // it leads outside the repo, or a read failure) leaves no input the cache could trust: the platform's error.
+  // would read or write (nightly never reads; readOnly never writes; cacheUse may allow neither). A digest that
+  // rejects (a path refused because it leads outside the repo, or a read failure) leaves no input the cache could
+  // trust: the platform's error.
   const extras = input.extras[p];
   const resolved = graph.platforms.includes(p) && !graph.unresolved.includes(p);
+  const reads = (input.cache?.read ?? true) && !nightly;
+  const writes = (input.cache?.write ?? true) && !input.readOnly;
   let digests: { components: Map<string, string>; platform: string } | null = null;
-  if (extras !== undefined && resolved && !(nightly && input.readOnly)) {
+  if (extras !== undefined && resolved && (reads || writes)) {
     try {
       const pairs = await Promise.all(targets.map(async (n) => [n, await componentDigest(graph, input.digester, p, n, extras)] as const));
       digests = { components: new Map(pairs), platform: await platformDigest(graph, input.digester, p, extras) };
@@ -110,11 +115,11 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   // Hits. Never on nightly: its { all: true } results would otherwise mix with cached ones.
   const hits = new Map<string, CheckUnitResult[]>();
   let platformHit: CheckUnitResult[] | null = null;
-  if (digests !== null && !nightly) {
+  if (digests !== null && reads) {
     const d = digests;
-    const reads = await Promise.all(targets.map((n) => readCache(root, cacheKey(p, n, tier), d.components.get(n)!)));
+    const entries = await Promise.all(targets.map((n) => readCache(root, cacheKey(p, n, tier), d.components.get(n)!)));
     targets.forEach((n, i) => {
-      const got = reads[i];
+      const got = entries[i];
       // an entry this stage could have written: at least one unit, every one this component's on this platform
       if (got && got.length > 0 && got.every((u) => isRenderedOn(u, p) && componentOf(u, p) === n)) hits.set(n, got);
     });
@@ -153,7 +158,7 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
     }
   }
 
-  if (call !== null && failed === null && digests !== null && extras !== undefined && !input.readOnly) {
+  if (call !== null && failed === null && digests !== null && extras !== undefined && writes) {
     await store(input, p, call, toRun, new Set(onP), fresh, digests, extras);
   }
 

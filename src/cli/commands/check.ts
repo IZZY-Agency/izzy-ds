@@ -4,6 +4,7 @@
 import type { Command } from 'commander';
 import { BaselineError } from '../../check/baseline.js';
 import { acceptedHex, acceptFinding, checkReason, CheckUsageError, updateBaseline } from '../../check/baseline-ops.js';
+import { TRUST_CACHE_ENV } from '../../check/cache.js';
 import { escapeControls, formatHuman, shortId } from '../../check/format.js';
 import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
 import { runCheck, type RunCheckExtras } from '../../check/run.js';
@@ -162,6 +163,16 @@ export function register(program: Command): void {
     .option('--update-baseline', 'remove baseline entries this run shows were fixed')
     .option('--accept <id>', 'add the finding with this id (at least 8 hex characters) from the last run to the baseline')
     .option('--reason <text>', 'why it is accepted: "<who decided>: <why>"')
+    .addHelpText(
+      'after',
+      [
+        '',
+        'Environment:',
+        `  ${TRUST_CACHE_ENV}=1  in CI, reuse the rendered results of a restored`,
+        '                         .izzy-ds/cache/ (CI otherwise renders again); set it',
+        '                         only when untrusted PRs cannot write the restored cache',
+      ].join('\n'),
+    )
     .exitOverride(exitCodeTwo)
     .action(async (opts: CheckCliOptions) => {
       process.exitCode = await checkCommand(opts, processIO());

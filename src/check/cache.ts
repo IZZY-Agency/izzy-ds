@@ -2,11 +2,55 @@
 // the full key and the input digest and both must match exactly. Anything unreadable, malformed or unexpected is a
 // miss: the cache can make a run faster, never wrong and never blocked. Only `pass` and `fail` results are stored
 // (v1 caches the rendered stage only; source rules always run). The caller never reads it for the nightly tier.
+// A cache the repository controls could forge passes, so `cacheUse` decides first whether a run may read or write it.
 import { z } from 'zod';
+import { isCI } from '../core/env.js';
 import { readTextSafe, sha256, writeFileSafe } from '../core/safe-fs.js';
 import type { CheckUnitResult, Platform, Tier } from '../core/types.js';
+import { GitError, trackedCacheFiles } from './git.js';
 
 export const CACHE_DIR = '.izzy-ds/cache';
+
+/** In CI, the rendered cache is read only when this is exactly '1' (spec §7.1). */
+export const TRUST_CACHE_ENV = 'IZZY_DS_TRUST_CACHE';
+
+/** Whether a run reads and writes the rendered cache. */
+export interface CacheUse {
+  read: boolean;
+  write: boolean;
+}
+
+const OFF: CacheUse = { read: false, write: false };
+
+/**
+ * How a run may use the rendered cache, given what it would do otherwise (`wanted`), and the unit explaining a cache
+ * it ignores. An entry is plain JSON whose key and digest anyone can compute, so:
+ * - when git tracks (commits or stages) any file under a `.izzy-ds/cache/`, the cache is off for the run, reads and
+ *   writes, with not-run unit `core:cache` naming the first such file. A root outside a git work tree skips the test;
+ *   git failing inside one turns the cache off too, with error unit `core:cache`;
+ * - in CI (`isCI(env)`), it's read only when IZZY_DS_TRUST_CACHE is '1': a restored cache is only as trustworthy as
+ *   whoever could write it. It's still written, so a job that restores it from storage untrusted PRs can't write can
+ *   opt in.
+ * git isn't asked when the run would neither read nor write.
+ */
+export async function cacheUse(root: string, env: NodeJS.ProcessEnv, wanted: CacheUse): Promise<{ use: CacheUse; unit?: CheckUnitResult }> {
+  const use: CacheUse = { read: wanted.read && (!isCI(env) || env[TRUST_CACHE_ENV] === '1'), write: wanted.write };
+  if (!use.read && !use.write) return { use: OFF };
+  const ignored = (outcome: 'not-run' | 'error', detail: string) => ({
+    use: OFF, unit: { unit: 'core:cache', scope: 'core', stage: 'rendered', outcome, findings: [], detail } satisfies CheckUnitResult,
+  });
+  let tracked: string[] | null;
+  try {
+    tracked = await trackedCacheFiles(root);
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    return ignored('error', `can't list the cache files git tracks (${err.message}); the rendered cache is ignored`);
+  }
+  if (tracked !== null && tracked.length > 0) {
+    return ignored('not-run', `cache files are committed to git (${tracked[0]}); the rendered cache is ignored — remove them from the index`);
+  }
+  return { use };
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 

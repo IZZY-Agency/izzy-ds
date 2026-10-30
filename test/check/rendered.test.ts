@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_DIR } from '../../src/check/cache.js';
 import { canonicalJson, createDigester } from '../../src/check/digest.js';
 import { getGraph, type DigestExtras } from '../../src/check/graph.js';
@@ -19,6 +19,7 @@ import type { CheckScope, RunCheckOptions, Spec } from '../../src/core/seams.js'
 import type { CheckUnitResult, Finding, Platform, RenderConfig, Tier } from '../../src/core/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { testRegistry, testSpec } from '../support/fixtures.js';
+import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
 
@@ -926,6 +927,91 @@ describe('stateCoverage through runCheck', () => {
     expect(second.results).toEqual(first.results);
   });
 });
+// PR #10 C1: a cache a repository controls could forge passing results, so only an untracked, local or trusted cache
+// is read.
+describe('runRenderedStage through runCheck: when the cache is trusted', () => {
+  beforeEach(() => isolateGit());
+  afterEach(() => vi.unstubAllEnvs());
+
+  // The route fails from now on: a run that renders reports it, one served from the cache doesn't.
+  const failingRoute = () => webStub({ run: gallery('web', (u) => (u.unit === ROUTE ? { ...u, outcome: 'fail' } : u)) });
+  // Every rendered cache file and its bytes.
+  async function cacheFiles(root: string): Promise<Record<string, string>> {
+    const dir = `${CACHE_DIR}/rendered`;
+    const names = (await readdir(path.join(root, dir))).sort();
+    return Object.fromEntries(await Promise.all(names.map(async (n) => [`${dir}/${n}`, await readTextSafe(root, `${dir}/${n}`)] as const)));
+  }
+  const ignoredUnit = (first: string): CheckUnitResult => ({
+    unit: 'core:cache', scope: 'core', stage: 'rendered', outcome: 'not-run', findings: [],
+    detail: `cache files are committed to git (${first}); the rendered cache is ignored — remove them from the index`,
+  });
+
+  it('rendered cache files committed to git → none is read or written; not-run core:cache names the first one', async () => {
+    const root = await repo();
+    initRepo(root);
+    await go(root, {}, { deps: { adapters: [webStub()] } }); // every result passes, and is cached
+    const committed = await cacheFiles(root);
+    git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`); // what a PR could force-add
+    git(root, 'commit', '-q', '-m', 'cache');
+    const web = failingRoute();
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }]);
+    expect(r.coverage.platforms.web!.cached).toEqual([]);
+    expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+    expect(byUnit(r, 'core:cache')).toEqual(ignoredUnit(Object.keys(committed)[0]!));
+    expect(await cacheFiles(root)).toEqual(committed); // nothing written
+  });
+
+  it('only staged, under a nested .izzy-ds/cache/, or spelled in another letter case → ignored the same way', async () => {
+    for (const where of ['staged', 'nested', 'case'] as const) {
+      const root = await repo();
+      initRepo(root);
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      const blob = git(root, 'hash-object', '-w', '.izzy-ds/config.json').trim();
+      if (where === 'staged') git(root, 'add', '-f', '--', `${CACHE_DIR}/rendered`);
+      // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
+      if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
+      if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
+      const web = failingRoute();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web), where).toEqual([{ all: true }]);
+      expect(byUnit(r, 'core:cache')?.outcome, where).toBe('not-run');
+    }
+  });
+
+  it('a git work tree with nothing tracked under .izzy-ds/cache/, or a root outside git → the cache is used; no core:cache unit', async () => {
+    for (const inGit of [true, false]) {
+      const root = await repo({ '.gitignore': '**/.izzy-ds/cache/\n' });
+      if (inGit) initRepo(root);
+      await go(root, {}, { deps: { adapters: [webStub()] } });
+      const web = failingRoute();
+      const r = await go(root, {}, { deps: { adapters: [web] } });
+      expect(renderedCalls(web), String(inGit)).toEqual([]);
+      expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+      expect(units(r)).not.toContain('core:cache');
+    }
+  });
+
+  it("in CI the cache is read only with IZZY_DS_TRUST_CACHE=1, and it's always written", async () => {
+    const root = await repo();
+    await go(root, {}, { deps: { adapters: [webStub()] } });
+    for (const env of [{ CI: 'true' }, { CI: 'true', IZZY_DS_TRUST_CACHE: 'true' }, { CI: '1', IZZY_DS_TRUST_CACHE: '0' }]) {
+      const web = failingRoute();
+      const r = await go(root, {}, { env, deps: { adapters: [web] } });
+      expect(renderedCalls(web), JSON.stringify(env)).toEqual([{ all: true }]);
+      expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+      expect(units(r)).not.toContain('core:cache');
+    }
+    // the untrusted runs still wrote: the cached route is now their failing one
+    expect((await cacheEntry(root, '@platform'))!.results.map((u) => u.outcome)).toEqual(['fail']);
+    const trusted = webStub();
+    const r = await go(root, {}, { env: { CI: 'true', IZZY_DS_TRUST_CACHE: '1' }, deps: { adapters: [trusted] } });
+    expect(renderedCalls(trusted)).toEqual([]);
+    expect(r.coverage.platforms.web!.cached).toEqual(ALL_WEB);
+    expect(byUnit(r, ROUTE)!.outcome).toBe('fail');
+  });
+});
+
 describe('test fixtures', () => {
   it('the test specs load without problems', async () => {
     const root = await repo();

@@ -263,6 +263,18 @@ describe('usage errors exit 2 before the repo is read', () => {
       "--platform and --core-only can't be used together\n",
     ]);
   });
+
+  it('check --help names IZZY_DS_TRUST_CACHE and when to set it', () => {
+    const cmd = buildProgram().commands.find((c) => c.name() === 'check')!;
+    let help = '';
+    cmd.configureOutput({ writeOut: (s) => void (help += s) });
+    cmd.outputHelp();
+    expect(help).toContain('IZZY_DS_TRUST_CACHE=1');
+    expect(help.replace(/\s+/g, ' ')).toContain('set it only when untrusted PRs cannot write the restored cache');
+    // the added lines fit 80 columns (commander wraps its own to the terminal)
+    const added = help.slice(help.indexOf('Environment:')).split('\n');
+    expect(Math.max(...added.map((l) => l.length))).toBeLessThanOrEqual(80);
+  });
 });
 
 describe('platforms', () => {

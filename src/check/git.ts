@@ -1,5 +1,5 @@
-// The changed-file sets behind `check --changed` and `check --base <ref>` (spec §7.1). git is the only program this
-// module spawns, through execFile (no shell), always in `root`, and with arguments that never come from data a repo
+// The changed-file sets behind `check --changed` and `check --base <ref>`, and the tracked-file test the rendered cache
+// trusts (spec §7.1). git is the only program this module spawns, through execFile (no shell), always in `root`, and with arguments that never come from data a repo
 // controls except the `base` ref, which is refused when it could be read as an option.
 //
 // Paths are root-relative: `git diff --relative` and `git ls-files` (by default) make every path relative to the
@@ -7,6 +7,8 @@
 // the git top level. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
 
 export class GitError extends Error {
@@ -90,6 +92,39 @@ export async function changedInWorkingTree(root: string, onSkip?: OnSkip): Promi
   // `--` keeps HEAD a revision even when a file named HEAD exists.
   const diff = await git(root, ['diff', '--name-only', '--no-renames', '--relative', '-z', 'HEAD', '--']);
   return pathsOf(onSkip, diff, untracked);
+}
+
+/**
+ * The paths git tracks (committed or staged) under any `.izzy-ds/cache/` below `root`, in code-unit order, or null
+ * when `root` isn't inside a git work tree. The rendered cache must never come from the repository (spec §7.1): a
+ * committed entry could hold a forged pass. With `:(glob)` the leading `**` segment also matches no directory, so
+ * the root's own cache counts (a plain pathspec needs a `/` before `.izzy-ds`), and `icase` catches
+ * `.IZZY-DS/Cache/…`, which a case-insensitive file system checks out into the real cache directory.
+ */
+export async function trackedCacheFiles(root: string): Promise<string[] | null> {
+  let listed: string;
+  try {
+    listed = await git(root, ['ls-files', '-z', '--', ':(glob,icase)**/.izzy-ds/cache/**']);
+  } catch (err) {
+    // ls-files fails outside a work tree (and in a .git directory); any other failure is a real one
+    if (err instanceof GitError && !(await insideWorkTree(root))) return null;
+    throw err;
+  }
+  return [...new Set(listed.split('\0').filter((p) => p !== ''))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+// Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
+// or above it still counts as a work tree: git refusing a repo (dubious ownership, a broken index) must not read as
+// "no repo here" and let a committed cache through.
+async function insideWorkTree(root: string): Promise<boolean> {
+  try {
+    return (await git(root, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true';
+  } catch {
+    for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) return true;
+      if (path.dirname(dir) === dir) return false;
+    }
+  }
 }
 
 /**

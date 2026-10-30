@@ -8,6 +8,8 @@
 //   BaselineError propagate instead; the CLI exits 2);
 // - core:specs [spec]: loadSpecs rejected; core:spec-file:<file> [spec]: one per spec file with a format problem;
 // - core:graph [spec]: the dependency graph couldn't be built; core:<check> [its stage]: a core check threw;
+// - core:cache [rendered]: the rendered cache is ignored this run: git tracks files under it (not-run) or couldn't
+//   say whether it does (error) (cache.ts cacheUse);
 // - <p>:platform, <p>:compat, <p>:compat:<tool> [source]; <p>:source, <p>:rendered (a throw) and
 //   <p>:<stage>:none (no units); off-host <p>:source and <p>:rendered (not-run, ci-environment).
 // The rendered stage (rendered.ts) adds <p>:rendered for a digest it can't compute and <p>:coverage:<Name>/<state>.
@@ -37,6 +39,7 @@ import { loadSpecs, type SpecProblem } from '../spec/load.js';
 import {
   BaselineError, fingerprintAll, loadBaseline, splitSuppressions, type Baseline, type FindingIdentity, type FingerprintedFinding,
 } from './baseline.js';
+import { cacheUse } from './cache.js';
 import { coreChecks as registeredCoreChecks } from './core-checks.js';
 import { canonicalJson, createDigester } from './digest.js';
 import { matchesAny } from './files.js';
@@ -205,16 +208,22 @@ export async function runCheck(opts: RunCheckOptions, extras: RunCheckExtras = {
     if (st.includes('source')) results.push(...(await runStage(pa, 'source', tier === 'edit' ? scope : { all: true })));
   }
   // 7. Rendered, on the same platforms: the components the graph selects, with cached results reused (rendered.ts).
-  // Without a graph nothing is selected or cached: everything renders.
+  // Without a graph nothing is selected or cached: everything renders. Only a resolved platform uses the cache, and
+  // only as far as cacheUse trusts it (a committed cache is ignored; CI reads one only when told to).
   let rendered: RenderedCoverage | undefined;
   const renders = passed.filter((x) => x.stages.includes('rendered'));
   if (renders.length > 0 && graph !== null) {
+    const g = graph;
+    const cacheable = renders.some(({ pa }) => !g.unresolved.includes(pa.platform));
+    const trust = await cacheUse(root, extras.env ?? process.env, { read: cacheable && tier !== 'nightly', write: cacheable && !readOnly });
+    if (trust.unit) results.push(trust.unit);
     const compatDigest = sha256(canonicalJson(await compat()));
     const digestExtras: Partial<Record<Platform, DigestExtras>> = {};
     const renderHost = { platform: host, arch: extras.arch ?? process.arch };
     for (const { pa, tools } of renders) digestExtras[pa.platform] = { tier, tools, compat: compatDigest, host: renderHost };
     const out = await runRenderedStage({
       root, tier, scope, graph, specs, prepared: renders.map((x) => x.pa), digester: createDigester(root), extras: digestExtras, readOnly,
+      cache: trust.use,
     });
     results.push(...out.results);
     rendered = { affected: out.affected, cached: out.cached };
