@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import fs, { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { packageRoot } from '../../../src/core/package-root.js';
 import { outsideTrace, readAllowed } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import type { ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { LINTERS, linkKitPackages, runOn } from './run-on.js';
@@ -151,23 +153,130 @@ describe('node_modules is exempt only as the repo own, real directory', () => {
     leaksNothing(top);
   });
 
-  it('accepts a package linked out of the repo own node_modules (a pnpm store)', async () => {
-    writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ name: 'pkg', version: '1.0.0' })); // a store's package
-    writeFileSync(path.join(outside, '_index.scss'), '.p {\n  margin: 0;\n}\n');
-    writeFileSync(path.join(outside, 'notes.txt'), '/* a package file */\n');
+  it('accepts package links that stay in the repo: pnpm (node_modules/.pnpm) and an npm workspace', async () => {
+    const store = 'node_modules/.pnpm/pkg@1.0.0/node_modules/pkg'; // test input: pnpm's layout
     const run = await runOn(
-      { 'p.scss': "@use 'pkg:pkg';\n", 'p.less': "@import (inline) 'node_modules/pkg/notes.txt';\n" },
+      {
+        'p.scss': "@use 'pkg:pkg';\n@use 'pkg:ui';\n",
+        'p.less': "@import (inline) 'node_modules/pkg/notes.txt';\n",
+        [`${store}/package.json`]: JSON.stringify({ name: 'pkg', version: '1.0.0' }),
+        [`${store}/_index.scss`]: '.p {\n  margin: 0;\n}\n',
+        [`${store}/notes.txt`]: '/* a package file */\n',
+        'packages/ui/package.json': JSON.stringify({ name: 'ui', version: '1.0.0' }), // test input: a workspace package
+        'packages/ui/_index.scss': '.u {\n  margin: 0;\n}\n',
+      },
       {
         variables: 'run',
         compile: true,
+        run: ['p.less', 'p.scss'],
         tools: (dir) => {
           linkKitPackages(dir, [...LINTERS, 'sass', 'less']);
-          symlinkSync(outside, path.join(dir, 'node_modules/pkg'), 'dir');
+          symlinkSync('.pnpm/pkg@1.0.0/node_modules/pkg', path.join(dir, 'node_modules/pkg'), 'dir');
+          symlinkSync('../packages/ui', path.join(dir, 'node_modules/ui'), 'dir');
           return dir;
         },
       },
     );
     expect(run.failed).toEqual([]);
+  });
+
+  it('never reads a package.json that links outside the repo', async () => {
+    writeFileSync(path.join(outside, 'plant.json'), JSON.stringify({ name: 'plant', sass: '_in.scss' }));
+    const run = await runOn(
+      { 'q.scss': "@use 'pkg:plant';\n", 'node_modules/plant/_in.scss': '.q {\n  margin: 0;\n}\n' },
+      {
+        variables: 'run',
+        compile: true,
+        run: ['q.scss'],
+        tools: (dir) => {
+          linkKitPackages(dir, [...LINTERS, 'sass']);
+          symlinkSync(path.join(outside, 'plant.json'), path.join(dir, 'node_modules/plant/package.json'));
+          return dir;
+        },
+      },
+    );
+    expect(run.failed).toEqual([{ file: 'q.scss', error: 'q.scss:1: plant in node_modules links outside the repo' }]);
+  });
+
+  it('refuses a node_modules package whose real path leaves the repo (planted content)', async () => {
+    writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ name: 'evil2', version: '1.0.0', sass: '_secret.scss' }));
+    const run = await runOn(
+      { 'e.scss': "@use 'pkg:evil2';\n", 'e.less': "@import (inline) 'node_modules/evil2/secret.txt';\n" },
+      {
+        variables: 'run',
+        compile: true,
+        tools: (dir) => {
+          linkKitPackages(dir, [...LINTERS, 'sass', 'less']);
+          symlinkSync(outside, path.join(dir, 'node_modules/evil2'), 'dir');
+          return dir;
+        },
+      },
+    );
+    expect(run.failed).toEqual([
+      { file: 'e.less', error: 'e.less:1: evil2 in node_modules links outside the repo' },
+      { file: 'e.scss', error: 'e.scss:1: evil2 in node_modules links outside the repo' },
+    ]);
+    leaksNothing(run);
+  });
+});
+
+describe('Less never opens a file outside the repo', () => {
+  it('refuses an outside @import, (inline) and data-uri() before reading them', async () => {
+    // Less reads through graceful-fs when it is installed (lib/less-node/fs.js): spy on that and on node:fs
+    const lessFs = ((await import(pathToFileURL(realpathSync(path.join(packageRoot(), 'node_modules/less/lib/less-node/fs.js'))).href)) as { default: typeof fs }).default;
+    const spies = [lessFs, fs].flatMap((target) => (['readFile', 'readFileSync', 'open', 'openSync', 'createReadStream'] as const).map((name) => vi.spyOn(target, name)));
+    try {
+      const run = await runOn(
+        { 'ok.less': "@import 'in';\n", 'in.less': '.i {\n  margin: 0;\n}\n' },
+        {
+          variables: 'run',
+          compile: true,
+          run: ['in.less', 'l1.less', 'l2.less', 'l3.less', 'ok.less'],
+          before: (dir) => {
+            const rel = path.relative(dir, outside);
+            writeFileSync(path.join(dir, 'l1.less'), `@import '${rel}/secret';\n`);
+            writeFileSync(path.join(dir, 'l2.less'), `@import (inline) '${rel}/secret.txt';\n`);
+            writeFileSync(path.join(dir, 'l3.less'), `.d {\n  background-image: data-uri('${rel}/secret.txt');\n}\n`);
+          },
+        },
+      );
+      const opened = spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
+      expect(opened.some((f) => f.endsWith(`${path.sep}in.less`))).toBe(true); // the spies see the reads
+      expect(opened.filter((f) => path.resolve(f).startsWith(outside))).toEqual([]);
+      expect(run.failed).toEqual([
+        { file: 'l1.less', error: `l1.less:1: ${refused(path.join(outside, 'secret.less'))}` },
+        { file: 'l2.less', error: `l2.less:1: ${refused(path.join(outside, 'secret.txt'))}` },
+        { file: 'l3.less', error: `l3.less: ${refused(path.join(outside, 'secret.txt'))}` },
+      ]);
+      leaksNothing(run);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('reads an import in a folder whose name has # in it', async () => {
+    const run = await runOn({ 'h#1/x.less': "@import 'y';\n", 'h#1/y.less': '.y {\n  margin: 0;\n}\n' }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([]);
+  });
+});
+
+describe('a FIFO', () => {
+  it('is never opened: Less refuses it for @import, (inline) and data-uri(); Sass does not find it', { timeout: 20_000 }, async () => {
+    const run = await runOn(
+      {
+        'f1.less': "@import 'pipe';\n",
+        'f2.less': "@import (inline) 'pipe.txt';\n",
+        'f3.less': ".d {\n  background-image: data-uri('pipe.txt');\n}\n",
+        's1.scss': "@use 'pipe2';\n",
+      },
+      { variables: 'run', compile: true, before: (dir) => ['pipe.less', 'pipe.txt', '_pipe2.scss'].forEach((f) => execFileSync('mkfifo', [path.join(dir, f)])) },
+    );
+    expect(run.failed).toEqual([
+      { file: 'f1.less', error: 'f1.less:1: not a regular file, not read: pipe.less' },
+      { file: 'f2.less', error: 'f2.less:1: not a regular file, not read: pipe.txt' },
+      { file: 'f3.less', error: 'f3.less: not a regular file, not read: pipe.txt' },
+      { file: 's1.scss', error: "s1.scss:1: Can't find stylesheet to import.; check the package is installed or add its folder to preprocessor.loadPaths" },
+    ]);
   });
 });
 
@@ -230,7 +339,7 @@ describe('a Sass error through an outside file (defence in depth)', () => {
   it('is recognised from its span, or from any file in its stack trace', () => {
     const repo = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-repo-')));
     try {
-      const allowed = (f: string) => readAllowed(repo, null, f);
+      const allowed = (f: string) => readAllowed(repo, f);
       const cwdRel = (f: string) => path.relative(process.cwd(), f); // Sass prints stack files relative to the cwd
       const inRepo = path.join(repo, 'a.scss');
       const out = path.join(outside, '_secret.scss');
@@ -238,6 +347,8 @@ describe('a Sass error through an outside file (defence in depth)', () => {
       expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${cwdRel(out)} 1:1  @use\n${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(true);
       expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${pathToFileURL(out).href} 1:1  @use\n${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(true);
       expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(false);
+      // a frame of another scheme names no file: a real error inside a package stays visible
+      expect(outsideTrace({ span: { url: pathToFileURL(inRepo) }, sassStack: `pkg:theme/_x.scss 1:1  @use\n${cwdRel(inRepo)} 2:1  root stylesheet` }, allowed)).toBe(false);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

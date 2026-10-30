@@ -1,5 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as sass from 'sass';
 import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
@@ -248,5 +251,78 @@ describe('the compiled check: Sass lookup', () => {
       { variables: 'run', compile: true, run: ['amb.scss'] },
     );
     expect(run.failed).toEqual([{ file: 'amb.scss', error: expect.stringMatching(/^amb\.scss:1: It's not clear which file to import/) }]);
+  });
+});
+
+// Whether this machine's temp filesystem ignores case (APFS and NTFS by default do; Linux CI's ext4 doesn't).
+const caseInsensitive = (() => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'izzy-case-'));
+  try {
+    writeFileSync(path.join(dir, 'a'), '');
+    return existsSync(path.join(dir, 'A'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+describe('the compiled check: pkg: as Sass resolves it', () => {
+  // test inputs: four package layouts; every stylesheet sets a distinct raw padding, so the output names the file loaded
+  const leak = (n: number) => `@function g() {\n  @return ${n}px;\n}\n.m${n} {\n  padding: g();\n}\n`;
+  const json = (o: object) => JSON.stringify(o);
+  const layout: Record<string, string> = {
+    'pk.scss': "@use 'pkg:theme-pkg/theme';\n@use 'pkg:pat/button';\n@use 'pkg:short';\n@use 'pkg:a';\n",
+    // a subpath export with a sass condition (and a decoy where the subpath would be on disk)
+    'node_modules/theme-pkg/package.json': json({ name: 'theme-pkg', exports: { './theme': { sass: './scss/_theme.scss', default: './theme.js' } } }),
+    'node_modules/theme-pkg/scss/_theme.scss': leak(13),
+    'node_modules/theme-pkg/_theme.scss': leak(23),
+    // a subpath pattern
+    'node_modules/pat/package.json': json({ name: 'pat', exports: { './*': { sass: './scss/*.scss' } } }),
+    'node_modules/pat/scss/button.scss': leak(14),
+    'node_modules/pat/_button.scss': leak(24),
+    // the shorthand: conditions at the top of exports
+    'node_modules/short/package.json': json({ name: 'short', exports: { sass: './short.scss', default: './index.js' } }),
+    'node_modules/short/short.scss': leak(15),
+    'node_modules/short/_index.scss': leak(25),
+    // a nested node_modules: b resolves from the file that loads it, not from the project
+    'node_modules/a/package.json': json({ name: 'a', sass: '_a.scss' }),
+    'node_modules/a/_a.scss': "@use 'pkg:b';\n",
+    'node_modules/a/node_modules/b/package.json': json({ name: 'b', sass: '_b.scss' }),
+    'node_modules/a/node_modules/b/_b.scss': leak(16),
+    'node_modules/b/package.json': json({ name: 'b', sass: '_b.scss' }),
+    'node_modules/b/_b.scss': leak(26),
+  };
+  const paddings = (css: string) => [...css.matchAll(/padding: (\d+px)/g)].map((m) => `padding: ${m[1]}`).sort();
+
+  it('loads the files Sass NodePackageImporter loads: subpath exports, patterns, the shorthand, nested node_modules', async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-pkg-')));
+    let real: string[];
+    try {
+      for (const [file, text] of Object.entries(layout)) {
+        mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        writeFileSync(path.join(dir, file), text);
+      }
+      const out = await sass.compileStringAsync(layout['pk.scss']!, { url: pathToFileURL(path.join(dir, 'pk.scss')), importers: [new sass.NodePackageImporter(dir)] });
+      real = paddings(out.css);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(real).toEqual(['padding: 13px', 'padding: 14px', 'padding: 15px', 'padding: 16px']);
+    const run = await runOn(layout, { variables: 'run', compile: true, run: ['pk.scss'], tools: (d) => linkKitPackages(d, [...LINTERS, 'sass']) });
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run).map((r) => r[3]).sort()).toEqual(real);
+  });
+});
+
+describe('the compiled check: Sass URLs and paths', () => {
+  it.runIf(caseInsensitive)('loads one module for the same file named in another case, as Dart Sass does', async () => {
+    const run = await runOn({ 'two.scss': "@use 'x';\n@use 'X';\n", '_x.scss': fnLeak('x') }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([['_x.scss', 5, 'web/registry-only', 'padding: 13px', of('two.scss')]]);
+  });
+
+  it('decodes a URL before joining it to a load path: a space, a non-ASCII name', async () => {
+    const run = await runOn({ 'sp.scss': "@use 'my dir/tök';\n", 'lp/my dir/_tök.scss': fnLeak('t') }, { variables: 'run', compile: true, preprocessor: { loadPaths: ['lp'] } });
+    expect(run.failed).toEqual([]);
+    expect(compiledRows(run)).toEqual([['lp/my dir/_tök.scss', 5, 'web/registry-only', 'padding: 13px', of('sp.scss')]]);
   });
 });
