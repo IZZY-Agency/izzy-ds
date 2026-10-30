@@ -80,6 +80,11 @@ export async function writeUserStateFile(
   if (name === '' || name === '.' || name === '..' || /[/\\]/.test(name)) throw new Error(`${JSON.stringify(name)} is not a record file name`);
   const dir = await ensureUserStateDir(env, platform);
   if (stage === undefined) return writeRecordIn(dir, name, text, platform);
+  // round 3, row 9: only the record's own lock folder, a direct child of the state folder, is a stage
+  const base = path.basename(stage);
+  if (path.dirname(stage) !== dir || !(base === `${name}.lock` || base.startsWith(`${name}.lock.tmp-`))) {
+    throw new PlanError('user-dir', `${stage} isn't the lock folder of ${name} in ${dir}; izzy-ds stages a record only there`);
+  }
   // `stage`: the lock folder this run holds for the record (withUserStateLock). The record is written there and renamed
   // into place, so a run killed mid-write leaves its temp file in the lock folder, which the next taker removes
   // (Task 3, round 2, M-1/M-5), never in the state folder.
@@ -222,8 +227,6 @@ async function refuseOddLock(lock: string): Promise<void> {
   throw new PlanError('user-dir', `${lock} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'}; delete it and re-run`);
 }
 
-// What writeFileSafe leaves when a run is killed between its temp file and the rename.
-const SAFE_FS_TEMP = /^\.izzy-tmp-[0-9a-f]{16}$/;
 // A crashed run's lock folder with no owner record is stale after this long (it never became the lock).
 const OWNERLESS_STALE_MS = 10 * 60_000;
 // A lock's temp folder carries its maker's pid and a tag of its host in its name, so even one killed before its owner
@@ -231,9 +234,10 @@ const OWNERLESS_STALE_MS = 10 * 60_000;
 const hostTag = () => createHash('sha256').update(hostname()).digest('hex').slice(0, 8);
 const lockTemp = (lock: string) => `${lock}.tmp-${process.pid}-${hostTag()}-${randomBytes(8).toString('hex')}`;
 const TEMP_NAME = /\.tmp-([1-9][0-9]*)-([0-9a-f]{8})-[0-9a-f]{16}$/;
-// Where a holder renames its lock to release it, before it deletes anything (round 3): `<lock>.tmp-<pid>-released`.
-const releasedName = (lock: string) => `${lock}.tmp-${process.pid}-released`;
-const RELEASED_NAME = /\.tmp-([1-9][0-9]*)-released$/;
+// Where a holder renames its lock to release it, before it deletes anything (round 3): `<lock>.tmp-<pid>-<16 hex>-released`.
+// The random part keeps a name planted in advance from ever being the one used (round 3, row 8).
+const releasedName = (lock: string) => `${lock}.tmp-${process.pid}-${randomBytes(8).toString('hex')}-released`;
+const RELEASED_NAME = /\.tmp-([1-9][0-9]*)-[0-9a-f]{16}-released$/;
 
 // The owner a lock temp folder records: its owner.json, else the pid (and host) its name carries; null when neither does.
 // A released folder's name carries no host tag: the state folder is per user, so it is taken to be this host's.
@@ -277,7 +281,7 @@ async function sweepLockLeftovers(stateDir: string, lock: string): Promise<void>
   }
 }
 
-type LockState = { kind: 'gone' } | { kind: 'owned'; owner: LockOwner } | { kind: 'ownerless' };
+type LockState = { kind: 'gone' } | { kind: 'owned'; owner: LockOwner; id: string } | { kind: 'ownerless' };
 
 // The lock at its name, read with an identity check rather than a timer (round 3): its folder is lstat-ed before and
 // after its owner record is read, and a folder that changed in between (released or taken over meanwhile: another
@@ -291,48 +295,52 @@ async function readLockState(lock: string): Promise<LockState> {
     const owner = await lockOwner(lock);
     const after = await lstat(lock, { bigint: true }).catch(() => null);
     if (after === null || after.dev !== before.dev || after.ino !== before.ino || after.ctimeNs !== before.ctimeNs) continue;
-    return owner === null ? { kind: 'ownerless' } : { kind: 'owned', owner };
+    return owner === null ? { kind: 'ownerless' } : { kind: 'owned', owner, id: `${after.dev}:${after.ino}:${after.ctimeNs}` };
   }
 }
 
 const ownerlessError = (lock: string, what: string) =>
   new PlanError('user-dir', `${lock} has no owner record; if no izzy-ds ${what} is running, delete it and re-run`);
 
-// Releases a lock this run holds (round 3): renamed away to `<lock>.tmp-<pid>-released` first, owner record inside, so
-// the lock's name never holds a folder without one; only then are the record and the folder deleted. A released
-// folder left by an earlier release of this pid is removed first.
+// Releases a lock this run holds (round 3): renamed away to `<lock>.tmp-<pid>-<hex>-released` first, owner record
+// inside, so the lock's name never holds a folder without one; only then are the record and the folder deleted. The
+// released name is random and checked with lstat first, so nothing planted is ever renamed onto (round 3, row 8).
 async function releaseLock(lock: string): Promise<void> {
-  const away = releasedName(lock);
-  try {
-    await rename(lock, away);
-  } catch (e) {
-    if ((await lstat(lock).catch(() => null)) === null) return; // not there any more
-    if ((await lstat(away).catch(() => null)) === null) throw e;
-    await removeLockFolder(away);
-    await rename(lock, away);
-  }
+  if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // not there any more
+  let away = releasedName(lock);
+  while ((await lstat(away).catch(() => null)) !== null) away = releasedName(lock); // never onto an entry that exists
+  await rename(lock, away);
   await removeLockFolder(away).catch(() => undefined); // a leftover is swept once this pid is gone
 }
 
-// Moves the lock away (one rename, so no run ever sees it half removed), then removes it. With `judged`, only while it is
-// still that owner's: a lock another run took over meanwhile is put back and false is returned.
-async function moveLockAway(lock: string, judged?: LockOwner | null): Promise<boolean> {
-  if (!(await lstat(lock).catch(() => null))?.isDirectory()) return true; // gone (a symlink was refused before)
+// Moves a dead holder's lock away (one rename, so no run ever sees it half removed), then removes it. Called only under
+// the lock's takeover lock (takeOver), so no other run moves it at the same time (round 3, row 7).
+async function moveLockAway(lock: string): Promise<void> {
+  if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // gone (a symlink was refused before)
   const away = lockTemp(lock);
   try {
     await rename(lock, away);
   } catch {
-    return true; // already gone
+    return; // already gone
   }
-  if (judged !== undefined) {
-    const moved = await lockOwner(away);
-    if (moved?.pid !== judged?.pid || moved?.startedAt !== judged?.startedAt) {
-      await rename(away, lock).catch(() => undefined);
-      return false;
+  await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its recorded owner is gone
+}
+
+// Moves a lock whose owner is dead out of the way, one taker at a time (round 3, row 7): under `<lock>.takeover`, made the
+// same way as any lock, the lock is read again and moved only while it is still the one judged dead (same owner, same
+// folder). Two runs can then never both move it, so no run displaces a live holder that took it meanwhile.
+async function takeOver(
+  stateDir: string,
+  lock: string,
+  judged: Extract<LockState, { kind: 'owned' }>,
+  opts: { waitMs: number; what: string; held: (owner: LockOwner, lock: string) => PlanError },
+): Promise<void> {
+  await holdLock(stateDir, `${lock}.takeover`, { waitMs: opts.waitMs, what: opts.what, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
+    const now = await readLockState(lock);
+    if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
+      await moveLockAway(lock);
     }
-  }
-  await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its owner (this run) is gone
-  return true;
+  });
 }
 
 /**
@@ -349,7 +357,7 @@ async function moveLockAway(lock: string, judged?: LockOwner | null): Promise<bo
 async function holdLock<T>(
   stateDir: string,
   lock: string,
-  opts: { waitMs: number; what: string; held: (owner: LockOwner, lock: string) => PlanError },
+  opts: { waitMs: number; what: string; held: (owner: LockOwner, lock: string) => PlanError; neverTakeOver?: boolean },
   fn: (lockDir: string) => Promise<T>,
 ): Promise<T> {
   await refuseOddLock(lock);
@@ -365,7 +373,11 @@ async function holdLock<T>(
       if (state.kind === 'ownerless') throw ownerlessError(lock, opts.what); // planted or corrupt: never taken over
       if (state.kind === 'owned') {
         if (ownerGone(state.owner)) {
-          await moveLockAway(lock, state.owner);
+          // a takeover lock is never taken over: a crash inside a takeover is the only way to leave one (round 3, row 7)
+          if (opts.neverTakeOver === true) {
+            throw new PlanError('locked', `${lock} was left by a stopped run; if no izzy-ds ${opts.what} is running, delete it and re-run`);
+          }
+          await takeOver(stateDir, lock, state, opts);
           continue;
         }
         if (Date.now() >= deadline) throw opts.held(state.owner, lock);

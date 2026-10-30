@@ -17,6 +17,7 @@ import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
+import { fold } from './paths.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
 export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
@@ -208,49 +209,60 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
 }
 
 const GIT_ARGS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always', '-c', 'core.fsmonitor=false'];
-// Every path with a node_modules segment, anywhere in the repo, letter case ignored: the root, a packageDir's, its
-// ancestors', pnpm and yarn workspaces', a committed node_modules link and a gitlink under one (Task 3, round 2, I-2).
-const NODE_MODULES_PATHSPECS = [':(glob,icase)**/node_modules', ':(glob,icase)**/node_modules/**'];
-
-// The paths git tracks under any node_modules folder, or git's error when it can't answer.
-async function trackedNodeModules(root: string): Promise<{ files: string[] } | { error: string }> {
+// git with argument arrays (never a shell), resolved on PATH outside the repo; its stdout, or its error.
+async function runGit(root: string, cwd: string, args: readonly string[]): Promise<{ out: string } | { error: string }> {
   const dirs = await outsidePath(process.env[pathKey(process.env)], root);
   const git = await findProgram('git', dirs, process.env);
   if (git === null) return { error: 'git was not found on PATH (outside the repo)' };
   const env = { ...childEnv(process.env, dirs), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
   return new Promise((resolve) => {
-    execFile(git, [...GIT_ARGS, 'ls-files', '-z', '--', ...NODE_MODULES_PATHSPECS], { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(git, [...GIT_ARGS, ...args], { cwd, env, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       if (err) resolve({ error: stderr.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? err.message });
-      else resolve({ files: stdout.split('\0').filter((p) => p !== '') });
+      else resolve({ out: stdout });
     });
   });
+}
+
+// True when `root` or a folder above it holds a `.git` entry: only then can a git failure hide committed files.
+async function underGit(root: string): Promise<boolean> {
+  for (let dir = await realpath(root); ; dir = path.dirname(dir)) {
+    if ((await lstat(path.join(dir, '.git')).catch(() => null)) !== null) return true;
+    if (path.dirname(dir) === dir) return false;
+  }
 }
 
 /**
  * Throws PlanError('run') while git tracks any path with a node_modules segment anywhere in the repo (Task 3, round 2,
  * I-2 and M-4, the tool-trust ruling; round 3: every run step, `izzy-ds build` included). Every run step executes code
  * reached through the project's node_modules: npm and npx put its `.bin` on PATH, and Node's `require` walks ancestor
- * folders, above packageDir too. The message names the tracked path and the way out: `git rm -r --cached <folder>`, or
- * running the step by hand.
- * One `git ls-files` per call; applyPlan makes it once. Outside a git work tree nothing is tracked; a repo with a `.git`
- * that git can't read is refused too.
+ * folders, above packageDir and the izzy-ds root too. The message names the tracked path and the way out:
+ * `git rm -r --cached <folder>`, or running the step by hand.
+ * Round 3, row 3: the work tree is found with `git rev-parse --show-toplevel` (an izzy-ds root below the toplevel is
+ * covered), every tracked path is listed from the top with `git ls-files -z --recurse-submodules` (a submodule's committed
+ * node_modules is covered), and the segments are matched in JS with `fold` (`node_moduleſ`, case variants, ignorables).
+ * One rev-parse and one ls-files per call; applyPlan makes it once. Outside a git work tree nothing is tracked; a git
+ * that can't answer under a `.git` (at the root or above) is refused.
  */
 export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void> {
-  const listed = await trackedNodeModules(root);
   const cmd = argv.join(' ');
-  if ('error' in listed) {
-    if (await lstat(path.join(await realpath(root), '.git')).then(() => true, () => false)) {
-      throw new PlanError('run', `izzy-ds can't check for files committed under node_modules (${listed.error}); it won't run ${cmd}`);
-    }
+  const cantCheck = (why: string) => new PlanError('run', `izzy-ds can't check for files committed under node_modules (${why}); it won't run ${cmd}`);
+  const top = await runGit(root, root, ['rev-parse', '--show-toplevel']);
+  if ('error' in top) {
+    if (await underGit(root)) throw cantCheck(top.error);
     return; // not a git work tree: nothing under node_modules is committed
   }
-  const first = listed.files[0];
-  if (first !== undefined) {
-    const segments = first.split('/');
-    const folder = segments.slice(0, segments.findIndex((s) => s.toLowerCase() === 'node_modules') + 1).join('/');
+  const toplevel = top.out.trim();
+  const listed = await runGit(root, toplevel, ['ls-files', '-z', '--recurse-submodules', '--', ':(top)']);
+  if ('error' in listed) throw cantCheck(listed.error);
+  for (const tracked of listed.out.split('\0')) {
+    if (tracked === '') continue;
+    const segments = tracked.split('/');
+    const at = segments.findIndex((seg) => fold(seg) === 'node_modules');
+    if (at === -1) continue;
+    const folder = segments.slice(0, at + 1).join('/');
     throw new PlanError(
       'run',
-      `${first} is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, ` +
+      `${tracked} is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, ` +
         `Node's require walks up to it), so izzy-ds won't run ${cmd}; remove ${folder} from git (git rm -r --cached ${folder}), or run the step yourself`,
     );
   }

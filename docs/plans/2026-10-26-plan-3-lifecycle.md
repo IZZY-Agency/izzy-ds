@@ -22,7 +22,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
     - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of its lock folders (the record locks `withUserStateLock`, Task 2; the per-repo apply lock `withApplyLock`, Task 3), `rename` of a lock folder (into place with its owner inside, and away to release it) and of a record file from its lock folder into place, `unlink` of a symlink planted at a lock's temp name (never followed), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
-    - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). It also `rmdir`s an empty folder its plan created under the plan's paths when it rolls back, and an empty `.izzy-ds/staging` (review M-2, round 2 M-1: `rmdir` removes only an empty folder, and never one reached through a symlink). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
+    - `src/lifecycle/plan/apply.ts`, which removes `.izzy-ds/staging/<hex>/` directories: the plan's own (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows), and in `sweepState` any other folder there whose name is a plan digest's 64 hex characters, never another name. Each goes through `removeStagingDir`: after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments) and only once no folder on that path is a symlink. It also `rmdir`s an empty folder its plan created under the plan's paths when it rolls back, and an empty `.izzy-ds/staging` (review M-2, round 2 M-1: `rmdir` removes only an empty folder, and never one reached through a symlink). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
   - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`. Plan paths also fall into two classes, each defined once in Task 2's `src/lifecycle/plan/paths.ts`:
@@ -323,32 +323,41 @@ export async function ensureUserStateDir(env?: NodeJS.ProcessEnv, platform?: Nod
 export async function checkUserStateFile(file: string, platform?: NodeJS.Platform, uid?: number): Promise<'absent' | 'ok'>;
   // a record file is trusted only as a regular file (lstat: not a symlink or folder), owned by the user, mode & 0o022 === 0;
   // otherwise PlanError('user-dir', '<path> is <reason>; delete it and re-run') (round 9, M-1). Windows: file type only
-export async function withUserStateLock<T>(dir: string, name: string, fn: () => Promise<T>): Promise<T>;
-  // holds <dir>/<name>.lock (mkdir is atomic) around fn, retrying for up to 10 s; a lock older than 30 s (a crashed run) is
-  // removed. recordPlan re-reads and writes its record inside it (round 9, M-4)
-export async function writeUserStateFile(name: string, text: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): Promise<void>;
+export async function withUserStateLock<T>(dir: string, name: string, fn: (lockDir: string) => Promise<T>): Promise<T>;
+  // holds <dir>/<name>.lock around fn(lockDir) (round 9, M-4; Task 3 round 2, M-5: the same primitive as withApplyLock).
+  // A live holder is waited for up to 10 s, then PlanError('locked') naming the lock to delete if no izzy-ds run is going;
+  // a lock is stale only when its owner's pid is gone, never by age. fn gets the lock folder, where the caller stages its
+  // record (writeUserStateFile's `stage`) before it is renamed into place. recordPlan and Task 3's pending record re-read
+  // and write their record inside it
+export async function writeUserStateFile(name: string, text: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, stage?: string): Promise<void>;
   // (added by Task 3) writes the record file `name` (a plain file name) into ensureUserStateDir(env) with writeFileSafe, then
   // chmod 0600 once lstat finds a regular file there, so a record is never group-writable under umask 002 (Windows: no chmod).
-  // recordPlan and Task 3's pending record write through it
+  // With `stage` (the lock folder withUserStateLock passed to fn), it is written there and renamed into place, so a killed
+  // run leaves nothing in the state folder; `stage` must be a direct child of the state folder named <name>.lock or
+  // <name>.lock.tmp-*, or it throws PlanError('user-dir') (round 3, row 9). recordPlan and Task 3's pending record write
+  // through it
 export function applyLockPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
   // (added by Task 3, review I-4) <userStateDir>/apply-<sha256 hex of realRoot>.lock
 export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T>;
-  // one apply or rollback per repo at a time. Made in one step with its owner: a uniquely named <lock>.tmp-<hex> folder
-  // beside it gets owner.json { pid, startedAt, host } (0600), then is renamed to the lock's name, so a run killed at any
-  // point never leaves an ownerless lock; released by renaming it away. Held by another process → PlanError('locked') at
-  // once. Stale only when its pid is gone (process.kill(pid, 0) gives ESRCH, same host), never by age, so a long npm install
-  // keeps it. Leftover <lock>.tmp-* folders are swept when the lock is taken: one whose pid is dead (its owner.json, else
-  // the pid and host tag its name carries: <lock>.tmp-<pid>-<host tag>-<hex>), or with neither and older than 10 minutes.
-  // Round 2: the same primitive (holdLock) serves the record locks (withUserStateLock, which waits up to 10 s for a live
-  // holder and passes fn its lock folder to stage the record in, renamed into place); the lock entry and every leftover
-  // are lstat-ed: a symlink or file at the lock path is PlanError('user-dir', '<path> is <reason>; delete it and re-run'),
-  // Round 3: release renames the lock to <lock>.tmp-<pid>-released first and only then deletes its owner record and the
-  // folder, so the lock's name either doesn't exist or holds an owner record. The lock is read with an identity check
-  // (lstat before and after the owner read: dev, inode, ctime), never a timer; a folder there with no owner record was
-  // planted or is corrupt: PlanError('user-dir', '<lock> has no owner record; if no izzy-ds apply is running, delete it and
-  // re-run'), never taken over. The state is read before every rename into place (a POSIX rename replaces an empty folder).
-  // a symlink at a temp name is unlinked itself (M-2); a held lock's message ends "if no izzy-ds apply is running, delete
-  // <lock> and re-run" (M-3)
+  // One apply or rollback per repo at a time, refused at once (PlanError('locked')) while another process holds it. The
+  // lock primitive (holdLock, shared with the record locks):
+  // - Made in one step with its owner: a uniquely named <lock>.tmp-<pid>-<host tag>-<hex> folder beside it gets owner.json
+  //   { pid, startedAt, host } (0600), then is renamed to the lock's name. Released the same way in reverse: renamed to
+  //   <lock>.tmp-<pid>-<hex>-released (a random name, checked with lstat first, round 3 row 8) before its owner record and
+  //   folder are deleted. So the lock's name either doesn't exist or holds an owner record.
+  // - Read with an identity check (lstat before and after the owner read: dev, inode, ctime), never a timer, and read before
+  //   every rename into place (a POSIX rename replaces an empty folder). A folder there with no owner record was planted or
+  //   is corrupt: PlanError('user-dir', '<lock> has no owner record; if no izzy-ds apply is running, delete it and
+  //   re-run'), never taken over. A symlink or file at the lock path is PlanError('user-dir', '<path> is <reason>; delete
+  //   it and re-run'); a symlink at a temp name is unlinked itself, never followed (round 2, M-2).
+  // - Stale only when its pid is gone (process.kill(pid, 0) gives ESRCH, same host), never by age, so a long npm install
+  //   keeps it. A held lock's message ends "if no izzy-ds apply is running, delete <lock> and re-run" (round 2, M-3).
+  // - A dead holder's lock is taken over one taker at a time (round 3, row 7): under <lock>.takeover, made the same way, the
+  //   lock is read again (owner and identity) and moved away only while it is still the one judged dead. The takeover lock
+  //   itself is never taken over: a dead owner there is PlanError('locked', '<lock>.takeover was left by a stopped run; if
+  //   no izzy-ds apply is running, delete it and re-run'); only a crash inside the takeover window leaves one.
+  // - Leftover <lock>.tmp-* folders are swept when the lock is taken: one whose recorded pid is dead (its owner.json, else
+  //   the pid its name carries), or with neither and older than 10 minutes.
 export async function assertNotApplying(realRoot: string, env?: NodeJS.ProcessEnv): Promise<void>;
   // PlanError('locked') while a live apply holds the lock; finalizePlan calls it (reads only)
 
@@ -787,11 +796,14 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
 export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void>;
   // PlanError('run', "<path> is committed under node_modules, and every run step executes code reached through node_modules
   // (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run <argv>; remove <folder> from git
-  // (git rm -r --cached <folder>), or run the step yourself") while git tracks any path with a
-  // node_modules segment anywhere in the repo (round 2, I-2: npm's ancestor PATH walk and Node's ancestor require walk reach
-  // node_modules above packageDir too): one `git ls-files -z -- ':(glob,icase)**/node_modules' ':(glob,icase)**/node_modules/**'`
-  // per apply (git resolved outside the repo), covering the root, ancestors, workspaces, gitlinks and case variants; it
-  // names the first tracked path (M-4). A `.git` git can't read is refused too
+  // (git rm -r --cached <folder>), or run the step yourself") while git tracks any path with a node_modules segment anywhere
+  // in the repo, `izzy-ds build` included (round 2, I-2 and M-4; round 3 ruling). The work tree comes from
+  // `git rev-parse --show-toplevel`; every tracked path is listed from there with
+  // `git ls-files -z --recurse-submodules -- ':(top)'` (git resolved outside the repo), and a path is refused when a segment
+  // folds (`fold`: NFC, ignorables dropped, U+017F to s, the Kelvin sign to k) to node_modules: the root, ancestors above
+  // packageDir and above an izzy-ds root below the toplevel, workspaces, submodules, gitlinks, case and fold variants
+  // (round 3, row 3). One rev-parse and one ls-files per apply. Outside a git work tree nothing is tracked; a git failure
+  // under a `.git` (at the root or above) is refused
 
 // plan/apply.ts
 export const STAGING_DIR = '.izzy-ds/staging';
@@ -917,7 +929,9 @@ Expected: FAIL.
    - An `integrate` with `after === ''` removes the file through `removeFileSafe`.
    - Right before each write and each run, the step goes through `assertPlanAllowed(root, command, [step], journal, links)` again, with its folder resolved as it is at that moment (the Note for Task 3): a symlinked folder swapped in after the plan check, a kit folder that became a link (rule `kit-through-link`, review I-1) and a protected name linked in are refused there. The link map (`readAgentLinks`) is read again after every run step, since a command can make a link (review M-4).
 6. On error, restore the backups for the file steps already done, clear `pending`, and throw `ApplyError`.
-   - Every copy is checked against its per-user digest first; then each path is restored on its own (review I-3). `startTransaction` records each touched path's real path (the folded real path of its parent plus its name) and the kit-owned creates in the per-user record; a path whose real path now differs (a link a run step swapped in), or a kit path `kitPathTrusted` refuses, is not restored and goes to `left` with the link named, and `pending` is kept; a file the apply created is never deleted through a changed folder (round 2, I-1). A path that can't be restored (its folder now leads out of the repo or into a state path) is listed, naming the link, and the rest go on. A `null` copy whose path no longer resolves inside the repo is skipped: izzy-ds wrote nothing there. `ApplyError.restored` lists what was actually restored. While a path is left, `pending`, the per-user record and staging stay, so `izzy-ds apply --rollback` finishes once it is fixed.
+   - Every copy is checked against its per-user digest first; then each path is restored on its own (review I-3). `startTransaction` records each touched path's folder (its real repo path NFC-normalised, never folded, and its device and inode when it exists: round 3, row 1, a sameness check never folds) and the kit-owned creates in the per-user record; a path whose folder now differs (a link a run step swapped in, a sibling whose name only folds equal), or a kit path `kitPathTrusted` refuses, is not restored and goes to `left` with the link named, and `pending` is kept; a file the apply created is never deleted through a changed folder (round 2, I-1). Every path the record has is accounted for: one that can't be put back, a created file whose folder leads out of the repo included, goes to `left` with the reason (round 3, row 6).
+   - Round 3, row 4: before its first restore a rollback durably marks `pending` as `rollingBack`. A later `apply` on such a journal finishes the rollback and throws `ApplyError` (nothing applied); it never resumes the plan or reports `applied`.
+   - Round 3, row 2: `apply` and `--rollback` first require `.izzy-ds` to be a real folder (lstat), else `PlanError('ownership', '.izzy-ds is <a link to …>; restore the folder, then run izzy-ds apply --rollback')`, changing nothing. With no journal `pending`, `--rollback` rolls back from this repo's per-user record when the journal doesn't list it as applied and its staging folder exists (the record is written only once every copy is staged), and drops a record only once its staging folder is gone. A path that can't be restored (its folder now leads out of the repo or into a state path) is listed, naming the link, and the rest go on. A `null` copy whose path no longer resolves inside the repo is skipped: izzy-ds wrote nothing there. `ApplyError.restored` lists what was actually restored. While a path is left, `pending`, the per-user record and staging stay, so `izzy-ds apply --rollback` finishes once it is fixed.
    - The manifest is restored from its staged copy too (or removed, when there was none), so a kill right after `saveManifest` rolls back cleanly (review M-1).
    - A rollback removes `writeFileSafe`'s `.izzy-tmp-*` files in the plan's folders and `.izzy-ds`, and the empty folders the plan created; a resume removes the temp files (review M-2).
    - Round 2, M-1: under the lock, `startTransaction` and `rollbackPending` (with nothing pending too) sweep `.izzy-ds` temp files and every staging folder the journal's `pending` doesn't reference, and an empty `.izzy-ds/staging`; `rollbackPending` with nothing pending also drops this repo's per-user record. A rollback removes the journal its own transaction created. `already-applied` runs the success clean-up (the per-user record, staging, `plan.diff`, then `plan.json`). Per-user records are staged in their lock folder and renamed into place. `test/lifecycle/kill-sweep.test.ts` stops an apply at every disk-changing call, before and after it, recovers by `--rollback` and by applying again, and stops a rollback the same way: the team's files come back byte-identical, with no `.izzy-tmp-*`, staging, lock leftover or pending record (every point with `IZZY_KILL_SWEEP=1`; every 9th otherwise).

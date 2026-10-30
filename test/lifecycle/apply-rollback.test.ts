@@ -22,7 +22,7 @@ const read = (p: string) => readFileSync(path.join(f.root, p), 'utf8');
 const failingRun = { kind: 'run' as const, command: ['npm', 'install'], description: 'install' };
 
 describe.skipIf(process.platform === 'win32')('I-3: a rollback goes on past a path it can no longer reach', () => {
-  it("skips a created file whose folder now leads out of the repo, and restores everything else", async () => {
+  it("lists a created file whose folder now leads out of the repo as left, and restores everything else", async () => {
     await writeRepoFile(f.root, 'src/a.md', 'a\n');
     const plan = await planned(
       f,
@@ -49,7 +49,11 @@ describe.skipIf(process.platform === 'win32')('I-3: a rollback goes on past a pa
     expect((err as Error).message).not.toContain('rolling back failed');
     expect(read('src/a.md')).toBe('a\n');
     expect(readdirSync(outside)).toEqual([]); // nothing written or removed outside the repo
-    expect((await loadJournal(f.root)).pending).toBeNull();
+    // round 3, row 6: a created file the record lists is never skipped silently: it is left, with the reason, and
+    // pending is kept, so --rollback finishes once the link is gone
+    expect((err as Error).message).toContain('docs/new.md:');
+    expect((err as Error).message).toContain('the symlink docs');
+    expect((await loadJournal(f.root)).pending).not.toBeNull();
   });
 
   it('restores the rest, keeps pending for the path it left, names the link, and finishes on --rollback once it is fixed', async () => {

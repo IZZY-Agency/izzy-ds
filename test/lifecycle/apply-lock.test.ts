@@ -179,7 +179,10 @@ describe('round 3: the lock is released by rename, so its name is never ownerles
       const { stopped } = await stopAt([f.home, realpathSync(f.home)], { n: 1, after: true }, () => withApplyLock(realpathSync(f.root), f.env, async () => undefined), (op, args) => op === 'rename' && args[0] === lock);
       expect(stopped).toBe(true);
       expect(existsSync(lock)).toBe(false);
-      expect(existsSync(`${lock}.tmp-${process.pid}-released`)).toBe(true); // released by rename, owner record still inside
+      // released by rename, owner record still inside; the name carries a random part (round 3, row 8)
+      const released = readdirSync(path.dirname(lock)).filter((n) => new RegExp(`^${path.basename(lock)}\\.tmp-${process.pid}-[0-9a-f]{16}-released$`).test(n));
+      expect(released).toHaveLength(1);
+      expect(existsSync(path.join(path.dirname(lock), released[0]!, 'owner.json'))).toBe(true);
       expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
       expect(readdirSync(path.dirname(lock)).filter((n) => n.startsWith(path.basename(lock)))).toEqual([]);
     } finally {

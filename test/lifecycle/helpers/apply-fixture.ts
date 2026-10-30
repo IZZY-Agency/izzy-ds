@@ -90,6 +90,12 @@ export async function stopAt(
   const { syncBuiltinESMExports } = await import('node:module');
   const saved = new Map<DiskOp, (...a: unknown[]) => Promise<unknown>>();
   const state = { count: 0, done: false };
+  // every FileHandle a hooked `open` returned: the stopped run never closes its own, so `finally` does (round 3, row 10)
+  const handles: { fd: number; close(): Promise<void> }[] = [];
+  const track = (result: unknown) => {
+    if (result !== null && typeof result === 'object' && 'fd' in result && 'close' in result) handles.push(result as (typeof handles)[number]);
+    return result;
+  };
   let signal!: () => void;
   const stopped = new Promise<'stopped'>((r) => (signal = () => r('stopped')));
   for (const op of DISK_OPS) {
@@ -98,11 +104,11 @@ export async function stopAt(
     fsp[op] = async (...args: unknown[]) => {
       const strings = args.filter((a): a is string => typeof a === 'string');
       const inScope = strings.length > 0 && scope.some((s) => strings[0]!.startsWith(s));
-      if (state.done || !inScope || !match(op, strings)) return real(...args);
+      if (state.done || !inScope || !match(op, strings)) return real(...args).then(track);
       state.count += 1;
-      if (at === null || state.count !== at.n) return real(...args);
+      if (at === null || state.count !== at.n) return real(...args).then(track);
       state.done = true;
-      if (at.after) await real(...args);
+      if (at.after) track(await real(...args));
       signal();
       return new Promise(() => undefined);
     };
@@ -114,6 +120,7 @@ export async function stopAt(
   } finally {
     for (const [op, real] of saved) fsp[op] = real;
     syncBuiltinESMExports();
+    for (const h of handles) if (h.fd >= 0) await h.close().catch(() => undefined);
   }
 }
 

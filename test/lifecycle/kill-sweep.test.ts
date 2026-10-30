@@ -6,7 +6,7 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
@@ -112,6 +112,59 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     }
     expect(points).toBeGreaterThan(0);
     if (STRIDE === 1) console.info(`kill sweep: ${ops} apply calls, ${points / 2} apply kill points, each recovered by rollback and by apply`);
+    expect(failures).toEqual([]);
+  }, 600_000);
+
+  it('an apply whose run step fails, killed at any point, its rollback included, never ends half applied', async () => {
+    // round 3, row 4: the run step fails, so the apply rolls back in-process. A kill inside that rollback is finished by the
+    // next --rollback (always as before the plan) or apply: by then the command succeeds, so an apply may legitimately
+    // apply the whole plan, but a rollback under way is finished instead, and nothing ever reports applied on a tree that
+    // is only half applied.
+    const failing = () => fakeRunner(() => 1).runner;
+    const reference = await applied();
+    const s0 = await scenario();
+    const { ops } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan, { runner: failing() })));
+    await dropFixture(s0.f);
+    expect(ops).toBeGreaterThan(20);
+    const failures: string[] = [];
+    let points = 0;
+    for (let n = 1; n <= ops; n++) {
+      for (const after of [false, true]) {
+        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0) continue;
+        for (const recover of ['rollback', 'apply'] as const) {
+          const s = await scenario();
+          const undo = selfReadsAsDead();
+          const point = `${after ? 'after' : 'before'} call ${n} of the failing apply, then ${recover}`;
+          try {
+            const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })));
+            if (!stopped) continue;
+            points += 1;
+            if (recover === 'rollback') {
+              await rollbackPending(s.f.root, s.f.env);
+              if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
+            } else {
+              const rollingBack = ((await loadJournal(s.f.root)).pending as { rollingBack?: boolean } | null)?.rollingBack === true;
+              const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
+              const status = (r as { status?: string }).status;
+              const tree = JSON.stringify(await readTree(s.f.root));
+              if (status === 'applied' || status === 'already-applied') {
+                if (rollingBack) failures.push(`${point}: re-applied a plan whose rollback was under way`);
+                if (tree !== JSON.stringify(reference)) failures.push(`${point}: reported ${status} on a tree that isn't the applied one`);
+              } else if (tree !== JSON.stringify(s.original)) {
+                failures.push(`${point}: not applied, and the tree isn't as before the plan`);
+              }
+            }
+            for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          } catch (e) {
+            failures.push(`${point}: ${(e as Error).message}`);
+          } finally {
+            undo();
+            await dropFixture(s.f);
+          }
+        }
+      }
+    }
+    if (STRIDE === 1) console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 2} kill points, each recovered by rollback and by apply`);
     expect(failures).toEqual([]);
   }, 600_000);
 
