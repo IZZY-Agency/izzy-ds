@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { findPackage, PackageReadRefused } from '../../../src/adapters/web/packages.js';
 import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
   binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, webToolVersions,
@@ -107,6 +108,28 @@ describe('installedVersion', () => {
   });
   it('refuses a name that climbs', async () => {
     expect(await installedVersion(repoRoot, '../x')).toBeNull();
+  });
+});
+
+describe('findPackage with a bound', () => {
+  it('stops at the bound root, and refuses a package.json the bound refuses, unread', async () => {
+    // test inputs: a package above the repo, and one in it whose package.json is refused
+    const outer = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-bound-')));
+    try {
+      const repo = path.join(outer, 'repo');
+      await mkdir(path.join(outer, 'node_modules/above'), { recursive: true });
+      await writeFile(path.join(outer, 'node_modules/above/package.json'), JSON.stringify({ name: 'above' }));
+      await mkdir(path.join(repo, 'src'), { recursive: true });
+      await mkdir(path.join(repo, 'node_modules/held'), { recursive: true });
+      await writeFile(path.join(repo, 'node_modules/held/package.json'), JSON.stringify({ name: 'held' }));
+      const from = path.join(repo, 'src');
+      expect((await findPackage(from, 'above'))?.dir).toBe(path.join(outer, 'node_modules/above')); // unbounded
+      expect(await findPackage(from, 'above', { root: repo, allowed: () => true })).toBeNull();
+      const held = path.join(repo, 'node_modules/held/package.json');
+      await expect(findPackage(from, 'held', { root: repo, allowed: (file) => file !== held })).rejects.toEqual(new PackageReadRefused(held));
+    } finally {
+      await rm(outer, { recursive: true, force: true });
+    }
   });
 });
 
