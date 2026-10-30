@@ -40,12 +40,10 @@ const within = (dir: string, file: string) => {
   const rel = path.relative(dir, file);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+// A committed package's refusal is its own sentence, with the way out (packages.ts committedRefusal).
 const refusedRead = (tool: string, err: PackageReadRefused) =>
   err instanceof PackageCommitted
-    ? new ToolRefusedError(
-        tool,
-        `${err.package} has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index and reinstall`,
-      )
+    ? new ToolRefusedError(tool, err.refusal.startsWith(`${err.package} `) ? err.refusal : `izzy-ds doesn't load ${err.package}: ${err.refusal}`)
     : new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
 const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 

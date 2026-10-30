@@ -9,7 +9,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
-import { GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync } from '../../check/git.js';
+import { GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -47,14 +47,32 @@ export class PackageReadRefused extends Error {
   }
 }
 
-/** A tool package with files committed to git under node_modules: planted through the repository, not installed. */
+/**
+ * A tool package with files committed to git under node_modules: planted through the repository, not installed.
+ * `refusal` says why and names the way out (`committedRefusal`), `them` being the package's files.
+ */
 export class PackageCommitted extends PackageReadRefused {
   readonly package: string;
-  constructor(file: string, name: string) {
-    super(file, 'has files committed to git under node_modules');
+  readonly refusal: string;
+  constructor(file: string, name: string, refusal: string) {
+    super(file, refusal);
     this.name = 'PackageCommitted';
     this.package = name;
+    this.refusal = refusal;
   }
+}
+
+/**
+ * Why code the tracked `entry` covers doesn't run, with the working way out (check/git.ts untrackCommand): for a
+ * committed entry, `<subject> committed to git under node_modules; … — remove <object> from the index (<command>) and
+ * reinstall`; for a gitlink git can't list, that it can't, naming the gitlink.
+ */
+export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, subject: string, object: string): string {
+  const command = untrackCommand(boundary.top, entry);
+  if (entry.unlisted) {
+    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git), so izzy-ds can't tell what it commits — check it out, or remove it from the index (${command})`;
+  }
+  return `${subject} committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove ${object} from the index (${command}) and reinstall`;
 }
 
 /**
@@ -157,7 +175,7 @@ export function resetPackageChecks(): void {
  */
 export interface TrustBoundary {
   readonly top: string;
-  readonly tracked: ReadonlySet<string>;
+  readonly tracked: ReadonlyMap<string, TrackedEntry>; // keyed by the folded path
 }
 
 /**
@@ -172,7 +190,7 @@ export function trustBoundary(repo: string): TrustBoundary {
   if (unreadable !== undefined) throw unreadable;
   let boundary = boundaries.get(realRepo);
   if (boundary === undefined) {
-    let listed: { top: string; paths: string[] } | null;
+    let listed: { top: string; entries: TrackedEntry[] } | null;
     try {
       listed = trackedNodeModulesSync(realRepo);
     } catch (err) {
@@ -181,7 +199,7 @@ export function trustBoundary(repo: string): TrustBoundary {
       refusedRepos.set(realRepo, refused);
       throw refused;
     }
-    boundary = listed === null ? { top: realRepo, tracked: new Set() } : { top: listed.top, tracked: new Set(listed.paths.map(fold)) };
+    boundary = listed === null ? { top: realRepo, tracked: new Map() } : { top: listed.top, tracked: new Map(listed.entries.map((e) => [fold(e.path), e])) };
     boundaries.set(realRepo, boundary);
   }
   return boundary;
@@ -213,6 +231,11 @@ export function boundaryRefusal(boundary: TrustBoundary, real: string): 'not-ins
   return coveredByTracked(boundary.tracked, fold(rel)) ? 'committed' : null;
 }
 
+/** The tracked entry that covers the real path `real` under `boundary` (boundaryRefusal said 'committed'). */
+export function coveringEntry(boundary: TrustBoundary, real: string): TrackedEntry | undefined {
+  return coveredByTracked(boundary.tracked, fold(posixRel(boundary.top, real)));
+}
+
 // The boundary for a check that refuses through PackageReadRefused: git failing in a work tree refuses `file`
 // (fail closed); the repo's GitRefusedError propagates.
 function boundaryFor(repo: string, file: string): TrustBoundary {
@@ -235,13 +258,17 @@ function boundaryFor(repo: string, file: string): TrustBoundary {
  */
 function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo: string): void {
   if (realOrNull(repo) === null) return;
-  const { top, tracked } = boundaryFor(repo, manifest);
+  const boundary = boundaryFor(repo, manifest);
+  const { top, tracked } = boundary;
   const parent = realOrNull(path.dirname(pkgDir));
   const real = realOrNull(pkgDir);
   const roots = new Set<string>();
   if (parent !== null && inside(top, path.join(parent, path.basename(pkgDir)))) roots.add(fold(posixRel(top, path.join(parent, path.basename(pkgDir)))));
   if (real !== null && inside(top, real) && inNodeModulesFolder(posixRel(top, real))) roots.add(fold(posixRel(top, real)));
-  for (const root of roots) if (coveredByTracked(tracked, root) || trackedBelow(tracked, root)) throw new PackageCommitted(manifest, name);
+  for (const root of roots) {
+    const entry = coveredByTracked(tracked, root) ?? trackedBelow(tracked, root);
+    if (entry !== undefined) throw new PackageCommitted(manifest, name, committedRefusal(boundary, entry, `${name} has files`, 'them'));
+  }
 }
 
 /**
@@ -249,14 +276,17 @@ function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo
  * gitlink (a submodule), a tracked link or a tracked file is one entry, and everything beneath it is its content, so a
  * prefix counts as much as the path. One lookup per path segment.
  */
-export function coveredByTracked(tracked: ReadonlySet<string>, rel: string): boolean {
-  for (let at = rel.indexOf('/'); at !== -1; at = rel.indexOf('/', at + 1)) if (tracked.has(rel.slice(0, at))) return true;
-  return tracked.has(rel);
+export function coveredByTracked(tracked: ReadonlyMap<string, TrackedEntry>, rel: string): TrackedEntry | undefined {
+  for (let at = rel.indexOf('/'); at !== -1; at = rel.indexOf('/', at + 1)) {
+    const entry = tracked.get(rel.slice(0, at));
+    if (entry !== undefined) return entry;
+  }
+  return tracked.get(rel);
 }
-// Whether any tracked entry lies beneath the folded `root` (a package folder holding a committed file).
-const trackedBelow = (tracked: ReadonlySet<string>, root: string): boolean => {
-  for (const file of tracked) if (file.startsWith(`${root}/`)) return true;
-  return false;
+// A tracked entry beneath the folded `root` (a package folder holding a committed file), if any.
+const trackedBelow = (tracked: ReadonlyMap<string, TrackedEntry>, root: string): TrackedEntry | undefined => {
+  for (const [file, entry] of tracked) if (file.startsWith(`${root}/`)) return entry;
+  return undefined;
 };
 
 /**
@@ -280,9 +310,11 @@ export function assertTrustedExecutable(file: string, pkgDir: string, repo: stri
   const parent = realOrNull(path.dirname(pkgDir));
   const realPkg = realOrNull(pkgDir);
   const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(top, d));
-  const committed = refusal === 'committed' || folders.some((d) => coveredByTracked(tracked, fold(posixRel(top, d))) || trackedBelow(tracked, fold(posixRel(top, d))));
-  if (committed) {
-    throw new PackageReadRefused(file, "is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall");
+  let entry = refusal === 'committed' ? coveringEntry(boundary, real) : undefined;
+  for (const d of folders) entry ??= coveredByTracked(tracked, fold(posixRel(top, d))) ?? trackedBelow(tracked, fold(posixRel(top, d)));
+  if (entry !== undefined) {
+    const why = committedRefusal(boundary, entry, 'is', 'it');
+    throw new PackageReadRefused(file, entry.unlisted ? `lies in ${entry.path}: ${why}` : why);
   }
 }
 

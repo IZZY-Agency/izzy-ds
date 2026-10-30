@@ -21,7 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fold } from '../../check/files.js';
 import type { CheckUnitResult } from '../../core/types.js';
-import { boundaryRefusal, isKitCode, trustBoundary, type TrustBoundary } from './packages.js';
+import { boundaryRefusal, committedRefusal, coveringEntry, isKitCode, trustBoundary, type TrustBoundary } from './packages.js';
 import { ToolRefusedError } from './tools.js';
 
 interface Guard {
@@ -62,7 +62,7 @@ const packageOf = (file: string): string | null => {
 };
 
 const NOT_INSTALLED = "inside the repo (its git work tree) only installed code under node_modules runs while a tool runs, and this file isn't under node_modules";
-const COMMITTED = "it is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall";
+
 
 // The policy, for one resolved file: throws (and records, in every active guard) the refusal of a repo file that isn't
 // untracked node_modules code.
@@ -76,7 +76,8 @@ function check(url: string, parentURL: string | undefined): void {
     const refused = boundaryRefusal(g.boundary, file);
     if (refused === null) continue;
     const rel = posix(g.boundary.top, file);
-    const reason = refused === 'not-installed' ? NOT_INSTALLED : COMMITTED;
+    const entry = refused === 'committed' ? coveringEntry(g.boundary, file) : undefined;
+    const reason = entry === undefined ? NOT_INSTALLED : committedRefusal(g.boundary, entry, 'it is', 'it');
     const importer = fromProject ? (packageOf(parent) ?? posix(g.boundary.top, parent)) : 'izzy-ds';
     const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);
     for (const each of active) each.refusals.push(refusal);

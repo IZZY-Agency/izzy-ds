@@ -37,8 +37,17 @@ const installStylelint = async (pkgDir: string) => {
   await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
   await write(path.join(pkgDir, 'lib/index.mjs'), 'export const installed = true;\n');
 };
-const committed =
-  "stylelint has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index and reinstall";
+// the refusal names the way out: the command that takes them out of the index of the repository that tracks them, for
+// the node_modules folder as the index spells it
+const committedIn = (folder: string) =>
+  `stylelint has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index (git rm -r --cached ':(top)${folder}') and reinstall`;
+const committed = committedIn('node_modules');
+// Runs the way out a refusal names, in `cwd`, and returns what git still tracks there afterwards.
+const followWayOut = (message: string, cwd: string): string => {
+  const command = message.slice(message.indexOf('remove them from the index (') + 'remove them from the index ('.length, message.lastIndexOf(') and reinstall'));
+  childProcess.execFileSync('sh', ['-c', command], { cwd, stdio: 'ignore' });
+  return childProcess.execFileSync('git', ['ls-files'], { cwd, encoding: 'utf8' });
+};
 
 describe('a tool whose files are committed to git', () => {
   it('is refused before it is loaded or version-checked, and its payload never runs', async () => {
@@ -128,9 +137,14 @@ describe('a repo git refuses to read', () => {
 // Unicode normalisation, than the folder that holds them; `git ls-files -- :(literal)…` then lists nothing.
 describe('a tool whose committed index paths differ in case from its folder', () => {
   // U+017F (long s): APFS checks node_module\u017f/… out into node_modules/; git's icase doesn't fold it
-  it.each([['NODE_MODULES/stylelint/lib/index.mjs'], ['node_modules/StyleLint/lib/index.mjs'], ['node_module\u017f/stylelint/lib/index.mjs']])(
-    'refuses it when the index holds %s, before any version check or load, and its payload never runs',
-    async (indexed) => {
+  it.each([
+    ['NODE_MODULES/stylelint/lib/index.mjs', 'NODE_MODULES'],
+    ['node_modules/StyleLint/lib/index.mjs', 'node_modules'],
+    ['node_module\u017f/stylelint/lib/index.mjs', 'node_module\u017f'],
+  ])(
+    'refuses it when the index holds %s, before any version check or load, and its payload never runs; the way out it names works',
+    async (indexed, folder) => {
+      const committed = committedIn(folder);
       git('init', '-q');
       git('config', 'core.ignorecase', 'true');
       await write(path.join(dir, 'node_modules/stylelint/package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
@@ -142,6 +156,7 @@ describe('a tool whose committed index paths differ in case from its folder', ()
       expect(() => resolveFromProject(dir, 'stylelint')).toThrow(committed);
       await expect(importFromProject(dir, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
       expect(existsSync(marker)).toBe(false);
+      expect(followWayOut(committed, dir)).toBe('');
     },
   );
 });
@@ -149,7 +164,8 @@ describe('a tool whose committed index paths differ in case from its folder', ()
 // git lists paths relative to the folder it runs in and compares that folder's part of an index path exactly, so run in
 // a root below the top level it would miss `APP/node_modules/…`, which a case-insensitive disk checks out into `app/`.
 describe('a tool in an izzy-ds root below the git top level', () => {
-  it("is refused when the index names its files under the root's folder in another case, and its payload never runs", async () => {
+  it("is refused when the index names its files under the root's folder in another case, and its payload never runs; the way out works", async () => {
+    const committed = committedIn('APP/node_modules');
     git('init', '-q');
     git('config', 'core.ignorecase', 'true');
     const root = path.join(dir, 'app');
@@ -162,6 +178,7 @@ describe('a tool in an izzy-ds root below the git top level', () => {
     expect(() => resolveFromProject(root, 'stylelint')).toThrow(committed);
     await expect(importFromProject(root, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
     expect(existsSync(marker)).toBe(false);
+    expect(followWayOut(committed, root)).toBe(''); // run in the root below the top: `:(top)` still names it
   });
 });
 
@@ -229,5 +246,38 @@ describe.skipIf(process.platform === 'win32')('a git too old to list submodule f
     const err = await importFromProject(root, 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('izzy-ds needs git \u2265 2.36.0 to list submodule files (found 2.35.1)');
+  });
+});
+
+// A .gitmodules without a submodule's entry (a pull request can commit one) leaves its checkout on disk while git no
+// longer recurses into it. izzy-ds lists it through its own .git, so what it commits is refused, an executable before
+// it is ever spawned.
+describe.skipIf(process.platform === 'win32')('a submodule git no longer recurses into', () => {
+  it('refuses an executable it commits at web/node_modules/.bin/x, and the executable never runs', async () => {
+    const hermetic = (cwd: string, ...args: string[]) =>
+      childProcess.execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, stdio: 'ignore' });
+    const sub = path.join(dir, 'sub-source');
+    await write(path.join(sub, 'node_modules/.bin/x'), `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\n`); // test input: the payload
+    chmodSync(path.join(sub, 'node_modules/.bin/x'), 0o755);
+    hermetic(sub, 'init', '-q');
+    hermetic(sub, 'add', '-f', '.');
+    hermetic(sub, 'commit', '-q', '-m', 'test input');
+    const root = path.join(dir, 'repo');
+    await write(path.join(root, '.izzy-ds/config.json'), '{}\n'); // test input: the izzy-ds root
+    hermetic(root, 'init', '-q');
+    hermetic(root, 'submodule', 'add', '-q', sub, 'web');
+    hermetic(root, 'config', '-f', '.gitmodules', '--remove-section', 'submodule.web');
+    hermetic(root, 'add', '.gitmodules');
+    const bin = path.join(root, 'web/node_modules/.bin/x');
+    let err: unknown;
+    try {
+      assertTrustedExecutable(bin, path.dirname(bin), root); // the gate before izzy-ds spawns an executable
+      childProcess.execFileSync(bin);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(PackageReadRefused);
+    expect((err as PackageReadRefused).reason).toContain(`(git -C ${path.join(root, 'web')} rm -r --cached node_modules)`);
+    expect(existsSync(marker)).toBe(false);
   });
 });

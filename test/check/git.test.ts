@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, GitError, trackedCacheFiles, trackedNodeModulesSync } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -181,7 +181,7 @@ const index = (root: string, entry: string, file = 'a.txt') => {
 };
 
 describe('trackedNodeModulesSync', () => {
-  const listed = (root: string) => trackedNodeModulesSync(root)?.paths;
+  const listed = (root: string) => trackedNodeModulesSync(root)?.entries.map((e) => e.path);
   const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[]).includes('ls-files'));
 
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
@@ -195,11 +195,12 @@ describe('trackedNodeModulesSync', () => {
     git(top, 'config', 'core.ignorecase', 'true');
     for (const entry of ['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'node_modules/above/index.mjs', 'apps/node_modules/x/index.mjs']) index(top, entry);
     const all = ['APP/node_modules/cosmiconfig/index.mjs', 'app/node_modules/ok/index.mjs', 'apps/node_modules/x/index.mjs', 'node_modules/above/index.mjs'];
-    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), paths: all });
-    expect(trackedNodeModulesSync(top)).toEqual({ top: realpathSync(top), paths: all });
+    expect(trackedNodeModulesSync(path.join(top, 'app'))?.top).toBe(realpathSync(top));
+    expect(listed(path.join(top, 'app'))).toEqual(all);
+    expect(listed(top)).toEqual(all);
   });
 
-  it("lists a checked-out submodule's committed files, and the gitlink of one git doesn't descend into, which covers its folder", async () => {
+  it("lists a checked-out submodule's committed files, and those of one git no longer recurses into, through its own .git", async () => {
     const sub = await gitRepo({ 'node_modules/stylelint/index.mjs': 'x\n' });
     const top = await gitRepo({ 'a.txt': 'a\n' });
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
@@ -210,9 +211,13 @@ describe('trackedNodeModulesSync', () => {
       'vendor/app/node_modules/stylelint/index.mjs',
     ]);
     // .gitmodules without the submodule's entry (a pull request can commit one): git no longer counts it active and
-    // lists only its gitlink, while its checkout stays on disk
+    // lists only its gitlink, while its checkout stays on disk; its own .git lists what it commits
     git(top, 'config', '-f', '.gitmodules', '--remove-section', 'submodule.vendor/app');
-    expect(listed(top)).toEqual(['node_modules/cosmiconfig', 'node_modules/cosmiconfig/node_modules/stylelint/index.mjs', 'vendor/app']);
+    expect(trackedNodeModulesSync(top)?.entries).toEqual([
+      { path: 'node_modules/cosmiconfig', unlisted: false },
+      { path: 'node_modules/cosmiconfig/node_modules/stylelint/index.mjs', unlisted: false },
+      { path: 'vendor/app/node_modules/stylelint/index.mjs', unlisted: false },
+    ]);
   });
 
   it('asks git for one listing in a repo without submodules, and a second, recursive one only in a repo with one', async () => {
@@ -231,6 +236,27 @@ describe('trackedNodeModulesSync', () => {
     const root = await tracked({ 'a.txt': 'a\n' });
     vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root)); // never find a repo above the temp dir
     expect(trackedNodeModulesSync(root)).toBeNull();
+  });
+
+  it('walks up to the outermost work tree: a root that is a submodule lists from its superproject', async () => {
+    const sub = await gitRepo({ 'b.txt': 'b\n' });
+    const top = await gitRepo({ 'a.txt': 'a\n' });
+    git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'app');
+    index(top, 'node_modules/above/index.mjs');
+    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), entries: [{ path: 'node_modules/above/index.mjs', unlisted: false }] });
+  });
+
+  it("lists an embedded repository through its own .git, under its folder; a gitlink it can't list covers its folder", async () => {
+    const top = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(top, 'vendor/emb/node_modules/a/index.mjs', 'x\n');
+    await writeRepoFile(top, 'vendor/emb/README.md', 'r\n');
+    initRepo(path.join(top, 'vendor/emb')); // test input: a folder holding its own repository, committing node_modules
+    git(top, '-c', 'advice.addEmbeddedRepo=false', 'add', 'vendor/emb');
+    git(top, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendor/none`); // never checked out
+    expect(trackedNodeModulesSync(top)?.entries).toEqual([
+      { path: 'vendor/emb/node_modules/a/index.mjs', unlisted: false },
+      { path: 'vendor/none', unlisted: true },
+    ]);
   });
 
   // git before 2.36.0 refuses `ls-files --stage --recurse-submodules` (its ls-files.c dies "unsupported mode"; git
@@ -280,6 +306,21 @@ describe('trackedNodeModulesSync', () => {
       vi.stubEnv('PATH', `${stubGit('2.56.0')}${path.delimiter}${process.env.PATH ?? ''}`);
       expect(() => trackedNodeModulesSync(root)).toThrow('fatal: ls-files --recurse-submodules unsupported mode');
     });
+  });
+});
+
+// The working way out of a refusal: the command that takes a tracked entry out of the index of the work tree that
+// tracks it (run anywhere: `:(top)` in the outermost one, `git -C <its real path>` in a submodule).
+describe('untrackCommand', () => {
+  it("names the outermost repository's node_modules folder, a submodule's own, and a gitlink git can't list", async () => {
+    const sub = await gitRepo({ 'node_modules/s/index.mjs': 'x\n' });
+    const top = await gitRepo({ 'a.txt': 'a\n' });
+    git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
+    const real = realpathSync(top);
+    expect(untrackCommand(real, { path: 'web/node_modules/x/index.mjs', unlisted: false })).toBe("git rm -r --cached ':(top)web/node_modules'");
+    expect(untrackCommand(real, { path: 'vendor/app/node_modules/s/index.mjs', unlisted: false })).toBe(`git -C ${path.join(real, 'vendor/app')} rm -r --cached node_modules`);
+    expect(untrackCommand(real, { path: 'vendor/none', unlisted: true })).toBe("git rm -r --cached ':(top)vendor/none'");
+    expect(untrackCommand(real, { path: "it's/node_modules/x", unlisted: false })).toBe("git rm -r --cached ':(top)it'\\''s/node_modules'");
   });
 });
 
