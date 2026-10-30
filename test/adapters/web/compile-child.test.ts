@@ -7,6 +7,7 @@ import { COMPILE_TIMEOUT_SECONDS, compileEntries } from '../../../src/adapters/w
 import { runStylelint } from '../../../src/adapters/web/source/stylelint-run.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
+import { gone } from '../../helpers/processes.js';
 import { tempDir } from '../../helpers/temp.js';
 import { fixtureRoot } from './run-on.js';
 
@@ -23,25 +24,6 @@ function processesNaming(root: string): string[] {
     .filter((l) => l.includes(root) && !/^\d+\s+Z/.test(l));
 }
 
-// A killed process whose parent is gone is reparented to PID 1; in a container whose PID 1 doesn't reap (CI's
-// Playwright image), it stays a zombie, which `kill(pid, 0)` still finds. A zombie runs nothing, so it counts as gone.
-const zombie = (pid: number) => {
-  if (process.platform !== 'linux') return false;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-  } catch {
-    return false;
-  }
-};
-const gone = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return zombie(pid);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-};
 const until = async (ok: () => boolean, ms: number) => {
   for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
 };
