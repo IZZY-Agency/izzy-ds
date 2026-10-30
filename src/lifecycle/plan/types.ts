@@ -8,7 +8,7 @@ export type Reversal =
   // (['hooks'], ['hooks', '<event>']), the only emptied ones the strip removes. Absent (an older journal): every one
   | { kind: 'json-hook-strip'; marker: string; created?: string[][] };
 export type ApplyStep =
-  // confirm: set by finalizePlan on an `update` managed block that would replace protected text the kit can't
+  // confirm: set by finalizePlan on an `init`, `adopt` or `update` managed block that would replace protected text the kit can't
   // regenerate (Task 2, round 7): applying the plan needs the developer's confirmation (planConfirmation)
   | (PlanStep & { reverse?: Reversal; confirm?: 'needs-confirmation' })
   | { kind: 'delete'; path: string; digest: string; description: string };

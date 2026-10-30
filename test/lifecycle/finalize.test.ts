@@ -817,3 +817,40 @@ describe('round 7 follow-up: update confirms before replacing protected text it 
     expect(planConfirmation(plan, { isTTY: false, yes: true })).toEqual({ kind: 'none' });
   });
 });
+
+describe('round 7 follow-up: init and adopt confirm before replacing protected text', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  // Test input: the AGENTS.md block text this kit writes.
+  const BLOCK = '## Design system: izzy-ds\n\nRead PRODUCT.md and DESIGN.md first.';
+  const key = blockKey('AGENTS.md', 'izzy-ds');
+  const write: ApplyStep = { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: BLOCK };
+
+  it('asks, or refuses without --yes, when init or adopt would replace team text inside pre-existing izzy-ds markers', async () => {
+    // Test input: izzy-ds markers already in the repo (planted, never written by the kit) around team text.
+    await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', 'Never deploy from an agent.'));
+    for (const command of ['init', 'adopt'] as const) {
+      const plan = await finalizePlan(root, draft(command, [write], { kitBlocks: { [key]: BLOCK } }));
+      expect(plan.steps, command).toEqual([{ ...write, confirm: 'needs-confirmation' }]);
+      expect(planConfirmation(plan, { isTTY: false, yes: false }), command).toEqual({
+        kind: 'refuse',
+        exitCode: 2,
+        message: `izzy-ds ${command} would replace edited text in AGENTS.md; review the diff and re-run with --yes`,
+      });
+      expect(planConfirmation(plan, { isTTY: true, yes: false }), command).toEqual({ kind: 'ask', paths: ['AGENTS.md'], prompt: `Type ${command} to apply this plan: `, answer: command });
+      expect(planConfirmation(plan, { isTTY: false, yes: true }), command).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('needs no confirmation for a block the kit creates fresh', async () => {
+    await writeRepoFile(root, 'AGENTS.md', '# Team\n');
+    const plan = await finalizePlan(root, draft('init', [write], { kitBlocks: { [key]: BLOCK } }));
+    expect(plan.steps).toEqual([write]);
+    expect(planConfirmation(plan, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
+  });
+});
