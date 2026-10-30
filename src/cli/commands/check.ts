@@ -92,12 +92,12 @@ function validate(opts: CheckCliOptions, env: NodeJS.ProcessEnv): Validated {
 }
 
 // A changed path git lists that can't be stored in the report is skipped with one line, and the run goes on.
-async function scopeOf(opts: CheckCliOptions, io: CommandIO): Promise<CheckScope> {
+async function scopeOf(opts: CheckCliOptions, io: CommandIO, root: string): Promise<CheckScope> {
   const onSkip = (p: string) => io.err(`skipping ${escapeControls(JSON.stringify(p))}: not a repo-relative POSIX path\n`);
   let files: string[];
   if (opts.files !== undefined) files = [...new Set(opts.files)];
-  else if (opts.changed) files = await changedInWorkingTree(io.root, onSkip);
-  else if (opts.base !== undefined) files = await changedSince(io.root, opts.base, onSkip);
+  else if (opts.changed) files = await changedInWorkingTree(root, onSkip);
+  else if (opts.base !== undefined) files = await changedSince(root, opts.base, onSkip);
   else return { all: true };
   return { all: false, files, components: [] };
 }
@@ -117,13 +117,15 @@ const safeJson = (value: unknown): string =>
 export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras: RunCheckExtras = {}): Promise<0 | 1 | 2> {
   try {
     const { tier, stages, platforms } = validate(opts, io.env);
+    // found only once every flag is valid: a usage error never depends on where the command runs
+    const root = io.findRoot === undefined ? io.root : await io.findRoot();
     if (opts.accept !== undefined) {
-      const entry = await acceptFinding(io.root, opts.accept, opts.reason!, io.today());
+      const entry = await acceptFinding(root, opts.accept, opts.reason!, io.today());
       io.out(line(`baseline: accepted ${shortId(entry.id)} ${entry.identity.rule}`));
       return 0;
     }
-    const scope = await scopeOf(opts, io);
-    const runOpts: RunCheckOptions = { root: io.root, tier, scope };
+    const scope = await scopeOf(opts, io, root);
+    const runOpts: RunCheckOptions = { root, tier, scope };
     if (stages !== undefined) runOpts.stages = stages;
     if (platforms !== undefined) runOpts.platforms = platforms;
     // io.env everywhere: runCheck's CI detection reads the same environment as --changed's.
@@ -134,7 +136,7 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
       const said =
         report.evaluation.exitCode === 2
           ? 'baseline: not updated — the run had errors\n'
-          : `baseline: removed ${(await updateBaseline(io.root, report)).length}\n`;
+          : `baseline: removed ${(await updateBaseline(root, report)).length}\n`;
       if (opts.json) io.err(said);
       else io.out(said);
     }
@@ -185,7 +187,7 @@ export function register(program: Command): void {
       ].join('\n'),
     )
     .exitOverride(exitCodeTwo)
-    .action(async (opts: CheckCliOptions) => {
-      process.exitCode = await checkCommand(opts, processIO());
+    .action(async (opts: CheckCliOptions, command: Command) => {
+      process.exitCode = await checkCommand(opts, processIO((command.optsWithGlobals() as { root?: string }).root));
     });
 }

@@ -1,6 +1,5 @@
-// `izzy-ds build [--root <dir>]`: runs every registered generator for the repo's role and writes what they produce
+// `izzy-ds [--root <dir>] build`: runs every registered generator for the repo's role and writes what they produce
 // (src/build/run-build.ts).
-import path from 'node:path';
 import type { Command } from 'commander';
 import { runBuild, unownedOrphan } from '../../build/run-build.js';
 import { loadConfig } from '../../core/config.js';
@@ -23,13 +22,15 @@ const oneLine = (s: string) =>
  */
 export async function buildCommand(o: {
   root: string;
+  findRoot?: () => Promise<string>; // the CLI's root discovery (project-root.ts); absent: `root` is the root
   out: (s: string) => void;
   err: (s: string) => void;
   generators?: readonly Generator[];
 }): Promise<0 | 2> {
   try {
-    const config = await loadConfig(o.root);
-    const { written, removed, unowned } = await runBuild(o.root, config, o.generators);
+    const root = o.findRoot === undefined ? o.root : await o.findRoot();
+    const config = await loadConfig(root);
+    const { written, removed, unowned } = await runBuild(root, config, o.generators);
     o.out(`izzy-ds build: wrote ${written.length} files${removed.length > 0 ? `, removed ${removed.length}` : ''}\n`);
     for (const rel of unowned) o.out(`izzy-ds build: ${oneLine(unownedOrphan(rel))}\n`); // listed, never removed
     return 0;
@@ -43,10 +44,9 @@ export function register(program: Command): void {
   program
     .command('build')
     .description('write the generated files: platform token outputs, dist/registry.json, the DESIGN.md frontmatter and the impeccable sidecar')
-    .option('--root <dir>', 'the repo root (default: the current directory)')
     .exitOverride(exitCodeTwo)
-    .action(async (opts: { root?: string }) => {
-      const io = processIO();
-      process.exitCode = await buildCommand({ root: path.resolve(io.root, opts.root ?? '.'), out: io.out, err: io.err });
+    .action(async (_opts: unknown, command: Command) => {
+      const io = processIO((command.optsWithGlobals() as { root?: string }).root);
+      process.exitCode = await buildCommand({ root: io.root, ...(io.findRoot === undefined ? {} : { findRoot: io.findRoot }), out: io.out, err: io.err });
     });
 }

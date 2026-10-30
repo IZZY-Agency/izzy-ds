@@ -461,6 +461,20 @@ function trackedGitSync(root: string, args: readonly string[]): string | null {
   }
 }
 
+/**
+ * The top folder of the git work tree `cwd` is in (`git rev-parse --show-toplevel`), or null outside one. A git that
+ * fails where a `.git` exists at or above `cwd` (dubious ownership, a broken repo) is a GitError, never "no work tree".
+ */
+export async function workTreeTop(cwd: string): Promise<string | null> {
+  try {
+    const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+    return top === '' ? null : path.resolve(top);
+  } catch (err) {
+    if (err instanceof GitError && !(await insideWorkTree(cwd))) return null;
+    throw err;
+  }
+}
+
 // impeccable's DESIGN.md names (impeccable-design.ts DESIGN_NAMES).
 const DESIGN_MD_NAMES = new Set(['DESIGN.md', 'Design.md', 'design.md']);
 

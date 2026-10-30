@@ -86,7 +86,7 @@ Expected: FAIL, cannot resolve `src/cli/program.js`, and the build in `beforeAll
 - `tsconfig.json`: `strict`, `module`/`moduleResolution` `nodenext`, `target` `es2024`, `noEmit`, `resolveJsonModule`, `verbatimModuleSyntax`.
 - `tsdown.config.ts`: entry `src/cli/index.ts`, format `esm`, platform `node`, `dts: false`, out `dist/cli`.
 - `vitest.config.ts`: `test.include` `['test/**/*.test.ts']`, `test.environment` `'node'`.
-- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`, and calls `exitOverride()` so commander throws a `CommanderError` instead of calling `process.exit`.
+- `src/cli/program.ts`: `buildProgram()` creates a commander `Command` named `izzy-ds`, with `.version()` read from `package.json`, and calls `exitOverride()` so commander throws a `CommanderError` instead of calling `process.exit`. It also declares the one global option, `--root <dir>` (W1 guide final check): the project root for every command, which otherwise finds it by walking up from the current folder to the nearest `.izzy-ds/config.json` within the git work tree (Plan 2's `projectRoot`, `src/cli/project-root.ts`). Commands read it with `command.optsWithGlobals().root`.
 - `src/cli/index.ts`: `#!/usr/bin/env node`, then `await buildProgram().parseAsync(process.argv)` inside `try`/`catch`:
   - A `CommanderError` has already printed its own message. Its `exitCode` `0` (`--help`, `--version`) stays `0`; any other value becomes `process.exitCode = 2`.
   - Any other error prints `error: <message>` to stderr, with no stack, and sets `process.exitCode = 2`.

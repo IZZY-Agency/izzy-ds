@@ -277,7 +277,7 @@ Pattern specs use the same frontmatter minus `a11y.role`, and must list the comp
 
 ### 7.1 `izzy-ds check`
 
-One command, the same on a laptop, in an agent hook and in CI. It runs the platform adapters that apply to the project, merges their findings into one report (human-readable or `--json`), applies the baseline, and sets the exit code from the outcomes below.
+One command, the same on a laptop, in an agent hook and in CI. Like every command, it works in the project root: the nearest folder at or above the current one that holds `.izzy-ds/config.json`, never above the top of the git work tree (outside git, up to the filesystem root), or the folder a global `--root <dir>` names. A nested project's config, closer to the current folder, wins from inside it. It runs the platform adapters that apply to the project, merges their findings into one report (human-readable or `--json`), applies the baseline, and sets the exit code from the outcomes below.
 
 **Stages**
 

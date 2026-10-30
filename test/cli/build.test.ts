@@ -139,6 +139,8 @@ describe('izzy-ds build', () => {
   it('is registered on the program', () => {
     const build = buildProgram().commands.find((c) => c.name() === 'build');
     expect(build).toBeDefined();
-    expect(build!.options.map((o) => o.long)).toEqual(['--root']);
+    // --root is the program's, for every command (project-root.ts), and still works after `build`
+    expect(build!.options.map((o) => o.long)).toEqual([]);
+    expect(buildProgram().options.map((o) => o.long)).toContain('--root');
   });
 });

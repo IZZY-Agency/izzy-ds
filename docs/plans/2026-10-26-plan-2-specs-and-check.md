@@ -304,8 +304,21 @@ export function prepareAdapters(input: {
 export function offHostUnit(p: PreparedAdapter, unit: string, stage: Stage): CheckUnitResult;   // not-run, requires 'ci-environment', detail 'runs on <hosts joined by ", ">'
 
 // src/cli/command-io.ts — shared by `check` (Task 12), `attest` (Task 13) and Plan 3's commands
-export interface CommandIO { root: string; out(s: string): void; err(s: string): void; env: NodeJS.ProcessEnv; today(): string }   // today: UTC YYYY-MM-DD
-export function processIO(): CommandIO;   // cwd, stdout, stderr, process.env
+export interface CommandIO { root: string; findRoot?: () => Promise<string>; out(s: string): void; err(s: string): void; env: NodeJS.ProcessEnv; today(): string }   // today: UTC YYYY-MM-DD
+export function processIO(rootOption?: string): CommandIO;   // cwd, findRoot (project-root.ts), stdout, stderr, process.env
+// src/cli/project-root.ts (W1 guide final check: a command run from app/src found no config)
+export function projectRoot(cwd: string, rootOption: string | undefined): Promise<string>;
+  // The project root every command works in. The program's global `--root <dir>` (accepted before or after the
+  // command: `izzy-ds --root x check`, `izzy-ds build --root x`) names it, resolved against cwd, with no walk.
+  // Otherwise: the nearest folder at or above realpath(cwd) that holds .izzy-ds/config.json, never above the top of
+  // the git work tree cwd is in (`workTreeTop`, src/check/git.ts: `git rev-parse --show-toplevel`; a git failure where
+  // a `.git` exists is a GitError), and outside git up to the filesystem root. A nested config closer to cwd wins: that
+  // is intended, a nested project is its own project from inside it. None found: ConfigError('(file)', '.izzy-ds/config.json
+  // not found (searched <each folder, cwd first>); izzy-ds init isn't built yet: set the project up by hand (<guide URL>)').
+  // A command finds its root only after its flags are valid; every stored path stays relative to the root found.
+  // Tests (project-root.test.ts, exit-code.test.ts with the built CLI): from app/src the root config is found and `build`
+  // writes at the root; --root overrides the walk, before or after the command; a config above the git top is ignored and
+  // the error names the folders searched; a nested config wins; outside git the walk goes to the filesystem root.
 export function exitCodeTwo(err: CommanderError): never;   // the .exitOverride callback: process.exit(err.exitCode === 0 ? 0 : 2), so usage errors exit 2 and --help exits 0
 
 // test/support (test-only; every value in them is a labelled test input)
