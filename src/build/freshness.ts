@@ -12,7 +12,7 @@ import { sidecarGeneratedPart } from '../tokens/design-md/files.js';
 import { handEditedMirror, mirrorHomes, mirrorWritable } from '../tokens/design-md/mirror.js';
 import { TokenSourceError } from '../tokens/errors.js';
 import { BuildError } from './build-error.js';
-import { assertPlainPath, findOrphans, generateAll } from './run-build.js';
+import { assertPlainPath, findOrphans, generateAll, unownedOrphan } from './run-build.js';
 import { generators } from './generators.js';
 
 const UNIT = 'core:freshness';
@@ -105,9 +105,11 @@ export async function checkFreshness(root: string, config: Config, gens: readonl
         out.push(fail(f.path, 'core/stale-output', `${f.path} ${what}; run izzy-ds build`));
       }
     }
-    // A consumer's only registry is the synced home's; runBuild removes no orphans there either.
-    const orphans = config.role === 'consumer' ? [] : await findOrphans(root, all);
-    for (const rel of orphans) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
+    // A consumer's only registry is the synced home's; runBuild removes no orphans there either. An orphan the build
+    // removes says to rebuild; one it can't tell it wrote (findOrphans) is a person's to delete.
+    const orphans = config.role === 'consumer' ? { deletable: [], unowned: [] } : await findOrphans(root, all);
+    for (const rel of orphans.deletable) out.push(fail(rel, 'core/orphaned-output', `${rel} is no longer generated; run izzy-ds build`));
+    for (const rel of orphans.unowned) out.push(fail(rel, 'core/orphaned-output', unownedOrphan(rel)));
     return out;
   } catch (err) {
     if (err instanceof TokenSourceError) return [{ ...unit(UNIT, [], 'not-run'), detail: SOURCE_INVALID }];

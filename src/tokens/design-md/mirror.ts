@@ -9,9 +9,12 @@
 // pull request's to edit, a record of what the build wrote included: a forged one made the build delete an unrelated
 // file as an orphan, or overwrite a team file. So ownership comes only from facts a pull request can't forge. A mirror
 // is written only at a destination the current config generates, and only over an absent file, the bytes it is about
-// to write, or the home's file as committed at HEAD (`git show`, read-only; outside git, or before the first commit,
-// that condition doesn't apply). Anything else is a BuildError before the first write. The build never deletes a
-// mirror: one no longer generated stays, and `izzy-ds check` reports it (web/design-md-copy).
+// to write, the home's file as it is on disk before the build writes it (so two builds in a row work without a commit
+// between them), or the home's file as committed at HEAD (`git show`, read-only; outside git, or before the first
+// commit, that condition doesn't apply; it covers a home edited by hand but not yet rebuilt). The home on disk carries
+// the same trust as HEAD's: a destination that differs from the home is never overwritten. Anything else is a
+// BuildError before the first write. The build never deletes a mirror: one no longer generated stays, and
+// `izzy-ds check` reports it (web/design-md-copy).
 import { BuildError } from '../../build/build-error.js';
 import { committedBytes } from '../../check/git.js';
 import type { Config } from '../../core/config.js';
@@ -57,17 +60,20 @@ async function bytesOrNull(root: string, rel: string): Promise<Buffer | null> {
 
 /**
  * Whether the build may write `contents` at the mirror `mirror` (the home file it mirrors: `home`): its destination is
- * absent, already holds `contents`, or holds the home's file as committed at HEAD. Otherwise it holds bytes the build
- * didn't write: a team's own file, or a mirror edited by hand.
+ * absent, already holds `contents`, or holds the home's file as it is on disk now (the build asks before it writes the
+ * home) or as committed at HEAD. Otherwise it holds bytes the build didn't write: a team's own file, or a mirror edited
+ * by hand.
  */
 export async function mirrorWritable(root: string, mirror: string, home: string, contents: string | Uint8Array): Promise<boolean> {
   const current = await bytesOrNull(root, mirror);
   if (current === null || current.equals(Buffer.from(contents))) return true;
+  const onDisk = await bytesOrNull(root, home);
+  if (onDisk !== null && current.equals(onDisk)) return true;
   const committed = await committedBytes(root, home);
   return committed !== null && current.equals(committed);
 }
 
-/** Throws BuildError, before anything is written, for the first mirror in `files` the build may not write. */
+/** Throws BuildError, before anything is written (so the home is read as it was), for the first mirror in `files` the build may not write. */
 export async function assertMirrorsWritable(root: string, config: Config, files: readonly GeneratedFile[]): Promise<void> {
   const homes = mirrorHomes(config);
   for (const f of files) {
