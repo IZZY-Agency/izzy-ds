@@ -24,12 +24,12 @@ import { pseudoFiles } from '../pseudo/catalogs.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { loadSyntax } from './feeds.js';
-import { generatedOf, narrow, parsedOf, runScope, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
-import { checkSites, commentsOf, scanOf, styleBlocksOf, type StyleBlock } from './templates/index.js';
+import { checkSites, type StyleBlock } from './templates/index.js';
 
 export const UNSUPPORTED_STYLESHEET = "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it";
 
@@ -189,11 +189,10 @@ async function templateUnits(
     const id = `web:source:templates:${file}`;
     try {
       const text = texts.get(file) ?? (await readTextSafe(p.root, file));
-      const parsed = await parsedOf(parses, file, text, p); // the value scope's parse of it, when it had one
-      const { sites } = scanOf(parsed);
-      const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(styleBlocksOf(parsed), p) : new Map<string, string[]>();
-      const findings = checkSites(sites, scope, locals);
-      const markers = suppressionsOf(commentsOf(parsed), parsed.starts.length);
+      const summary = await summaryOf(parses, file, text, p); // the value scope's parse of it, when it had one
+      const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(summary.styleBlocks, p) : new Map<string, string[]>();
+      const findings = checkSites(summary.sites, scope, locals);
+      const markers = suppressionsOf(summary.comments, summary.lines);
       units.push(result(id, annotate(findings, new Map([[file, markers]]))));
     } catch (err) {
       units.push(errorUnit(id, errorText(err)));

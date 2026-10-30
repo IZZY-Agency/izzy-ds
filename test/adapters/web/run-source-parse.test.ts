@@ -42,3 +42,21 @@ describe('each source file is parsed once', () => {
     expect(parses()).toEqual({ scripts: 1, expressions: 1 });
   });
 });
+
+describe('the run parse cache', () => {
+  it('keeps what the readers need, never a parse tree', async () => {
+    const { summaryOf } = await import('../../../src/adapters/web/source/files.js');
+    const { readWebProject } = await import('../../../src/adapters/web/project.js');
+    const p = await readWebProject(fixture, '.');
+    const cache = new Map();
+    for (const file of ['src/Card.vue', 'src/Button.tsx', 'src/panel.html']) {
+      const text = (await import('node:fs')).readFileSync(path.join(fixture, file), 'utf8');
+      const summary = await summaryOf(cache, file, text, p);
+      expect(Object.keys(summary).sort()).toEqual(['comments', 'lines', 'sites', 'styleBlocks']);
+      // plain data only: what JSON keeps is all there is (an AST holds parents, functions, typed nodes)
+      expect(JSON.parse(JSON.stringify(summary))).toEqual(summary);
+      expect(await summaryOf(cache, file, text, p)).toBe(summary); // one parse per file
+    }
+    expect([...cache.keys()].sort()).toEqual(['src/Button.tsx', 'src/Card.vue', 'src/panel.html']);
+  });
+});

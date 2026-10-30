@@ -10,7 +10,8 @@ import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
-import { parseTemplate, scanOf, type ParsedTemplate } from './templates/index.js';
+import type { MarkerComment } from './suppressions.js';
+import { commentsOf, parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
 import type { ValueScope } from './value-check.js';
 
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
@@ -51,13 +52,25 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
   return { css: files.css.filter(keep), markup: files.markup.filter(keep), scripts: files.scripts.filter(keep), unsupported: files.unsupported.filter(keep) };
 }
 
-/** A run's parses, by file: each template or script is parsed once and every reader of it shares the result. */
-export type ParseCache = Map<string, Promise<ParsedTemplate>>;
+/** What a run's readers take from a template or script: its style sites, markers, `<style>` blocks and line count. */
+export interface TemplateSummary {
+  sites: StyleSite[];
+  comments: MarkerComment[];
+  styleBlocks: StyleBlock[];
+  lines: number;
+}
+/** A run's summaries, by file: each template or script is parsed once, and its parse tree dropped once summarised. */
+export type ParseCache = Map<string, Promise<TemplateSummary>>;
 
-export function parsedOf(cache: ParseCache, file: string, text: string, p: WebProject): Promise<ParsedTemplate> {
+export function summaryOf(cache: ParseCache, file: string, text: string, p: WebProject): Promise<TemplateSummary> {
   let hit = cache.get(file);
   if (hit === undefined) {
-    hit = parseTemplate(file, text, p);
+    hit = parseTemplate(file, text, p).then((parsed) => ({
+      sites: scanOf(parsed).sites,
+      comments: commentsOf(parsed),
+      styleBlocks: styleBlocksOf(parsed),
+      lines: parsed.starts.length,
+    }));
     hit.catch(() => {}); // a failed parse is each reader's to report
     cache.set(file, hit);
   }
@@ -129,7 +142,7 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   const files = [...whole.css, ...whole.markup, ...whole.scripts, ...(ctx.options.preprocessor?.prepend ?? [])];
   await readTexts(ctx.root, files, texts);
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
-  const facts = await collectScope(inputs, project, async (file, text) => scanOf(await parsedOf(parses, file, text, project)).sites);
+  const facts = await collectScope(inputs, project, async (file, text) => (await summaryOf(parses, file, text, project)).sites);
   const { index, tailwind } = await tokenIndex(ctx);
   return { scope: { index, feeds: facts.feeds, variables: facts.variables, functions: facts.functions }, tailwind, project, whole };
 }
