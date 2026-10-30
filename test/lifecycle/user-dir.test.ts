@@ -1,8 +1,13 @@
+import { chmod, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import type { Plan } from '../../src/lifecycle/plan/types.js';
+import { ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
+import { makeRepo, removeRepo } from '../support/repo.js';
 
-// Every directory below is a test input; nothing is read or written.
+// Every directory below is a test input; the first block reads and writes nothing, the second only temp folders.
 describe('userStateDir and pendingRecordPath', () => {
   it('prefers XDG_CONFIG_HOME on every platform', () => {
     expect(userStateDir({ XDG_CONFIG_HOME: '/x/config', HOME: '/home/u' }, 'linux')).toBe('/x/config/izzy-ds');
@@ -21,5 +26,42 @@ describe('userStateDir and pendingRecordPath', () => {
   it('keeps the pending record beside the trust file', () => {
     expect(pendingRecordPath({ HOME: '/home/u' }, 'linux')).toBe('/home/u/.config/izzy-ds/pending.json');
     expect(path.win32.basename(pendingRecordPath({ APPDATA: 'C:\\u\\AppData\\Roaming' }, 'win32'))).toBe('pending.json');
+  });
+});
+
+describe('the per-user folder is 0700 and owned by the user (round 8 follow-up)', () => {
+  let home = '';
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+  const env = () => ({ XDG_CONFIG_HOME: path.join(home, 'config') });
+  const modeOf = async (p: string) => (await stat(p)).mode & 0o777;
+
+  it.skipIf(process.platform === 'win32')('recordPlan creates the folder with mode 0700', async () => {
+    const root = await makeRepo({});
+    try {
+      await recordPlan(root, { digest: 'sha256:' + 'a'.repeat(64) } as Plan, env());
+      expect(await modeOf(path.join(home, 'config', 'izzy-ds'))).toBe(0o700);
+    } finally {
+      await removeRepo(root);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('tightens an existing folder the user owns to 0700', async () => {
+    const dir = path.join(home, 'config', 'izzy-ds');
+    await mkdir(dir, { recursive: true, mode: 0o755 });
+    await chmod(dir, 0o755);
+    expect(await ensureUserStateDir(env())).toBe(dir);
+    expect(await modeOf(dir)).toBe(0o700);
+  });
+
+  it.skipIf(process.platform === 'win32')("refuses a folder another user owns: PlanError('user-dir')", async () => {
+    const dir = path.join(home, 'config', 'izzy-ds');
+    await mkdir(dir, { recursive: true });
+    const other = (await stat(dir)).uid + 1; // stands in for another user's uid
+    await expect(ensureUserStateDir(env(), 'darwin', other)).rejects.toMatchObject({ code: 'user-dir' });
   });
 });

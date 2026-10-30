@@ -20,10 +20,11 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
-  - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds three entries there, one line each with its reason:
+  - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
+    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `ensureUserStateDir` creates it with `mkdir` mode `0700` and `chmod`s an existing one to `0700` (Task 2). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
-    - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `mkdir` with mode `0700` and `chmod 0600` (Task 17).
+    - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
   - repo-relative POSIX paths. Every path Plan 3 stores (plan steps and `base`, journal edits, `created` and `deleted`, manifest keys, artifact `files`) passes Plan 0's `isRepoPath` (`src/core/safe-fs.ts`). `readPlan`, `loadJournal` and `loadManifest` reject any other path with `PlanError('invalid')`. Plan paths also fall into two classes, each defined once in Task 2's `src/lifecycle/plan/paths.ts`:
     - **Kit-authored** (`isKitAuthoredPath`): manifest file keys, kit `create` targets and staging copies. Each segment matches `^[A-Za-z0-9._\-\[\]]+$` (brackets for route params such as `[locale]` and `[slug]`), doesn't end in `.` and isn't a Windows device name (`CON`, `nul.txt`, `COM1.css`).
     - **Project edits** (`isProjectEditPath`): integrate, managed-block and other edit targets, manifest block hosts, every journal path and backup key, and the targets of project or generated deletes. Each segment refuses a trailing `.` or space, `:`, a `~<digits>` short name, control and default-ignorable characters (HFS+ drops U+200C and U+FEFF when it looks a name up, so `.g<U+200C>it` is `.git` there), a Windows device name, non-NFC text and any character whose full case fold differs from its lowercase (`ſ`, `ﬁ`, `ß`, `ẞ`). Spaces, `(`, `)`, `@` and other NFC Unicode are allowed, so `app/(marketing)/layout.tsx` and `My App.xcodeproj/project.pbxproj` work.
@@ -156,7 +157,7 @@ export interface Plan {
 export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
   // createdAt: the planner's `date` option (UTC YYYY-MM-DD from io.today()), so the plan digest never depends on the wall clock
 export class PlanError extends Error {
-  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending';
+  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir';   // 'user-dir': Task 2's ensureUserStateDir
   constructor(code: PlanError['code'], message: string);
 }
 export const PLAN_PATH = '.izzy-ds/plan.json';
@@ -311,12 +312,17 @@ export function userStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform
 export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
   // <userStateDir>/pending.json: Task 3's per-user record of pending transactions, beside Task 17's trust.json
 export function planRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+export async function ensureUserStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, uid?: number): Promise<string>;
+  // the per-user folder, ready for a record: created with mode 0700 when missing (parents with the default mode), chmod 0700
+  // when the user owns it with a wider mode, PlanError('user-dir') when another user owns it (stat.uid !== process.getuid())
+  // or it isn't a folder. On Windows the mode and owner checks are skipped (the per-user %APPDATA% ACL applies). The one
+  // helper for Task 2's plan record (recordPlan, assertPlanMadeHere), Task 3's pending record and Task 17's trust file
   // <userStateDir>/plans.json: the digests of the plans this user's planning runs wrote, keyed by realpath(root) (round 8)
 
 // plan/consent.ts (round 8, R7-4): plan.json is repo content, so authorship and consent are recorded per user
 export async function recordPlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
   // every planning run (Tasks 9, 12-16) calls it right after writePlan: plan.digest joins realpath(root)'s list (the last 20).
-  // Written with writeFileSafe from the deepest existing folder on the record's path, so the per-user folder is created
+  // Written with writeFileSafe into ensureUserStateDir()'s folder (0700, the user's own)
 export async function assertPlanMadeHere(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
   // PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command') unless recordPlan recorded
   // plan.digest for this repo: a planted (committed) plan.json, or one edited with its digest recomputed, is refused
@@ -752,7 +758,7 @@ export async function rollbackPending(root: string): Promise<string[]>;         
   3. Validate `platforms.<p>.options` with the `optionsSchema` of `p`'s adapter in Plan 0's `adapters` array. A missing adapter or an invalid option throws `ApplyError` naming the field.
   4. Journal it like any edit to the file: `{ path: '.izzy-ds/config.json', before, after }`.
 - **A pending transaction found only in repo content is never trusted** (fix-round ruling C1 on Task 2). A committed or planted `.izzy-ds/journal.json` must not be able to steer a rollback.
-  - `beginTransaction` also records the transaction (`id`, `startedAt`, `backups`) per user, in Task 2's `pendingRecordPath()`, which sits beside Task 17's trust file and is keyed by `realpath(root)`. Success and rollback remove that record. The file lives outside the repo, so it follows Task 17's store pattern: the directory is created with mode `0700` and the file is written with `writeFileSafe(dir, 'pending.json', …)`. The `WRITE_ALLOWLIST` line for `apply.ts` names this too.
+  - `beginTransaction` also records the transaction (`id`, `startedAt`, `backups`) per user, in Task 2's `pendingRecordPath()`, which sits beside Task 17's trust file and is keyed by `realpath(root)`. Success and rollback remove that record. The file lives outside the repo: the folder comes from Task 2's `ensureUserStateDir()` (0700, owned by the user, else `PlanError('user-dir')`), and the file is written with `writeFileSafe(dir, 'pending.json', …)`.
   - A journal `pending` with no matching per-user record (same repo realpath and plan id) is reported, never rolled back or resumed. `applyPlan` and `rollbackPending` throw `PlanError('pending')`, which says that the transaction wasn't started on this machine, names `.izzy-ds/journal.json`, and changes nothing.
   - Backups go only to Task 2's `backupPath(plan.digest, path)`. `loadJournal` refuses any other backup value, any backup key that classifies as `state`, and ids or digests that aren't `sha256:<64 hex>`.
 - **`createRunner(pkgRoot)`** spawns through `cross-spawn` with no `shell` option, inheriting stdout and piping stderr. It runs `izzy-ds` as `process.execPath <pkgRoot>/dist/cli/index.js …`, never through PATH or npx. `defaultRunner` is `createRunner()`, so `pkgRoot` is Plan 0's `packageRoot()`. Paths are converted with `path.join` for the OS at spawn time only, and everything stored stays POSIX.
@@ -2211,7 +2217,7 @@ export async function trustCommand(opts: { status?: boolean; revoke?: boolean },
 ```
 
 - **`trustFilePath`** sits outside every repo (spec §9.6). `$XDG_CONFIG_HOME/izzy-ds/trust.json` wins on every OS when `XDG_CONFIG_HOME` is set. Otherwise it is `%APPDATA%\izzy-ds\trust.json` on Windows, else `~/.config/izzy-ds/trust.json`. So a test that sets `XDG_CONFIG_HOME` never touches the real profile, on the Windows CI leg too. The file is `<userStateDir(env, platform)>/trust.json`, built with Task 2's `src/lifecycle/user-dir.ts`. That keeps it in the same directory as Task 3's per-user pending record.
-  - The directory is created with `fs.mkdir` mode `0700`, and the file is written with `writeFileSafe(dir, 'trust.json', …)`, then `chmod 0600` (the `WRITE_ALLOWLIST` line for `store.ts`). On Windows the modes are a no-op, and the per-user `%APPDATA%` ACL applies.
+  - The folder comes from Task 2's `ensureUserStateDir()` (created 0700, tightened to 0700, refused with `PlanError('user-dir')` when another user owns it), and the file is written with `writeFileSafe(dir, 'trust.json', …)`, then `chmod 0600` (the `WRITE_ALLOWLIST` line for `store.ts`). On Windows the modes are a no-op, and the per-user `%APPDATA%` ACL applies.
   - The file maps each repo's realpath to its `TrustRecord`.
 - **The package digest works with any package manager.** It covers the installed package's own files: `package.json`, `dist/**`, `native-dist/**`, `skills/**`, `templates/**` and `compat.json`. They are read under `realpath(<root>/<config.packageDir>/node_modules/izzy-ds)`, the path every supported install layout provides: npm, pnpm's symlink, Yarn classic, and Yarn Berry's `node-modules` and `pnpm` linkers (Task 4). No lockfile entry is read.
 - **Cached executables:** each path returned by Plan 0's `trustExecutables` resolvers is digested. When the resolver gives `expected`, a different digest is never recorded: `trust` refuses, and `verifyTrust` reports `<path> doesn't match its pinned digest`. Plan 6's `expected` values come from `native-dist/android/external-tools.json`, which the package's native manifest covers. An absent file is recorded as `null`, and fetching it later changes the snapshot, so the developer re-trusts after `izzy-ds tools fetch`.

@@ -2,12 +2,11 @@
 // drop a step's `needs-confirmation` mark and recompute the digest. So a plan counts only when this machine's user made
 // it (a per-user record beside pending.json, outside every repo), the developer's consent is bound to the digest they
 // confirmed, and the mark is re-derived from the disk at apply time. Tasks 3, 12-16 call these.
-import { readFile, realpath, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { planRecordPath } from '../user-dir.js';
+import { ensureUserStateDir, planRecordPath } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -42,28 +41,13 @@ async function readRecord(file: string): Promise<PlanRecord> {
   return { version: 1, plans: Object.create(null) as PlanRecord['plans'] };
 }
 
-// Writes `text` to the absolute `file` with writeFileSafe, from the deepest folder on its path that exists (so the
-// per-user folder is created when it is missing).
-async function writeOutside(file: string, text: string): Promise<void> {
-  let base = path.dirname(file);
-  for (;;) {
-    try {
-      if ((await stat(base)).isDirectory()) break;
-    } catch (e) {
-      if (!['ENOENT', 'ENOTDIR'].includes(codeOf(e))) throw e;
-    }
-    const parent = path.dirname(base);
-    if (parent === base) throw new Error(`cannot create the per-user izzy-ds folder for ${file}`);
-    base = parent;
-  }
-  await writeFileSafe(base, path.relative(base, file).split(path.sep).join('/'), text);
-}
-
 /**
- * Records `plan.digest` as made by izzy-ds for `root` on this machine. Every planning run calls it right after
- * `writePlan` (Tasks 12-16); `env` is for tests (XDG_CONFIG_HOME).
+ * Records `plan.digest` as made by izzy-ds for `root` on this machine, in the per-user folder (ensureUserStateDir:
+ * 0700, the user's own). Every planning run calls it right after `writePlan` (Tasks 9, 12-16); `env` is for tests
+ * (XDG_CONFIG_HOME).
  */
 export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const dir = await ensureUserStateDir(env);
   const file = planRecordPath(env);
   const realRoot = await realpath(root);
   const record = await readRecord(file);
@@ -71,7 +55,7 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
   const plans = Object.create(null) as PlanRecord['plans'];
   for (const [repo, digests] of Object.entries(record.plans)) if (repo !== realRoot) plans[repo] = digests;
   Object.defineProperty(plans, realRoot, { value: [...kept, plan.digest].slice(-KEPT_PER_REPO), enumerable: true, writable: true, configurable: true });
-  await writeOutside(file, prettyJson({ version: 1, plans }));
+  await writeFileSafe(dir, 'plans.json', prettyJson({ version: 1, plans }));
 }
 
 /**
@@ -79,6 +63,7 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
  * one edited with its digest recomputed, is refused. applyPlan (Task 3) calls it first.
  */
 export async function assertPlanMadeHere(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await ensureUserStateDir(env); // a record in a folder another user owns vouches for nothing
   const record = await readRecord(planRecordPath(env));
   const realRoot = await realpath(root);
   const digests = Object.hasOwn(record.plans, realRoot) ? record.plans[realRoot]! : [];
