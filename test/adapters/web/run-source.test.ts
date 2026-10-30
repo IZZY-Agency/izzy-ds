@@ -261,6 +261,20 @@ describe('runSource on changed copies of the fixture', () => {
     ]);
   }, 60_000);
 
+  it("gives an error unit to a page whose linked stylesheet impeccable would read outside the repo", async () => {
+    // test inputs: a page in the repo linking a stylesheet beside the repo
+    const root = copyOf((r) => {
+      writeFileSync(path.join(r, '../outside.css'), '.x { font-family: Inter; }\n');
+      write(r, 'src/leak.html', '<link rel="stylesheet" href="../../outside.css">\n<p class="x">test input</p>\n');
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/leak.html', 'src/a.css'], components: [] }));
+    expect(unit(units, 'web:source:impeccable:src/leak.html')).toMatchObject({
+      outcome: 'error',
+      detail: "impeccable would read ../../outside.css outside the repo; izzy-ds doesn't pass this file",
+    });
+    expect(unit(units, 'web:source:impeccable:src/a.css').outcome).toBe('pass'); // the other target still ran
+  }, 60_000);
+
   it("annotates template findings with their file's markers", async () => {
     const root = copyOf((r) =>
       write(r, 'src/Button.tsx', [

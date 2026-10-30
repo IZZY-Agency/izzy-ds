@@ -1,12 +1,24 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import {
   IMPECCABLE_BATCH, promote, runImpeccable, sourceFindings, targetBatches, toFinding, type ImpeccableFinding,
 } from '../../../src/adapters/web/source/impeccable-run.js';
-import type { RenderConfig } from '../../../src/core/types.js';
+import { ToolMissingError } from '../../../src/adapters/web/tools.js';
+import { toRepoPath } from '../../../src/core/safe-fs.js';
+import type { Finding, RenderConfig } from '../../../src/core/types.js';
+
+// Every spawn goes through the real one; the shim test checks that none happens.
+vi.mock('node:child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:child_process')>();
+  return { ...real, spawn: vi.fn(real.spawn) };
+});
 
 // test/fixtures/web-impeccable is a test input (see its README.md). The tests below that need another config copy the
 // fixture to a temporary directory and write the config as an inline test input.
@@ -102,16 +114,18 @@ describe('config ignores in a copy of the fixture', () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  async function withConfig(detector: object, file = 'config.json') {
+  // The fixture copied, with `.impeccable/<file>` holding each given config (test inputs) and no other config file.
+  async function withConfigs(configs: Record<string, object>) {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-')));
     dirs.push(root);
     cpSync(fixture, root, { recursive: true });
-    writeFileSync(path.join(root, '.impeccable', file), JSON.stringify({ detector }, null, 2) + '\n');
-    if (file !== 'config.json') rmSync(path.join(root, '.impeccable/config.json'));
+    rmSync(path.join(root, '.impeccable/config.json'));
+    for (const [file, config] of Object.entries(configs)) writeFileSync(path.join(root, '.impeccable', file), JSON.stringify(config, null, 2) + '\n');
     const run = await runImpeccable(project(root), [path.join(root, 'src/a.css')]);
     expect(run.error).toBeUndefined();
     return sourceFindings(run.raw, root);
   }
+  const withConfig = (detector: object, file = 'config.json') => withConfigs({ [file]: { detector } });
 
   it('recovers an ignoreRules finding through the --no-config pass, with its source line', async () => {
     const found = await withConfig({ ignoreRules: ['overused-font'] });
@@ -140,14 +154,74 @@ describe('config ignores in a copy of the fixture', () => {
     expect(font.suppression).toEqual({ marker: 'impeccable-config:ignoreFiles' });
   });
 
-  it('reports an ignoreRules entry naming a design-system rule, and a wildcard, as findings in config.local.json', async () => {
+  it('reports an ignoreRules entry naming a design-system rule as a finding in config.local.json; a wildcard hides nothing', async () => {
+    // engine-v0.1.16 compares rule ids exactly after case folding (config.rs filter_detection_findings): `*` is no wildcard
     const found = await withConfig({ ignoreRules: ['design-system-radius', '*'] }, 'config.local.json');
     const entries = found.filter((x) => x.file === '.impeccable/config.local.json');
-    expect(entries.map((x) => [x.rule, x.symbol])).toEqual([
-      ['web/impeccable/design-system-radius', 'detector.ignoreRules[0]'],
-      ['web/impeccable/*', 'detector.ignoreRules[1]'],
-    ]);
+    expect(entries.map((x) => [x.rule, x.symbol])).toEqual([['web/impeccable/design-system-radius', 'detector.ignoreRules[0]']]);
     for (const e of entries) expect(e.suppression).toEqual({ marker: 'impeccable-config:ignoreRules' });
+    expect(found.find((x) => x.rule === 'web/impeccable/design-system-font')?.suppression).toBeUndefined();
+  });
+
+  // ---- the effective config, as engine-v0.1.16 merges it (crates/detect/src/config.rs) ----
+
+  it('recovers a finding hook.ignoreRules hides', async () => {
+    const found = await withConfigs({ 'config.json': { hook: { ignoreRules: ['overused-font'] } } });
+    const f = found.find((x) => x.rule === 'web/impeccable/overused-font')!;
+    expect(f).toMatchObject({ file: 'src/a.css', line: 1, snippet: 'font-family: Inter' });
+    expect(f.suppression).toEqual({ marker: 'impeccable-config:ignoreRules' });
+  });
+
+  it('reports hook.designSystem.enabled: false', async () => {
+    const found = await withConfigs({ 'config.json': { hook: { designSystem: { enabled: false } } } });
+    const f = found.find((x) => x.rule === 'web/impeccable/design-system-disabled')!;
+    expect(f).toMatchObject({
+      file: '.impeccable/config.json', line: 4, symbol: 'hook.designSystem.enabled',
+      message: 'impeccable config turns off design-system checks; remove hook.designSystem.enabled: false — izzy-ds checks DESIGN.md drift on every run',
+    });
+    expect(f.suppression).toEqual({ marker: 'impeccable-config:designSystem' });
+    // and DESIGN.md drift is indeed off
+    expect(found.some((x) => x.rule === 'web/impeccable/design-system-font')).toBe(false);
+  });
+
+  it.each([
+    ['config.local.json over config.json', { 'config.json': { detector: { designSystem: { enabled: false } } }, 'config.local.json': { detector: { designSystem: { enabled: true } } } }],
+    ['detector over hook', { 'config.json': { hook: { designSystem: { enabled: false } }, detector: { designSystem: {} } } }],
+  ])('reports designSystem.enabled only as it takes effect: %s', async (_, configs) => {
+    const found = await withConfigs(configs);
+    expect(found.some((x) => x.rule === 'web/impeccable/design-system-disabled')).toBe(false);
+    expect(found.some((x) => x.rule === 'web/impeccable/design-system-font')).toBe(true);
+  });
+
+  it.each([
+    ['ignoreRules', { ignoreRules: ['OVERUSED-FONT'] }],
+    ['ignoreValues', { ignoreValues: [{ rule: ' Overused-Font ', value: "'INTER'", reason: 'brand font' }] }],
+  ])('folds the case of a rule id in %s, as impeccable does', async (kind, detector) => {
+    const found = await withConfig(detector);
+    const f = found.find((x) => x.rule === 'web/impeccable/overused-font')!;
+    expect(f).toMatchObject({ file: 'src/a.css', line: 1 });
+    expect(f.suppression).toMatchObject({ marker: `impeccable-config:${kind}` });
+  });
+
+  it("doesn't run impeccable when its config links outside the repo: izzy-ds can't mirror what it can't read", async () => {
+    // Test input: config.json is a link to a config beside the repo, which the engine would read and apply.
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-cfglink-')));
+    dirs.push(base);
+    const root = path.join(base, 'repo');
+    cpSync(fixture, root, { recursive: true });
+    writeFileSync(path.join(base, 'config.json'), JSON.stringify({ detector: { ignoreRules: ['overused-font'] } }));
+    rmSync(path.join(root, '.impeccable/config.json'));
+    symlinkSync(path.join(base, 'config.json'), path.join(root, '.impeccable/config.json'));
+    const run = await runImpeccable(project(root), [path.join(root, 'src/a.css')]);
+    expect(run.error).toMatch(/^impeccable would read \.impeccable\/config\.json, which izzy-ds can't read inside the repo \(.*\); izzy-ds doesn't run impeccable$/);
+    expect(run.raw).toEqual([]);
+  });
+
+  it('reports an upper-case design-system rule id as the entry that hides it', async () => {
+    const found = await withConfig({ ignoreRules: ['DESIGN-SYSTEM-FONT'] });
+    const f = found.find((x) => x.rule === 'web/impeccable/design-system-font')!;
+    expect(f).toMatchObject({ file: '.impeccable/config.json', line: 4, symbol: 'detector.ignoreRules[0]' });
+    expect(f.suppression).toEqual({ marker: 'impeccable-config:ignoreRules' });
   });
 
   it.each(['config.json', 'config.local.json'])('reports detector.designSystem.enabled: false in %s', async (file) => {
@@ -182,6 +256,73 @@ describe('runImpeccable errors', () => {
   }, 60_000);
 });
 
+describe('the extensions impeccable routes to another engine', () => {
+  it('drops a finding only the --no-config engine makes, in a file the config routes to the HTML engine', async () => {
+    // Test input: `.vue` routed to impeccable's HTML engine, which reads no inline style in it; its regex engine (the
+    // --no-config pass) does. The ignore is there so the config passes run; it hides nothing here.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-ext-')));
+    try {
+      mkdirSync(path.join(root, 'src'));
+      mkdirSync(path.join(root, '.impeccable'));
+      writeFileSync(path.join(root, '.impeccable/config.json'), JSON.stringify({ detector: { extensions: ['.vue'], ignoreRules: ['bounce-easing'] } }));
+      writeFileSync(path.join(root, 'src/e.vue'), '<template>\n  <div style="font-family: Inter">test input</div>\n</template>\n');
+      const run = await runImpeccable(project(root), [path.join(root, 'src/e.vue')]);
+      expect(run.error).toBeUndefined();
+      expect(run.raw).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+// impeccable 4.7.0's shim (cli/bin/cli.js) names the platform package and its binary this way.
+const TARGET = `${({ darwin: 'darwin', linux: 'linux', win32: 'windows' } as Record<string, string>)[process.platform] ?? process.platform}-${({ arm64: 'arm64', x64: 'x64' } as Record<string, string>)[process.arch] ?? process.arch}`;
+
+/**
+ * Test input: a stub impeccable in `<root>/node_modules`, laid out as npm installs impeccable 4.7.0. Its native engine
+ * (`@impeccable/cli-<os>-<arch>/bin/impeccable`) and its npm shim (`impeccable/cli/bin/cli.js`) both run `js` (the
+ * shim with `shim` instead when given); without `engine` the platform package is absent.
+ */
+function stubImpeccable(root: string, js: string, opts: { shim?: string; engine?: boolean } = {}): void {
+  const pkg = path.join(root, 'node_modules/impeccable');
+  mkdirSync(path.join(pkg, 'cli/bin'), { recursive: true });
+  writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' }, optionalDependencies: { [`@impeccable/cli-${TARGET}`]: '0.0.1' },
+  }));
+  writeFileSync(path.join(pkg, 'cli/bin/cli.js'), opts.shim ?? js);
+  if (opts.engine === false) return;
+  const engine = path.join(root, `node_modules/@impeccable/cli-${TARGET}`);
+  mkdirSync(path.join(engine, 'bin'), { recursive: true });
+  writeFileSync(path.join(engine, 'package.json'), JSON.stringify({ name: `@impeccable/cli-${TARGET}`, version: '0.0.1' }));
+  writeFileSync(path.join(engine, 'bin/impeccable'), `#!${process.execPath}\n${js}`, { mode: 0o755 });
+}
+
+describe('a second-pass finding no config entry hides', () => {
+  it('is kept, marked impeccable-config:unattributed, without a reason', async () => {
+    // Test input: a stub engine that reports one finding only when the config is off, and a config whose one ignore
+    // can't hide it.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-unattributed-')));
+    try {
+      const file = path.join(root, 'a.css');
+      writeFileSync(file, '/* test input */\n');
+      mkdirSync(path.join(root, '.impeccable'));
+      writeFileSync(path.join(root, '.impeccable/config.json'), JSON.stringify({ detector: { ignoreRules: ['overused-font'] } }));
+      stubImpeccable(root, `
+const off = process.argv.includes('--no-config');
+process.stdout.write(JSON.stringify(off ? [{ antipattern: 'side-tab', name: 'Side tab', description: 'd', severity: 'warning', category: 'slop', file: ${JSON.stringify(file)}, line: 1, snippet: 's' }] : []));
+process.exit(off ? 2 : 0);
+`);
+      const run = await runImpeccable({ ...project(root), dir: root }, [file]);
+      expect(run.error).toBeUndefined();
+      const f = run.raw.find((x) => x.antipattern === 'side-tab')!;
+      expect(f).toMatchObject({ file, line: 1 });
+      expect(f.suppression).toEqual({ marker: 'impeccable-config:unattributed' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
 describe('runImpeccable timeout', () => {
   const dirs: string[] = [];
   let pids: number[] = [];
@@ -209,13 +350,10 @@ describe('runImpeccable timeout', () => {
   };
 
   it('kills the engine and its grandchild and names the timeout', async () => {
-    // Test input: a stub impeccable whose bin spawns a grandchild `sleep 300`, records both pids and sleeps.
+    // Test input: a stub engine that spawns a grandchild `sleep 300`, records both pids and sleeps.
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-stub-')));
     dirs.push(root);
-    const pkg = path.join(root, 'node_modules/impeccable');
-    mkdirSync(path.join(pkg, 'cli/bin'), { recursive: true });
-    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' } }));
-    writeFileSync(path.join(pkg, 'cli/bin/cli.js'), `
+    stubImpeccable(root, `
 const { spawn } = require('node:child_process');
 const { writeFileSync } = require('node:fs');
 const g = spawn('sleep', ['300'], { stdio: 'ignore' });
@@ -243,13 +381,10 @@ describe('impeccable targets in batches', () => {
   });
 
   it('runs one impeccable per batch and merges what they find', async () => {
-    // Test input: a stub impeccable that logs the targets of each run and reports one finding per target.
+    // Test input: a stub engine that logs the targets of each run and reports one finding per target.
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-batch-')));
     try {
-      const pkg = path.join(root, 'node_modules/impeccable');
-      mkdirSync(path.join(pkg, 'cli/bin'), { recursive: true });
-      writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' } }));
-      writeFileSync(path.join(pkg, 'cli/bin/cli.js'), `
+      stubImpeccable(root, `
 const { appendFileSync } = require('node:fs');
 const targets = process.argv.slice(2).filter((a) => !a.startsWith('-') && a !== 'detect');
 appendFileSync('runs.log', JSON.stringify(targets) + '\\n');
@@ -267,4 +402,182 @@ process.exit(2);
       rmSync(root, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe("impeccable's native engine, never its npm shim", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it('runs the platform binary directly', async () => {
+    // Test input: a stub whose shim and engine each leave a different marker file.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-native-')));
+    dirs.push(root);
+    const report = (marker: string) => `require('node:fs').writeFileSync(${JSON.stringify(marker)}, ''); process.stdout.write('[]');`;
+    stubImpeccable(root, report('engine-ran'), { shim: report('shim-ran') });
+    const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]);
+    expect(run.error).toBeUndefined();
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
+    expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
+  }, 20_000);
+
+  it('with the platform package missing: ToolMissingError, and no process, download or ~/.impeccable write', async () => {
+    // Test inputs: impeccable 4.7.0's real npm shim and manifest without its platform package, a HOME of our own, and a
+    // local server standing in for the release download, which serves a stub engine with its checksum and logs requests.
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-shim-')));
+    dirs.push(base);
+    const root = path.join(base, 'repo');
+    const home = path.join(base, 'home');
+    mkdirSync(home);
+    const installed = path.join(repoRoot, 'node_modules/impeccable');
+    mkdirSync(path.join(root, 'node_modules/impeccable/cli/bin'), { recursive: true });
+    cpSync(path.join(installed, 'package.json'), path.join(root, 'node_modules/impeccable/package.json'));
+    cpSync(path.join(installed, 'cli/bin/cli.js'), path.join(root, 'node_modules/impeccable/cli/bin/cli.js'));
+    const engine = `#!${process.execPath}\nprocess.stdout.write('[]');\n`;
+    const requests: string[] = [];
+    const server = createServer((req, res) => {
+      requests.push(req.url ?? '');
+      if (req.url?.endsWith('.sha256')) res.end(createHash('sha256').update(engine).digest('hex'));
+      else res.end(engine);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const env = { HOME: process.env.HOME, IMPECCABLE_HOME: process.env.IMPECCABLE_HOME, IMPECCABLE_BIN: process.env.IMPECCABLE_BIN, IMPECCABLE_DOWNLOAD_BASE: process.env.IMPECCABLE_DOWNLOAD_BASE };
+    process.env.HOME = home;
+    delete process.env.IMPECCABLE_HOME;
+    delete process.env.IMPECCABLE_BIN;
+    process.env.IMPECCABLE_DOWNLOAD_BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('no network in this test')));
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.mocked(spawn).mockClear();
+    try {
+      writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+      const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).then(
+        (run) => run,
+        (e: unknown) => e,
+      );
+      expect({ requests, cache: existsSync(path.join(home, '.impeccable')), spawned: vi.mocked(spawn).mock.calls.length }).toEqual({ requests: [], cache: false, spawned: 0 });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(err).toBeInstanceOf(ToolMissingError);
+      expect((err as Error).message).toBe(`impeccable's native engine for ${TARGET} isn't installed; run npm install`);
+    } finally {
+      vi.unstubAllGlobals();
+      for (const [k, v] of Object.entries(env)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await new Promise((r) => server.close(r));
+    }
+  }, 30_000);
+});
+
+describe('stylesheets impeccable would read for a target', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  });
+
+  // A repo (with `.git`, which ends impeccable's root-relative walk) inside a base directory that also holds a
+  // stylesheet outside the repo. Every file is a test input.
+  function repo(files: Record<string, string>, opts: { git?: boolean } = {}) {
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-links-')));
+    dirs.push(base);
+    const root = path.join(base, 'repo');
+    mkdirSync(path.join(root, 'src'), { recursive: true });
+    if (opts.git !== false) mkdirSync(path.join(root, '.git'));
+    writeFileSync(path.join(base, 'outside.css'), '.x { font-family: Inter; }\n');
+    mkdirSync(path.join(base, 'shared'));
+    writeFileSync(path.join(base, 'shared/x.css'), '.x { font-family: Inter; }\n');
+    for (const [f, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+      writeFileSync(path.join(root, f), text);
+    }
+    return { base, root };
+  }
+  const page = (href: string) => `<!doctype html><html><head><link rel="stylesheet" href="${href}"></head><body><p class="x">test input</p></body></html>\n`;
+  const refusal = (href: string) => `impeccable would read ${href} outside the repo; izzy-ds doesn't pass this file`;
+
+  it('refuses an outside link and a symlinked one, and still passes an in-repo link', async () => {
+    const { base, root } = repo({
+      'src/out.html': page('../../outside.css?v=3#top'),
+      'src/linked.html': page('styles.css'),
+      'src/in.html': page('in.css'),
+      'src/in.css': '.x { font-family: Inter; }\n',
+    });
+    symlinkSync(path.join(base, 'outside.css'), path.join(root, 'src/styles.css'));
+    const targets = ['src/out.html', 'src/linked.html', 'src/in.html'].map((f) => path.join(root, f));
+    const run = await runImpeccable(project(root), targets);
+    expect(run.error).toBeUndefined();
+    expect(run.failed).toEqual([
+      { file: 'src/out.html', error: refusal('../../outside.css?v=3#top') },
+      { file: 'src/linked.html', error: refusal('styles.css') },
+    ]);
+    // impeccable read only the in-repo page's stylesheet
+    expect(run.raw.map((f) => [toRepoPath(root, f.file), f.antipattern])).toEqual([['src/in.html', 'overused-font']]);
+  }, 60_000);
+
+  it.skipIf(process.platform === 'win32')("refuses a page izzy-ds can't read to check its links", async () => {
+    // Test input: a FIFO named like a page, which izzy-ds never opens (it would wait for a writer).
+    const { root } = repo({});
+    expect(spawnSync('mkfifo', [path.join(root, 'src/pipe.html')]).status).toBe(0);
+    const run = await runImpeccable(project(root), [path.join(root, 'src/pipe.html')]);
+    expect(run.failed).toEqual([{
+      file: 'src/pipe.html',
+      error: `izzy-ds can't read src/pipe.html ("src/pipe.html" is not a regular file (a FIFO, socket or device)), so it can't tell which stylesheets impeccable would read for it; izzy-ds doesn't pass this file`,
+    }]);
+  }, 60_000);
+
+  it('refuses a root-relative link whose lookup would leave the repo, and passes one found inside', async () => {
+    const outside = repo({ 'src/rr.html': page('/shared/x.css') }, { git: false });
+    const run = await runImpeccable(project(outside.root), [path.join(outside.root, 'src/rr.html')]);
+    expect(run.failed).toEqual([{ file: 'src/rr.html', error: refusal('/shared/x.css') }]);
+    expect(run.raw).toEqual([]);
+    const inside = repo({ 'src/rr.html': page('/shared/x.css'), 'shared/x.css': '.x { font-family: Inter; }\n' });
+    const ok = await runImpeccable(project(inside.root), [path.join(inside.root, 'src/rr.html')]);
+    expect(ok.failed).toEqual([]);
+    expect(ok.raw.map((f) => f.antipattern)).toEqual(['overused-font']);
+  }, 60_000);
+});
+
+describe('impeccable markers come only from comments a parser recognises', () => {
+  let found: Finding[];
+  beforeAll(async () => {
+    // Test inputs: each file uses Inter, which impeccable reports as overused-font, on the line a marker names.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-markers-')));
+    try {
+      const files: Record<string, string> = {
+        'src/string.css': '.a { content: "/* impeccable-disable-line overused-font -- in a string */"; font-family: Inter; }\n',
+        'src/string.js': 'const s = "/* impeccable-disable-next-line overused-font -- in a string */";\nconst css = `font-family: Inter`;\n',
+        'src/attr.vue': '<template>\n  <div title="<!-- impeccable-disable-line overused-font -- in an attribute -->" style="font-family: Inter">x</div>\n</template>\n',
+        'src/comment.js': '// impeccable-disable-next-line overused-font -- a comment\nconst css = `font-family: Inter`;\n',
+        'src/comment.vue': '<template>\n  <!-- impeccable-disable-next-line overused-font -- a comment -->\n  <div style="font-family: Inter">x</div>\n</template>\n',
+        'src/block.vue': '<template>\n  <div class="a">x</div>\n</template>\n<style>\n.a { font-family: Inter; } /* impeccable-disable-line overused-font -- a comment */\n</style>\n',
+        'src/comment.scss': '.a {\n  font-family: Inter; // impeccable-disable-line overused-font -- a comment\n}\n',
+      };
+      for (const [f, text] of Object.entries(files)) {
+        mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+        writeFileSync(path.join(root, f), text);
+      }
+      const run = await runImpeccable(project(root), Object.keys(files).map((f) => path.join(root, f)));
+      expect(run.error).toBeUndefined();
+      found = sourceFindings(run.raw, root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+  const at = (file: string) => found.find((f) => f.file === file && f.rule === 'web/impeccable/overused-font');
+
+  it.each(['src/string.css', 'src/string.js', 'src/attr.vue'])('a marker in a string or attribute annotates nothing: %s', (file) => {
+    expect(at(file)).toBeDefined();
+    expect(at(file)!.suppression).toBeUndefined();
+  });
+
+  it.each([
+    ['src/comment.js', 'impeccable-disable-next-line'],
+    ['src/comment.vue', 'impeccable-disable-next-line'],
+    ['src/block.vue', 'impeccable-disable-line'],
+    ['src/comment.scss', 'impeccable-disable-line'],
+  ])('a marker in a comment is reported: %s', (file, marker) => {
+    expect(at(file)!.suppression).toEqual({ marker, reason: 'a comment' });
+  });
 });

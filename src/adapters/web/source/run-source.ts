@@ -85,7 +85,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
     ...unsupportedUnits(files.unsupported, 'templates'),
     ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts, parses)),
     ...(await eslintUnits(ctx, project, files.scripts)),
-    ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]))),
+    ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),
   ];
   return units.sort((a, b) => byCodePoint(a.unit, b.unit));
@@ -275,15 +275,19 @@ async function designMdGap(root: string, config: Config, targets: readonly strin
 // How many files the design-md detail names before it counts the rest.
 const DESIGN_MD_NAMED = 3;
 
-async function impeccableUnits(ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[]): Promise<CheckUnitResult[]> {
+async function impeccableUnits(
+  ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[], parses: ParseCache,
+): Promise<CheckUnitResult[]> {
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory
   const units: CheckUnitResult[] = [];
   const gap = await designMdGap(ctx.root, ctx.config, targets);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   try {
-    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)));
+    // a file's markers come from the run's one parse of it
+    const comments = (file: string, text: string) => summaryOf(parses, file, text, p).then((s) => s.comments);
+    const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)), { comments });
     if (out.error !== undefined) return [...units, errorUnit('web:source:impeccable', out.error)];
-    return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: [] })];
+    return [...units, ...toolUnits('impeccable', targets, { findings: sourceFindings(out.raw, ctx.root), failed: out.failed })];
   } catch (err) {
     return [...units, errorUnit('web:source:impeccable', errorText(err))];
   }

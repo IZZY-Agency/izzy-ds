@@ -162,7 +162,7 @@ function blockComments(part: string): { index: number; length: number; body: str
 // The comments stylelint reads its markers from (lib/assignDisabledRanges.mjs): comment nodes, and comments inside a
 // rule's selector, an at-rule's name, params and between, and a declaration's between and value. Strings and HTML
 // comments are never among them.
-function styleComments(parsed: Root | Document, starts: readonly number[]): MarkerComment[] {
+export function styleComments(parsed: Root | Document, starts: readonly number[]): MarkerComment[] {
   const out: MarkerComment[] = [];
   parsed.walk((node) => {
     const start = node.source?.start;

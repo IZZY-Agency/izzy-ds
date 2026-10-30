@@ -1,16 +1,34 @@
 // The impeccable source runner (Plan 4 Task 7): `impeccable detect --json` with its own inline ignores off, design-system
 // drift promoted to failures, and impeccable's config ignores reported as suppressions, never honoured.
 //
-// `--no-config` also turns off DESIGN.md (verified on 4.7.0, 2026-10-28), so the second pass can't recover a
+// It runs impeccable's native engine directly, never the npm shim: the shim downloads the engine into ~/.impeccable when
+// the platform package is missing, and `check` never downloads anything. A target impeccable would read a file outside
+// the repo for (a linked stylesheet) isn't passed to it.
+//
+// `--no-config` also turns off DESIGN.md (verified on 4.7.0, 2026-10-28), so a config pass can't recover a
 // `design-system-*` finding. A config ignore that hides one is reported as the ignore entry itself, located in the
-// config file. Every other finding a config ignore hides is recovered by the second pass at its real source line.
+// config file. Every other finding a config ignore hides is recovered at its real source line: it is in the
+// `--no-config` pass and not in a pass with the config but without DESIGN.md (the same design system context, so only
+// the config differs). impeccable-config.ts mirrors the engine's config, and names the entry that hid it.
 import { spawn } from 'node:child_process';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Parser } from 'htmlparser2';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
-import type { WebProject } from '../project.js';
-import { binOf } from '../tools.js';
-import { annotate, findSuppressions, type Suppression } from './suppressions.js';
+import { findPackage } from '../packages.js';
+import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
+import { ToolMissingError } from '../tools.js';
+import { loadSyntax } from './feeds.js';
+import {
+  canHide, hiddenBy, ImpeccableConfigError, readEffectiveConfig, rerouted, usesHtmlEngine, type ConfigEntry, type EffectiveConfig,
+  type EntryAt, type Extension,
+} from './impeccable-config.js';
+import { lineStarts } from './lines.js';
+import { markupStyleBlocks } from './preprocessor-compile.js';
+import { styleComments } from './stylelint-run.js';
+import { annotate, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
+import { templateComments } from './templates/index.js';
 
 export interface ImpeccableFinding {
   antipattern: string; name: string; description: string; severity: string; category: string;
@@ -19,9 +37,6 @@ export interface ImpeccableFinding {
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const CONFIG_FILES = ['.impeccable/config.json', '.impeccable/config.local.json'] as const;
-const KINDS = ['ignoreRules', 'ignoreFiles', 'ignoreValues'] as const;
-type Kind = (typeof KINDS)[number];
 const CONFIG_CATEGORY = 'config';
 const isDesignSystem = (rule: string) => rule.startsWith('design-system-');
 
@@ -51,119 +66,61 @@ export function sourceFindings(raw: ImpeccableFinding[], root: string): Finding[
   return promote(raw).map((f) => toFinding(f, root));
 }
 
-// ---- config ignores ----
+// ---- the native engine ----
 
-interface ConfigEntry {
-  kind: Kind;
-  index: number;
-  file: string; // repo-relative config file
-  text: string; // that file's text
-  value: unknown;
-}
+// impeccable 4.7.0's shim (cli/bin/cli.js): `@impeccable/cli-<os>-<arch>`, its binary at `bin/impeccable[.exe]`.
+const OS: Readonly<Record<string, string>> = { darwin: 'darwin', linux: 'linux', win32: 'windows' };
+const ARCH: Readonly<Record<string, string>> = { arm64: 'arm64', x64: 'x64' };
 
-const isObject = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x);
-
-async function readConfigEntries(root: string): Promise<ConfigEntry[]> {
-  const entries: ConfigEntry[] = [];
-  for (const file of CONFIG_FILES) {
-    let text: string;
-    try {
-      text = await readTextSafe(root, file);
-    } catch {
-      continue; // no such config file
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      continue; // impeccable ignores a config it can't parse
-    }
-    const detector = isObject(parsed) ? parsed.detector : undefined;
-    if (!isObject(detector)) continue;
-    for (const kind of KINDS) {
-      const list = detector[kind];
-      if (Array.isArray(list)) list.forEach((value, index) => entries.push({ kind, index, file, text, value }));
-    }
+/**
+ * The absolute path of impeccable's native engine for this platform, found as impeccable 4.7.0's shim finds it from the
+ * impeccable package: its optional dependency `@impeccable/cli-<os>-<arch>`, resolved from the impeccable package's
+ * directory, at the version impeccable pins. Unlike the shim it never honours `IMPECCABLE_BIN`, never looks in the
+ * user cache and never downloads: a missing engine is a ToolMissingError.
+ */
+export async function engineBinary(dir: string): Promise<string> {
+  const os = OS[process.platform] ?? process.platform;
+  const target = `${os}-${ARCH[process.arch] ?? process.arch}`;
+  const name = `@impeccable/cli-${target}`;
+  const missing = () => new ToolMissingError(name, `impeccable's native engine for ${target} isn't installed; run npm install`);
+  const impeccable = await findPackage(dir, 'impeccable');
+  if (impeccable === null) throw new ToolMissingError('impeccable');
+  const optional = impeccable.json.optionalDependencies;
+  const pinned = optional !== null && typeof optional === 'object' ? (optional as Record<string, unknown>)[name] : undefined;
+  const version = String(impeccable.json.version);
+  if (typeof pinned !== 'string') throw new ToolMissingError(name, `impeccable ${version} has no native engine for ${target}`);
+  const pin = pinned.replace(/^[^\d]*/, '');
+  const engine = await findPackage(impeccable.dir, name);
+  if (engine === null) throw missing();
+  if (engine.json.version !== pin) {
+    throw new ToolMissingError(name, `impeccable's native engine for ${target} is ${String(engine.json.version)}, but impeccable ${version} needs ${pin}; run npm install`);
   }
-  return entries;
-}
-
-const reasonOf = (e: ConfigEntry): string | undefined => {
-  const r = isObject(e.value) ? e.value.reason : undefined;
-  return typeof r === 'string' && r !== '' ? r : undefined;
-};
-const ruleOf = (e: ConfigEntry): string | undefined => {
-  if (e.kind === 'ignoreRules') return typeof e.value === 'string' ? e.value : undefined;
-  if (e.kind === 'ignoreValues') return isObject(e.value) && typeof e.value.rule === 'string' ? e.value.rule : undefined;
-  return undefined;
-};
-const globOf = (e: ConfigEntry): string | undefined => (e.kind === 'ignoreFiles' && typeof e.value === 'string' ? e.value : undefined);
-
-// A rule pattern: a name, or a name with `*` wildcards.
-function ruleMatches(pattern: string, rule: string): boolean {
-  if (!pattern.includes('*')) return pattern === rule;
-  const re = new RegExp(`^${pattern.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-  return re.test(rule);
-}
-const hidesDesignSystem = (pattern: string) => (pattern.includes('*') ? ruleMatches(pattern, 'design-system-x') : isDesignSystem(pattern));
-
-// Whether an entry of `kind` hides this pass-two finding.
-function entryHides(e: ConfigEntry, f: ImpeccableFinding, rel: string): boolean {
-  const rule = ruleOf(e);
-  if (e.kind === 'ignoreRules') return rule !== undefined && ruleMatches(rule, f.antipattern);
-  if (e.kind === 'ignoreFiles') {
-    const glob = globOf(e);
-    return glob !== undefined && path.posix.matchesGlob(rel, glob.replace(/^\.\//, ''));
+  const bin = path.join(engine.dir, 'bin', os === 'windows' ? 'impeccable.exe' : 'impeccable');
+  try {
+    if ((await stat(bin)).isFile()) return bin;
+  } catch {
+    // not there
   }
-  if (rule === undefined || !isObject(e.value) || !ruleMatches(rule, f.antipattern)) return false;
-  const value = e.value.value;
-  const files = Array.isArray(e.value.files) ? e.value.files.filter((g): g is string => typeof g === 'string') : [];
-  if (files.length > 0 && !files.some((g) => path.posix.matchesGlob(rel, g.replace(/^\.\//, '')))) return false;
-  if (typeof value !== 'string' || value === '*') return true;
-  const v = value.toLowerCase();
-  return f.ignoreValue?.toLowerCase() === v || f.snippet.toLowerCase().includes(v);
+  throw missing();
 }
 
-// 1-based line of the entry in its config file, or undefined when it can't be found.
-function lineOfEntry(e: ConfigEntry): number | undefined {
-  const keyAt = e.text.indexOf(`"${e.kind}"`);
-  if (keyAt === -1) return undefined;
-  const end = e.text.indexOf(']', keyAt);
-  const section = e.text.slice(keyAt, end === -1 ? undefined : end);
-  let at = -1;
-  if (typeof e.value === 'string') {
-    const needle = JSON.stringify(e.value);
-    let from = 0;
-    for (let n = 0; n <= e.index; n++) {
-      at = section.indexOf(needle, from);
-      if (at === -1) return undefined;
-      from = at + needle.length;
-    }
-  } else if (isObject(e.value) && typeof e.value.rule === 'string') {
-    const rule = new RegExp(`"rule"\\s*:\\s*${JSON.stringify(e.value.rule).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g');
-    const matches = [...section.matchAll(rule)];
-    const own = matches[Math.min(e.index, matches.length - 1)];
-    at = own?.index ?? -1;
-  }
-  if (at === -1) return undefined;
-  const upTo = e.text.slice(0, keyAt + at);
-  return upTo.split('\n').length;
-}
+// ---- config ignores, reported ----
 
-// The entries of a config that hide a `design-system-*` finding, reported as findings located in the config file.
+const reasonOf = (e: ConfigEntry): string | undefined => (e.kind === 'ignoreValues' ? e.reason : undefined);
+const located = (at: EntryAt, root: string) => ({ file: path.join(root, at.file), line: at.line ?? 0, selector: at.selector });
+
+// An entry that may hide a `design-system-*` finding (which no config pass can recover), as a finding in its config file.
 function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
+  if (!canHide(e)) return null;
   let rule: string;
   let detail = '';
   if (e.kind === 'ignoreFiles') {
-    const glob = globOf(e);
-    if (glob === undefined) return null;
     rule = 'ignore-files';
-    detail = ` ${glob}`;
+    detail = ` ${e.glob}`;
   } else {
-    const r = ruleOf(e);
-    if (r === undefined || !hidesDesignSystem(r)) return null;
-    rule = r;
-    if (e.kind === 'ignoreValues' && isObject(e.value) && typeof e.value.value === 'string') detail = ` ${e.value.value}`;
+    if (!isDesignSystem(e.rule)) return null;
+    rule = e.rule;
+    if (e.kind === 'ignoreValues') detail = ` ${e.value}`;
   }
   const reason = reasonOf(e);
   const fix = reason !== undefined ? ''
@@ -171,45 +128,120 @@ function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
       ? '; add a reason to the entry (impeccable ignores add-value --reason), or remove it and use an izzy-ds suppression'
       : '; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"';
   const message = `impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression${fix}`;
-  const line = lineOfEntry(e);
   return {
-    antipattern: rule,
-    name: message,
-    description: message,
-    severity: 'warning',
-    category: CONFIG_CATEGORY,
-    file: path.join(root, e.file),
-    line: line ?? 0,
-    snippet: JSON.stringify(e.value),
-    selector: `detector.${e.kind}[${e.index}]`,
+    antipattern: rule, name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
+    ...located(e.at, root),
+    snippet: JSON.stringify(e.at.raw),
     suppression: { marker: `impeccable-config:${e.kind}`, ...(reason === undefined ? {} : { reason }) },
   };
 }
 
-// `detector.designSystem.enabled: false` in a config file: DESIGN.md drift is hidden wholesale, and impeccable has no
-// reason form for it, so the finding carries no reason and always fails.
-async function designSystemDisabled(root: string): Promise<ImpeccableFinding[]> {
-  const out: ImpeccableFinding[] = [];
-  for (const file of CONFIG_FILES) {
+// `designSystem.enabled: false` as it takes effect: DESIGN.md drift is hidden wholesale, and impeccable has no reason
+// form for it, so the finding carries no reason and always fails.
+function designSystemDisabled(at: EntryAt, root: string): ImpeccableFinding {
+  const message = `impeccable config turns off design-system checks; remove ${at.selector}: false — izzy-ds checks DESIGN.md drift on every run`;
+  return {
+    antipattern: 'design-system-disabled', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
+    ...located(at, root),
+    snippet: JSON.stringify(at.raw),
+    suppression: { marker: 'impeccable-config:designSystem' },
+  };
+}
+
+// ---- stylesheets impeccable reads for a target ----
+
+// engine-v0.1.16 crates/html/src/cascade/build.rs: the static HTML engine reads every `<link>` whose rel holds the word
+// `stylesheet` and whose href is not empty and not remote (`http:`, `https:` or `//`, which it never fetches). CSS
+// `@import` is skipped (cascade/rules.rs), and the text engine follows nothing.
+const STYLESHEET_REL = /\bstylesheet\b/i;
+const REMOTE_HREF = /^(https?:)?\/\//i;
+
+/**
+ * The rel and href of every `<link` start tag in `html`, wherever it sits: in a script, a comment or foreign content
+ * too. The engine's HTML parser (html5ever) makes a link element only from such a tag, so this finds every link it
+ * reads, and some it doesn't (refusing more, never less), whatever the two parsers disagree on. Each tag's attributes
+ * are read by htmlparser2: entities decoded, and the first of a repeated attribute kept, as html5ever does.
+ */
+export function linkTags(html: string): { rel: string; href: string }[] {
+  const out: { rel: string; href: string }[] = [];
+  for (const m of html.matchAll(/<link(?=[\t\n\f\r />])/gi)) {
+    let tag: Record<string, string> | null = null;
+    const parser = new Parser({
+      onopentag(_name, attrs) {
+        tag = attrs;
+        parser.pause();
+      },
+    });
+    for (let at = m.index; tag === null && at < html.length; at += 4096) parser.write(html.slice(at, at + 4096));
+    const attrs = tag as Record<string, string> | null;
+    if (attrs !== null) out.push({ rel: attrs.rel ?? '', href: attrs.href ?? '' });
+  }
+  return out;
+}
+
+const within = (dir: string, p: string) => {
+  const rel = path.relative(dir, p);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+const exists = (p: string) => stat(p).then(() => true, () => false);
+const isFile = (p: string) => stat(p).then((s) => s.isFile(), () => false);
+
+/**
+ * The file the engine reads for a linked stylesheet (resolve_linked_css_path), or null when finding it would take the
+ * engine outside the repo: a root-relative href is looked up from the page's directory upwards, until a folder holding
+ * `package.json` or `.git`, and izzy-ds doesn't look above the root for it.
+ */
+async function linkedFile(root: string, dir: string, href: string): Promise<string | null> {
+  const stripped = href.split(/[?#]/)[0]!;
+  if (!stripped.startsWith('/') || stripped.startsWith('//')) return path.resolve(dir, stripped);
+  const segments = stripped.replace(/^\/+/, '').split(/[/\\]/).filter((p) => p !== '' && p !== '.');
+  if (segments.includes('..')) return path.join(dir, segments.filter((p) => p !== '..').join(path.sep));
+  const rel = segments.join(path.sep);
+  for (let cur = dir; path.dirname(cur) !== cur; cur = path.dirname(cur)) {
+    if (!within(root, cur)) return null;
+    const candidate = path.join(cur, rel);
+    if (await isFile(candidate)) return candidate;
+    if ((await exists(path.join(cur, 'package.json'))) || (await exists(path.join(cur, '.git')))) break;
+  }
+  return path.join(dir, rel);
+}
+
+// Whether reading `file` stays in the repo: its path is in it, and so is its real path (nothing is read when it's absent).
+async function readStaysInside(root: string, realRoot: string, file: string): Promise<boolean> {
+  if (!within(root, file)) return false;
+  try {
+    return within(realRoot, await realpath(file));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The targets the HTML engine reads (for some pass: with the config's extensions, or without them) that link a
+ * stylesheet whose read would leave the repo, each with the refusal that names the link. Those targets aren't passed.
+ */
+async function outsideLinks(p: WebProject, targets: readonly string[], extensions: readonly Extension[]): Promise<{ abs: string; file: string; error: string }[]> {
+  const out: { abs: string; file: string; error: string }[] = [];
+  const realRoot = await realpath(p.root);
+  for (const abs of targets) {
+    if (!path.isAbsolute(abs) || (!usesHtmlEngine(abs, extensions) && !usesHtmlEngine(abs, []))) continue; // a URL is the rendered stage's
+    const file = toRepoPath(p.root, abs);
     let text: string;
-    let parsed: unknown;
     try {
-      text = await readTextSafe(root, file);
-      parsed = JSON.parse(text);
-    } catch {
+      text = await readTextSafe(p.root, file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue; // impeccable can't read it either, and says so
+      const why = err instanceof Error ? err.message : String(err);
+      out.push({ abs, file, error: `izzy-ds can't read ${file} (${why}), so it can't tell which stylesheets impeccable would read for it; izzy-ds doesn't pass this file` });
       continue;
     }
-    const detector = isObject(parsed) ? parsed.detector : undefined;
-    const ds = isObject(detector) ? detector.designSystem : undefined;
-    if (!isObject(ds) || ds.enabled !== false) continue;
-    const at = /"enabled"\s*:\s*false/.exec(text.slice(Math.max(text.indexOf('"designSystem"'), 0)));
-    const line = at === null ? 0 : text.slice(0, Math.max(text.indexOf('"designSystem"'), 0) + at.index).split('\n').length;
-    const message = 'impeccable config turns off design-system checks; remove detector.designSystem.enabled: false — izzy-ds checks DESIGN.md drift on every run';
-    out.push({
-      antipattern: 'design-system-disabled', name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
-      file: path.join(root, file), line, snippet: '{"enabled":false}', selector: 'detector.designSystem.enabled',
-      suppression: { marker: 'impeccable-config:designSystem' },
-    });
+    for (const { rel, href } of linkTags(text)) {
+      if (!STYLESHEET_REL.test(rel) || href === '' || REMOTE_HREF.test(href)) continue;
+      const linked = await linkedFile(p.root, path.dirname(abs), href);
+      if (linked !== null && (await readStaysInside(p.root, realRoot, linked))) continue;
+      out.push({ abs, file, error: `impeccable would read ${href} outside the repo; izzy-ds doesn't pass this file` });
+      break;
+    }
   }
   return out;
 }
@@ -222,11 +254,11 @@ interface Spawned {
   stderr: string;
 }
 
-// spawn with an argv array and no shell, in its own process group (execFile drops `detached`): the npm shim spawns the
-// native engine, so a timeout kills the whole group. The process is gone when this resolves.
+// spawn with an argv array and no shell, in its own process group (execFile drops `detached`), so a timeout kills
+// whatever the engine started too. The process is gone when this resolves.
 function spawnDetect(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<Spawned & { timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [bin, ...args], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -305,58 +337,133 @@ async function pass(
 
 const key = (f: ImpeccableFinding) => `${f.antipattern}\0${f.file}\0${f.line}\0${f.snippet}\0${f.selector ?? ''}`;
 
+/**
+ * The findings the config hides, with the entry that hides each. They are in the `--no-config` pass (`without`) and not
+ * in the pass with the config but no DESIGN.md (`withConfig`), nor among the reported ones (`seen`). One no entry hides
+ * is still reported, as `impeccable-config:unattributed` without a reason, unless the config routes its file to another
+ * engine than `--no-config` does: that engine reads the file differently, which explains it.
+ */
+async function hiddenFindings(
+  config: EffectiveConfig, p: WebProject, without: ImpeccableFinding[], withConfig: ImpeccableFinding[], seen: Set<string>,
+): Promise<ImpeccableFinding[]> {
+  const kept = new Set(withConfig.map(key));
+  const cwd = await realpath(p.root); // the engine's working directory, as getcwd reports it
+  const hidden: ImpeccableFinding[] = [];
+  for (const f of without) {
+    if (kept.has(key(f)) || seen.has(key(f)) || isDesignSystem(f.antipattern)) continue;
+    const by = hiddenBy(config, f, cwd);
+    if (by === undefined) {
+      if (!rerouted(f.file, config.extensions)) hidden.push({ ...f, suppression: { marker: 'impeccable-config:unattributed' } });
+      continue;
+    }
+    const reason = reasonOf(by);
+    hidden.push({ ...f, suppression: { marker: `impeccable-config:${by.kind}`, ...(reason === undefined ? {} : { reason }) } });
+  }
+  return hidden;
+}
+
+// ---- inline markers ----
+
+const LANG_SYNTAX: Readonly<Record<string, 'css' | 'scss' | 'less'>> = { css: 'css', postcss: 'css', scss: 'scss', less: 'less' };
+
+/**
+ * A file's impeccable markers, from the comments its parsers recognise, as the other runners read theirs: postcss
+ * (postcss-scss, postcss-less) for a stylesheet and a markup file's `<style>` blocks, htmlparser2 for markup comments,
+ * oxc and the framework parsers for scripts. Marker-like text in a string or an attribute is no comment, so it annotates
+ * nothing; a file no parser reads (or one that doesn't parse) has no markers.
+ */
+async function markersOf(p: WebProject, file: string, text: string, parsed: CommentsOf): Promise<Suppression[]> {
+  const starts = lineStarts(text);
+  const ext = path.posix.extname(file).toLowerCase();
+  const comments: MarkerComment[] = [];
+  const css = async (lang: string, source: string) => {
+    const kind = LANG_SYNTAX[lang];
+    if (kind === undefined) return;
+    try {
+      comments.push(...styleComments((await loadSyntax(p, kind)).parse(source), starts));
+    } catch {
+      // unparsable, or its parser isn't installed: no markers
+    }
+  };
+  if (CSS_EXT.has(ext)) await css(ext.slice(1) === 'pcss' ? 'postcss' : ext.slice(1), text);
+  else if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
+    try {
+      comments.push(...(await parsed(file, text)));
+    } catch {
+      // unparsable, or its parser isn't installed: no markers from it
+    }
+    // each `<style>` block parsed in place: the rest of the file blanked, so offsets and lines are the file's
+    const blank = (s: string) => s.replace(/[^\n]/g, ' ');
+    for (const b of MARKUP_EXT.has(ext) ? markupStyleBlocks(text, ext === '.astro') : []) {
+      if (b.external) continue;
+      const end = b.contentStart + b.content.length;
+      await css(b.lang, blank(text.slice(0, b.contentStart)) + b.content + blank(text.slice(end)));
+    }
+  }
+  return suppressionsOf(comments, starts.length);
+}
+
+/** The comments a markup or script file's parsers find (templateComments); a run that parsed the file already hands its own. */
+export type CommentsOf = (file: string, text: string) => Promise<MarkerComment[]>;
+
 // Sets `suppression` on findings an inline impeccable marker of their file covers (Plan 4 Task 4); never honoured.
-async function annotateInline(raw: ImpeccableFinding[], root: string): Promise<ImpeccableFinding[]> {
+async function annotateInline(raw: ImpeccableFinding[], p: WebProject, parsed: CommentsOf): Promise<ImpeccableFinding[]> {
   const byFile = new Map<string, Suppression[]>();
   for (const f of raw) {
     if (!path.isAbsolute(f.file) || f.suppression !== undefined) continue;
-    const rel = toRepoPath(root, f.file);
+    const rel = toRepoPath(p.root, f.file);
     if (byFile.has(rel)) continue;
     try {
-      byFile.set(rel, findSuppressions(await readTextSafe(root, rel)));
+      byFile.set(rel, await markersOf(p, rel, await readTextSafe(p.root, rel), parsed));
     } catch {
       byFile.set(rel, []); // not readable inside the repo: no markers to report
     }
   }
   return raw.map((f) => {
     if (!path.isAbsolute(f.file)) return f;
-    const found = annotate([toFinding(f, root)], byFile)[0]?.suppression;
+    const found = annotate([toFinding(f, p.root)], byFile)[0]?.suppression;
     return found === undefined || f.suppression !== undefined ? f : { ...f, suppression: found };
   });
 }
 
 /**
  * Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root, in batches of `opts.batch`
- * (IMPECCABLE_BATCH by default). The timeout applies to each run.
+ * (IMPECCABLE_BATCH by default). The timeout applies to each run. `failed` names the targets it wasn't given (a linked
+ * stylesheet outside the repo), each with why. `opts.comments` gives a markup or script file's parsed comments, for its
+ * markers. Throws ToolMissingError when the native engine isn't installed.
  */
 export async function runImpeccable(
-  p: WebProject, targets: string[], opts: { timeoutMs?: number; batch?: { files: number; chars: number } } = {},
-): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+  p: WebProject, targets: string[],
+  opts: { timeoutMs?: number; batch?: { files: number; chars: number }; comments?: CommentsOf } = {},
+): Promise<{ raw: ImpeccableFinding[]; error?: string; failed: { file: string; error: string }[] }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const limit = opts.batch ?? IMPECCABLE_BATCH;
-  const bin = await binOf(p.dir, 'impeccable');
-  const entries = await readConfigEntries(p.root);
+  const bin = await engineBinary(p.dir);
+  let config: EffectiveConfig;
+  try {
+    config = await readEffectiveConfig(p.root);
+  } catch (err) {
+    if (err instanceof ImpeccableConfigError) return { raw: [], error: err.message, failed: [] };
+    throw err;
+  }
+  const refused = await outsideLinks(p, targets, config.extensions);
+  const failed = refused.map(({ file, error }) => ({ file, error }));
+  const given = targets.filter((t) => !refused.some((r) => r.abs === t));
 
-  const first = await pass(bin, p, targets, [], timeoutMs, limit);
-  if (first.error !== undefined) return { raw: [], error: first.error };
+  const first = await pass(bin, p, given, [], timeoutMs, limit);
+  if (first.error !== undefined) return { raw: [], error: first.error, failed };
   let raw = first.raw;
+  if (config.designSystemOff !== null) raw = [...raw, designSystemDisabled(config.designSystemOff, p.root)];
 
-  raw = [...raw, ...(await designSystemDisabled(p.root))];
+  const entries: ConfigEntry[] = [...config.ignoreFiles, ...config.ignoreRules, ...config.ignoreValues];
   if (entries.length > 0) {
-    const second = await pass(bin, p, targets, ['--no-config'], timeoutMs, limit);
-    if (second.error !== undefined) return { raw: [], error: second.error };
-    const seen = new Set(raw.map(key));
-    const hidden: ImpeccableFinding[] = [];
-    for (const f of second.raw) {
-      if (seen.has(key(f)) || isDesignSystem(f.antipattern)) continue;
-      const rel = path.isAbsolute(f.file) ? toRepoPath(p.root, f.file) : f.file;
-      const by = entries.find((e) => entryHides(e, f, rel));
-      if (by === undefined) continue;
-      const reason = reasonOf(by);
-      hidden.push({ ...f, suppression: { marker: `impeccable-config:${by.kind}`, ...(reason === undefined ? {} : { reason }) } });
-    }
+    const withConfig = await pass(bin, p, given, ['--no-design-system'], timeoutMs, limit);
+    if (withConfig.error !== undefined) return { raw: [], error: withConfig.error, failed };
+    const without = await pass(bin, p, given, ['--no-config'], timeoutMs, limit);
+    if (without.error !== undefined) return { raw: [], error: without.error, failed };
+    const hidden = await hiddenFindings(config, p, without.raw, withConfig.raw, new Set(raw.map(key)));
     const listed = entries.map((e) => entryFinding(e, p.root)).filter((f): f is ImpeccableFinding => f !== null);
     raw = [...raw, ...hidden, ...listed];
   }
-  return { raw: await annotateInline(raw, p.root) };
+  return { raw: await annotateInline(raw, p, opts.comments ?? ((file, text) => templateComments(file, text, p))), failed };
 }
