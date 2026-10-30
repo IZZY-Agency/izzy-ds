@@ -372,6 +372,33 @@ describe('runBuild', () => {
       }
     });
 
+    // On a case-insensitive or normalising filesystem (APFS, NTFS by default) each pair names one file, or one path as
+    // both a file and a directory. test inputs: case variants, an NFC and an NFD spelling, and a full case fold
+    // (U+00DF folds to "ss").
+    it('two paths that name one file after case folding or NFC', async () => {
+      const pairs = [
+        ['dist/x.css', 'dist/X.css'],
+        ['dist/caf\u00e9.css', 'dist/cafe\u0301.css'],
+        ['dist/stra\u00dfe.css', 'dist/STRASSE.css'],
+      ] as const;
+      for (const [a, b] of pairs) {
+        const err = await refuses(() => runBuild(root, config, [...gens(), stub('first-stub', a), stub('second-stub', b)]));
+        expect(err, `${a} / ${b}`).toBeInstanceOf(BuildError);
+        expect((err as Error).message).toContain('first-stub');
+        expect((err as Error).message).toContain('second-stub');
+        expect((err as BuildError).generator).toBe('second-stub');
+      }
+    });
+
+    it('a path whose folded form is a folded directory of another', async () => {
+      for (const [a, b] of [['dist/x', 'dist/X/y'], ['dist/X/y', 'dist/x'], ['dist/caf\u00e9', 'dist/cafe\u0301/y']] as const) {
+        const err = await refuses(() => runBuild(root, config, [...gens(), stub('first-stub', a), stub('second-stub', b)]));
+        expect(err, `${a} / ${b}`).toBeInstanceOf(BuildError);
+        expect((err as Error).message).toContain('first-stub');
+        expect((err as Error).message).toContain('second-stub');
+      }
+    });
+
     it('a sidecar that is not a JSON object', async () => {
       fs.mkdirSync(file(root, '.impeccable'));
       // test input: a sidecar left with git merge-conflict markers
