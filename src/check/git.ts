@@ -167,20 +167,26 @@ function hasDotGit(root: string): boolean {
 }
 
 /**
- * Every path git tracks under any `node_modules` directory below `root` (a `glob,icase` pathspec, so the root's own
- * node_modules and `Node_Modules` count too), relative to `root`, or null outside a git work tree: the web adapter's
+ * Every path git tracks under any `node_modules` directory below `root`, or as a `node_modules` entry itself (a gitlink
+ * or a link named node_modules), with `glob,icase` pathspecs, so the root's own and `Node_Modules` count too; plus, with
+ * `--recurse-submodules`, every such path committed inside a checked-out submodule (whose files the superproject lists
+ * only as the gitlink). Relative to `root`, or null outside a git work tree: the web adapter's
  * trust-boundary hook builds its per-run set from it (spec §7.2). Synchronous, for the web adapter's tool resolution.
  * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
  * "nothing tracked"; git refusing the repo as of dubious ownership is a GitOwnershipError.
  */
 export function trackedNodeModulesSync(root: string): string[] | null {
-  return lsFilesSync(root, [':(glob,icase)**/node_modules/**']);
+  const specs = [':(glob,icase)**/node_modules/**', ':(glob,icase)**/node_modules'];
+  const own = lsFilesSync(root, [], specs); // gitlinks and links are listed as themselves
+  if (own === null) return null;
+  const inSubmodules = lsFilesSync(root, ['--recurse-submodules'], specs) ?? [];
+  return [...new Set([...own, ...inSubmodules])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function lsFilesSync(root: string, pathspecs: readonly string[]): string[] | null {
+function lsFilesSync(root: string, options: readonly string[], pathspecs: readonly string[]): string[] | null {
   let listed: string;
   try {
-    listed = gitSync(root, ['ls-files', '-z', '--', ...pathspecs]);
+    listed = gitSync(root, ['ls-files', '-z', ...options, '--', ...pathspecs]);
   } catch (err) {
     const dubious = err instanceof GitError ? DUBIOUS.exec(err.message) : null;
     if (dubious !== null) throw new GitOwnershipError((err as GitError).message, dubious[1]!);

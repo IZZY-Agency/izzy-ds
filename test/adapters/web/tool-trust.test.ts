@@ -66,18 +66,21 @@ describe('a tool whose files are committed to git', () => {
 });
 
 describe('a tool the package manager installed', () => {
-  it('loads from an untracked install in a git repo, with one git ls-files per run', async () => {
+  it('loads from an untracked install in a git repo, listing what git tracks once per run', async () => {
     git('init', '-q');
     await write(path.join(dir, '.gitignore'), 'node_modules/\n');
     git('add', '.gitignore');
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
-    // one listing of every tracked path under node_modules serves the package check and the trust-boundary hook
+    // one listing of every tracked path under node_modules (the superproject's entries, then those inside submodules:
+    // two ls-files) serves the package check and the trust-boundary hook; later lookups ask git nothing
     const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
+    const listing = calls() - before;
+    expect(listing).toBe(2);
     expect(resolveFromProject(dir, 'stylelint')).toBe(path.join(dir, 'node_modules/stylelint/lib/index.mjs'));
     expect((await importFromProject<{ installed: boolean }>(dir, 'stylelint')).installed).toBe(true);
-    expect(calls() - before).toBe(1);
+    expect(calls() - before).toBe(listing);
   });
 
   it('loads in a directory that is no git work tree (the check is skipped there)', async () => {

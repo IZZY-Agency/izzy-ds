@@ -16,7 +16,7 @@ import path from 'node:path';
 import { Parser } from 'htmlparser2';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
-import { findPackage, PackageReadRefused, projectBound } from '../packages.js';
+import { assertTrustedExecutable, findPackage, PackageReadRefused, projectBound, repoOf } from '../packages.js';
 import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { ToolMissingError, ToolRefusedError } from '../tools.js';
 import { loadSyntax } from './feeds.js';
@@ -118,6 +118,13 @@ export async function engineBinary(dir: string): Promise<string> {
   const binReal = await realpath(bin);
   if (!within(pkgReal, binReal) || within(path.join(pkgReal, 'node_modules'), binReal)) {
     throw new ToolRefusedError(name, `izzy-ds doesn't run ${name}: its binary ${bin} leads outside its package`);
+  }
+  // spawned directly, outside the module hook: the same trust boundary, for the executable (packages.ts)
+  try {
+    assertTrustedExecutable(bin, engine.dir, repoOf(dir));
+  } catch (err) {
+    if (err instanceof PackageReadRefused) throw new ToolRefusedError(name, `izzy-ds doesn't run ${name}: its binary ${err.reason ?? 'leads outside the repo'}`);
+    throw err;
   }
   return bin;
 }

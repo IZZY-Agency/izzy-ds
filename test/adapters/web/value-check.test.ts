@@ -249,3 +249,19 @@ describe('definitions judged against the groups they feed (PR #13 row 14)', () =
     expect(checkPreprocessorVariable('$weight', 'var(--izzy-font-weight-body)', s)).toEqual([]);
   });
 });
+
+// An escape decodes a name but never changes its token: `\23 f00` is an identifier named `#f00`, not a hash; a colour
+// hash starts with a literal `#`, whatever its own escapes spell (PR #13 Codex).
+describe('escaped identifiers stay identifiers', () => {
+  it('reads `\\23 f00` as an identifier, so it is no colour', () => {
+    expect(rawKind('\\23 f00')).toBeNull();
+    expect(checkCustomProperty('--marker', '\\23 f00', scope([], ['--marker']))).toEqual([]);
+    expect(checkUse('list-style-type', 'var(--marker)', scope([['--marker', '\\23 f00']]))).toEqual([]);
+  });
+
+  it('still reads `#\\66 00` as a colour hash', () => {
+    expect(rawKind('#\\66 00')).toBe('color');
+    expect(checkCustomProperty('--brand', '#\\66 00', scope()).map((v) => v.kind)).toEqual(['raw-custom-property']);
+    expect(checkUse('color', '#\\66 00', scope()).map((v) => v.kind)).toEqual(['raw-value']);
+  });
+});

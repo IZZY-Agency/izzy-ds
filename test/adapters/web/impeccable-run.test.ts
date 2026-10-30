@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import {
-  IMPECCABLE_BATCH, promote, runImpeccable, sourceFindings, targetBatches, toFinding, type ImpeccableFinding,
+  engineBinary, IMPECCABLE_BATCH, promote, runImpeccable, sourceFindings, targetBatches, toFinding, type ImpeccableFinding,
 } from '../../../src/adapters/web/source/impeccable-run.js';
 import { ToolMissingError, ToolRefusedError } from '../../../src/adapters/web/tools.js';
 import { toRepoPath } from '../../../src/core/safe-fs.js';
@@ -450,6 +450,29 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(run.error).toBeUndefined();
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
     expect(existsSync(path.join(root, 'shim-ran'))).toBe(false);
+  }, 20_000);
+
+  it('refuses an engine package linked to committed workspace code, and its binary never runs', async () => {
+    // Test input: a real git repo whose committed tools/native is a native engine, linked (untracked, as a package
+    // manager links a workspace) at node_modules/@impeccable/cli-<target>.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-workspace-')));
+    dirs.push(root);
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), 'node_modules/\nengine-ran\n');
+    stubImpeccable(root, '', { engine: false });
+    const native = path.join(root, 'tools/native');
+    mkdirSync(path.join(native, 'bin'), { recursive: true });
+    writeFileSync(path.join(native, 'package.json'), JSON.stringify({ name: `@impeccable/cli-${TARGET}`, version: '0.0.1' }));
+    writeFileSync(path.join(native, 'bin/impeccable'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');\n`, { mode: 0o755 });
+    spawnSync('git', ['add', 'tools'], { cwd: root });
+    mkdirSync(path.join(root, 'node_modules/@impeccable'), { recursive: true });
+    symlinkSync('../../tools/native', path.join(root, `node_modules/@impeccable/cli-${TARGET}`), 'dir');
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    await expect(engineBinary(root)).rejects.toBeInstanceOf(ToolRefusedError);
+    const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('tools/native/bin/impeccable');
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
   }, 20_000);
 
   it('refuses an engine binary that links out of its package, as a tool entry is refused', async () => {

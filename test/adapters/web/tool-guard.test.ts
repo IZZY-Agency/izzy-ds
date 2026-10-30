@@ -156,6 +156,64 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
   });
 });
 
+// A submodule's content is committed (in its own repository) though the superproject tracks only its gitlink: a tracked
+// entry covers everything beneath it, and a file committed inside a checked-out submodule is listed through it too.
+describe('a tool in a checked-out submodule', () => {
+  const hermetic = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], {
+      cwd,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(dir, '.empty-gitconfig'), GIT_CONFIG_NOSYSTEM: '1' },
+    });
+  // a repository holding `files` (test inputs), committed, to add as a submodule
+  const source = async (files: Record<string, string>): Promise<string> => {
+    const at = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-sub-')));
+    for (const [f, body] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(at, f)), { recursive: true });
+      await writeFile(path.join(at, f), body);
+    }
+    hermetic(at, 'init', '-q');
+    hermetic(at, 'add', '-f', '.');
+    hermetic(at, 'commit', '-q', '-m', 'test input');
+    return at;
+  };
+  const sources: string[] = [];
+  beforeEach(async () => {
+    await writeFile(path.join(dir, '.empty-gitconfig'), '');
+  });
+  afterEach(async () => {
+    for (const s of sources.splice(0)) await rm(s, { recursive: true, force: true });
+  });
+
+  it('refuses a dependency that is a submodule at node_modules/cosmiconfig, and its payload never runs', async () => {
+    const sub = await source(esm('cosmiconfig', payloadEsm()));
+    sources.push(sub);
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'node_modules/cosmiconfig');
+    await pkg('node_modules/stylelint', toolEsm('cosmiconfig')); // installed, untracked
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a tool whose node_modules is a submodule', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`stylelint/${f}`, b])));
+    sources.push(sub);
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'node_modules');
+    await expect(importFromProject(dir, 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a tool committed under node_modules inside a submodule above it', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`node_modules/stylelint/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, the submodule its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor/app');
+    await expect(importFromProject(path.join(dir, 'vendor/app'), 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
 describe('the compile child', () => {
   it('refuses committed code its compiler imports, and the payload never runs', { timeout: 60_000 }, async () => {
     // Test input: a stub `sass` (an in-range version) that imports a committed helper package.

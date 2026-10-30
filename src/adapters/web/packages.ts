@@ -205,8 +205,54 @@ function assertNotCommitted(pkgDir: string, manifest: string, name: string, repo
     if (!(err instanceof GitError)) throw err;
     throw new PackageReadRefused(manifest, `can't be checked against git: ${err.message}`);
   }
-  for (const file of tracked) {
-    for (const root of roots) if (file === root || file.startsWith(`${root}/`)) throw new PackageCommitted(manifest, name);
+  for (const root of roots) if (coveredByTracked(tracked, root) || trackedBelow(tracked, root)) throw new PackageCommitted(manifest, name);
+}
+
+/**
+ * Whether a tracked entry covers the folded repo-relative `rel`: the path itself or any of its ancestors is tracked. A
+ * gitlink (a submodule), a tracked link or a tracked file is one entry, and everything beneath it is its content, so a
+ * prefix counts as much as the path. One lookup per path segment.
+ */
+export function coveredByTracked(tracked: ReadonlySet<string>, rel: string): boolean {
+  for (let at = rel.indexOf('/'); at !== -1; at = rel.indexOf('/', at + 1)) if (tracked.has(rel.slice(0, at))) return true;
+  return tracked.has(rel);
+}
+// Whether any tracked entry lies beneath the folded `root` (a package folder holding a committed file).
+const trackedBelow = (tracked: ReadonlySet<string>, root: string): boolean => {
+  for (const file of tracked) if (file.startsWith(`${root}/`)) return true;
+  return false;
+};
+
+/**
+ * Before izzy-ds spawns `file`, a native executable from the package at `pkgDir` (impeccable's engine), the trust
+ * boundary the module hook applies to code: inside the repo `file`'s real path must be under a node_modules directory
+ * (so a link to a committed workspace folder is refused), and no tracked entry may cover it, its package folder (as
+ * git sees it, and its real path) or their ancestors, nor lie in that folder; outside the repo it may run. The same
+ * per-run listing (trackedNodeModuleFiles). Throws PackageReadRefused for `file` with the reason, or the repo's
+ * GitRefusedError.
+ */
+export function assertTrustedExecutable(file: string, pkgDir: string, repo: string): void {
+  const realRepo = realOrNull(repo);
+  const real = realOrNull(file);
+  if (realRepo === null || real === null || !inside(realRepo, real)) return;
+  const rel = (abs: string) => path.relative(realRepo, abs).split(path.sep).join('/');
+  if (!rel(real).split('/').includes('node_modules')) {
+    throw new PackageReadRefused(file, `resolves to ${rel(real)}, and inside the repo only installed code under node_modules runs`);
+  }
+  let tracked: ReadonlySet<string>;
+  try {
+    tracked = trackedNodeModuleFiles(realRepo);
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    throw new PackageReadRefused(file, `can't be checked against git: ${err.message}`);
+  }
+  const parent = realOrNull(path.dirname(pkgDir));
+  const realPkg = realOrNull(pkgDir);
+  const folders = [parent === null ? null : path.join(parent, path.basename(pkgDir)), realPkg].filter((d): d is string => d !== null && inside(realRepo, d));
+  const committed = coveredByTracked(tracked, foldPath(rel(real))) ||
+    folders.some((d) => coveredByTracked(tracked, foldPath(rel(d))) || trackedBelow(tracked, foldPath(rel(d))));
+  if (committed) {
+    throw new PackageReadRefused(file, "is committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove it from the index and reinstall");
   }
 }
 

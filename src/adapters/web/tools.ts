@@ -5,7 +5,9 @@ import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
 import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
-import { findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks } from './packages.js';
+import {
+  assertTrustedExecutable, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
+} from './packages.js';
 import { guarded } from './tool-guard.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
 
@@ -162,6 +164,13 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
   }
   if (real === null ? !within(found.dir, file) : !within(realpathSync.native(found.dir), real)) {
     throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin leads outside its package ${found.dir}`);
+  }
+  // a bin is spawned, outside the module hook: the same trust boundary, for the executable (packages.ts)
+  try {
+    assertTrustedExecutable(file, found.dir, repoOf(dir));
+  } catch (err) {
+    if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin ${err.reason ?? 'leads outside the repo'}`);
+    throw err;
   }
   return file;
 }

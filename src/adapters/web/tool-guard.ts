@@ -17,7 +17,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CheckUnitResult } from '../../core/types.js';
-import { foldPath, trackedNodeModuleFiles } from './packages.js';
+import { coveredByTracked, foldPath, trackedNodeModuleFiles } from './packages.js';
 import { ToolRefusedError } from './tools.js';
 
 interface Guard {
@@ -71,7 +71,7 @@ function check(url: string, parentURL: string | undefined): void {
   for (const g of active) {
     if (!within(g.root, file)) continue;
     const rel = posix(g.root, file);
-    const reason = !rel.split('/').includes('node_modules') ? NOT_INSTALLED : g.tracked.has(foldPath(rel)) ? COMMITTED : null;
+    const reason = !rel.split('/').includes('node_modules') ? NOT_INSTALLED : coveredByTracked(g.tracked, foldPath(rel)) ? COMMITTED : null;
     if (reason === null) continue;
     const importer = fromProject ? (packageOf(parent) ?? posix(g.root, parent)) : 'izzy-ds';
     const refusal = new ToolRefusedError(tool, `izzy-ds doesn't load ${rel} (imported by ${importer}) for ${tool}: ${reason}`);

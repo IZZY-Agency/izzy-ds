@@ -96,11 +96,12 @@ type Atom =
 
 // `word` is one token of cssValueText's (its escapes in six-digit form), `text` the same word as written. A hash, a
 // keyword and a unit are compared decoded (cssIdentName); a number's digits are only ever literal, as the tokenizer
-// reads them (`\31 3px` is the identifier "13px", not a length).
+// reads them (`\31 3px` is the identifier "13px", not a length). Decoding never changes a token's kind: only a word that
+// starts with a literal `#` is a hash token, so `#\66 00` is the colour #f00, and `\23 f00` the identifier `#f00`.
 function classifyWord(word: string, text: string): Atom {
   const name = cssIdentName(word);
   const lower = name.toLowerCase();
-  if (HEX.test(name)) return { type: 'color', text };
+  if (word.startsWith('#') && HEX.test(name)) return { type: 'color', text };
   if (NAMED_COLORS.has(lower)) return { type: 'color', text };
   const u = valueParser.unit(word);
   if (u) {
