@@ -59,9 +59,10 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
   const dir = await ensureUserStateDir(env);
   const realRoot = await realpath(root);
   const name = path.basename(planRecordPath(realRoot, env));
-  await withUserStateLock(dir, name, async () => {
+  await withUserStateLock(dir, name, async (lockDir) => {
     const kept = (await recordedDigests(dir, realRoot, env)).filter((d) => d !== plan.digest);
-    await writeUserStateFile(name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }), env);
+    // staged in the lock folder and renamed into place: a killed run leaves nothing in the state folder (round 2, M-1)
+    await writeUserStateFile(name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }), env, undefined, lockDir);
   });
 }
 

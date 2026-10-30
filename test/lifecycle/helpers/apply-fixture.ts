@@ -67,3 +67,64 @@ export const applyOpts = (f: Fixture, plan: Plan, over: Partial<ApplyOptions> = 
   runner: fakeRunner().runner,
   ...over,
 });
+
+// ---- killing a run at one point (Task 3, round 2) ------------------------------------------------------------------
+
+// Every node:fs/promises call izzy-ds makes that changes the disk. A FileHandle's own writes happen between `open` and
+// the `rename` that follows, so a stop after `open` is a kill mid-write.
+const DISK_OPS = ['open', 'rename', 'unlink', 'mkdir', 'rm', 'rmdir', 'chmod'] as const;
+type DiskOp = (typeof DISK_OPS)[number];
+
+/**
+ * Runs `run` and, at its `stopAt.n`-th disk-changing call inside `scope` (before the call, or right `after` it), stops
+ * it forever: nothing after that point ever runs, and the disk stays as that point left it, as after a kill. With no
+ * `stopAt` it only counts the calls. `match` narrows which calls count.
+ */
+export async function stopAt(
+  scope: readonly string[],
+  at: { n: number; after: boolean } | null,
+  run: () => Promise<unknown>,
+  match: (op: DiskOp, args: readonly string[]) => boolean = () => true,
+): Promise<{ stopped: boolean; ops: number }> {
+  const fsp = (await import('node:fs')).promises as unknown as Record<DiskOp, (...a: unknown[]) => Promise<unknown>>;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const saved = new Map<DiskOp, (...a: unknown[]) => Promise<unknown>>();
+  const state = { count: 0, done: false };
+  let signal!: () => void;
+  const stopped = new Promise<'stopped'>((r) => (signal = () => r('stopped')));
+  for (const op of DISK_OPS) {
+    const real = fsp[op];
+    saved.set(op, real);
+    fsp[op] = async (...args: unknown[]) => {
+      const strings = args.filter((a): a is string => typeof a === 'string');
+      const inScope = strings.length > 0 && scope.some((s) => strings[0]!.startsWith(s));
+      if (state.done || !inScope || !match(op, strings)) return real(...args);
+      state.count += 1;
+      if (at === null || state.count !== at.n) return real(...args);
+      state.done = true;
+      if (at.after) await real(...args);
+      signal();
+      return new Promise(() => undefined);
+    };
+  }
+  syncBuiltinESMExports();
+  try {
+    const outcome = await Promise.race([run().then(() => 'finished', () => 'finished'), stopped]);
+    return { stopped: outcome === 'stopped', ops: state.count };
+  } finally {
+    for (const [op, real] of saved) fsp[op] = real;
+    syncBuiltinESMExports();
+  }
+}
+
+/** Makes this process's own pid read as gone to `process.kill(pid, 0)`, as a killed run's is; returns the undo. */
+export function selfReadsAsDead(): () => void {
+  const real = process.kill.bind(process);
+  process.kill = ((pid: number, signal?: string | number) => {
+    if (pid === process.pid && signal === 0) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    return real(pid, signal);
+  }) as typeof process.kill;
+  return () => {
+    process.kill = real as typeof process.kill;
+  };
+}

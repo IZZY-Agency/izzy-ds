@@ -4,8 +4,8 @@
 // programs (`npm`, `swift`), looked up on PATH outside the repo, and izzy-ds itself runs as
 // `node <pkgRoot>/dist/cli/index.js`. But an install step runs the project's own install scripts and package-manager
 // config (.npmrc, .pnpmfile.cjs, .yarnrc.yml), as `npm install` would: those are trusted like the project's build
-// (Task 3 review I-2). Content committed under node_modules is not, so assertNoCommittedPackages refuses a command that
-// would resolve a package there.
+// (Task 3 review I-2). Content committed under node_modules is not, so assertNoCommittedNodeModules refuses every run
+// step while git tracks anything under a node_modules folder.
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, realpath, stat } from 'node:fs/promises';
@@ -207,32 +207,19 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
   return out;
 }
 
-// The node_modules folders an allowed command resolves packages from: an install or add reifies all of
-// <packageDir>/node_modules, and npx (run at the repo root) loads the tool and its dependencies from node_modules.
-function nodeModulesOf(argv: readonly string[], packageDir: string): string[] {
-  const under = (dir: string) => (dir === '.' ? 'node_modules' : `${dir}/node_modules`);
-  if (argv[0] === 'npm' || argv[0] === 'pnpm' || argv[0] === 'yarn') return [under(packageDir)];
-  if (argv[0] === 'npx') return [...new Set([under('.'), under(packageDir)])];
-  return [];
-}
-
-// The package a tracked path under a node_modules folder belongs to (`@scope/name`, `name`, or the folder itself).
-function packageOf(rel: string): string {
-  const [first, second] = rel.split('/');
-  if (first === undefined || first === '') return 'node_modules';
-  return first.startsWith('@') && second !== undefined ? `${first}/${second}` : first;
-}
-
 const GIT_ARGS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always', '-c', 'core.fsmonitor=false'];
+// Every path with a node_modules segment, anywhere in the repo, letter case ignored: the root, a packageDir's, its
+// ancestors', pnpm and yarn workspaces', a committed node_modules link and a gitlink under one (Task 3, round 2, I-2).
+const NODE_MODULES_PATHSPECS = [':(glob,icase)**/node_modules', ':(glob,icase)**/node_modules/**'];
 
-// git ls-files under `dir` (literal, letter case ignored), or null when git can't answer: not a work tree, or no git.
-async function trackedUnder(root: string, dir: string): Promise<{ files: string[] } | { error: string }> {
+// The paths git tracks under any node_modules folder, or git's error when it can't answer.
+async function trackedNodeModules(root: string): Promise<{ files: string[] } | { error: string }> {
   const dirs = await outsidePath(process.env[pathKey(process.env)], root);
   const git = await findProgram('git', dirs, process.env);
   if (git === null) return { error: 'git was not found on PATH (outside the repo)' };
   const env = { ...childEnv(process.env, dirs), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
   return new Promise((resolve) => {
-    execFile(git, [...GIT_ARGS, 'ls-files', '-z', '--', `:(literal,icase)${dir}`], { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(git, [...GIT_ARGS, 'ls-files', '-z', '--', ...NODE_MODULES_PATHSPECS], { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       if (err) resolve({ error: stderr.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? err.message });
       else resolve({ files: stdout.split('\0').filter((p) => p !== '') });
     });
@@ -240,31 +227,23 @@ async function trackedUnder(root: string, dir: string): Promise<{ files: string[
 }
 
 /**
- * Throws PlanError('run', '<pkg> has files committed under node_modules; izzy-ds won't run it') when `argv` would resolve
- * packages from a node_modules folder that holds git-tracked files, by its spelled path or, through a link inside the
- * repo, its real one (Task 3 review I-2, the tool-trust ruling). Outside a git work tree nothing is tracked; a repo with
- * a `.git` that git can't read is refused too.
+ * Throws PlanError('run', '<path> is committed under node_modules; izzy-ds won't run <argv>') while git tracks any path
+ * with a node_modules segment anywhere in the repo (Task 3, round 2, I-2 and M-4, the tool-trust ruling): npm's ancestor
+ * PATH walk and Node's ancestor `require` walk reach node_modules folders above packageDir too, so no run step runs then.
+ * One `git ls-files` per call; applyPlan makes it once. Outside a git work tree nothing is tracked; a repo with a `.git`
+ * that git can't read is refused too.
  */
-export async function assertNoCommittedPackages(root: string, argv: readonly string[], packageDir: string): Promise<void> {
-  const realRoot = await realpath(root);
-  for (const dir of nodeModulesOf(argv, packageDir)) {
-    const real = await realpath(path.join(realRoot, dir)).catch(() => null);
-    const realRel = real !== null && isInside(realRoot, real) && real !== realRoot ? path.relative(realRoot, real).split(path.sep).join('/') : null;
-    for (const candidate of [...new Set([realRel, dir].filter((d): d is string => d !== null))]) {
-      const listed = await trackedUnder(root, candidate);
-      if ('error' in listed) {
-        if (await lstat(path.join(realRoot, '.git')).then(() => true, () => false)) {
-          throw new PlanError('run', `izzy-ds can't check ${dir} for committed files (${listed.error}); it won't run ${argv.join(' ')}`);
-        }
-        continue; // not a git work tree: nothing under node_modules is committed
-      }
-      const first = listed.files[0];
-      if (first !== undefined) {
-        const pkg = packageOf(first.slice(candidate.length + 1));
-        throw new PlanError('run', `${pkg} has files committed under node_modules; izzy-ds won't run it`);
-      }
+export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void> {
+  const listed = await trackedNodeModules(root);
+  const cmd = argv.join(' ');
+  if ('error' in listed) {
+    if (await lstat(path.join(await realpath(root), '.git')).then(() => true, () => false)) {
+      throw new PlanError('run', `izzy-ds can't check for files committed under node_modules (${listed.error}); it won't run ${cmd}`);
     }
+    return; // not a git work tree: nothing under node_modules is committed
   }
+  const first = listed.files[0];
+  if (first !== undefined) throw new PlanError('run', `${first} is committed under node_modules; izzy-ds won't run ${cmd}`);
 }
 
 const STDERR_KEPT = 64 * 1024; // the tail of a command's stderr kept for the error message

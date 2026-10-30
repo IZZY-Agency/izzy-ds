@@ -30,11 +30,11 @@ import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './consent.js';
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from './manifest.js';
-import { assertPlanAllowed, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, isStatePath, stagingDir } from './paths.js';
+import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, fold, isStatePath, stagingDir } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertNoCommittedPackages, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
+import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Conflict, type Plan } from './types.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
@@ -119,6 +119,11 @@ const transactionSchema = z.strictObject({
   // the folders the plan's paths needed that didn't exist when it began, deepest first: a rollback removes them once
   // empty (review M-2)
   folders: z.array(z.string().refine(isRepoPath)).optional(),
+  // each backed-up path's real path when it began (fold of its parent's real repo path, plus its name): a rollback puts
+  // nothing back through a folder that resolves elsewhere since (round 2, I-1)
+  real: z.record(z.string(), z.string()).optional(),
+  kit: z.array(z.string()).optional(), // the plan's kit-owned creates: restored only while kitPathTrusted holds
+  journal: digestSchema.nullable().optional(), // the journal's digest when it began; null: there was none (round 2, M-1)
 });
 type PendingRecord = z.infer<typeof transactionSchema>;
 const recordsSchema = z.strictObject({ version: z.literal(1), transactions: z.record(z.string(), transactionSchema) });
@@ -151,11 +156,12 @@ async function updateRecords(root: string, env: NodeJS.ProcessEnv, change: (all:
   const dir = await ensureUserStateDir(env);
   const realRoot = await realpath(root);
   const name = recordFile(env);
-  await withUserStateLock(dir, name, async () => {
+  await withUserStateLock(dir, name, async (lockDir) => {
     const all = await readRecords(dir, env);
     change(all, realRoot);
     if (all.size === 0) await removeFileSafe(dir, name);
-    else await writeUserStateFile(name, prettyJson({ version: 1, transactions: Object.fromEntries(all) }), env); // 0600 under any umask
+    // 0600 under any umask, staged in the lock folder and renamed into place (round 2, M-1)
+    else await writeUserStateFile(name, prettyJson({ version: 1, transactions: Object.fromEntries(all) }), env, undefined, lockDir);
   });
 }
 
@@ -357,15 +363,21 @@ async function restore(root: string, record: PendingRecord): Promise<Restored> {
   const left: string[] = [];
   const put = async (p: string, data: Bytes | null) => {
     try {
-      if (digestOf(await readOrNull(root, p)) === digestOf(data)) return;
-      // the manifest is izzy-ds's own state file, under a `.izzy-ds` assertStagingReal found no link at
+      // where the path leads now, before anything is read or written through it (round 2, I-1): a folder that resolves
+      // elsewhere than when the apply began (a link a run step swapped in) gets nothing, a created file included
       const real = await realRepoPath(root, p);
+      const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
+      if (recorded !== undefined && fold(real) !== recorded) throw new PlanError('invalid', `it now resolves to ${real}, not where it was when the apply began`);
+      if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new PlanError('invalid', 'a symlinked folder leads this kit file elsewhere');
+      // the manifest is izzy-ds's own state file, under a `.izzy-ds` assertStagingReal found no link at
       if (p !== MANIFEST_PATH && isStatePath(real)) throw new PlanError('invalid', `it now resolves to ${real}, where izzy-ds restores nothing`);
+      if (digestOf(await readOrNull(root, p)) === digestOf(data)) return;
       if (data === null) await removeFileSafe(root, p);
       else await writeFileSafe(root, p, data);
       restored.push(p);
     } catch (e) {
-      if (data === null && (e instanceof UnsafePathError || e instanceof PlanError)) return;
+      // a created file whose folder now leads out of the repo: izzy-ds wrote nothing there (round 1, I-3)
+      if (data === null && e instanceof UnsafePathError) return;
       left.push(`${p}: ${messageOf(e)}${await linkNote(root, p).catch(() => '')}`);
     }
   };
@@ -380,12 +392,44 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   const outcome = await restore(root, record);
   await removeDebris(root, record, true);
   if (outcome.left.length > 0) return outcome;
-  await saveJournal(root, { ...journal, pending: null });
+  // a journal this transaction created goes with it (round 2, M-1); one that was there keeps its entries
+  if (record.journal === null && journal.entries.length === 0) await removeFileSafe(root, JOURNAL_PATH);
+  else await saveJournal(root, { ...journal, pending: null });
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
-  await removeStagingDir(root, record.id);
+  await sweepState(root, null);
   return outcome;
+}
+
+// `.izzy-ds`'s own debris (round 2, M-1): writeFileSafe's temp files in it, every staging folder except `keep`'s (the
+// pending transaction's, which no journal entry but `pending` references), and `.izzy-ds/staging` once it is empty.
+// Each staging folder goes through removeStagingDir (no symlink on its path); a name that isn't a plan digest stays.
+async function sweepState(root: string, keep: string | null): Promise<void> {
+  const realRoot = await resolveInside(root, '.');
+  if (!(await realFolder(realRoot, '.izzy-ds'))) return;
+  for (const name of await readdir(path.join(realRoot, '.izzy-ds')).catch(() => [] as string[])) {
+    if (TEMP_FILE.test(name) && (await lstat(path.join(realRoot, '.izzy-ds', name)).catch(() => null))?.isFile()) await removeFileSafe(root, `.izzy-ds/${name}`);
+  }
+  if (!(await realFolder(realRoot, STAGING_ROOT))) return;
+  for (const name of await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])) {
+    const id = `sha256:${name}`;
+    if (DIGEST_PATTERN.test(id) && id !== keep) await removeStagingDir(root, id);
+  }
+  // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver)
+  await rmdir(path.join(realRoot, STAGING_ROOT)).catch(() => undefined);
+}
+
+// The success clean-up, also run for a plan the journal already lists (a run killed before it finished, round 2, M-1):
+// the per-user record, the staging copies, then plan.diff and plan.json last, so a kill before the end leaves the plan
+// for the next run to finish the clean-up with.
+async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === digest) all.delete(realRoot);
+  });
+  await sweepState(root, null);
+  await removeFileSafe(root, PLAN_DIFF_PATH);
+  await removeFileSafe(root, PLAN_PATH);
 }
 
 const leftMessage = (outcome: Restored) =>
@@ -490,7 +534,6 @@ async function runStep(ctx: Context, step: RunStep): Promise<void> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
-  await assertNoCommittedPackages(ctx.root, step.command, ctx.plan.packageDir); // again: an earlier step may have changed it
   const { code, stderr } = await ctx.runner(step.command, { cwd: ctx.root });
   if (code !== 0) {
     const tail = stderr.trim().slice(-2000);
@@ -535,7 +578,10 @@ export async function beginTransaction(root: string, plan: Plan, env: NodeJS.Pro
 async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<void> {
   const journal = await loadJournal(root);
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
-  await removeStagingDir(root, plan.digest); // a copy left by an earlier run that never began
+  await sweepState(root, null); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
+  const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
+  const real: [string, string][] = [];
+  for (const p of Object.keys(plan.base)) real.push([p, fold(await realRepoPath(root, p))]);
   const backups: [string, string | null][] = [];
   const base: [string, string | null][] = [];
   for (const [p, want] of Object.entries(plan.base)) {
@@ -554,6 +600,9 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     base: Object.fromEntries(base),
     manifest: digestOf(manifest),
     folders: await missingFolders(root, Object.keys(plan.base)),
+    real: Object.fromEntries(real),
+    kit: plan.steps.flatMap((st) => (st.kind === 'create' && st.owner === 'kit' ? [st.path] : [])),
+    journal: journalBefore,
   };
   // the per-user record first: a journal `pending` without one could never be finished or rolled back
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
@@ -569,7 +618,10 @@ export async function applyStepAt(root: string, plan: Plan, index: number, opts?
   if (step === undefined) throw new RangeError(`the plan has no step ${index}`);
   await withApplyLock(await realpath(root), opts?.env ?? process.env, async () => {
     const ctx = await context(root, plan, await loadJournal(root), opts);
-    if (step.kind === 'run') return runStep(ctx, step);
+    if (step.kind === 'run') {
+      await assertNoCommittedNodeModules(root, step.command);
+      return runStep(ctx, step);
+    }
     await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index));
   });
 }
@@ -584,7 +636,13 @@ export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = pro
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   const journal = await loadJournal(root);
-  if (journal.pending === null) return [];
+  if (journal.pending === null) {
+    // nothing to roll back, but a run killed outside its transaction may have left debris (round 2, M-1): a per-user
+    // record no journal `pending` matches, staging copies, temp files
+    await updateRecords(root, env, (all, realRoot) => void all.delete(realRoot));
+    await sweepState(root, null);
+    return [];
+  }
   const outcome = await rollBack(root, await recordOf(root, journal.pending, env), journal, env);
   if (outcome.left.length > 0) throw new ApplyError(`the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: null, restored: outcome.restored, ran: [] });
   return outcome.restored;
@@ -668,7 +726,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // checks at write time can see what the plan check couldn't (a foreign dist/registry.json under a home config).
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
   let journal = await loadJournal(root);
-  if (journal.entries.some((e) => e.id === plan.digest)) return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
+  if (journal.entries.some((e) => e.id === plan.digest)) {
+    if (journal.pending === null) await cleanUpApplied(root, plan.digest, env); // a run killed in its clean-up (round 2, M-1)
+    return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
+  }
   let record: PendingRecord | null = null;
   if (journal.pending !== null) {
     record = await recordOf(root, journal.pending, env);
@@ -685,7 +746,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const ctx = await context(root, plan, journal, opts);
   for (const step of plan.steps) if (step.kind === 'run') assertRunAllowed(step.command, ctx.compat, plan.packageManager, plan.packageDir, plan.command);
   // a command never resolves a package committed under node_modules (the tool-trust ruling, review I-2)
-  for (const step of plan.steps) if (step.kind === 'run') await assertNoCommittedPackages(root, step.command, plan.packageDir);
+  // one git ls-files per apply (round 2, I-2): nothing under any node_modules folder in the repo is committed
+  const firstRun = plan.steps.find((st) => st.kind === 'run');
+  if (firstRun?.kind === 'run') await assertNoCommittedNodeModules(root, firstRun.command);
   if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
   await assertStagingReal(root, plan.digest);
 
@@ -748,12 +811,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, { stepIndex: index, restored: outcome.restored, ran });
   }
 
-  // clean-up: the per-user record, staging, and the plan files
-  await updateRecords(root, env, (all, realRoot) => {
-    if (all.get(realRoot)?.id === plan.digest) all.delete(realRoot);
-  });
-  await removeStagingDir(root, plan.digest);
-  await removeFileSafe(root, PLAN_PATH);
-  await removeFileSafe(root, PLAN_DIFF_PATH);
+  await cleanUpApplied(root, plan.digest, env);
   return { status: 'applied', applied: plan.steps.length - previouslyDone, conflicts: plan.conflicts, ran, next: plan.next };
 }

@@ -45,7 +45,8 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     const run = fakeRunner();
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
-    expect(err).toMatchObject({ code: 'run', message: "impeccable has files committed under node_modules; izzy-ds won't run it" });
+    // round 2, M-4: the message names the tracked path
+    expect(err).toMatchObject({ code: 'run', message: `node_modules/impeccable/bin.js is committed under node_modules; izzy-ds won't run ${IMPECCABLE_COMMAND.join(' ')}` });
     expect(run.calls).toEqual([]);
     expect(existsSync(path.join(f.root, 'planted-ran'))).toBe(false);
     expect(await readTree(f.root)).toEqual(before);
@@ -56,7 +57,10 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     git(f.root, 'add', '-f', 'web/node_modules');
     const step: ApplyStep = { kind: 'run', command: ['npm', '--prefix', 'web', 'install', '--save-dev', '--save-exact', 'stylelint@17.16.0'], description: 'tool' };
     const plan = await planned(f, draft('init', [step], { packageManager: 'npm', packageDir: 'web' }));
-    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({ code: 'run', message: "stylelint has files committed under node_modules; izzy-ds won't run it" });
+    await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
+      code: 'run',
+      message: "web/node_modules/stylelint/bin.js is committed under node_modules; izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0",
+    });
   });
 
   it.skipIf(process.platform === 'win32')('refuses a package reached through a committed node_modules link into tracked files', async () => {

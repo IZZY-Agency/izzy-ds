@@ -154,12 +154,13 @@ describe('applyPlan', () => {
     expect(existsSync(path.join(root, stagingDir(plan.digest)))).toBe(false);
     expect(await pendingRecords()).toEqual({});
 
-    // nothing left to apply; the same plan written again is already applied, and nothing changes
+    // nothing left to apply; the same plan written again is already applied: nothing changes but the plan files, which
+    // its clean-up removes again (round 2, M-1)
     expect(await applyPlan(root, opts(plan))).toEqual({ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] });
+    const applied = await readTree(root);
     await writePlan(root, plan);
-    const before = await readTree(root);
     expect((await applyPlan(root, opts(plan))).status).toBe('already-applied');
-    expect(await readTree(root)).toEqual(before);
+    expect(await readTree(root)).toEqual(applied);
     expect((await loadJournal(root)).entries).toHaveLength(1);
   });
 
@@ -534,7 +535,10 @@ describe('applyPlan', () => {
       expect((err as ApplyError).stepIndex).toBe(1);
       expect((err as Error).message).toContain('rule state');
       expect(existsSync(path.join(root, '.git/notes.md'))).toBe(false);
-      expect((await loadJournal(root)).pending).toBeNull();
+      // the created file's folder now leads elsewhere: the rollback deletes nothing through it and keeps pending, so
+      // --rollback finishes once the link is gone (round 2, I-1)
+      expect((err as Error).message).toContain('docs/notes.md: it now resolves to .git/notes.md');
+      expect((await loadJournal(root)).pending).not.toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('never writes a backup through, or removes, a staging folder that is a link', async () => {
