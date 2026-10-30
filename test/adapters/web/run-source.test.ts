@@ -8,7 +8,8 @@ import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
 import type { CheckScope } from '../../../src/core/seams.js';
-import type { CheckUnitResult } from '../../../src/core/types.js';
+import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
+import { fingerprintAll } from '../../../src/check/baseline.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { sourceFiles, valueScope } from '../../../src/adapters/web/source/files.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
@@ -176,13 +177,13 @@ describe('runSource under scope.files', () => {
 });
 
 describe('runSource on changed copies of the fixture', () => {
-  it('reports a design-md not-run when no DESIGN.md is at the root or above packageDir', async () => {
+  it('reports a design-md not-run when impeccable finds no DESIGN.md for a file', async () => {
     const root = copyOf((r) => rmSync(path.join(r, 'DESIGN.md')));
     const units = await runSource(await ctxOf(root));
     expect(unit(units, 'web:source:design-md')).toMatchObject({
       outcome: 'not-run',
       findings: [],
-      detail: 'impeccable found no DESIGN.md; design-system drift rules did not run',
+      detail: 'impeccable looks for DESIGN.md from src/Button.tsx up to . and finds none; design-system drift rules did not run there',
     });
     // impeccable still ran, without DESIGN.md: only the overused font is left in notes.ts
     expect(unit(units, 'web:source:impeccable:src/notes.ts').findings.map((f) => f.rule)).toEqual(['web/impeccable/overused-font']);
@@ -204,6 +205,28 @@ describe('runSource on changed copies of the fixture', () => {
     expect(units.map((u) => u.unit)).not.toContain('web:source:design-md');
     // impeccable found it too: the design-system rule ran
     expect(unit(units, 'web:source:impeccable:app/src/notes.ts').findings.map((f) => f.rule)).toContain('web/impeccable/design-system-font');
+  }, 60_000);
+
+  it('looks for DESIGN.md as impeccable does: up from each file to the nearest folder with package.json or .git', async () => {
+    // DESIGN.md stays at the root; the sources and package.json move into packageDir `app`, where impeccable stops
+    const root = copyOf((r) => {
+      const config = JSON.parse(readFileSync(path.join(r, '.izzy-ds/config.json'), 'utf8')) as {
+        packageDir: string; platforms: { web: { source: string[]; generated: string[] } };
+      };
+      mkdirSync(path.join(r, 'app'));
+      for (const f of ['package.json', 'src']) renameSync(path.join(r, f), path.join(r, 'app', f));
+      config.packageDir = 'app';
+      config.platforms.web.source = ['app/src/**/*'];
+      config.platforms.web.generated = ['app/src/i18n/*-XA.json'];
+      write(r, '.izzy-ds/config.json', JSON.stringify(config));
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['app/src/notes.ts'], components: [] }));
+    expect(unit(units, 'web:source:design-md')).toMatchObject({
+      outcome: 'not-run',
+      detail: 'impeccable looks for DESIGN.md from app/src/notes.ts up to app and finds none; design-system drift rules did not run there',
+    });
+    // and impeccable indeed ran without it: no design-system rule
+    expect(unit(units, 'web:source:impeccable:app/src/notes.ts').findings.map((f) => f.rule)).toEqual(['web/impeccable/overused-font']);
   }, 60_000);
 
   it("reports a design-md not-run in a consumer: impeccable can't read the home's DESIGN.md", async () => {
@@ -253,6 +276,103 @@ describe('runSource on changed copies of the fixture', () => {
     expect(unit(units, 'web:source:templates:src/Button.tsx').findings.map((f) => [f.line, f.suppression])).toEqual([
       [4, { marker: 'stylelint-disable-next-line', reason: 'test input' }],
     ]);
+  }, 60_000);
+
+  it('reads comment markers from the parsed source: a marker inside a string literal annotates nothing', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/Button.tsx', [
+        '// Test input: marker-like text in a string, not a comment',
+        'export function Button() {',
+        "  const note = '/* stylelint-disable-next-line -- test input */';",
+        '  return <button className="p-[13px]" title={note} />;',
+        '}',
+        '',
+      ].join('\n'));
+      write(r, 'src/Card.vue', [
+        '<!-- Test input: an HTML comment marker in the template -->',
+        '<template>',
+        '  <!-- stylelint-disable-next-line -- test input -->',
+        '  <div :style="{ padding: \'13px\' }"></div>',
+        '</template>',
+        '',
+      ].join('\n'));
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/Button.tsx', 'src/Card.vue'], components: [] }));
+    expect(unit(units, 'web:source:templates:src/Button.tsx').findings.map((f) => [f.line, f.suppression])).toEqual([[4, undefined]]);
+    expect(unit(units, 'web:source:templates:src/Card.vue').findings.map((f) => [f.line, f.suppression])).toEqual([
+      [4, { marker: 'stylelint-disable-next-line', reason: 'test input' }],
+    ]);
+  }, 60_000);
+
+  it('scans JSX in .js files, and gives a script oxc cannot parse an error unit', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/page.js', "// Test input: JSX in a .js file\nexport const Page = () => <div style={{ padding: '13px' }} />;\n");
+      write(r, 'src/Broken.tsx', "// Test input: not valid TSX\nexport const Broken = () => <div style={{ padding: '13px' }}\n");
+      write(r, 'src/BadScript.vue', '<!-- Test input: a script block oxc cannot parse -->\n<script>\nconst = ;\n</script>\n<template>\n  <div></div>\n</template>\n');
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: ['src/page.js', 'src/Broken.tsx', 'src/BadScript.vue'], components: [] }));
+    expect(unit(units, 'web:source:templates:src/BadScript.vue').outcome).toBe('error');
+    expect(unit(units, 'web:source:templates:src/page.js').findings.map((f) => [f.rule, f.line])).toEqual([['web/registry-only', 2]]);
+    const broken = unit(units, 'web:source:templates:src/Broken.tsx');
+    expect(broken.outcome).toBe('error');
+    expect(broken.detail).toMatch(/parse/i);
+  }, 60_000);
+
+  it('gives every source file extension a unit', async () => {
+    // test inputs: one file per extension
+    const files: Record<string, string> = {
+      'src/x/a.mjs': "// Test input\nexport const A = () => <div style={{ padding: '13px' }} />;\n",
+      'src/x/b.cjs': "// Test input\nmodule.exports = () => <div style={{ padding: '13px' }} />;\n",
+      'src/x/c.mts': "// Test input\nexport const kind: string = 'test input';\n",
+      'src/x/d.cts': "// Test input\nconst kind: string = 'test input';\nexport = kind;\n",
+      'src/x/e.htm': '<!-- Test input -->\n<div class="p-[13px]"></div>\n',
+      'src/x/f.xhtml': '<!-- Test input -->\n<div style="padding: 13px"></div>\n',
+      'src/x/g.pcss': '/* Test input */\n.g {\n  padding: 13px;\n}\n',
+      'src/x/h.postcss': '/* Test input */\n.h {\n  color: var(--izzy-color-text-default);\n}\n',
+      'src/x/i.sss': '// Test input\n.i\n  padding: 13px\n',
+      'src/x/j.mdx': '{/* Test input */}\n# Test input\n',
+    };
+    const root = copyOf((r) => {
+      for (const [f, text] of Object.entries(files)) write(r, f, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(files), components: [] }));
+    const of = (id: string) => [unit(units, id).outcome, unit(units, id).findings.map((f) => f.rule)];
+    expect(of('web:source:templates:src/x/a.mjs')).toEqual(['fail', ['web/registry-only']]);
+    expect(of('web:source:templates:src/x/b.cjs')).toEqual(['fail', ['web/registry-only']]);
+    expect(of('web:source:templates:src/x/c.mts')).toEqual(['pass', []]);
+    expect(of('web:source:templates:src/x/d.cts')).toEqual(['pass', []]);
+    expect(of('web:source:templates:src/x/e.htm')).toEqual(['fail', ['web/tailwind-arbitrary-value']]);
+    expect(of('web:source:stylelint:src/x/e.htm')).toEqual(['pass', []]);
+    expect(unit(units, 'web:source:stylelint:src/x/f.xhtml').findings.map((f) => f.rule)).toContain('web/registry-only');
+    expect(of('web:source:templates:src/x/f.xhtml')).toEqual(['pass', []]);
+    expect(unit(units, 'web:source:stylelint:src/x/g.pcss').findings.map((f) => f.rule)).toContain('web/registry-only');
+    expect(of('web:source:stylelint:src/x/h.postcss')).toEqual(['pass', []]);
+    expect(unit(units, 'web:source:stylelint:src/x/i.sss')).toMatchObject({ outcome: 'error', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it" });
+    expect(unit(units, 'web:source:templates:src/x/j.mdx')).toMatchObject({ outcome: 'error', detail: "unsupported markup (.mdx); izzy-ds can't check it" });
+    for (const f of Object.keys(files)) expect(units.some((u) => u.unit.endsWith(`:${f}`) && !u.unit.includes(':impeccable:'))).toBe(true);
+    for (const f of Object.keys(files)) expect(unit(units, `web:source:impeccable:${f}`).outcome).toBe('pass');
+  }, 60_000);
+
+  it("gives a compiled file outside the scope the full run's finding ids (the source pass dedupes it, unreported)", async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/_pad.scss', '// Test input: a raw variable a separate entry uses\n$pad: 13px;\n');
+      write(r, 'src/padded.scss', "// Test input\n@use 'pad' as *;\n.p {\n  padding: $pad;\n}\n");
+    });
+    const ids = (units: CheckUnitResult[], file: string) => {
+      const all: Finding[] = units.flatMap((u) => u.findings);
+      const map = fingerprintAll(all);
+      return all.filter((f) => f.file === file).map((f) => map.get(f)!.id).sort();
+    };
+    const full = await runSource(await ctxOf(root));
+    // padded.scss's compiled finding sits on the source-level one, so the full run keeps only the source one; a scoped
+    // run that never ran the source pass there would report the compiled one under an id no full run gives
+    const scoped = await runSource(await ctxOf(root, { all: false, files: ['src/_pad.scss'], components: [] }));
+    expect(ids(full, 'src/padded.scss')).toHaveLength(1);
+    for (const id of ids(scoped, 'src/padded.scss')) expect(ids(full, 'src/padded.scss')).toContain(id);
+    // main.scss's compiled-only finding: the same id in a scoped run as in the full run
+    const spacing = await runSource(await ctxOf(root, { all: false, files: ['src/_spacing.scss'], components: [] }));
+    expect(ids(full, 'src/main.scss')).toHaveLength(1);
+    expect(ids(spacing, 'src/main.scss')).toEqual(ids(full, 'src/main.scss'));
   }, 60_000);
 
   it('gives a file whose parser is missing a per-file error, and a tool that cannot start one error unit', async () => {

@@ -262,12 +262,44 @@ function parseFindings(stdout: string): ImpeccableFinding[] | null {
   }
 }
 
-async function pass(bin: string, p: WebProject, targets: string[], extra: string[], timeoutMs: number): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
-  const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...targets], p.root, timeoutMs);
-  if (out.timedOut) return { raw: [], error: `impeccable timed out after ${timeoutMs / 1000} s` };
-  if (out.code !== 0 && out.code !== 2) return { raw: [], error: tail(out.stderr, 20) || `impeccable exited with ${out.code}` };
-  const raw = parseFindings(out.stdout);
-  if (raw === null) return { raw: [], error: `impeccable printed no JSON: ${tail(out.stdout + out.stderr, 20)}` };
+/**
+ * How many targets one impeccable run takes: at most `files`, and at most `chars` of argv (each target's length plus a
+ * separator), well under ARG_MAX on macOS (1 MiB, environment included) and Linux, so a large repo never hits E2BIG.
+ */
+export const IMPECCABLE_BATCH = { files: 200, chars: 96 * 1024 } as const;
+
+/** `targets` in order, cut into batches within `limit`; a target longer than `chars` runs alone. */
+export function targetBatches(targets: readonly string[], limit: { files: number; chars: number }): string[][] {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let chars = 0;
+  for (const t of targets) {
+    const cost = t.length + 1;
+    if (batch.length > 0 && (batch.length >= limit.files || chars + cost > limit.chars)) {
+      batches.push(batch);
+      batch = [];
+      chars = 0;
+    }
+    batch.push(t);
+    chars += cost;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
+// One detect pass over every target, one impeccable run per batch; the first batch that fails fails the pass.
+async function pass(
+  bin: string, p: WebProject, targets: string[], extra: string[], timeoutMs: number, limit: { files: number; chars: number },
+): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+  const raw: ImpeccableFinding[] = [];
+  for (const batch of targetBatches(targets, limit)) {
+    const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...batch], p.root, timeoutMs);
+    if (out.timedOut) return { raw: [], error: `impeccable timed out after ${timeoutMs / 1000} s` };
+    if (out.code !== 0 && out.code !== 2) return { raw: [], error: tail(out.stderr, 20) || `impeccable exited with ${out.code}` };
+    const found = parseFindings(out.stdout);
+    if (found === null) return { raw: [], error: `impeccable printed no JSON: ${tail(out.stdout + out.stderr, 20)}` };
+    raw.push(...found);
+  }
   return { raw };
 }
 
@@ -293,19 +325,25 @@ async function annotateInline(raw: ImpeccableFinding[], root: string): Promise<I
   });
 }
 
-/** Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root. */
-export async function runImpeccable(p: WebProject, targets: string[], opts: { timeoutMs?: number } = {}): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
+/**
+ * Runs `impeccable detect` on files (absolute) or URLs, with cwd = the repo root, in batches of `opts.batch`
+ * (IMPECCABLE_BATCH by default). The timeout applies to each run.
+ */
+export async function runImpeccable(
+  p: WebProject, targets: string[], opts: { timeoutMs?: number; batch?: { files: number; chars: number } } = {},
+): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const limit = opts.batch ?? IMPECCABLE_BATCH;
   const bin = await binOf(p.dir, 'impeccable');
   const entries = await readConfigEntries(p.root);
 
-  const first = await pass(bin, p, targets, [], timeoutMs);
+  const first = await pass(bin, p, targets, [], timeoutMs, limit);
   if (first.error !== undefined) return { raw: [], error: first.error };
   let raw = first.raw;
 
   raw = [...raw, ...(await designSystemDisabled(p.root))];
   if (entries.length > 0) {
-    const second = await pass(bin, p, targets, ['--no-config'], timeoutMs);
+    const second = await pass(bin, p, targets, ['--no-config'], timeoutMs, limit);
     if (second.error !== undefined) return { raw: [], error: second.error };
     const seen = new Set(raw.map(key));
     const hidden: ImpeccableFinding[] = [];

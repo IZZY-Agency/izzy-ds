@@ -63,8 +63,28 @@ function push(scan: Scan, key: string, offset: number, st: State, site: Omit<Sty
 // ---- parsing ----
 
 export type ScriptLang = 'ts' | 'js' | 'tsx' | 'jsx';
-export function parseProgram(code: string, lang: ScriptLang): Node {
-  return parseSync(`block.${lang}`, code, { lang, preserveParens: false }).program as unknown as Node;
+/** A comment oxc found: `value` without delimiters, offsets in the parsed code. */
+export interface ScriptComment {
+  type: 'Line' | 'Block';
+  value: string;
+  start: number;
+  end: number;
+}
+/**
+ * Parses a script with oxc, and throws when oxc reports a parse error: a file the scanner can't read is an error, never
+ * a pass. `commonjs` for `.cjs` / `.cts` (top-level `return`, `require`).
+ */
+export function parseScript(code: string, lang: ScriptLang, sourceType?: 'module' | 'commonjs'): { program: Node; comments: ScriptComment[] } {
+  const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(sourceType === undefined ? {} : { sourceType }) });
+  const error = result.errors.find((e) => String(e.severity) === 'Error');
+  if (error !== undefined) {
+    const at = error.labels?.[0]?.start;
+    throw new Error(`oxc can't parse this ${lang} code${at === undefined ? '' : ` at offset ${at}`}: ${error.message}`);
+  }
+  return { program: result.program as unknown as Node, comments: result.comments as ScriptComment[] };
+}
+export function parseProgram(code: string, lang: ScriptLang, sourceType?: 'module' | 'commonjs'): Node {
+  return parseScript(code, lang, sourceType).program;
 }
 /** An expression as a node whose offsets are relative to the start of `code` plus one (the opening paren); base = start - 1. */
 export function parseExpression(code: string): Node | null {

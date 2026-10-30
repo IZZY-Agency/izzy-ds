@@ -139,6 +139,19 @@ describe('aliases and globs in a temp project', () => {
     }
   };
 
+  it('follows .pcss / .postcss imports and .htm / .xhtml stylesheet links (test inputs)', async () => {
+    await put({
+      'src/a.pcss': "@import './b.postcss';\n",
+      'src/b.postcss': '.b { color: red; }\n',
+      'src/page.htm': '<link rel="stylesheet" href="./a.pcss">\n',
+      'src/page.xhtml': '<link rel="stylesheet" href="./b.postcss" />\n',
+    });
+    expect(await webDependencies(ctxOf(root), ['src/a.pcss', 'src/page.htm', 'src/page.xhtml'])).toEqual({
+      'src/a.pcss': ['src/b.postcss'],
+      'src/page.htm': ['src/a.pcss', 'src/b.postcss'],
+      'src/page.xhtml': ['src/b.postcss'],
+    });
+  });
   it('root-relative glob is relative to the project root (packageDir)', async () => {
     await put({
       'web/src/m.ts': "export const g = import.meta.glob('/src/parts/*.ts');\n",

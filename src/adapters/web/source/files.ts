@@ -7,19 +7,15 @@ import { homeLayout } from '../../../core/layout.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
-import { classifyProject, fileKinds, readWebProject, type FileKinds, type WebProject } from '../project.js';
+import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import type { ValueScope } from './value-check.js';
 
-/** The source set by kind, plus the stylesheets izzy-ds can't check (`.sass`, `.styl`), which are reported, never skipped. */
+/** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
 export interface SourceFiles extends FileKinds {
   unsupported: string[];
 }
-
-const UNSUPPORTED_EXT = new Set(['.sass', '.styl']);
-// UTF-8 byte order is code point order.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 /** The generated files of the web platform: the config's globs, and the registry's list (relative to its root). */
 export function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'registry'>): { globs: string[]; files: Set<string> } {
@@ -31,26 +27,19 @@ export function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'config' | 're
 }
 
 /**
- * Task 1's `fileKinds` over `platforms.web.source`, minus the generated files (config globs and `registry.generated.web`),
- * intersected with `scope.files` when the scope isn't the whole set.
+ * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (config globs and
+ * `registry.generated.web`), intersected with `scope.files` when the scope isn't the whole set.
  */
 export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
   return narrow(await wholeSourceFiles(ctx), ctx.scope);
 }
 
-/** The whole source set, whatever the context's scope. */
+/** The whole source set, whatever the context's scope: one walk of the source globs. */
 export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
-  const globs = ctx.config.platforms.web?.source ?? [];
   const generated = generatedOf(ctx);
   const keep = (file: string) => !generated.files.has(file) && !generated.globs.some((g) => path.posix.matchesGlob(file, g));
-  const kinds = await fileKinds(ctx.root, globs);
-  const unsupported = (await expandRepoGlobs(ctx.root, globs)).filter((f) => UNSUPPORTED_EXT.has(path.posix.extname(f).toLowerCase()));
-  return {
-    css: kinds.css.filter(keep),
-    markup: kinds.markup.filter(keep),
-    scripts: kinds.scripts.filter(keep),
-    unsupported: unsupported.filter(keep).sort(byCodePoint),
-  };
+  const kinds = kindsOf((await expandRepoGlobs(ctx.root, ctx.config.platforms.web?.source ?? [])).filter(keep));
+  return { css: kinds.css, markup: kinds.markup, scripts: kinds.scripts, unsupported: kinds.unsupported };
 }
 
 /** A source set intersected with `scope.files` (unchanged for the whole scope). */

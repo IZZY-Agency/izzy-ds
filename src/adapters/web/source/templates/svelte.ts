@@ -76,14 +76,14 @@ function walk(node: unknown, scan: Scan, st: State): void {
   for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
 }
 
-const scriptLang = (script: Node): ScriptLang => {
+export const svelteScriptLang = (script: Node): ScriptLang => {
   const lang = (script.attributes ?? []).find((a: Node) => a.name === 'lang')?.value?.[0]?.data;
   return lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js';
 };
 
 export function svelteScripts(ast: Node, text: string): { code: string; lang: ScriptLang }[] {
   return [ast.module, ast.instance].flatMap((s: Node | null) =>
-    isNode(s) && isNode(s.content) ? [{ code: text.slice(s.content.start, s.content.end), lang: scriptLang(s) }] : []);
+    isNode(s) && isNode(s.content) ? [{ code: text.slice(s.content.start, s.content.end), lang: svelteScriptLang(s) }] : []);
 }
 
 export function svelteStyleBlocks(ast: Node): StyleBlock[] {

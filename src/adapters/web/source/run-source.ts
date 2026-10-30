@@ -1,11 +1,11 @@
 // The web source stage (Plan 4 Task 9): what `izzy-ds check --platform web` runs on the project's source files. Units:
 // - web:source:stylelint:<file>: stylelint and the compiled SCSS/Less check (stylesheets and markup), plus an `error`
-//   for each `.sass` / `.styl` file izzy-ds can't check;
-// - web:source:templates:<file>: the template/JSX scanner (markup and scripts);
+//   for each `.sass`, `.styl` and `.sss` file izzy-ds can't check;
+// - web:source:templates:<file>: the template/JSX scanner (markup and scripts), plus an `error` for each `.mdx` file;
 // - web:source:eslint:<file>: the ESLint packs, when one applies (JS/JSX/TSX inside packageDir; one outside it is an
 //   `error` and never reaches ESLint);
 // - web:source:impeccable:<file>: impeccable on every source file, and on an impeccable config file a finding lands on;
-// - web:source:design-md: `not-run` when impeccable has no DESIGN.md to judge drift against;
+// - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
@@ -28,11 +28,11 @@ import { generatedOf, narrow, runScope, type RunScope, type SourceFiles } from '
 import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
-import { annotate, findSuppressions } from './suppressions.js';
-import { checkSites, extractSites, styleBlocksWithLang } from './templates/index.js';
+import { lineStarts } from './lines.js';
+import { annotate, suppressionsOf } from './suppressions.js';
+import { checkSites, extractSites, styleBlocksWithLang, templateComments } from './templates/index.js';
 
 export const UNSUPPORTED_STYLESHEET = "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it";
-export const NO_DESIGN_MD = 'impeccable found no DESIGN.md; design-system drift rules did not run';
 
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -44,6 +44,19 @@ const result = (unit: string, findings: Finding[]): CheckUnitResult => ({
   unit, scope: 'web', stage: 'source', outcome: findings.length > 0 ? 'fail' : 'pass', findings,
 });
 const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'error', findings: [], detail });
+
+// What each unsupported extension is reported as: its tool's unit and why.
+const UNSUPPORTED: Record<string, { tool: 'stylelint' | 'templates'; detail: string }> = {
+  '.sass': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
+  '.styl': { tool: 'stylelint', detail: UNSUPPORTED_STYLESHEET },
+  '.sss': { tool: 'stylelint', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it" },
+  '.mdx': { tool: 'templates', detail: "unsupported markup (.mdx); izzy-ds can't check it" },
+};
+const unsupportedUnits = (files: readonly string[], tool: 'stylelint' | 'templates') =>
+  files.flatMap((file) => {
+    const u = UNSUPPORTED[extOf(file)];
+    return u?.tool === tool ? [errorUnit(`web:source:${tool}:${file}`, u.detail)] : [];
+  });
 const notRun = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail });
 
 /** A tool run as units: each of `files` passes or fails, a failed file is an error, and any other file a finding lands on fails. */
@@ -69,6 +82,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const files = narrow(whole, ctx.scope);
   const units = [
     ...(await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts)),
+    ...unsupportedUnits(files.unsupported, 'templates'),
     ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), scope, texts)),
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]))),
@@ -88,7 +102,7 @@ async function stylelintUnits(
   tailwind: Record<string, string>,
   texts: Map<string, string>,
 ): Promise<CheckUnitResult[]> {
-  const units = files.unsupported.map((file) => errorUnit(`web:source:stylelint:${file}`, UNSUPPORTED_STYLESHEET));
+  const units = unsupportedUnits(files.unsupported, 'stylelint');
   const lint = sorted([...files.css, ...files.markup]);
   const compileFiles = ctx.scope.all ? undefined : await compiledScope(ctx, whole, texts);
   if (lint.length === 0 && (compileFiles ?? []).length === 0) return units;
@@ -176,7 +190,8 @@ async function templateUnits(p: WebProject, files: readonly string[], scope: Run
       const sites = await extractSites(file, text, p);
       const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(file, text, p) : new Map<string, string[]>();
       const findings = checkSites(sites, scope, locals);
-      units.push(result(id, annotate(findings, new Map([[file, findSuppressions(text)]]))));
+      const markers = suppressionsOf(await templateComments(file, text, p), lineStarts(text).length);
+      units.push(result(id, annotate(findings, new Map([[file, markers]]))));
     } catch (err) {
       units.push(errorUnit(id, errorText(err)));
     }
@@ -220,24 +235,40 @@ const exists = async (abs: string) => {
 };
 
 /**
- * Why impeccable's design-system rules can't run, or null when they can. impeccable finds DESIGN.md by walking up from
- * each file it scans, so one at packageDir or above it, up to the root, serves. A consumer's DESIGN.md is the home's
+ * Why impeccable's design-system rules can't run for some target, or null when they run for all. impeccable 4.7.0
+ * looks for DESIGN.md from each file's directory up to the nearest folder holding `package.json` or `.git`, that folder
+ * included (izzy-ds never looks above the repo root, which ends the walk too). A consumer's DESIGN.md is the home's
  * (`.izzy-ds/home/DESIGN.md`), which that walk never reaches, and impeccable 4.7.0 has no option to name it.
  */
-async function designMdGap(root: string, config: Config): Promise<string | null> {
+async function designMdGap(root: string, config: Config, targets: readonly string[]): Promise<string | null> {
   if (config.role === 'consumer') {
     return `impeccable can't read the home's DESIGN.md (${homeLayout(config).design}); design-system drift rules did not run`;
   }
-  for (let dir = config.packageDir; ; dir = path.posix.dirname(dir)) {
-    if (await exists(path.join(root, dir, 'DESIGN.md'))) return null;
-    if (dir === '.' || dir === '/' || dir === '') return NO_DESIGN_MD;
+  const verdict = new Map<string, string | null>(); // directory -> the stop dir of a walk that found none, or null
+  const walk = async (dir: string): Promise<string | null> => {
+    const known = verdict.get(dir);
+    if (known !== undefined) return known;
+    const at = (name: string) => exists(path.join(root, dir, name));
+    let gap: string | null;
+    if (await at('DESIGN.md')) gap = null;
+    else if (dir === '.' || (await at('package.json')) || (await at('.git'))) gap = dir;
+    else gap = await walk(path.posix.dirname(dir));
+    verdict.set(dir, gap);
+    return gap;
+  };
+  for (const file of targets) {
+    const stop = await walk(path.posix.dirname(file));
+    if (stop !== null) {
+      return `impeccable looks for DESIGN.md from ${file} up to ${stop} and finds none; design-system drift rules did not run there`;
+    }
   }
+  return null;
 }
 
 async function impeccableUnits(ctx: AdapterContext<WebOptions>, p: WebProject, targets: readonly string[]): Promise<CheckUnitResult[]> {
   if (targets.length === 0) return []; // impeccable with no target would scan its working directory
   const units: CheckUnitResult[] = [];
-  const gap = await designMdGap(ctx.root, ctx.config);
+  const gap = await designMdGap(ctx.root, ctx.config, targets);
   if (gap !== null) units.push(notRun('web:source:design-md', gap));
   try {
     const out = await runImpeccable(p, targets.map((f) => path.join(ctx.root, f)));

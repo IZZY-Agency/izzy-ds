@@ -1,6 +1,8 @@
-import { realpathSync } from 'node:fs';
+import { cpSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { packageRoot } from '../../../src/core/package-root.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
 import { loadRegistry } from '../../../src/core/registry.js';
@@ -39,5 +41,24 @@ describe('webTokenUsage on test/fixtures/web-source', () => {
       'src/util.ts': [],
       'src/main.scss': [],
     });
+  });
+});
+
+describe('webTokenUsage on Tailwind arbitrary values and @apply', () => {
+  const temp = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-usage-')));
+  afterAll(() => rmSync(temp, { recursive: true, force: true }));
+  // a copy of the fixture with the kit's packages linked, plus these test inputs
+  const root = path.join(temp, 'project');
+  cpSync(fixture, root, { recursive: true });
+  symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
+  writeFileSync(path.join(root, 'src/Arb.tsx'), '// Test input\nexport const A = () => <div className="p-[var(--izzy-space-inline-md)] text-(--bg)" />;\n');
+  writeFileSync(path.join(root, 'src/apply.css'), '/* Test input */\n.x {\n  @apply bg-surface-raised p-[var(--izzy-space-inline-md)];\n}\n');
+
+  it("counts the var()s of arbitrary-value classes, p-[var(--x)] and text-(--x)", async () => {
+    expect(await webTokenUsage(await ctxOf(root), ['src/Arb.tsx'])).toEqual({ 'src/Arb.tsx': ['color.surface.page', 'space.inline.md'] });
+  });
+
+  it('counts the classes of a stylesheet @apply, theme names and arbitrary values', async () => {
+    expect(await webTokenUsage(await ctxOf(root), ['src/apply.css'])).toEqual({ 'src/apply.css': ['color.surface.raised', 'space.inline.md'] });
   });
 });

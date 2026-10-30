@@ -116,23 +116,35 @@ export interface FileKinds {
   markup: string[];
   scripts: string[];
 }
-const CSS_EXT = new Set(['.css', '.scss', '.less']);
-/** Markup and script file extensions (lowercase, with the dot): the one definition every web module uses. */
-export const MARKUP_EXT: ReadonlySet<string> = new Set(['.astro', '.vue', '.svelte', '.html']);
-export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '.ts']);
+/**
+ * Stylesheet, markup and script file extensions (lowercase, with the dot): the one definition every web module uses.
+ * `.pcss` and `.postcss` are plain CSS for postcss; `.htm` and `.xhtml` are HTML; `.mjs`, `.cjs`, `.mts` and `.cts` are
+ * scripts.
+ */
+export const CSS_EXT: ReadonlySet<string> = new Set(['.css', '.pcss', '.postcss', '.scss', '.less']);
+export const MARKUP_EXT: ReadonlySet<string> = new Set(['.astro', '.vue', '.svelte', '.html', '.htm', '.xhtml']);
+export const HTML_EXT: ReadonlySet<string> = new Set(['.html', '.htm', '.xhtml']);
+export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts']);
+/** Source files izzy-ds can't check: indented Sass, Stylus, SugarSS and MDX. Each is reported, never skipped. */
+export const UNSUPPORTED_EXT: ReadonlySet<string> = new Set(['.sass', '.styl', '.sss', '.mdx']);
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-export async function fileKinds(root: string, globs: string[]): Promise<FileKinds> {
-  const kinds: FileKinds = { css: [], markup: [], scripts: [] };
-  for (const file of await expandRepoGlobs(root, globs)) {
+/** Files by kind, each list sorted by code point; anything else is left out. */
+export function kindsOf(files: readonly string[]): FileKinds & { unsupported: string[] } {
+  const kinds = { css: [] as string[], markup: [] as string[], scripts: [] as string[], unsupported: [] as string[] };
+  for (const file of files) {
     const ext = path.posix.extname(file).toLowerCase();
     if (CSS_EXT.has(ext)) kinds.css.push(file);
     else if (MARKUP_EXT.has(ext)) kinds.markup.push(file);
     else if (SCRIPT_EXT.has(ext)) kinds.scripts.push(file);
+    else if (UNSUPPORTED_EXT.has(ext)) kinds.unsupported.push(file);
   }
-  kinds.css.sort(byCodePoint);
-  kinds.markup.sort(byCodePoint);
-  kinds.scripts.sort(byCodePoint);
+  for (const list of Object.values(kinds)) list.sort(byCodePoint);
   return kinds;
+}
+
+export async function fileKinds(root: string, globs: string[]): Promise<FileKinds> {
+  const { css, markup, scripts } = kindsOf(await expandRepoGlobs(root, globs));
+  return { css, markup, scripts };
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type stylelint from 'stylelint';
 import type { Registry } from '../../../core/registry.js';
 import { MARKUP_EXT } from '../project.js';
+const PLAIN_CSS_EXT = new Set(['.css', '.pcss', '.postcss']);
 import { resolveFromProject, ToolMissingError } from '../tools.js';
 import { ALLOWED, groupPropertyPatterns, STRICT_VALUE_PROPERTIES } from './constrained.js';
 import { RULES } from './stylelint-rules.js';
@@ -18,7 +19,7 @@ export type SyntaxKind = keyof typeof SYNTAX_PACKAGES;
 /** Which syntax parses a source file: 'css', a project syntax package, or null when it holds no stylesheet. */
 export function syntaxKindOf(file: string): 'css' | SyntaxKind | null {
   const ext = path.posix.extname(file).toLowerCase();
-  if (ext === '.css') return 'css';
+  if (PLAIN_CSS_EXT.has(ext)) return 'css';
   if (ext === '.scss') return 'scss';
   if (ext === '.less') return 'less';
   return MARKUP_EXT.has(ext) ? 'html' : null;
@@ -69,8 +70,9 @@ function unitAllowedList(): Record<string, string[]> {
 }
 
 // Each kind's files: the basename form matches a file outside stylelint's cwd, which `**/` (absolutised) would not.
+const MARKUP_GLOB = [...MARKUP_EXT].map((e) => e.slice(1)).join(',');
 const FILES: Record<SyntaxKind, string[]> = {
-  html: ['*.{astro,vue,svelte,html}', '**/*.{astro,vue,svelte,html}'],
+  html: [`*.{${MARKUP_GLOB}}`, `**/*.{${MARKUP_GLOB}}`],
   scss: ['*.scss', '**/*.scss'],
   less: ['*.less', '**/*.less'],
 };

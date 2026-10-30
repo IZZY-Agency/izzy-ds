@@ -31,14 +31,14 @@ export function loadVue(p: WebProject): Promise<Sfc> {
   return hit;
 }
 
-const scriptLang = (lang: string | undefined): ScriptLang => (lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js');
+export const vueScriptLang = (lang: string | undefined): ScriptLang => (lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js');
 
 export async function vueDescriptor(file: string, text: string, p: WebProject): Promise<Descriptor> {
   return (await loadVue(p)).parse(text, { filename: file }).descriptor;
 }
 
 export function vueScripts(d: Descriptor): { code: string; lang: ScriptLang }[] {
-  return [d.script, d.scriptSetup].flatMap((b) => (b ? [{ code: b.content, lang: scriptLang(b.lang) }] : []));
+  return [d.script, d.scriptSetup].flatMap((b) => (b ? [{ code: b.content, lang: vueScriptLang(b.lang) }] : []));
 }
 
 // Vue's own node types (@vue/compiler-core NodeTypes).
@@ -92,7 +92,7 @@ function templateNames(node: VueNode, out: Set<string>): void {
 
 export async function extractVue(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const d = await vueDescriptor(file, text, p);
-  const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [{ root: parseProgram(b.content, scriptLang(b.lang)), base: b.loc.start.offset }] : []));
+  const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [{ root: parseProgram(b.content, vueScriptLang(b.lang)), base: b.loc.start.offset }] : []));
   const shadowed = new Set<string>();
   const ast = d.template?.ast as unknown as VueNode | null | undefined;
   if (ast) templateNames(ast, shadowed);

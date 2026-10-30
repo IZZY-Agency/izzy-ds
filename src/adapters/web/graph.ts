@@ -20,8 +20,10 @@ type Lang = 'ts' | 'tsx' | 'js' | 'jsx';
 const SCRIPT_LANG: Record<string, Lang> = {
   '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'jsx', '.mjs': 'jsx', '.cjs': 'jsx', '.jsx': 'jsx', // JSX is legal in .js under Next, Vite and webpack
 };
-const MARKUP_EXT = new Set(['.astro', '.vue', '.svelte', '.html']);
-const CSS_EXT = new Set(['.css', '.scss', '.sass', '.less']);
+const MARKUP_EXT = new Set(['.astro', '.vue', '.svelte', '.html', '.htm', '.xhtml']);
+const HTML_EXT = new Set(['.html', '.htm', '.xhtml']);
+const CSS_EXT = new Set(['.css', '.pcss', '.postcss', '.scss', '.sass', '.less']);
+const PLAIN_CSS_EXT = new Set(['.css', '.pcss', '.postcss']);
 const SASS_EXT = new Set(['.scss', '.sass', '.less']);
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -361,11 +363,11 @@ interface Scan { imports: Imports; entries: { spec: string; sass: boolean }[]; l
 async function scan(file: string, text: string, p: WebProject): Promise<Scan> {
   const out: Imports = { specifiers: [], globs: [], unknownDynamic: false };
   const entries: Scan['entries'] = [];
-  const links = extOf(file) === '.html' ? htmlStylesheetLinks(text) : [];
+  const links = HTML_EXT.has(extOf(file)) ? htmlStylesheetLinks(text) : [];
   const add = (specs: string[], sass: boolean) => { for (const spec of specs) entries.push({ spec, sass }); };
   const ext = extOf(file);
   if (CSS_EXT.has(ext)) {
-    const specs = cssSpecifiers(text, ext !== '.css', ext === '.sass', SASS_EXT.has(ext));
+    const specs = cssSpecifiers(text, !PLAIN_CSS_EXT.has(ext), ext === '.sass', SASS_EXT.has(ext));
     out.specifiers.push(...specs);
     add(specs, SASS_EXT.has(ext));
   } else if (ext === '.mdx') {

@@ -5,21 +5,33 @@ import type { Document, Root } from 'postcss';
 import type { AdapterContext } from '../../core/adapter.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
-import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from './project.js';
+import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from './project.js';
 import { loadSyntax } from './source/feeds.js';
 import { tokenIndex, webProjectOf } from './source/files.js';
 import { syntaxKindOf } from './source/stylelint-config.js';
-import { extractSites, styleBlocksWithLang, themeCandidates } from './source/templates/index.js';
+import { classTokens, extractSites, parseArbitrary, styleBlocksWithLang, themeCandidates } from './source/templates/index.js';
 import { variableRefs } from './source/value-check.js';
 
-const STYLESHEET_EXT = new Set(['.css', '.scss', '.less']);
 const VAR = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-// Every var() name in a parsed stylesheet's declaration values and at-rule params (comments aren't nodes of either).
+// The names a class token could read: the Tailwind theme variables of a named value, and the var()s of an arbitrary
+// value (`p-[var(--x)]`, `text-(--x)`).
+function classNames(token: string, into: Set<string>): void {
+  for (const name of themeCandidates(token)) into.add(name);
+  const arbitrary = parseArbitrary(token);
+  if (arbitrary !== null) for (const name of variableRefs(arbitrary.value).custom) into.add(name);
+}
+
+// Every var() name in a parsed stylesheet's declaration values and at-rule params (comments aren't nodes of either),
+// and the classes of each Tailwind `@apply`.
 function varsOf(root: Root | Document, into: Set<string>): void {
   root.walk((node) => {
+    if (node.type === 'atrule' && node.name.toLowerCase() === 'apply') {
+      for (const token of node.params.split(/\s+/)) if (token !== '' && token !== '!important') classNames(token, into);
+      return;
+    }
     const value = node.type === 'decl' ? node.value : node.type === 'atrule' ? node.params : null;
     if (value !== null) for (const name of variableRefs(value).custom) into.add(name);
   });
@@ -58,9 +70,10 @@ async function styleVars(p: WebProject, file: string, text: string, into: Set<st
 
 /**
  * For each file, the registry tokens it references, unique and sorted by code point: every var() of a stylesheet;
- * for markup, the var()s of its `<style>` blocks and style attributes; for markup and scripts, the var()s of their
- * style sites and the Tailwind theme names each class could read (`themeCandidates`). Each name goes through the
- * registry index with the Tailwind theme map; a name that is no token is left out.
+ * for markup, the var()s of its `<style>` blocks and style attributes; for both, the classes of each Tailwind `@apply`;
+ * for markup and scripts, the var()s of their style sites. Each class (`@apply`, or `classTokens` in markup and
+ * scripts) counts the Tailwind theme names it could read (`themeCandidates`) and the var()s of its arbitrary value.
+ * Each name goes through the registry index with the Tailwind theme map; a name that is no token is left out.
  */
 export async function webTokenUsage(ctx: AdapterContext<WebOptions>, files: string[]): Promise<Record<string, string[]>> {
   const p = await webProjectOf(ctx);
@@ -70,13 +83,12 @@ export async function webTokenUsage(ctx: AdapterContext<WebOptions>, files: stri
     const ext = path.posix.extname(file).toLowerCase();
     const text = await readTextSafe(ctx.root, file);
     const names = new Set<string>();
-    if (STYLESHEET_EXT.has(ext) || MARKUP_EXT.has(ext)) await styleVars(p, file, text, names);
+    if (CSS_EXT.has(ext) || MARKUP_EXT.has(ext)) await styleVars(p, file, text, names);
     if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
-      const classes: string[] = [];
-      for (const site of await extractSites(file, text, p, classes)) {
+      for (const site of await extractSites(file, text, p)) {
         if (site.kind === 'style') for (const name of variableRefs(site.value).custom) names.add(name);
       }
-      for (const token of classes) for (const name of themeCandidates(token)) names.add(name);
+      for (const token of await classTokens(file, text, p)) classNames(token, names);
     }
     const tokens = new Set<string>();
     for (const name of names) {

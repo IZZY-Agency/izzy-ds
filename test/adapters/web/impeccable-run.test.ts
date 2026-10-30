@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import {
-  promote, runImpeccable, sourceFindings, toFinding, type ImpeccableFinding,
+  IMPECCABLE_BATCH, promote, runImpeccable, sourceFindings, targetBatches, toFinding, type ImpeccableFinding,
 } from '../../../src/adapters/web/source/impeccable-run.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 
@@ -218,5 +218,42 @@ setInterval(() => {}, 1000);
     expect(run.raw).toEqual([]);
     for (let i = 0; i < 40 && !pids.every(gone); i++) await new Promise((r) => setTimeout(r, 50)); // init reaps the killed processes
     expect(pids.map(gone)).toEqual([true, true]);
+  }, 20_000);
+});
+
+describe('impeccable targets in batches', () => {
+  it('splits targets by count and by argv length, an oversized target alone', () => {
+    expect(targetBatches(['a', 'bb', 'ccc', 'd', 'e'], { files: 2, chars: 1000 })).toEqual([['a', 'bb'], ['ccc', 'd'], ['e']]);
+    // each target costs its length plus one separator
+    expect(targetBatches(['aaa', 'bbb', 'c', 'dddddddddd'], { files: 100, chars: 8 })).toEqual([['aaa', 'bbb'], ['c'], ['dddddddddd']]);
+    expect(targetBatches([], IMPECCABLE_BATCH)).toEqual([]);
+    expect(IMPECCABLE_BATCH.files).toBeGreaterThan(0);
+    expect(IMPECCABLE_BATCH.chars).toBeLessThanOrEqual(128 * 1024); // well under ARG_MAX on macOS and Linux
+  });
+
+  it('runs one impeccable per batch and merges what they find', async () => {
+    // Test input: a stub impeccable that logs the targets of each run and reports one finding per target.
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-batch-')));
+    try {
+      const pkg = path.join(root, 'node_modules/impeccable');
+      mkdirSync(path.join(pkg, 'cli/bin'), { recursive: true });
+      writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'impeccable', version: '0.0.0', bin: { impeccable: 'cli/bin/cli.js' } }));
+      writeFileSync(path.join(pkg, 'cli/bin/cli.js'), `
+const { appendFileSync } = require('node:fs');
+const targets = process.argv.slice(2).filter((a) => !a.startsWith('-') && a !== 'detect');
+appendFileSync('runs.log', JSON.stringify(targets) + '\\n');
+process.stdout.write(JSON.stringify(targets.map((file) => ({ antipattern: 'stub', name: 'Stub', description: 'd', severity: 'warning', category: 'slop', file, line: 1, snippet: 's' }))));
+process.exit(2);
+`);
+      const targets = ['a.css', 'b.css', 'c.css', 'd.css', 'e.css'].map((f) => path.join(root, f));
+      for (const t of targets) writeFileSync(t, '/* test input */\n');
+      const run = await runImpeccable({ ...project(root), dir: root }, targets, { batch: { files: 2, chars: IMPECCABLE_BATCH.chars } });
+      expect(run.error).toBeUndefined();
+      const runs = readFileSync(path.join(root, 'runs.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+      expect(runs.map((r) => r.length)).toEqual([2, 2, 1]);
+      expect(run.raw.map((f) => f.file)).toEqual(targets);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }, 20_000);
 });

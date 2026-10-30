@@ -1,13 +1,15 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import path from 'node:path';
 import type { Finding } from '../../../../core/types.js';
-import type { WebProject } from '../../project.js';
+import { HTML_EXT, type WebProject } from '../../project.js';
+import { lineOf, lineStarts } from '../lines.js';
+import { htmlComments, type MarkerComment } from '../suppressions.js';
 import { checkUse, type ValueScope, type Violation } from '../value-check.js';
-import { extractAstro, astroScripts, astroStyleBlocks } from './astro.js';
+import { astroAst, extractAstro, astroScripts, astroStyleBlocks } from './astro.js';
 import { extractHtml, htmlStyleBlocks } from './html.js';
-import { collectBindings, collectClassFns, newScan, parseProgram, rootState, sitesOf, walkJs, type ScriptLang } from './jsx.js';
-import { extractSvelte, svelteAst, svelteScripts, svelteStyleBlocks } from './svelte.js';
-import { extractVue, vueDescriptor, vueScripts, vueStyleBlocks } from './vue.js';
+import { collectBindings, collectClassFns, isNode, newScan, parseScript, rootState, sitesOf, walkJs, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
+import { extractSvelte, svelteAst, svelteScriptLang, svelteScripts, svelteStyleBlocks } from './svelte.js';
+import { extractVue, vueDescriptor, vueScriptLang, vueScripts, vueStyleBlocks } from './vue.js';
 
 export { parseArbitrary, themeCandidates, type ArbitraryValue } from '../tailwind.js';
 
@@ -26,8 +28,14 @@ export interface ScriptBlock {
   lang: ScriptLang;
 }
 
-const SCRIPT_LANG: Record<string, ScriptLang> = { '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.jsx': 'jsx' };
+// JSX is legal in .js under Next, Vite and webpack, so .js, .mjs and .cjs parse as JSX (as the module graph and the
+// ESLint packs read them); .cjs and .cts are CommonJS.
+const SCRIPT_LANG: Record<string, ScriptLang> = {
+  '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'jsx', '.mjs': 'jsx', '.cjs': 'jsx', '.jsx': 'jsx',
+};
+const COMMONJS = new Set(['.cjs', '.cts']);
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
+const sourceTypeOf = (ext: string) => (COMMONJS.has(ext) ? ('commonjs' as const) : undefined);
 
 /**
  * Every dynamic style value and Tailwind arbitrary value in a template or script. Throws ToolMissingError when its
@@ -36,19 +44,62 @@ const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 export async function extractSites(file: string, text: string, p: WebProject, classes?: string[]): Promise<StyleSite[]> {
   const ext = extOf(file);
   if (ext in SCRIPT_LANG) {
-    const program = parseProgram(text, SCRIPT_LANG[ext]!);
+    const { program } = parseScript(text, SCRIPT_LANG[ext]!, sourceTypeOf(ext));
     const scan = newScan(file, text, collectBindings([{ root: program, base: 0 }]), 'px', collectClassFns(program), classes);
     walkJs(program, scan, 0, rootState());
     return sitesOf(scan);
   }
+  if (HTML_EXT.has(ext)) return extractHtml(file, text, classes);
   switch (ext) {
     case '.astro': return extractAstro(file, text, p, classes);
     case '.vue': return extractVue(file, text, p, classes);
     case '.svelte': return extractSvelte(file, text, p, classes);
-    case '.html': return extractHtml(file, text, classes);
     default: return [];
   }
 }
+
+/**
+ * The comments a template or script holds, as its parsers find them, for the suppression markers (never a scan of the
+ * raw text, so marker-like text in a string is no marker): oxc's comments of a script, or of a markup file's script
+ * blocks and Astro expressions, and the HTML comments of its markup (htmlparser2, never inside `<script>` / `<style>`
+ * text, nor Astro frontmatter), which may carry postcss directives too.
+ */
+export async function templateComments(file: string, text: string, p: WebProject): Promise<MarkerComment[]> {
+  const ext = extOf(file);
+  const starts = lineStarts(text);
+  const js = (comments: readonly ScriptComment[], base: number): MarkerComment[] =>
+    comments.map((c) => ({
+      body: c.value.trim(),
+      offset: base + c.start,
+      startLine: lineOf(starts, base + c.start),
+      endLine: lineOf(starts, base + Math.max(c.end - 1, c.start)),
+      reads: 'tools',
+      ...(c.type === 'Block' ? { block: true as const } : {}),
+    }));
+  if (ext in SCRIPT_LANG) return js(parseScript(text, SCRIPT_LANG[ext]!, sourceTypeOf(ext)).comments, 0);
+  if (!HTML_EXT.has(ext) && ext !== '.astro' && ext !== '.vue' && ext !== '.svelte') return [];
+  const markup = htmlComments(text, starts, ext === '.astro').map((c): MarkerComment => ({ ...c, reads: 'both' }));
+  switch (ext) {
+    case '.astro': {
+      const ast = await astroAst(text, p);
+      const comments = Array.isArray(ast.comments) ? (ast.comments as ScriptComment[]) : [];
+      return [...markup, ...js(comments, 0)];
+    }
+    case '.vue': {
+      const d = await vueDescriptor(file, text, p);
+      const blocks = [d.script, d.scriptSetup].flatMap((b) => (b ? [b] : []));
+      return [...markup, ...blocks.flatMap((b) => js(parseScript(b.content, vueScriptLang(b.lang)).comments, b.loc.start.offset))];
+    }
+    case '.svelte': {
+      const ast = await svelteAst(file, text, p);
+      const scripts = [ast.module, ast.instance].filter((s): s is Node => isNode(s) && isNode(s.content));
+      return [...markup, ...scripts.flatMap((s) => js(parseScript(text.slice(s.content.start, s.content.end), svelteScriptLang(s)).comments, s.content.start))];
+    }
+    default:
+      return markup;
+  }
+}
+
 
 /** Every class token of a template or script, in source order (class attributes, class expressions, class helpers). */
 export async function classTokens(file: string, text: string, p: WebProject): Promise<string[]> {
@@ -81,8 +132,7 @@ export async function styleBlocksWithLang(file: string, text: string, p: WebProj
     case '.astro': return astroStyleBlocks(text, p);
     case '.vue': return vueStyleBlocks(file, text, p);
     case '.svelte': return svelteStyleBlocks(await svelteAst(file, text, p));
-    case '.html': return htmlStyleBlocks(text);
-    default: return [];
+    default: return HTML_EXT.has(extOf(file)) ? htmlStyleBlocks(text) : [];
   }
 }
 

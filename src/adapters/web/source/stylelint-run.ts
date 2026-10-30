@@ -214,8 +214,13 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   const suppressions = new Map<string, Suppression[]>();
   // Where each source-level finding sits, for the compiled check: (rule, file, line, property) → its columns.
   const sourceAt = new Map<string, Set<number>>();
-  for (const file of files) {
-    const fail = (error: string) => failed.push({ file, error });
+  // A compiled file outside `files` (an edit scope's closure) goes through the source pass too, unreported, so its
+  // compiled findings dedupe exactly as in a full run and keep their ids. One that fails there reports nothing.
+  const reported = new Set(files);
+  const hidden = compile ? (opts.compileFiles ?? []).filter((f) => !reported.has(f)) : [];
+  const hiddenFailed = new Set<string>();
+  for (const file of [...files, ...hidden]) {
+    const fail = (error: string) => (reported.has(file) ? failed.push({ file, error }) : hiddenFailed.add(file));
     const kind = syntaxKindOf(file);
     if (kind === null) {
       fail('not a stylesheet or a markup file');
@@ -291,15 +296,11 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       });
     const comments = [...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, path.posix.extname(file) === '.astro') : [])];
     suppressions.set(file, suppressionsOf(comments, starts.length));
-    findings.push(...annotate(own, new Map([[file, suppressions.get(file)!]])));
+    if (reported.has(file)) findings.push(...annotate(own, new Map([[file, suppressions.get(file)!]])));
   }
 
   if (compile) {
     const compileFiles = opts.compileFiles ?? files;
-    // A compiled finding can land on a compiled file the source pass didn't lint: read its markers too.
-    for (const file of compileFiles) {
-      if (!suppressions.has(file)) suppressions.set(file, await markersOf(p, file));
-    }
     const outcome = await compileEntries(p, compileFiles, {
       loadPaths: opts.preprocessor?.loadPaths ?? [],
       prepend: opts.preprocessor?.prepend ?? [],
@@ -338,25 +339,10 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   for (const f of failed) errors.set(f.file, [...(errors.get(f.file) ?? []), f.error]);
   const byFile = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   return {
-    findings: findings.filter((f) => f.file === undefined || !errors.has(f.file)),
+    findings: findings.filter((f) => f.file === undefined || (!errors.has(f.file) && !hiddenFailed.has(f.file))),
     files: [...files],
     failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
   };
-}
-
-// The markers of a file the source pass didn't lint, read as it reads them; none when it can't be read or parsed.
-async function markersOf(p: WebProject, file: string): Promise<Suppression[]> {
-  const kind = syntaxKindOf(file);
-  if (kind === null) return [];
-  try {
-    const text = await readTextSafe(p.root, file);
-    const parsed = (await loadSyntax(p, kind)).parse(neutralisePostcssMarkers(text), { from: path.join(p.root, file) });
-    const starts = lineStarts(text);
-    const astro = path.posix.extname(file) === '.astro';
-    return suppressionsOf([...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, astro) : [])], starts.length);
-  } catch {
-    return [];
-  }
 }
 
 // Lints an entry's compiled CSS with the registry rule, each finding mapped to its source; a string is a failure.

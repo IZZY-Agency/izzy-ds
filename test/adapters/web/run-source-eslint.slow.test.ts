@@ -32,6 +32,9 @@ function repo(): string {
   write('app/.eslintignore', 'src/legacy/**\n'); // ESLint 9 and 10 warn on stderr when this file exists
   write('app/src/App.tsx', '// Test input\nexport function Logo() {\n  return <img src="logo.svg" />;\n}\n');
   write('app/src/util.ts', "// Test input: TypeScript without JSX, which the ESLint packs don't lint\nexport const kind = 'test input';\n");
+  write('app/src/x.mjs', '// Test input\nexport const X = () => <img src="x.svg" />;\n');
+  write('app/src/y.cjs', '// Test input\nmodule.exports = () => <img src="y.svg" />;\n');
+  write('app/src/z.mts', "// Test input: TypeScript without JSX\nexport const z: string = 'test input';\n");
   write('shared/Outside.jsx', '// Test input: outside packageDir\nexport const Mark = () => <img src="mark.svg" />;\n');
   return root;
 }
@@ -68,8 +71,17 @@ describe('runSource with ESLint packs (test/fixtures/web-react packages)', () =>
     expect(app?.findings.map((f) => [f.rule, f.file, f.line])).toEqual([['web/eslint/jsx-a11y/alt-text', 'app/src/App.tsx', 3]]);
   });
 
+  it('lints .mjs and .cjs, and gives .ts and .mts no ESLint unit', () => {
+    for (const file of ['app/src/x.mjs', 'app/src/y.cjs']) {
+      const u = eslintUnits().find((x) => x.unit === `web:source:eslint:${file}`);
+      expect(u?.findings.map((f) => [f.rule, f.line])).toEqual([['web/eslint/jsx-a11y/alt-text', 2]]);
+    }
+  });
+
   it('gives a file outside packageDir an error unit without handing it to ESLint, and .ts files no ESLint unit', () => {
-    expect(eslintUnits().map((u) => u.unit)).toEqual(['web:source:eslint:app/src/App.tsx', 'web:source:eslint:shared/Outside.jsx']);
+    expect(eslintUnits().map((u) => u.unit)).toEqual([
+      'web:source:eslint:app/src/App.tsx', 'web:source:eslint:app/src/x.mjs', 'web:source:eslint:app/src/y.cjs', 'web:source:eslint:shared/Outside.jsx',
+    ]);
     const outside = eslintUnits().find((u) => u.unit === 'web:source:eslint:shared/Outside.jsx')!;
     expect(outside).toMatchObject({ outcome: 'error', findings: [] });
     expect(outside.detail).toBe('outside packageDir app: ESLint runs from the project there, so izzy-ds does not lint this file');

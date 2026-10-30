@@ -162,7 +162,8 @@ describe('scriptBlocks and styleBlocks', () => {
     const text = await read('Button.tsx');
     expect(await scriptBlocks('Button.tsx', text, project)).toEqual([{ code: text, lang: 'tsx' }]);
     expect(await styleBlocks('Button.tsx', text, project)).toEqual([]);
-    expect(await scriptBlocks('a.js', 'x', project)).toEqual([{ code: 'x', lang: 'js' }]);
+    // .js may hold JSX (Next, Vite, webpack), so it is read as JSX, as the module graph and the ESLint packs read it
+    expect(await scriptBlocks('a.js', 'x', project)).toEqual([{ code: 'x', lang: 'jsx' }]);
   });
 });
 
