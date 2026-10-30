@@ -10,7 +10,7 @@ import type { WebProject } from '../project.js';
 import { importFromProject } from '../tools.js';
 import { choosePacks, kitEslintConfig } from './eslint-packs.js';
 import type { ToolRun } from './stylelint-run.js';
-import { annotate, findSuppressions } from './suppressions.js';
+import { annotate, findSuppressions, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 
 // The parts of ESLint's Node.js API the runner uses (flat config: ESLint 8.57 and later).
 interface LintMessage {
@@ -42,7 +42,7 @@ const lintable = (file: string) => file.endsWith('.tsx') || JS_EXTENSIONS.some((
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as { type?: unknown }).type === 'string';
 
-// ESLint's line breaks (its SourceCode splits lines on these); '\n' is what editors, git and findSuppressions count.
+// ESLint's line breaks (its SourceCode splits lines on these); '\n' is what editors, git and the markers count.
 const ESLINT_BREAKS = /\r\n|[\r\n\u2028\u2029]/g;
 const NEWLINE = /\n/g;
 
@@ -91,32 +91,54 @@ function symbolAt(program: Node, offset: number): string {
   return found ?? '(module)';
 }
 
-// Positions in one file: ESLint's (line, column) to an offset, then the '\n' line, its text and the enclosing symbol.
+// One file, parsed once with oxc-parser: ESLint's (line, column) to an offset, then the '\n' line, its text and the
+// enclosing symbol; and its suppression markers, read from the comments the parser found.
 function locator(file: string, text: string) {
   // ESLint drops a byte order mark before it counts lines and columns.
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const eslintStarts = lineStarts(body, ESLINT_BREAKS);
   const starts = lineStarts(body, NEWLINE);
-  let program: Node | null | undefined;
-  const programOf = (): Node | null => {
-    if (program === undefined) {
+  let parsed: { program: Node; comments: { type: 'Line' | 'Block'; value: string; start: number; end: number }[] } | null | undefined;
+  const parsedOf = () => {
+    if (parsed === undefined) {
       try {
         const lang = file.endsWith('.tsx') ? ('tsx' as const) : ('jsx' as const);
         const options = file.endsWith('.cjs') ? { lang, sourceType: 'commonjs' as const } : { lang };
-        program = parseSync(file, body, options).program as unknown as Node;
+        const result = parseSync(file, body, options);
+        parsed = { program: result.program as unknown as Node, comments: result.comments };
       } catch {
-        program = null;
+        parsed = null;
       }
     }
-    return program;
+    return parsed;
   };
-  return (m: LintMessage): { line: number; symbol: string; snippet: string } => {
-    const start = eslintStarts[Math.max((m.line ?? 1) - 1, 0)] ?? body.length;
-    const offset = Math.min(start + Math.max((m.column ?? 1) - 1, 0), body.length);
-    const line = lineOf(starts, offset);
-    const snippet = body.slice(starts[line - 1], starts[line] ?? body.length).trim();
-    const tree = programOf();
-    return { line, symbol: tree === null ? '(module)' : symbolAt(tree, offset), snippet };
+  return {
+    at(m: LintMessage): { line: number; symbol: string; snippet: string } {
+      const start = eslintStarts[Math.max((m.line ?? 1) - 1, 0)] ?? body.length;
+      const offset = Math.min(start + Math.max((m.column ?? 1) - 1, 0), body.length);
+      const line = lineOf(starts, offset);
+      const snippet = body.slice(starts[line - 1], starts[line] ?? body.length).trim();
+      const tree = parsedOf();
+      return { line, symbol: tree === null ? '(module)' : symbolAt(tree.program, offset), snippet };
+    },
+    /**
+     * The file's markers, from the comments the parser found (JSX `{/* … *\/}` included): a marker-like text in a
+     * string or a template literal is not a comment, so it annotates nothing, as in the stylelint runner. Only if oxc
+     * can't parse a file ESLint could does this fall back to the text scan.
+     */
+    suppressions(): Suppression[] {
+      const tree = parsedOf();
+      if (tree === null) return findSuppressions(text);
+      const comments: MarkerComment[] = tree.comments.map((c) => ({
+        body: c.value.trim(),
+        offset: c.start,
+        startLine: lineOf(starts, c.start),
+        endLine: lineOf(starts, Math.max(c.end - 1, c.start)),
+        reads: 'tools',
+        ...(c.type === 'Block' ? { block: true as const } : {}),
+      }));
+      return suppressionsOf(comments, starts.length);
+    },
   };
 }
 
@@ -199,16 +221,16 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
           fail(file, own.map((m) => (m.line === undefined ? m.message : `${m.line}:${m.column ?? 0} ${m.message}`)).join('\n'));
           continue;
         }
-        const locate = locator(file, text);
+        const located = locator(file, text);
         const fileFindings: Finding[] = [...result.messages].sort(byPosition).map((m) => ({
           rule: `web/eslint/${m.ruleId}`,
           scope: 'web',
           stage: 'source',
           message: m.message,
           file,
-          ...locate(m),
+          ...located.at(m),
         }));
-        findings.push(...annotate(fileFindings, new Map([[file, findSuppressions(text)]])));
+        findings.push(...annotate(fileFindings, new Map([[file, located.suppressions()]])));
       }
     }
   }

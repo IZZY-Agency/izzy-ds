@@ -176,10 +176,18 @@ describe("runEslint on a temporary project that links the web-react fixture's pa
         '',
       ].join('\n'),
       'src/Off.jsx': '/* eslint jsx-a11y/alt-text: off */\n// Test input\nexport const Off = () => <img src="off.svg" />;\n',
+      // markers in a string and in a template literal: text, not comments
+      'src/Str.tsx': [
+        '// Test input',
+        'export const note = "/* eslint jsx-a11y/alt-text: off */";',
+        'export const Tpl = () => <img src={`tpl.svg // eslint-disable-line -- test input`} />;',
+        'export const Str = () => <img src="str.svg" />;',
+        '',
+      ].join('\n'),
       'src/Broken.tsx': '// Test input\nexport const Broken = () => <div>;\n',
       'src/util.ts': '// Test input\nexport const util = 1;\n',
     });
-    const result = await runEslint(await readWebProject(dir, '.'), ['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Broken.tsx']);
+    const result = await runEslint(await readWebProject(dir, '.'), ['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Str.tsx', 'src/Broken.tsx']);
     if (result === null) throw new Error('runEslint gave null: no pack applied');
     run = result;
   });
@@ -197,8 +205,15 @@ describe("runEslint on a temporary project that links the web-react fixture's pa
     ]);
   });
 
+  it('reads markers only from comments: one in a string or a template literal annotates nothing', () => {
+    expect(rowsIn(run, 'src/Str.tsx')).toEqual([
+      [3, 'web/eslint/jsx-a11y/alt-text', 'Tpl', 'export const Tpl = () => <img src={`tpl.svg // eslint-disable-line -- test input`} />;', '', ''],
+      [4, 'web/eslint/jsx-a11y/alt-text', 'Str', 'export const Str = () => <img src="str.svg" />;', '', ''],
+    ]);
+  });
+
   it('puts a file that is not JavaScript, JSX or TSX, and a file ESLint cannot parse, in failed, in the order given', () => {
-    expect(run.files).toEqual(['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Broken.tsx']);
+    expect(run.files).toEqual(['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Str.tsx', 'src/Broken.tsx']);
     expect(run.failed.map((f) => f.file)).toEqual(['src/util.ts', 'src/Broken.tsx']);
     expect(run.failed[0]!.error).toContain('not a .js, .jsx, .mjs, .cjs or .tsx file');
     expect(run.failed[1]!.error).toMatch(/^2:\d+ /);
