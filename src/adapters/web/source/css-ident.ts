@@ -67,3 +67,118 @@ export function cssIdentEnd(text: string, from: number): number {
   }
   return i;
 }
+
+// A name code point (CSS Syntax 3 §4.2): a letter, a digit, `-`, `_`, or anything past ASCII.
+const isNameChar = (c: string) => /[\w-]/.test(c) || c.charCodeAt(0) >= 0x80;
+// A code point as a six-digit escape: no whitespace ends it, and cssIdentName reads it back.
+const sixDigits = (char: string) => `\\${char.codePointAt(0)!.toString(16).padStart(6, '0')}`;
+// Where the string opening at `from` ends (after its closing quote, or at the end of an unclosed one).
+function stringEnd(text: string, from: number): number {
+  let i = from + 1;
+  while (i < text.length && text[i] !== text[from]) i += text[i] === '\\' ? 2 : 1;
+  return Math.min(i + 1, text.length);
+}
+// Where the raw content of an unquoted `url(` ends: at a `)` no backslash escapes (as postcss-value-parser reads it).
+function urlEnd(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === ')') return i;
+  }
+  return text.length;
+}
+
+/** A CSS value as postcss-value-parser should read it (cssValueText), and the way back to the value as written. */
+export interface CssValueText {
+  text: string;
+  /** The value as written for the span [start, end) of `text`. */
+  written(start: number, end: number): string;
+}
+
+/**
+ * A value prepared for postcss-value-parser, which reads a value's tokens but not its escapes: it ends a word at any
+ * whitespace, so `r\65 d` would be the words `r\65` and `d`, and it knows `calc(` and `url(` only as written. Outside
+ * strings and comments, every escape is written in its six-digit form, which no whitespace ends (`\65 ` → `\000065`),
+ * and a function name's escapes that stand for name code points are decoded (`r\67 b(` → `rgb(`), so every word, unit
+ * and function name is one parser token and every special function is the one the browser reads. The names are decoded
+ * where they are classified (cssIdentName), each escape once: a decoded function name holds no backslash, and an escape
+ * left in it is read there. A NUL is U+FFFD, as the tokenizer's input preprocessing makes it.
+ */
+export function cssValueText(value: string): CssValueText {
+  let text = '';
+  const from: number[] = []; // from[k]: where the code unit text[k] comes from in `value`
+  const emit = (s: string, at: number) => {
+    text += s;
+    for (let k = 0; k < s.length; k++) from.push(at);
+  };
+  const copy = (start: number, end: number) => {
+    for (let k = start; k < end; k++) emit(value[k]!, k);
+  };
+  let i = 0;
+  while (i < value.length) {
+    const c = value[i]!;
+    if (c === '"' || c === "'") {
+      const end = stringEnd(value, i);
+      copy(i, end);
+      i = end;
+    } else if (c === '/' && value[i + 1] === '*') {
+      const close = value.indexOf('*/', i + 2);
+      const end = close === -1 ? value.length : close + 2;
+      copy(i, end);
+      i = end;
+    } else if (c === '\0') {
+      emit('�', i);
+      i++;
+    } else if (isNameChar(c) || (c === '\\' && !NEWLINE.has(value[i + 1] ?? ''))) {
+      const end = cssIdentEnd(value, i);
+      const fn = value[end] === '(';
+      const start = text.length;
+      for (let k = i; k < end; ) {
+        if (value[k] === '\\') {
+          const escape = escapeAt(value, k + 1);
+          emit(fn && isNameChar(escape.char) ? escape.char : sixDigits(escape.char), k);
+          k = escape.end;
+        } else {
+          emit(value[k]!, k);
+          k++;
+        }
+      }
+      i = end;
+      // an unquoted url()'s content is raw text to postcss-value-parser, up to its `)`: kept as written
+      if (fn && text.slice(start) === 'url') {
+        copy(i, i + 1);
+        i++;
+        let next = i;
+        while (next < value.length && value.charCodeAt(next) <= 32) next++;
+        if (value[next] !== '"' && value[next] !== "'") {
+          const close = urlEnd(value, next);
+          copy(i, close);
+          i = close;
+        }
+      }
+    } else {
+      emit(c, i);
+      i++;
+    }
+  }
+  from.push(value.length);
+  const at = (k: number) => from[Math.max(0, Math.min(k, text.length))]!;
+  return { text, written: (start, end) => value.slice(at(start), at(end)) };
+}
+
+/**
+ * An at-rule's name and params as the CSS tokenizer reads them, the name decoded. postcss ends an at-rule's name at a
+ * backslash, so `@prop\65rty --x` comes as the name `prop` and the params `\65rty --x`, with nothing after the name; the
+ * browser reads one at-keyword, `@property`. Then the name runs on through the params' leading identifier.
+ */
+export function cssAtRule(name: string, params: string, afterName: string | undefined): { name: string; params: string } {
+  if (afterName !== '' || !params.startsWith('\\')) return { name: cssIdentName(name), params };
+  const end = cssIdentEnd(params, 0);
+  return { name: cssIdentName(name + params.slice(0, end)), params: params.slice(end).trimStart() };
+}
+
+/** The function a value starts with (after whitespace), its name decoded and lower-cased; null when it starts with none. */
+export function leadingFunction(value: string): string | null {
+  const text = value.trimStart();
+  const end = cssIdentEnd(text, 0);
+  return end > 0 && text[end] === '(' ? cssIdentName(text.slice(0, end)).toLowerCase() : null;
+}

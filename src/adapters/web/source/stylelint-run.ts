@@ -14,7 +14,8 @@ import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
 import {
-  addFeed, addStyleFacts, callOf, definitionOf, emptyFacts, hasParamsBody, parameterDefaultsOf, propagateFeeds, signatureOf, type Alias, type PreprocessorNode,
+  addFeed, addStyleFacts, callOf, definitionOf, emptyFacts, hasParamsBody, parameterDefaultsOf, propagateFeeds, registeredName, signatureOf, type Alias,
+  type PreprocessorNode,
 } from './preprocessor.js';
 import { compiledStylelintConfig, cssSyntax, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
 import { labelledClass, pluginPath } from './stylelint-rules.js';
@@ -43,6 +44,10 @@ export interface StylelintRunOptions {
   // places findings on them, while the source-level pass stays on `files`. Under an edit scope (Task 9) they are the
   // entries whose import closure holds a scoped file, with those closures.
   compileFiles?: string[];
+  // The files compiled for the run's facts (default: the compiled check's): under an edit scope, the whole source set,
+  // so an alias only a compiled entry outside the scope spells out still feeds a scoped definition. Only the entries
+  // among `compileFiles` are linted, and only their failures reported.
+  factFiles?: string[];
   preprocessor?: { loadPaths: string[]; prepend: string[]; timeoutSeconds?: number }; // web option `preprocessor`: load paths and prepended files, repo-relative; one compile's deadline
 }
 
@@ -121,9 +126,13 @@ const isDefaultsAt = (n: ChildNode, pos: Pos) =>
 // on one class (its message names it, classLabel) has `@apply <class>`: each raw class an `@apply` holds or expands
 // to is its own finding, with its own compiled dedupe key and baseline identity.
 function atRuleSite(n: ChildNode, text?: string): string | null {
-  if (n.type !== 'atrule' || !/^(?:apply|property)$/i.test(n.name)) return null;
-  const token = text === undefined || n.name.toLowerCase() !== 'apply' ? null : labelledClass(text);
-  return token !== null && applyTokens(n.params).includes(token) ? `@apply ${token}` : `@${n.name} ${squash(n.params)}`;
+  if (n.type !== 'atrule') return null;
+  const property = registeredName(n as PreprocessorNode) !== null; // an escaped name included (`@prop\65rty`)
+  if (!property && n.name.toLowerCase() !== 'apply') return null;
+  const token = text === undefined || property ? null : labelledClass(text);
+  // the head as written: a name postcss ended at a backslash runs on into its params
+  const head = `@${n.name}${property && n.raws.afterName === '' ? '' : ' '}${squash(n.params)}`;
+  return token !== null && applyTokens(n.params).includes(token) ? `@apply ${token}` : head;
 }
 
 // The declaration (or Less variable, mixin call, mixin or function signature, `@apply` or `@property`) a warning points
@@ -235,7 +244,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   const compile = opts.compile !== false;
   // The compile runs first: its entries' facts join the run's feeds before anything is judged, the source pass included.
   const outcome = compile
-    ? await compileEntries(p, opts.compileFiles ?? files, {
+    ? await compileEntries(p, opts.factFiles ?? opts.compileFiles ?? files, {
       loadPaths: opts.preprocessor?.loadPaths ?? [],
       prepend: opts.preprocessor?.prepend ?? [],
       ...(opts.preprocessor?.timeoutSeconds !== undefined ? { timeoutSeconds: opts.preprocessor.timeoutSeconds } : {}),
@@ -358,13 +367,17 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   }
 
   if (outcome !== null) {
-    failed.push(...outcome.failed);
+    // the compiled check's own entries: under an edit scope, those among compileFiles (the rest compiled for facts only)
+    const checked = opts.factFiles === undefined ? null : new Set(opts.compileFiles ?? files);
+    const ours = (file: string) => checked === null || checked.has(file);
+    failed.push(...outcome.failed.filter((f) => ours(f.file)));
     const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated });
     // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
     // column, when the map gives one), and it counts once: a partial that several entries include gives the same
     // (rule, file, line, snippet) each time.
     const seen = new Set<string>();
     for (const entry of outcome.compiled) {
+      if (!ours(entry.entry)) continue;
       let own: { finding: Finding; column: number | undefined }[] | string;
       try {
         own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);

@@ -1,8 +1,10 @@
-// Where a parsed file's own parsers put its comments and `<style>` blocks, for impeccable's inline markers. izzy-ds runs
-// impeccable with its inline ignores off and reports each marker itself, so only a comment a parser recognises counts:
-// a `<style>` element or an HTML comment inside a template expression's string is text, never markup. So the comments
-// and style blocks of an Astro, Vue or Svelte file come from that framework's parser (its AST), never from an HTML scan
-// of the file; an HTML file's come from htmlparser2, its parser. What a run keeps of a parse is plain data (files.ts).
+// Where a parsed file's own parsers put its comments and `<style>` blocks, for the inline markers of impeccable's findings
+// and of the template scanner's. izzy-ds runs every tool with its inline ignores off and reports each marker itself, so
+// only a comment a parser recognises counts: a `<style>` element or an HTML comment inside a template expression's
+// string is text, never markup, and authorises nothing. So the comments and style blocks of an Astro, Vue or Svelte file
+// come from that framework's parser (its AST), never from an HTML scan of the file (postcss-html's view, which only the
+// stylelint findings read: stylelint-run.ts); an HTML file's come from htmlparser2, its parser. What a run keeps of a
+// parse is plain data (files.ts).
 import { lineOf } from '../lines.js';
 import { markupStyleBlocks } from '../preprocessor-compile.js';
 import { commentAt, type MarkerComment } from '../suppressions.js';
@@ -49,9 +51,10 @@ const scriptComments = (parsed: ParsedTemplate, comments: readonly ScriptComment
     reads: 'tools',
     ...(c.type === 'Block' ? { block: true as const } : {}),
   }));
-// An HTML comment node from `start` to `end` (`<!--` to `-->`), its text without the delimiters.
+// An HTML comment node from `start` to `end` (`<!--` to `-->`), its text without the delimiters: tool markers and, as
+// an HTML file's comments do (html.ts), postcss directives, which speak only to stylelint and izzy-ds rules.
 const htmlComment = (parsed: ParsedTemplate, start: number, end: number, body: string): MarkerComment =>
-  commentAt(parsed.starts, start, end - start, body, 'tools');
+  commentAt(parsed.starts, start, end - start, body, 'both');
 const ownComments = (ast: Node) => (Array.isArray(ast.comments) ? (ast.comments as ScriptComment[]) : []);
 
 // Svelte (modern AST): the component's `<style>` (ast.css) and every `<style>` element in its markup (inside

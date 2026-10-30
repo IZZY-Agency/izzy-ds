@@ -52,7 +52,7 @@ describe('the run parse cache', () => {
     for (const file of ['src/Card.vue', 'src/Button.tsx', 'src/panel.html']) {
       const text = (await import('node:fs')).readFileSync(path.join(fixture, file), 'utf8');
       const summary = await summaryOf(cache, file, text, p);
-      expect(Object.keys(summary).sort()).toEqual(['comments', 'lines', 'markers', 'sites', 'styleBlocks']);
+      expect(Object.keys(summary).sort()).toEqual(['lines', 'markers', 'sites', 'styleBlocks']);
       // plain data only: what JSON keeps is all there is (an AST holds parents, functions, typed nodes)
       expect(JSON.parse(JSON.stringify(summary))).toEqual(summary);
       expect(await summaryOf(cache, file, text, p)).toBe(summary); // one parse per file

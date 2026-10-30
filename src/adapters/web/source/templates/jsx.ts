@@ -2,7 +2,7 @@
 // JSX/TSX use it directly; the Astro, Vue and Svelte scanners hand it their embedded expressions.
 import { parseSync } from 'oxc-parser';
 import { groupsOf } from '../constrained.js';
-import { cssIdentName } from '../css-ident.js';
+import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import type { StyleSite } from './index.js';
@@ -352,7 +352,7 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
   const exprs = parts.filter((p): p is { expr: Node } => 'expr' in p);
   const span = () => scan.text.slice(Math.min(...exprs.map((p) => p.expr.start)) + base, Math.max(...exprs.map((p) => p.expr.end)) + base);
   const first = parts[0];
-  if (first !== undefined && 'text' in first && /^\s*var\(/i.test(first.text)) {
+  if (first !== undefined && 'text' in first && leadingFunction(first.text) === 'var') { // `v\61r(` too: names are decoded
     const hole = holeFor(scan, parts.map((p) => ('text' in p ? p.text : '')).join(''));
     return [
       { text: display ?? span(), dynamic: true },
@@ -360,7 +360,7 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
     ];
   }
   const last = parts[parts.length - 1];
-  if (last !== undefined && 'text' in last && UNITS.has(last.text.trim().toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false }];
+  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false }];
   return [{ text: span(), dynamic: true }];
 }
 

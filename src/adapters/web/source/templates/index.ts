@@ -1,13 +1,11 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
-import { lineOf } from '../lines.js';
-import type { MarkerComment } from '../suppressions.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
 import { htmlSitesOf } from './html.js';
-import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
 import { extOf, parseTemplate, SCRIPT_LANG, type ParsedTemplate } from './parse.js';
 import { svelteScripts, svelteSitesOf, svelteStyleBlocks } from './svelte.js';
 import { vueScripts, vueSitesOf, vueStyleBlocksOf } from './vue.js';
@@ -62,32 +60,6 @@ export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: s
   const out = { sites, classes };
   scans.set(parsed, out);
   return out;
-}
-
-/**
- * The comments of a parsed file, as its parsers found them, for the suppression markers (never a scan of the raw text,
- * so marker-like text in a string is no marker): oxc's comments of a script and of Vue script blocks, Svelte's and
- * Astro's own JS comments, and the HTML comments of markup (htmlparser2), which may carry postcss directives too.
- */
-export function commentsOf(parsed: ParsedTemplate): MarkerComment[] {
-  const js = (comments: readonly ScriptComment[], base: number): MarkerComment[] =>
-    comments.map((c) => ({
-      body: c.value.trim(),
-      offset: base + c.start,
-      startLine: lineOf(parsed.starts, base + c.start),
-      endLine: lineOf(parsed.starts, base + Math.max(c.end - 1, c.start)),
-      reads: 'tools',
-      ...(c.type === 'Block' ? { block: true as const } : {}),
-    }));
-  const own = (ast: Node) => (Array.isArray(ast.comments) ? (ast.comments as ScriptComment[]) : []);
-  switch (parsed.kind) {
-    case 'script': return js(parsed.script.comments, 0);
-    case 'vue': return [...parsed.markup, ...parsed.scripts().flatMap((s) => js(s.comments, s.base))];
-    case 'svelte': return [...parsed.markup, ...js(own(parsed.ast), 0)];
-    case 'astro': return [...parsed.markup, ...js(own(parsed.ast), 0)];
-    case 'html': return parsed.html.comments;
-    default: return [];
-  }
 }
 
 /** The `<style>` blocks of a parsed Astro, Vue, Svelte or HTML file, each with its `lang`. */

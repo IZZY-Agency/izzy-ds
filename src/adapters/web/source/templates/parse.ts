@@ -3,7 +3,6 @@
 import path from 'node:path';
 import { HTML_EXT, type WebProject } from '../../project.js';
 import { lineStarts } from '../lines.js';
-import { htmlComments, type MarkerComment } from '../suppressions.js';
 import { astroAst } from './astro.js';
 import { parseHtml, type ParsedHtml } from './html.js';
 import { parseScript, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
@@ -32,17 +31,12 @@ interface Common {
 export type ParsedTemplate = Common & (
   | { kind: 'script'; lang: ScriptLang; script: ScriptProgram }
   // a Vue SFC's script blocks are parsed on first use, once: its `<style>` blocks need only the descriptor
-  | { kind: 'vue'; descriptor: Descriptor; scripts: () => ScriptProgram[]; markup: MarkerComment[] }
-  | { kind: 'svelte'; ast: Node; markup: MarkerComment[] }
-  | { kind: 'astro'; ast: Node; markup: MarkerComment[] }
+  | { kind: 'vue'; descriptor: Descriptor; scripts: () => ScriptProgram[] }
+  | { kind: 'svelte'; ast: Node }
+  | { kind: 'astro'; ast: Node }
   | { kind: 'html'; html: ParsedHtml }
   | { kind: 'other' }
 );
-
-// The HTML comments of a markup file (htmlparser2: never inside `<script>` / `<style>` text, nor Astro frontmatter),
-// which may carry tool markers and postcss directives.
-const markupComments = (text: string, starts: number[], astro: boolean): MarkerComment[] =>
-  htmlComments(text, starts, astro).map((c) => ({ ...c, reads: 'both' }));
 
 /**
  * Parses a template or script once: oxc for a script (throwing on a parse error), the framework's own parser for
@@ -59,9 +53,9 @@ export async function parseTemplate(file: string, text: string, p: WebProject): 
   if (HTML_EXT.has(ext)) return { ...common, kind: 'html', html: parseHtml(text, common.starts) };
   switch (ext) {
     case '.astro':
-      return { ...common, kind: 'astro', ast: await astroAst(text, p), markup: markupComments(text, common.starts, true) };
+      return { ...common, kind: 'astro', ast: await astroAst(text, p) };
     case '.svelte':
-      return { ...common, kind: 'svelte', ast: await svelteAst(file, text, p), markup: markupComments(text, common.starts, false) };
+      return { ...common, kind: 'svelte', ast: await svelteAst(file, text, p) };
     case '.vue': {
       const descriptor = await vueDescriptor(file, text, p);
       let scripts: ScriptProgram[] | undefined;
@@ -71,7 +65,7 @@ export async function parseTemplate(file: string, text: string, p: WebProject): 
           const { program, comments } = parseScript(b.content, vueScriptLang(b.lang));
           return [{ root: program, base: b.loc.start.offset, comments }];
         }));
-      return { ...common, kind: 'vue', descriptor, scripts: parseScripts, markup: markupComments(text, common.starts, false) };
+      return { ...common, kind: 'vue', descriptor, scripts: parseScripts };
     }
     default:
       return { ...common, kind: 'other' };

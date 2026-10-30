@@ -107,8 +107,13 @@ async function stylelintUnits(
 ): Promise<{ units: CheckUnitResult[]; feeds: RunScope['feeds'] }> {
   const units = unsupportedUnits(files.unsupported, 'stylelint');
   const lint = sorted([...files.css, ...files.markup]);
-  const compileFiles = ctx.scope.all ? undefined : await compiledScope(ctx, whole, texts);
-  if (lint.length === 0 && (compileFiles ?? []).length === 0) return { units, feeds: scope.feeds };
+  const entries = ctx.scope.all ? [] : preprocessorEntries(whole, texts);
+  const compileFiles = ctx.scope.all ? undefined : await compiledScope(ctx, whole, entries);
+  // Under an edit scope every entry of the whole source set still compiles, for the run's facts: an alias only the
+  // compiled CSS spells out can feed a scoped file's definition, so a scoped run never reports less on it than a full
+  // run. Only the scope's own compiled closure (compileFiles) is linted and reported.
+  const factFiles = ctx.scope.all || entries.length === 0 ? undefined : sorted([...whole.css, ...whole.markup]);
+  if (lint.length === 0 && (compileFiles ?? []).length === 0 && factFiles === undefined) return { units, feeds: scope.feeds };
   const generated = generatedOf(ctx);
   let run: ToolRun;
   try {
@@ -122,6 +127,7 @@ async function stylelintUnits(
       functions: scope.functions ?? new Set(),
       ...(ctx.options.preprocessor ? { preprocessor: ctx.options.preprocessor } : {}),
       ...(compileFiles ? { compileFiles } : {}),
+      ...(factFiles ? { factFiles } : {}),
     });
   } catch (err) {
     return { units: [...units, errorUnit('web:source:stylelint', errorText(err))], feeds: scope.feeds };
@@ -132,25 +138,29 @@ async function stylelintUnits(
 const isPreprocessed = (file: string) => extOf(file) === '.scss' || extOf(file) === '.less';
 
 /**
- * The compiled check's files under `scope.files`: every entry of the whole source set (a superset: each `.scss` and
- * `.less` file, and each markup file with a scss or less `<style>` block; compileEntries applies the entry rule) whose
+ * Every entry of the whole source set, a superset: each `.scss` and `.less` file, and each markup file with a scss or
+ * less `<style>` block (compileEntries applies the entry rule).
+ */
+const preprocessorEntries = (whole: SourceFiles, texts: Map<string, string>): string[] => [
+  ...whole.css.filter(isPreprocessed),
+  ...whole.markup.filter((file) => {
+    const text = texts.get(file);
+    return text !== undefined && markupStyleBlocks(text, extOf(file) === '.astro').some((b) => !b.external && (b.lang === 'scss' || b.lang === 'less'));
+  }),
+];
+
+/**
+ * The compiled check's files under `scope.files`: every entry of the whole source set (preprocessorEntries) whose
  * import closure, or itself, holds a scoped file (every entry when a scoped file is a `preprocessor.prepend` file),
  * with those entries' closures, within the source set. Without a resolved import graph, the whole set.
  */
-async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles, texts: Map<string, string>): Promise<string[]> {
+async function compiledScope(ctx: AdapterContext<WebOptions>, whole: SourceFiles, entries: readonly string[]): Promise<string[]> {
   if (ctx.scope.all) return [];
   const runFiles = new Set([...whole.css, ...whole.markup]);
-  const entries = [
-    ...whole.css.filter(isPreprocessed),
-    ...whole.markup.filter((file) => {
-      const text = texts.get(file);
-      return text !== undefined && markupStyleBlocks(text, extOf(file) === '.astro').some((b) => !b.external && (b.lang === 'scss' || b.lang === 'less'));
-    }),
-  ];
   if (entries.length === 0) return [];
   let closures: Record<string, string[]> | null;
   try {
-    closures = await webDependencies(ctx, entries);
+    closures = await webDependencies(ctx, [...entries]);
   } catch {
     closures = null;
   }
@@ -200,7 +210,7 @@ async function templateUnits(
       const summary = await summaryOf(parses, file, text, p); // the value scope's parse of it, when it had one
       const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(summary.styleBlocks, p) : new Map<string, string[]>();
       const findings = checkSites(summary.sites, scope, locals);
-      const markers = suppressionsOf(summary.comments, summary.lines);
+      const markers = suppressionsOf(summary.markers.comments, summary.lines); // the framework parser's comments only
       units.push(result(id, annotate(findings, new Map([[file, markers]]))));
     } catch (err) {
       units.push(errorUnit(id, errorText(err)));

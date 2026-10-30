@@ -3,7 +3,7 @@
 // 4.0.9's and postcss-less 6.0.0's (probed). value-check.ts judges the values.
 import type { Container, Document } from 'postcss';
 import { groupsOf } from './constrained.js';
-import { cssIdentEnd, cssIdentName } from './css-ident.js';
+import { cssAtRule, cssIdentEnd, cssIdentName } from './css-ident.js';
 import { applyTokens, parseArbitrary } from './tailwind.js';
 import { feedKeysOf, propertyStem, variableUses, variableValue, type FeedKey } from './value-check.js';
 
@@ -246,10 +246,15 @@ export function propagateFeeds(feeds: Map<string, Set<FeedKey>>, aliases: Readon
   }
 }
 
-/** `@property --x { … }`: the name it registers, decoded; null for any other node. */
+/**
+ * `@property --x { … }`: the name it registers, decoded; null for any other node. The at-rule's own name is read as the
+ * browser reads it (cssAtRule): `@prop\65rty --x` is an `@property`.
+ */
 export function registeredName(node: PreprocessorNode | undefined): string | null {
-  if (node?.type !== 'atrule' || cssIdentName(node.name ?? '').toLowerCase() !== 'property') return null;
-  const params = (node.params ?? '').trimStart();
+  if (node?.type !== 'atrule') return null;
+  const at = cssAtRule(node.name ?? '', node.params ?? '', node.raws?.afterName);
+  if (at.name.toLowerCase() !== 'property') return null;
+  const params = at.params.trimStart();
   return cssIdentName(params.slice(0, cssIdentEnd(params, 0)));
 }
 

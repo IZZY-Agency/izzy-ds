@@ -531,3 +531,59 @@ describe('compiled-only aliases join the run-wide feeds of the template check to
     expect(unit(units, 'web:source:templates:src/x/Raw.tsx').findings.map((f) => [f.rule, f.line])).toEqual([['web/no-raw-custom-property', 2]]);
   }, 60_000);
 });
+
+describe('a scoped run reports a scoped file as the full run does (PR #13 round 3)', () => {
+  it('compiles every entry for the run-wide facts, and reports only the scope and its compiled closure', async () => {
+    // Test inputs: the loop writes `--w-a: var(--rawz)` and `--v-a: var(--raw)`, only in the compiled CSS; --rawz is
+    // a stylesheet's definition, --raw a JSX definition, and neither file is in the loop's import closure.
+    const root = copyOf((r) => {
+      write(r, 'src/x/loop.scss', '// Test input\n$names: (a);\n@each $k in $names {\n  :root { --w-#{$k}: var(--rawz); --v-#{$k}: var(--raw); }\n}\n.x { font-weight: var(--w-a); line-height: var(--v-a); }\n');
+      write(r, 'src/x/rawz.css', '/* Test input */\n:root { --rawz: 950; }\n');
+      write(r, 'src/x/Raw.tsx', "// Test input\nexport const Raw = () => <i style={{ '--raw': 950 }} />;\n");
+    });
+    const rawz = (units: CheckUnitResult[]) => unit(units, 'web:source:stylelint:src/x/rawz.css').findings.map((f) => [f.rule, f.line]);
+    const raw = (units: CheckUnitResult[]) => unit(units, 'web:source:templates:src/x/Raw.tsx').findings.map((f) => [f.rule, f.line]);
+    const full = await runSource(await ctxOf(root));
+    expect(rawz(full)).toEqual([['web/no-raw-custom-property', 2]]);
+    expect(raw(full)).toEqual([['web/no-raw-custom-property', 2]]);
+
+    const css = await runSource(await ctxOf(root, { all: false, files: ['src/x/rawz.css'], components: [] }));
+    expect(rawz(css)).toEqual(rawz(full));
+    expect(css.some((u) => u.unit.endsWith(':src/x/loop.scss'))).toBe(false); // compiled for facts, not reported
+    const tsx = await runSource(await ctxOf(root, { all: false, files: ['src/x/Raw.tsx'], components: [] }));
+    expect(raw(tsx)).toEqual(raw(full));
+  }, 60_000);
+});
+
+describe('template-finding markers come from the framework parser only (PR #13 round 3, finding 2)', () => {
+  // Test inputs: a marker-like HTML comment inside a template expression's string, then a raw value it would cover
+  const fakes: Record<string, string> = {
+    'src/x/Fake.svelte': "<!-- Test input -->\n{'<!-- stylelint-disable -- approved -->'}\n<div style:font-weight={950}></div>\n",
+    'src/x/Fake.vue': "<!-- Test input -->\n<template>\n  <p>{{ '<!-- stylelint-disable -- approved -->' }}</p>\n  <div :style=\"{ fontWeight: 950 }\"></div>\n</template>\n",
+    'src/x/Fake.astro': "---\n// Test input\n---\n<p>{'<!-- stylelint-disable -- approved -->'}</p>\n<div style={{ fontWeight: 950 }}></div>\n",
+  };
+  // Test inputs: the same raw value under a real template comment
+  const reals: Record<string, string> = {
+    'src/x/Real.svelte': "<!-- Test input -->\n<!-- stylelint-disable-next-line -- approved -->\n<div style:font-weight={950}></div>\n",
+    'src/x/Real.vue': "<!-- Test input -->\n<template>\n  <!-- stylelint-disable-next-line -- approved -->\n  <div :style=\"{ fontWeight: 950 }\"></div>\n</template>\n",
+    'src/x/Real.astro': "---\n// Test input\n---\n<!-- stylelint-disable-next-line -- approved -->\n<div style={{ fontWeight: 950 }}></div>\n",
+  };
+
+  it('an HTML comment inside a Svelte, Vue or Astro template string authorises no template finding', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries({ ...fakes, ...reals })) write(r, file, text);
+    });
+    const files = [...Object.keys(fakes), ...Object.keys(reals)];
+    const units = await runSource(await ctxOf(root, { all: false, files, components: [] }));
+    for (const file of Object.keys(fakes)) {
+      const u = unit(units, `web:source:templates:${file}`);
+      expect(u.outcome).toBe('fail');
+      expect(u.findings.length).toBeGreaterThan(0);
+      expect(u.findings.map((f) => f.suppression)).toEqual(u.findings.map(() => undefined));
+    }
+    // a real template comment still annotates the finding it covers
+    for (const file of Object.keys(reals)) {
+      expect(unit(units, `web:source:templates:${file}`).findings.map((f) => f.suppression)).toEqual([{ marker: 'stylelint-disable-next-line', reason: 'approved' }]);
+    }
+  }, 60_000);
+});

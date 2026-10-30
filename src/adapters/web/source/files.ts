@@ -11,8 +11,7 @@ import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProje
 import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import type { Aliases } from './preprocessor.js';
-import type { MarkerComment } from './suppressions.js';
-import { commentsOf, parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
+import { parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import type { ValueScope } from './value-check.js';
 
@@ -55,12 +54,12 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
 }
 
 /**
- * What a run's readers take from a template or script: its style sites, markers, `<style>` blocks and line count, and
- * the comments and `<style>` blocks its own parsers found, which impeccable's markers are read from (markerSourcesOf).
+ * What a run's readers take from a template or script: its style sites, `<style>` blocks and line count, and the
+ * comments and `<style>` blocks its own parsers found (markerSourcesOf), which the markers of its template findings and
+ * of impeccable's are read from.
  */
 export interface TemplateSummary {
   sites: StyleSite[];
-  comments: MarkerComment[];
   styleBlocks: StyleBlock[];
   lines: number;
   markers: MarkerSources;
@@ -73,7 +72,6 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
   if (hit === undefined) {
     hit = parseTemplate(file, text, p).then((parsed) => ({
       sites: scanOf(parsed).sites,
-      comments: commentsOf(parsed),
       styleBlocks: styleBlocksOf(parsed),
       lines: parsed.starts.length,
       markers: markerSourcesOf(parsed),

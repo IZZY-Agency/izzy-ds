@@ -2,7 +2,7 @@
 import valueParser from 'postcss-value-parser';
 import type { RegistryToken } from '../../../core/registry.js';
 import { ALLOWED, groupsOf, type Group } from './constrained.js';
-import { cssIdentEnd, cssIdentName } from './css-ident.js';
+import { cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
 
 export type ViolationKind =
   | 'raw-value'
@@ -82,33 +82,38 @@ const LENGTH_UNITS = new Set([
 ]);
 const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
-// What the atom is, ignoring the property it sits in.
+// What the atom is, ignoring the property it sits in. `text` is as written, for messages; `name` is a keyword or an
+// easing function (`cubic-bezier(`) as the browser reads it, decoded and lower-cased, for comparisons.
 type Atom =
   | { type: 'color'; text: string }
   | { type: 'length'; text: string; unit: string; zero: boolean }
   | { type: 'time'; text: string; zero: boolean }
   | { type: 'number'; text: string; zero: boolean }
-  | { type: 'easing'; text: string }
+  | { type: 'easing'; text: string; name: string }
   | { type: 'string'; text: string }
   | { type: 'font-generic'; text: string }
-  | { type: 'ident'; text: string };
+  | { type: 'ident'; text: string; name: string };
 
-function classifyWord(value: string): Atom {
-  const lower = value.toLowerCase();
-  if (HEX.test(value)) return { type: 'color', text: value };
-  if (NAMED_COLORS.has(lower)) return { type: 'color', text: value };
-  const u = valueParser.unit(value);
+// `word` is one token of cssValueText's (its escapes in six-digit form), `text` the same word as written. A hash, a
+// keyword and a unit are compared decoded (cssIdentName); a number's digits are only ever literal, as the tokenizer
+// reads them (`\31 3px` is the identifier "13px", not a length).
+function classifyWord(word: string, text: string): Atom {
+  const name = cssIdentName(word);
+  const lower = name.toLowerCase();
+  if (HEX.test(name)) return { type: 'color', text };
+  if (NAMED_COLORS.has(lower)) return { type: 'color', text };
+  const u = valueParser.unit(word);
   if (u) {
     const zero = Number(u.number) === 0;
-    const unit = u.unit.toLowerCase();
-    if (unit === '') return { type: 'number', text: value, zero };
-    if (TIME_UNITS.has(unit)) return { type: 'time', text: value, zero };
-    if (LENGTH_UNITS.has(unit)) return { type: 'length', text: value, unit, zero };
-    return { type: 'number', text: value, zero: false }; // angle, flex, resolution: never a raw length or time
+    const unit = cssIdentName(u.unit).toLowerCase();
+    if (unit === '') return { type: 'number', text, zero };
+    if (TIME_UNITS.has(unit)) return { type: 'time', text, zero };
+    if (LENGTH_UNITS.has(unit)) return { type: 'length', text, unit, zero };
+    return { type: 'number', text, zero: false }; // angle, flex, resolution: never a raw length or time
   }
-  if (EASING_KEYWORDS.has(lower)) return { type: 'easing', text: value };
-  if (FONT_GENERICS.has(lower)) return { type: 'font-generic', text: value };
-  return { type: 'ident', text: value };
+  if (EASING_KEYWORDS.has(lower)) return { type: 'easing', text, name: lower };
+  if (FONT_GENERICS.has(lower)) return { type: 'font-generic', text };
+  return { type: 'ident', text, name: lower };
 }
 
 interface Ctx {
@@ -118,6 +123,7 @@ interface Ctx {
   // text standing for a run-time part of a template (a `${…}` hole); absent from the template's own source, so only a
   // hole contains it. A word, string or var() name that contains it is dynamic: reported by its site, never judged here.
   hole?: string | undefined;
+  written: (start: number, end: number) => string; // a span of the parsed text as the value wrote it (cssValueText)
 }
 
 interface Found {
@@ -157,13 +163,13 @@ const LOOKUPS = new Set(['nth', 'list.nth', 'extract', 'map-get', 'map.get', 'ma
 // The children of a call or a parenthesised group that hold values. A word or string followed by `:` is a map key or a
 // keyword name, never a value; past the first argument of a lookup, an index or key (a unitless integer, a bare or
 // quoted string) isn't one either.
-function valueNodes(fn: valueParser.FunctionNode): valueParser.Node[] {
+function valueNodes(fn: valueParser.FunctionNode, name: string): valueParser.Node[] {
   const nodes = fn.nodes;
   const keyAt = (i: number) => {
     const next = nodes.slice(i + 1).find((n) => n.type !== 'space');
     return next?.type === 'div' && next.value === ':';
   };
-  const lookup = LOOKUPS.has(fn.value.toLowerCase());
+  const lookup = LOOKUPS.has(name);
   let argument = 0;
   return nodes.filter((n, i) => {
     if (n.type === 'div' && n.value === ',') argument++;
@@ -172,41 +178,62 @@ function valueNodes(fn: valueParser.FunctionNode): valueParser.Node[] {
   });
 }
 
-// The custom property a var() names, from its first word on: read as the CSS tokenizer reads an identifier, which a hex
-// escape's following space doesn't end (`var(--bod\79 x)` names `--bodyx`), and decoded (cssIdentName).
+// The custom property a var() names, from its first word on: read as the CSS tokenizer reads an identifier (in
+// cssValueText's text a hex escape's following space is gone: `var(--bod\79 x)` names `--bodyx`), and decoded.
 function varName(nodes: valueParser.Node[]): string {
   const text = valueParser.stringify(nodes);
   const end = cssIdentEnd(text, 0);
   return end === 0 ? (nodes[0] as valueParser.WordNode).value : cssIdentName(text.slice(0, end));
 }
 
+// A word's start in the parsed text: postcss-value-parser's own sourceIndex is off for an operator inside calc().
+const startOf = (n: valueParser.Node) => (n.type === 'word' ? n.sourceEndIndex - n.value.length : n.sourceIndex);
+
+// A word split as the CSS tokenizer splits it: `*` is a delim wherever it stands (postcss-value-parser splits it off
+// only inside calc()), and an operator (`*`, `/`, `+`, `-` alone) is never a value. A six-digit escape holds no `*`.
+function wordParts(word: valueParser.WordNode): { word: string; start: number }[] {
+  const parts: { word: string; start: number }[] = [];
+  let start = startOf(word);
+  for (const part of word.value.split('*')) {
+    if (part !== '' && !/^[-+/]$/.test(part)) parts.push({ word: part, start });
+    start += part.length + 1;
+  }
+  return parts;
+}
+
 // Every atom, var() reference and preprocessor variable reference in a value, recursing into function arguments and
-// var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom.
+// var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom. Nodes come from cssValueText's
+// text: every name is compared decoded, and every text a finding shows is as written.
 function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
   const dynamic = (text: string) => ctx.hole !== undefined && text.includes(ctx.hole);
   const found = (atom: Atom, text: string): Found => ({ atom, text, inFallback: ctx.inFallback, inMath: ctx.inMath, calls: ctx.calls });
+  const written = (n: valueParser.Node) => ctx.written(startOf(n), n.sourceEndIndex);
   for (const node of nodes) {
     if (node.type === 'word') {
-      if (dynamic(node.value)) continue;
-      const refs = preprocessorRefs(node.value);
-      if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback, inMath: ctx.inMath });
-      else atoms.push(found(classifyWord(node.value), node.value));
+      for (const part of wordParts(node)) {
+        const text = ctx.written(part.start, part.start + part.word.length);
+        if (dynamic(text)) continue;
+        const refs = preprocessorRefs(part.word);
+        if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback, inMath: ctx.inMath });
+        else atoms.push(found(classifyWord(part.word, text), text));
+      }
     } else if (node.type === 'string') {
-      const text = valueParser.stringify(node);
+      const text = written(node);
       if (!dynamic(text)) atoms.push(found({ type: 'string', text }, text));
     } else if (node.type === 'function') {
-      const name = node.value.toLowerCase();
-      const text = valueParser.stringify(node);
+      const fn = cssIdentName(node.value);
+      const name = fn.toLowerCase();
+      const text = written(node);
       const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
       if (name === 'var') {
         const at = node.nodes.findIndex((n) => n.type === 'word');
         const name = at === -1 ? null : varName(node.nodes.slice(at));
-        if (name !== null && !dynamic(node.nodes[at]!.value) && !dynamic(name)) vars.push({ name, inFallback: ctx.inFallback, inMath: ctx.inMath });
+        if (name !== null && !dynamic(written(node.nodes[at]!))) vars.push({ name, inFallback: ctx.inFallback, inMath: ctx.inMath });
         if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
         if (!dynamic(text)) atoms.push(found({ type: 'color', text }, text));
       } else if (EASING_FUNCTIONS.has(name)) {
-        if (!dynamic(text)) atoms.push(found({ type: 'easing', text }, text));
+        if (!dynamic(text)) atoms.push(found({ type: 'easing', text, name: `${name}(` }, text));
       } else if (name === 'env' || name === 'attr') {
         // the platform reference (an environment variable, an attribute and its type) is the platform's; a fallback
         // after it is a value like any var() fallback
@@ -215,7 +242,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
         // an asset reference: not a design value
       } else {
         const inMath = ctx.inMath || isMath(name);
-        scan(valueNodes(node), { ...ctx, inMath, calls: [...ctx.calls, node.value] }, atoms, vars, pvars);
+        scan(valueNodes(node, name), { ...ctx, inMath, calls: [...ctx.calls, fn] }, atoms, vars, pvars);
       }
     }
   }
@@ -243,11 +270,14 @@ function unwrapInterpolation(value: string): string {
 }
 
 // `inMath`: the value stands where a math function's operand does, so its unitless numbers are factors. `hole`: see Ctx.
+// Every value, whatever reads it (a check, a feed, a reference), is read here, through cssValueText: its escapes are
+// decoded before anything is classified.
 function parse(value: string, inMath = false, hole?: string): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
   const atoms: Found[] = [];
   const vars: VarRef[] = [];
   const pvars: PreprocessorRef[] = [];
-  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath, inFallback: false, calls: [], hole }, atoms, vars, pvars);
+  const source = cssValueText(unwrapInterpolation(value));
+  scan(valueParser(source.text).nodes, { inMath, inFallback: false, calls: [], hole, written: source.written }, atoms, vars, pvars);
   return { atoms, vars, pvars };
 }
 
@@ -398,7 +428,7 @@ function argumentClean(value: string, scope: ValueScope, seen: ReadonlySet<strin
   const { atoms, vars, pvars } = parse(variableValue(value));
   const raw = (a: Atom) =>
     a.type === 'color' ||
-    (a.type === 'easing' && EASING_CALL.test(a.text)) ||
+    (a.type === 'easing' && EASING_CALL.test(a.name)) ||
     (a.type === 'time' && !a.zero) ||
     (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit));
   if (atoms.some(({ atom }) => raw(atom))) return false;
@@ -437,7 +467,7 @@ function flag(group: Group, f: Found, units: readonly string[]): string | null {
       if (a.type === 'length') return a.zero ? null : a.text;
       if (a.type === 'number') return f.inMath ? null : a.text;
       if (a.type === 'time') return null;
-      if (a.type === 'ident' || a.type === 'easing') return ALLOWED.typography.keywords.includes(a.text.toLowerCase()) ? null : a.text;
+      if (a.type === 'ident' || a.type === 'easing') return ALLOWED.typography.keywords.includes(a.name) ? null : a.text;
       return a.text; // colour, string, generic family
     case 'shadow':
       if (a.type === 'color') return a.text;
