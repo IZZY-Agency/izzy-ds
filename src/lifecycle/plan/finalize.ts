@@ -2,7 +2,7 @@
 // steps kept so far). A step that would change nothing is dropped, a collision becomes a listed conflict and never
 // an overwrite (spec §9), and the kept steps must pass the ownership table. Nothing is written here.
 import { Buffer } from 'node:buffer';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { loadCompat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
@@ -11,6 +11,7 @@ import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.
 import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
 import { cliCommand, kitVersion } from '../package.js';
+import { assertNotApplying } from '../user-dir.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
@@ -56,9 +57,11 @@ const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.k
  * touches, at plan time), `createdAt` from the draft and `kitVersion(pkgRoot)`. Throws PlanError('pending') while an
  * interrupted apply is pending, PlanError('invalid') for a broken config or registry (with the command that fixes
  * it) or a plan that fails the plan schema, and OwnershipError for a kept step the ownership table refuses or a kept
- * `run` step outside the run allowlist (rule `run-allowlist`, Task 3).
+ * `run` step outside the run allowlist (rule `run-allowlist`, Task 3). While an apply holds the repo's lock it throws
+ * PlanError('locked'); `env` locates that lock (the per-user folder), default process.env.
  */
-export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan> {
+export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
+  await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
   const journal = await loadJournal(root);
   if (journal.pending) {
     throw new PlanError('pending', 'an interrupted apply is pending; run `izzy-ds apply` to finish it or `izzy-ds apply --rollback`');

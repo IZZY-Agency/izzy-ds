@@ -1,13 +1,14 @@
 // The per-user izzy-ds directory, outside every repo (spec §9.6). Task 17's trust file, Task 3's per-user record of
 // pending apply transactions and Task 2's plan record sit side by side in it, so repo content alone can never vouch for
 // any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir -p of the state folder's parent,
-// mkdir and chmod 0700 of the state folder, mkdir / rmdir of a lock folder inside it (withUserStateLock), and chmod 0600
-// of a record file writeUserStateFile has just written inside the state folder.
+// mkdir and chmod 0700 of the state folder, mkdir / rmdir of a lock folder inside it (withUserStateLock, withApplyLock),
+// and chmod 0600 of a record file writeUserStateFile has just written inside the state folder.
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, rmdir, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { writeFileSafe } from '../core/safe-fs.js';
+import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { PlanError } from './plan/types.js';
 
 /**
@@ -161,6 +162,108 @@ export async function withUserStateLock<T>(dir: string, name: string, fn: () => 
   try {
     return await fn();
   } finally {
+    await rmdir(lock).catch(() => undefined);
+  }
+}
+
+// ---- the per-repo apply lock (Task 3 review I-4) --------------------------------------------------------------------
+
+const hashOf = (realRoot: string) => createHash('sha256').update(realRoot).digest('hex');
+
+/** The apply lock folder for the repo at `realRoot`: `<userStateDir>/apply-<sha256 hex of realRoot>.lock`. */
+export function applyLockPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string {
+  const dir = userStateDir(env, platform);
+  const name = `apply-${hashOf(realRoot)}.lock`;
+  return (platform ?? process.platform) === 'win32' ? path.win32.join(dir, name) : path.posix.join(dir, name);
+}
+
+interface LockOwner {
+  pid: number;
+  startedAt: string;
+  host: string;
+}
+const OWNER_FILE = 'owner.json';
+
+// The lock's owner, or null when it has none yet (just made) or it doesn't read as one.
+async function lockOwner(lock: string): Promise<LockOwner | null> {
+  try {
+    const o = JSON.parse(await readTextSafe(lock, OWNER_FILE)) as Partial<LockOwner> | null;
+    if (typeof o?.pid === 'number' && Number.isInteger(o.pid) && o.pid > 0 && typeof o.startedAt === 'string' && typeof o.host === 'string') {
+      return { pid: o.pid, startedAt: o.startedAt, host: o.host };
+    }
+  } catch {
+    // absent, or not JSON
+  }
+  return null;
+}
+
+// Stale only when its process is gone: a lock is never too old, so a long `npm install` keeps it. A process on another
+// host (a shared home folder) can't be checked, so it counts as alive; EPERM means it exists.
+function ownerGone(owner: LockOwner): boolean {
+  if (owner.host !== hostname()) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+function lockedError(owner: LockOwner | null, lock: string): PlanError {
+  if (owner === null) {
+    return new PlanError('locked', `another izzy-ds apply is starting in this repo, or one stopped before it recorded itself; if none is running, delete ${lock} and re-run`);
+  }
+  const where = owner.host === hostname() ? '' : ` on ${owner.host}`;
+  return new PlanError('locked', `another izzy-ds apply is running in this repo (pid ${owner.pid}${where}, started ${owner.startedAt}); wait for it to finish, then re-run`);
+}
+
+/**
+ * Throws PlanError('locked') while an izzy-ds apply or rollback holds the repo's lock (withApplyLock); finalizePlan calls
+ * it, so a plan is never made from a part-applied tree. A lock whose process is gone doesn't count. Reads only.
+ */
+export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  let lock: string;
+  try {
+    lock = applyLockPath(realRoot, env);
+  } catch {
+    return; // no per-user folder can be located, so no apply could hold a lock there
+  }
+  if ((await lstat(lock).catch(() => null)) === null) return;
+  const owner = await lockOwner(lock);
+  if (owner !== null && ownerGone(owner)) return;
+  throw lockedError(owner, lock);
+}
+
+/**
+ * Runs `fn` holding the apply lock of the repo at `realRoot` (Task 3 review I-4): a lock folder in the per-user folder,
+ * made with an atomic mkdir, holding owner.json (`pid`, `startedAt`, `host`). While another process holds it, this
+ * refuses at once with PlanError('locked'), so two applies never interleave. A lock whose process is gone is taken over;
+ * age never makes a lock stale.
+ */
+export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T> {
+  await ensureUserStateDir(env);
+  const lock = applyLockPath(realRoot, env);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    const owner = await lockOwner(lock);
+    if (owner === null || !ownerGone(owner) || attempt >= 3) throw lockedError(owner, lock);
+    // its process is gone: clear it, unless another run took it over meanwhile
+    const again = await lockOwner(lock);
+    if (again?.pid === owner.pid && again.startedAt === owner.startedAt) {
+      await removeFileSafe(lock, OWNER_FILE);
+      await rmdir(lock).catch(() => undefined);
+    }
+  }
+  try {
+    await writeFileSafe(lock, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n');
+    return await fn();
+  } finally {
+    await removeFileSafe(lock, OWNER_FILE).catch(() => undefined);
     await rmdir(lock).catch(() => undefined);
   }
 }

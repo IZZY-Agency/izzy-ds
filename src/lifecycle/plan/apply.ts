@@ -25,7 +25,7 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { kitVersion } from '../package.js';
-import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withUserStateLock, writeUserStateFile } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withApplyLock, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './consent.js';
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
@@ -527,6 +527,12 @@ async function context(root: string, plan: Plan, journal: Journal, opts?: Partia
  * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
  */
 export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env));
+}
+
+// beginTransaction under a lock the caller holds: the staging folder is removed only once the lock is taken, so a
+// concurrent apply's copies are never deleted (review I-4).
+async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<void> {
   const journal = await loadJournal(root);
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
   await removeStagingDir(root, plan.digest); // a copy left by an earlier run that never began
@@ -561,9 +567,11 @@ export async function beginTransaction(root: string, plan: Plan, env: NodeJS.Pro
 export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void> {
   const step = plan.steps[index];
   if (step === undefined) throw new RangeError(`the plan has no step ${index}`);
-  const ctx = await context(root, plan, await loadJournal(root), opts);
-  if (step.kind === 'run') return runStep(ctx, step);
-  await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index));
+  await withApplyLock(await realpath(root), opts?.env ?? process.env, async () => {
+    const ctx = await context(root, plan, await loadJournal(root), opts);
+    if (step.kind === 'run') return runStep(ctx, step);
+    await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index));
+  });
 }
 
 /**
@@ -571,6 +579,10 @@ export async function applyStepAt(root: string, plan: Plan, index: number, opts?
  * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
  */
 export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  return withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+}
+
+async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   const journal = await loadJournal(root);
   if (journal.pending === null) return [];
   const outcome = await rollBack(root, await recordOf(root, journal.pending, env), journal, env);
@@ -629,6 +641,11 @@ async function journalEntry(root: string, plan: Plan, expected: readonly (Expect
  */
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
   const env = opts.env ?? process.env;
+  // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
+  return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env));
+}
+
+async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.ProcessEnv): Promise<ApplyResult> {
   let plan: Plan;
   try {
     plan = await readPlan(root);
@@ -679,7 +696,7 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
   // 4. the transaction
   const resuming = record !== null;
   if (record === null) {
-    await beginTransaction(root, plan, env);
+    await startTransaction(root, plan, env);
     journal = await loadJournal(root);
     record = await recordOf(root, journal.pending!, env);
   }

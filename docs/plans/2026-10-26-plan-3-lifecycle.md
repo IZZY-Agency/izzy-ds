@@ -21,7 +21,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
-    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`) (Task 2), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
+    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`, Task 2; the per-repo apply lock `withApplyLock`, Task 3), and `chmod 0600` of a record file it has just written inside that folder, never a file anywhere else (`writeUserStateFile`, Task 3: `writeFileSafe` creates files with the umask's mode, 0664 under umask 002, which `checkUserStateFile` refuses). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). It also `rmdir`s an empty folder its plan created under the plan's paths when it rolls back (review M-2: `rmdir` removes only an empty folder, and never one reached through a symlink). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
@@ -157,7 +157,7 @@ export interface Plan {
 export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
   // createdAt: the planner's `date` option (UTC YYYY-MM-DD from io.today()), so the plan digest never depends on the wall clock
 export class PlanError extends Error {
-  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts' | 'run';   // 'user-dir': Task 2's ensureUserStateDir; 'conflicts', 'run': Task 3's applyPlan
+  readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts' | 'run' | 'locked';   // 'user-dir': Task 2's ensureUserStateDir; 'conflicts', 'run', 'locked': Task 3's applyPlan
   constructor(code: PlanError['code'], message: string);
 }
 export const PLAN_PATH = '.izzy-ds/plan.json';
@@ -330,6 +330,14 @@ export async function writeUserStateFile(name: string, text: string, env?: NodeJ
   // (added by Task 3) writes the record file `name` (a plain file name) into ensureUserStateDir(env) with writeFileSafe, then
   // chmod 0600 once lstat finds a regular file there, so a record is never group-writable under umask 002 (Windows: no chmod).
   // recordPlan and Task 3's pending record write through it
+export function applyLockPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+  // (added by Task 3, review I-4) <userStateDir>/apply-<sha256 hex of realRoot>.lock
+export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T>;
+  // one apply or rollback per repo at a time: an atomic mkdir of the lock folder, holding owner.json { pid, startedAt, host };
+  // held by another process → PlanError('locked') at once. Stale only when its pid is gone (process.kill(pid, 0) gives
+  // ESRCH, same host), never by age, so a long npm install keeps it
+export async function assertNotApplying(realRoot: string, env?: NodeJS.ProcessEnv): Promise<void>;
+  // PlanError('locked') while a live apply holds the lock; finalizePlan calls it (reads only)
 
 // plan/consent.ts (round 8, R7-4): plan.json is repo content, so authorship and consent are recorded per user
 export async function recordPlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
@@ -505,7 +513,8 @@ export const HOOK_HOSTS: readonly string[];             // ['.claude/settings.js
 export const SCHEMA_BEARING: readonly string[];         // ['.izzy-ds/config.json', 'specs/**/*.md']
 
 // finalize.ts
-export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
+export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string, env?: NodeJS.ProcessEnv): Promise<Plan>;   // Plan.kitVersion = kitVersion(pkgRoot)
+  // env (added by Task 3, review I-4): locates the per-user apply lock; while an apply holds it, PlanError('locked')
 // types.ts (Task 1's file): PlanDraft gains kitBlocks?: Record<blockKey, string>, the kit's own text for each
 // REGENERATED_KIT_BLOCKS block, regenerated by the planner (agentsBlock(pkgRoot), '@AGENTS.md', the CODEOWNERS block per
 // Task 7's line rule, Task 4's state block, Task 12's product facts): for remove (Task 16) the text the kit writes now; for
@@ -874,6 +883,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `applyPlan`**
 
+0. **One apply per repo at a time** (review I-4). `applyPlan`, `rollbackPending` (and the exported `beginTransaction` and `applyStepAt`) hold the repo's apply lock (`withApplyLock`, keyed by the repo's real path in the per-user folder) for their whole run, taken before anything is read. Another process holding it is `PlanError('locked')` at once; a lock whose process is gone is taken over, and age never makes one stale. The staging folder is removed only once the lock is held. `finalizePlan` refuses while a live apply holds the lock.
 1. `readPlan`, then Task 2's `assertPlanMadeHere(root, plan, opts.env)` (round 8, R7-4): a plan.json this machine's user didn't make (committed, planted, or edited with its digest recomputed) is `PlanError('tampered')`, `plan.json was not made by izzy-ds on this machine; re-run the command`. Then `assertConfirmedPlan(plan, opts.confirmedDigest)`, which is required (round 9, M-6): without it `applyPlan` refuses, and a plan swapped after the prompt is refused. Before writing anything, `applyPlan` re-derives consent itself: `applyConfirmation(root, plan, { isTTY: false, yes: opts.consented }, opts.env)` must be `{ kind: 'none' }`, otherwise it throws `PlanError('invalid')` with the confirmation's message, so a caller that skipped the prompt can't apply a plan that needs it.
    - `applyCommand` (and Task 16's confirmation) reads the plan, runs these checks, asks through `applyConfirmation(root, plan, …)` (the mark re-derived from the disk, not trusted from plan.json) and `ConfirmDeps`, and passes the digest it confirmed as `confirmedDigest`. Every planning command (Tasks 9, 12-16) calls `recordPlan(root, plan)` right after `writePlan`.
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
