@@ -117,8 +117,9 @@ export interface FileKinds {
   scripts: string[];
 }
 const CSS_EXT = new Set(['.css', '.scss', '.less']);
-const MARKUP_EXT = new Set(['.astro', '.vue', '.svelte', '.html']);
-const SCRIPT_EXT = new Set(['.jsx', '.tsx', '.js', '.ts']);
+/** Markup and script file extensions (lowercase, with the dot): the one definition every web module uses. */
+export const MARKUP_EXT: ReadonlySet<string> = new Set(['.astro', '.vue', '.svelte', '.html']);
+export const SCRIPT_EXT: ReadonlySet<string> = new Set(['.jsx', '.tsx', '.js', '.ts']);
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 

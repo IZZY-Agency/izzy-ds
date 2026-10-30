@@ -1,20 +1,18 @@
-// Feeds (Plan 4 Task 4): the custom properties a scanned set uses in constrained properties. A custom property that
-// feeds one may not hold a raw design value, wherever it is declared (izzy-ds/no-raw-custom-property).
+// Feeds and preprocessor variable definitions across a run (Plan 4 Task 4). A custom property or preprocessor variable
+// that feeds a constrained property may not hold a raw design value, wherever it is declared; a preprocessor variable
+// used in one passes only when every definition the run has seen is registry-clean.
 import path from 'node:path';
 import postcss, { type Document, type Root } from 'postcss';
-import valueParser from 'postcss-value-parser';
 import { importFromProject } from '../tools.js';
-import type { WebProject } from '../project.js';
+import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { groupOf } from './constrained.js';
 import { SYNTAX_PACKAGES, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
 import { extractSites } from './templates/index.js';
+import { definitionOf, variableRefs } from './value-check.js';
 
 export interface StyleSyntax {
   parse(css: string, opts?: { from?: string }): Root | Document;
 }
-
-const MARKUP = new Set(['.astro', '.vue', '.svelte', '.html']);
-const SCRIPTS = new Set(['.jsx', '.tsx', '.js', '.ts']);
 
 /** The syntax module stylelint parses `kind` with: postcss for CSS, else the project's package (ToolMissingError when absent). */
 export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promise<StyleSyntax> {
@@ -23,40 +21,58 @@ export async function loadSyntax(p: WebProject, kind: 'css' | SyntaxKind): Promi
   return (mod.default ?? mod) as StyleSyntax;
 }
 
-function addVarRefs(property: string, value: string, feeds: Set<string>): void {
+function addRefs(property: string, value: string, feeds: Set<string>): void {
   if (groupOf(property) === null) return;
-  valueParser(value).walk((node) => {
-    if (node.type !== 'function' || node.value.toLowerCase() !== 'var') return;
-    const name = node.nodes.find((n) => n.type === 'word');
-    if (name?.value.startsWith('--')) feeds.add(name.value);
-  });
+  const refs = variableRefs(value);
+  for (const name of [...refs.custom, ...refs.preprocessor]) feeds.add(name);
+}
+
+export interface StyleScope {
+  feeds: Set<string>; // custom properties and preprocessor variables (bare `$x`, `@x`) used in constrained properties
+  variables: Map<string, string[]>; // preprocessor variable definitions: bare name -> values, in file and source order
 }
 
 /**
- * Custom properties used (var(), fallbacks included) in constrained properties anywhere in `files`: stylesheets,
- * `<style>` blocks and static style attributes (postcss-html), and template and JSX style and class sites. A file
- * that can't be parsed adds nothing; the tool runs report it.
+ * Across `files`: feeds (var() and preprocessor variable references, fallbacks and interpolations included, in
+ * constrained properties) and every SCSS `$x` / Less `@x` definition. It reads stylesheets, `<style>` blocks and static
+ * style attributes (postcss-html), and template and JSX style and class sites. A file that can't be parsed adds
+ * nothing; the tool runs report it.
  */
-export async function collectFeeds(files: { path: string; text: string }[], p: WebProject): Promise<Set<string>> {
+export async function collectScope(files: { path: string; text: string }[], p: WebProject): Promise<StyleScope> {
   const feeds = new Set<string>();
+  const variables = new Map<string, string[]>();
   for (const { path: file, text } of files) {
     const kind = syntaxKindOf(file);
     if (kind !== null) {
       try {
         const syntax = await loadSyntax(p, kind);
-        syntax.parse(text, { from: path.join(p.root, file) }).walkDecls((d) => addVarRefs(d.prop, d.value, feeds));
+        syntax.parse(text, { from: path.join(p.root, file) }).walk((node) => {
+          const def = definitionOf(node as Parameters<typeof definitionOf>[0]);
+          if (def !== null) {
+            const list = variables.get(def.name);
+            if (list === undefined) variables.set(def.name, [def.value]);
+            else if (!list.includes(def.value)) list.push(def.value);
+          } else if (node.type === 'decl') {
+            addRefs(node.prop, node.value, feeds);
+          }
+        });
       } catch {
         // unparseable, or its parser isn't installed
       }
     }
     const ext = path.posix.extname(file).toLowerCase();
-    if (MARKUP.has(ext) || SCRIPTS.has(ext)) {
+    if (MARKUP_EXT.has(ext) || SCRIPT_EXT.has(ext)) {
       try {
-        for (const site of await extractSites(file, text, p)) if (site.property !== undefined) addVarRefs(site.property, site.value, feeds);
+        for (const site of await extractSites(file, text, p)) if (site.property !== undefined) addRefs(site.property, site.value, feeds);
       } catch {
         // unparseable, or its parser isn't installed
       }
     }
   }
-  return feeds;
+  return { feeds, variables };
+}
+
+/** The feeds of `collectScope`. */
+export async function collectFeeds(files: { path: string; text: string }[], p: WebProject): Promise<Set<string>> {
+  return (await collectScope(files, p)).feeds;
 }

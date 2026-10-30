@@ -1,6 +1,7 @@
 // izzy-ds/stylelint/editor (Plan 4 Task 4): the kit's stylelint config for editors, built when imported. The project's
 // `<packageDir>/izzy-ds.stylelint.config.mjs` re-exports it. The root is found from the editor's working directory.
 import path from 'node:path';
+import { CONFIG_PATH } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
 import { loadRegistry, REGISTRY_PATH, type Registry } from '../../../core/registry.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
@@ -19,7 +20,13 @@ async function tailwindMap(root: string, file: string): Promise<Record<string, s
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw err;
   }
-  const map: unknown = (JSON.parse(text) as { tailwind?: unknown }).tailwind;
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${file}: not valid JSON: ${(err as Error).message}`, { cause: err });
+  }
+  const map: unknown = (json as { tailwind?: unknown } | null)?.tailwind;
   if (map === undefined) return {};
   if (map === null || typeof map !== 'object' || Array.isArray(map) || Object.values(map).some((v) => typeof v !== 'string')) {
     throw new Error(`${file}: "tailwind" is not a map of theme variables to token names`);
@@ -27,31 +34,32 @@ async function tailwindMap(root: string, file: string): Promise<Record<string, s
   return map as Record<string, string>;
 }
 
-// In a project, a missing registry is an error to fix (run the build); with no config, there may be none.
-async function registryAt(registryRoot: string, required: boolean): Promise<Registry | null> {
+// In a project, a missing registry is an error to fix: run the build.
+async function registryAt(registryRoot: string): Promise<Registry> {
   try {
     return await loadRegistry(registryRoot);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    if (!required) return null;
     throw new Error(`izzy-ds: no ${REGISTRY_PATH} under ${registryRoot}; run izzy-ds build`, { cause: err });
   }
 }
 
 // With a config, every tool and the registry are required. With none (an editor opened outside any izzy-ds project),
-// the config holds what needs no project data: the built-in rules, plus strict-value and the izzy-ds rules only where
-// their plugin and a registry are there.
+// the config holds what needs no project data, and says so once on stderr: the built-in rules, plus strict-value where
+// its plugin resolves; no registry rules. Preprocessor variables are judged by the file's own definitions only.
 const { root, config, found } = await editorRoot(process.cwd());
 const dir = path.resolve(root, config.packageDir);
 const strictValue = 'stylelint-declaration-strict-value';
+if (!found) process.stderr.write(`izzy-ds: no ${CONFIG_PATH} at or above ${root}; stylelint runs without the registry rules\n`);
 
 export default kitStylelintConfig({
   strictValuePlugin: found ? resolveFromProject(dir, strictValue) : resolveOptional(dir, strictValue),
   izzyPlugin: pluginPath(),
   syntaxes: projectSyntaxes(dir),
-  registry: await registryAt(path.join(root, homeLayout(config).registryRoot), found),
+  registry: found ? await registryAt(path.join(root, homeLayout(config).registryRoot)) : null,
   tailwind: await tailwindMap(root, `${webDistDir(config)}/themes.json`),
   feeds: [],
   generated: config.platforms.web?.generated ?? [],
   root,
+  variables: {},
 });

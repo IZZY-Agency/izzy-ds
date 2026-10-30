@@ -2,6 +2,7 @@
 // JSX/TSX use it directly; the Astro, Vue and Svelte scanners hand it their embedded expressions.
 import { parseSync } from 'oxc-parser';
 import { groupsOf } from '../constrained.js';
+import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import type { StyleSite } from './index.js';
 
@@ -41,20 +42,9 @@ export function newScan(
   numberUnit: 'px' | '',
   classFns: ReadonlyMap<string, string> = defaultClassFns(),
 ): Scan {
-  const lineStarts = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
-  return { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts };
+  return { file, text, consts: bindings.consts, objects: bindings.objects, classFns, resolving: new Set(), numberUnit, found: [], seen: new Set(), lineStarts: lineStarts(text) };
 }
-export function lineAt(scan: Scan, offset: number): number {
-  let lo = 0;
-  let hi = scan.lineStarts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (scan.lineStarts[mid]! <= offset) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo + 1;
-}
+export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineStarts, offset);
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
 const symbolOf = (st: State) => st.fn ?? (st.tags.join('>') || '<root>');
 

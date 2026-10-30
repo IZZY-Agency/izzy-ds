@@ -9,7 +9,10 @@ export type ViolationKind =
   | 'raw-fallback'
   | 'raw-custom-property'
   | 'token-redeclared'
-  | 'dynamic-value';
+  | 'dynamic-value'
+  | 'unknown-variable' // a preprocessor variable with no definition in the run
+  | 'raw-variable' // a preprocessor variable with a definition that isn't registry-clean
+  | 'raw-preprocessor-variable'; // a preprocessor variable definition holding a raw value
 export interface Violation {
   kind: ViolationKind;
   text: string;
@@ -19,7 +22,9 @@ export interface ValueScope {
   index: Map<string, RegistryToken>; // indexRegistry + Tailwind theme names from themes.json
   // custom properties declared in this file -> value; several declarations: a use is accepted when any one is
   locals: ReadonlyMap<string, string | readonly string[]>;
-  feeds: ReadonlySet<string>; // custom properties used in constrained properties anywhere in the scanned set
+  feeds: ReadonlySet<string>; // custom properties and preprocessor variables used in constrained properties anywhere in the scanned set
+  // SCSS `$x` and Less `@x` definitions seen across the run, by bare name -> their values; absent: none
+  variables?: ReadonlyMap<string, readonly string[]>;
 }
 type RawKind = 'color' | 'length' | 'duration' | 'font' | 'shadow' | 'easing';
 
@@ -99,13 +104,32 @@ interface VarRef {
   name: string;
   inFallback: boolean;
 }
+interface PreprocessorRef {
+  name: string; // the bare name definitions are keyed by: `$x`, `@x` (`@@x` is Less's dynamic lookup)
+  written: string; // as written, with a module namespace (`bootstrap.$spacer`)
+  inFallback: boolean;
+}
 
-// Every atom and var() reference in a value, recursing into function arguments and var() fallbacks.
-// Known sub-trees (a colour function, an easing function) are one atom.
-function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[]): void {
+// SCSS `$x` / `module.$x` and Less `@x` / `@@x`, alone in a value word (with a sign), or several in one (`$a+$b`).
+const SCSS_REF = /^[-+]?((?:[A-Za-z_][\w-]*\.)?\$[A-Za-z_][\w-]*)$/;
+const LESS_REF = /^[-+]?(@@?[A-Za-z_][\w-]*)$/;
+const ANY_REF = /(?:[A-Za-z_][\w-]*\.)?\$[A-Za-z_][\w-]*|@@?[A-Za-z_][\w-]*/g;
+const bareName = (written: string) => written.slice(Math.max(0, written.indexOf('$')));
+
+function preprocessorRefs(word: string): { name: string; written: string }[] | null {
+  const one = SCSS_REF.exec(word)?.[1] ?? LESS_REF.exec(word)?.[1];
+  const written = one !== undefined ? [one] : /[$@]/.test(word) ? [...word.matchAll(ANY_REF)].map((m) => m[0]) : [];
+  return written.length === 0 ? null : written.map((w) => ({ name: bareName(w), written: w }));
+}
+
+// Every atom, var() reference and preprocessor variable reference in a value, recursing into function arguments and
+// var() fallbacks. Known sub-trees (a colour function, an easing function) are one atom.
+function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[], pvars: PreprocessorRef[]): void {
   for (const node of nodes) {
     if (node.type === 'word') {
-      atoms.push({ atom: classifyWord(node.value), text: node.value, ...ctx });
+      const refs = preprocessorRefs(node.value);
+      if (refs !== null) for (const r of refs) pvars.push({ ...r, inFallback: ctx.inFallback });
+      else atoms.push({ atom: classifyWord(node.value), text: node.value, ...ctx });
     } else if (node.type === 'string') {
       atoms.push({ atom: { type: 'string', text: valueParser.stringify(node) }, text: valueParser.stringify(node), ...ctx });
     } else if (node.type === 'function') {
@@ -115,7 +139,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
         const first = node.nodes.find((n) => n.type === 'word');
         const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
         if (first) vars.push({ name: first.value, inFallback: ctx.inFallback });
-        if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars);
+        if (comma >= 0) scan(node.nodes.slice(comma + 1), { ...ctx, inFallback: true }, atoms, vars, pvars);
       } else if (COLOR_FUNCTIONS.has(name)) {
         atoms.push({ atom: { type: 'color', text }, text, ...ctx });
       } else if (EASING_FUNCTIONS.has(name)) {
@@ -123,17 +147,60 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       } else if (name === 'env' || name === 'attr' || name === 'url') {
         // platform-provided or an asset reference: not a design value
       } else {
-        scan(node.nodes, { ...ctx, inMath: ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, '')) }, atoms, vars);
+        scan(node.nodes, { ...ctx, inMath: ctx.inMath || MATH_FUNCTIONS.has(name.replace(/^-(webkit|moz)-/, '')) }, atoms, vars, pvars);
       }
     }
   }
 }
 
-function parse(value: string): { atoms: Found[]; vars: VarRef[] } {
+// Preprocessor expressions read as a parenthesised group: SCSS `#{expr}` and Less `~"expr"` escapes; Less `@{x}` is `@x`.
+function unwrapInterpolation(value: string): string {
+  let text = value.replace(/~(["'])((?:\\.|(?!\1)[^\\])*)\1/g, '($2)').replace(/@\{([A-Za-z_][\w-]*)\}/g, '@$1');
+  for (let at = text.indexOf('#{'); at !== -1; at = text.indexOf('#{', at)) {
+    let depth = 0;
+    let end = -1;
+    for (let i = at + 1; i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      else if (text[i] === '}' && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    if (end === -1) break;
+    const before = text.slice(0, at);
+    // a space keeps `a#{…}` from reading as a call of `a`
+    text = `${before}${/[\w-]$/.test(before) ? ' ' : ''}(${text.slice(at + 2, end)})${text.slice(end + 1)}`;
+  }
+  return text;
+}
+
+function parse(value: string): { atoms: Found[]; vars: VarRef[]; pvars: PreprocessorRef[] } {
   const atoms: Found[] = [];
   const vars: VarRef[] = [];
-  scan(valueParser(value).nodes, { inMath: false, inFallback: false }, atoms, vars);
-  return { atoms, vars };
+  const pvars: PreprocessorRef[] = [];
+  scan(valueParser(unwrapInterpolation(value)).nodes, { inMath: false, inFallback: false }, atoms, vars, pvars);
+  return { atoms, vars, pvars };
+}
+
+/** The custom properties (var()) and preprocessor variables (bare names) a value refers to. */
+export function variableRefs(value: string): { custom: string[]; preprocessor: string[] } {
+  const { vars, pvars } = parse(value);
+  return { custom: vars.map((v) => v.name), preprocessor: pvars.map((v) => v.name) };
+}
+
+/** A preprocessor variable's value without SCSS's `!default` and `!global` flags. */
+export const variableValue = (value: string) => value.replace(/\s*!(?:default|global)\b/gi, '').trim();
+
+/**
+ * The preprocessor variable a postcss node defines, if any: an SCSS `$x: …` declaration, or a Less `@x: …` variable
+ * at-rule (postcss-less sets `variable`; a detached ruleset, with no value, defines no value).
+ */
+export function definitionOf(node: { type: string; prop?: string; value?: string; name?: string; variable?: boolean }): { name: string; value: string } | null {
+  if (node.type === 'decl' && node.prop?.startsWith('$') && node.value !== undefined) return { name: node.prop, value: variableValue(node.value) };
+  if (node.type === 'atrule' && node.variable === true && typeof node.value === 'string' && node.value.trim() !== '') {
+    return { name: `@${node.name}`, value: variableValue(node.value) };
+  }
+  return null;
 }
 
 /** The raw design value `value` is, if it is one; null for keywords, plain numbers and anything built on var(). */
@@ -178,11 +245,23 @@ function collect(property: string, value: string, scope: ValueScope, seen: Set<s
   const groups = groupsOf(property);
   if (groups.length === 0) return [];
   const out: Violation[] = [];
-  const { atoms, vars } = parse(value);
+  const { atoms, vars, pvars } = parse(value);
 
   for (const v of vars) {
     if (!varKnown(v.name, property, scope, seen)) {
       out.push(violation('unknown-var', `var(${v.name})`, `"var(${v.name})" in "${property}" is not a registry token or an alias of one.`));
+    }
+  }
+  // A preprocessor variable passes only when every definition the run has seen is registry-clean for this property.
+  for (const v of pvars) {
+    const defs = v.name.startsWith('@@') ? [] : (scope.variables?.get(v.name) ?? []);
+    if (defs.length === 0) {
+      out.push(violation('unknown-variable', v.written, `preprocessor variable ${v.written} has no registry-clean definition in this repo; use the registry custom property`));
+      continue;
+    }
+    const clean = !seen.has(v.name) && defs.every((d) => collect(property, variableValue(d), scope, new Set([...seen, v.name])).length === 0);
+    if (!clean) {
+      out.push(violation('raw-variable', v.written, `preprocessor variable ${v.written} has a definition in this repo that is not registry-clean for "${property}"; define it from the registry custom property`));
     }
   }
 
@@ -263,17 +342,31 @@ export function checkCustomProperty(name: string, value: string, scope: ValueSco
     return [violation('raw-custom-property', color.text, `"${name}" holds the raw colour "${color.text}"; reference a color token with var() instead.`)];
   }
   if (!scope.feeds.has(name)) return [];
-  for (const f of atoms) {
-    const a = f.atom;
-    const raw =
-      (a.type === 'length' && !a.zero && SCALE_LENGTH(a.unit)) ||
-      (a.type === 'time' && !a.zero) ||
-      a.type === 'easing' ||
-      a.type === 'string' ||
-      a.type === 'font-generic';
-    if (raw) {
-      return [violation('raw-custom-property', f.text, `"${name}" feeds a design-token property but holds the raw value "${f.text}"; reference a token with var() instead.`)];
-    }
+  const raw = rawScaleAtom(atoms);
+  return raw === undefined
+    ? []
+    : [violation('raw-custom-property', raw.text, `"${name}" feeds a design-token property but holds the raw value "${raw.text}"; reference a token with var() instead.`)];
+}
+
+// The first atom that is a raw value on a closed scale (a length, a duration, an easing, a font).
+function rawScaleAtom(atoms: Found[]): Found | undefined {
+  return atoms.find(({ atom: a }) =>
+    (a.type === 'length' && !a.zero && SCALE_LENGTH(a.unit)) || (a.type === 'time' && !a.zero) || a.type === 'easing' || a.type === 'string' || a.type === 'font-generic');
+}
+
+/**
+ * A preprocessor variable definition, judged as a custom property is: a raw colour always fails; a raw scale value
+ * fails when the variable feeds a constrained property.
+ */
+export function checkPreprocessorVariable(name: string, value: string, scope: Pick<ValueScope, 'feeds'>): Violation[] {
+  const { atoms } = parse(variableValue(value));
+  const color = atoms.find((f) => f.atom.type === 'color');
+  if (color) {
+    return [violation('raw-preprocessor-variable', color.text, `"${name}" holds the raw colour "${color.text}"; define it from a registry custom property (var()) instead.`)];
   }
-  return [];
+  if (!scope.feeds.has(name)) return [];
+  const raw = rawScaleAtom(atoms);
+  return raw === undefined
+    ? []
+    : [violation('raw-preprocessor-variable', raw.text, `"${name}" feeds a design-token property but holds the raw value "${raw.text}"; define it from a registry custom property (var()) instead.`)];
 }

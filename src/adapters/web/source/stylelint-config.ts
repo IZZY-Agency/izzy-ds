@@ -4,6 +4,7 @@
 import path from 'node:path';
 import type stylelint from 'stylelint';
 import type { Registry } from '../../../core/registry.js';
+import { MARKUP_EXT } from '../project.js';
 import { resolveFromProject, ToolMissingError } from '../tools.js';
 import { ALLOWED, groupPropertyPatterns, STRICT_VALUE_PROPERTIES } from './constrained.js';
 import { RULES } from './stylelint-rules.js';
@@ -13,7 +14,6 @@ export type StylelintConfig = stylelint.Config;
 // The project package that parses each style file kind; plain CSS uses postcss itself.
 export const SYNTAX_PACKAGES = { html: 'postcss-html', scss: 'postcss-scss', less: 'postcss-less' } as const;
 export type SyntaxKind = keyof typeof SYNTAX_PACKAGES;
-const MARKUP = new Set(['.astro', '.vue', '.svelte', '.html']);
 
 /** Which syntax parses a source file: 'css', a project syntax package, or null when it holds no stylesheet. */
 export function syntaxKindOf(file: string): 'css' | SyntaxKind | null {
@@ -21,7 +21,7 @@ export function syntaxKindOf(file: string): 'css' | SyntaxKind | null {
   if (ext === '.css') return 'css';
   if (ext === '.scss') return 'scss';
   if (ext === '.less') return 'less';
-  return MARKUP.has(ext) ? 'html' : null;
+  return MARKUP_EXT.has(ext) ? 'html' : null;
 }
 
 export type Syntaxes = Record<SyntaxKind, string | null>;
@@ -35,6 +35,7 @@ export interface KitStylelintInput {
   feeds: string[];
   generated: string[]; // globs, relative to `root`
   root: string; // the repo root
+  variables: Record<string, string[]>; // preprocessor variable definitions seen across the run ({} in an editor)
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -69,7 +70,14 @@ const FILES: Record<SyntaxKind, string[]> = {
 };
 
 export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
-  const izzy = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, generated: input.generated, root: input.root };
+  const izzy = {
+    registry: input.registry,
+    tailwind: input.tailwind,
+    feeds: input.feeds,
+    generated: input.generated,
+    root: input.root,
+    variables: input.variables,
+  };
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
   for (const kind of ['html', 'scss', 'less'] as const) {
     const syntax = input.syntaxes[kind];

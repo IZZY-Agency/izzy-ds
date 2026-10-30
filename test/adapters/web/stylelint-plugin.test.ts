@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -6,6 +7,8 @@ import stylelint from 'stylelint';
 import { describe, expect, it } from 'vitest';
 import type { Registry } from '../../../src/core/registry.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
+
+const resolvePackage = createRequire(import.meta.url).resolve;
 
 // Test inputs: a minimal registry with prefix `izzy`.
 const registry: Registry = {
@@ -72,6 +75,28 @@ describe('izzy-ds stylelint plugin', () => {
     expect(await lint({ generated: ['src/**/*.css'] })).toEqual(expected);
   });
 
+  it('judges SCSS and Less variables by their definitions: the file\'s own and the run\'s', async () => {
+    // Test inputs
+    const scss = resolvePackage('postcss-scss');
+    const lessSyntax = resolvePackage('postcss-less');
+    const warnings = async (text: string, customSyntax: string, variables?: Record<string, string[]>) => {
+      const options = { registry, ...(variables ? { variables } : {}) };
+      const res = await stylelint.lint({
+        code: text,
+        codeFilename: customSyntax === scss ? 'v.scss' : 'v.less',
+        config: { plugins: [pluginPath()], customSyntax, rules: { [RULES.use]: [true, options], [RULES.variable]: [true, options] } },
+      });
+      expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+      return res.results[0]!.warnings.map((w) => [w.rule, w.line] as const).sort((a, b) => a[1] - b[1]);
+    };
+    expect(await warnings('.a { padding: $gap; }', scss, { $gap: ['var(--izzy-space-inline-md)'] })).toEqual([]);
+    expect(await warnings('.a { padding: $gap; }', scss)).toEqual([['izzy-ds/registry-only', 1]]);
+    expect(await warnings('$gap: 13px;\n.a { padding: $gap; }', scss)).toEqual([['izzy-ds/no-raw-preprocessor-variable', 1], ['izzy-ds/registry-only', 2]]);
+    expect(await warnings('$tone: #777 !default;', scss)).toEqual([['izzy-ds/no-raw-preprocessor-variable', 1]]);
+    expect(await warnings('@gap: 13px;\n.a { padding: @gap; }', lessSyntax)).toEqual([['izzy-ds/no-raw-preprocessor-variable', 1], ['izzy-ds/registry-only', 2]]);
+    expect(await warnings('.a { padding: @gap; }', lessSyntax, { '@gap': ['var(--izzy-space-inline-md)'] })).toEqual([]);
+  });
+
   it('matches generated globs against paths relative to the root option, whatever the working directory', async () => {
     // Test inputs: a project root that is not process.cwd(), and files under it.
     const projectRoot = join(tmpdir(), 'izzy-plugin-root');
@@ -114,8 +139,13 @@ describe('izzy-ds stylelint plugin', () => {
   });
 
   it('exports its rule names and a loadable plugin file', () => {
-    expect(RULES).toEqual({ use: 'izzy-ds/registry-only', declaration: 'izzy-ds/no-raw-custom-property', redeclare: 'izzy-ds/no-token-redeclare' });
+    expect(RULES).toEqual({
+      use: 'izzy-ds/registry-only',
+      declaration: 'izzy-ds/no-raw-custom-property',
+      redeclare: 'izzy-ds/no-token-redeclare',
+      variable: 'izzy-ds/no-raw-preprocessor-variable',
+    });
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pluginPath())}).then(m => console.log(Array.isArray(m.default) ? m.default.length : -1))`]);
-    expect(out.toString().trim()).toBe('3');
+    expect(out.toString().trim()).toBe('4');
   });
 });

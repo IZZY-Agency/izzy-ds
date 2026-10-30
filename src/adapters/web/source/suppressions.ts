@@ -1,6 +1,7 @@
 // Inline suppression markers (Plan 4 Task 4, spec §7.5). Every tool runs with its own markers off; izzy-ds finds the
 // markers itself and reports each finding they would have hidden, with the marker and its reason. Never honoured.
 import type { Finding } from '../../../core/types.js';
+import { lineOf, lineStarts } from './lines.js';
 
 export interface Suppression {
   marker: string;
@@ -10,12 +11,26 @@ export interface Suppression {
   reason?: string;
 }
 
+/**
+ * A comment that may hold a marker: its text without delimiters, where it starts, its lines, and which markers it can
+ * carry. Only an HTML comment carries postcss-html's directives.
+ */
+export interface MarkerComment {
+  body: string;
+  offset: number;
+  startLine: number;
+  endLine: number;
+  reads: 'tools' | 'postcss' | 'both';
+  block?: true; // a `/* */` comment: only one can be an ESLint config comment
+}
+
 type Tool = 'stylelint' | 'eslint' | 'impeccable' | 'postcss';
 type Command = 'disable' | 'disable-line' | 'disable-next-line' | 'enable' | 'ignore';
 
 // Block, HTML and line comments. A `//` counts only at a line start or after whitespace, `;`, `{` or `}`, so a URL
 // (`https://`, `url(//cdn)`) is not a comment. An unclosed block or HTML comment runs to the end of the text.
 const COMMENT = /\/\*([\s\S]*?)(?:\*\/|$)|<!--([\s\S]*?)(?:-->|$)|(?<=^|[\s;{}])\/\/([^\n]*)/g;
+const HTML_COMMENT = /<!--([\s\S]*?)(?:-->|$)/g;
 // stylelint, ESLint and impeccable: the marker starts the comment and ends at whitespace or the comment's end.
 const TOOL_MARKER = /^(stylelint|eslint|impeccable)-(disable-next-line|disable-line|disable|enable)(?=\s|$)([\s\S]*)$/;
 // postcss-html 2.0.0 (lib/html/extract-styles.js) reads the first such word in an HTML comment.
@@ -76,24 +91,6 @@ interface Open {
   reason?: string;
 }
 
-function lineStarts(text: string): number[] {
-  const starts = [0];
-  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
-  return starts;
-}
-
-// 1-based line of a character offset.
-function lineOf(starts: number[], offset: number): number {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (starts[mid]! <= offset) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo + 1;
-}
-
 function parseRules(text: string): '*' | string[] {
   const rules = text.split(',').map((r) => r.trim()).filter((r) => r !== '');
   return rules.length === 0 || rules.includes('*') ? '*' : rules;
@@ -102,61 +99,54 @@ function parseRules(text: string): '*' | string[] {
 const withReason = <T extends object>(x: T, reason: string | undefined): T & { reason?: string } =>
   reason === undefined || reason === '' ? x : { ...x, reason };
 
+// The marker a comment holds, if any.
+function markerOf(c: MarkerComment): { tool: Tool; command: Command; rules: '*' | string[]; reason?: string } | null {
+  const directive = c.reads === 'tools' ? undefined : POSTCSS_DIRECTIVE.exec(c.body)?.[1]?.toLowerCase();
+  if (directive === 'ignore' || directive === 'disable' || directive === 'enable') return { tool: 'postcss', command: directive, rules: '*' };
+  if (c.reads === 'postcss') return null;
+  const t = TOOL_MARKER.exec(c.body);
+  if (t === null) return null;
+  const tool = t[1] as Tool;
+  const command = t[2] as Command;
+  if (tool === 'impeccable' && command === 'enable') return null; // impeccable has no enable marker
+  const rest = t[3]!;
+  const sep = (tool === 'impeccable' ? REASON.impeccable : REASON.lint).exec(rest);
+  const rules = parseRules(sep === null ? rest : rest.slice(0, sep.index));
+  return withReason({ tool, command, rules }, sep === null ? undefined : rest.slice(sep.index + sep[0].length).trim());
+}
+
 /**
- * Every suppression marker in a file, as the lines it covers. An ESLint config comment that turns rules off
- * (`/* eslint jsx-a11y/alt-text: off *\/`) covers the whole file for those rules, as `eslint-config-comment`, and never
- * has a reason: the finding is attributed to it and still fails. `postcss-ignore` covers only the next line, although
- * postcss-html skips the whole next element, so a finding further into that element (a multi-line `<style>` block)
- * is reported without the marker.
+ * The suppressions a file's marker comments make, as the lines they cover; `lastLine` ends a disable with no enable.
+ * An ESLint config comment that turns rules off (`/* eslint jsx-a11y/alt-text: off *\/`, a block comment only) covers
+ * the whole file for those rules, as `eslint-config-comment`, and never has a reason: the finding is attributed to it
+ * and still fails. `postcss-ignore` covers only the next line, although postcss-html skips the whole next element, so a
+ * finding further into that element (a multi-line `<style>` block) is reported without the marker.
  */
-export function findSuppressions(text: string): Suppression[] {
-  const starts = lineStarts(text);
-  const lastLine = starts.length;
+export function suppressionsOf(comments: readonly MarkerComment[], lastLine: number): Suppression[] {
   const out: Suppression[] = [];
   const open: Open[] = [];
   const close = (o: Open, to: number) => out.push(withReason({ marker: o.marker, rules: o.rules, from: o.from, to }, o.reason));
 
-  for (const m of text.matchAll(COMMENT)) {
-    const isHtml = m[2] !== undefined;
-    const body = (m[1] ?? m[2] ?? m[3] ?? '').trim();
-    const startLine = lineOf(starts, m.index);
-    const endLine = lineOf(starts, m.index + Math.max(m[0].length - 1, 0));
-
-    let tool: Tool;
-    let command: Command;
-    let rules: '*' | string[] = '*';
-    let reason: string | undefined;
-    const config = m[1] !== undefined ? ESLINT_CONFIG.exec(body) : null;
+  for (const c of [...comments].sort((a, b) => a.offset - b.offset)) {
+    // An ESLint config comment is a real block comment ESLint (or stylelint) reads: never an HTML or a line comment.
+    const config = c.block === true && c.reads !== 'postcss' ? ESLINT_CONFIG.exec(c.body) : null;
     if (config !== null) {
-      const rules = rulesTurnedOff(config[1]!);
-      if (rules.length > 0) out.push({ marker: 'eslint-config-comment', rules, from: 1, to: lastLine });
+      const off = rulesTurnedOff(config[1]!);
+      if (off.length > 0) out.push({ marker: 'eslint-config-comment', rules: off, from: 1, to: lastLine });
       continue;
     }
-    const directive = isHtml ? POSTCSS_DIRECTIVE.exec(body)?.[1]?.toLowerCase() : undefined;
-    if (directive === 'ignore' || directive === 'disable' || directive === 'enable') {
-      tool = 'postcss';
-      command = directive;
-    } else {
-      const t = TOOL_MARKER.exec(body);
-      if (t === null) continue;
-      tool = t[1] as Tool;
-      command = t[2] as Command;
-      if (tool === 'impeccable' && command === 'enable') continue; // impeccable has no enable marker
-      const rest = t[3]!;
-      const sep = (tool === 'impeccable' ? REASON.impeccable : REASON.lint).exec(rest);
-      rules = parseRules(sep === null ? rest : rest.slice(0, sep.index));
-      reason = sep === null ? undefined : rest.slice(sep.index + sep[0].length).trim();
-    }
+    const m = markerOf(c);
+    if (m === null) continue;
+    const { tool, command, rules, reason } = m;
     const marker = `${tool}-${command}`;
-
     if (command === 'disable-line') {
-      out.push(withReason({ marker, rules, from: startLine, to: startLine }, reason));
+      out.push(withReason({ marker, rules, from: c.startLine, to: c.startLine }, reason));
     } else if (command === 'disable-next-line' || command === 'ignore') {
-      out.push(withReason({ marker, rules, from: endLine + 1, to: endLine + 1 }, reason));
+      out.push(withReason({ marker, rules, from: c.endLine + 1, to: c.endLine + 1 }, reason));
     } else if (command === 'disable' && tool === 'impeccable') {
       out.push(withReason({ marker, rules, from: 1, to: lastLine }, reason)); // impeccable-disable covers the whole file
     } else if (command === 'disable') {
-      open.push(withReason({ tool, marker, rules, from: startLine }, reason));
+      open.push(withReason({ tool, marker, rules, from: c.startLine }, reason));
     } else {
       // enable: ends what it names. An enable naming some rules ends an all-rules disable outright, so a finding the
       // tool would report again is never shown as suppressed.
@@ -164,13 +154,13 @@ export function findSuppressions(text: string): Suppression[] {
         const o = open[i]!;
         if (o.tool !== tool) continue;
         if (rules === '*' || o.rules === '*') {
-          close(o, startLine);
+          close(o, c.startLine);
           open.splice(i, 1);
           continue;
         }
         const ended = o.rules.filter((r) => rules.includes(r));
         if (ended.length === 0) continue;
-        close({ ...o, rules: ended }, startLine);
+        close({ ...o, rules: ended }, c.startLine);
         const kept = o.rules.filter((r) => !rules.includes(r));
         if (kept.length === 0) open.splice(i, 1);
         else open[i] = { ...o, rules: kept };
@@ -179,6 +169,31 @@ export function findSuppressions(text: string): Suppression[] {
   }
   for (const o of open) close(o, lastLine);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+const commentAt = (starts: readonly number[], index: number, length: number, body: string, reads: MarkerComment['reads'], block = false): MarkerComment => ({
+  body: body.trim(),
+  offset: index,
+  startLine: lineOf(starts, index),
+  endLine: lineOf(starts, index + Math.max(length - 1, 0)),
+  reads,
+  ...(block ? { block: true as const } : {}),
+});
+
+/** The HTML comments of a markup file, read for postcss-html's directives only (stylelint never sees them). */
+export function htmlComments(text: string, starts: readonly number[] = lineStarts(text)): MarkerComment[] {
+  return [...text.matchAll(HTML_COMMENT)].map((m) => commentAt(starts, m.index, m[0].length, m[1] ?? '', 'postcss'));
+}
+
+/**
+ * Every suppression marker in a text, read from its block, line and HTML comments whatever the language (the ESLint
+ * and impeccable runners). The stylelint runner reads its markers from the parsed style roots instead.
+ */
+export function findSuppressions(text: string): Suppression[] {
+  const starts = lineStarts(text);
+  const comments = [...text.matchAll(COMMENT)].map((m) =>
+    commentAt(starts, m.index, m[0].length, m[1] ?? m[2] ?? m[3] ?? '', m[2] !== undefined ? 'both' : 'tools', m[1] !== undefined));
+  return suppressionsOf(comments, starts.length);
 }
 
 /** `text` with postcss-html's `postcss-ignore` and `postcss-disable` comments defused: same length, same line breaks. */

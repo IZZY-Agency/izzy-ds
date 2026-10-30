@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +10,7 @@ import { loadRegistry, type Registry } from '../../../src/core/registry.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
 import { ALLOWED, STRICT_VALUE_PROPERTIES } from '../../../src/adapters/web/source/constrained.js';
 import { editorRoot } from '../../../src/adapters/web/source/editor-root.js';
-import { collectFeeds } from '../../../src/adapters/web/source/feeds.js';
+import { collectFeeds, collectScope } from '../../../src/adapters/web/source/feeds.js';
 import { kitStylelintConfig } from '../../../src/adapters/web/source/stylelint-config.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
@@ -45,13 +45,15 @@ describe('runStylelint on test/fixtures/web-css', () => {
   let registry: Registry;
   let generated: string[];
   let feeds: Set<string>;
+  let variables: Map<string, string[]>;
   let run: ToolRun;
+  const texts = () => files.map((f) => ({ path: f, text: readFileSync(path.join(root, f), 'utf8') }));
 
   beforeAll(async () => {
     registry = await loadRegistry(root);
     generated = (await loadConfig(root)).platforms.web!.generated;
-    feeds = await collectFeeds(files.map((f) => ({ path: f, text: readFileSync(path.join(root, f), 'utf8') })), p);
-    run = await runStylelint(p, files, { registry, tailwind: {}, feeds, generated });
+    ({ feeds, variables } = await collectScope(texts(), p));
+    run = await runStylelint(p, files, { registry, tailwind: {}, feeds, generated, variables });
   });
 
   it('reports exactly the expected findings table in the fixture README', () => {
@@ -79,19 +81,115 @@ describe('runStylelint on test/fixtures/web-css', () => {
     expect(run.files).toEqual(files);
   });
 
-  it('collects feeds across files: custom properties used in constrained properties', () => {
-    expect([...feeds].sort()).toEqual(['--fx-color-text-default', '--gap']);
+  it('collects feeds across files: custom properties and preprocessor variables used in constrained properties', async () => {
+    expect([...feeds].sort()).toEqual(['$edge', '$gap', '$ink', '$spacer', '--fx-color-text-default', '--gap', '@gap', '@ink', '@spacer']);
+    expect(await collectFeeds(texts(), p)).toEqual(feeds);
+  });
+
+  it('collects every preprocessor variable definition across files', () => {
+    expect(Object.fromEntries([...variables].sort(([a], [b]) => (a < b ? -1 : 1)))).toEqual({
+      $edge: ['var(--fx-color-text-default)', '#777'],
+      $gap: ['13px'],
+      $ink: ['var(--fx-color-text-default)'],
+      '@gap': ['13px'],
+      '@ink': ['var(--fx-color-text-default)'],
+    });
+  });
+
+  it('names a preprocessor variable defined nowhere in the repo', () => {
+    const message = (file: string, line: number) => run.findings.find((f) => f.file === file && f.line === line && f.rule === 'web/registry-only')?.message;
+    expect(message('src/vars.scss', 12)).toBe('preprocessor variable bootstrap.$spacer has no registry-clean definition in this repo; use the registry custom property');
+    expect(message('src/vars.less', 9)).toBe('preprocessor variable @spacer has no registry-clean definition in this repo; use the registry custom property');
   });
 
   it('needs the cross-file feeds to report a raw custom property used in another file', async () => {
-    const alone = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds: new Set(), generated });
+    const alone = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds: new Set(), generated, variables: new Map() });
     expect(alone.findings.filter((f) => f.rule === 'web/no-raw-custom-property')).toEqual([]);
   });
 
+  it("still sees a file's own variable definitions without the run's", async () => {
+    const alone = await runStylelint(p, ['src/vars.scss'], { registry, tailwind: {}, feeds, generated, variables: new Map() });
+    const lines = alone.findings.filter((f) => f.rule === 'web/registry-only').map((f) => f.line);
+    expect(lines).toEqual([8, 9, 11, 12]); // $gap and $edge are raw here; $ink (line 10) is clean
+  });
+
   it('exempts generated files from the izzy-ds rules, with config globs relative to the repo root', async () => {
-    const asGenerated = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds, generated: ['src/a.css'] });
+    const asGenerated = await runStylelint(p, ['src/a.css'], { registry, tailwind: {}, feeds, generated: ['src/a.css'], variables });
     expect(asGenerated.findings.filter((f) => !f.rule.startsWith('web/stylelint/'))).toEqual([]);
     expect(asGenerated.findings.some((f) => f.rule === 'web/stylelint/color-no-hex')).toBe(true);
+  });
+});
+
+// Test inputs written to a temp root; tools resolve from the kit, as they do for the fixture.
+// `variables: 'run'` passes the definitions collectScope finds across the files; by default the run passes none.
+async function runOn(sources: Record<string, string>, opts: { variables?: 'run' | 'none' } = {}): Promise<ToolRun> {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-stylelint-run-')));
+  try {
+    for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(dir, file), text);
+    const tmp: WebProject = { ...classifyProject({}, {}), root: dir, dir: root };
+    const list = Object.keys(sources).sort();
+    const inputs = list.map((f) => ({ path: f, text: sources[f]! }));
+    const scope = opts.variables === 'run' ? await collectScope(inputs, tmp) : { feeds: await collectFeeds(inputs, tmp), variables: new Map() };
+    return await runStylelint(tmp, list, { registry: await loadRegistry(root), tailwind: {}, feeds: scope.feeds, generated: [], variables: scope.variables });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe('preprocessor variables across the run', () => {
+  // Test inputs
+  const sources = { 'tokens.scss': '$gap: var(--fx-space-inline-md);\n', 'use.scss': '.a {\n  padding: $gap;\n}\n' };
+
+  it('accept a use whose every definition in the run is registry-clean', async () => {
+    expect((await runOn(sources, { variables: 'run' })).findings).toEqual([]);
+  });
+
+  it('report a use whose definition the run has not seen', async () => {
+    const run = await runOn(sources);
+    expect(run.findings.map((f) => [f.file, f.line, f.rule])).toEqual([['use.scss', 2, 'web/registry-only']]);
+  });
+});
+
+describe('<style> blocks postcss-html cannot parse', () => {
+  it('put the file in failed, naming the lang', async () => {
+    // Test inputs
+    const run = await runOn({
+      'a.vue': '<template><p>test input</p></template>\n<style lang="sass">\n.a\n  color: red\n</style>\n',
+      'b.svelte': '<p>test input</p>\n<style lang="stylus">\n.a\n  color red\n</style>\n',
+      'c.html': '<style lang="foo">.a { color: red; }</style>\n',
+      'd.html': '<style type="text/less">.a { margin-inline: 0; }</style>\n<style lang="scss">.b { margin-inline: 0; }</style>\n<style type="text/css">.c { margin-inline: 0; }</style>\n',
+    });
+    expect(run.failed).toEqual([
+      { file: 'a.vue', error: 'unsupported <style lang="sass">; izzy-ds can\'t check it' },
+      { file: 'b.svelte', error: 'unsupported <style lang="stylus">; izzy-ds can\'t check it' },
+      { file: 'c.html', error: 'unsupported <style lang="foo">; izzy-ds can\'t check it' },
+    ]);
+  });
+});
+
+describe('suppression markers stylelint never sees', () => {
+  it('do not annotate: a marker in a string, and one in an HTML comment', async () => {
+    // Test inputs
+    const run = await runOn({
+      's.css': '.a {\n  content: "/* stylelint-disable -- test input */";\n  color: #777;\n}\n',
+      't.vue': '<template>\n  <!-- stylelint-disable -- test input -->\n  <p>test input</p>\n</template>\n<style>\n.a { color: #777; }\n</style>\n',
+    });
+    const hex = run.findings.filter((f) => f.rule === 'web/stylelint/color-no-hex');
+    expect(hex.map((f) => [f.file, f.line])).toEqual([['s.css', 3], ['t.vue', 6]]);
+    for (const f of hex) expect(f.suppression).toBeUndefined();
+  });
+
+  it('annotate: a marker in a // comment, and one inside a declaration value', async () => {
+    // Test inputs
+    const run = await runOn({
+      'u.scss': '.a {\n  // stylelint-disable-next-line color-no-hex -- test input\n  color: #777;\n}\n',
+      'v.css': '.a { color: #777 /* stylelint-disable-line color-no-hex -- test input */; }\n',
+    });
+    const hex = run.findings.filter((f) => f.rule === 'web/stylelint/color-no-hex');
+    expect(hex.map((f) => [f.file, f.line, f.suppression])).toEqual([
+      ['u.scss', 3, { marker: 'stylelint-disable-next-line', reason: 'test input' }],
+      ['v.css', 1, { marker: 'stylelint-disable-line', reason: 'test input' }],
+    ]);
   });
 });
 
@@ -137,6 +235,7 @@ describe('kitStylelintConfig', () => {
     feeds: ['--gap'],
     generated: ['dist/**'],
     root: '/abs/repo',
+    variables: { $gap: ['13px'] },
   };
 
   it('loads the two plugins and sets the strict-value, unit, hex, layout and izzy-ds rules', () => {
@@ -155,7 +254,7 @@ describe('kitStylelintConfig', () => {
     expect(Object.values(units)).toContainEqual([...ALLOWED.size.units]);
     for (const r of ['property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) expect(rules[r]).toBe('flow-relative');
     for (const r of Object.values(RULES)) {
-      expect(rules[r]).toEqual([true, { registry, tailwind: input.tailwind, feeds: ['--gap'], generated: ['dist/**'], root: '/abs/repo' }]);
+      expect(rules[r]).toEqual([true, { registry, tailwind: input.tailwind, feeds: ['--gap'], generated: ['dist/**'], root: '/abs/repo', variables: { $gap: ['13px'] } }]);
     }
   });
 
@@ -198,14 +297,18 @@ describe('editorRoot', () => {
 
 describe('izzy-ds/stylelint/editor (built)', () => {
   const editor = path.join(packageRoot(), 'dist/web/stylelint-editor.js');
-  const load = (cwd: string) =>
-    JSON.parse(
-      execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(editor).href)}); console.log(JSON.stringify(m.default));`], {
-        cwd,
-        timeout: 60_000,
-        encoding: 'utf8',
-      }),
-    ) as { plugins: string[]; rules: Record<string, unknown> };
+  const importEditor = (cwd: string) =>
+    spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(editor).href)}); console.log(JSON.stringify(m.default));`], {
+      cwd,
+      timeout: 60_000,
+      encoding: 'utf8',
+    });
+  const load = (cwd: string, stderr = '') => {
+    const r = importEditor(cwd);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe(stderr);
+    return JSON.parse(r.stdout) as { plugins: string[]; rules: Record<string, unknown> };
+  };
 
   it('gives the kit config for the project the editor starts in, from the root or from below it', () => {
     const fromRoot = load(root);
@@ -232,13 +335,32 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     }
   });
 
-  it('loads in a directory with no .izzy-ds/config.json', () => {
+  it('loads in a directory with no .izzy-ds/config.json, and says so on one stderr line', () => {
     const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-none-')));
     try {
-      const config = load(dir);
+      const config = load(dir, `izzy-ds: no .izzy-ds/config.json at or above ${dir}; stylelint runs without the registry rules\n`);
       for (const r of ['color-no-hex', 'property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) {
         expect(Object.keys(config.rules)).toContain(r);
       }
+      for (const r of Object.values(RULES)) expect(Object.keys(config.rules)).not.toContain(r);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names themes.json when it is not valid JSON', () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-themes-')));
+    try {
+      // Test input: the fixture's config and registry, a broken themes.json, and the kit's packages.
+      mkdirSync(path.join(dir, '.izzy-ds'));
+      mkdirSync(path.join(dir, 'dist/css'), { recursive: true });
+      copyFileSync(path.join(root, '.izzy-ds/config.json'), path.join(dir, '.izzy-ds/config.json'));
+      copyFileSync(path.join(root, 'dist/registry.json'), path.join(dir, 'dist/registry.json'));
+      writeFileSync(path.join(dir, 'dist/css/themes.json'), '{ "tailwind": ');
+      symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+      const r = importEditor(dir);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('dist/css/themes.json: not valid JSON');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

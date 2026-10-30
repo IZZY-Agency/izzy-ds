@@ -10,10 +10,15 @@ Test inputs for `test/adapters/web/stylelint-run.test.ts` (Plan 4 Task 4). None 
 - `src/Page.astro` hides a style attribute behind `<!-- postcss-ignore -->`; `src/Item.svelte` hides one between
   `<!-- postcss-disable -->` and `<!-- postcss-enable -->`. Both are still linted and reported, with the marker.
 - `src/broken.css` has an unclosed block. It ends in `failed`, with no findings.
+- `src/vars.scss` and `src/vars.less` carry raw values through preprocessor variables: a raw definition, a use of it
+  (plain, `#{…}` and Less `~"@{…}"`), a variable with one clean and one raw definition, a clean one, and one that is
+  defined nowhere in the fixture (`bootstrap.$spacer`, `@spacer`).
 
 ## Expected findings
 
-Written with the fixture, before the runner (Plan 4 Task 4, Step 1), and not edited after. The test compares the
+Written with the fixture, before the runner (Plan 4 Task 4, Step 1), and not edited after, except for one
+controller-approved change in the review round: the `src/vars.scss` and `src/vars.less` rows, added before the fix
+they test. The test compares the
 whole multiset of rows (file, line, rule, symbol, snippet, marker, reason) with what `runStylelint` returns for every
 file under `src/`.
 
@@ -47,6 +52,19 @@ file under `src/`.
 | src/page.html | 6 | web/stylelint/declaration-property-unit-allowed-list | `.note` | `inline-size: 50vw` | | |
 | src/page.html | 6 | web/stylelint/unit-layout-mappings | `.note` | `inline-size: 50vw` | | |
 | src/page.html | 6 | web/registry-only | `.note` | `inline-size: 50vw` | | |
+| src/vars.scss | 3 | web/no-raw-preprocessor-variable | `(root)` | `$gap: 13px` | | |
+| src/vars.scss | 6 | web/stylelint/color-no-hex | `(root)` | `$edge: #777` | | |
+| src/vars.scss | 6 | web/no-raw-preprocessor-variable | `(root)` | `$edge: #777` | | |
+| src/vars.scss | 8 | web/registry-only | `.panel` | `padding: $gap` | | |
+| src/vars.scss | 9 | web/stylelint/scale-unlimited/declaration-strict-value | `.panel` | `padding-inline-start: #{$gap}` | | |
+| src/vars.scss | 9 | web/registry-only | `.panel` | `padding-inline-start: #{$gap}` | | |
+| src/vars.scss | 11 | web/registry-only | `.panel` | `border-color: $edge` | | |
+| src/vars.scss | 12 | web/registry-only | `.panel` | `margin: bootstrap.$spacer` | | |
+| src/vars.less | 3 | web/no-raw-preprocessor-variable | `(root)` | `@gap: 13px` | | |
+| src/vars.less | 6 | web/registry-only | `.card` | `padding: @gap` | | |
+| src/vars.less | 7 | web/stylelint/scale-unlimited/declaration-strict-value | `.card` | `padding-inline-start: ~"@{gap}"` | | |
+| src/vars.less | 7 | web/registry-only | `.card` | `padding-inline-start: ~"@{gap}"` | | |
+| src/vars.less | 9 | web/registry-only | `.card` | `margin: @spacer` | | |
 
 ## Expected failures
 

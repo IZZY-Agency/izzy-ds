@@ -1,7 +1,7 @@
 import postcssHtml from 'postcss-html';
 import { describe, expect, it } from 'vitest';
 import type { Finding } from '../../../src/core/types.js';
-import { annotate, findSuppressions, neutralisePostcssMarkers, type Suppression } from '../../../src/adapters/web/source/suppressions.js';
+import { annotate, findSuppressions, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from '../../../src/adapters/web/source/suppressions.js';
 
 // Every text below is a test input.
 const lines = (...ls: string[]) => ls.join('\n');
@@ -101,6 +101,17 @@ describe('findSuppressions', () => {
     for (const value of ['off', '"off"', "'off'", '0', '["off"]', '[0, { "max": 1 }]']) {
       expect(findSuppressions(lines(`/*eslint eqeqeq: ${value}*/`, 'x;')), value).toEqual([{ marker: 'eslint-config-comment', rules: ['eqeqeq'], from: 1, to: 2 }]);
     }
+  });
+
+  it('reads a config comment only from a block comment: never an HTML comment', () => {
+    expect(findSuppressions(lines('<template><p>test input</p></template>', '<!-- eslint eqeqeq: off -->', 'x;'))).toEqual([]);
+  });
+
+  it('reads a config comment from the parsed comments a runner passes, block comments only', () => {
+    const at = (body: string, block: boolean): MarkerComment => ({ body, offset: 0, startLine: 1, endLine: 1, reads: 'tools', ...(block ? { block: true as const } : {}) });
+    expect(suppressionsOf([at('eslint eqeqeq: off', true)], 3)).toEqual([{ marker: 'eslint-config-comment', rules: ['eqeqeq'], from: 1, to: 3 }]);
+    expect(suppressionsOf([at('eslint eqeqeq: off', false)], 3)).toEqual([]); // a `//` comment
+    expect(suppressionsOf([{ ...at('eslint eqeqeq: off', true), reads: 'postcss' }], 3)).toEqual([]); // an HTML comment
   });
 
   it('ignores config comments that only turn rules on, line comments, and eslint-env', () => {

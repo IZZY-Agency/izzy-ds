@@ -1,13 +1,21 @@
-// The three izzy-ds stylelint rules (Plan 4 Task 3). Built to dist/web/stylelint-plugin.js, because stylelint loads
-// plugins with native import(); see pluginPath().
+// The four izzy-ds stylelint rules (Plan 4 Task 3; the preprocessor-variable rule from the Task 4 review). Built to
+// dist/web/stylelint-plugin.js, because stylelint loads plugins with native import(); see pluginPath().
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { Declaration, Root } from 'postcss';
+import type { ChildNode, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import { groupsOf } from './constrained.js';
 import { RULES } from './stylelint-rules.js';
-import { checkCustomProperty, checkUse, type ValueScope, type Violation } from './value-check.js';
+import {
+  checkCustomProperty,
+  checkPreprocessorVariable,
+  checkUse,
+  definitionOf,
+  variableRefs,
+  type ValueScope,
+  type Violation,
+} from './value-check.js';
 
 export { pluginPath, RULES } from './stylelint-rules.js';
 
@@ -17,7 +25,8 @@ export interface PluginOptions {
   registry?: Registry;
   registryPath?: string; // editor use: read with readFileSync, relative to process.cwd()
   tailwind?: Record<string, string>; // Tailwind theme variable -> registry token name
-  feeds?: string[];
+  feeds?: string[]; // custom properties and preprocessor variables (`$x`, `@x`) used in constrained properties in the run
+  variables?: Record<string, string[]>; // preprocessor variable definitions seen across the run: bare name -> values
   generated?: string[]; // globs, relative to `root`: generated files are exempt
   root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
 }
@@ -32,6 +41,7 @@ const POSSIBLE_OPTIONS = {
   feeds: [isString],
   generated: [isString],
   root: [isString],
+  variables: [isObject],
 };
 
 const fileRegistries = new Map<string, { mtimeMs: number; registry: Registry }>();
@@ -67,8 +77,6 @@ function isGenerated(root: Root, generated: string[] | undefined, base: string |
   return generated.some((g) => path.posix.matchesGlob(rel, g));
 }
 
-const VAR_REF = /var\(\s*(--[^,)\s]+)/g;
-
 // Every declaration of each custom property: a use is accepted when any one of them is.
 function fileLocals(root: Root): Map<string, string[]> {
   const locals = new Map<string, string[]>();
@@ -80,17 +88,31 @@ function fileLocals(root: Root): Map<string, string[]> {
   return locals;
 }
 
-// Custom properties this file uses in constrained properties.
+// Custom properties and preprocessor variables this file uses in constrained properties.
 function fileFeeds(root: Root): Set<string> {
   const feeds = new Set<string>();
   root.walkDecls((d) => {
     if (groupsOf(d.prop).length === 0) return;
-    for (const m of d.value.matchAll(VAR_REF)) feeds.add(m[1]!);
+    const refs = variableRefs(d.value);
+    for (const name of [...refs.custom, ...refs.preprocessor]) feeds.add(name);
   });
   return feeds;
 }
 
-type Check = (decl: Declaration, scope: ValueScope) => Violation[];
+// The run's preprocessor variable definitions, with this file's own added (the editor passes none of the run's).
+function fileVariables(root: Root, run: Record<string, string[]> | undefined): Map<string, string[]> {
+  const variables = new Map(Object.entries(run ?? {}).map(([name, values]) => [name, [...values]]));
+  root.walk((node) => {
+    const def = definitionOf(node);
+    if (def === null) return;
+    const list = variables.get(def.name);
+    if (list === undefined) variables.set(def.name, [def.value]);
+    else if (!list.includes(def.value)) list.push(def.value);
+  });
+  return variables;
+}
+
+type Check = (node: ChildNode, scope: ValueScope) => Violation[];
 
 function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
   const messages = ruleMessages(ruleName, { rejected: (m: string) => m });
@@ -120,11 +142,14 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
       }
       const feeds = new Set(options.feeds ?? []);
       if (extraFeeds) for (const f of fileFeeds(root)) feeds.add(f);
-      const scope: ValueScope = { index: indexOf(registry, options.tailwind), locals: fileLocals(root), feeds };
-      root.walkDecls((decl) => {
-        for (const v of check(decl, scope)) {
-          report({ result, ruleName, message: messages.rejected(v.message), node: decl });
-        }
+      const scope: ValueScope = {
+        index: indexOf(registry, options.tailwind),
+        locals: fileLocals(root),
+        feeds,
+        variables: fileVariables(root, options.variables),
+      };
+      root.walk((node) => {
+        for (const v of check(node, scope)) report({ result, ruleName, message: messages.rejected(v.message), node });
       });
     };
   };
@@ -134,26 +159,37 @@ function defineRule(ruleName: string, check: Check, extraFeeds: boolean) {
   return createPlugin(ruleName, rule);
 }
 
+const customProperty = (n: ChildNode) => (n.type === 'decl' && n.prop.startsWith('--') ? n : null);
+
 const registryOnly = defineRule(
   RULES.use,
-  (d, scope) => (d.prop.startsWith('--') ? [] : checkUse(d.prop, d.value, scope)),
+  (n, scope) => (n.type === 'decl' && !n.prop.startsWith('--') ? checkUse(n.prop, n.value, scope) : []),
   false,
 );
 const noRawCustomProperty = defineRule(
   RULES.declaration,
-  (d, scope) => {
-    if (!d.prop.startsWith('--')) return [];
-    return checkCustomProperty(d.prop, d.value, scope).filter((v) => v.kind === 'raw-custom-property');
+  (n, scope) => {
+    const d = customProperty(n);
+    return d === null ? [] : checkCustomProperty(d.prop, d.value, scope).filter((v) => v.kind === 'raw-custom-property');
   },
   true,
 );
 const noTokenRedeclare = defineRule(
   RULES.redeclare,
-  (d, scope) => {
-    if (!d.prop.startsWith('--')) return [];
-    return checkCustomProperty(d.prop, d.value, scope).filter((v) => v.kind === 'token-redeclared');
+  (n, scope) => {
+    const d = customProperty(n);
+    return d === null ? [] : checkCustomProperty(d.prop, d.value, scope).filter((v) => v.kind === 'token-redeclared');
   },
   false,
 );
+// SCSS `$x: …` and Less `@x: …` definitions, judged as custom properties are.
+const noRawPreprocessorVariable = defineRule(
+  RULES.variable,
+  (n, scope) => {
+    const def = definitionOf(n as Parameters<typeof definitionOf>[0]);
+    return def === null ? [] : checkPreprocessorVariable(def.name, def.value, scope);
+  },
+  true,
+);
 
-export default [registryOnly, noRawCustomProperty, noTokenRedeclare];
+export default [registryOnly, noRawCustomProperty, noTokenRedeclare, noRawPreprocessorVariable];

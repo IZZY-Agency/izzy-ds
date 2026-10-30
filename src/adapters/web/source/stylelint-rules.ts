@@ -7,6 +7,7 @@ export const RULES = {
   use: 'izzy-ds/registry-only',
   declaration: 'izzy-ds/no-raw-custom-property',
   redeclare: 'izzy-ds/no-token-redeclare',
+  variable: 'izzy-ds/no-raw-preprocessor-variable',
 } as const;
 
 /** The built plugin file stylelint loads with import() (it can't load src/*.ts). */
