@@ -3,22 +3,28 @@
 // of every cache key and digest, so matrices never mix.
 //
 // Per platform:
-// - targets: every component on it at `nightly` or with `scope.all`; otherwise the graph's affected components plus
-//   the scope's components that list it;
-// - the cache (resolved platforms only, read never on `nightly`): a component's entry is keyed by its name and holds
-//   its component units, digested over every input reachable from it; '@platform' holds the platform-wide units
-//   (routes), digested over every input of the platform. A hit is a real result of identical inputs, tier, tool
-//   versions and compat.json, so it's reported exactly as a fresh unit would be;
-// - the adapter renders the rest: `{ all: true }` when nothing is reused, else the components left and the files that
-//   start the platform-wide work (none when '@platform' hit; every source file when the change reaches every
-//   component: `scope.all`, or a scope file that is a global input of the platform; otherwise the scope files matching
-//   the platform's globs, plus the source files whose import closure holds a scope file);
+// - targets: every component on it at `nightly`, with `scope.all`, or on an unresolved platform (no import closures,
+//   so nothing can narrow its work); otherwise the graph's affected components plus the scope's components that list
+//   it;
+// - the cache (resolved platforms only, read never on `nightly`, and only as far as cacheUse trusts it): a component's
+//   entry is keyed by its name and holds its component units, digested over every input reachable from it;
+//   '@platform' holds the platform-wide units (routes), digested over every input of the platform, every gallery file
+//   included. A hit is a real result of identical inputs, tier, tool versions and compat.json, so it's reported
+//   exactly as a fresh unit would be;
+// - the adapter renders the rest: `{ all: true }` at nightly, on an unresolved platform, or when nothing is reused;
+//   else the components left, with no files when '@platform' hit. Without that hit the platform-wide work is owed
+//   (its last result may hold a failing route or screen no entry kept), so the call names the files that start it:
+//   every source file when the change reaches every component (`scope.all`, or a scope file that is a global input
+//   of the platform); otherwise the scope files matching the platform's globs, plus the source and spec-less gallery
+//   files whose import closure holds a scope file; every source file when that leaves none; and `{ all: true }` when
+//   the platform has no source file;
 // - the '@platform' contract with the adapters (Plans 4-6): a call with `all` or non-empty `files` renders every route
 //   (all platform-wide work), so its non-component units are the whole platform-wide result, and that is what
 //   '@platform' stores; a call with empty `files` renders none;
-// - no unit at all (nothing to render and nothing reused, or a files-only call where the adapter found no route to
-//   render): the platform passes as `<p>:rendered:unaffected`, so a narrowed run that doesn't reach it never reads as
-//   missing coverage. Components requested and none returned stays `<p>:rendered:none`.
+// - no unit at all (an '@platform' hit with no platform-wide unit and every target served, or a files-only call where
+//   the adapter found nothing platform-wide to render): the platform passes as `<p>:rendered:unaffected`, so a
+//   narrowed run that doesn't reach it never reads as missing coverage. Components requested and none returned stays
+//   `<p>:rendered:none`.
 // Only pass and fail are ever stored: a component with any other unit, or with no unit, renders again next run. A
 // platform-wide gap (a non-component unit that is neither, e.g. a Storybook a11y run that didn't start) stores nothing
 // for the platform in that run: served from the cache, the components would pass while the gap disappeared. An
@@ -91,15 +97,18 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   const { root, tier, scope, graph } = input;
   const p = pa.platform;
   const nightly = tier === 'nightly';
+  // Resolved: its import closures are known. Without them nothing can narrow the platform's work (spec §7.1: run
+  // everything when dependencies can't be resolved), so an unresolved platform renders everything in every scope.
+  const resolved = graph.platforms.includes(p) && !graph.unresolved.includes(p);
   const onP = Object.values(graph.components).filter((c) => c.platforms.includes(p)).map((c) => c.name);
-  const targets = nightly || scope.all ? sortedUnique(onP) : sortedUnique([...changed, ...scope.components.filter((n) => onP.includes(n))]);
+  const targets =
+    nightly || scope.all || !resolved ? sortedUnique(onP) : sortedUnique([...changed, ...scope.components.filter((n) => onP.includes(n))]);
 
   // Digests, when the cache is in play: a resolved platform (a known closure) with digest extras, unless nothing
   // would read or write (nightly never reads; readOnly never writes; cacheUse may allow neither). A digest that
   // rejects (a path refused because it leads outside the repo, or a read failure) leaves no input the cache could
   // trust: the platform's error.
   const extras = input.extras[p];
-  const resolved = graph.platforms.includes(p) && !graph.unresolved.includes(p);
   const reads = (input.cache?.read ?? true) && !nightly;
   const writes = (input.cache?.write ?? true) && !input.readOnly;
   let digests: { components: Map<string, string>; platform: string } | null = null;
@@ -129,19 +138,27 @@ async function renderPlatform(input: RenderedStageInput, pa: PreparedAdapter, ch
   }
   const toRun = targets.filter((n) => !hits.has(n));
 
-  // The adapter scope.
+  // The adapter scope. Without an '@platform' hit the platform-wide work is owed, whatever the change: the last
+  // result for it may hold a failing route or screen that no entry kept. So the call always starts it, with the files
+  // the change reaches or else every source file, or `{ all: true }` when the platform has none. Only an '@platform'
+  // hit with every target served leaves nothing to call.
   let call: CheckScope | null;
-  if (nightly || (scope.all && hits.size === 0 && platformHit === null)) call = { all: true };
+  if (nightly || !resolved || (scope.all && hits.size === 0 && platformHit === null)) call = { all: true };
+  else if (platformHit !== null) call = toRun.length === 0 ? null : { all: false, files: [], components: toRun };
   else {
+    const sources = graph.sourceFiles[p] ?? [];
     let files: string[];
-    if (platformHit !== null) files = [];
-    else if (scope.all || globalChange) files = graph.sourceFiles[p] ?? [];
+    if (scope.all || globalChange) files = sources;
     else {
+      // the source files and spec-less gallery files whose import closure holds a scope file
       const changedFiles = new Set(scope.files);
-      const importers = Object.entries(graph.sourceClosures[p] ?? {}).filter(([, deps]) => deps.some((d) => changedFiles.has(d)));
+      const importers = [...Object.entries(graph.sourceClosures[p] ?? {}), ...Object.entries(graph.speclessGalleries[p] ?? {})].filter(
+        ([, deps]) => deps.some((d) => changedFiles.has(d)),
+      );
       files = sortedUnique([...scope.files.filter((f) => matchesAny(f, platformGlobs(graph, p))), ...importers.map(([f]) => f)]);
     }
-    call = toRun.length === 0 && files.length === 0 ? null : { all: false, files, components: toRun };
+    if (files.length === 0) files = sources;
+    call = files.length === 0 ? { all: true } : { all: false, files, components: toRun };
   }
 
   let fresh: CheckUnitResult[] = [];

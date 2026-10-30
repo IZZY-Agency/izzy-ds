@@ -219,22 +219,22 @@ describe('runRenderedStage through runCheck: targets and the adapter scope', () 
     const web = webStub();
     const ios = stubAdapter('ios', { dependencies: null, run: gallery('ios') });
     const r = await go(root, { scope: { all: false, files: [], components: ['Button', 'Nope'] } }, { deps: { adapters: [web, ios] } });
-    expect(renderedCalls(web)).toEqual([{ all: false, files: [], components: ['Button'] }]);
-    expect(renderedCalls(ios)).toEqual([]); // Button doesn't list ios: nothing to render, no call
-    expect(units(r).filter((u) => u.startsWith('ios:'))).toEqual(['ios:rendered:unaffected']);
+    // no @platform hit: the platform-wide work comes too, with every source file (PR #10 C2)
+    expect(renderedCalls(web)).toEqual([{ all: false, files: WEB_SOURCES, components: ['Button'] }]);
+    // ios is unresolved (dependencies() null): nothing narrows it, so it renders everything (PR #10 C4)
+    expect(renderedCalls(ios)).toEqual([{ all: true }]);
+    expect(units(r).filter((u) => u.startsWith('ios:'))).toEqual(expectedUnits('ios', ALL_IOS));
   });
 
-  it("nothing affected (no target, no file, no hit) → the adapter isn't called; pass 'web:rendered:unaffected'; exit 0 at strict", async () => {
+  it('no target, no file and no @platform hit → the platform-wide work still runs with every source file, never unaffected', async () => {
     const root = await repo({ 'README.md': '# Readme\n' });
     const web = webStub();
     const r = await go(root, { scope: { all: false, files: ['README.md'], components: [] } }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toEqual([]);
-    expect(r.results).toEqual([
-      { unit: 'web:rendered:unaffected', scope: 'web', stage: 'rendered', outcome: 'pass', findings: [], detail: 'no component or route is affected by this change' },
-    ]);
+    expect(renderedCalls(web)).toEqual([{ all: false, files: WEB_SOURCES, components: [] }]);
+    expect(units(r)).toEqual([ROUTE]);
     expect(r.coverage.affected).toEqual({ web: [] });
     expect(r.evaluation.exitCode).toBe(0);
-    expect(await cacheKeys(root)).toEqual([]);
+    expect(await cacheKeys(root)).toEqual([['rendered', 'web', '@platform', 'pr']]);
   });
 
   it('nothing affected but @platform served from the cache → the cached units stand, no unaffected unit', async () => {
@@ -246,14 +246,14 @@ describe('runRenderedStage through runCheck: targets and the adapter scope', () 
     expect(units(r)).toEqual([ROUTE]);
   });
 
-  it('every target served from the cache, @platform missed and no file → the cached units stand, no unaffected unit', async () => {
+  it('every target served from the cache, @platform missed and no file → the cached units stand, and the platform-wide work runs', async () => {
     const root = await repo();
     const web = webStub();
     await go(root, {}, { deps: { adapters: [web] } });
     await writeRepoFile(root, 'src/app/page.tsx', 'export default function Home() { return 1; }\n'); // reaches @platform only
     const r = await go(root, { scope: { all: false, files: [], components: ['Card'] } }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toEqual([{ all: true }]);
-    expect(units(r)).toEqual(expectedUnits('web', ['Card'], false));
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: [] }]);
+    expect(units(r)).toEqual(expectedUnits('web', ['Card']));
     expect(r.coverage.platforms.web!.cached).toEqual(['Card']);
   });
 
@@ -492,7 +492,7 @@ describe('runRenderedStage through runCheck: the cache', () => {
     await go(root, {}, { deps: { adapters } });
     const second = await go(root, {}, { deps: { adapters } });
     await go(root, { scope: { all: false, files: ['ios/Components/Card.swift'], components: [] } }, { deps: { adapters } });
-    expect(renderedCalls(ios)).toEqual([{ all: true }, { all: true }, { all: false, files: ['ios/Components/Card.swift'], components: ALL_IOS }]);
+    expect(renderedCalls(ios)).toEqual([{ all: true }, { all: true }, { all: true }]);
     expect(renderedCalls(web)).toEqual([{ all: true }]); // web is resolved: served from the cache, and Card.swift isn't a web file
     expect(units(second).filter((u) => u.startsWith('ios:'))).toEqual(expectedUnits('ios', ALL_IOS));
     expect(second.coverage.platforms.ios!.cached).toEqual([]);
@@ -706,8 +706,10 @@ describe('runRenderedStage through runCheck: platform-wide gaps and inputs', () 
     await go(root, { scope }, { deps: { adapters: [web] } });
     expect(await cacheKeys(root)).toEqual([]);
     const second = await go(root, { scope }, { deps: { adapters: [web] } });
-    expect(renderedCalls(web)).toEqual([{ all: false, files: [], components: ['Card'] }, { all: false, files: [], components: ['Card'] }]);
-    expect(units(second)).toEqual([...expectedUnits('web', ['Card'], false), a11yGap.unit].sort());
+    // no @platform entry is ever stored, so every run owes the platform-wide work too
+    const call = { all: false, files: WEB_SOURCES, components: ['Card'] };
+    expect(renderedCalls(web)).toEqual([call, call]);
+    expect(units(second)).toEqual([...expectedUnits('web', ['Card']), a11yGap.unit].sort());
     expect(second.evaluation.exitCode).toBe(1);
   });
 
@@ -927,6 +929,97 @@ describe('stateCoverage through runCheck', () => {
     expect(second.results).toEqual(first.results);
   });
 });
+// PR #10 C2–C4: platform-wide work (routes, spec-less gallery entries) is owed unless '@platform' is a hit, every
+// gallery file is an input of '@platform', and a platform without import closures renders everything.
+describe('runRenderedStage through runCheck: the platform-wide work owed', () => {
+  const STORIES = 'stories/<component>.stories.tsx';
+  const SCREEN_FILE = 'stories/Screen.stories.tsx';
+  const screenUnit = pass(renderedUnitId('web', 'Screen', 'default', LIGHT), 'web', { outcome: 'fail' }); // no spec: a screen
+  // the gallery stub, plus the screen on every call with `all` or files while `screen.on`
+  const withScreen = (screen: { on: boolean }): StubInit['run'] => (stage, scope) => [
+    ...(gallery('web')!(stage, scope) as CheckUnitResult[]),
+    ...(stage === 'rendered' && screen.on && (scope.all || scope.files.length > 0) ? [screenUnit] : []),
+  ];
+
+  it('C2: no source files, components cached and @platform withheld by a failing screen → an identical rerun still renders it; both exit 1', async () => {
+    const root = await repo({
+      '.izzy-ds/config.json': configText({ web: { ...WEB, source: [], galleries: [STORIES] } }),
+      'stories/Button.stories.tsx': 'export default {};\n',
+      [SCREEN_FILE]: 'export default {};\n',
+    });
+    const web = webStub({ run: withScreen({ on: true }) });
+    const first = await go(root, {}, { deps: { adapters: [web] } });
+    const second = await go(root, {}, { deps: { adapters: [web] } });
+    expect(first.evaluation.exitCode).toBe(1);
+    expect(second.evaluation.exitCode).toBe(1);
+    expect(byUnit(second, screenUnit.unit)?.outcome).toBe('fail');
+    // no source file to name: the platform-wide work is { all: true }
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: true }]);
+  });
+
+  it('C3: a new spec-less gallery file joins the platform digest: behind every component hit, the screen is rendered', async () => {
+    const root = await repo({ '.izzy-ds/config.json': configText({ web: { ...WEB, galleries: [STORIES] } }) });
+    const screen = { on: false };
+    const web = webStub({ run: withScreen(screen) });
+    await go(root, {}, { deps: { adapters: [web] } }); // everything cached, @platform included
+    await writeRepoFile(root, SCREEN_FILE, 'export default {};\n');
+    screen.on = true;
+    const r = await go(root, {}, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)).toEqual([{ all: true }, { all: false, files: WEB_SOURCES, components: [] }]);
+    expect(byUnit(r, screenUnit.unit)?.outcome).toBe('fail');
+    expect(r.evaluation.exitCode).toBe(1);
+  });
+
+  it('C3: a narrowed run adding a spec-less gallery file → the call includes the file', async () => {
+    const root = await repo({ '.izzy-ds/config.json': configText({ web: { ...WEB, galleries: [STORIES] } }) });
+    const screen = { on: false };
+    const web = webStub({ run: withScreen(screen) });
+    await go(root, {}, { deps: { adapters: [web] } });
+    await writeRepoFile(root, SCREEN_FILE, 'export default {};\n');
+    screen.on = true;
+    const r = await go(root, { scope: { all: false, files: [SCREEN_FILE], components: [] } }, { deps: { adapters: [web] } });
+    expect(renderedCalls(web)[1]).toEqual({ all: false, files: [SCREEN_FILE], components: [] });
+    expect(byUnit(r, screenUnit.unit)?.outcome).toBe('fail');
+  });
+
+  it("C3: a file in a spec-less gallery file's import closure changing → @platform misses; a narrowed run names the gallery file", async () => {
+    const files = {
+      '.izzy-ds/config.json': configText({ web: { ...WEB, galleries: [STORIES] } }),
+      [SCREEN_FILE]: 'import data from "../src/data/screen.json";\n',
+      'src/data/screen.json': '{"title":"Empty"}\n',
+    };
+    const dependencies = { ...WEB_DEPS, [SCREEN_FILE]: ['src/data/screen.json'] };
+    for (const narrowed of [false, true]) {
+      const root = await repo(files);
+      const screen = { on: false }; // the story renders nothing yet, so @platform is stored
+      const web = webStub({ dependencies, run: withScreen(screen) });
+      await go(root, {}, { deps: { adapters: [web] } });
+      expect((await cacheKeys(root)).map((k) => k[2])).toContain('@platform');
+      await writeRepoFile(root, 'src/data/screen.json', '{"title":"Full"}\n');
+      screen.on = true;
+      const scope: CheckScope = narrowed ? { all: false, files: ['src/data/screen.json'], components: [] } : { all: true };
+      const r = await go(root, { scope }, { deps: { adapters: [web] } });
+      expect(renderedCalls(web)[1], String(narrowed)).toEqual({ all: false, files: narrowed ? [SCREEN_FILE] : WEB_SOURCES, components: [] });
+      expect(byUnit(r, screenUnit.unit)?.outcome).toBe('fail');
+    }
+  });
+
+  it('C4: web with dependencies() null → { all: true } for a narrowed run that reaches nothing, or names one component; never unaffected', async () => {
+    for (const scope of [
+      { all: false, files: ['README.md'], components: [] },
+      { all: false, files: [], components: ['Card'] },
+    ] satisfies CheckScope[]) {
+      const root = await repo({ 'README.md': '# Readme\n' });
+      const web = webStub({ dependencies: null });
+      const r = await go(root, { scope }, { deps: { adapters: [web] } });
+      expect(renderedCalls(web), JSON.stringify(scope)).toEqual([{ all: true }]);
+      expect(units(r)).not.toContain('web:rendered:unaffected');
+      expect(units(r)).toEqual(expectedUnits('web', ALL_WEB));
+      expect(r.coverage.affected).toEqual({ web: ALL_WEB });
+    }
+  });
+});
+
 // PR #10 C1: a cache a repository controls could forge passing results, so only an untracked, local or trusted cache
 // is read.
 describe('runRenderedStage through runCheck: when the cache is trusted', () => {

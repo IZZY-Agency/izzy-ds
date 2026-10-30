@@ -14,7 +14,8 @@
 // - per component and platform it lists that's built here: its spec, its implementation file with its import closure,
 //   and its gallery files with their import closure. Then its built-from children, transitively.
 // - per platform: its source files and their import closure (`sourceClosures`), which the platform-wide work (routes)
-//   renders, so `platformDigest` covers them (a page's data file is an input of its route).
+//   renders, so `platformDigest` covers them (a page's data file is an input of its route); and every gallery file no
+//   spec on it owns (a screen) with its import closure (`speclessGalleries`), platform-wide work too.
 // Dot segments: Plan 0's matcher never lets `*` or `**` match one a glob doesn't name, so `tokens/**` leaves out
 // `tokens/.x`, and a consumer's `.izzy-ds/home/**` leaves out the impeccable sidecar. Walk and classifier share the
 // globs, so they agree.
@@ -54,6 +55,9 @@ export interface DependencyGraph {
   // each source file's import closure, on resolved platforms (a file with no imports has no entry): the platform-wide
   // work's inputs beyond the source globs, and the source files a narrowed run's changed file reaches
   sourceClosures: Partial<Record<Platform, Record<string, string[]>>>;
+  // each gallery file the gallery globs find that no spec listing the platform owns (a screen), with its import closure
+  // ([] when it has none, or on an unresolved platform): platform-wide work, so `platformDigest` covers it
+  speclessGalleries: Partial<Record<Platform, Record<string, string[]>>>;
   unresolved: Platform[]; // dependencies() null, threw or unusable, no ready adapter, or adapter off-host
   components: Record<string, GraphComponent>;
   errors: CheckUnitResult[];
@@ -230,11 +234,14 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const shared = found.filter((f) => matchesAny(f, sharedGlobs));
     const candidates = found.filter((f) => matchesAny(f, componentGlobs));
     const galleriesOf = new Map(on.map((s) => [s.name, candidates.filter((f) => matchesAny(f, galleryGlobs(pc.galleries, s.name)))]));
+    const owned = new Set([...galleriesOf.values()].flat());
+    const specless = candidates.filter((f) => !owned.has(f));
     const configs = listed.filter((f) => matchesAny(path.posix.basename(f), WEB_CONFIGS_WITH_IMPORTS));
-    // the source files too: their closure (a page's data file) is an input of the platform-wide work
-    const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...[...galleriesOf.values()].flat(), ...shared, ...configs, ...source]);
+    // the source files and spec-less gallery files too: their closure (a page's data file) is an input of the
+    // platform-wide work
+    const requested = sortedUnique([...on.flatMap((s) => implOf(s, p) ?? []), ...candidates, ...shared, ...configs, ...source]);
     // the shared gallery files and the build configs render every component on p: their closure is global
-    return { p, source, shared, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
+    return { p, source, shared, specless, galleriesOf, platformWide: [...shared, ...configs], closure: await closureOf(p, requested) };
   };
 
   const [walked, listed, platformData] = await Promise.all([
@@ -245,6 +252,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
 
   const sourceFiles: Partial<Record<Platform, string[]>> = {};
   const sourceClosures: Partial<Record<Platform, Record<string, string[]>>> = {};
+  const speclessGalleries: Partial<Record<Platform, Record<string, string[]>>> = {};
   const unresolved: Platform[] = [];
   const errors: CheckUnitResult[] = [];
   const closures = new Map<Platform, Record<string, string[]>>();
@@ -258,10 +266,12 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   for (const file of sortedUnique([...rules.fixed, ...walked.flat(), ...listed, ...platformData.flatMap((x) => x.shared)])) {
     touchGlobal(file, rules.touch(file));
   }
-  for (const { p, source, platformWide, galleriesOf, closure } of platformData) {
+  for (const { p, source, specless, platformWide, galleriesOf, closure } of platformData) {
     sourceFiles[p] = source;
     galleryFiles.set(p, galleriesOf);
     if (closure.error) errors.push(closure.error);
+    // fromEntries defines own properties, so a path such as `__proto__` is a key like any other
+    speclessGalleries[p] = Object.fromEntries(specless.map((f) => [f, sortedUnique((closure.deps && own(closure.deps, f)) ?? [])]));
     if (closure.deps === null) {
       unresolved.push(p);
       continue;
@@ -269,7 +279,6 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
     const deps = closure.deps;
     closures.set(p, deps);
     for (const f of platformWide) for (const dep of own(deps, f) ?? []) touchGlobal(dep, [p]);
-    // fromEntries defines own properties, so a path such as `__proto__` is a key like any other
     sourceClosures[p] = Object.fromEntries(source.flatMap((f) => (own(deps, f)?.length ? [[f, sortedUnique(own(deps, f)!)]] : [])));
   }
   const globals: GlobalInput[] = [];
@@ -300,7 +309,7 @@ async function buildGraph({ root, config, specs, prepared }: { root: string; con
   }
   for (const c of Object.values(components)) c.usedBy = sortedUnique(c.usedBy);
 
-  return { config, platforms, globals, sourceFiles, sourceClosures, unresolved, components, errors };
+  return { config, platforms, globals, sourceFiles, sourceClosures, speclessGalleries, unresolved, components, errors };
 }
 
 const componentsOn = (g: DependencyGraph, p: Platform): string[] =>
@@ -433,12 +442,17 @@ export async function componentDigest(g: DependencyGraph, d: Digester, platform:
 }
 
 /**
- * The digest of every global touching `platform`, its source files and their import closure, and every component's
- * inputs on it. Rejects as componentDigest does.
+ * The digest of every global touching `platform`, its source files and their import closure, its spec-less gallery
+ * files and their import closure, and every component's inputs on it: every gallery file, with or without a spec.
+ * Rejects as componentDigest does.
  */
 export async function platformDigest(g: DependencyGraph, d: Digester, platform: Platform, x: DigestExtras): Promise<string> {
   assertDigestible(g, platform);
-  const files = [...globalsOn(g, platform), ...(g.sourceFiles[platform] ?? []), ...Object.values(g.sourceClosures[platform] ?? {}).flat()];
+  const screens = Object.entries(g.speclessGalleries[platform] ?? {});
+  const files = [
+    ...globalsOn(g, platform), ...(g.sourceFiles[platform] ?? []), ...Object.values(g.sourceClosures[platform] ?? {}).flat(),
+    ...screens.flatMap(([f, deps]) => [f, ...deps]),
+  ];
   for (const c of Object.values(g.components)) files.push(...filesOf(c.inputs[platform]));
   return digestOver(sortedUnique(files), d, x);
 }
