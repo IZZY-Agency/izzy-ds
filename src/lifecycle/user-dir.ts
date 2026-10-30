@@ -1,8 +1,11 @@
 // The per-user izzy-ds directory, outside every repo (spec §9.6). Task 17's trust file, Task 3's per-user record of
 // pending apply transactions and Task 2's plan record sit side by side in it, so repo content alone can never vouch for
-// any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST for ensureUserStateDir's mkdir and chmod.
-import { chmod, mkdir, stat } from 'node:fs/promises';
+// any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir -p of the state folder's parent,
+// mkdir and chmod 0700 of the state folder, and mkdir / rmdir of a lock folder inside it (withUserStateLock).
+import { createHash } from 'node:crypto';
+import { chmod, lstat, mkdir, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { PlanError } from './plan/types.js';
 
 /**
@@ -43,6 +46,8 @@ export async function ensureUserStateDir(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
+  // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
+  if ((await lstat(dir)).isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
   if (platform === 'win32') return dir; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
   const st = await stat(dir);
   if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
@@ -63,10 +68,79 @@ export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Pla
 }
 
 /**
- * The per-user record of the plans izzy-ds made on this machine (Task 2, round 8), beside `pending.json`: keyed by the
- * repo's real path, it holds the digests of the plans this user's planning runs wrote. `applyPlan` applies only those.
+ * The per-user record of the plans izzy-ds made for the repo at `realRoot` on this machine (Task 2, rounds 8 and 9):
+ * `<userStateDir>/plans-<sha256 hex of realRoot>.json`, one file per repo so planning runs in different repos never
+ * share a record. It holds the digests of the plans this user's planning runs wrote; `applyPlan` applies only those.
  */
-export function planRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string {
+export function planRecordPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string {
   const dir = userStateDir(env, platform);
-  return (platform ?? process.platform) === 'win32' ? path.win32.join(dir, 'plans.json') : path.posix.join(dir, 'plans.json');
+  const name = `plans-${createHash('sha256').update(realRoot).digest('hex')}.json`;
+  return (platform ?? process.platform) === 'win32' ? path.win32.join(dir, name) : path.posix.join(dir, name);
+}
+
+/**
+ * Checks a record file in the per-user folder before it is trusted (round 9, M-1): 'absent' when there is none;
+ * otherwise it must be a regular file (not a symbolic link or a folder) and, off Windows, owned by the user (`uid`) and
+ * writable by nobody else (`mode & 0o022 === 0`). Anything else vouches for nothing: PlanError('user-dir', '<path> is
+ * <reason>; delete it and re-run'). On Windows the owner and mode checks are skipped (POSIX modes don't apply there).
+ */
+export async function checkUserStateFile(
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): Promise<'absent' | 'ok'> {
+  let st: Awaited<ReturnType<typeof lstat>>;
+  try {
+    st = await lstat(file);
+  } catch (e) {
+    if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return 'absent';
+    throw e;
+  }
+  const refuse = (reason: string) => new PlanError('user-dir', `${file} is ${reason}; delete it and re-run`);
+  if (st.isSymbolicLink()) throw refuse('a symbolic link');
+  if (!st.isFile()) throw refuse('not a regular file');
+  if (platform !== 'win32') {
+    if (uid !== undefined && st.uid !== uid) throw refuse(`owned by another user (uid ${st.uid})`);
+    if ((st.mode & 0o022) !== 0) throw refuse('writable by group or others');
+  }
+  return 'ok';
+}
+
+// How long a planning run waits for another one's lock, and when a lock left by a crashed run counts as stale.
+const LOCK_DEADLINE_MS = 10_000;
+const LOCK_STALE_MS = 30_000;
+
+/**
+ * Runs `fn` holding the lock folder `<dir>/<name>.lock` (round 9, M-4): `mkdir` is atomic, so concurrent planning
+ * runs take turns; the caller re-reads its record inside `fn` and writes it through writeFileSafe (a temp file and a
+ * rename). A lock older than 30 s is a crashed run's and is removed; after 10 s of waiting it gives up with
+ * PlanError('user-dir').
+ */
+export async function withUserStateLock<T>(dir: string, name: string, fn: () => Promise<T>): Promise<T> {
+  const lock = path.join(dir, `${name}.lock`);
+  const deadline = Date.now() + LOCK_DEADLINE_MS;
+  for (;;) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+    try {
+      if (Date.now() - (await stat(lock)).mtimeMs > LOCK_STALE_MS) {
+        await rmdir(lock);
+        continue;
+      }
+    } catch (e) {
+      if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      continue; // released meanwhile
+    }
+    if (Date.now() > deadline) throw new PlanError('user-dir', `another izzy-ds run holds ${lock}; wait for it, or delete the folder if no run is going, then re-run`);
+    await sleep(5 + Math.floor(Math.random() * 20));
+  }
+  try {
+    return await fn();
+  } finally {
+    await rmdir(lock).catch(() => undefined);
+  }
 }

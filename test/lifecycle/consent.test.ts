@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { blockKey } from '../../src/lifecycle/plan/manifest.js';
 import { planDigest, readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
-import { planRecordPath } from '../../src/lifecycle/user-dir.js';
+import { ensureUserStateDir, planRecordPath } from '../../src/lifecycle/user-dir.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 
 // Round 8, R7-4: plan.json is repo content, so consent and authorship are recorded per user, outside the repo.
@@ -50,7 +50,8 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
       message: 'plan.json was not made by izzy-ds on this machine; re-run the command',
     });
     await recordPlan(root, plan, env);
-    expect(planRecordPath(env)).toBe(path.join(home, 'config', 'izzy-ds', 'plans.json'));
+    // one record file per repo (round 9, M-4)
+    expect(planRecordPath(await realpath(root), env)).toMatch(new RegExp(`${path.join(home, 'config', 'izzy-ds')}/plans-[0-9a-f]{64}\\.json$`));
     await expect(assertPlanMadeHere(root, await readPlan(root), env)).resolves.toBeUndefined();
     // the record is per repo: another repo's plan with the same digest isn't vouched for
     const other = await makeRepo({});
@@ -86,16 +87,74 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     const plan = await finalizePlan(root, draft());
     // a plan without the mark (as an edit would leave it) still asks, because the disk says so
     const unmarked = reDigest({ ...plan, steps: plan.steps.map((s) => ({ ...s, confirm: undefined }) as Plan['steps'][number]) });
-    expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false })).toEqual({
+    await recordPlan(root, unmarked, env); // applyConfirmation verifies the plan first (round 9, M-5)
+    expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false }, env)).toEqual({
       kind: 'refuse',
       exitCode: 2,
       message: 'izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes',
     });
-    expect(await applyConfirmation(root, unmarked, { isTTY: true, yes: false })).toMatchObject({ kind: 'ask', answer: 'update' });
-    expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: true })).toEqual({ kind: 'none' });
+    expect(await applyConfirmation(root, unmarked, { isTTY: true, yes: false }, env)).toMatchObject({ kind: 'ask', answer: 'update' });
+    expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: true }, env)).toEqual({ kind: 'none' });
     // the kit's own text on disk: nothing to ask
     await writeRepoFile(root, 'AGENTS.md', upsertBlock('# Team\n', 'AGENTS.md', 'izzy-ds', BLOCK));
     const clean = await finalizePlan(root, draft());
-    expect(await applyConfirmation(root, clean, { isTTY: false, yes: false })).toEqual({ kind: 'none' });
+    await recordPlan(root, clean, env);
+    expect(await applyConfirmation(root, clean, { isTTY: false, yes: false }, env)).toEqual({ kind: 'none' });
+  });
+});
+
+describe('round 9: the record file, concurrent runs, and a forged plan (M-1, M-4, M-5)', () => {
+  let home = '';
+  let env: NodeJS.ProcessEnv = {};
+  const roots: string[] = [];
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    env = { XDG_CONFIG_HOME: path.join(home, 'config') };
+  });
+  afterEach(async () => {
+    for (const r of roots.splice(0)) await removeRepo(r);
+    await rm(home, { recursive: true, force: true });
+  });
+  const repo = async () => {
+    const r = await makeRepo({});
+    roots.push(r);
+    return r;
+  };
+  // A plan as a planning run would write it (test input; finalizePlan would add nothing here).
+  const plan = (n: number): Plan => {
+    const body = { version: 1, command: 'init', phase: 'p', kitVersion: '0.0.0', createdAt: `2026-10-${String(n).padStart(2, '0')}`, packageManager: null, packageDir: '.', steps: [], conflicts: [], hooks: [], notes: [], next: [], base: {} } as Omit<Plan, 'digest'>;
+    return { ...body, digest: planDigest(body) };
+  };
+
+  it.skipIf(process.platform === 'win32')('M-1: a record file that is group- or world-writable, a symlink or a folder vouches for nothing', async () => {
+    const root = await repo();
+    await recordPlan(root, plan(1), env);
+    const file = planRecordPath(await realpath(root), env);
+    await chmod(file, 0o666);
+    await expect(assertPlanMadeHere(root, plan(1), env)).rejects.toMatchObject({ code: 'user-dir', message: expect.stringMatching(/is writable by group or others; delete it and re-run$/) });
+    await rm(file);
+    await writeFile(path.join(home, 'elsewhere.json'), '{}');
+    await symlink(path.join(home, 'elsewhere.json'), file);
+    await expect(assertPlanMadeHere(root, plan(1), env)).rejects.toMatchObject({ code: 'user-dir', message: expect.stringMatching(/is a symbolic link; delete it and re-run$/) });
+    await rm(file);
+    await mkdir(file);
+    await expect(assertPlanMadeHere(root, plan(1), env)).rejects.toMatchObject({ code: 'user-dir', message: expect.stringMatching(/is not a regular file; delete it and re-run$/) });
+    await expect(recordPlan(root, plan(2), env)).rejects.toMatchObject({ code: 'user-dir' });
+  });
+
+  it('M-4: concurrent planning runs lose no record: 8 in one repo, and 4 repos at once', async () => {
+    const root = await repo();
+    const eight = Array.from({ length: 8 }, (_, i) => plan(i + 1));
+    await Promise.all(eight.map((p) => recordPlan(root, p, env)));
+    for (const p of eight) await expect(assertPlanMadeHere(root, p, env)).resolves.toBeUndefined();
+    const four = await Promise.all([1, 2, 3, 4].map(() => repo()));
+    await Promise.all(four.map((r, i) => recordPlan(r, plan(20 + i), env)));
+    for (const [i, r] of four.entries()) await expect(assertPlanMadeHere(r, plan(20 + i), env)).resolves.toBeUndefined();
+  });
+
+  it('M-5: applyConfirmation verifies the plan first, so a forged plan is tampered, not none', async () => {
+    const root = await repo();
+    await ensureUserStateDir(env);
+    await expect(applyConfirmation(root, plan(3), { isTTY: false, yes: true }, env)).rejects.toMatchObject({ code: 'tampered' });
   });
 });

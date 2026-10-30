@@ -2081,3 +2081,40 @@ describe('round 8: links at kit folders and into kit globs (R7-1, R7-2), AGENTS.
     }
   });
 });
+
+describe('round 9: protected project names linked into kit globs (I-1)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const TEXT = '{ "name": "team" }\n'; // the team file's text (test input)
+
+  it.skipIf(process.platform === 'win32')('a link at package.json, tokens, specs, gradle, PRODUCT.md, .izzy-ds/codeowners or a nested package.json shields its target', async () => {
+    // Test inputs: each protected name is a link into .izzy-ds/android/** (a kit glob), and a planted manifest key names
+    // the target at its digest.
+    const cases: [link: string, linkTarget: string, target: string][] = [
+      ['package.json', '.izzy-ds/android/package.json', '.izzy-ds/android/package.json'],
+      ['tokens', '.izzy-ds/android/tokens', '.izzy-ds/android/tokens/color.json'],
+      ['specs', '.izzy-ds/android/specs', '.izzy-ds/android/specs/button.md'],
+      ['gradle', '.izzy-ds/android/gradle-team', '.izzy-ds/android/gradle-team/libs.versions.toml'],
+      ['PRODUCT.md', '.izzy-ds/android/PRODUCT.md', '.izzy-ds/android/PRODUCT.md'],
+      ['.izzy-ds/codeowners', 'android/codeowners', '.izzy-ds/android/codeowners'],
+      ['web/package.json', '../.izzy-ds/android/web-package.json', '.izzy-ds/android/web-package.json'],
+    ];
+    for (const [, , target] of cases) await writeRepoFile(root, target, TEXT);
+    await mkdir(path.join(root, 'web'));
+    for (const [link, linkTarget] of cases) await symlink(linkTarget, path.join(root, link));
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: Object.fromEntries(cases.map(([, , t]) => [t, { digest: sha256(TEXT), source: null }])), blocks: {} });
+    const del = (p: string): ApplyStep => ({ kind: 'delete', path: p, digest: sha256(TEXT), description: 'd' });
+    for (const [link, , target] of cases) {
+      for (const command of ['update', 'remove'] as const) {
+        await expect(assertPlanAllowed(root, command, [del(target)], EMPTY_JOURNAL), `${command} ${link}`).rejects.toMatchObject({ rule: 'project-delete' });
+      }
+      const plan = await finalizePlan(root, { command: 'update', phase: 't', createdAt: '2026-10-30', steps: [del(target)] });
+      expect(plan.steps, link).toEqual([]);
+    }
+  });
+});

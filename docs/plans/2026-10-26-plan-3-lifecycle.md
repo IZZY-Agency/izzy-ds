@@ -21,7 +21,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - Every Plan 0 Global Constraint applies:
   - exact dependency pins
   - every write through `src/core/safe-fs.ts`, and every delete through `removeFileSafe`. The only exceptions are the files on Plan 0's `WRITE_ALLOWLIST` in `test/repo/hygiene.test.ts`. Plan 3 adds four entries there, one line each with its reason:
-    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `ensureUserStateDir` creates it with `mkdir` mode `0700` and `chmod`s an existing one to `0700` (Task 2). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
+    - `src/lifecycle/user-dir.ts`, for the per-user izzy-ds folder outside every repo: `mkdir -p` of its parent (`$XDG_CONFIG_HOME`, `~/.config` or `%APPDATA%`), `mkdir`/`chmod 0700` of the state folder itself (`ensureUserStateDir`, which refuses a symlinked one rather than `chmod` its target), and `mkdir`/`rmdir` of a lock folder inside it (`withUserStateLock`) (Task 2). The plan record, the pending record and the trust file all live in it, and their writers call this one helper.
     - `src/lifecycle/plan/apply.ts`, which removes the `.izzy-ds/staging/<hex>/` directory (Task 2's `stagingDir(plan.digest)`: the digest's hex part only, so no `:` on Windows) after `resolveInside` (passed as `.izzy-ds/staging/<hex>`, without the trailing `/`: Plan 0 refuses empty segments). Every backup, file write, restore and file delete it does goes through `writeFileSafe` and `removeFileSafe` (Task 3).
     - `src/lifecycle/home/git.ts`, for the scratch bare repo of a home fetch under `os.tmpdir()`: `mkdtemp`, then `rm` in `finally` (Task 9).
     - `src/lifecycle/trust/store.ts`, for the per-user trust file outside every repo: `chmod 0600` of the file, in the folder `ensureUserStateDir` makes (Task 17).
@@ -311,26 +311,36 @@ export function userStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform
   // $XDG_CONFIG_HOME/izzy-ds when absolute (every OS), else %APPDATA%\izzy-ds on Windows, else $HOME/.config/izzy-ds; throws when none is usable
 export function pendingRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
   // <userStateDir>/pending.json: Task 3's per-user record of pending transactions, beside Task 17's trust.json
-export function planRecordPath(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+export function planRecordPath(realRoot: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string;
+  // <userStateDir>/plans-<sha256 hex of realRoot>.json: one record per repo (round 9, M-4) of the plans this user's planning
+  // runs wrote, { version: 1, root: realRoot, digests: [...the last 20] }
 export async function ensureUserStateDir(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, uid?: number): Promise<string>;
   // the per-user folder, ready for a record: created with mode 0700 when missing (parents with the default mode), chmod 0700
-  // when the user owns it with a wider mode, PlanError('user-dir') when another user owns it (stat.uid !== process.getuid())
-  // or it isn't a folder. On Windows the mode and owner checks are skipped (the per-user %APPDATA% ACL applies). The one
-  // helper for Task 2's plan record (recordPlan, assertPlanMadeHere), Task 3's pending record and Task 17's trust file
-  // <userStateDir>/plans.json: the digests of the plans this user's planning runs wrote, keyed by realpath(root) (round 8)
+  // when the user owns it with a wider mode, PlanError('user-dir') when another user owns it (stat.uid !== process.getuid()),
+  // it isn't a folder, or it is a symlink (lstat; round 9, M-8: never chmod a link's target). On Windows the mode and owner
+  // checks are skipped (the per-user %APPDATA% ACL applies). The one helper for Task 2's plan record, Task 3's pending
+  // record and Task 17's trust file
+export async function checkUserStateFile(file: string, platform?: NodeJS.Platform, uid?: number): Promise<'absent' | 'ok'>;
+  // a record file is trusted only as a regular file (lstat: not a symlink or folder), owned by the user, mode & 0o022 === 0;
+  // otherwise PlanError('user-dir', '<path> is <reason>; delete it and re-run') (round 9, M-1). Windows: file type only
+export async function withUserStateLock<T>(dir: string, name: string, fn: () => Promise<T>): Promise<T>;
+  // holds <dir>/<name>.lock (mkdir is atomic) around fn, retrying for up to 10 s; a lock older than 30 s (a crashed run) is
+  // removed. recordPlan re-reads and writes its record inside it (round 9, M-4)
 
 // plan/consent.ts (round 8, R7-4): plan.json is repo content, so authorship and consent are recorded per user
 export async function recordPlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
-  // every planning run (Tasks 9, 12-16) calls it right after writePlan: plan.digest joins realpath(root)'s list (the last 20).
-  // Written with writeFileSafe into ensureUserStateDir()'s folder (0700, the user's own)
+  // every planning run (Tasks 9, 12-16) calls it right after writePlan: plan.digest joins the repo's record (the last 20),
+  // re-read and written under withUserStateLock with writeFileSafe (a temp file and a rename) into ensureUserStateDir()'s
+  // folder, so concurrent runs lose nothing
 export async function assertPlanMadeHere(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void>;
   // PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command') unless recordPlan recorded
   // plan.digest for this repo: a planted (committed) plan.json, or one edited with its digest recomputed, is refused
 export function assertConfirmedPlan(plan: Plan, confirmedDigest: string): void;
   // PlanError('tampered', 'plan.json changed after it was confirmed; re-run the command'): a plan swapped after the prompt
-export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }): Promise<Confirmation>;
-  // planConfirmation with the mark re-derived from the disk: an init/adopt/sync/update managed block on a
-  // REGENERATED_KIT_BLOCKS pair that exists on disk and doesn't hold the step's `expect` text (or has none) needs consent
+export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }, env?: NodeJS.ProcessEnv): Promise<Confirmation>;
+  // assertPlanMadeHere first (round 9, M-5: a forged plan's `expect` is never trusted), then planConfirmation with the mark
+  // re-derived from the disk: an init/adopt/sync/update managed block on a REGENERATED_KIT_BLOCKS pair that exists on disk
+  // and doesn't hold the step's `expect` text (or has none) needs consent
 
 // ownership.ts
 export type PathClass = Owner | 'state' | 'build-only';
@@ -343,7 +353,7 @@ export interface Ownership {
 export async function loadOwnership(root: string, configText?: string, agentLinks?: AgentLinks): Promise<Ownership>;
   // configText: the virtual config, when the plan creates or changes it; agentLinks: readAgentLinks(root), read here when not given
 export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
-export async function readAgentLinks(root: string, budget?: { links?: number; entries?: number }): Promise<AgentLinks>;
+export async function readAgentLinks(root: string, budget?: { links?: number; entries?: number; packageDir?: string }): Promise<AgentLinks>;
   // every watched folder or file on disk (isWatchedPath: agent configuration by name at any depth, AGENTS.md anywhere, and the
   // protected roots such as .github, .vscode, Jenkinsfile and docs/CODEOWNERS; not under .git or node_modules) and every symlink
   // inside a watched folder, with the repo path its realpath resolves to ('' for the root). A path that is one of those real
@@ -462,7 +472,11 @@ export function protectedKind(p: string): ProtectedKind | null;
   // .gitlab-ci.yml, .gitlab/**, .circleci/**, azure-pipelines.yml, bitbucket-pipelines.yml, Jenkinsfile, .buildkite/**,
   // .husky/**, lefthook.yml, .lefthook.yml, .pre-commit-config.yaml, and the review policy CODEOWNERS, .github/CODEOWNERS and
   // docs/CODEOWNERS. Letter case ignored
-export function isWatchedPath(p: string): boolean;   // agent configuration by name, AGENTS.md / CLAUDE.md / CLAUDE.local.md / *.code-workspace anywhere, or a protected root: readAgentLinks records its links
+export function isWatchedPath(p: string, packageDir?: string): boolean;
+  // agent configuration by name; AGENTS.md / AGENTS.override.md / CLAUDE.md / CLAUDE.local.md / *.code-workspace anywhere; a
+  // protected root; and every protected project name (round 9, I-1): the PROTECTED files (.izzy-ds/config.json, baseline,
+  // .izzy-ds/codeowners, PRODUCT.md, .gitignore), tokens and specs at the root and under packageDir, gradle at any depth and
+  // package.json by name at any depth. readAgentLinks records their links and searches real folders among them for more
 export function isLineKind(p: string): boolean;
   // a file the kit edits by lines, so a reversal there may compare lines: .toml, .yml/.yaml, .md, .gitignore, CODEOWNERS,
   // .properties, .gradle/.kts, .swift, .txt, plus Xcode's project.pbxproj (Plan 5 Task 10), AndroidManifest.xml (Plan 6
@@ -540,7 +554,7 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
   - A `create` is left to the table, which refuses every `remove` create.
 - **`remove` on other protected files** (round 6). Two groups of files sit outside the agent folders, and deleting a line in either can still switch something on: an `if: false` in a team workflow, a CODEOWNERS line, an instruction or hook in a VS Code agent file. `protectedKind` names them: the VS Code / Copilot agent files (`agent`) and CI, automation and review-policy config (`automation`). They are matched by spelled and real path, and through `AgentLinks`. A `remove` step there is allowed only as:
   1. a `delete` of a `kit` file whose digest is `manifest.files[spelled].digest` (Task 6's workflow);
-  2. an emptied managed block, only for the kit's own (path, marker) pairs, `PROTECTED_KIT_BLOCKS` (round 7, I-3: planted marker lines can wrap team text). `finalizePlan` empties one only while its content equals what the kit writes there now, `draft.kitBlocks[blockKey]`, regenerated by the planner from Task 5's `agentsBlock()`, the CLAUDE.md import line and Task 7's `codeownersSteps`, never the manifest's digest. Another pair is the conflict `isn't izzy-ds's own block; kept`, and other content, or no regenerated text, is the conflict `this block isn't the text izzy-ds <version> writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand` (round 8, R7-6; it fails closed). `assertAllowed` refuses another pair with the rule below; a host that isn't a project file keeps the table's `managed-block-class`;
+  2. an emptied managed block, only for the kit's own (path, marker) pairs, `PROTECTED_KIT_BLOCKS` (round 7, I-3: planted marker lines can wrap team text). `finalizePlan` empties one only while its content equals what the kit writes there now, `draft.kitBlocks[blockKey]`, regenerated by the planner from Task 5's `agentsBlock()`, the CLAUDE.md import line and Task 7's `codeownersSteps`, never the manifest's digest. Another pair is the conflict `isn't izzy-ds's own block; kept`, and other content, or no regenerated text, is the conflict `this block isn't the text izzy-ds <version> writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand` (round 8, R7-6; it fails closed). Under `remove` the same regenerated-text rule covers every `REGENERATED_KIT_BLOCKS` pair, the `.gitignore` state block and PRODUCT.md's product facts included (round 9, M-2): their manifest digest vouches for nothing. A kit `create` whose path fails `kitPathTrusted` is the conflict `a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them` (round 9, M-3), the documented agent-folder links excepted. `assertAllowed` refuses another pair with the rule below; a host that isn't a project file keeps the table's `managed-block-class`;
   3. a `delete` of a file a journal entry lists in `created` whose content is empty apart from whitespace: the host whose block step 2 emptied. `assertPlanAllowed` supplies that content, from the disk or from what an earlier step leaves (it applies a managed block with `upsertBlock`), and `assertAllowed` alone refuses the delete.
   - Anything else is refused: with `remove-hook-host` for an agent file, and with the new rule `remove-protected` for automation and review policy. A create, and a delete the table refuses anyway (not journal-created), keep the table's rule. `update` keeps its own rules for these paths.
 - **Threat model and the accepted residual.** The journal and manifest are repo content, so a commit can plant them. The principle (round 7) is derive, don't trust: on a protected path the kit acts only on what it can regenerate itself. So a planted journal or manifest can't add content, delete a protected file or switch on an agent hook or automation: every protected path is matched by name, real path and link; `remove` there deletes only kit files at their manifest digest and empty hosts it created, and empties only the kit's own blocks holding the kit's regenerated text; and a manifest makes nothing kit outside `KIT_CREATE_GLOBS`, so it can't reach an unprotected project file either. What remains: for files outside every protected set, a planted journal can still make `remove` delete content the kit never added. A planted manifest can't, since its keys count only inside `KIT_CREATE_GLOBS`. Each such deletion is a removed line in the plan diff, and Task 16's `remove` shows that diff and needs explicit confirmation before it applies.
@@ -643,6 +657,15 @@ Round 5 (task-2-round5.md: F1–F7):
 - F6: a file at `.izzy-ds` makes `loadJournal`, `loadManifest` and `finalizePlan` throw `PlanError('invalid')` naming `.izzy-ds`.
 - F7: `readJsonSource` reads 256 levels (arrays, objects, a scalar at the 256th) and refuses 257.
 
+Round 9 (task-2-round9.md: I-1, M-1 to M-8):
+- I-1: links at `package.json`, `tokens`, `specs`, `gradle`, `PRODUCT.md`, `.izzy-ds/codeowners` and `web/package.json` into `.izzy-ds/android/**`, each with a planted manifest key, give `project-delete` under `update` and `remove`, and `finalizePlan` drops the delete.
+- M-1: a record file at 0666, a symlinked one and a folder in its place are `PlanError('user-dir')`, for `assertPlanMadeHere` and `recordPlan`.
+- M-2: under `remove`, planted `izzy-ds-state` markers around `.env` / `*.pem` and a planted PRODUCT.md product-facts block are the R7-6 conflict; holding `kitBlocks`, both are emptied.
+- M-3: a kit create through `.izzy-ds/android -> ../.github/workflows` is the conflict `a symlinked folder leads this kit file elsewhere; …`; one through `.claude -> tools/claude` is kept.
+- M-4: 8 concurrent `recordPlan`s in one repo and 4 repos at once record every digest.
+- M-5: `applyConfirmation` on a forged plan is `tampered`, not `none`.
+- M-8: a symlinked state folder is `PlanError('user-dir')`, and its target's mode is left alone.
+
 Round 8 (task-2-round8.md: R7-1 to R7-8):
 - R7-1: the three link repros (`.claude/skills/izzy-ds/x -> ../../../src`, `.izzy-ds/android -> ../src`, `.claude/skills/izzy-ds -> ../../src`) and a linked `.izzy-ds`, each with a planted manifest key at the target's digest, are refused under `update` (`project-delete`) and `remove`, and finalizePlan doesn't keep the delete; `.agents -> tools/agents` above the skill folder still lets `update` delete a listed skill file.
 - R7-2: `AGENTS.md -> .izzy-ds/android/AGENTS.md`, `.github/hooks -> ../.izzy-ds/ios/IzzyDSTestKit/hooks` and `.github/workflows -> ../.izzy-ds/android/wf` make their targets `project` (`update` delete `project-delete`).
@@ -723,10 +746,10 @@ export const defaultRunner: CommandRunner;                        // createRunne
 
 // plan/apply.ts
 export const STAGING_DIR = '.izzy-ds/staging';
-export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pkgRoot?: string; confirmedDigest?: string; env?: NodeJS.ProcessEnv }
+export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pkgRoot?: string; confirmedDigest: string; consented: boolean; env?: NodeJS.ProcessEnv }
   // today: UTC YYYY-MM-DD for JournalEntry.appliedAt, default the UTC date now; pkgRoot: for the kitVersion check and the default runner
-  // confirmedDigest: the digest of the plan the CLI showed and the developer confirmed (or that needed no consent); env: for the
-  // per-user records (tests set XDG_CONFIG_HOME)
+  // confirmedDigest (required, round 9, M-6): the digest of the plan the CLI showed; consented: the developer typed the answer or
+  // passed --yes; env: for the per-user records (tests set XDG_CONFIG_HOME)
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
   applied: number; conflicts: Conflict[]; ran: string[][]; next: string[];
@@ -735,7 +758,7 @@ export class ApplyError extends Error {
   readonly stepIndex: number | null; readonly restored: string[]; readonly ran: string[][];
   constructor(message: string, detail: { stepIndex: number | null; restored: string[]; ran: string[][] });
 }
-export async function applyPlan(root: string, opts?: ApplyOptions): Promise<ApplyResult>;
+export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult>;
 export async function beginTransaction(root: string, plan: Plan): Promise<void>;   // exported for crash tests
 export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void>;
 export async function rollbackPending(root: string): Promise<string[]>;             // the restored paths
@@ -824,7 +847,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `applyPlan`**
 
-1. `readPlan`, then Task 2's `assertPlanMadeHere(root, plan, opts.env)` (round 8, R7-4): a plan.json this machine's user didn't make (committed, planted, or edited with its digest recomputed) is `PlanError('tampered')`, `plan.json was not made by izzy-ds on this machine; re-run the command`. When `opts.confirmedDigest` is given, `assertConfirmedPlan(plan, opts.confirmedDigest)`: a plan swapped after the prompt is refused.
+1. `readPlan`, then Task 2's `assertPlanMadeHere(root, plan, opts.env)` (round 8, R7-4): a plan.json this machine's user didn't make (committed, planted, or edited with its digest recomputed) is `PlanError('tampered')`, `plan.json was not made by izzy-ds on this machine; re-run the command`. Then `assertConfirmedPlan(plan, opts.confirmedDigest)`, which is required (round 9, M-6): without it `applyPlan` refuses, and a plan swapped after the prompt is refused. Before writing anything, `applyPlan` re-derives consent itself: `applyConfirmation(root, plan, { isTTY: false, yes: opts.consented }, opts.env)` must be `{ kind: 'none' }`, otherwise it throws `PlanError('invalid')` with the confirmation's message, so a caller that skipped the prompt can't apply a plan that needs it.
    - `applyCommand` (and Task 16's confirmation) reads the plan, runs these checks, asks through `applyConfirmation(root, plan, …)` (the mark re-derived from the disk, not trusted from plan.json) and `ConfirmDeps`, and passes the digest it confirmed as `confirmedDigest`. Every planning command (Tasks 9, 12-16) calls `recordPlan(root, plan)` right after `writePlan`.
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
@@ -1279,7 +1302,7 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
 - A space in a path is escaped as `\ ` and a leading `#` as `\#`. A path with a newline throws.
 - The generator implements spec §7.6, where `build` regenerates the block:
   - It returns `[]` when `OWNERS_PATH` is absent or lists no owner. It also returns `[]` for role `consumer`, a defensive guard that `build` never reaches: the generator's `roles` is the default `['home']`, and the consumer's block comes from `sync`.
-  - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced. An existing block that isn't the kit's (`isKitCodeownersBlock`: a line with another pattern, other owners or anything else, such as a team line a commit wrapped in the kit's markers) isn't replaced: the generator writes nothing for CODEOWNERS and reports the named problem `<path>: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again` (round 8, R7-3).
+  - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced. An existing block that isn't the kit's (`isKitCodeownersBlock`: a line with another pattern, other owners or anything else, such as a team line a commit wrapped in the kit's markers) isn't replaced: the generator throws `BuildError(message, { generator: 'codeowners', path })` (Plan 1's `src/build/build-error.ts`; a `Generator` only returns files), with the message `<path>: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again` (rounds 8 and 9). `runBuild` throws before writing anything.
   - `codeownersSteps` parses each in-memory spec with `parseSpec` and skips any that throws, because Plan 2's spec stage reports those.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1293,7 +1316,7 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
   - appends a block that lists `/src/components/Button.tsx`
   - produces identical output when run again
   - returns `[]` without `OWNERS_PATH`, and `[]` when `OWNERS_PATH` holds only comments
-  - with the kit's markers around a team line (`/secrets/ @octo-org/security`, a test input) writes nothing and reports the named problem, the file byte-identical
+  - with the kit's markers around a team line (`/secrets/ @octo-org/security`, a test input): `runBuild` rejects with that `BuildError` (`generator: 'codeowners'`, `path`) and CODEOWNERS stays byte-identical
 - `isKitCodeownersBlock` is true for `renderCodeownersBlock`'s own output and false with one foreign pattern, one other owner, or an extra line; `codeownersSteps` over a block holding a team line returns `kitBlocks` with the regenerated block, so `finalizePlan` marks the step `needs-confirmation`.
 - With only a root `CODEOWNERS`, `codeownersPath` picks it.
 
@@ -2115,7 +2138,8 @@ git commit -m "feat(lifecycle): izzy-ds migrate for schema-bearing files"
 ```ts
 export async function planRemove(root: string, opts: { date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;
   // its draft carries kitBlocks (Task 2): agentsBlock(pkgRoot) for 'AGENTS.md#izzy-ds', '@AGENTS.md' for 'CLAUDE.md#izzy-ds-agents',
-  // and codeownersSteps' block for the current config for '<codeownersPath>#izzy-ds'
+  // codeownersSteps' block for the current config for '<codeownersPath>#izzy-ds', gitignoreBlock() for '.gitignore#izzy-ds-state'
+  // and productFactsBlock(config) for 'PRODUCT.md#izzy-ds-product' (round 9, M-2: remove checks every regenerated kit block)
 export interface ConfirmDeps {   // modelled on Task 17's TrustDeps
   isTTY: boolean;                                // default: process.stdin.isTTY && process.stdout.isTTY ("on a terminal")
   confirm(text: string): Promise<string>;        // prints text and returns the typed answer; default: a readline question

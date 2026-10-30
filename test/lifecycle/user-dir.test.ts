@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -63,5 +63,21 @@ describe('the per-user folder is 0700 and owned by the user (round 8 follow-up)'
     await mkdir(dir, { recursive: true });
     const other = (await stat(dir)).uid + 1; // stands in for another user's uid
     await expect(ensureUserStateDir(env(), 'darwin', other)).rejects.toMatchObject({ code: 'user-dir' });
+  });
+});
+
+describe('round 9: a symlinked state folder (M-8)', () => {
+  it.skipIf(process.platform === 'win32')('refuses a state folder that is a symlink instead of chmod-ing its target', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    try {
+      await mkdir(path.join(home, 'config'));
+      await mkdir(path.join(home, 'elsewhere'), { mode: 0o755 });
+      await chmod(path.join(home, 'elsewhere'), 0o755);
+      await symlink(path.join(home, 'elsewhere'), path.join(home, 'config', 'izzy-ds'));
+      await expect(ensureUserStateDir({ XDG_CONFIG_HOME: path.join(home, 'config') })).rejects.toMatchObject({ code: 'user-dir' });
+      expect((await stat(path.join(home, 'elsewhere'))).mode & 0o777).toBe(0o755);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

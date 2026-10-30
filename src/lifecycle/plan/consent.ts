@@ -2,11 +2,12 @@
 // drop a step's `needs-confirmation` mark and recompute the digest. So a plan counts only when this machine's user made
 // it (a per-user record beside pending.json, outside every repo), the developer's consent is bound to the digest they
 // confirmed, and the mark is re-derived from the disk at apply time. Tasks 3, 12-16 call these.
-import { readFile, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { ensureUserStateDir, planRecordPath } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, planRecordPath, withUserStateLock } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -17,57 +18,61 @@ import { PlanError, type ApplyStep, type Plan } from './types.js';
 const KEPT_PER_REPO = 20;
 const recordSchema = z.strictObject({
   version: z.literal(1),
-  plans: z.record(z.string(), z.array(z.string().regex(DIGEST_PATTERN)).max(KEPT_PER_REPO)),
+  root: z.string(),
+  digests: z.array(z.string().regex(DIGEST_PATTERN)).max(KEPT_PER_REPO),
 });
-type PlanRecord = z.infer<typeof recordSchema>;
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
 
-// The record, or an empty one when it is absent or unreadable (a broken record vouches for nothing).
-async function readRecord(file: string): Promise<PlanRecord> {
+// The digests recorded for `realRoot` in its record file (round 9: one file per repo). The file must pass
+// checkUserStateFile (a regular file, the user's own, writable by nobody else) or PlanError('user-dir') is thrown; an
+// absent file, one that isn't a record, or one for another repo, vouches for nothing.
+async function recordedDigests(dir: string, realRoot: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const file = planRecordPath(realRoot, env);
+  if ((await checkUserStateFile(file)) === 'absent') return [];
   let text: string;
   try {
-    text = await readFile(file, 'utf8');
+    text = await readTextSafe(dir, path.basename(file));
   } catch (e) {
-    if (['ENOENT', 'ENOTDIR'].includes(codeOf(e))) return { version: 1, plans: Object.create(null) as PlanRecord['plans'] };
+    if (['ENOENT', 'ENOTDIR'].includes(codeOf(e))) return [];
     throw e;
   }
   try {
     const parsed = recordSchema.safeParse(JSON.parse(text));
-    if (parsed.success) return parsed.data;
+    if (parsed.success && parsed.data.root === realRoot) return parsed.data.digests;
   } catch {
     // not JSON
   }
-  return { version: 1, plans: Object.create(null) as PlanRecord['plans'] };
+  return [];
 }
 
 /**
- * Records `plan.digest` as made by izzy-ds for `root` on this machine, in the per-user folder (ensureUserStateDir:
- * 0700, the user's own). Every planning run calls it right after `writePlan` (Tasks 9, 12-16); `env` is for tests
- * (XDG_CONFIG_HOME).
+ * Records `plan.digest` as made by izzy-ds for `root` on this machine, in the repo's own record file in the per-user
+ * folder (ensureUserStateDir: 0700, the user's own). The update holds withUserStateLock and writes through
+ * writeFileSafe (a temp file and a rename), so concurrent planning runs lose no digest. Every planning run calls it
+ * right after `writePlan` (Tasks 9, 12-16); `env` is for tests (XDG_CONFIG_HOME).
  */
 export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = await ensureUserStateDir(env);
-  const file = planRecordPath(env);
   const realRoot = await realpath(root);
-  const record = await readRecord(file);
-  const kept = (Object.hasOwn(record.plans, realRoot) ? record.plans[realRoot]! : []).filter((d) => d !== plan.digest);
-  const plans = Object.create(null) as PlanRecord['plans'];
-  for (const [repo, digests] of Object.entries(record.plans)) if (repo !== realRoot) plans[repo] = digests;
-  Object.defineProperty(plans, realRoot, { value: [...kept, plan.digest].slice(-KEPT_PER_REPO), enumerable: true, writable: true, configurable: true });
-  await writeFileSafe(dir, 'plans.json', prettyJson({ version: 1, plans }));
+  const name = path.basename(planRecordPath(realRoot, env));
+  await withUserStateLock(dir, name, async () => {
+    const kept = (await recordedDigests(dir, realRoot, env)).filter((d) => d !== plan.digest);
+    await writeFileSafe(dir, name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }));
+  });
 }
 
 /**
  * Throws PlanError('tampered') unless this machine's user made `plan` for `root` (recordPlan): a planted plan.json, or
- * one edited with its digest recomputed, is refused. applyPlan (Task 3) calls it first.
+ * one edited with its digest recomputed, is refused; a record file that fails checkUserStateFile is PlanError('user-dir').
+ * applyPlan (Task 3) and applyConfirmation call it first.
  */
 export async function assertPlanMadeHere(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await ensureUserStateDir(env); // a record in a folder another user owns vouches for nothing
-  const record = await readRecord(planRecordPath(env));
+  const dir = await ensureUserStateDir(env); // a record in a folder another user owns vouches for nothing
   const realRoot = await realpath(root);
-  const digests = Object.hasOwn(record.plans, realRoot) ? record.plans[realRoot]! : [];
-  if (!digests.includes(plan.digest)) throw new PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command');
+  if (!(await recordedDigests(dir, realRoot, env)).includes(plan.digest)) {
+    throw new PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command');
+  }
 }
 
 /**
@@ -81,9 +86,11 @@ export function assertConfirmedPlan(plan: Plan, confirmedDigest: string): void {
 /**
  * What applying `plan` needs from the developer, with the mark re-derived from the disk (round 8, R7-4 d): besides the
  * steps marked `needs-confirmation`, an init/adopt/sync/update managed block on a regenerated kit block that exists on
- * disk and doesn't hold the step's `expect` text (or has none) needs consent. A remove plan always does.
+ * disk and doesn't hold the step's `expect` text (or has none) needs consent. A remove plan always does. It first checks
+ * that this machine's user made `plan` (assertPlanMadeHere), so a forged plan's `expect` is never trusted (round 9, M-5).
  */
-export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }): Promise<Confirmation> {
+export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY: boolean; yes: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<Confirmation> {
+  await assertPlanMadeHere(root, plan, env);
   const rederived = new Set<ApplyStep>();
   if (CONFIRMING.has(plan.command)) {
     for (const step of plan.steps) {

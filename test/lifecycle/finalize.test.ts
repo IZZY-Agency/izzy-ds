@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { rm, symlink } from 'node:fs/promises';
+import { mkdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
@@ -409,9 +409,11 @@ describe('finalizePlan', () => {
     const del = await finalizePlan(root, draft('remove', [{ kind: 'delete', path: 'docs-cache/info/exclude', digest: sha256('\n'), description: 'd' }])).catch((e: unknown) => e);
     expect(del).toBeInstanceOf(OwnershipError);
     expect((del as OwnershipError).rule).toBe('state');
-    const hook = await finalizePlan(root, draft('init', [{ kind: 'create', path: 'docs-cache/hooks/pre-commit', contents: '#!/bin/sh\n', owner: 'kit' }])).catch((e: unknown) => e);
-    expect(hook).toBeInstanceOf(OwnershipError);
-    expect((hook as OwnershipError).rule).toBe('state');
+    // a kit create through a link that isn't a documented agent-folder link is a conflict before anything else (round 9,
+    // M-3), so it never reaches .git either; a kit create spelled under .git/hooks/ is still refused as `state` (round 1)
+    const hook = await finalizePlan(root, draft('init', [{ kind: 'create', path: 'docs-cache/hooks/pre-commit', contents: '#!/bin/sh\n', owner: 'kit' }]));
+    expect(hook.steps).toEqual([]);
+    expect(hook.conflicts).toEqual([{ path: 'docs-cache/hooks/pre-commit', reason: 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them' }]);
     expect(await readTree(root)).toEqual(before);
   });
 
@@ -932,5 +934,53 @@ describe('round 8: regenerated kit blocks under sync, init, adopt and update (R7
     expect(plan.conflicts).toEqual([
       { path: 'AGENTS.md', reason: `this block isn't the text izzy-ds ${kitVersion()} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand` },
     ]);
+  });
+});
+
+describe('round 9: remove and kit creates (M-2, M-3)', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const stale = () => `this block isn't the text izzy-ds ${kitVersion()} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand`;
+
+  it("M-2: remove empties the .gitignore and PRODUCT.md kit blocks only while they hold the kit's text", async () => {
+    // Test inputs: planted izzy-ds-state markers around the team's .env and *.pem lines, a planted digest, and the text
+    // the kit writes there (Task 4's gitignoreBlock(), Task 12's productFactsBlock()).
+    const gitignore = blockKey('.gitignore', 'izzy-ds-state');
+    const facts = blockKey('PRODUCT.md', 'izzy-ds-product');
+    const kitBlocks = { [gitignore]: '.izzy-ds/cache/\n.izzy-ds/plan.json', [facts]: '- Locales: en' };
+    await writeRepoFile(root, '.gitignore', upsertBlock('node_modules/\n', '.gitignore', 'izzy-ds-state', '.env\n*.pem'));
+    await writeRepoFile(root, 'PRODUCT.md', upsertBlock('# Product\n', 'PRODUCT.md', 'izzy-ds-product', 'Team positioning, hand-written.'));
+    await saveManifest(root, { version: 1, kit: '0.0.0', files: {}, blocks: { [gitignore]: blockDigest('.env\n*.pem'), [facts]: blockDigest('Team positioning, hand-written.') } });
+    const empty = (p: string, marker: string): ApplyStep => ({ kind: 'managed-block', path: p, marker, block: '' });
+    const plan = await finalizePlan(root, draft('remove', [empty('.gitignore', 'izzy-ds-state'), empty('PRODUCT.md', 'izzy-ds-product')], { kitBlocks }));
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([
+      { path: '.gitignore', reason: stale() },
+      { path: 'PRODUCT.md', reason: stale() },
+    ]);
+    // holding the kit's text, both are emptied
+    await writeRepoFile(root, '.gitignore', upsertBlock('node_modules/\n', '.gitignore', 'izzy-ds-state', kitBlocks[gitignore]!));
+    await writeRepoFile(root, 'PRODUCT.md', upsertBlock('# Product\n', 'PRODUCT.md', 'izzy-ds-product', kitBlocks[facts]!));
+    const kept = await finalizePlan(root, draft('remove', [empty('.gitignore', 'izzy-ds-state'), empty('PRODUCT.md', 'izzy-ds-product')], { kitBlocks }));
+    expect(kept.steps).toHaveLength(2);
+    expect(kept.conflicts).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('M-3: a kit create through a planted link at a kit folder is a conflict; the agent-folder link is not', async () => {
+    await mkdir(path.join(root, '.github/workflows'), { recursive: true });
+    await mkdir(path.join(root, '.izzy-ds'));
+    await symlink('../.github/workflows', path.join(root, '.izzy-ds/android'));
+    const plan = await finalizePlan(root, draft('init', [{ kind: 'create', path: '.izzy-ds/android/evil.yml', contents: 'on: push\n', owner: 'kit' }]));
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([{ path: '.izzy-ds/android/evil.yml', reason: 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them' }]);
+    await mkdir(path.join(root, 'tools/claude'), { recursive: true });
+    await symlink('tools/claude', path.join(root, '.claude'));
+    const skill = await finalizePlan(root, draft('init', [{ kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: '# skill\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' }]));
+    expect(skill.steps).toHaveLength(1);
   });
 });

@@ -130,7 +130,8 @@ const MAX_AGENT_LINKS = 10_000;
 const MAX_ENTRIES_READ = 200_000;
 
 /**
- * Reads AgentLinks for `root`. The search for watched paths skips `.git` and `node_modules` folders and doesn't follow
+ * Reads AgentLinks for `root` (`budget.packageDir`: config.packageDir, for the protected project folders under it). The
+ * search for watched paths (isWatchedPath) skips `.git` and `node_modules` folders and doesn't follow
  * symlinked folders outside watched paths (their targets inside the repo are searched where they are). Below a watched
  * path every link is followed, into `.git` and `node_modules` too (round 7, I-1: steps there are still `state`; this is
  * discovery). Each real folder's links are listed once and reused under every alias that reaches it, unless a loop cut
@@ -139,9 +140,10 @@ const MAX_ENTRIES_READ = 200_000;
  * or `budget.entries` directory entries read below watched paths (200,000) it throws PlanError('invalid').
  * finalizePlan and assertPlanAllowed read it once per call.
  */
-export async function readAgentLinks(root: string, budget: { links?: number; entries?: number } = {}): Promise<AgentLinks> {
+export async function readAgentLinks(root: string, budget: { links?: number; entries?: number; packageDir?: string } = {}): Promise<AgentLinks> {
   const maxLinks = budget.links ?? MAX_AGENT_LINKS;
   const maxEntries = budget.entries ?? MAX_ENTRIES_READ;
+  const packageDir = budget.packageDir ?? '.';
   const realRoot = await realpath(root);
   const links: { path: string; real: string }[] = [];
   // real folder -> the links below it (relative), for walks no loop cut short
@@ -229,9 +231,14 @@ export async function readAgentLinks(root: string, budget: { links?: number; ent
       if (['.git', 'node_modules'].includes(fold(entry.name))) continue;
       const p = rel === '' ? entry.name : `${rel}/${entry.name}`;
       const abs = path.join(dir, entry.name);
-      if (isWatchedPath(p)) {
-        const target = entry.isSymbolicLink() ? await resolved(abs) : { abs, rel: p };
-        if (target !== null) await watched(p, target);
+      if (isWatchedPath(p, packageDir)) {
+        // a link is recorded; a real folder is recorded and searched for links below it; a real file names only itself
+        if (entry.isSymbolicLink()) {
+          const target = await resolved(abs);
+          if (target !== null) await watched(p, target);
+        } else if (entry.isDirectory()) {
+          await watched(p, { abs, rel: p });
+        }
       } else if (rel === '' && fold(entry.name) === 'docs' && entry.isSymbolicLink()) {
         // docs -> elsewhere: elsewhere/CODEOWNERS is GitHub's docs/CODEOWNERS
         const target = await resolved(abs);
@@ -329,6 +336,16 @@ async function configTextOnDisk(root: string): Promise<string | null> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
     if (code === 'EISDIR') throw new ConfigError('(file)', `${CONFIG_PATH} is a directory, not a file`);
     throw e;
+  }
+}
+
+// config.packageDir from a config text, or '.' when there is none or it doesn't parse (readAgentLinks' packageDir).
+function packageDirOf(text: string | null): string {
+  if (text === null || text === '') return '.';
+  try {
+    return parseConfig(text).packageDir;
+  } catch {
+    return '.';
   }
 }
 
@@ -523,8 +540,8 @@ function textAfter(step: ApplyStep, before: string | null | undefined): string |
  * finalizePlan checks its kept steps with it, and applyPlan (Task 3) must check a plan's steps with it too.
  */
 export async function assertPlanAllowed(root: string, command: LifecycleCommand, steps: readonly ApplyStep[], journal: Journal, agentLinks?: AgentLinks): Promise<void> {
-  const links = agentLinks ?? (await readAgentLinks(root));
   let config = await configTextOnDisk(root);
+  const links = agentLinks ?? (await readAgentLinks(root, { packageDir: packageDirOf(config) }));
   let own: Ownership | null = null;
   let ownConfig: string | null = null;
   // fold(real path) -> the text an earlier step leaves there. Folded, so two spellings of one file on a folding

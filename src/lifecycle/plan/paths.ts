@@ -124,15 +124,33 @@ export function protectedKind(p: string): ProtectedKind | null {
 const WATCHED_ROOTS = new Set(
   ['.github', '.gitlab', '.circleci', '.buildkite', '.husky', '.vscode', '.gitlab-ci.yml', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'Jenkinsfile', 'lefthook.yml', '.lefthook.yml', '.pre-commit-config.yaml', 'CODEOWNERS', 'docs/CODEOWNERS'].map(fold),
 );
+// The protected project files a manifest may never make kit (ownership.ts's PROTECTED) that the agent and automation
+// roots don't already cover, at the repo root (round 9, I-1).
+const WATCHED_PROJECT_FILES = new Set(['.izzy-ds/config.json', '.izzy-ds/baseline.json', '.izzy-ds/codeowners', 'PRODUCT.md', '.gitignore'].map(fold));
+// Protected project folders: `tokens` and `specs` at the root and under packageDir; `gradle` (its libs.versions.toml) at
+// any depth, as isProtectedProjectPath protects it.
+const WATCHED_PROJECT_DIRS = new Set(['tokens', 'specs']);
 /**
  * True for a path whose link readAgentLinks records (and, for a folder, whose inside it searches for links): agent
- * configuration by name at any depth, an `AGENTS.md` at any depth, and the protected roots (`.github`, `.vscode`,
- * `Jenkinsfile`, `docs/CODEOWNERS`, …).
+ * configuration by name at any depth; `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and
+ * `*.code-workspace` at any depth; the protected roots (`.github`, `.vscode`, `Jenkinsfile`, `docs/CODEOWNERS`, …); and
+ * every protected project name (round 9, I-1): the PROTECTED files, `tokens` and `specs` at the root and under
+ * `packageDir`, `gradle` at any depth, and `package.json` by name at any depth.
  */
-export function isWatchedPath(p: string): boolean {
+export function isWatchedPath(p: string, packageDir = '.'): boolean {
   const segments = p.split('/');
   const last = segments[segments.length - 1]!;
-  return isAgentConfigName(last) || isAgentFileName(last) || WATCHED_ROOTS.has(fold(p));
+  const f = fold(p);
+  const atRoot = (name: string) => f === name || (packageDir !== '.' && f === fold(`${packageDir}/${name}`));
+  return (
+    isAgentConfigName(last) ||
+    isAgentFileName(last) ||
+    WATCHED_ROOTS.has(f) ||
+    WATCHED_PROJECT_FILES.has(f) ||
+    [...WATCHED_PROJECT_DIRS].some(atRoot) ||
+    fold(last) === 'gradle' ||
+    fold(last) === 'package.json'
+  );
 }
 
 // The text kinds the kit itself edits by lines (round 7, M-1), taken from the plans' integrate and managed-block
