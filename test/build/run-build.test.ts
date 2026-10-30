@@ -120,6 +120,26 @@ describe('runBuild', () => {
     });
   });
 
+  // W1 Next.js run (M3): impeccable's DESIGN.md lookup stops at the nearest package.json, so from a web packageDir
+  // below the root it never reaches the root DESIGN.md. The build mirrors it there, as a generated file.
+  describe('the DESIGN.md mirror in a web packageDir', () => {
+    it('writes <packageDir>/DESIGN.md with the root DESIGN.md bytes, after it and before the sidecar', async () => {
+      const { written } = await runBuild(root, { ...config, packageDir: 'app' }, gens());
+      expect(written).toEqual([...EIGHT.slice(0, -1), 'app/DESIGN.md', '.impeccable/design.json']);
+      expect(fs.readFileSync(file(root, 'app/DESIGN.md'))).toEqual(fs.readFileSync(file(root, 'DESIGN.md')));
+    });
+
+    it("writes none when packageDir is '.'", async () => {
+      const { written } = await runBuild(root, config, gens());
+      expect(written.filter((p) => p.endsWith('DESIGN.md'))).toEqual(['DESIGN.md']);
+    });
+
+    it('writes none for a home with no web app of its own (no platforms.web)', async () => {
+      const { written } = await runBuild(root, { ...config, role: 'home', packageDir: 'app', platforms: {}, outputs: ['web'] }, gens());
+      expect(written.filter((p) => p.endsWith('DESIGN.md'))).toEqual(['DESIGN.md']);
+    });
+  });
+
   it('is byte-identical across runs and key orders', async () => {
     const snapshot = (r: string, paths: string[]) => paths.map((rel) => fs.readFileSync(file(r, rel)));
     const first = await runBuild(root, config, gens());

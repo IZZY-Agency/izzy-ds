@@ -18,6 +18,7 @@ import type { Config } from '../../../core/config.js';
 import { homeLayout } from '../../../core/layout.js';
 import { readBytesSafe, readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
+import { designMdMirror } from '../../../tokens/design-md/mirror.js';
 import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
@@ -280,18 +281,20 @@ const DESIGN_MD_NAMED = 3;
 
 /**
  * One unit `web:source:design-md:<path>` per DESIGN.md impeccable's lookup loads for a target, other than the
- * generated one: `fail` (web/design-md-copy) when its bytes differ from the generated DESIGN.md, `pass` when they are
+ * generated one and its generated mirror in packageDir: `fail` (web/design-md-copy) when its bytes differ from the generated DESIGN.md, `pass` when they are
  * the same. impeccable judges drift against the copy it finds, so a stale copy (a token changed, the build rewrote only
  * the generated file) would pass every drift rule silently (W1 Next.js run, M3). None before the first build.
  */
 async function designMdCopies(root: string, config: Config, targets: readonly string[], design: (target: string) => Promise<DesignLookup>): Promise<CheckUnitResult[]> {
   const generated = homeLayout(config).design;
+  // the build's mirror in packageDir is generated too: freshness reports it stale or edited
+  const accepted = new Set([generated, designMdMirror(config)]);
   const copies = new Set<string>();
   for (const file of targets) {
     const found = await design(path.join(root, file));
     if (found.kind !== 'found') continue;
     const md = toRepoPath(root, found.reads[0]!);
-    if (md !== generated) copies.add(md);
+    if (!accepted.has(md)) copies.add(md);
   }
   if (copies.size === 0) return [];
   let want: Uint8Array;

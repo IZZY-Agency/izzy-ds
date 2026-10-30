@@ -1,6 +1,7 @@
 // The tokens generator (spec §5, §9.3): every file `izzy-ds build` derives from the token source in a home. In order:
 // the platform token outputs (Plans 4–6, through Plan 0's `adapters` registry), the project aliases' CSS, the registry,
-// the DESIGN.md frontmatter (spliced over the project's prose) and the impeccable sidecar. It writes nothing:
+// the DESIGN.md frontmatter (spliced over the project's prose), its mirror in a web packageDir below the root
+// (design-md/mirror.ts) and the impeccable sidecar. It writes nothing:
 // src/build/run-build.ts writes what it returns, after every generator has run.
 //
 // This module reads the `adapters` registry but never src/build/generators.ts, the registry that lists it, so
@@ -17,6 +18,7 @@ import type { GeneratedFile, Generator } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { ALIASES_CSS_PATH, loadAliases, renderAliasesCss } from './aliases.js';
 import { isSidecarObject, renderFrontmatter, renderSidecar, spliceFrontmatter } from './design-md/files.js';
+import { designMdMirror } from './design-md/mirror.js';
 import { projectDesignMd, type Projection } from './design-md/projection.js';
 import { buildRegistry, renderRegistry } from './registry-build.js';
 import { loadTokenSource, type TokenSource } from './resolve.js';
@@ -171,13 +173,16 @@ export function createTokensGenerator(adapters: () => readonly TokenOutputAdapte
       if (withAliases) generated.web.push(ALIASES_CSS_PATH);
       const registry = buildRegistry(source.set, config.prefix, aliases, generated);
       const { designMd, sidecar } = await designMdOutputs(root, source, layout);
+      const mirror = designMdMirror(config);
 
-      // DESIGN.md before the sidecar, so the sidecar is never older than DESIGN.md (impeccable compares their mtimes).
+      // DESIGN.md (and its mirror in a web packageDir) before the sidecar, so the sidecar is never older than DESIGN.md
+      // (impeccable compares their mtimes).
       return [
         ...platformFiles.sort((a, b) => byCodePoint(a.path, b.path)),
         ...(withAliases ? [{ path: ALIASES_CSS_PATH, contents: renderAliasesCss(aliases, registry) }] : []),
         { path: REGISTRY_PATH, contents: renderRegistry(registry) },
         { path: layout.design, contents: designMd },
+        ...(mirror === null ? [] : [{ path: mirror, contents: designMd }]),
         { path: layout.sidecar, contents: sidecar },
       ];
     },
