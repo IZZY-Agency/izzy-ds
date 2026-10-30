@@ -1,0 +1,7 @@
+{
+  "src/App.tsx": {
+    "jsx-a11y/alt-text": {
+      "count": 3
+    }
+  }
+}

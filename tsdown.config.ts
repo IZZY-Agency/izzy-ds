@@ -27,4 +27,13 @@ export default defineConfig([
     clean: false,
     treeshake: { moduleSideEffects: 'no-external' },
   },
+  // izzy-ds/eslint/editor: the kit's flat config an editor's ESLint loads (top-level await). ESLint, the plugins and the
+  // TSX parser are imported from the project, never bundled; clean false keeps the other dist/web outputs
+  {
+    ...shared,
+    entry: ['src/adapters/web/source/eslint-editor.ts'],
+    outDir: 'dist/web',
+    clean: false,
+    treeshake: { moduleSideEffects: 'no-external' },
+  },
 ]);
