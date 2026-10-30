@@ -12,6 +12,7 @@ import { UnsafePathError } from '../../src/core/safe-fs.js';
 import { NameCollisionError } from '../../src/core/names.js';
 import { loadRegistry, REGISTRY_PATH } from '../../src/core/registry.js';
 import type { Generator } from '../../src/core/seams.js';
+import { DesignMdError } from '../../src/tokens/design-md/files.js';
 import { createTokensGenerator, tokensGenerator, type TokenOutputAdapter } from '../../src/tokens/generator.js';
 import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output.js';
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
@@ -429,6 +430,16 @@ describe('runBuild', () => {
         expect((err as Error).message).toContain('first-stub');
         expect((err as Error).message).toContain('second-stub');
       }
+    });
+
+    it('a spacing dimension too long for DESIGN.md readers', async () => {
+      const scale = readJson(root, 'tokens/foundation/scale.tokens.json') as Record<string, any>;
+      // test input: 1e-61px renders as a 65-character dimension, over @google/design.md's 64
+      scale.space.edge = { $extensions: { 'agency.izzy.ds': { tier: 'semantic' } }, tiny: { $value: { value: 1e-61, unit: 'px' } } };
+      writeJson(root, 'tokens/foundation/scale.tokens.json', scale);
+      const err = await refuses(() => runBuild(root, config, gens()));
+      expect(err).toBeInstanceOf(DesignMdError);
+      expect((err as Error).message).toContain('token space.edge.tiny renders as a 65-character dimension');
     });
 
     it('a sidecar that is not a JSON object', async () => {

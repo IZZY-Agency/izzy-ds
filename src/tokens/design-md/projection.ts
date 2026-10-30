@@ -27,6 +27,7 @@ import {
 import type { Permutation, ResolvedSet, ResolvedToken } from '../../core/seams.js';
 import { cssColor, toHex, type DtcgColor } from '../color.js';
 import { FONT_WEIGHT_ALIASES } from '../dtcg.js';
+import { DesignMdError } from './errors.js';
 
 export interface DesignMdTypography {
   fontFamily: string;
@@ -126,6 +127,22 @@ export function plainNumber(n: number): string {
         ? `${digits}${'0'.repeat(point - digits.length)}`
         : `${digits.slice(0, point)}.${digits.slice(point)}`;
   return `${sign}${plain}`;
+}
+
+/**
+ * The longest dimension string DESIGN.md readers parse. @google/design.md 0.4.0 sets MAX_DIMENSION_LENGTH = 64
+ * (dist/linter/index.js:20925) and parseDimensionParts returns null past it (:20929), so a longer spacing or rounded
+ * value is dropped without a lint error, and a typography loses its fontSize or letterSpacing.
+ */
+export const DESIGN_MD_MAX_DIMENSION_LENGTH = 64;
+
+// A dimension headed for the DESIGN.md frontmatter, refused when its readers couldn't parse it back.
+function assertReadableDimension(token: string, rendered: string): void {
+  if (rendered.length > DESIGN_MD_MAX_DIMENSION_LENGTH)
+    throw new DesignMdError(
+      `token ${token} renders as a ${rendered.length}-character dimension; DESIGN.md readers accept at most ` +
+        `${DESIGN_MD_MAX_DIMENSION_LENGTH} \u2014 use a value with fewer digits`,
+    );
 }
 
 // Values are fully resolved and passed validateValue (Task 3), so their shapes are known.
@@ -276,6 +293,15 @@ export function projectDesignMd(set: ResolvedSet, meta: { name: string; descript
     }
     nameMap.push([token.name, pathOf(at)]);
     values.set(token.name, at.value);
+    // Every dimension the frontmatter shows: rounded, spacing, a typography's fontSize and letterSpacing, and a
+    // component's literal (not a `{section.key}` reference) dimension prop.
+    if (at.kind === 'section' && (at.section === 'rounded' || at.section === 'spacing')) assertReadableDimension(token.name, at.value as string);
+    if (at.kind === 'section' && at.section === 'typography') {
+      const t = at.value as DesignMdTypography;
+      assertReadableDimension(token.name, t.fontSize);
+      assertReadableDimension(token.name, t.letterSpacing);
+    }
+    if (at.kind === 'component' && token.type === 'dimension' && !at.value.startsWith('{')) assertReadableDimension(token.name, at.value);
     if (at.kind === 'section') {
       sections[at.section].push([at.key, at.value]);
       const color = token.value as DtcgColor;

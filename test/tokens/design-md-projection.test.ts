@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NameCollisionError } from '../../src/core/names.js';
 import type { DtcgType } from '../../src/core/names.js';
 import type { ResolvedSet, ResolvedToken } from '../../src/core/seams.js';
-import { renderFrontmatter } from '../../src/tokens/design-md/files.js';
+import { DesignMdError, renderFrontmatter } from '../../src/tokens/design-md/files.js';
 import { plainNumber, projectDesignMd } from '../../src/tokens/design-md/projection.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
@@ -437,6 +437,121 @@ describe('numbers in DESIGN.md', () => {
       letterSpacing: { value: -2.5e-8, unit: 'px' },
     });
   });
+});
+
+// @google/design.md 0.4.0 parses a dimension string of at most 64 characters (dist/linter/index.js:20925, checked at
+// :20929); a longer one is dropped without a lint error. The projection refuses it instead, so it never reaches a file.
+describe('dimension length in DESIGN.md', () => {
+  // test inputs: 1e-60 renders as "0." + 59 zeros + "1px" (64 characters), 1e-61 as 65
+  const AT_LIMIT = 1e-60;
+  const OVER = 1e-61;
+  const dim = (value: number) => ({ value, unit: 'px' });
+  const readJson = (r: string, rel: string) => JSON.parse(fs.readFileSync(`${r}/${rel}`, 'utf8')) as Record<string, any>;
+  const writeJson = (r: string, rel: string, v: unknown) => fs.writeFileSync(`${r}/${rel}`, `${JSON.stringify(v, null, 2)}\n`);
+  const SEMANTIC = { 'agency.izzy.ds': { tier: 'semantic' } };
+  const typographyWith = (over: Record<string, unknown>) => ({
+    $value: {
+      fontFamily: '{font.family.body}',
+      fontSize: '{font.size.3}',
+      fontWeight: '{font.weight.regular}',
+      letterSpacing: { value: 0, unit: 'px' },
+      lineHeight: '{font.line-height.body}',
+      ...over,
+    },
+  });
+  // Each kind of projected dimension: the token it adds to a fixture copy, and where DESIGN.md shows it.
+  const kinds: { kind: string; token: string; add: (r: string, v: number) => void; emitted?: (data: any) => unknown }[] = [
+    {
+      kind: 'spacing',
+      token: 'space.edge.tiny',
+      add: (r, v) => {
+        const doc = readJson(r, 'tokens/foundation/scale.tokens.json');
+        doc.space.edge = { $extensions: SEMANTIC, tiny: { $value: dim(v) } };
+        writeJson(r, 'tokens/foundation/scale.tokens.json', doc);
+      },
+      emitted: (data) => data.spacing?.['edge-tiny']?.$value,
+    },
+    {
+      kind: 'rounded',
+      token: 'radius.edge',
+      add: (r, v) => {
+        const doc = readJson(r, 'tokens/foundation/scale.tokens.json');
+        doc.radius.edge = { $value: dim(v), $extensions: SEMANTIC };
+        writeJson(r, 'tokens/foundation/scale.tokens.json', doc);
+      },
+      emitted: (data) => data.rounded?.edge?.$value,
+    },
+    {
+      kind: 'typography fontSize',
+      token: 'typography.tiny',
+      add: (r, v) => {
+        const doc = readJson(r, 'tokens/foundation/components.tokens.json');
+        doc.typography.tiny = typographyWith({ fontSize: dim(v) });
+        writeJson(r, 'tokens/foundation/components.tokens.json', doc);
+      },
+      emitted: (data) => data.typography?.tiny?.$value?.fontSize,
+    },
+    {
+      kind: 'typography letterSpacing',
+      token: 'typography.tiny',
+      add: (r, v) => {
+        const doc = readJson(r, 'tokens/foundation/components.tokens.json');
+        doc.typography.tiny = typographyWith({ letterSpacing: dim(v) });
+        writeJson(r, 'tokens/foundation/components.tokens.json', doc);
+      },
+      emitted: (data) => data.typography?.tiny?.$value?.letterSpacing,
+    },
+    {
+      kind: 'component dimension',
+      token: 'button.primary.padding',
+      add: (r, v) => {
+        const doc = readJson(r, 'tokens/foundation/components.tokens.json');
+        doc.button.primary.padding = { $type: 'dimension', $value: dim(v) };
+        writeJson(r, 'tokens/foundation/components.tokens.json', doc);
+      },
+    },
+  ];
+  const copies: string[] = [];
+  afterAll(() => {
+    for (const c of copies) fs.rmSync(c, { recursive: true, force: true });
+  });
+  async function sourceWith(add: (r: string, v: number) => void, v: number) {
+    const copy = await copyFixture('basic');
+    copies.push(copy);
+    add(copy, v);
+    return loadTokenSource(copy, 'tokens'); // the validator: the value is a valid DTCG dimension
+  }
+
+  for (const { kind, token, add, emitted } of kinds) {
+    it(`${kind}: 64 characters reach the DTCG emitter`, async () => {
+      const source = await sourceWith(add, AT_LIMIT);
+      const text = renderFrontmatter(projectDesignMd(source.set, source).frontmatter);
+      const rendered = `0.${'0'.repeat(59)}1px`;
+      expect(rendered).toHaveLength(64);
+      expect(text).toContain(`"${rendered}"`);
+      const report = lint(text);
+      expect(report.summary.errors).toBe(0);
+      const out = new DtcgEmitterHandler().execute(report.designSystem);
+      expect(out.success).toBe(true);
+      if (emitted) expect(emitted((out as unknown as { data: unknown }).data)).toEqual({ value: AT_LIMIT, unit: 'px' });
+    });
+
+    it(`${kind}: 65 characters are refused`, async () => {
+      const source = await sourceWith(add, OVER);
+      const err = (() => {
+        try {
+          projectDesignMd(source.set, source);
+        } catch (e) {
+          return e;
+        }
+        throw new Error('did not throw');
+      })();
+      expect(err).toBeInstanceOf(DesignMdError);
+      expect((err as Error).message).toBe(
+        `token ${token} renders as a 65-character dimension; DESIGN.md readers accept at most 64 \u2014 use a value with fewer digits`,
+      );
+    });
+  }
 });
 
 describe('collisions count only within one DESIGN.md section', () => {

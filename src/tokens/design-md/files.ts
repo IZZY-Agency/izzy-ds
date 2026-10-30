@@ -9,12 +9,9 @@ import { parse } from 'yaml';
 import { yamlScalar } from '../../core/escape.js';
 import { plainNumber, type DesignMdFrontmatter, type DesignMdTypography, type Projection } from './projection.js';
 
-export class DesignMdError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'DesignMdError';
-  }
-}
+import { DesignMdError } from './errors.js';
+
+export { DesignMdError } from './errors.js';
 
 const q = yamlScalar;
 const TYPOGRAPHY_KEYS = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing'] as const;
