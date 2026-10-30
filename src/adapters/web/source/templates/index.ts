@@ -37,6 +37,7 @@ export interface ClassSite {
   symbol: string;
   token: string;
   group: string;
+  conditional?: true; // applied only under a condition within its group (`on && 'x'`, an object key, a variant)
   apply?: true; // a class of an `@apply`
 }
 export interface ScriptBlock {
@@ -78,7 +79,7 @@ export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: s
     .sort((a, b) => a.offset - b.offset)
     .map((r): ClassSite => {
       const line = lineOf(parsed.starts, r.offset);
-      return { file, line, column: r.offset - parsed.starts[line - 1]! + 1, symbol: r.symbol, token: r.token, group: `t:${r.group}` };
+      return { file, line, column: r.offset - parsed.starts[line - 1]! + 1, symbol: r.symbol, token: r.token, group: `t:${r.group}`, ...(r.conditional ? { conditional: true as const } : {}) };
     });
   const out = { sites, classes, classSites };
   scans.set(parsed, out);

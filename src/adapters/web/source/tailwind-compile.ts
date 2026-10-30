@@ -19,7 +19,8 @@ import { locatePackage, PackageReadRefused, projectBound } from '../packages.js'
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName } from './css-ident.js';
-import { addStyleFacts, emptyFacts, propagateFeeds, type Aliases, type StyleFacts } from './preprocessor.js';
+import { addStyleFacts, emptyFacts, propagateFeeds, type Alias, type Aliases, type StyleFacts } from './preprocessor.js';
+import { childRunner } from './preprocessor-compile.js';
 import { applyTokens } from './tailwind.js';
 import type { ClassSite } from './templates/index.js';
 import type { FeedKey, Feeds } from './value-check.js';
@@ -118,6 +119,7 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
   const repo = realOr(p.root) ?? p.root;
   const packages: string[] = []; // the real directories of the packages a bare import resolved into
   const resolvers: StyleResolvers = { forPackage: new Map() };
+  const guard = { total: 0 };
   let loads = 0;
 
   const read = async (abs: string, shown: string): Promise<{ path: string; content: string }> => {
@@ -131,16 +133,18 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
     return { path: real, content: await readTextSafe(at, posix(at, real)) };
   };
 
-  const bare = (id: string): string => {
+  // PR #14 row 8: a package resolves from its importer's folder, as Node does (a pnpm package's own dependency sits
+  // beside it in .pnpm; npm nests a version only its importer gets), within the project's bound
+  const bare = (id: string, base: string): string => {
     const name = id.split('/').slice(0, id.startsWith('@') ? 2 : 1).join('/');
     let found;
     try {
-      found = locatePackage(p.dir, name, bound);
+      found = locatePackage(base, name, bound);
     } catch (err) {
       if (err instanceof PackageReadRefused) throw new Error(`izzy-ds doesn't read ${id}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
       throw err;
     }
-    if (found === null) throw new Error(`${id} isn't installed in ${posix(p.root, p.dir) || '.'}`);
+    if (found === null) throw new Error(`${id} isn't installed for ${within(repo, path.resolve(base)) ? posix(p.root, path.resolve(base)) || '.' : base}`);
     const modules = path.dirname(name.includes('/') ? path.dirname(found.dir) : found.dir);
     let resolver = resolvers.forPackage.get(modules);
     if (resolver === undefined) {
@@ -168,10 +172,11 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
       if (result.error !== undefined || result.path === undefined) throw new Error(`can't resolve ${id}${result.error ? `: ${result.error}` : ''}`);
       abs = result.path;
     } else {
-      abs = bare(id);
+      abs = bare(id, base);
     }
     const shown = within(repo, path.resolve(abs)) ? posix(p.root, path.resolve(abs)) : id;
     const file = await read(abs, shown);
+    guardSources(file.content, shown, guard);
     return { path: file.path, base: path.dirname(file.path), content: stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility) };
   };
 
@@ -179,11 +184,97 @@ function loaders(p: WebProject, entry: string, keepInline: string | null, onInli
     if (id.startsWith('.') || path.isAbsolute(id) || id.startsWith('#')) {
       throw new Error(`Tailwind @${hint} ${id} runs JavaScript from the repo; izzy-ds doesn't run it`);
     }
-    const mod = await importFromProject<Record<string, unknown>>(p.dir, id);
+    const mod = await importFromProject<Record<string, unknown>>(base, id); // from the importer, as a stylesheet (row 8)
     return { path: id, base, module: (mod.default ?? mod) as unknown };
   };
 
-  return { loadStylesheet, loadModule, entryText: async () => read(path.join(p.root, entry), entry) };
+  const entryText = async () => {
+    const file = await read(path.join(p.root, entry), entry);
+    guardSources(file.content, entry, guard);
+    return file;
+  };
+  return { loadStylesheet, loadModule, entryText };
+}
+
+// ---- @source brace expansions (PR #14 row 2) ----
+
+const PER_DIRECTIVE = 10_000;
+const PER_ENTRY = 50_000;
+
+// How many classes a brace pattern expands to (`{a,b}` lists, `{1..9}` and `{100..900..100}` ranges, nested), or an
+// issue: a range bound or step that isn't a safe integer, a step of 0. Counts saturate far above the limits.
+function expansions(pattern: string): number {
+  const open = pattern.indexOf('{');
+  if (open === -1) return 1;
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i++) {
+    if (pattern[i] === '{') depth++;
+    else if (pattern[i] === '}' && --depth === 0) {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) return 1; // unbalanced: Tailwind takes it as text
+  const inner = pattern.slice(open + 1, close);
+  const parts: string[] = [];
+  let start = 0;
+  depth = 0;
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '{') depth++;
+    else if (inner[i] === '}') depth--;
+    else if (inner[i] === ',' && depth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  let group: number;
+  const range = parts.length === 1 ? /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(parts[0]!.trim()) : null;
+  if (range !== null) {
+    for (const bound of [range[1]!, range[2]!]) {
+      if (!Number.isSafeInteger(Number(bound))) throw new SourceIssue(`has a range bound that isn't a safe integer (${bound})`);
+    }
+    const step = range[3] === undefined ? 1 : Number(range[3]);
+    if (!Number.isSafeInteger(step)) throw new SourceIssue(`has a range step that isn't a safe integer (${range[3]})`);
+    if (step === 0) throw new SourceIssue('has a range step of 0');
+    group = Math.floor(Math.abs(Number(range[2]) - Number(range[1])) / Math.abs(step)) + 1;
+  } else {
+    group = parts.reduce((sum, part) => sum + expansions(part), 0);
+  }
+  return Math.min(group * expansions(pattern.slice(close + 1)), Number.MAX_SAFE_INTEGER);
+}
+class SourceIssue extends Error {}
+
+/**
+ * Refuses, before Tailwind sees a stylesheet, any `@source inline(…)` or `@source not inline(…)` whose brace expansion
+ * has a bound or step that isn't a safe integer, a step of 0, more than 10,000 classes, or that takes the entry's total
+ * over 50,000: Tailwind expands them in memory, and `p-{9007199254740992..9007199254740994}` never ends.
+ */
+function guardSources(text: string, shown: string, guard: { total: number }): void {
+  if (!/@source\b/i.test(text)) return;
+  let root: Root;
+  try {
+    root = postcss.parse(text, { map: false });
+  } catch {
+    return; // Tailwind reports it
+  }
+  root.walkAtRules((rule: AtRule) => {
+    if (cssIdentName(rule.name).toLowerCase() !== 'source') return;
+    const m = /^(not\s+)?inline\s*\(\s*(["'])([\s\S]*)\2\s*\)\s*$/i.exec(rule.params.trim());
+    if (m === null) return;
+    const where = `${shown}:${rule.source?.start?.line ?? 0}: @source ${m[1] === undefined ? '' : 'not '}inline(…)`;
+    let count = 0;
+    try {
+      for (const pattern of m[3]!.split(/\s+/).filter((x) => x !== '')) count = Math.min(count + expansions(pattern), Number.MAX_SAFE_INTEGER);
+    } catch (err) {
+      if (err instanceof SourceIssue) throw new Error(`${where} ${err.message}`);
+      throw err;
+    }
+    if (count > PER_DIRECTIVE) throw new Error(`${where} expands to ${count} classes, more than ${PER_DIRECTIVE}`);
+    guard.total += count;
+    if (guard.total > PER_ENTRY) throw new Error(`${where}: the @source inline directives expand to ${guard.total} classes in all, more than ${PER_ENTRY}`);
+  });
 }
 
 // ---- @source inline(…) ----
@@ -373,9 +464,9 @@ async function loadTailwind(p: WebProject, entry: string): Promise<{ compile: Co
 
 async function compileOnce(compile: Compile, p: WebProject, entry: string, keepInline: string | null, onInline: (s: InlineSource) => void, onUtility: () => void) {
   const l = loaders(p, entry, keepInline, onInline, onUtility);
-  const file = await l.entryText();
-  const text = stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility);
   try {
+    const file = await l.entryText();
+    const text = stripInline(file.path, file.content, p.root, keepInline, onInline, onUtility);
     return await compile(text, { base: path.dirname(file.path), from: file.path, loadStylesheet: l.loadStylesheet, loadModule: l.loadModule });
   } catch (err) {
     throw new TailwindCompileError(entry, firstLine(err));
@@ -410,6 +501,11 @@ export async function buildTailwind(p: WebProject, entry: string, candidates: re
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
   if (utilities) await markWritten(parts, apiCall(entry, version, () => compiler.buildSourceMap()), p.root, runStylesheets);
 
+  // what every generated declaration feeds, closed later over the run's aliases (PR #14 row 7): the baseline, every
+  // candidate's rules and what each @source inline(…) generates, Tailwind's --tw-* slots among them
+  const facts = emptyFacts();
+  addStyleFacts(postcss.parse(css, { map: false }), facts);
+
   // each @source inline(…) at-rule alone: what its own compile's baseline adds to the stylesheets' own CSS
   const inline: { site: ClassSite; decls: CompiledDecl[] }[] = [];
   const unique = [...new Map(inlineSources.map((s) => [s.key, s])).values()];
@@ -420,22 +516,55 @@ export async function buildTailwind(p: WebProject, entry: string, candidates: re
     postcss.parse(generated, { map: false }).walkRules((r) => {
       for (const m of r.selector.matchAll(CLASS)) classes.add(cssIdentName(m[1]!));
     });
+    addStyleFacts(postcss.parse(generated, { map: false }), facts);
     const own = split(generated, baseline, classes);
     for (const [token, decls] of own.byClass) {
       inline.push({ site: { file: source.file, line: source.line, column: source.column, symbol: '@source inline', token, group: `s:${source.key}` }, decls });
     }
   }
 
-  // what the candidates' custom properties feed, closed over their aliases (Tailwind's --tw-* slots among them)
-  const facts = emptyFacts();
-  const root = postcss.root();
-  for (const decls of parts.byClass.values()) {
-    const rule = postcss.rule({ selector: `.c${root.nodes.length}` });
-    for (const d of decls) rule.append(postcss.decl({ prop: d.property, value: d.value }));
-    if (rule.nodes.length > 0) root.append(rule);
-  }
-  addStyleFacts(root, facts);
   return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts };
+}
+
+// ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
+
+export interface BuildWire {
+  entry: string;
+  version: string;
+  byClass: [string, CompiledDecl[]][];
+  inline: { site: ClassSite; decls: CompiledDecl[] }[];
+  theme: [string, string][];
+  facts: { feeds: [string, string[]][]; aliases: [string, Alias[]][]; variables: [string, string[]][]; functions: string[] };
+}
+export function toWire(b: TailwindBuild): BuildWire {
+  return {
+    entry: b.entry,
+    version: b.version,
+    byClass: [...b.byClass].map(([k, v]) => [k, [...v]]),
+    inline: b.inline.map((i) => ({ site: i.site, decls: [...i.decls] })),
+    theme: [...b.theme],
+    facts: {
+      feeds: [...b.facts.feeds].map(([k, v]) => [k, [...v]]),
+      aliases: [...b.facts.aliases],
+      variables: [...b.facts.variables],
+      functions: [...b.facts.functions],
+    },
+  };
+}
+export function fromWire(w: BuildWire): TailwindBuild {
+  return {
+    entry: w.entry,
+    version: w.version,
+    byClass: new Map(w.byClass),
+    inline: w.inline,
+    theme: new Map(w.theme),
+    facts: {
+      feeds: new Map(w.facts.feeds.map(([k, v]) => [k, new Set(v as FeedKey[])])),
+      aliases: new Map(w.facts.aliases),
+      variables: new Map(w.facts.variables),
+      functions: new Set(w.facts.functions),
+    },
+  };
 }
 
 /** The entry compiles, but loads none of Tailwind's utilities: there is nothing to judge the classes against. */
@@ -482,8 +611,8 @@ function selectorChain(node: ChildNode): string {
   return chain.length === 0 ? '(root)' : chain.join(' > ');
 }
 
-/** The feeds of a build merged into the run's, closed over both runs' aliases (as collectScope closes a run's). */
-export function mergedFeeds(build: TailwindBuild, run: { feeds: Feeds; aliases?: Aliases }): Feeds {
+/** The feeds and aliases of a build merged into the run's, the feeds closed over both (as collectScope closes a run's). */
+export function mergedFacts(build: TailwindBuild, run: { feeds: Feeds; aliases?: Aliases }): { feeds: Feeds; aliases: Aliases } {
   const feeds = new Map<string, Set<FeedKey>>();
   for (const source of [run.feeds, build.facts.feeds]) {
     for (const [name, keys] of source) feeds.set(name, new Set([...(feeds.get(name) ?? []), ...keys]));
@@ -493,5 +622,72 @@ export function mergedFeeds(build: TailwindBuild, run: { feeds: Feeds; aliases?:
     for (const [name, list] of source) aliases.set(name, [...(aliases.get(name) ?? []), ...list]);
   }
   propagateFeeds(feeds, aliases);
-  return feeds;
+  return { feeds, aliases };
+}
+
+// ---- in the compile child (PR #14 row 2) ----
+
+/** A Tailwind build sent to the compile child, and its answer. */
+export interface TailwindRequest {
+  id: number;
+  entry: string;
+  candidates: string[];
+  runStylesheets: string[];
+}
+export type TailwindReply =
+  | { id: number; ok: true; build: BuildWire; heapUsed: number }
+  | { id: number; ok: false; error: string; noUtilities?: true; refused?: true };
+
+/**
+ * The child's side: one build, every outcome a reply. `NoUtilitiesError` keeps its kind, so the run says not-run.
+ */
+export async function childTailwind(p: WebProject, req: TailwindRequest): Promise<TailwindReply> {
+  try {
+    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets));
+    return { id: req.id, ok: true, build: toWire(build), heapUsed: process.memoryUsage().heapUsed };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    return err instanceof NoUtilitiesError ? { id: req.id, ok: false, error, noUtilities: true } : { id: req.id, ok: false, error };
+  }
+}
+
+// The Tailwind child's heap cap (PR #14 row 2). Measured 2026-10-30 on about 2,000 candidates (Tailwind's own class
+// list, 400 with variants): the child's heap after the build is 31 MB under the kit's theme and 44 MB under Tailwind's
+// default theme. 512 MB leaves more than 10x that for larger projects, and stops a runaway expansion at half a gigabyte
+// instead of the machine's memory.
+export const TAILWIND_HEAP_MB = 512;
+
+/**
+ * Builds in the compile child, under the run's deadline (`preprocessor.timeoutSeconds`) and the heap cap: a build that
+ * doesn't finish, or a child that runs out of heap, is an error naming the entry, never a hang. The child holds the
+ * module hook for its whole life. No child outlives the call.
+ */
+export async function buildTailwindInChild(p: WebProject, entry: string, candidates: readonly string[], runStylesheets: ReadonlySet<string>, seconds: number): Promise<TailwindBuild> {
+  const runner = childRunner<Omit<TailwindRequest, 'id'>, TailwindReply>(
+    ['tailwind', p.root, p.dir],
+    [`--max-old-space-size=${TAILWIND_HEAP_MB}`],
+    seconds,
+    {
+      timeout: (label, n) => `${label}: Tailwind didn't finish in ${n} s`,
+      stopped: (label, why) => `${label}: the Tailwind process stopped (${why}; its heap is capped at ${TAILWIND_HEAP_MB} MB)`,
+      notBuilt: (label, script) => `${label}: izzy-ds's compile child ${script} isn't built`,
+    },
+    (id, error) => ({ id, ok: false, error }),
+  );
+  try {
+    const reply = await runner.send({ entry, candidates: [...candidates], runStylesheets: [...runStylesheets] }, entry);
+    if (reply.ok) return fromWire(reply.build);
+    if (reply.noUtilities === true) throw new NoUtilitiesError(entry);
+    throw new TailwindChildError(reply.error);
+  } finally {
+    await runner.close();
+  }
+}
+
+/** The compile child's answer when the build failed: its message as is (the entry, the reason). */
+export class TailwindChildError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TailwindChildError';
+  }
 }

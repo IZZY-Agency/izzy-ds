@@ -1,0 +1,268 @@
+// PR #14 Codex review, rows 2–9 (pr14-codex-fixes.md): the Tailwind check's fixes. Each case works on a copy of
+// test/fixtures/web-tailwind (a test input, see its README.md), changed by test-input files; the copies link the kit's
+// node_modules unless a case builds its own. The Tailwind compile runs in the compile child (row 2), so these tests
+// need the built kit (`npm run build`).
+import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { AdapterContext } from '../../../src/core/adapter.js';
+import { loadConfig } from '../../../src/core/config.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import type { CheckScope } from '../../../src/core/seams.js';
+import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
+import { runBuild } from '../../../src/build/run-build.js';
+import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
+import { runSource } from '../../../src/adapters/web/source/run-source.js';
+import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+import { tempDir } from '../../helpers/temp.js';
+
+const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
+
+async function ctxOf(root: string, scope: CheckScope = { all: true }): Promise<AdapterContext<WebOptions>> {
+  const config = await loadConfig(root);
+  return { root, config, options: webOptionsSchema.parse(config.platforms.web?.options ?? {}), registry: await loadRegistry(root), specs: [], tier: 'pr', scope };
+}
+const tailwind = async (root: string) => tailwindUnits(await ctxOf(root));
+const source = async (root: string) => runSource(await ctxOf(root));
+
+/**
+ * A copy of the fixture, changed by `edit`. `modules`: link the kit's node_modules whole ('kit'); a node_modules of its
+ * own holding a link to the kit's `tailwindcss` ('own'); or an empty one ('none'), for a test-input package. Never write
+ * into a linked package: the write would go through the link into the kit's own install.
+ */
+function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'none' = 'kit'): string {
+  const root = path.join(realpathSync(tempDir('izzy-tailwind-review-')), 'project');
+  cpSync(fixture, root, { recursive: true });
+  mkdirSync(path.join(root, '.git'));
+  if (modules === 'kit') symlinkSync(path.join(packageRoot(), 'node_modules'), path.join(root, 'node_modules'), 'dir');
+  else {
+    mkdirSync(path.join(root, 'node_modules'));
+    if (modules === 'own') symlinkSync(path.join(packageRoot(), 'node_modules', 'tailwindcss'), path.join(root, 'node_modules', 'tailwindcss'), 'dir');
+  }
+  edit(root);
+  return root;
+}
+const write = (root: string, file: string, text: string) => {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), text);
+};
+const read = (root: string, file: string) => readFileSync(path.join(root, file), 'utf8');
+const editJson = (root: string, file: string, change: (json: Record<string, unknown>) => void) => {
+  const json = JSON.parse(read(root, file)) as Record<string, unknown>;
+  change(json);
+  write(root, file, `${JSON.stringify(json, null, 2)}\n`);
+};
+const webOptions = (json: Record<string, unknown>) => (json.platforms as { web: { options: Record<string, unknown> } }).web.options;
+const findingsOf = (units: CheckUnitResult[]) => units.flatMap((u) => u.findings);
+const unitOf = (units: CheckUnitResult[], id: string) => units.find((u) => u.unit === id);
+const errorOf = (units: CheckUnitResult[]) => unitOf(units, 'web:source:tailwind');
+const appendEntry = (root: string, text: string) => write(root, 'src/app/globals.css', `${read(root, 'src/app/globals.css')}${text}`);
+// The entry's line holding `needle`.
+const lineOf = (root: string, file: string, needle: string) => read(root, file).split('\n').findIndex((l) => l.includes(needle)) + 1;
+
+describe('row 2: a small @source input never exhausts the run', () => {
+  it('refuses a brace expansion with a bound that is not a safe integer, naming the file and line, before compiling', async () => {
+    const root = copyOf((r) => appendEntry(r, '/* test input */\n@source not inline("p-{9007199254740992..9007199254740994}");\n'));
+    const start = Date.now();
+    const units = await tailwind(root);
+    expect(Date.now() - start).toBeLessThan(20_000);
+    const line = lineOf(root, 'src/app/globals.css', '9007199254740992');
+    expect(errorOf(units)).toMatchObject({ outcome: 'error' });
+    expect(errorOf(units)!.detail).toContain(`src/app/globals.css:${line}: @source not inline(…) has a range bound that isn't a safe integer (9007199254740992)`);
+  }, 30_000);
+
+  it('refuses more than 10,000 classes from one directive, and a step of 0', async () => {
+    const big = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-{1..20000}");\n'));
+    expect(errorOf(await tailwind(big))!.detail).toMatch(/src\/app\/globals\.css:\d+: @source inline\(…\) expands to 20000 classes, more than 10000/);
+    const zero = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-{1..4..0}");\n'));
+    expect(errorOf(await tailwind(zero))!.detail).toMatch(/@source inline\(…\) has a range step of 0/);
+  }, 60_000);
+
+  it('refuses more than 50,000 classes across the entry', async () => {
+    const lines = Array.from({ length: 6 }, (_, i) => `@source not inline("m${i}-{1..9000}");`).join('\n');
+    const root = copyOf((r) => appendEntry(r, `/* test input */\n${lines}\n`));
+    expect(errorOf(await tailwind(root))!.detail).toMatch(/@source not inline\(…\): the @source inline directives expand to 54001 classes in all, more than 50000/);
+  }, 30_000);
+
+  it('still compiles a legitimate p-{1..4}', async () => {
+    const root = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-{1..4}");\n'));
+    const units = await tailwind(root);
+    expect(errorOf(units)).toBeUndefined();
+    expect(unitOf(units, 'web:source:tailwind:src/components/Card.tsx')?.outcome).toBe('fail');
+  }, 30_000);
+
+  it('kills a compile that never answers at the deadline, with an honest error', async () => {
+    // test input: a tailwindcss in range whose compile busy-loops for 20 s
+    const root = copyOf((r) => {
+      write(r, 'node_modules/tailwindcss/package.json', JSON.stringify({ name: 'tailwindcss', version: '4.99.0', exports: { '.': { style: './index.css', import: './dist/lib.mjs' } } }));
+      write(r, 'node_modules/tailwindcss/index.css', '/* test input */\n');
+      write(r, 'node_modules/tailwindcss/dist/lib.mjs', 'export async function compile() { const end = Date.now() + 20000; while (Date.now() < end) {} return {}; }\n');
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        webOptions(json).preprocessor = { timeoutSeconds: 1 };
+      });
+    }, 'none');
+    const start = Date.now();
+    const units = await tailwind(root);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(units).toEqual([{ unit: 'web:source:tailwind', scope: 'web', stage: 'source', outcome: 'error', findings: [], detail: "src/app/globals.css: Tailwind didn't finish in 1 s" }]);
+  }, 30_000);
+});
+
+describe('row 3: an entry outside the source globs is checked with its closure', () => {
+  it('lints the entry and the stylesheets it imports, and judges its @apply classes', async () => {
+    const root = copyOf((r) => {
+      write(r, 'styles/app.css', '/* test input */\n@import "tailwindcss";\n@import "../dist/css/tailwind.css";\n@import "./extra.css";\n.card {\n  @apply p-px;\n}\n');
+      write(r, 'styles/extra.css', '/* test input */\n.extra {\n  padding: 13px;\n}\n');
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        webOptions(json).tailwindEntry = 'styles/app.css';
+      });
+    });
+    const units = await source(root);
+    const apply = unitOf(units, 'web:source:tailwind:styles/app.css');
+    expect(apply?.outcome).toBe('fail');
+    expect(apply!.findings.map((f) => [f.line, f.snippet])).toEqual([[6, 'p-px']]);
+    const extra = unitOf(units, 'web:source:stylelint:styles/extra.css');
+    expect(extra?.outcome).toBe('fail');
+    expect(extra!.findings.some((f) => f.rule === 'web/registry-only' && f.line === 3)).toBe(true);
+    expect(unitOf(units, 'web:source:stylelint:styles/app.css')).toBeDefined();
+  }, 60_000);
+});
+
+describe('row 4: an arbitrary value from @source inline() is reported', () => {
+  it('gives @source inline("p-[13px]") exactly one finding', async () => {
+    const root = copyOf((r) => appendEntry(r, '/* test input */\n@source inline("p-[13px]");\n'));
+    const line = lineOf(root, 'src/app/globals.css', 'p-[13px]');
+    const at = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css' && f.line === line);
+    expect(at.map((f) => [f.rule, f.snippet])).toEqual([['web/tailwind-utility-value', 'p-[13px]']]);
+    expect(at[0]!.message).toContain('compiles to "padding: 13px"');
+  }, 30_000);
+});
+
+describe("row 5: Tailwind's feeds reach the source definitions", () => {
+  it('fails a stylesheet that sets --tw-duration raw, when a transition utility reads it', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/styles/raw-slot.css', '/* test input */\n.card2 {\n  --tw-duration: 123ms;\n}\n');
+      write(r, 'src/components/Fade.tsx', '// test input\nexport const Fade = () => <p className="transition-opacity" />;\n');
+    });
+    const units = await source(root);
+    const sheet = unitOf(units, 'web:source:stylelint:src/styles/raw-slot.css');
+    expect(sheet?.findings.map((f) => [f.rule, f.line])).toContainEqual(['web/no-raw-custom-property', 3]);
+  }, 60_000);
+});
+
+describe('row 6: a conditional sibling never removes an active fallback', () => {
+  it('judges the base easing unless the filler applies under the same conditions', async () => {
+    const root = copyOf((r) => {
+      // test input: an easing token that isn't the standard one, so Tailwind's default easing stays a raw fallback
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      write(r, 'src/components/Ease.tsx', [
+        '// test input',
+        "import { cn } from '../lib/cn';",
+        'export const A = () => <p className="transition hover:ease-emphasized" />;',
+        'export const B = () => <p className="transition ease-emphasized" />;',
+        "export const C = ({ on }: { on: boolean }) => <p className={cn('transition', on && 'ease-emphasized')} />;",
+        '',
+      ].join('\n'));
+    });
+    await runBuild(root, await loadConfig(root));
+    const ease = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Ease.tsx' && f.snippet === 'transition' && f.message.includes('transition-timing-function'));
+    expect(ease.map((f) => f.line).sort()).toEqual([3, 5]);
+  }, 60_000);
+});
+
+describe('row 7: what @source inline(…) generates feeds the slots', () => {
+  it('fails @source inline("ring") on its raw --tw-ring-shadow, with no template using it', async () => {
+    const root = copyOf((r) => {
+      for (const f of ['Card.tsx', 'Helpers.tsx', 'Panel.vue']) write(r, `src/components/${f}`, '// test input: emptied\n');
+      write(r, 'src/components/Panel.vue', '<!-- test input: emptied -->\n<template><p></p></template>\n');
+      write(r, 'src/page.html', '<!-- test input: emptied -->\n<p>FAKE DATA — test input</p>\n');
+      write(r, 'src/styles/button.module.css', '/* test input: emptied */\n');
+      appendEntry(r, '/* test input */\n@source inline("ring");\n');
+    });
+    const line = lineOf(root, 'src/app/globals.css', 'inline("ring")');
+    const ring = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css' && f.line === line && f.snippet === 'ring');
+    expect(ring.length).toBe(1);
+    expect(ring[0]!.message).toContain('compiles to "--tw-ring-shadow: ');
+  }, 30_000);
+});
+
+describe("row 8: a package's own dependencies resolve from the package", () => {
+  // test inputs: CSS packages that aren't real
+  const pkg = (r: string, dir: string, name: string, version: string, css: string) => {
+    write(r, `${dir}/package.json`, JSON.stringify({ name, version, style: 'index.css' }));
+    write(r, `${dir}/index.css`, css);
+  };
+
+  it('under pnpm, finds a dependency that sits only beside the package in .pnpm', async () => {
+    const root = copyOf((r) => {
+      pkg(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/csspkg', 'csspkg', '1.0.0', '/* test input */\n@import "depkg";\n');
+      pkg(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/depkg', 'depkg', '1.0.0', '/* test input */\n@utility dep-ok { padding: var(--fx-space-inline-md); }\n');
+      symlinkSync(path.join(r, 'node_modules/.pnpm/csspkg@1.0.0/node_modules/csspkg'), path.join(r, 'node_modules/csspkg'), 'dir');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "csspkg";'));
+      write(r, 'src/components/Dep.tsx', '// test input\nexport const D = () => <p className="dep-ok" />;\n');
+    }, 'own');
+    const units = await tailwind(root);
+    expect(errorOf(units)).toBeUndefined();
+    expect(unitOf(units, 'web:source:tailwind:src/components/Dep.tsx')).toMatchObject({ outcome: 'pass' });
+  }, 30_000);
+
+  it('under npm, takes the nested version of a dependency, not the hoisted one', async () => {
+    const root = copyOf((r) => {
+      pkg(r, 'node_modules/csspkg', 'csspkg', '1.0.0', '/* test input */\n@import "depkg";\n');
+      pkg(r, 'node_modules/csspkg/node_modules/depkg', 'depkg', '2.0.0', '/* test input */\n@utility dep-ok { padding: var(--fx-space-inline-md); }\n');
+      pkg(r, 'node_modules/depkg', 'depkg', '1.0.0', '/* test input */\n@utility dep-ok { padding: 13px; }\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "csspkg";'));
+      write(r, 'src/components/Dep.tsx', '// test input\nexport const D = () => <p className="dep-ok" />;\n');
+    }, 'own');
+    const units = await tailwind(root);
+    expect(errorOf(units)).toBeUndefined();
+    expect(unitOf(units, 'web:source:tailwind:src/components/Dep.tsx')).toMatchObject({ outcome: 'pass' });
+  }, 30_000);
+});
+
+describe('row 9: helper calls in Vue and Svelte script blocks', () => {
+  it('judges clsx("p-px") in a Vue <script setup> and a Svelte <script>, on the script line', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/components/Script.vue', [
+        '<!-- test input -->',
+        '<script setup lang="ts">',
+        "import clsx from 'clsx';",
+        'const c = clsx("p-px");',
+        '</script>',
+        '<template><p :class="c"></p></template>',
+        '',
+      ].join('\n'));
+      write(r, 'src/components/Script.svelte', [
+        '<!-- test input -->',
+        '<script lang="ts">',
+        "  import clsx from 'clsx';",
+        '  const c = clsx("p-px");',
+        '</script>',
+        '<p class={c}></p>',
+        '',
+      ].join('\n'));
+    });
+    const findings: Finding[] = findingsOf(await tailwind(root));
+    for (const file of ['src/components/Script.vue', 'src/components/Script.svelte']) {
+      expect(findings.filter((f) => f.file === file).map((f) => [f.line, f.snippet]), file).toEqual([[4, 'p-px']]);
+    }
+  }, 30_000);
+});
+
+// W1 guide replay (w1-guide-report.md, Info and N1): how a finding reads.
+describe('the message of a compiled declaration', () => {
+  it('names the declared value as Tailwind emitted it beside the raw part that failed, and never puts "." before a hint', async () => {
+    const units = await tailwind(copyOf(() => {}));
+    const findings = findingsOf(units).filter((f) => f.rule === 'web/tailwind-utility-value');
+    const [round] = findings.filter((f) => f.file === 'src/components/Card.tsx' && f.line === 7 && f.snippet === 'rounded-full');
+    expect(round!.message).toContain('compiles to "border-radius: calc(infinity * 1px)": Raw value "1px" (part of "calc(infinity * 1px)") in "border-radius"');
+    const [p] = findings.filter((f) => f.file === 'src/components/Card.tsx' && f.line === 7 && f.snippet === 'p-px');
+    expect(p!.message).toContain('compiles to "padding: 1px": Raw value "1px" in "padding"'); // the whole value: no "part of"
+    const [transition] = findings.filter((f) => f.snippet === 'transition');
+    expect(transition!.message).toMatch(/a var\(\) fallback must be a token too; Tailwind's transition utilities fall back/);
+    for (const f of findings) expect(f.message, f.message).not.toContain('.;');
+  }, 30_000);
+});

@@ -36,7 +36,8 @@ import { runImpeccable, sourceFindings } from './impeccable-run.js';
 import { markupStyleBlocks } from './preprocessor-compile.js';
 import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
-import { tailwindUnits } from './tailwind-judge.js';
+import { mergedFacts } from './tailwind-compile.js';
+import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
 import { checkSites } from './templates/index.js';
 
 // Every unsupported-file message ends by saying what to do (W1 Next.js run: Storybook's init adds an .mdx file).
@@ -88,15 +89,21 @@ function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'f
 export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
   const texts = new Map<string, string>();
   const parses: ParseCache = new Map();
-  const { scope, tailwind, project, whole } = await runScope(ctx, texts, parses);
+  const { scope: sourceScope, tailwind, project, whole, tailwindEntry } = await runScope(ctx, texts, parses);
   const files = narrow(whole, ctx.scope);
+  // Tailwind first (PR #14 row 5): what its output feeds (`--tw-duration` read by `transition-opacity`) reaches every
+  // definition the source pass and the templates judge
+  const tw = await prepareTailwind(ctx, { project, whole, texts, parses, entry: tailwindEntry });
+  const scope = tw.build === undefined ? sourceScope : { ...sourceScope, ...mergedFacts(tw.build, sourceScope) };
   const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts);
+  // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged
+  const templates = await templateUnits(project, sorted([...files.markup, ...files.scripts]), { ...scope, feeds: stylelint.feeds }, texts, parses);
+  const reported = [...stylelint.units, ...templates].flatMap((u) => u.findings);
   const units = [
     ...stylelint.units,
     ...unsupportedUnits(files.unsupported, 'templates'),
-    // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged
-    ...(await templateUnits(project, sorted([...files.markup, ...files.scripts]), { ...scope, feeds: stylelint.feeds }, texts, parses)),
-    ...(await tailwindUnits(ctx, { project, files, whole, scope: { ...scope, feeds: stylelint.feeds }, texts, parses })),
+    ...templates,
+    ...(await tailwindUnitsOf(ctx, tw, { project, files, scope: { ...scope, feeds: stylelint.feeds }, texts, parses, reported })),
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),

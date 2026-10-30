@@ -12,11 +12,12 @@ import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
 import { loadSyntax, markupLocals } from './feeds.js';
 import { narrow, readTexts, runScope, summaryOf, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { parseArbitrary } from './tailwind.js';
-import { applySitesOf, buildTailwind, importsTailwind, mergedFeeds, NoUtilitiesError, type CompiledDecl, type TailwindBuild } from './tailwind-compile.js';
-import type { ClassSite } from './templates/index.js';
+import { applySitesOf, buildTailwindInChild, mergedFacts, NoUtilitiesError, type CompiledDecl, type TailwindBuild } from './tailwind-compile.js';
+import type { TailwindEntry } from './tailwind-entry.js';
+import { checkSites, type ClassSite } from './templates/index.js';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
@@ -28,33 +29,7 @@ const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding
 });
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-// ---- the entry ----
-
-export type TailwindEntry = { entry: string } | { notRun: string } | null;
-
-/**
- * The project's Tailwind entry: `platforms.web.options.tailwindEntry`, or the one stylesheet of the whole source set
- * (whatever the scope) that imports Tailwind. Several, or none while package.json lists tailwindcss: a not-run detail.
- * None otherwise: null, the project doesn't use Tailwind.
- */
-export async function findTailwindEntry(ctx: AdapterContext<WebOptions>, p: WebProject, whole: SourceFiles, texts: Map<string, string>): Promise<TailwindEntry> {
-  if (ctx.options.tailwindEntry !== undefined) return { entry: ctx.options.tailwindEntry };
-  const sheets = whole.css.filter((f) => /\.(?:css|pcss|postcss)$/i.test(f));
-  await readTexts(ctx.root, sheets, texts);
-  const found = sheets.filter((f) => texts.has(f) && importsTailwind(texts.get(f)!));
-  if (found.length === 1) return { entry: found[0]! };
-  if (found.length > 1) {
-    const named = found.slice(0, 3).join(', ') + (found.length > 3 ? `, and ${found.length - 3} more` : '');
-    return { notRun: `several stylesheets import tailwindcss (${named}); name the one your app loads in platforms.web.options.tailwindEntry` };
-  }
-  if (p.tailwindListed) {
-    const pkg = ctx.config.packageDir === '.' ? 'package.json' : `${ctx.config.packageDir}/package.json`;
-    return {
-      notRun: `tailwindcss is in ${pkg} but no source stylesheet imports it, so no Tailwind class was judged; add that stylesheet to platforms.web.source or name it in platforms.web.options.tailwindEntry`,
-    };
-  }
-  return null;
-}
+export { findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
 
 // ---- judging ----
 
@@ -85,6 +60,14 @@ function withoutDeadFallbacks(value: string, filled: ReadonlySet<string>): strin
 
 const isConstrained = (property: string) => !property.startsWith('--') && groupsOf(property).length > 0;
 
+// A raw part inside a larger value names the value as Tailwind emitted it (W1 guide replay: `rounded-full`'s
+// `calc(infinity * 1px)` read as a bare "1px").
+function messageOf(decl: CompiledDecl, v: Violation): string {
+  const whole = decl.value.replace(/\s+/g, ' ').trim();
+  if (v.kind !== 'raw-value' || v.text.replace(/\s+/g, ' ').trim() === whole) return v.message;
+  return v.message.replace(`Raw value "${v.text}"`, `Raw value "${v.text}" (part of "${decl.value}")`);
+}
+
 function hintFor(token: string, decl: CompiledDecl, decls: readonly CompiledDecl[], v: Violation, prefix: string): string {
   const transition = /^transition(?:-timing-function|-duration)?$/.test(decl.property) && decls.some((d) => d.property === 'transition-property');
   if (transition) {
@@ -97,14 +80,30 @@ function hintFor(token: string, decl: CompiledDecl, decls: readonly CompiledDecl
   return '';
 }
 
-// A violation `parseArbitrary` already reports for the class (`web/tailwind-arbitrary-value`): the same raw text, on its
-// property, in one of its groups, or in a Tailwind slot the class fills with it.
-function arbitraryCovers(token: string, decl: CompiledDecl, v: Violation): boolean {
-  const arb = parseArbitrary(token);
-  if (arb === null || arb.property === null || !arb.value.includes(v.text)) return false;
-  if (decl.property === arb.property || decl.property.startsWith('--tw-')) return true;
-  const own = groupsOf(arb.property);
-  return groupsOf(decl.property).some((g) => own.includes(g));
+// PR #14 row 4: a violation another check actually reported at the same site, for the same raw text: the arbitrary
+// check's `web/tailwind-arbitrary-value` on the class (a template site) or on `@apply <class>` (stylelint's rule).
+function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[]): boolean {
+  return reported.some(
+    (f) =>
+      f.rule === 'web/tailwind-arbitrary-value' &&
+      f.file === site.file &&
+      f.line === site.line &&
+      (f.snippet === site.token || f.snippet === `@apply ${site.token}`) &&
+      f.message.includes(`"${v.text}"`),
+  );
+}
+
+// The variants of a class (`md:hover:` of `md:hover:p-px`), split at top-level colons.
+function variantsOf(token: string): string {
+  let depth = 0;
+  let cut = 0;
+  for (let i = 0; i < token.length; i++) {
+    const c = token[i];
+    if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') depth--;
+    else if (c === ':' && depth === 0) cut = i + 1;
+  }
+  return token.slice(0, cut);
 }
 
 /**
@@ -118,14 +117,19 @@ export function judgeClasses(
   build: TailwindBuild,
   scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>,
   locals: ValueScope['locals'] = new Map(),
+  reported: readonly Finding[] = [],
 ): Finding[] {
   const declsOf = (site: ClassSite): readonly CompiledDecl[] =>
     build.byClass.get(site.token) ?? build.inline.find((i) => i.site.group === site.group && i.site.token === site.token)?.decls ?? [];
+  // PR #14 row 6: a slot a sibling fills makes a fallback dead only when both always apply together: the same group,
+  // the same variant stack, and neither under a condition (`on && 'x'`, an object key, a cva/tv variant)
+  const conditionsOf = (site: ClassSite) => `${site.group}\u0000${variantsOf(site.token)}`;
   const filledBy = new Map<string, Set<string>>();
   for (const site of sites) {
-    const set = filledBy.get(site.group) ?? new Set<string>();
+    if (site.conditional === true) continue;
+    const set = filledBy.get(conditionsOf(site)) ?? new Set<string>();
     for (const d of declsOf(site)) if (d.property.startsWith('--tw-')) set.add(d.property);
-    filledBy.set(site.group, set);
+    filledBy.set(conditionsOf(site), set);
   }
   const findings: Finding[] = [];
   for (const site of sites) {
@@ -142,7 +146,7 @@ export function judgeClasses(
         if (decls.some((o) => isConstrained(o.property) && o.value === decl.value)) continue;
         violations = checkCustomProperty(decl.property, decl.value, scope);
       } else {
-        const value = withoutDeadFallbacks(decl.value, filledBy.get(site.group) ?? new Set());
+        const value = site.conditional === true ? decl.value : withoutDeadFallbacks(decl.value, filledBy.get(conditionsOf(site)) ?? new Set());
         const scoped = new Map<string, string | readonly string[]>(locals);
         for (const [name, v] of build.theme) if (!scoped.has(name)) scoped.set(name, v);
         for (const [name, v] of own) scoped.set(name, v);
@@ -151,8 +155,10 @@ export function judgeClasses(
         violations = checkDeclaration(decl.property, value, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: scoped });
       }
       for (const v of violations) {
-        if (arbitraryCovers(site.token, decl, v)) continue;
-        const message = `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${v.message}${hintFor(site.token, decl, decls, v, scope.prefix)}`;
+        if (reportedAt(site, v, reported)) continue;
+        const hint = hintFor(site.token, decl, decls, v, scope.prefix);
+        const text = messageOf(decl, v);
+        const message = `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${hint === '' ? text : text.replace(/\.$/, '')}${hint}`;
         if (seen.has(message)) continue;
         seen.add(message);
         findings.push({ rule: TAILWIND_RULE, scope: 'web', stage: 'source', message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.token });
@@ -168,32 +174,31 @@ export function judgeClasses(
 export interface TailwindRun {
   project: WebProject;
   files: SourceFiles; // the files in scope
-  whole: SourceFiles; // the whole source set: the candidates and the entry come from it, whatever the scope
+  whole: SourceFiles; // the whole source set, the entry's closure included: the candidates come from it, whatever the scope
   scope: RunScope;
   texts: Map<string, string>;
   parses: ParseCache;
+  entry: TailwindEntry; // runScope's
+}
+
+/** A run's Tailwind build, made before anything else is judged (its feeds reach every check: PR #14 row 5). */
+export interface PreparedTailwind {
+  final?: CheckUnitResult[]; // the run's only Tailwind units: a not-run or an error
+  build?: TailwindBuild;
+  sitesOf: Map<string, ClassSite[]>;
+  markersOf: Map<string, Suppression[]>;
 }
 
 /**
- * The Tailwind units of a source run: each file in scope with a class site gets `web:source:tailwind:<file>`, judged
- * against one build of every candidate of the whole source set, so a scoped file's unit is exactly the full run's.
+ * Finds every class site of the whole source set (templates, scripts, `@apply` in stylesheets and markup) and builds
+ * them in the compile child, under the run's deadline (`preprocessor.timeoutSeconds`) and its heap cap.
  */
-export async function tailwindUnits(ctx: AdapterContext<WebOptions>, given?: TailwindRun): Promise<CheckUnitResult[]> {
-  let run = given;
-  if (run === undefined) {
-    const texts = new Map<string, string>();
-    const parses: ParseCache = new Map();
-    const r = await runScope(ctx, texts, parses);
-    run = { project: r.project, files: narrow(r.whole, ctx.scope), whole: r.whole, scope: r.scope, texts, parses };
-  }
-  const { project, files, whole, scope, texts, parses } = run;
-  const choice = await findTailwindEntry(ctx, project, whole, texts);
-  if (choice === null) return [];
-  if ('notRun' in choice) return [unit('web:source:tailwind', 'not-run', [], choice.notRun)];
-
-  // every class site of the whole source set, by file, with the markers its findings are annotated with
+export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit<TailwindRun, 'files' | 'scope'>): Promise<PreparedTailwind> {
+  const { project, whole, texts, parses, entry: choice } = run;
   const sitesOf = new Map<string, ClassSite[]>();
   const markersOf = new Map<string, Suppression[]>();
+  if (choice === null) return { final: [], sitesOf, markersOf };
+  if ('notRun' in choice) return { final: [unit('web:source:tailwind', 'not-run', [], choice.notRun)], sitesOf, markersOf };
   const add = (file: string, list: readonly ClassSite[]) => {
     if (list.length > 0) sitesOf.set(file, [...(sitesOf.get(file) ?? []), ...list]);
   };
@@ -222,20 +227,35 @@ export async function tailwindUnits(ctx: AdapterContext<WebOptions>, given?: Tai
     }
   }
   const candidates = [...new Set([...sitesOf.values()].flat().map((s) => s.token))].sort(byCodePoint);
-
+  const seconds = ctx.options.preprocessor?.timeoutSeconds ?? COMPILE_TIMEOUT_SECONDS;
   let build: TailwindBuild;
   try {
-    build = await buildTailwind(project, choice.entry, candidates, new Set(whole.css));
+    build = await buildTailwindInChild(project, choice.entry, candidates, new Set(whole.css), seconds);
   } catch (err) {
-    if (err instanceof NoUtilitiesError) return [unit('web:source:tailwind', 'not-run', [], err.message)];
-    return [unit('web:source:tailwind', 'error', [], errorText(err))];
+    if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf };
+    return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf };
   }
   for (const i of build.inline) add(i.site.file, [i.site]);
-  const feeds = mergedFeeds(build, scope);
+  for (const i of build.inline) if (!markersOf.has(i.site.file) && texts.has(i.site.file)) markersOf.set(i.site.file, findSuppressions(texts.get(i.site.file)!));
+  return { build, sitesOf, markersOf };
+}
 
+/**
+ * The Tailwind units of a run: each file in scope with a class site gets `web:source:tailwind:<file>`. `scope` carries
+ * the run's feeds, the build's merged in; `reported` is what the run's other checks reported, which a compiled
+ * violation at the same site and text never repeats.
+ */
+export async function tailwindUnitsOf(
+  ctx: AdapterContext<WebOptions>,
+  prepared: PreparedTailwind,
+  run: Pick<TailwindRun, 'project' | 'files' | 'scope' | 'texts' | 'parses'> & { reported: readonly Finding[] },
+): Promise<CheckUnitResult[]> {
+  if (prepared.final !== undefined) return prepared.final;
+  const build = prepared.build!;
+  const { project, files, scope, texts, parses, reported } = run;
   const inScope = new Set([...files.css, ...files.markup, ...files.scripts]);
   const units: CheckUnitResult[] = [];
-  for (const [file, list] of [...sitesOf].sort((a, b) => byCodePoint(a[0], b[0]))) {
+  for (const [file, list] of [...prepared.sitesOf].sort((a, b) => byCodePoint(a[0], b[0]))) {
     if (!inScope.has(file)) continue;
     const id = `web:source:tailwind:${file}`;
     const unknown = list.find((s) => s.apply === true && !build.byClass.has(s.token));
@@ -249,9 +269,34 @@ export async function tailwindUnits(ctx: AdapterContext<WebOptions>, given?: Tai
     } catch {
       // as the template unit: no locals
     }
-    const findings = judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds }, locals);
-    const annotated = annotate(findings, new Map([[file, markersOf.get(file) ?? []]]));
+    const findings = judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported);
+    const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
     units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
   }
   return units;
+}
+
+/**
+ * The Tailwind units on their own (tests, and a caller without a source run): the run's scope and entry, the build,
+ * and the arbitrary check's template findings as what is already reported.
+ */
+export async function tailwindUnits(ctx: AdapterContext<WebOptions>): Promise<CheckUnitResult[]> {
+  const texts = new Map<string, string>();
+  const parses: ParseCache = new Map();
+  const r = await runScope(ctx, texts, parses);
+  const files = narrow(r.whole, ctx.scope);
+  const prepared = await prepareTailwind(ctx, { project: r.project, whole: r.whole, texts, parses, entry: r.tailwindEntry });
+  if (prepared.final !== undefined) return prepared.final;
+  const facts = mergedFacts(prepared.build!, r.scope);
+  const reported: Finding[] = [];
+  for (const file of [...files.markup, ...files.scripts]) {
+    const text = texts.get(file);
+    if (text === undefined) continue;
+    try {
+      reported.push(...checkSites((await summaryOf(parses, file, text, r.project)).sites, { ...r.scope, feeds: facts.feeds }));
+    } catch {
+      // the template unit reports it
+    }
+  }
+  return tailwindUnitsOf(ctx, prepared, { project: r.project, files, scope: { ...r.scope, ...facts }, texts, parses, reported });
 }

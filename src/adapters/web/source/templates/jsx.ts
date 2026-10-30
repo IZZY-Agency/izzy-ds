@@ -32,6 +32,7 @@ export interface Scan {
   classes?: string[]; // when set, every class token met, arbitrary or not (token usage reads it)
   classSites?: RawClassSite[]; // when set, every class token met, where it is written (Task 22)
   group?: number; // the offset of the class attribute, element or helper call being read: its tokens are siblings
+  conditional?: number; // > 0 while a class is read under a condition (`?:`, `&&`/`||`, an object key, a cva/tv variant)
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -39,6 +40,7 @@ export interface RawClassSite {
   offset: number;
   symbol: string;
   group: number;
+  conditional: boolean; // applied only under a condition of its group (PR #14 row 6)
 }
 /**
  * Where a scan sends what it meets besides style sites: every class token (`classes`, for token usage), every class
@@ -68,6 +70,16 @@ export function newScan(
   if (sink.classes !== undefined) scan.classes = sink.classes;
   if (sink.sites !== undefined) scan.classSites = sink.sites;
   return scan;
+}
+
+/** Reads classes that apply only under a condition (`?:`, `&&`, an object key, a variant). */
+export function underCondition(scan: Scan, read: () => void): void {
+  scan.conditional = (scan.conditional ?? 0) + 1;
+  try {
+    read();
+  } finally {
+    scan.conditional -= 1;
+  }
 }
 
 /**
@@ -276,7 +288,7 @@ export function addClassString(scan: Scan, value: string, start: number, st: Sta
     scan.classes?.push(token);
     if (scan.classSites !== undefined && !scan.seen.has(`t:${at}`)) {
       scan.seen.add(`t:${at}`);
-      scan.classSites.push({ token, offset: at, symbol: symbolOf(st), group: scan.group ?? start });
+      scan.classSites.push({ token, offset: at, symbol: symbolOf(st), group: scan.group ?? start, conditional: (scan.conditional ?? 0) > 0 });
     }
     if (!token.includes('[') && !token.includes('(')) continue;
     const arb = parseArbitrary(token);
@@ -312,10 +324,17 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       for (const p of templateParts(scan, n, base)) addClassString(scan, p.text, p.start, st);
       break;
     case 'ConditionalExpression':
-      addClassExpr(scan, n.consequent, base, st);
-      addClassExpr(scan, n.alternate, base, st);
+      underCondition(scan, () => {
+        addClassExpr(scan, n.consequent, base, st);
+        addClassExpr(scan, n.alternate, base, st);
+      });
       break;
     case 'LogicalExpression':
+      underCondition(scan, () => {
+        addClassExpr(scan, n.left, base, st);
+        addClassExpr(scan, n.right, base, st);
+      });
+      break;
     case 'BinaryExpression':
       addClassExpr(scan, n.left, base, st);
       addClassExpr(scan, n.right, base, st);
@@ -327,12 +346,15 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       addClassExpr(scan, n.argument, base, st);
       break;
     case 'ObjectExpression':
-      for (const p of n.properties) {
-        if (p.type !== 'Property') continue;
-        if (p.computed) addClassExpr(scan, p.key, base, st);
-        else if (p.key.type === 'Identifier') addClassString(scan, p.key.name, p.key.start + base, st);
-        else addClassExpr(scan, p.key, base, st);
-      }
+      // clsx's `{ class: condition }`: a key applies only when its value is truthy
+      underCondition(scan, () => {
+        for (const p of n.properties) {
+          if (p.type !== 'Property') continue;
+          if (p.computed) addClassExpr(scan, p.key, base, st);
+          else if (p.key.type === 'Identifier') addClassString(scan, p.key.name, p.key.start + base, st);
+          else addClassExpr(scan, p.key, base, st);
+        }
+      });
       break;
     case 'CallExpression': addClassCall(scan, n, base, st); break;
     case 'TaggedTemplateExpression':
@@ -347,7 +369,13 @@ function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): voi
   if (!isNode(node)) return;
   const n = unwrap(node);
   if (n.type === 'ObjectExpression') {
-    for (const p of n.properties) addDeepStrings(scan, p.type === 'Property' ? p.value : p.argument, base, st);
+    // a config's `base` always applies; its variants, slots and compound variants only when selected
+    for (const p of n.properties) {
+      const value = p.type === 'Property' ? p.value : p.argument;
+      const always = p.type === 'Property' && !p.computed && (p.key?.name === 'base' || p.key?.value === 'base');
+      if (always) addDeepStrings(scan, value, base, st);
+      else underCondition(scan, () => addDeepStrings(scan, value, base, st));
+    }
   } else if (n.type === 'ArrayExpression') {
     for (const el of n.elements) addDeepStrings(scan, el, base, st);
   } else {

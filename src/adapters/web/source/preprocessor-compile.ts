@@ -818,17 +818,31 @@ function track(child: ChildProcess) {
   });
 }
 
+/** What a child's failures say: `label` names what was being done (the file, the entry). */
+export interface ChildMessages {
+  timeout: (label: string, seconds: number) => string;
+  stopped: (label: string, why: string) => string;
+  notBuilt: (label: string, script: string) => string;
+}
+
 /**
- * The compile child of one language of a run: started on the first compile (and again after a timeout), sent one
- * compile at a time. A compile that doesn't answer within `seconds` has the child's process group killed, and fails.
+ * One kind of compile child (PR #14 row 2: the SCSS/Less compile and the Tailwind build share it): started on the
+ * first request (and again after a timeout), sent one request at a time. A request that doesn't answer within
+ * `seconds` has the child's process group killed, and fails; so does one whose child stops (a crash, a heap cap).
  */
-function compileChild(spec: CompilerSpec, seconds: number) {
+export function childRunner<Req extends object, Rep extends { id: number }>(
+  args: readonly string[],
+  execArgv: readonly string[],
+  seconds: number,
+  messages: ChildMessages,
+  failure: (id: number, error: string) => Rep,
+) {
   const script = compileChildPath();
   let child: ChildProcess | null = null;
   let exited: Promise<void> = Promise.resolve();
-  let pending: { id: number; file: string; settle: (reply: CompileReply) => void } | null = null;
+  let pending: { id: number; label: string; settle: (reply: Rep) => void } | null = null;
   let next = 0;
-  const settle = (reply: CompileReply) => {
+  const settle = (reply: Rep) => {
     const p = pending;
     if (p === null || p.id !== reply.id) return;
     pending = null;
@@ -836,9 +850,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
   };
   const start = (): ChildProcess => {
     // no shell: execPath with an explicit argv, IPC on the fourth descriptor, nothing else inherited
-    const c = fork(script, [spec.lang, spec.compiler, spec.root, spec.dir], {
+    const c = fork(script, [...args], {
       detached: true,
-      execArgv: [],
+      execArgv: [...execArgv],
       serialization: 'json',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -851,9 +865,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
     });
     const stopped = (why: string) => {
       if (child === c) child = null;
-      if (pending !== null) settle({ id: pending.id, ok: false, error: `${pending.file}: the compile process stopped (${why})` });
+      if (pending !== null) settle(failure(pending.id, messages.stopped(pending.label, why)));
     };
-    c.on('message', (m: CompileReply) => settle(m));
+    c.on('message', (m: Rep) => settle(m));
     c.once('exit', (code, signal) => stopped(signal ?? `exit code ${code}`));
     c.on('error', (err) => {
       stopped(firstLine(err));
@@ -862,9 +876,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
     return c;
   };
   return {
-    compile(req: Omit<CompileRequest, 'id'>): Promise<CompileReply> {
+    send(req: Req, label: string): Promise<Rep> {
       const id = ++next;
-      if (!existsSync(script)) return Promise.resolve({ id, ok: false, error: `${req.file}: izzy-ds's compile child ${script} isn't built` });
+      if (!existsSync(script)) return Promise.resolve(failure(id, messages.notBuilt(label, script)));
       return new Promise((resolve) => {
         const c = (child ??= start());
         const timer = setTimeout(() => {
@@ -872,22 +886,22 @@ function compileChild(spec: CompilerSpec, seconds: number) {
           pending = null; // answered by the deadline, not by the exit it causes
           if (child === c) child = null;
           killGroup(c);
-          void exited.then(() => resolve({ id, ok: false, error: `${req.file}: compile didn't finish in ${seconds} s` }));
+          void exited.then(() => resolve(failure(id, messages.timeout(label, seconds))));
         }, seconds * 1000);
         pending = {
           id,
-          file: req.file,
+          label,
           settle: (reply) => {
             clearTimeout(timer);
             resolve(reply);
           },
         };
         try {
-          c.send({ ...req, id } satisfies CompileRequest);
+          c.send({ ...req, id });
         } catch (err) {
-          // its channel closed before its exit was seen: the child is gone, and the next compile starts another
+          // its channel closed before its exit was seen: the child is gone, and the next request starts another
           if (child === c) child = null;
-          settle({ id, ok: false, error: `${req.file}: the compile process stopped (${firstLine(err)})` });
+          settle(failure(id, messages.stopped(label, firstLine(err))));
         }
       });
     },
@@ -898,6 +912,28 @@ function compileChild(spec: CompilerSpec, seconds: number) {
       if (c !== null) killGroup(c);
       await exited;
     },
+  };
+}
+
+/**
+ * The compile child of one language of a run: started on the first compile (and again after a timeout), sent one
+ * compile at a time. A compile that doesn't answer within `seconds` has the child's process group killed, and fails.
+ */
+function compileChild(spec: CompilerSpec, seconds: number) {
+  const runner = childRunner<Omit<CompileRequest, 'id'>, CompileReply>(
+    [spec.lang, spec.compiler, spec.root, spec.dir],
+    [],
+    seconds,
+    {
+      timeout: (file, n) => `${file}: compile didn't finish in ${n} s`,
+      stopped: (file, why) => `${file}: the compile process stopped (${why})`,
+      notBuilt: (file, script) => `${file}: izzy-ds's compile child ${script} isn't built`,
+    },
+    (id, error) => ({ id, ok: false, error }),
+  );
+  return {
+    compile: (req: Omit<CompileRequest, 'id'>): Promise<CompileReply> => runner.send(req, req.file),
+    close: () => runner.close(),
   };
 }
 

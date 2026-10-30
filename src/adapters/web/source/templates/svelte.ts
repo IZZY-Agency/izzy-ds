@@ -4,7 +4,7 @@ import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, inClassGroup, isNode, isStyleProperty, patternNames, newScan, resolveParts,
-  rootState, sitesOf, type ClassSink, type Node, type Scan, type ScriptLang, type State,
+  rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -76,7 +76,7 @@ function walk(node: unknown, scan: Scan, st: State): void {
         if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
         else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);
         else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
-        else if (attr.type === 'ClassDirective') addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner);
+        else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
       }
     });
   }
@@ -127,5 +127,7 @@ export function svelteSitesOf(file: string, text: string, ast: Node, sink: Class
   templateNames(ast.fragment, shadowed);
   const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs, sink.helpers), sink);
   walk(ast.fragment, scan, rootState());
+  // the script blocks too (PR #14 row 9): offsets in Svelte's AST are the file's own
+  for (const program of programs) walkJs(program, scan, 0, rootState());
   return sitesOf(scan);
 }

@@ -12,6 +12,7 @@ import { readTailwindMap } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import type { Aliases } from './preprocessor.js';
 import { parseTemplate, scanOf, styleBlocksOf, type ClassSite, type StyleBlock, type StyleSite } from './templates/index.js';
+import { cachedReader, entryClosure, findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
 import type { ValueScope } from './value-check.js';
 
@@ -148,14 +149,32 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   tailwind: Record<string, string>;
   project: WebProject;
   whole: SourceFiles;
+  tailwindEntry: TailwindEntry;
 }> {
   const project = await webProjectOf(ctx);
-  const whole = await wholeSourceFiles(ctx);
+  const { whole, entry: tailwindEntry } = await withTailwindClosure(ctx, project, await wholeSourceFiles(ctx), texts);
   const files = [...whole.css, ...whole.markup, ...whole.scripts, ...(ctx.options.preprocessor?.prepend ?? [])];
   await readTexts(ctx.root, files, texts);
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
   const facts = await collectScope(inputs, project, async (file, text) => (await summaryOf(parses, file, text, project)).sites);
   const { index, tailwind } = await tokenIndex(ctx);
   const scope = { index, prefix: ctx.registry.prefix, feeds: facts.feeds, aliases: facts.aliases, variables: facts.variables, functions: facts.functions };
-  return { scope, tailwind, project, whole };
+  return { scope, tailwind, project, whole, tailwindEntry };
+}
+
+/**
+ * The source set with the Tailwind entry and every repo stylesheet it imports added (PR #14 row 3): an entry outside
+ * the source globs is linted, and its `@apply` and `@source inline` classes judged, as any source stylesheet's.
+ * Generated files stay out (the kit's own `tailwind.css`).
+ */
+async function withTailwindClosure(ctx: AdapterContext<WebOptions>, project: WebProject, whole: SourceFiles, texts: Map<string, string>): Promise<{ whole: SourceFiles; entry: TailwindEntry }> {
+  const read = cachedReader(ctx.root, texts);
+  const entry = await findTailwindEntry(ctx, project, whole.css, read);
+  if (entry === null || !('entry' in entry)) return { whole, entry };
+  const generated = generatedOf(ctx);
+  const isGenerated = (f: string) => generated.files.has(f) || generated.globs.some((g) => path.posix.matchesGlob(f, g));
+  const known = new Set(whole.css);
+  const extra = (await entryClosure(ctx.root, entry.entry, read)).filter((f) => !known.has(f) && !isGenerated(f) && kindsOf([f]).css.length === 1);
+  if (extra.length === 0) return { whole, entry };
+  return { whole: { ...whole, css: kindsOf([...whole.css, ...extra]).css }, entry };
 }

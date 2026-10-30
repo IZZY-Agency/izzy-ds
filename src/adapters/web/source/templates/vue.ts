@@ -1,7 +1,7 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, newScan, parseExpression, rootState, sitesOf, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, newScan, parseExpression, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
@@ -102,6 +102,8 @@ export function vueSitesOf(file: string, text: string, d: Descriptor, blocks: { 
   if (ast) templateNames(ast, shadowed);
   const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root), sink.helpers), sink);
   if (ast) walk(ast, scan, rootState());
+  // the script blocks too (PR #14 row 9): a class helper called there (`const c = clsx('p-px')`) is a class site
+  for (const b of blocks) walkJs(b.root, scan, b.base, rootState());
   return sitesOf(scan);
 }
 
