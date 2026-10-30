@@ -1,6 +1,7 @@
 // The ESLint runner (Plan 4 Task 6): the project's ESLint with the kit's packs and none of the project's own setup. Its
 // config file, inline directives, bulk suppressions (eslint-suppressions.json) and ignores are all off. izzy-ds finds
 // the inline markers itself and reports each finding they would have hidden, with the marker (Review Focus 2).
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { readTextSafe } from '../../../core/safe-fs.js';
@@ -100,7 +101,9 @@ function locator(file: string, text: string) {
   const programOf = (): Node | null => {
     if (program === undefined) {
       try {
-        program = parseSync(file, body, { lang: file.endsWith('.tsx') ? 'tsx' : 'jsx' }).program as unknown as Node;
+        const lang = file.endsWith('.tsx') ? ('tsx' as const) : ('jsx' as const);
+        const options = file.endsWith('.cjs') ? { lang, sourceType: 'commonjs' as const } : { lang };
+        program = parseSync(file, body, options).program as unknown as Node;
       } catch {
         program = null;
       }
@@ -163,7 +166,10 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
         // CLI does), and their option validation refuses the key ("Unknown options: applySuppressions").
         ...((p.eslintMajor ?? 0) >= 10 ? { applySuppressions: false } : {}),
       });
-      const abs = (file: string) => path.resolve(p.root, file);
+      // From the real root, as p.dir (ESLint's cwd) is: a file reached through a symlinked parent of the root would
+      // otherwise sit outside ESLint's base path, which ignores it.
+      const realRoot = await realpath(p.root);
+      const abs = (file: string) => path.resolve(realRoot, file);
       const results = new Map<string, LintResult>();
       const keep = (rs: LintResult[]) => {
         for (const r of rs) results.set(path.resolve(r.filePath), r);

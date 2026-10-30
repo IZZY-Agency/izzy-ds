@@ -85,6 +85,28 @@ describe('findSuppressions', () => {
     expect(findSuppressions(text)).toEqual([]);
   });
 
+  it('reads an /* eslint <rule>: off */ config comment as a file-wide marker for the rules it turns off, with no reason', () => {
+    const text = lines(
+      '/* eslint jsx-a11y/alt-text: "off", i18next/no-literal-string: 0, quotes: ["error", "double"] -- decorative, test input */',
+      'const a = 1;',
+      'const b = 2;',
+    );
+    const [s, ...rest] = findSuppressions(text);
+    expect(rest).toEqual([]);
+    expect(s).toEqual({ marker: 'eslint-config-comment', rules: ['jsx-a11y/alt-text', 'i18next/no-literal-string'], from: 1, to: 3 });
+    expect(Object.hasOwn(s!, 'reason')).toBe(false);
+  });
+
+  it('reads every way a config comment turns a rule off: off, "off", \'off\', 0, ["off", …] and [0]', () => {
+    for (const value of ['off', '"off"', "'off'", '0', '["off"]', '[0, { "max": 1 }]']) {
+      expect(findSuppressions(lines(`/*eslint eqeqeq: ${value}*/`, 'x;')), value).toEqual([{ marker: 'eslint-config-comment', rules: ['eqeqeq'], from: 1, to: 2 }]);
+    }
+  });
+
+  it('ignores config comments that only turn rules on, line comments, and eslint-env', () => {
+    expect(findSuppressions(lines('/* eslint eqeqeq: "error", curly: 2, quotes: ["warn", "single"] */', '// eslint eqeqeq: off', '/* eslint-env browser */', 'x;'))).toEqual([]);
+  });
+
   it('reads the next line after a comment that spans lines', () => {
     const text = lines('/* stylelint-disable-next-line color-no-hex', '   -- test input */', '.a { color: #777; }');
     expect(findSuppressions(text)).toEqual([
@@ -167,6 +189,13 @@ describe('annotate', () => {
       { marker: 'postcss-ignore' },
       { marker: 'eslint-disable', reason: 'test input' },
     ]);
+  });
+
+  it('attributes an ESLint finding to a config comment that turns its rule off, with no reason, so it still fails', () => {
+    const text = lines('/* eslint jsx-a11y/alt-text: off */', 'export const A = () => <img src="a.svg" />;');
+    const [out, other] = annotate([finding('web/eslint/jsx-a11y/alt-text', 2, 'src/A.jsx'), finding('web/eslint/i18next/no-literal-string', 2, 'src/A.jsx')], byFile('src/A.jsx', text));
+    expect(out!.suppression).toEqual({ marker: 'eslint-config-comment' });
+    expect(other!.suppression).toBeUndefined();
   });
 
   it('prefers the nearest marker', () => {

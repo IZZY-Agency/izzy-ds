@@ -16,6 +16,9 @@ export const PACK_PACKAGES: Readonly<Record<Pack, string>> = {
 // JavaScript that may hold JSX (a JavaScript Next.js app's app/page.js), parsed by ESLint's own parser, and TSX, parsed
 // by the project's TSX parser. Every pack config applies to these files, and only to them.
 const JS_FILES = '**/*.{js,jsx,mjs,cjs}';
+const MODULE_FILES = '**/*.{js,jsx,mjs}';
+const COMMONJS_FILES = '**/*.cjs';
+const PLAIN_JS_FILES = '**/*.{js,mjs,cjs}'; // JavaScript other than .jsx: server, route and config code as well as UI
 const TSX_FILES = '**/*.tsx';
 /** The files the packs apply to. */
 export const ESLINT_FILES: readonly string[] = [JS_FILES, TSX_FILES];
@@ -135,11 +138,16 @@ async function tsxParserOf(p: WebProject): Promise<unknown> {
 /**
  * The flat config the packs make, with plugins and parser imported from the project. Every entry applies to
  * `ESLINT_FILES` only:
- * - `.js`, `.jsx`, `.mjs` and `.cjs` use ESLint's own parser (espree) as modules, with JSX on.
+ * - `.js`, `.jsx` and `.mjs` use ESLint's own parser (espree) as modules, and `.cjs` as CommonJS, all with JSX on.
  * - `.tsx` uses the project's typescript-eslint parser.
  *
- * i18next's no-literal-string keeps its default mode, `jsx-text-only` (eslint-plugin-i18next 6.1.5,
- * lib/options/defaults.js and its configuration docs), so plain strings in `.js` server or config code aren't flagged.
+ * Strings:
+ * - i18next's no-literal-string keeps its default mode, `jsx-text-only`, in every file (eslint-plugin-i18next 6.1.5,
+ *   lib/options/defaults.js and its configuration docs). It flags only text in JSX markup, so plain strings in `.js`
+ *   server or config code aren't flagged.
+ * - Lingui's no-unlocalized-strings flags every string literal and has no JSX-only mode (eslint-plugin-lingui 0.16.0).
+ *   So it is on in `.jsx` and `.tsx`, where UI strings live, and off in `.js`, `.mjs` and `.cjs`, where it would flag
+ *   route handlers and config. JSX text in a `.js` file is therefore not checked on Lingui projects.
  *
  * The kit enforces every rule it enables: a rule a pack's shareable config sets to `warn` (Lingui's flat/recommended has
  * four) gives findings like an `error`, because a finding has no severity.
@@ -151,10 +159,15 @@ export async function kitEslintConfig(p: WebProject, packs: Pack[]): Promise<unk
   if (packs.length === 0) return [];
   const config: FlatConfig[] = [
     { name: 'izzy-ds/inline-config', files: [...ESLINT_FILES], linterOptions: { noInlineConfig: true } },
-    { name: 'izzy-ds/js', files: [JS_FILES], languageOptions: { sourceType: 'module', parserOptions: jsxOn() } },
+    { name: 'izzy-ds/js', files: [MODULE_FILES], languageOptions: { sourceType: 'module', parserOptions: jsxOn() } },
+    { name: 'izzy-ds/cjs', files: [COMMONJS_FILES], languageOptions: { sourceType: 'commonjs', parserOptions: jsxOn() } },
   ];
   const parser = await tsxParserOf(p);
   if (parser !== null) config.push({ name: 'izzy-ds/tsx', files: [TSX_FILES], languageOptions: { parser, parserOptions: jsxOn() } });
   for (const pack of packs) config.push({ ...(await packConfig(p.dir, pack)), files: [...ESLINT_FILES] });
+  // After the Lingui pack, so it wins for these files.
+  if (packs.includes('lingui')) {
+    config.push({ name: 'izzy-ds/lingui-plain-js', files: [PLAIN_JS_FILES], rules: { 'lingui/no-unlocalized-strings': 'off' } });
+  }
   return config;
 }

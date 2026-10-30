@@ -23,6 +23,51 @@ const POSTCSS_DIRECTIVE = /(?:^|\s+)postcss-(\w+)(?:\s+|$)/i;
 // The reason follows ` -- ` (stylelint, ESLint: `\s-{2,}\s`); impeccable also takes `: ` (impeccable 4.7.0 detect --help).
 const REASON = { lint: /\s-{2,}\s/, impeccable: /\s-{2,}\s|:/ };
 
+// An ESLint config comment, `/* eslint eqeqeq: "off", curly: 2 */`: a block comment whose text starts with `eslint` and
+// whitespace. ESLint reads it unless inline config is off, and a rule it sets to "off" or 0 is off for the whole file.
+const ESLINT_CONFIG = /^eslint\s+([\s\S]*)$/;
+// A severity that turns a rule off: off, "off", 'off' or 0 (ESLint's severities are lowercase).
+const OFF = /^(?:0|(["']?)off\1)$/;
+
+// `text` split at the commas outside brackets, braces and quotes.
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== null) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') depth--;
+    else if (c === ',' && depth === 0) {
+      parts.push(text.slice(from, i));
+      from = i + 1;
+    }
+  }
+  parts.push(text.slice(from));
+  return parts.map((p) => p.trim()).filter((p) => p !== '');
+}
+
+// The rules an ESLint config comment's text turns off: `rule: off`, `rule: 0`, `rule: ["off", …]`, `rule: [0, …]`.
+// Its description (after ` -- `) is dropped, so the marker never carries a reason.
+function rulesTurnedOff(config: string): string[] {
+  const sep = REASON.lint.exec(config);
+  const off: string[] = [];
+  for (const entry of splitTopLevel(sep === null ? config : config.slice(0, sep.index))) {
+    const colon = entry.indexOf(':');
+    if (colon === -1) continue;
+    const name = entry.slice(0, colon).trim().replace(/^(["'])(.*)\1$/, '$2');
+    let value = entry.slice(colon + 1).trim();
+    if (value.startsWith('[') && value.endsWith(']')) value = splitTopLevel(value.slice(1, -1))[0] ?? '';
+    if (/^[^\s:]+$/.test(name) && OFF.test(value) && !off.includes(name)) off.push(name);
+  }
+  return off;
+}
+
 interface Open {
   tool: Tool;
   marker: string;
@@ -58,7 +103,9 @@ const withReason = <T extends object>(x: T, reason: string | undefined): T & { r
   reason === undefined || reason === '' ? x : { ...x, reason };
 
 /**
- * Every suppression marker in a file, as the lines it covers. `postcss-ignore` covers only the next line, although
+ * Every suppression marker in a file, as the lines it covers. An ESLint config comment that turns rules off
+ * (`/* eslint jsx-a11y/alt-text: off *\/`) covers the whole file for those rules, as `eslint-config-comment`, and never
+ * has a reason: the finding is attributed to it and still fails. `postcss-ignore` covers only the next line, although
  * postcss-html skips the whole next element, so a finding further into that element (a multi-line `<style>` block)
  * is reported without the marker.
  */
@@ -79,6 +126,12 @@ export function findSuppressions(text: string): Suppression[] {
     let command: Command;
     let rules: '*' | string[] = '*';
     let reason: string | undefined;
+    const config = m[1] !== undefined ? ESLINT_CONFIG.exec(body) : null;
+    if (config !== null) {
+      const rules = rulesTurnedOff(config[1]!);
+      if (rules.length > 0) out.push({ marker: 'eslint-config-comment', rules, from: 1, to: lastLine });
+      continue;
+    }
     const directive = isHtml ? POSTCSS_DIRECTIVE.exec(body)?.[1]?.toLowerCase() : undefined;
     if (directive === 'ignore' || directive === 'disable' || directive === 'enable') {
       tool = 'postcss';

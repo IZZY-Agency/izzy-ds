@@ -149,7 +149,8 @@ describe.each(cases)('runEslint on test/fixtures/$name (ESLint $eslint)', ({ nam
 // A temporary project with a fixture's package.json and a link to its node_modules, holding `files` (test inputs).
 // Removing it removes the link, never what it points to.
 function linkedProject(name: string, files: Record<string, string>): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-run-')));
+  const dir = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-run-'))), 'project');
+  mkdirSync(dir);
   const from = fixture(name);
   symlinkSync(path.join(from, 'node_modules'), path.join(dir, 'node_modules'));
   copyFileSync(path.join(from, 'package.json'), path.join(dir, 'package.json'));
@@ -174,44 +175,59 @@ describe("runEslint on a temporary project that links the web-react fixture's pa
         'export const Card = () => <img src="card.svg" />;',
         '',
       ].join('\n'),
+      'src/Off.jsx': '/* eslint jsx-a11y/alt-text: off */\n// Test input\nexport const Off = () => <img src="off.svg" />;\n',
       'src/Broken.tsx': '// Test input\nexport const Broken = () => <div>;\n',
       'src/util.ts': '// Test input\nexport const util = 1;\n',
     });
-    const result = await runEslint(await readWebProject(dir, '.'), ['src/util.ts', 'src/Card.jsx', 'src/Broken.tsx']);
+    const result = await runEslint(await readWebProject(dir, '.'), ['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Broken.tsx']);
     if (result === null) throw new Error('runEslint gave null: no pack applied');
     run = result;
   });
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => rmSync(path.dirname(dir), { recursive: true, force: true }));
 
   it("lints .jsx with ESLint's own parser, JSX on, and counts lines by '\\n' as the markers do", () => {
-    expect(rowsOf(run)).toEqual([
+    expect(rowsIn(run, 'src/Card.jsx')).toEqual([
       [4, 'web/eslint/jsx-a11y/alt-text', 'Card', 'export const Card = () => <img src="card.svg" />;', 'eslint-disable-next-line', 'test input'],
     ]);
   });
 
+  it('reports a finding whose rule an /* eslint <rule>: off */ config comment turns off, with that marker and no reason', () => {
+    expect(rowsIn(run, 'src/Off.jsx')).toEqual([
+      [3, 'web/eslint/jsx-a11y/alt-text', 'Off', 'export const Off = () => <img src="off.svg" />;', 'eslint-config-comment', ''],
+    ]);
+  });
+
   it('puts a file that is not JavaScript, JSX or TSX, and a file ESLint cannot parse, in failed, in the order given', () => {
-    expect(run.files).toEqual(['src/util.ts', 'src/Card.jsx', 'src/Broken.tsx']);
+    expect(run.files).toEqual(['src/util.ts', 'src/Card.jsx', 'src/Off.jsx', 'src/Broken.tsx']);
     expect(run.failed.map((f) => f.file)).toEqual(['src/util.ts', 'src/Broken.tsx']);
     expect(run.failed[0]!.error).toContain('not a .js, .jsx, .mjs, .cjs or .tsx file');
     expect(run.failed[1]!.error).toMatch(/^2:\d+ /);
-    expect(run.findings.filter((f) => f.file !== 'src/Card.jsx')).toEqual([]);
+    expect(run.findings.filter((f) => f.file === 'src/util.ts' || f.file === 'src/Broken.tsx')).toEqual([]);
   });
 });
 
+// One file's findings as rows.
+const rowsIn = (run: ToolRun, file: string): Row[] => rowsOf({ ...run, findings: run.findings.filter((f) => f.file === file) });
+
+// i18next checks JSX text everywhere (its default mode); Lingui's no-unlocalized-strings, which has no JSX-only mode,
+// is off in .js, .mjs and .cjs and on in .jsx and .tsx.
 const jsCases = [
-  { name: 'web-react', altText: 'web/eslint/jsx-a11y/alt-text', literal: 'web/eslint/i18next/no-literal-string' },
-  { name: 'web-react-eslint10', altText: 'web/eslint/jsx-a11y-x/alt-text', literal: 'web/eslint/lingui/no-unlocalized-strings' },
+  { name: 'web-react', altText: 'web/eslint/jsx-a11y/alt-text', literal: 'web/eslint/i18next/no-literal-string', jsxTextInJs: true },
+  { name: 'web-react-eslint10', altText: 'web/eslint/jsx-a11y-x/alt-text', literal: 'web/eslint/lingui/no-unlocalized-strings', jsxTextInJs: false },
 ] as const;
 
-describe.each(jsCases)('runEslint on JSX in .js files, with the packages of test/fixtures/$name', ({ name, altText, literal }) => {
+describe.each(jsCases)('runEslint on JavaScript files, with the packages of test/fixtures/$name', ({ name, altText, literal, jsxTextInJs }) => {
+  const FILES = ['src/page.js', 'src/route.js', 'src/config.cjs', 'src/Note.jsx'];
   let dir: string;
   let run: ToolRun;
 
   beforeAll(async () => {
-    // Test inputs: a JavaScript Next.js-style page, and plain server code.
     dir = linkedProject(name, {
+      // Test inputs: a JavaScript Next.js-style page and route handler, CommonJS config, and a .jsx component.
       'src/page.js': [
-        '// Test input',
+        '// Test input: a JavaScript Next.js-style page.',
+        "export const greeting = 'Welcome back, friend';",
+        '',
         'export default function Page() {',
         '  return <img src="x" />;',
         '}',
@@ -221,25 +237,77 @@ describe.each(jsCases)('runEslint on JSX in .js files, with the packages of test
         '}',
         '',
       ].join('\n'),
-      'src/api.js': "// Test input\nexport const url = '/api';\n",
+      'src/route.js': [
+        '// Test input: a Next.js app/api/route.js-style handler.',
+        'export async function GET() {',
+        "  return Response.json({ message: 'Welcome back, friend', status: 'Signed in as guest' });",
+        '}',
+        '',
+      ].join('\n'),
+      'src/config.cjs': [
+        '// Test input: CommonJS, where package is a plain identifier and a top-level return is allowed.',
+        "const package = require('x');",
+        'if (!package) return;',
+        'const Logo = () => <img src="x" />;',
+        'module.exports = { package, Logo };',
+        '',
+      ].join('\n'),
+      'src/Note.jsx': '// Test input\nexport const Note = () => <p>Welcome back, friend</p>;\n',
     });
-    const result = await runEslint(await readWebProject(dir, '.'), ['src/page.js', 'src/api.js']);
+    const result = await runEslint(await readWebProject(dir, '.'), FILES);
     if (result === null) throw new Error('runEslint gave null: no pack applied');
     run = result;
   });
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => rmSync(path.dirname(dir), { recursive: true, force: true }));
 
-  it('reports the alt-text and literal-string findings in a .js page, as in .jsx', () => {
-    expect(rowsOf(run)).toEqual([
-      [3, altText, 'Page', 'return <img src="x" />;', '', ''],
-      [7, literal, 'Save', 'return <button>Save</button>;', '', ''],
-    ]);
+  it('lints every file it was given and fails none', () => {
+    expect(run.files).toEqual(FILES);
+    expect(run.failed).toEqual([]);
   });
 
-  it("reports nothing for a plain const url = '/api' in .js, and fails no file", () => {
-    expect(run.findings.filter((f) => f.file === 'src/api.js')).toEqual([]);
+  it('reports alt-text in a .js page, and its JSX text only where the pack checks .js', () => {
+    const literalRow: Row[] = jsxTextInJs ? [[9, literal, 'Save', 'return <button>Save</button>;', '', '']] : [];
+    expect(rowsIn(run, 'src/page.js')).toEqual([[5, altText, 'Page', 'return <img src="x" />;', '', ''], ...literalRow]);
+  });
+
+  it("gives no literal-string findings for plain multi-word strings in .js ('Welcome back, friend')", () => {
+    expect(rowsIn(run, 'src/route.js')).toEqual([]);
+    expect(run.findings.filter((f) => f.file === 'src/page.js' && f.line === 2)).toEqual([]);
+  });
+
+  it('parses .cjs as CommonJS with JSX on', () => {
+    expect(rowsIn(run, 'src/config.cjs')).toEqual([[4, altText, 'Logo', 'const Logo = () => <img src="x" />;', '', '']]);
+  });
+
+  it('keeps the literal-string rule on .jsx, where UI strings live', () => {
+    expect(rowsIn(run, 'src/Note.jsx')).toEqual([[2, literal, 'Note', 'export const Note = () => <p>Welcome back, friend</p>;', '', '']]);
+  });
+});
+
+describe('runEslint with a root reached through a symlinked parent', () => {
+  let real: string;
+  let links: string;
+  let run: ToolRun;
+
+  beforeAll(async () => {
+    const project = linkedProject('web-react', { 'src/Logo.jsx': '// Test input\nexport const Logo = () => <img src="logo.svg" />;\n' });
+    real = path.dirname(project);
+    links = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-eslint-link-')));
+    symlinkSync(real, path.join(links, 'parent'));
+    const root = path.join(links, 'parent', path.basename(project)); // not canonical: realpath gives the project path
+    expect(realpathSync(root)).toBe(project);
+    const result = await runEslint(await readWebProject(root, '.'), ['src/Logo.jsx']);
+    if (result === null) throw new Error('runEslint gave null: no pack applied');
+    run = result;
+  });
+  afterAll(() => {
+    rmSync(links, { recursive: true, force: true }); // the link only
+    rmSync(real, { recursive: true, force: true });
+  });
+
+  it("lints the file: its path is built from the real root, as ESLint's cwd is", () => {
     expect(run.failed).toEqual([]);
-    expect(run.files).toEqual(['src/page.js', 'src/api.js']);
+    expect(rowsIn(run, 'src/Logo.jsx')).toEqual([[2, 'web/eslint/jsx-a11y/alt-text', 'Logo', 'export const Logo = () => <img src="logo.svg" />;', '', '']]);
   });
 });
 
@@ -281,15 +349,25 @@ describe('kitEslintConfig', () => {
 
   it('applies every entry to JavaScript, JSX and TSX files only, and turns inline config off', () => {
     for (const entry of config) {
-      expect((entry.files as string[]).every((g) => g === '**/*.{js,jsx,mjs,cjs}' || g === '**/*.tsx')).toBe(true);
+      const globs = ['**/*.{js,jsx,mjs,cjs}', '**/*.{js,jsx,mjs}', '**/*.cjs', '**/*.{js,mjs,cjs}', '**/*.tsx'];
+      expect((entry.files as string[]).every((g) => globs.includes(g))).toBe(true);
     }
     expect(config.some((e) => (e.linterOptions as { noInlineConfig?: boolean } | undefined)?.noInlineConfig === true)).toBe(true);
   });
 
-  it("parses .js, .jsx, .mjs and .cjs with ESLint's own parser as modules, JSX on", () => {
-    const js = config.filter((e) => JSON.stringify(e.files) === JSON.stringify(['**/*.{js,jsx,mjs,cjs}']));
-    expect(js).toHaveLength(1);
-    expect(js[0]!.languageOptions).toEqual({ sourceType: 'module', parserOptions: { ecmaFeatures: { jsx: true } } });
+  it("parses .js, .jsx and .mjs as modules and .cjs as CommonJS, with ESLint's own parser, JSX on", () => {
+    const only = (glob: string) => config.filter((e) => JSON.stringify(e.files) === JSON.stringify([glob]));
+    expect(only('**/*.{js,jsx,mjs}').map((e) => e.languageOptions)).toEqual([{ sourceType: 'module', parserOptions: { ecmaFeatures: { jsx: true } } }]);
+    expect(only('**/*.cjs').map((e) => e.languageOptions)).toEqual([{ sourceType: 'commonjs', parserOptions: { ecmaFeatures: { jsx: true } } }]);
+  });
+
+  it("turns lingui/no-unlocalized-strings off in .js, .mjs and .cjs, and keeps it on .jsx and .tsx (the project's ESLint)", async () => {
+    const { loadESLint } = await importFromProject<{ loadESLint: (o: { useFlatConfig: boolean }) => Promise<new (o: object) => { calculateConfigForFile(f: string): Promise<{ rules: Record<string, unknown[]> }> }> }>(p.dir, 'eslint');
+    const ESLint = await loadESLint({ useFlatConfig: true });
+    const eslint = new ESLint({ cwd: p.dir, overrideConfigFile: true, overrideConfig: config });
+    const severity = async (file: string) => (await eslint.calculateConfigForFile(path.join(p.dir, file))).rules['lingui/no-unlocalized-strings']?.[0];
+    for (const file of ['src/a.js', 'src/a.mjs', 'src/a.cjs']) expect(await severity(file), file).toBe(0);
+    for (const file of ['src/a.jsx', 'src/a.tsx']) expect(await severity(file), file).toBe(2);
   });
 
   it('applies every pack to both the JavaScript and the TSX files', () => {
@@ -313,9 +391,9 @@ describe('kitEslintConfig', () => {
     expect(rules['lingui/t-call-in-function']).toBe('error');
   });
 
-  it("turns on lingui/no-unlocalized-strings with the documented options, minus useTsTypes", () => {
-    const rules = Object.assign({}, ...config.map((e) => e.rules ?? {})) as Record<string, unknown>;
-    const [severity, options] = rules['lingui/no-unlocalized-strings'] as [string, Record<string, unknown>];
+  it("turns on lingui/no-unlocalized-strings in the Lingui pack with the documented options, minus useTsTypes", () => {
+    const pack = config.find((e) => (e.plugins as Record<string, unknown> | undefined)?.['lingui'] !== undefined);
+    const [severity, options] = (pack!.rules as Record<string, unknown>)['lingui/no-unlocalized-strings'] as [string, Record<string, unknown>];
     expect(severity).toBe('error');
     expect(Object.keys(options).sort()).toEqual(['ignore', 'ignoreFunctions', 'ignoreMethodsOnTypes', 'ignoreNames']);
     expect(options.ignoreFunctions).toContain('console.*');
