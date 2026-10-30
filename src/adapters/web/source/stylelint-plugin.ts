@@ -2,7 +2,7 @@
 // dist/web/stylelint-plugin.js, because stylelint loads plugins with native import(); see pluginPath().
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { ChildNode, Root } from 'postcss';
+import type { ChildNode, Container, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import { groupsOf } from './constrained.js';
@@ -16,6 +16,7 @@ import {
   definitionOf,
   functionDefinitionOf,
   localVariablesOf,
+  parameterDefaultsOf,
   variableRefs,
   type PreprocessorNode,
   type ValueScope,
@@ -106,6 +107,15 @@ function fileFeeds(root: Root): Set<string> {
     const refs = variableRefs(d.value);
     const locals = localVariablesOf(d as PreprocessorNode);
     for (const name of [...refs.custom, ...refs.preprocessor.filter((v) => !locals.has(v))]) feeds.add(name);
+  });
+  return feeds;
+}
+
+// The preprocessor variables a mixin's or function's own body uses in constrained properties: what its parameters feed.
+function bodyFeeds(node: Container): Set<string> {
+  const feeds = new Set<string>();
+  node.walkDecls((d) => {
+    if (groupsOf(d.prop).length > 0) for (const name of variableRefs(d.value).preprocessor) feeds.add(name);
   });
   return feeds;
 }
@@ -216,12 +226,17 @@ const noTokenRedeclare = defineRule(
   },
   false,
 );
-// SCSS `$x: …` and Less `@x: …` definitions, judged as custom properties are.
+// SCSS `$x: …` and Less `@x: …` definitions, judged as custom properties are; and mixin and function parameter
+// defaults, judged the same way, a parameter feeding what its own body uses it in.
 const noRawPreprocessorVariable = defineRule(
   RULES.variable,
   (n, scope) => {
     const def = definitionOf(n as Parameters<typeof definitionOf>[0]);
-    return def === null ? [] : checkPreprocessorVariable(def.name, def.value, scope);
+    if (def !== null) return checkPreprocessorVariable(def.name, def.value, scope);
+    const defaults = parameterDefaultsOf(n as PreprocessorNode);
+    if (defaults.length === 0) return [];
+    const feeds = bodyFeeds(n as Container);
+    return defaults.flatMap((d) => checkPreprocessorVariable(d.name, d.value, { feeds }));
   },
   true,
 );

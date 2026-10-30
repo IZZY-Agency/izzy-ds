@@ -15,7 +15,7 @@ import { lineOf, lineStarts } from './lines.js';
 import { kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment } from './suppressions.js';
-import { callOf, definitionOf, type PreprocessorNode } from './value-check.js';
+import { callOf, definitionOf, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './value-check.js';
 
 export interface ToolRun {
   findings: Finding[];
@@ -90,16 +90,22 @@ function symbolOf(node: ChildNode, text: string, starts: readonly number[]): str
 
 const isDefinition = (n: ChildNode) => definitionOf(n as Parameters<typeof definitionOf>[0]) !== null;
 
-// The declaration (or Less variable, or mixin call) a warning points into, the innermost if several span it, for its
-// symbol and snippet.
+// A mixin or function definition with parameter defaults, when the warning is at its start (where the plugin reports).
+const isDefaultsAt = (n: ChildNode, pos: Pos) =>
+  n.source?.start?.line === pos.line && n.source.start.column === pos.column && parameterDefaultsOf(n as PreprocessorNode).length > 0;
+
+// The declaration (or Less variable, mixin call, or mixin or function signature) a warning points into, the innermost if
+// several span it, for its symbol and snippet.
 function locate(parsed: Root | Document, w: stylelint.Warning, text: string, starts: readonly number[]): { symbol: string; snippet: string } {
   const pos = { line: w.line, column: w.column };
   let decl: ChildNode | undefined;
   parsed.walk((n) => {
-    if ((n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null) && spans(n, pos)) decl = n;
+    if (isDefaultsAt(n, pos) || ((n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null) && spans(n, pos))) decl = n;
   });
   if (decl !== undefined) {
-    return { symbol: symbolOf(decl, text, starts), snippet: callOf(decl as PreprocessorNode)?.snippet ?? decl.toString() };
+    const node = decl as PreprocessorNode;
+    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? decl.toString());
+    return { symbol: symbolOf(decl, text, starts), snippet };
   }
   let container: ChildNode | undefined;
   parsed.walk((n) => {

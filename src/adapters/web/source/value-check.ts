@@ -392,6 +392,33 @@ export function callOf(node: PreprocessorNode): { callee: string; args: string[]
   return { callee: text.slice(0, group.open).trim(), args: argumentsOf(group.inner, less), snippet: less ? text.trim() : `@include ${text.trim()}` };
 }
 
+// A Less mixin definition: a rule whose selector is `.name(…)` or `#name(…)` (postcss-less).
+const LESS_MIXIN_DEFINITION = /^\s*[.#][\w-]+\s*\(/;
+
+// The parameter list of an SCSS `@mixin` / `@function` or a Less mixin definition, split; null for any other node.
+function parametersOf(node: PreprocessorNode): string[] | null {
+  if (node.type === 'atrule' && (node.name === 'mixin' || node.name === 'function')) return splitTop(parenGroup(node.params ?? '')?.inner ?? '', ',');
+  if (node.type === 'rule' && LESS_MIXIN_DEFINITION.test(node.selector ?? '')) return argumentsOf(parenGroup(node.selector!)?.inner ?? '', true);
+  return null;
+}
+
+/**
+ * The parameters given a default value (`@mixin pad($size: 13px)`, Less `.pad(@size: 13px)`): each default is judged
+ * as a variable definition is (checkPreprocessorVariable).
+ */
+export function parameterDefaultsOf(node: PreprocessorNode): { name: string; value: string }[] {
+  return (parametersOf(node) ?? []).flatMap((p) => {
+    const m = /^\s*([$@][A-Za-z_][\w-]*)\s*:\s*([\s\S]*\S)\s*$/.exec(p);
+    return m ? [{ name: m[1]!, value: variableValue(m[2]!) }] : [];
+  });
+}
+
+/** How a mixin or function definition is written: `@mixin pad($size: 13px)`, `.pad(@size: 13px)`. */
+export function signatureOf(node: PreprocessorNode): string {
+  const text = node.type === 'atrule' ? `@${node.name ?? ''} ${node.params ?? ''}` : (node.selector ?? '');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 /** The SCSS function an `@function name(…)` at-rule defines. */
 export function functionDefinitionOf(node: PreprocessorNode): string | null {
   return node.type === 'atrule' && node.name === 'function' ? (/^\s*([A-Za-z_][\w-]*)/.exec(node.params ?? '')?.[1] ?? null) : null;
@@ -409,8 +436,10 @@ export function localVariablesOf(node: PreprocessorNode): Set<string> {
   };
   for (let n = node.parent; n !== undefined; n = n.parent) {
     const params = n.params ?? '';
-    if (n.type === 'atrule' && (n.name === 'mixin' || n.name === 'function')) {
-      for (const p of splitTop(parenGroup(params)?.inner ?? '', ',')) param(p);
+    const definition = parametersOf(n);
+    if (definition !== null) {
+      for (const p of definition) param(p);
+      if (n.type === 'rule') names.add('@arguments'); // Less binds @arguments in every mixin
     } else if (n.type === 'atrule' && n.name === 'each') {
       for (const m of (params.split(/\sin\s/)[0] ?? '').matchAll(/\$[A-Za-z_][\w-]*/g)) names.add(m[0]);
     } else if (n.type === 'atrule' && n.name === 'for') {
@@ -418,9 +447,6 @@ export function localVariablesOf(node: PreprocessorNode): Set<string> {
     } else if (n.type === 'atrule' && n.name === 'include') {
       const using = /\busing\s*(\()/.exec(params);
       if (using) for (const p of splitTop(parenGroup(params, using.index)?.inner ?? '', ',')) param(p);
-    } else if (n.type === 'rule' && /^\s*[.#][\w-]+\s*\(/.test(n.selector ?? '')) {
-      for (const p of argumentsOf(parenGroup(n.selector!)?.inner ?? '', true)) param(p);
-      names.add('@arguments');
     }
   }
   return names;

@@ -196,6 +196,34 @@ describe('preprocessor mixins, functions and loops', () => {
     ]);
   });
 
+  it('judge parameter defaults as variable definitions: raw ones fail, registry custom properties and clean variables pass', async () => {
+    const defaults = (run: ToolRun) =>
+      run.findings.filter((f) => f.rule === 'web/no-raw-preprocessor-variable').map((f) => [f.line, f.symbol, f.snippet]);
+    // Test inputs
+    const scss = [
+      '$ok: var(--fx-space-inline-md);',
+      '@mixin pad($size: 13px, $edge: var(--fx-color-text-default)) {',
+      '  padding: $size;',
+      '  border-color: $edge;',
+      '}',
+      '@mixin spaced($g: $ok) {',
+      '  gap: $g;',
+      '}',
+      '@function tone($c: #777) {',
+      '  @return $c;',
+      '}',
+      '',
+    ].join('\n');
+    expect(defaults(await runOn({ 'd.scss': scss }, { variables: 'run' }))).toEqual([
+      [2, '(root)', '@mixin pad($size: 13px, $edge: var(--fx-color-text-default))'],
+      [9, '(root)', '@function tone($c: #777)'],
+    ]);
+    const less = ['.pad(@size: 13px; @edge: var(--fx-color-text-default)) {', '  padding: @size;', '  border-color: @edge;', '}', ''].join('\n');
+    expect(defaults(await runOn({ 'd.less': less }, { variables: 'run' }))).toEqual([
+      [1, '(root)', '.pad(@size: 13px; @edge: var(--fx-color-text-default))'],
+    ]);
+  });
+
   it('do the same for Less mixins', async () => {
     // Test input
     const less = [
