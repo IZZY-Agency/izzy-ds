@@ -1,5 +1,5 @@
 // A test helper (Plan 4 Task 4): runs runStylelint on test-input sources written to a temp root.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { packageRoot } from '../../../src/core/package-root.js';
@@ -32,7 +32,9 @@ export async function runOn(sources: Record<string, string>, opts: RunOnOptions 
     opts.before?.(dir);
     const p: WebProject = { ...classifyProject({}, {}), root: dir, dir: opts.tools?.(dir) ?? fixtureRoot };
     const list = [...(opts.run ?? Object.keys(sources))].sort();
-    const inputs = [...new Set([...list, ...(opts.preprocessor?.prepend ?? [])])].map((f) => ({ path: f, text: readFileSync(path.join(dir, f), 'utf8') }));
+    // the run's files and the prepend files that are plain files in the root (a missing or linked one is the run's to report)
+    const readable = (f: string) => existsSync(path.join(dir, f)) && !lstatSync(path.join(dir, f)).isSymbolicLink();
+    const inputs = [...new Set([...list, ...(opts.preprocessor?.prepend ?? []).filter(readable)])].map((f) => ({ path: f, text: readFileSync(path.join(dir, f), 'utf8') }));
     const scope =
       opts.variables === 'run'
         ? await collectScope(inputs, p)

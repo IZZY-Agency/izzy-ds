@@ -10,7 +10,8 @@
 // { outputSourceFiles } })` → `{ css, map, imports }` (map a JSON string), errors `{ message, filename, line }`
 // (1-based).
 import { Parser } from 'htmlparser2';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Input, type Document, type Root } from 'postcss';
@@ -52,7 +53,6 @@ export interface CompileOptions {
 
 interface SassModule {
   compileStringAsync(source: string, options: Record<string, unknown>): Promise<{ css: string; sourceMap?: object; loadedUrls?: URL[] }>;
-  NodePackageImporter: new (entryPointDirectory?: string) => object;
   Logger?: { silent: object };
 }
 interface LessModule {
@@ -76,23 +76,44 @@ const REMOTE_BLOCKED = 'remote imports are not fetched';
 const refused = (root: string, file: string) => `import outside the repo refused: ${shown(root, file)}`;
 const REMOTE = /^(?:https?:)?\/\//i;
 
-function insideRepo(root: string, file: string): boolean {
-  const rel = path.relative(root, file);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+const within = (dir: string, file: string) => {
+  const rel = path.relative(dir, file);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+/**
+ * Whether a compiler may read `file`: its path is in the repo, and so is its real path; or it lies under the repo's own
+ * `node_modules` (`<root>/node_modules`, `<root>/<packageDir>/node_modules`), which must be a real directory there, not
+ * a link, though the packages in it may link out (a pnpm store). A `node_modules` anywhere else has no exemption.
+ */
+export function readAllowed(root: string, packageDir: string | null, file: string): boolean {
+  if (!within(root, file)) return false;
   let real: string;
+  let realRoot: string;
   try {
+    realRoot = realpathSync.native(root);
     real = realpathSync.native(file);
   } catch {
     return true; // not there: nothing is read
   }
-  const realRel = path.relative(realpathSync.native(root), real);
-  return (!realRel.startsWith('..') && !path.isAbsolute(realRel)) || rel.split(path.sep).includes('node_modules');
+  if (within(realRoot, real)) return true;
+  for (const dir of [root, ...(packageDir === null ? [] : [path.join(root, packageDir)])]) {
+    const modules = path.join(dir, 'node_modules');
+    if (!within(modules, file)) continue;
+    try {
+      if (realpathSync.native(modules) === path.join(realRoot, path.relative(root, modules))) return true;
+    } catch {
+      // no node_modules there
+    }
+  }
+  return false;
 }
+type Allowed = (file: string) => boolean;
 
 // A Less plugin (`render` option) that installs the confinement: a plugin loader that refuses every @plugin, a file
 // manager that refuses remote imports, and one that loads files as Less does but refuses those outside the repo
 // (imports, `(inline)` included, and data-uri()).
-function lessGuard(less: LessModule, root: string) {
+function lessGuard(less: LessModule, root: string, allowed: Allowed) {
   const base = new less.FileManager();
   const fail = (message: string) => ({ type: 'File', message });
   const confined: LessFileManager = Object.assign(Object.create(base) as LessFileManager, {
@@ -100,13 +121,13 @@ function lessGuard(less: LessModule, root: string) {
     supportsSync: (filename: string) => !REMOTE.test(filename),
     loadFile(filename: string, dir: string, options: object, environment: object) {
       return Promise.resolve(base.loadFile(filename, dir, options, environment)).then((loaded) => {
-        if (loaded.filename !== undefined && !insideRepo(root, loaded.filename)) throw fail(refused(root, loaded.filename));
+        if (loaded.filename !== undefined && !allowed(loaded.filename)) throw fail(refused(root, loaded.filename));
         return loaded;
       });
     },
     loadFileSync(filename: string, dir: string, options: object, environment: object) {
       const loaded = base.loadFileSync(filename, dir, options, environment);
-      if (loaded.filename !== undefined && !insideRepo(root, loaded.filename)) return { error: fail(refused(root, loaded.filename)) };
+      if (loaded.filename !== undefined && !allowed(loaded.filename)) return { error: fail(refused(root, loaded.filename)) };
       return loaded;
     },
   });
@@ -277,17 +298,92 @@ function lessError(root: string, entry: string, err: unknown, map: LineMap): str
   return `${entry}: ${firstLine(err)}`;
 }
 
-// `~pkg/path` (the webpack convention) is `<node_modules>/pkg/path`, from the package directory up.
-function tildeImporter(dir: string) {
+const isFile = (file: string) => {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+
+// Sass's lookup on disk (https://sass-lang.com/documentation/at-rules/use#finding-the-module): the file as written,
+// its `_` partial, the .scss / .sass / .css extensions, then a folder's `index` / `_index`. The path stays as written.
+function sassLookup(at: string): string | null {
+  const dir = path.dirname(at);
+  const base = path.basename(at);
+  const ext = path.extname(base);
+  if (ext === '.scss' || ext === '.sass' || ext === '.css') return [at, path.join(dir, `_${base}`)].find(isFile) ?? null;
+  for (const e of ['.scss', '.sass', '.css']) for (const f of [`${at}${e}`, path.join(dir, `_${base}${e}`)]) if (isFile(f)) return f;
+  for (const e of ['.scss', '.sass', '.css']) for (const f of [path.join(at, `index${e}`), path.join(at, `_index${e}`)]) if (isFile(f)) return f;
+  return null;
+}
+
+// A package's stylesheet for `pkg:name[/path]` (as Sass's NodePackageImporter reads it): the path inside the package,
+// else its package.json `exports` (the `sass`, `style` or `default` condition of `.`), `sass` or `style` field, else its
+// index file.
+async function packageStylesheet(dir: string, spec: string): Promise<string | null> {
+  const name = packageOf(spec);
+  if (name === null) return null;
+  const found = await findPackage(dir, name);
+  if (found === null) return null;
+  const sub = spec.slice(name.length).replace(/^\//, '');
+  if (sub !== '') return sassLookup(path.join(found.dir, sub));
+  const json = found.json as { exports?: unknown; sass?: unknown; style?: unknown };
+  const dot = typeof json.exports === 'string' ? json.exports : (json.exports as Record<string, unknown> | undefined)?.['.'];
+  const fromExports = typeof dot === 'string' ? dot : (['sass', 'style', 'default'].map((c) => (dot as Record<string, unknown> | undefined)?.[c]).find((v) => typeof v === 'string') as string | undefined);
+  const field = [fromExports, json.sass, json.style].find((v): v is string => typeof v === 'string');
+  return field !== undefined ? sassLookup(path.join(found.dir, field)) : sassLookup(path.join(found.dir, 'index'));
+}
+
+/**
+ * The one importer Sass loads through (the entry's `importer` and the only one in `importers`, in place of
+ * `loadPaths`): relative and `file:` loads, load paths, `~pkg/…` and `pkg:` all resolve here, and every candidate's
+ * real path is checked before it is returned or read, so Sass never opens a file outside the repo.
+ */
+function confinedSassImporter(p: WebProject, loadPaths: readonly string[], allowed: Allowed) {
+  const check = (file: string) => {
+    if (!allowed(file)) throw new Error(refused(p.root, file));
+    return pathToFileURL(file);
+  };
   return {
-    async findFileUrl(url: string): Promise<URL | null> {
-      if (!url.startsWith('~')) return null;
-      const rest = url.slice(1);
-      const name = packageOf(rest) ?? rest;
-      const found = await findPackage(dir, name);
-      return found === null ? null : pathToFileURL(path.join(found.dir, rest.slice(name.length)));
+    async canonicalize(url: string): Promise<URL | null> {
+      if (url.startsWith('file:')) {
+        const found = sassLookup(fileURLToPath(url));
+        return found === null ? null : check(found);
+      }
+      if (url.startsWith('pkg:') || url.startsWith('~')) {
+        const found = await packageStylesheet(p.dir, url.replace(/^pkg:/, '').replace(/^~/, ''));
+        return found === null ? null : check(found);
+      }
+      if (/^[a-z][\w+.-]*:/i.test(url)) return null; // another scheme (sass: is Sass's own)
+      for (const dir of loadPaths) {
+        const found = sassLookup(path.join(dir, url));
+        if (found !== null) return check(found);
+      }
+      return null;
+    },
+    async load(url: URL): Promise<{ contents: string; syntax: 'scss' | 'indented' | 'css'; sourceMapUrl: URL }> {
+      const file = fileURLToPath(url);
+      check(file);
+      const ext = path.extname(file);
+      return { contents: await readFile(file, 'utf8'), syntax: ext === '.sass' ? 'indented' : ext === '.css' ? 'css' : 'scss', sourceMapUrl: url };
     },
   };
+}
+
+// Whether a Sass error came through a file outside the repo: its span, or any file in its stack trace.
+function outsideTrace(err: unknown, allowed: Allowed): boolean {
+  const e = err as { span?: { url?: URL }; sassStack?: unknown };
+  const files: string[] = [];
+  if (e.span?.url?.protocol === 'file:') files.push(fileURLToPath(e.span.url));
+  if (typeof e.sassStack === 'string') {
+    for (const m of e.sassStack.matchAll(/(\S+)\s+\d+:\d+/g)) {
+      const token = m[1]!;
+      if (token.startsWith('file:')) files.push(fileURLToPath(token));
+      else if (/\.(?:scss|sass|css)$/i.test(token)) files.push(path.resolve(token));
+    }
+  }
+  return files.some((f) => !allowed(f));
 }
 
 const missing = (compiler: string) => `${compiler} isn't installed; the compiled check can't run`;
@@ -303,6 +399,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   const compiled: CompiledEntry[] = [];
   const failed: CompileOutcome['failed'] = [];
   const paths = opts.loadPaths.map((l) => path.join(p.root, l));
+  const packageDir = within(p.root, p.dir) ? path.relative(p.root, p.dir) : null;
+  const allowed: Allowed = (file) => readAllowed(p.root, packageDir, file);
   const inRun = new Set(files);
   const generated = (rel: string) => opts.generated.some((g) => path.posix.matchesGlob(rel, g));
 
@@ -331,24 +429,36 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   const isEntry = (s: Sheet) =>
     s.block !== undefined || (!imported.has(s.file) && !(s.lang === 'scss' && path.posix.basename(s.file).startsWith('_')));
 
-  // The prepend, read once: its text and where each file's lines start in it.
-  let prependText = '';
-  let prependLines = 0;
-  const prependParts: { file: string; first: number; lines: number }[] = [];
+  // The prepend of each language, read once (contained: a missing file, or one leading out of the repo, fails that
+  // language's sheets): its text and where each file's lines start in it. `.scss` / `.sass` files go before SCSS,
+  // `.less` before Less, `.css` before both.
+  const prepends = { scss: { text: '', lines: 0, parts: [] as { file: string; first: number; lines: number }[], error: null as string | null }, less: { text: '', lines: 0, parts: [] as { file: string; first: number; lines: number }[], error: null as string | null } };
   for (const file of opts.prepend) {
-    const text = await readTextSafe(p.root, file);
+    const ext = extOf(file);
+    const langs: ('scss' | 'less')[] = ext === '.less' ? ['less'] : ext === '.css' ? ['scss', 'less'] : ['scss'];
+    let text: string;
+    try {
+      text = await readTextSafe(p.root, file);
+    } catch (err) {
+      for (const lang of langs) prepends[lang].error ??= `preprocessor.prepend ${file}: ${firstLine(err)}`;
+      continue;
+    }
     const body = text.endsWith('\n') ? text : `${text}\n`;
     const lines = body.split('\n').length - 1;
-    prependParts.push({ file, first: prependLines + 1, lines });
-    prependText += body;
-    prependLines += lines;
+    for (const lang of langs) {
+      const pre = prepends[lang];
+      pre.parts.push({ file, first: pre.lines + 1, lines });
+      pre.text += body;
+      pre.lines += lines;
+    }
   }
 
-  // A sheet's compiled input is the prepend, then the sheet: its lines back to files.
+  // A sheet's compiled input is its language's prepend, then the sheet: its lines back to files.
   const lineMapOf = (sheet: Sheet): LineMap => (file, line) => {
+    const pre = prepends[sheet.lang];
     if (file !== sheet.abs) return { file, line };
-    if (line > prependLines) return { file: sheet.abs, line: line - prependLines + sheet.offset };
-    const part = prependParts.find((x) => line >= x.first && line < x.first + x.lines) ?? prependParts[0]!;
+    if (line > pre.lines) return { file: sheet.abs, line: line - pre.lines + sheet.offset };
+    const part = pre.parts.find((x) => line >= x.first && line < x.first + x.lines) ?? pre.parts[0]!;
     return { file: path.join(p.root, part.file), line: line - part.first + 1 };
   };
 
@@ -419,7 +529,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
   const ofLang = (lang: 'scss' | 'less') => sheets.filter((s) => s.lang === lang);
   for (const need of requiredCompilers({ scss: ofLang('scss').length > 0, less: ofLang('less').length > 0 })) {
     const own = ofLang(need.language);
-    const chosen = await pick(need.anyOf);
+    const pre = prepends[need.language];
+    const chosen = pre.error !== null ? { error: pre.error } : await pick(need.anyOf);
     if ('error' in chosen) {
       failed.push(...[...new Set(own.map((s) => s.file))].map((file) => ({ file, error: chosen.error })));
       continue;
@@ -430,27 +541,27 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       const sass = typeof mod.compileStringAsync === 'function' ? mod : mod.default!;
       for (const sheet of own.filter(isEntry)) {
         try {
-          const out = await sass.compileStringAsync(prependText + sheet.text, {
+          const importer = confinedSassImporter(p, [path.dirname(sheet.abs), ...paths], allowed);
+          const out = await sass.compileStringAsync(pre.text + sheet.text, {
             syntax: 'scss',
             url: pathToFileURL(sheet.abs),
-            loadPaths: [path.dirname(sheet.abs), ...paths],
-            importers: [new sass.NodePackageImporter(p.dir), tildeImporter(p.dir)],
+            importer,
+            importers: [importer],
             sourceMap: true,
             sourceMapIncludeSources: false,
             style: 'expanded',
             ...(sass.Logger ? { logger: sass.Logger.silent } : {}),
           });
           const loaded = (out.loadedUrls ?? []).filter((u) => u.protocol === 'file:').map((u) => fileURLToPath(u));
-          const outside = loaded.find((f) => !insideRepo(p.root, f));
+          const outside = loaded.find((f) => !allowed(f)); // defence in depth: the importer refuses these first
           if (outside !== undefined) {
             failed.push({ file: sheet.file, error: `${sheet.file}: ${refused(p.root, outside)}${note(sheet)}` });
             continue; // its CSS holds that file: never linted, never shown
           }
           compiled.push(entryOf(sheet, out.css, out.sourceMap, loaded));
         } catch (err) {
-          const url = (err as { span?: { url?: URL } }).span?.url;
-          const at = url?.protocol === 'file:' ? fileURLToPath(url) : null;
-          const error = at !== null && !insideRepo(p.root, at) ? `${sheet.file}: ${refused(p.root, at)}` : sassError(p.root, sheet.file, err, lineMapOf(sheet));
+          // Defence in depth: an error that came through an outside file says so, and nothing it printed.
+          const error = outsideTrace(err, allowed) ? `${sheet.file}: compile error in an import outside the repo` : sassError(p.root, sheet.file, err, lineMapOf(sheet));
           failed.push({ file: sheet.file, error: error + note(sheet) });
         }
       }
@@ -460,11 +571,11 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       const entries = own.filter(isEntry);
       for (const sheet of entries) {
         try {
-          const out = await compiler.render(prependText + sheet.text, {
+          const out = await compiler.render(pre.text + sheet.text, {
             filename: sheet.abs,
             paths: [path.dirname(sheet.abs), ...paths],
             sourceMap: { outputSourceFiles: false },
-            plugins: [lessGuard(compiler, p.root)],
+            plugins: [lessGuard(compiler, p.root, allowed)],
           });
           compiled.push(entryOf(sheet, out.css, out.map, (out.imports ?? []).map((f) => path.resolve(path.dirname(sheet.abs), f))));
         } catch (err) {
