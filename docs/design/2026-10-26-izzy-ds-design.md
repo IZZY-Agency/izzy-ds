@@ -344,6 +344,8 @@ Web source rules cover CSS, SCSS and Less files; `<style>` blocks in Astro, Vue 
 
 Verified 2026-10-26 (versions are current at that date).
 
+SCSS/Less are also checked in their compiled CSS: `izzy-ds check` compiles each entry with the project's own compiler and maps the registry rule's findings back to the source line through the source map; the editor config checks the source only.
+
 | Concern | Tool and rule | Notes |
 |---|---|---|
 | Raw values instead of tokens | stylelint 17.x + `stylelint-declaration-strict-value` 1.12 (`scale-unlimited/declaration-strict-value` on colour, spacing, radius, font-size, shadow, duration properties); built-ins `color-no-hex`, `declaration-property-unit-allowed-list` | Plugin peer range is stylelint ≤ 17; pin stylelint 17 until it supports 18 |

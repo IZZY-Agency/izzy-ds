@@ -333,12 +333,17 @@ const argumentMessage = (callee: string, argument: string) => `pass a registry c
 const ARGUMENT_UNITS = new Set(Object.values(ALLOWED).flatMap((g) => g.units));
 
 // Whether a value is registry-clean whatever group it lands in (a call argument, a dynamic property): no raw colour,
-// length, time or easing, every var() a registry token, and every preprocessor variable local or with only clean
-// definitions. Strings and generic families pass: arguments are often media names or keys.
+// length, time or easing function, every var() a registry token, and every preprocessor variable local or with only
+// clean definitions. Strings, generic families and bare easing keywords pass: arguments are often media names, keys or
+// keywords such as a gradient's `linear`; the compiled check catches a keyword that reaches a transition.
+const EASING_CALL = /^(?:cubic-bezier|steps)\(/i;
 function argumentClean(value: string, scope: ValueScope, seen: ReadonlySet<string>): boolean {
   const { atoms, vars, pvars } = parse(variableValue(value));
   const raw = (a: Atom) =>
-    a.type === 'color' || a.type === 'easing' || (a.type === 'time' && !a.zero) || (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit));
+    a.type === 'color' ||
+    (a.type === 'easing' && EASING_CALL.test(a.text)) ||
+    (a.type === 'time' && !a.zero) ||
+    (a.type === 'length' && !a.zero && !ARGUMENT_UNITS.has(a.unit));
   if (atoms.some(({ atom }) => raw(atom))) return false;
   if (vars.some((v) => !scope.index.has(v.name))) return false;
   return pvars.every((v) => {

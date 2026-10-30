@@ -14,6 +14,7 @@ import { collectFeeds, collectScope } from '../../../src/adapters/web/source/fee
 import { kitStylelintConfig } from '../../../src/adapters/web/source/stylelint-config.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
+import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
 
@@ -51,10 +52,12 @@ describe('runStylelint on test/fixtures/web-css', () => {
 
   beforeAll(async () => {
     registry = await loadRegistry(root);
-    generated = (await loadConfig(root)).platforms.web!.generated;
+    const web = (await loadConfig(root)).platforms.web!;
+    generated = web.generated;
     let functions: Set<string>;
     ({ feeds, variables, functions } = await collectScope(texts(), p));
-    run = await runStylelint(p, files, { registry, tailwind: {}, feeds, generated, variables, functions });
+    const { preprocessor } = webOptionsSchema.parse(web.options ?? {});
+    run = await runStylelint(p, files, { registry, tailwind: {}, feeds, generated, variables, functions, preprocessor });
   });
 
   it('reports exactly the expected findings table in the fixture README', () => {
@@ -115,7 +118,7 @@ describe('runStylelint on test/fixtures/web-css', () => {
   });
 
   it("still sees a file's own variable definitions without the run's", async () => {
-    const alone = await runStylelint(p, ['src/vars.scss'], { registry, tailwind: {}, feeds, generated, variables: new Map(), functions: new Set() });
+    const alone = await runStylelint(p, ['src/vars.scss'], { registry, tailwind: {}, feeds, generated, variables: new Map(), functions: new Set(), compile: false });
     const lines = alone.findings.filter((f) => f.rule === 'web/registry-only').map((f) => f.line);
     expect(lines).toEqual([8, 9, 11, 12]); // $gap and $edge are raw here; $ink (line 10) is clean
   });
@@ -129,11 +132,16 @@ describe('runStylelint on test/fixtures/web-css', () => {
 
 // Test inputs written to a temp root; tools resolve from the kit, as they do for the fixture.
 // `variables: 'run'` passes the definitions collectScope finds across the files; by default the run passes none.
-async function runOn(sources: Record<string, string>, opts: { variables?: 'run' | 'none' } = {}): Promise<ToolRun> {
+// `compile: true` adds the compiled check (the CLI default); these tests otherwise target the source-level rules.
+// `tools` names the directory the project's packages resolve from (default: the kit's, through the fixture).
+async function runOn(
+  sources: Record<string, string>,
+  opts: { variables?: 'run' | 'none'; compile?: boolean; tools?: (dir: string) => string } = {},
+): Promise<ToolRun> {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-stylelint-run-')));
   try {
     for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(dir, file), text);
-    const tmp: WebProject = { ...classifyProject({}, {}), root: dir, dir: root };
+    const tmp: WebProject = { ...classifyProject({}, {}), root: dir, dir: opts.tools?.(dir) ?? root };
     const list = Object.keys(sources).sort();
     const inputs = list.map((f) => ({ path: f, text: sources[f]! }));
     const scope = opts.variables === 'run'
@@ -141,6 +149,7 @@ async function runOn(sources: Record<string, string>, opts: { variables?: 'run' 
       : { feeds: await collectFeeds(inputs, tmp), variables: new Map<string, string[]>(), functions: new Set<string>() };
     return await runStylelint(tmp, list, {
       registry: await loadRegistry(root), tailwind: {}, feeds: scope.feeds, generated: [], variables: scope.variables, functions: scope.functions,
+      compile: opts.compile ?? false,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -240,22 +249,27 @@ describe('preprocessor mixins, functions and loops', () => {
     expect(izzy(await runOn({ 'm.less': less }, { variables: 'run' }))).toEqual([[6, 'web/registry-only', 'pass a registry custom property to .pad (got 13px)']]);
   });
 
-  it('reject raw times and easings as arguments, naming each', async () => {
+  it('reject times and easing functions as arguments, naming each; bare easing keywords pass', async () => {
     // Test input
     const scss = [
       '@mixin fade($d) { transition-duration: $d; }',
       '@mixin ease($e) { transition-timing-function: $e; }',
+      '@mixin gradient($type, $c) { background-image: linear-gradient($c, $c); }',
       '.a {',
       '  @include fade(300ms);',
+      '  @include ease(cubic-bezier(0.4, 0, 0.2, 1));',
+      '  @include ease(steps(4));',
       '  @include ease(ease-in);',
+      '  @include gradient(linear, var(--fx-color-text-default));',
       '  @include fade(0s);',
       '  @include ease(var(--fx-space-inline-md));',
       '}',
       '',
     ].join('\n');
     expect(izzy(await runOn({ 'a.scss': scss }, { variables: 'run' }))).toEqual([
-      [4, 'web/registry-only', 'pass a registry custom property to fade (got 300ms)'],
-      [5, 'web/registry-only', 'pass a registry custom property to ease (got ease-in)'],
+      [5, 'web/registry-only', 'pass a registry custom property to fade (got 300ms)'],
+      [6, 'web/registry-only', 'pass a registry custom property to ease (got cubic-bezier(0.4, 0, 0.2, 1))'],
+      [7, 'web/registry-only', 'pass a registry custom property to ease (got steps(4))'],
     ]);
   });
 
@@ -346,11 +360,104 @@ describe('preprocessor maps and lists', () => {
 });
 
 describe('Less each()', () => {
-  it('puts the file in failed', async () => {
+  it('puts the file in failed when only the source-level rules run', async () => {
     // Test input
     const less = ['.a {', '  each(@list, {', '    margin: @value;', '  });', '}', ''].join('\n');
     const run = await runOn({ 'e.less': less }, { variables: 'run' });
     expect(run.failed).toEqual([{ file: 'e.less', error: "Less each() bodies can't be checked; unroll it or use a mixin" }]);
+  });
+});
+
+describe('the compiled check (SCSS and Less entries, mapped to source)', () => {
+  const compiled = (run: ToolRun) =>
+    run.findings
+      .filter((f) => f.message.includes('(in the compiled CSS of '))
+      .map((f) => [f.file, f.line, f.rule, f.snippet, f.message.slice(f.message.indexOf('(in the'))])
+      .sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+  const of = (entry: string) => `(in the compiled CSS of ${entry})`;
+
+  it('finds raw values that reach the CSS through locals, functions and module configuration, at their source line', async () => {
+    // Test inputs
+    const run = await runOn(
+      {
+        'each.scss': ['@each $k, $v in (sm: 4px) {', '  .p-#{$k} {', '    padding: $v;', '  }', '}', ''].join('\n'),
+        'fn.scss': ['@function gap() {', '  @return 13px;', '}', '.a {', '  padding: gap();', '}', ''].join('\n'),
+        '_t.scss': ['$gap: var(--fx-space-inline-md) !default;', '.t {', '  padding: $gap;', '}', ''].join('\n'),
+        'with.scss': ["@use 't' with ($gap: 13px);", ''].join('\n'),
+        'nested.scss': ['@mixin inner($s) {', '  padding: $s;', '}', '@mixin outer($s: 13px) {', '  @include inner($s);', '}', '.a {', '  @include outer;', '}', ''].join('\n'),
+        'each.less': ['@list: 13px, 14px;', '.a {', '  each(@list, {', '    margin-block: @value;', '  });', '}', ''].join('\n'),
+      },
+      { variables: 'run', compile: true },
+    );
+    expect(run.failed).toEqual([]);
+    expect(compiled(run)).toEqual([
+      ['_t.scss', 3, 'web/registry-only', 'padding: 13px', of('with.scss')],
+      ['each.less', 4, 'web/registry-only', 'margin-block: 13px', of('each.less')],
+      ['each.less', 4, 'web/registry-only', 'margin-block: 14px', of('each.less')],
+      ['each.scss', 3, 'web/registry-only', 'padding: 4px', of('each.scss')],
+      ['fn.scss', 5, 'web/registry-only', 'padding: 13px', of('fn.scss')],
+      ['nested.scss', 2, 'web/registry-only', 'padding: 13px', of('nested.scss')],
+    ]);
+  });
+
+  it('gives no compiled finding for a clean Bootstrap-style map', async () => {
+    // Test input
+    const scss = [
+      "@use 'sass:list';",
+      '$spacer: var(--fx-space-inline-md);',
+      '$spacers: (0: 0, 1: $spacer);',
+      '$theme-colors: ("primary": var(--fx-color-text-default));',
+      '.a {',
+      '  padding: map-get($spacers, 1);',
+      '  margin: list.nth((var(--fx-space-inline-md), 0), 1);',
+      '  color: map-get($theme-colors, "primary");',
+      '}',
+      '',
+    ].join('\n');
+    const run = await runOn({ 'map.scss': scss }, { variables: 'run', compile: true });
+    expect(run.failed).toEqual([]);
+    expect(run.findings.filter((f) => !f.rule.startsWith('web/stylelint/'))).toEqual([]);
+  });
+
+  it('drops a compiled finding where a source-level finding with the same rule sits', async () => {
+    // Test input
+    const run = await runOn({ 'x.scss': ['.a {', '  padding: 13px;', '}', ''].join('\n') }, { variables: 'run', compile: true });
+    const registry = run.findings.filter((f) => f.rule === 'web/registry-only');
+    expect(registry.map((f) => [f.line, f.message.includes('compiled')])).toEqual([[2, false]]);
+  });
+
+  it('puts an entry that does not compile in failed, with the first error line', async () => {
+    // Test inputs
+    const run = await runOn(
+      { 'bad.scss': ["@use 'nope';", '.a { color: #777; }', ''].join('\n'), 'bad.less': ['.a { color: @nope; }', ''].join('\n') },
+      { variables: 'run', compile: true },
+    );
+    expect(run.failed).toEqual([
+      { file: 'bad.less', error: 'bad.less:1: variable @nope is undefined' },
+      { file: 'bad.scss', error: "bad.scss:1: Can't find stylesheet to import." },
+    ]);
+    expect(run.findings.filter((f) => f.file === 'bad.scss' || f.file === 'bad.less')).toEqual([]);
+  });
+
+  it('puts every .scss and .less file in failed when its compiler is not installed', async () => {
+    // The project's packages, without sass or less: the linters and syntaxes link to the kit's.
+    const tools = (dir: string) => {
+      mkdirSync(path.join(dir, 'node_modules'));
+      for (const pkg of ['stylelint', 'stylelint-declaration-strict-value', 'postcss-scss', 'postcss-less', 'postcss-html']) {
+        symlinkSync(path.join(packageRoot(), 'node_modules', pkg), path.join(dir, 'node_modules', pkg), 'dir');
+      }
+      return dir;
+    };
+    // Test inputs
+    const run = await runOn(
+      { 'a.scss': '.a { margin: 0; }\n', '_p.scss': '$x: 0;\n', 'b.less': '.b { margin: 0; }\n', 'c.css': '.c { margin: 0; }\n' },
+      { variables: 'run', compile: true, tools },
+    );
+    expect(run.failed).toEqual([
+      { file: '_p.scss', error: "sass isn't installed; the compiled check can't run" },
+      { file: 'a.scss', error: "sass isn't installed; the compiled check can't run" },
+      { file: 'b.less', error: "less isn't installed; the compiled check can't run" },
+    ]);
   });
 });
 
@@ -581,6 +688,20 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     ].join('\n');
     const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, timeout: 60_000, encoding: 'utf8' })) as [number, string][];
     expect(out).toEqual([[1, 'izzy-ds/no-raw-preprocessor-variable'], [4, 'izzy-ds/registry-only']]);
+  });
+
+  it('never compiles: a raw value that only reaches the compiled CSS is not reported in the editor', () => {
+    expect(readFileSync(editor, 'utf8')).not.toContain('compileAsync');
+    const stylelintUrl = pathToFileURL(resolveFromProject(root, 'stylelint')).href;
+    // Test input: gap() returns a raw length the source-level rules can't see.
+    const code = '@function gap() {\n  @return 13px;\n}\n.a {\n  padding: gap();\n}\n';
+    const script = [
+      `const { default: config } = await import(${JSON.stringify(pathToFileURL(editor).href)});`,
+      `const { default: stylelint } = await import(${JSON.stringify(stylelintUrl)});`,
+      `const res = await stylelint.lint({ code: ${JSON.stringify(code)}, codeFilename: ${JSON.stringify(path.join(root, 'src/compiled.scss'))}, config });`,
+      'console.log(JSON.stringify(res.results[0].warnings.filter((w) => w.rule.startsWith("izzy-ds/")).map((w) => [w.line, w.rule])));',
+    ].join('\n');
+    expect(JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, timeout: 60_000, encoding: 'utf8' }))).toEqual([]);
   });
 
   it('names themes.json when it is not valid JSON', () => {

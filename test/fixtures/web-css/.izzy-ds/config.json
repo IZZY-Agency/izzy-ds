@@ -10,7 +10,8 @@
     "web": {
       "level": "strict",
       "source": ["src/**/*"],
-      "generated": ["dist/**"]
+      "generated": ["dist/**"],
+      "options": { "preprocessor": { "loadPaths": ["vendor"] } }
     }
   },
   "outputs": ["web"],

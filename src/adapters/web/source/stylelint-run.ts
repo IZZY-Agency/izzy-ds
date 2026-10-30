@@ -2,6 +2,7 @@
 // postcss-html markers off. Suppression markers are reported on the findings they cover, never honoured.
 import { Parser } from 'htmlparser2';
 import path from 'node:path';
+import { parse as postcssParse } from 'postcss';
 import type { ChildNode, Document, Root } from 'postcss';
 import type stylelint from 'stylelint';
 import { packageRoot } from '../../../core/package-root.js';
@@ -11,11 +12,12 @@ import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { loadSyntax } from './feeds.js';
+import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
 import { callOf, definitionOf, hasParamsBody, parameterDefaultsOf, signatureOf, type PreprocessorNode } from './preprocessor.js';
-import { kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
+import { compiledStylelintConfig, kitStylelintConfig, projectSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, type Syntaxes } from './stylelint-config.js';
 import { pluginPath } from './stylelint-rules.js';
-import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment } from './suppressions.js';
+import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 
 export interface ToolRun {
   findings: Finding[];
@@ -29,6 +31,8 @@ export interface StylelintRunOptions {
   generated: string[]; // config globs, repo-relative
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
+  compile?: boolean; // the compiled check of SCSS and Less entries; default true (izzy-ds check)
+  preprocessor?: { loadPaths: string[] }; // web option `preprocessor`: the compilers' load paths, repo-relative
 }
 
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
@@ -220,8 +224,10 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
 
+  const compile = opts.compile !== false;
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
+  const suppressions = new Map<string, Suppression[]>();
   for (const file of files) {
     const fail = (error: string) => failed.push({ file, error });
     const kind = syntaxKindOf(file);
@@ -283,8 +289,8 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     parsed.walk((n) => {
       body ||= hasParamsBody(n as PreprocessorNode);
     });
-    if (body) {
-      fail("Less each() bodies can't be checked; unroll it or use a mixin");
+    if (body && !compile) {
+      fail("Less each() bodies can't be checked; unroll it or use a mixin"); // the compiled check reads them
       continue;
     }
     const starts = lineStarts(text);
@@ -292,7 +298,83 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
       .map((w) => ({ rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) }));
     const comments = [...styleComments(parsed, starts), ...(kind === 'html' ? htmlComments(text, starts, path.posix.extname(file) === '.astro') : [])];
-    findings.push(...annotate(own, new Map([[file, suppressionsOf(comments, starts.length)]])));
+    suppressions.set(file, suppressionsOf(comments, starts.length));
+    findings.push(...annotate(own, new Map([[file, suppressions.get(file)!]])));
   }
-  return { findings, files: [...files], failed };
+
+  if (compile) {
+    const outcome = await compileEntries(p, files, opts.preprocessor?.loadPaths ?? []);
+    failed.push(...outcome.failed);
+    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, root: p.root });
+    const atSource = new Set(findings.map((f) => `${f.rule}\0${f.file}\0${f.line}`));
+    for (const entry of outcome.compiled) {
+      const own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);
+      if (typeof own === 'string') {
+        failed.push({ file: entry.entry, error: own });
+        continue;
+      }
+      const fresh = own.filter((f) => !atSource.has(`${f.rule}\0${f.file}\0${f.line}`));
+      findings.push(...annotate(fresh, suppressions));
+    }
+  }
+
+  // A file in `failed` is an error, never a pass: its findings come back once it can be checked.
+  const errors = new Map<string, string[]>();
+  for (const f of failed) errors.set(f.file, [...(errors.get(f.file) ?? []), f.error]);
+  const byFile = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return {
+    findings: findings.filter((f) => f.file === undefined || !errors.has(f.file)),
+    files: [...files],
+    failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
+  };
+}
+
+// A compiled finding's place: the source line its declaration came from. One that maps into node_modules or outside
+// the repo is the entry's `@use` / `@import` line, naming the package.
+function attribute(root: string, entry: string, entryText: string, origin: { file: string; line: number } | null): { file: string; line: number; from?: string } {
+  if (origin === null) return { file: entry, line: 1, from: 'an unmapped part of the output' };
+  const rel = path.relative(root, origin.file);
+  const parts = rel.split(path.sep);
+  const outside = rel.startsWith('..') || path.isAbsolute(rel);
+  const nm = parts.lastIndexOf('node_modules');
+  if (!outside && nm === -1) return { file: parts.join('/'), line: origin.line };
+  const after = outside ? [] : parts.slice(nm + 1);
+  const from = after.length === 0 ? path.basename(origin.file) : after[0]!.startsWith('@') ? after.slice(0, 2).join('/') : after[0]!;
+  const lines = entryText.split('\n');
+  const importing = (l: string) => /@(?:use|import|forward)\b/.test(l);
+  const at = lines.findIndex((l) => importing(l) && l.includes(from));
+  const any = lines.findIndex(importing);
+  return { file: entry, line: (at !== -1 ? at : any !== -1 ? any : 0) + 1, from };
+}
+
+// Lints an entry's compiled CSS with the registry rule, each finding mapped to its source; a string is a failure.
+async function lintCompiled(
+  linter: typeof stylelint,
+  config: stylelint.Config,
+  root: string,
+  entry: CompiledEntry,
+  ignorePath: string,
+): Promise<Finding[] | string> {
+  const out = await linter.lint({
+    code: entry.css,
+    codeFilename: path.join(root, `${entry.entry}.compiled.css`),
+    config,
+    cwd: root,
+    ignoreDisables: true,
+    ignorePath,
+    quietDeprecationWarnings: true,
+  });
+  const result = out.results[0];
+  if (result === undefined || result.ignored === true) return 'stylelint ignored the compiled CSS';
+  const problems = [...result.invalidOptionWarnings.map((w) => `invalid option: ${w.text}`), ...result.parseErrors.map((w) => w.text)];
+  if (problems.length > 0) return problems.join('\n');
+  const parsed = postcssParse(entry.css);
+  const cssStarts = lineStarts(entry.css);
+  const entryText = await readTextSafe(root, entry.entry);
+  return result.warnings.map((w) => {
+    const at = attribute(root, entry.entry, entryText, entry.origin(w.line, w.column));
+    const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
+    const where = at.from === undefined ? `in the compiled CSS of ${entry.entry}` : `in the compiled CSS of ${entry.entry}, from ${at.from}`;
+    return { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet } satisfies Finding;
+  });
 }

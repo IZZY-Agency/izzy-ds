@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Config } from '../../core/config.js';
+import { isRepoPath } from '../../core/safe-fs.js';
 
 export type GallerySpec =
   | { kind: 'states-route'; index: string; page: string } // URL paths; page has {locale} {component} {state} {brand} {appearance} {direction}
@@ -19,6 +20,7 @@ export interface CatalogSpec {
 export interface WebOptions {
   i18n: { catalogs: CatalogSpec[]; pseudoLocale: string | null };
   rendered: RenderedOptions | null;
+  preprocessor?: { loadPaths: string[] }; // the compiled check's Sass/Less load paths, repo-relative POSIX (Task 4)
 }
 export interface WebOutputOptions {
   tailwind: boolean;
@@ -77,6 +79,11 @@ export const webOptionsSchema: z.ZodType<WebOptions> = z.strictObject({
     })
     .default({ catalogs: [], pseudoLocale: null }),
   rendered: rendered.nullable().default(null),
+  preprocessor: z
+    .strictObject({
+      loadPaths: z.array(z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' })).default([]),
+    })
+    .optional(),
 });
 
 // Token generation: config.outputOptions.web.

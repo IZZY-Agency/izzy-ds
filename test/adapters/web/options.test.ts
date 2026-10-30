@@ -16,6 +16,13 @@ const rendered = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('webOptionsSchema', () => {
+  it('takes optional preprocessor load paths, repo-relative POSIX (Task 4)', () => {
+    expect(webOptionsSchema.parse({ preprocessor: { loadPaths: ['vendor', 'node_modules'] } }).preprocessor).toEqual({ loadPaths: ['vendor', 'node_modules'] });
+    expect(webOptionsSchema.parse({}).preprocessor).toBeUndefined();
+    expect(() => webOptionsSchema.parse({ preprocessor: { loadPaths: ['../outside'] } })).toThrow();
+    expect(() => webOptionsSchema.parse({ preprocessor: { loadPaths: ['/abs'] } })).toThrow();
+  });
+
   it('parses {} to the defaults', () => {
     expect(webOptionsSchema.parse({})).toEqual({ i18n: { catalogs: [], pseudoLocale: null }, rendered: null });
   });

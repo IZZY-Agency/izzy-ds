@@ -107,6 +107,17 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
   return { plugins, rules, overrides };
 }
 
+/**
+ * The config for the compiled CSS of an SCSS or Less entry: the registry rule only. The layout-mapping and
+ * strict-value rules already ran on the source.
+ */
+export function compiledStylelintConfig(input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root'> & { registry: Registry }): StylelintConfig {
+  return {
+    plugins: [input.izzyPlugin],
+    rules: { [RULES.use]: [true, { registry: input.registry, tailwind: input.tailwind, root: input.root, generated: [] }] },
+  };
+}
+
 /** The absolute path `spec` resolves to from `dir`, or null when it isn't installed there. */
 export function resolveOptional(dir: string, spec: string): string | null {
   try {
