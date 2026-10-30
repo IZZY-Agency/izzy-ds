@@ -513,8 +513,7 @@ describe('applyPlan', () => {
 
   describe('the real-path checks at write time', () => {
     it.skipIf(process.platform === 'win32')('re-checks the class of the real folder right before each write', async () => {
-      await mkdir(path.join(root, '.git'));
-      await writeRepoFile(root, '.git/HEAD', 'ref: refs/heads/main\n');
+      execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' }); // a real .git: the run check reads it (review I-2)
       const plan = await planned(
         draft(
           'init',

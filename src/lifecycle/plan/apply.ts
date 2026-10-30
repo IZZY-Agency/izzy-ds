@@ -34,7 +34,7 @@ import { assertPlanAllowed, readAgentLinks, type AgentLinks } from './ownership.
 import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, isStatePath, stagingDir } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
+import { assertNoCommittedPackages, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Conflict, type Plan } from './types.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
@@ -380,6 +380,7 @@ async function runStep(ctx: Context, step: RunStep): Promise<void> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
+  await assertNoCommittedPackages(ctx.root, step.command, ctx.plan.packageDir); // again: an earlier step may have changed it
   const { code, stderr } = await ctx.runner(step.command, { cwd: ctx.root });
   if (code !== 0) {
     const tail = stderr.trim().slice(-2000);
@@ -545,6 +546,8 @@ export async function applyPlan(root: string, opts: ApplyOptions): Promise<Apply
   // write instead (writeStep, runStep), as every step is on a fresh apply too.
   const ctx = await context(root, plan, journal, opts);
   for (const step of plan.steps) if (step.kind === 'run') assertRunAllowed(step.command, ctx.compat, plan.packageManager, plan.packageDir, plan.command);
+  // a command never resolves a package committed under node_modules (the tool-trust ruling, review I-2)
+  for (const step of plan.steps) if (step.kind === 'run') await assertNoCommittedPackages(root, step.command, plan.packageDir);
   if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
   await assertStagingReal(root, plan.digest);
 

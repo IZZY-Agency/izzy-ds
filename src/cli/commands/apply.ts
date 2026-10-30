@@ -49,6 +49,7 @@ export function terminalConfirm(): ConfirmDeps {
 // Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
 const line = (s: string): string => `${escapeControls(s)}\n`;
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
 
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
   try {
@@ -76,6 +77,9 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       }
       if (needed.kind === 'ask') {
         io.out(await renderPlanDiff(io.root, plan)); // re-rendered from the plan, never read from plan.diff
+        const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command.join(' ')] : []));
+        // what run steps execute besides the command itself (the tool-trust ruling, review I-2)
+        if (runs.length > 0) io.out(line(`this plan runs ${runs.join(', ')}; ${RUNS_EXECUTE}`));
         const answer = await confirm.confirm(needed.prompt);
         if (answer.trim() !== needed.answer) {
           io.err(line(`izzy-ds apply: not applied (the answer wasn't ${needed.answer})`));

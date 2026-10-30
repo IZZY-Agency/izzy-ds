@@ -1,9 +1,14 @@
 // The commands a plan may run (spec §9.6: commands come only from code), and the runner that runs them. Every `run` step
 // passes assertRunAllowed when the plan is made (finalizePlan) and again right before it runs (applyPlan). The runner
-// spawns through cross-spawn with no shell, and never runs a program from inside the repo: plan steps name bare
-// programs (`npm`, `swift`), resolved on PATH outside the repo, and izzy-ds itself runs as `node <pkgRoot>/dist/cli/index.js`.
+// spawns through cross-spawn with no shell, and no program is resolved from inside the repo: plan steps name bare
+// programs (`npm`, `swift`), looked up on PATH outside the repo, and izzy-ds itself runs as
+// `node <pkgRoot>/dist/cli/index.js`. But an install step runs the project's own install scripts and package-manager
+// config (.npmrc, .pnpmfile.cjs, .yarnrc.yml), as `npm install` would: those are trusted like the project's build
+// (Task 3 review I-2). Content committed under node_modules is not, so assertNoCommittedPackages refuses a command that
+// would resolve a package there.
+import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
+import { access, lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import spawn from 'cross-spawn';
 import type { Compat } from '../../core/compat.js';
@@ -12,7 +17,7 @@ import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
-import type { LifecycleCommand } from './types.js';
+import { PlanError, type LifecycleCommand } from './types.js';
 
 export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
 export interface PmCommands {
@@ -191,6 +196,77 @@ async function findProgram(name: string, dirs: readonly string[], env: NodeJS.Pr
 // The child's environment key for PATH (Windows spells it `Path`).
 const pathKey = (env: NodeJS.ProcessEnv): string => Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
 
+/**
+ * The environment a command runs with: `env` with its PATH replaced by `dirs` (outsidePath: none inside the repo), and on
+ * Windows `NoDefaultCurrentDirectoryInExePath=1`, so cmd.exe and the `.cmd` shims it runs never look for a program in
+ * the working directory, the repo (Task 3 review M-3; the first windows-latest CI run verifies it).
+ */
+export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, [pathKey(env)]: dirs.join(platform === 'win32' ? path.win32.delimiter : path.posix.delimiter) };
+  if (platform === 'win32') out.NoDefaultCurrentDirectoryInExePath = '1';
+  return out;
+}
+
+// The node_modules folders an allowed command resolves packages from: an install or add reifies all of
+// <packageDir>/node_modules, and npx (run at the repo root) loads the tool and its dependencies from node_modules.
+function nodeModulesOf(argv: readonly string[], packageDir: string): string[] {
+  const under = (dir: string) => (dir === '.' ? 'node_modules' : `${dir}/node_modules`);
+  if (argv[0] === 'npm' || argv[0] === 'pnpm' || argv[0] === 'yarn') return [under(packageDir)];
+  if (argv[0] === 'npx') return [...new Set([under('.'), under(packageDir)])];
+  return [];
+}
+
+// The package a tracked path under a node_modules folder belongs to (`@scope/name`, `name`, or the folder itself).
+function packageOf(rel: string): string {
+  const [first, second] = rel.split('/');
+  if (first === undefined || first === '') return 'node_modules';
+  return first.startsWith('@') && second !== undefined ? `${first}/${second}` : first;
+}
+
+const GIT_ARGS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always', '-c', 'core.fsmonitor=false'];
+
+// git ls-files under `dir` (literal, letter case ignored), or null when git can't answer: not a work tree, or no git.
+async function trackedUnder(root: string, dir: string): Promise<{ files: string[] } | { error: string }> {
+  const dirs = await outsidePath(process.env[pathKey(process.env)], root);
+  const git = await findProgram('git', dirs, process.env);
+  if (git === null) return { error: 'git was not found on PATH (outside the repo)' };
+  const env = { ...childEnv(process.env, dirs), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+  return new Promise((resolve) => {
+    execFile(git, [...GIT_ARGS, 'ls-files', '-z', '--', `:(literal,icase)${dir}`], { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) resolve({ error: stderr.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? err.message });
+      else resolve({ files: stdout.split('\0').filter((p) => p !== '') });
+    });
+  });
+}
+
+/**
+ * Throws PlanError('run', '<pkg> has files committed under node_modules; izzy-ds won't run it') when `argv` would resolve
+ * packages from a node_modules folder that holds git-tracked files, by its spelled path or, through a link inside the
+ * repo, its real one (Task 3 review I-2, the tool-trust ruling). Outside a git work tree nothing is tracked; a repo with
+ * a `.git` that git can't read is refused too.
+ */
+export async function assertNoCommittedPackages(root: string, argv: readonly string[], packageDir: string): Promise<void> {
+  const realRoot = await realpath(root);
+  for (const dir of nodeModulesOf(argv, packageDir)) {
+    const real = await realpath(path.join(realRoot, dir)).catch(() => null);
+    const realRel = real !== null && isInside(realRoot, real) && real !== realRoot ? path.relative(realRoot, real).split(path.sep).join('/') : null;
+    for (const candidate of [...new Set([realRel, dir].filter((d): d is string => d !== null))]) {
+      const listed = await trackedUnder(root, candidate);
+      if ('error' in listed) {
+        if (await lstat(path.join(realRoot, '.git')).then(() => true, () => false)) {
+          throw new PlanError('run', `izzy-ds can't check ${dir} for committed files (${listed.error}); it won't run ${argv.join(' ')}`);
+        }
+        continue; // not a git work tree: nothing under node_modules is committed
+      }
+      const first = listed.files[0];
+      if (first !== undefined) {
+        const pkg = packageOf(first.slice(candidate.length + 1));
+        throw new PlanError('run', `${pkg} has files committed under node_modules; izzy-ds won't run it`);
+      }
+    }
+  }
+}
+
 const STDERR_KEPT = 64 * 1024; // the tail of a command's stderr kept for the error message
 
 function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number; stderr: string }> {
@@ -210,8 +286,10 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
 /**
  * The runner for allowed commands. `izzy-ds …` runs as `process.execPath <pkgRoot>/dist/cli/index.js …` (never through
  * PATH or npx); any other program is looked up on PATH, skipping relative entries and entries inside the repo (`cwd`),
- * and the child gets that PATH too. It spawns through cross-spawn with no `shell` option, so a Windows `.cmd` shim is
- * escaped for cmd.exe. Stored paths stay POSIX; `path.join` converts them only here. `pkgRoot` defaults to packageRoot().
+ * and the child gets that PATH too (childEnv). So no program is resolved from inside the repo; but an install step runs
+ * the project's own install scripts and package-manager config, as `npm install` would. It spawns through cross-spawn
+ * with no `shell` option, so a Windows `.cmd` shim is escaped for cmd.exe. Stored paths stay POSIX; `path.join` converts
+ * them only here. `pkgRoot` defaults to packageRoot().
  */
 export function createRunner(pkgRoot?: string): CommandRunner {
   return async (argv, { cwd }) => {
@@ -219,7 +297,7 @@ export function createRunner(pkgRoot?: string): CommandRunner {
     if (bin === undefined) return { code: 127, stderr: 'no command' };
     const key = pathKey(process.env);
     const dirs = await outsidePath(process.env[key], cwd);
-    const env = { ...process.env, [key]: dirs.join(path.delimiter) };
+    const env = childEnv(process.env, dirs);
     if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
     const file = await findProgram(bin, dirs, env);
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
