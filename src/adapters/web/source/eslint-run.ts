@@ -34,6 +34,10 @@ interface Node {
   [key: string]: unknown;
 }
 
+// The files the packs lint: JavaScript that may hold JSX, and TSX (kitEslintConfig's ESLINT_FILES).
+const JS_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs'];
+const lintable = (file: string) => file.endsWith('.tsx') || JS_EXTENSIONS.some((ext) => file.endsWith(ext));
+
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isNode = (v: unknown): v is Node => typeof v === 'object' && v !== null && typeof (v as { type?: unknown }).type === 'string';
 
@@ -117,9 +121,9 @@ const byPosition = (a: LintMessage, b: LintMessage) =>
   (a.line ?? 0) - (b.line ?? 0) || (a.column ?? 0) - (b.column ?? 0) || ((a.ruleId ?? '') < (b.ruleId ?? '') ? -1 : (a.ruleId ?? '') > (b.ruleId ?? '') ? 1 : 0);
 
 /**
- * Lints each `.jsx` / `.tsx` file with the project's ESLint and the kit's packs. A file ESLint can't check (not JSX or
- * TSX, TSX without a TSX parser installed, a parse error, an ignore warning) ends in `failed`. Null when no pack
- * applies to the project.
+ * Lints each `.js`, `.jsx`, `.mjs`, `.cjs` and `.tsx` file with the project's ESLint and the kit's packs. A file ESLint
+ * can't check (another extension, TSX without a TSX parser installed, a parse error, an ignore warning) ends in
+ * `failed`. Null when no pack applies to the project.
  */
 export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun | null> {
   const packs = choosePacks(p);
@@ -130,8 +134,8 @@ export async function runEslint(p: WebProject, files: string[]): Promise<ToolRun
   const fail = (file: string, error: string) => failed.push({ file, error });
   const texts = new Map<string, string>();
   for (const file of files) {
-    if (!file.endsWith('.jsx') && !file.endsWith('.tsx')) {
-      fail(file, 'not a .jsx or .tsx file: the ESLint packs apply to those only');
+    if (!lintable(file)) {
+      fail(file, 'not a .js, .jsx, .mjs, .cjs or .tsx file: the ESLint packs apply to those only');
     } else if (file.endsWith('.tsx') && p.tsxParser === null) {
       fail(file, "typescript-eslint is not installed in the project, so ESLint can't parse this .tsx file");
     } else {

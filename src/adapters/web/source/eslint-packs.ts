@@ -13,9 +13,12 @@ export const PACK_PACKAGES: Readonly<Record<Pack, string>> = {
   i18next: 'eslint-plugin-i18next',
 };
 
-/** Every pack config applies to these files, and only to them. */
-export const ESLINT_FILES = '**/*.{jsx,tsx}';
+// JavaScript that may hold JSX (a JavaScript Next.js app's app/page.js), parsed by ESLint's own parser, and TSX, parsed
+// by the project's TSX parser. Every pack config applies to these files, and only to them.
+const JS_FILES = '**/*.{js,jsx,mjs,cjs}';
 const TSX_FILES = '**/*.tsx';
+/** The files the packs apply to. */
+export const ESLINT_FILES: readonly string[] = [JS_FILES, TSX_FILES];
 
 const JSX_FRAMEWORKS = new Set(['react', 'preact', 'solid']);
 
@@ -131,16 +134,27 @@ async function tsxParserOf(p: WebProject): Promise<unknown> {
 
 /**
  * The flat config the packs make, with plugins and parser imported from the project. Every entry applies to
- * `**\/*.{jsx,tsx}` only; `.tsx` is parsed with the project's typescript-eslint parser. `noInlineConfig` makes an
- * editor's ESLint, which honours inline config by default, ignore `eslint-disable` comments too. Empty without packs.
+ * `ESLINT_FILES` only:
+ * - `.js`, `.jsx`, `.mjs` and `.cjs` use ESLint's own parser (espree) as modules, with JSX on.
+ * - `.tsx` uses the project's typescript-eslint parser.
+ *
+ * i18next's no-literal-string keeps its default mode, `jsx-text-only` (eslint-plugin-i18next 6.1.5,
+ * lib/options/defaults.js and its configuration docs), so plain strings in `.js` server or config code aren't flagged.
+ *
+ * The kit enforces every rule it enables: a rule a pack's shareable config sets to `warn` (Lingui's flat/recommended has
+ * four) gives findings like an `error`, because a finding has no severity.
+ *
+ * `noInlineConfig` makes an editor's ESLint, which honours inline config by default, ignore `eslint-disable` comments
+ * too. Empty without packs.
  */
 export async function kitEslintConfig(p: WebProject, packs: Pack[]): Promise<unknown[]> {
   if (packs.length === 0) return [];
   const config: FlatConfig[] = [
-    { name: 'izzy-ds/jsx', files: [ESLINT_FILES], languageOptions: { parserOptions: jsxOn() }, linterOptions: { noInlineConfig: true } },
+    { name: 'izzy-ds/inline-config', files: [...ESLINT_FILES], linterOptions: { noInlineConfig: true } },
+    { name: 'izzy-ds/js', files: [JS_FILES], languageOptions: { sourceType: 'module', parserOptions: jsxOn() } },
   ];
   const parser = await tsxParserOf(p);
   if (parser !== null) config.push({ name: 'izzy-ds/tsx', files: [TSX_FILES], languageOptions: { parser, parserOptions: jsxOn() } });
-  for (const pack of packs) config.push({ ...(await packConfig(p.dir, pack)), files: [ESLINT_FILES] });
+  for (const pack of packs) config.push({ ...(await packConfig(p.dir, pack)), files: [...ESLINT_FILES] });
   return config;
 }
