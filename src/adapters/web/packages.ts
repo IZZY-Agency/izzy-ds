@@ -10,7 +10,7 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
 import {
-  committedPath, GitError, GitOwnershipError, inNodeModulesFolder, trackedKey, trackedNodeModulesSync, trackedPath, untrackCommand, type TrackedEntry, type TrackedListing,
+  GitError, GitOwnershipError, inNodeModulesFolder, trackedKey, trackedNodeModulesSync, trackedPath, untrackWayOut, type TrackedEntry, type TrackedListing,
 } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
@@ -67,24 +67,19 @@ export class PackageCommitted extends PackageReadRefused {
 }
 
 /**
- * Why code the tracked `entry` covers doesn't run, after `izzy-ds won't load <tool>: `: the folder, relative to the
- * repository's top (absolute in an enclosing work tree), is committed to git (or is a gitlink git can't list), why that
- * matters (`detail` adds to it), then the way out: untrack it (check/git.ts untrackCommand, from the repository's top
- * when it is a `git -C` into a work tree the repository holds), then delete the folder and reinstall, since `git rm
- * --cached` leaves the committed bytes on disk, untracked, where they count as installed (PR #15, Plan 3 round 5 row 5).
- * A gitlink outside node_modules delivers no bytes, and its folder holds what was put there, so it isn't deleted.
+ * Why code the tracked `entry` covers doesn't run, after `izzy-ds won't load <tool>: `: the folder is committed to git
+ * (or is a gitlink git can't list), why that matters (`detail` adds to it), then the way out, check/git.ts
+ * untrackWayOut: untrack it (naming where to run the command when that isn't the izzy-ds root), then delete the folder
+ * and reinstall, since `git rm --cached` leaves the committed bytes on disk, untracked, where they count as installed
+ * (PR #15, Plan 3 round 5 row 5). The folder is relative to the repository's top when the izzy-ds root is the top, else
+ * absolute. A gitlink outside node_modules delivers no bytes, and its folder holds what was put there, so it isn't deleted.
  */
 export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, detail = ''): string {
-  const command = untrackCommand(boundary.top, entry);
-  // a `git -C` into a work tree the repository holds runs from its top; one into an enclosing work tree, from anywhere
-  const where = command.startsWith('git -C ') && entry.enclosing === undefined ? " (from the repository's top)" : '';
-  const folder = committedPath(entry);
-  const untrack = `untrack it with ${command}${where}`;
-  const wayOut = entry.unlisted && !inNodeModulesFolder(entry.path) ? untrack : `${untrack}, then delete ${folder} and reinstall your dependencies`;
+  const way = untrackWayOut(boundary.top, boundary.root, entry);
   if (entry.unlisted) {
-    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}); check it out, or ${wayOut}`;
+    return `${way.folder} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}); check it out, or ${way.text}`;
   }
-  return `${folder} is committed to git (code there could run while checks run${detail}); ${wayOut}`;
+  return `${way.folder} is committed to git (code there could run while checks run${detail}); ${way.text}`;
 }
 
 /**
@@ -187,6 +182,7 @@ export function resetPackageChecks(): void {
  */
 export interface TrustBoundary {
   readonly top: string;
+  readonly root: string; // the izzy-ds root's real path (repoOf), where a refusal's way out is read from
   readonly tracked: ReadonlyMap<string, TrackedEntry>; // keyed by trackedKey (the folded absolute path)
   // the load guard's (PR #15 third Codex review): the outermost work tree around `top` (`top` itself when none), and
   // every node_modules entry any work tree in it tracks, keyed as `tracked`
@@ -217,9 +213,10 @@ export function trustBoundary(repo: string): TrustBoundary {
     }
     boundary =
       listed === null
-        ? { top: realRepo, tracked: new Map(), guardTop: realRepo, guardTracked: new Map() }
+        ? { top: realRepo, root: realRepo, tracked: new Map(), guardTop: realRepo, guardTracked: new Map() }
         : {
             top: listed.top,
+            root: realRepo,
             tracked: new Map(listed.entries.map((e) => [trackedKey(trackedPath(listed!.top, e)), e])),
             guardTop: listed.guard.top,
             guardTracked: new Map(listed.guard.entries.map((e) => [trackedKey(trackedPath(listed!.top, e)), e])),

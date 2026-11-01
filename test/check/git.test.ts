@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, committedBytes, committedPath, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, committedBytes, committedPath, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, untrackWayOut, workTreeDesignMdFiles } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -382,6 +382,54 @@ describe('untrackCommand', () => {
     expect(untrackCommand(real, { path: 'vendor/app/node_modules/s/index.mjs', unlisted: false })).toBe('git -C vendor/app rm -r --cached node_modules/s');
     expect(untrackCommand(real, { path: 'vendor/none', unlisted: true })).toBe("git rm -r --cached ':(top)vendor/none'");
     expect(untrackCommand(real, { path: "it's/node_modules/x", unlisted: false })).toBe("git rm -r --cached ':(top)it'\\''s/node_modules/x'");
+  });
+});
+
+// The way out a refusal names, one composition for every caller: the command, where to run it when that isn't the
+// izzy-ds root, and the folder to delete, absolute unless the root is the top (a top-relative folder deleted from a root
+// below the top, or from a submodule root, would be the wrong one).
+describe('untrackWayOut', () => {
+  it('names the place to run it, and the paths absolutely, when the izzy-ds root is not the top', async () => {
+    const sub = await gitRepo({ 'node_modules/s/index.mjs': 'x\n' });
+    const top = await gitRepo({ 'a.txt': 'a\n' });
+    git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/app');
+    const real = realpathSync(top);
+    const app = path.join(real, 'vendor/app');
+    const own = { path: 'node_modules/x/index.mjs', unlisted: false };
+    expect(untrackWayOut(real, real, own)).toEqual({
+      path: 'node_modules/x/index.mjs',
+      folder: 'node_modules/x',
+      text: "untrack it with git rm -r --cached ':(top)node_modules/x', then delete node_modules/x and reinstall your dependencies",
+    });
+    expect(untrackWayOut(real, app, own)).toEqual({
+      path: path.join(real, 'node_modules/x/index.mjs'),
+      folder: path.join(real, 'node_modules/x'),
+      text: `untrack it with git rm -r --cached ':(top)node_modules/x' (in ${real}), then delete ${path.join(real, 'node_modules/x')} and reinstall your dependencies`,
+    });
+    // a submodule's own folder: its `git -C`, from the top
+    const subEntry = { path: 'vendor/app/node_modules/s/index.mjs', unlisted: false };
+    expect(untrackWayOut(real, real, subEntry).text).toBe('untrack it with git -C vendor/app rm -r --cached node_modules/s, then delete vendor/app/node_modules/s and reinstall your dependencies');
+    expect(untrackWayOut(real, app, subEntry).text).toBe(
+      `untrack it with git -C vendor/app rm -r --cached node_modules/s (in ${real}), then delete ${path.join(real, 'vendor/app/node_modules/s')} and reinstall your dependencies`,
+    );
+    // a gitlink git can't list, outside node_modules, delivers no bytes: untracked only, nothing deleted
+    expect(untrackWayOut(real, real, { path: 'vendor/none', unlisted: true }).text).toBe("untrack it with git rm -r --cached ':(top)vendor/none'");
+  });
+
+  it("names no place for an enclosing work tree's command, which runs anywhere, and its paths absolutely", async () => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(outer, 'node_modules/a/i.js', 'test input\n');
+    git(outer, 'add', '-f', 'node_modules/a/i.js');
+    await writeRepoFile(outer, 'app/README.md', '# test input\n');
+    const root = path.join(realpathSync(outer), 'app');
+    initRepo(root); // its own repository, untracked in the outer one
+    const got = trackedNodeModulesSync(root)!;
+    const folder = path.join(realpathSync(outer), 'node_modules/a');
+    expect(untrackWayOut(got.top, root, got.entries[0]!)).toEqual({
+      path: path.join(realpathSync(outer), 'node_modules/a/i.js'),
+      folder,
+      text: `untrack it with git -C ${realpathSync(outer)} rm -r --cached node_modules/a, then delete ${folder} and reinstall your dependencies`,
+    });
   });
 });
 

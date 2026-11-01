@@ -1079,6 +1079,8 @@ izzy-ds runs only installed tools. While a tool runs, code inside the git work t
 ERROR    web:compat:stylelint-declaration-strict-value  izzy-ds won't load stylelint-declaration-strict-value: node_modules/stylelint-declaration-strict-value is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value', then delete node_modules/stylelint-declaration-strict-value and reinstall your dependencies
 ```
 
+When the project isn't at the repository's top (a folder below it, or a submodule whose parent repository commits `node_modules`), the refusal names where to run the command, `(in <folder>)` right after it, and the folder to delete by its full path.
+
 Untracking alone isn't enough: `git rm --cached` leaves the committed files on disk, untracked, where they count as installed. Untrack the folder, commit, then reinstall: `npm ci` deletes `node_modules` and installs it again from the lockfile. After that, the check exited 0 again:
 
 ```sh

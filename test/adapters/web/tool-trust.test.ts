@@ -2,7 +2,7 @@
 // whose files are committed to git: that is how a pull request could plant code (PR #13 re-review P1). Every package,
 // payload and repo below is a test input; a payload that runs writes its marker.
 import * as childProcess from 'node:child_process';
-import { chmodSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,9 +44,9 @@ const installStylelint = async (pkgDir: string) => {
 const committedIn = (folder: string) =>
   `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)${folder}', then delete ${folder} and reinstall your dependencies`;
 const committed = committedIn('node_modules/stylelint');
-// The command a refusal names (after "untrack it with ", before "[ (from the repository's top)], then delete"), run in
-// `cwd`; returns what git still tracks there afterwards.
-const wayOut = (message: string): string => /untrack it with (.+?)(?: \(from the repository's top\))?, then delete /.exec(message)![1]!;
+// The command a refusal names (after "untrack it with ", before "[ (in <top>)], then delete"), run in `cwd`; returns what
+// git still tracks there afterwards.
+const wayOut = (message: string): string => /untrack it with (.+?)(?: \(in [^)]+\))?, then delete /.exec(message)![1]!;
 const followWayOut = (message: string, cwd: string): string => {
   childProcess.execFileSync('sh', ['-c', wayOut(message)], { cwd, stdio: 'ignore' });
   return childProcess.execFileSync('git', ['ls-files'], { cwd, encoding: 'utf8' });
@@ -183,7 +183,12 @@ describe('a tool whose committed index paths differ in case from its folder', ()
 // a root below the top level it would miss `APP/node_modules/…`, which a case-insensitive disk checks out into `app/`.
 describe('a tool in an izzy-ds root below the git top level', () => {
   it("is refused when the index names its files under the root's folder in another case, and its payload never runs; the way out works", async () => {
-    const committed = committedIn('APP/node_modules/stylelint');
+    // the izzy-ds root is below the top: the way out names the top to run it in, and the folder absolutely
+    const top = realpathSync.native(dir);
+    const folder = path.join(top, 'APP/node_modules/stylelint');
+    const committed =
+      `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)APP/node_modules/stylelint' ` +
+      `(in ${top}), then delete ${folder} and reinstall your dependencies`;
     git('init', '-q');
     git('config', 'core.ignorecase', 'true');
     const root = path.join(dir, 'app');
@@ -296,7 +301,7 @@ describe.skipIf(process.platform === 'win32')('a submodule git no longer recurse
     }
     expect(err).toBeInstanceOf(PackageReadRefused);
     expect((err as PackageReadRefused).reason).toBe(
-      "web/node_modules/.bin is committed to git (code there could run while checks run); untrack it with git -C web rm -r --cached node_modules/.bin (from the repository's top), then delete web/node_modules/.bin and reinstall your dependencies",
+      "web/node_modules/.bin is committed to git (code there could run while checks run); untrack it with git -C web rm -r --cached node_modules/.bin, then delete web/node_modules/.bin and reinstall your dependencies",
     );
     expect(existsSync(marker)).toBe(false);
     followWayOut((err as PackageReadRefused).reason!, root); // it works, from the top

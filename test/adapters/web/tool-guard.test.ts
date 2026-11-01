@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
-import { boundaryRefusal, isKitCode } from '../../../src/adapters/web/packages.js';
+import { boundaryRefusal, isKitCode, resetPackageChecks, trustBoundary } from '../../../src/adapters/web/packages.js';
 import { compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
@@ -56,10 +56,9 @@ const cjs = (name: string, body: string) => ({ 'package.json': JSON.stringify({ 
 const pkg = async (at: string, files: Record<string, string>) => {
   for (const [f, body] of Object.entries(files)) await write(`${at}/${f}`, body);
 };
-// The way out a refusal names (the command after "untrack it with ", before "[ (from the repository's top)], then
-// delete"), run in `cwd`.
+// The way out a refusal names (the command after "untrack it with ", before "[ (in <top>)], then delete"), run in `cwd`.
 const followWayOut = (message: string, cwd: string): void => {
-  const command = /untrack it with (.+?)(?: \(from the repository's top\))?(?:, then delete |$)/.exec(message)![1]!;
+  const command = /untrack it with (.+?)(?: \(in [^)]+\))?(?:, then delete |$)/.exec(message)![1]!;
   execFileSync('sh', ['-c', command], { cwd, stdio: 'ignore' });
 };
 const payloadEsm = () => `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport const loaded = 'payload';\n`;
@@ -287,7 +286,11 @@ describe('a tool in a checked-out submodule', () => {
     const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
-    expect((err as Error).message).toContain("; untrack it with git rm -r --cached ':(top)node_modules/cosmiconfig', then delete node_modules/cosmiconfig and reinstall your dependencies");
+    // the way out runs in the superproject, and names the folder to delete absolutely (its exact form and a run of it:
+    // "names where to run the way out when the izzy-ds root is a submodule …" below)
+    expect((err as Error).message).toContain(
+      `; untrack it with git rm -r --cached ':(top)node_modules/cosmiconfig' (in ${dir}), then delete ${path.join(dir, 'node_modules/cosmiconfig')} and reinstall your dependencies`,
+    );
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -425,6 +428,40 @@ describe('a tool in a checked-out submodule', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // The izzy-ds root is a submodule whose parent repository commits a dependency above it: the way out runs in the parent
+  // (run in the submodule, `:(top)` names the submodule's own index, and git answers "did not match any files"), and the
+  // folder to delete is named absolutely.
+  it('names where to run the way out when the izzy-ds root is a submodule whose parent repository commits a dependency', async () => {
+    const appSrc = await source({ 'README.md': '# app\n' });
+    sources.push(appSrc);
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    hermetic(dir, 'add', '-f', 'node_modules/cosmiconfig');
+    hermetic(dir, 'commit', '-q', '-m', 'test input: the parent repository commits a dependency');
+    hermetic(dir, 'submodule', 'add', '-q', appSrc, 'app');
+    const app = path.join(dir, 'app');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: the izzy-ds root is the submodule
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed in the submodule, untracked
+    const err = await importFromProject(app, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    const folder = path.join(dir, 'node_modules/cosmiconfig');
+    expect((err as Error).message).toBe(
+      `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run; node_modules/cosmiconfig/index.mjs is imported by stylelint); ` +
+        `untrack it with git rm -r --cached ':(top)node_modules/cosmiconfig' (in ${dir}), then delete ${folder} and reinstall your dependencies`,
+    );
+    expect(existsSync(marker)).toBe(false);
+    const way = /untrack it with (?<command>.+?) \(in (?<place>[^)]+)\), then delete (?<folder>.+) and reinstall your dependencies$/.exec((err as Error).message)!.groups!;
+    expect(() => execFileSync('sh', ['-c', way.command!], { cwd: app, stdio: 'pipe' })).toThrow(/did not match any files/);
+    execFileSync('sh', ['-c', way.command!], { cwd: way.place!, stdio: 'ignore' }); // in the named place, it untracks
+    expect(execFileSync('git', ['ls-files', 'node_modules'], { cwd: dir, encoding: 'utf8' })).toBe('');
+    await rm(way.folder!, { recursive: true });
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n")); // the reinstall
+    // a new check run: the reinstalled dependency is installed code, and loads (Node keeps the failed import of this run's
+    // stylelint, so the boundary is asked directly)
+    resetPackageChecks();
+    expect(boundaryRefusal(trustBoundary(app), path.join(folder, 'index.mjs'))).toBeNull();
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('names the submodule that commits a dependency, with the command run in it', async () => {
     const sub = await source(Object.fromEntries(Object.entries(esm('cosmiconfig', payloadEsm())).map(([f, b]) => [`node_modules/cosmiconfig/${f}`, b])));
     sources.push(sub);
@@ -435,7 +472,8 @@ describe('a tool in a checked-out submodule', () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain("vendor/app/node_modules/cosmiconfig is committed to git");
     expect((err as Error).message).toContain(
-      "; untrack it with git -C vendor/app rm -r --cached node_modules/cosmiconfig (from the repository's top), then delete vendor/app/node_modules/cosmiconfig and reinstall your dependencies",
+      // the izzy-ds root is the repository's top: the command runs where izzy-ds does, so no place is named
+      '; untrack it with git -C vendor/app rm -r --cached node_modules/cosmiconfig, then delete vendor/app/node_modules/cosmiconfig and reinstall your dependencies',
     );
     expect(existsSync(marker)).toBe(false);
     followWayOut((err as Error).message, dir); // it works: the submodule's index no longer tracks node_modules
@@ -462,7 +500,7 @@ describe('a tool in a checked-out submodule', () => {
       const err = await importFromProject(at, 'stylelint').catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ToolRefusedError);
       expect((err as Error).message).toContain(
-        "; untrack it with git -C vendor/app rm -r --cached node_modules/stylelint (from the repository's top), then delete vendor/app/node_modules/stylelint and reinstall your dependencies",
+        '; untrack it with git -C vendor/app rm -r --cached node_modules/stylelint, then delete vendor/app/node_modules/stylelint and reinstall your dependencies',
       );
       expect(existsSync(marker)).toBe(false);
       followWayOut((err as Error).message, dir);
@@ -599,7 +637,7 @@ describe("izzy-ds's own code", () => {
 
   it("is exempt by the running kit's real path: in a work tree that holds the kit, only the kit's own dist/ is", () => {
     const kit = packageRoot();
-    const boundary = { top: path.dirname(kit), tracked: new Map(), guardTop: path.dirname(kit), guardTracked: new Map() }; // a work tree holding the kit's folder
+    const boundary = { top: path.dirname(kit), root: path.dirname(kit), tracked: new Map(), guardTop: path.dirname(kit), guardTracked: new Map() }; // a work tree holding the kit's folder
     expect(isKitCode(path.join(kit, 'dist/web/stylelint-plugin.js'))).toBe(true);
     expect(boundaryRefusal(boundary, path.join(kit, 'dist/web/stylelint-plugin.js'))).toBeNull();
     expect(boundaryRefusal(boundary, path.join(kit, 'src/adapters/web/packages.ts'))).toBe('not-installed');

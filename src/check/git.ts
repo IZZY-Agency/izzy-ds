@@ -629,6 +629,33 @@ export function untrackCommand(top: string, entry: TrackedEntry): string {
   const folder = (named.length > owner ? named : segments).slice(owner).join('/');
   return owner === 0 ? `git rm -r --cached '${`:(top)${folder}`.replaceAll("'", "'\\''")}'` : `git -C ${shellWord(below)} rm -r --cached ${shellWord(folder)}`;
 }
+/** A refusal's way out for one tracked entry (untrackWayOut). */
+export interface UntrackWayOut {
+  path: string; // the entry's tracked path, shown as `folder` is
+  folder: string; // committedPath(entry): top-relative when the izzy-ds root is the top, else absolute
+  text: string; // `untrack it with <command>[ (in <top>)][, then delete <folder> and reinstall your dependencies]`
+}
+
+/**
+ * The way out of a refusal for the listing's `entry`, composed once for every caller (the web adapter's refusals, Plan
+ * 3's run-step refusal): `untrack it with <untrackCommand>`, then, since `git rm --cached` leaves the committed bytes on
+ * disk, untracked, where they count as installed, `then delete <folder> and reinstall your dependencies`; a gitlink outside
+ * node_modules delivers no bytes, so it is only untracked. `top` is the listing's top and `root` the izzy-ds root's real
+ * path, where the user runs izzy-ds. When the root isn't the top (a root below it, or a submodule whose superproject
+ * commits node_modules), the command names where to run it, ` (in <top>)`: run in a submodule root, `:(top)` would name
+ * the submodule's own index. The paths are then absolute too, so the folder deleted is the one the refusal means. An
+ * enclosing work tree's command (`git -C <its absolute top>`) runs anywhere, and its paths are absolute already.
+ */
+export function untrackWayOut(top: string, root: string, entry: TrackedEntry): UntrackWayOut {
+  const atTop = root === top || entry.enclosing !== undefined;
+  const shown = (rel: string) => (atTop || path.isAbsolute(rel) ? rel : path.join(top, ...rel.split('/')));
+  const folder = shown(committedPath(entry));
+  const tracked = entry.enclosing !== undefined ? trackedPath(top, entry) : shown(entry.path);
+  const untrack = `untrack it with ${untrackCommand(top, entry)}${atTop ? '' : ` (in ${top})`}`;
+  const text = entry.unlisted && !inNodeModulesFolder(entry.path) ? untrack : `${untrack}, then delete ${folder} and reinstall your dependencies`;
+  return { path: tracked, folder, text };
+}
+
 function isDirectory(p: string): boolean {
   try {
     return statSync(p).isDirectory();
