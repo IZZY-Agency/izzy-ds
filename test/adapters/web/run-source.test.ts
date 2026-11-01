@@ -604,7 +604,8 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       '',
     ].join('\n'),
     'src/media.css': '@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n',
-    'src/hover.scss': '.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n',
+    // line 7 is judged only in the compiled CSS, where `$d ease` is `200ms ease`: proof that the compiled pass ran
+    'src/hover.scss': '.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n$d: 200ms;\n.a { transition: $d ease; }\n',
     'src/inline.html': '<p style="transition: width 200ms">x</p>\n',
     'src/Motion.tsx': "export const Motion = () => <i style={{ transition: 'all 200ms' }} />;\n",
   };
@@ -615,6 +616,7 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
     });
     const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(SOURCES), components: [] }));
     const motion = (id: string) => unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.snippet]);
+    const compiledOnly = (id: string) => unit(units, id).findings.filter((f) => MOTION.has(f.rule) && f.message.includes('(in the compiled CSS of ')).map((f) => [f.rule, f.line]);
     expect(motion('web:source:stylelint:src/motion.css')).toEqual([
       ['web/transition-all', 1, 'transition: all 200ms'],
       ['web/hover-scale', 2, 'transform: scale(1.05)'],
@@ -622,8 +624,38 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       ['web/animated-layout-property', 4, 'left: 10px'],
     ]);
     expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
-    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
+    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)'], ['web/transition-all', 7, 'transition: 200ms ease']]);
+    expect(compiledOnly('web:source:stylelint:src/hover.scss')).toEqual([['web/transition-all', 7]]);
     expect(motion('web:source:stylelint:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
     expect(motion('web:source:templates:src/Motion.tsx')).toEqual([['web/transition-all', 1, "transition: 'all 200ms'"]]);
+  }, 60_000);
+
+  // Test inputs for the Task 3 review: values a source pass can't read, which the compiled pass reads when there is one.
+  const UNREAD: Record<string, string> = {
+    'src/fn.scss': [
+      "@use 'sass:map';",
+      '$t: (fade: opacity 200ms, slide: all 200ms);',
+      '.b { transition: map.get($t, fade); }',
+      ".c { transition: unquote('opacity 200ms'); }",
+      '.d { transition: map.get($t, slide); }',
+      '',
+    ].join('\n'),
+    'src/fn.less': ['.c { transition: e("opacity 200ms"); }', '.d { transition: e("all 1s"); }', '@sel: ~".btn";', '@{sel}:hover { transform: scale(1.05); }', ''].join('\n'),
+    'src/Fn.vue': '<template>\n  <i />\n</template>\n<style lang="scss">\n.b { transition: map-get((f: opacity 1s), f); }\n</style>\n',
+    'src/fn.css': '.a { transition: env(--t); }\n.b { transition: attr(data-t type(<time>)); }\n',
+  };
+
+  it('review items 1 and 6: a function decides nothing at source, and the compiled pass judges the value it gives', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(UNREAD)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(UNREAD), components: [] }));
+    const motion = (id: string) =>
+      unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.message.includes('(in the compiled CSS of ') ? 'compiled' : 'source']);
+    expect(motion('web:source:stylelint:src/fn.scss')).toEqual([['web/transition-all', 5, 'compiled']]);
+    // Less @{sel}:hover: the source pass reads no hover in an interpolated selector; the compiled pass reports it
+    expect(motion('web:source:stylelint:src/fn.less')).toEqual([['web/transition-all', 2, 'compiled'], ['web/hover-scale', 4, 'compiled']]);
+    expect(motion('web:source:stylelint:src/Fn.vue')).toEqual([]);
+    expect(motion('web:source:stylelint:src/fn.css')).toEqual([]);
   }, 60_000);
 });

@@ -25,7 +25,9 @@ export interface StyleSite {
   snippet: string;
   dynamic?: boolean;
   hole?: string; // `value` is a template with this text for each run-time part; its site is reported dynamic too
-  unitOnly?: true; // `value` is `1<unit>`: of a value built at run time, only its final unit is known
+  // A template value whose `value` isn't the template itself (`1<unit>`, or a dynamic site): its static text with `hole`
+  // standing for each run-time part, which the motion rules read.
+  written?: { text: string; hole: string };
 }
 /**
  * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
@@ -180,8 +182,9 @@ const dynamicViolation = (site: StyleSite, property: string, prefix: string): Vi
  * custom-property sites added; with several declarations of one, a use is accepted when any of them is (as
  * ValueScope.locals). A custom-property site is a definition: a registry name is redeclared, and its value is judged
  * against what the property feeds; a dynamic one is reported when the property feeds a constrained property.
- * An inline style site whose whole value is known also goes through the motion rules (checkMotion, unslop plan Task 3),
- * reported where its registry findings are; a Tailwind class site is judged in its compiled CSS instead.
+ * An inline style site also goes through the motion rules (checkMotion, unslop plan Task 3), reported where its registry
+ * findings are: its value, or for a template its static text, each run-time part a hole. A Tailwind class site is judged
+ * in its compiled CSS instead.
  */
 export function checkSites(
   sites: StyleSite[],
@@ -219,8 +222,9 @@ export function checkSites(
         snippet: site.snippet,
       });
     }
-    if (site.kind === 'style' && property !== '' && site.dynamic !== true && site.hole === undefined && site.unitOnly !== true) {
-      for (const m of checkMotion(property, site.value, INLINE)) {
+    const read = site.written ?? (site.dynamic === true ? null : { text: site.value, hole: site.hole });
+    if (site.kind === 'style' && property !== '' && read !== null) {
+      for (const m of checkMotion(property, read.text, INLINE, read.hole)) {
         findings.push({ rule: m.rule, scope: 'web', stage: 'source', message: m.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet });
       }
     }

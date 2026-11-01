@@ -397,9 +397,29 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     expect(await motion('A.tsx', "export const A = () => <i style={{ '--tw-scale-x': '105%' }} />;\n")).toEqual([]);
   });
 
-  it('judges only a value it reads whole: a template whose unit alone is known, or a dynamic value, decides nothing', async () => {
+  it('passes a template that names a property it may animate, and decides nothing for a value with no static text', async () => {
     // Test inputs
     expect(await motion('A.tsx', 'export const A = ({ ms }) => <i style={{ transition: `opacity ${ms}ms` }} />;\n')).toEqual([]);
     expect(await motion('A.tsx', 'export const A = ({ t }) => <i style={{ transition: t }} />;\n')).toEqual([]);
+  });
+
+  it('review item 3: a trailing !important in a Vue style object hides no implicit all', async () => {
+    // Test input
+    const vue = "<template>\n  <i :style=\"{ transition: '200ms ease !important' }\" />\n</template>\n";
+    expect((await motion('A.vue', vue)).map((f) => [f.rule, f.line, f.message])).toEqual([
+      ['web/transition-all', 2, '"transition: 200ms ease" names no property, so it transitions all of them; name the properties instead'],
+    ]);
+  });
+
+  it("review item 4: a template's static text is judged, each run-time part an unknown name or non-zero duration", async () => {
+    // Test inputs
+    const tsx = (value: string) => `export const A = ({ ms }) => <i style={{ transition: \`${value}\` }} />;\n`;
+    expect((await motion('A.tsx', tsx('all ${ms}ms'))).map((f) => [f.rule, f.message])).toEqual([
+      ['web/transition-all', '"transition: all …ms" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)'],
+    ]);
+    expect((await motion('A.tsx', tsx('width ${ms}ms'))).map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+    expect(await motion('A.tsx', tsx('${ms}ms'))).toEqual([]);
+    expect(await motion('A.tsx', tsx('opacity ${ms}ms'))).toEqual([]);
+    expect((await motion('A.svelte', '<i style:transition="all {ms}ms"></i>\n')).map((f) => f.rule)).toEqual(['web/transition-all']);
   });
 });

@@ -72,6 +72,62 @@ describe('checkMotion: transitions', () => {
   });
 });
 
+describe('checkMotion: review fixes (unslop plan Task 3 review)', () => {
+  it('item 1: a function other than an easing or math function makes its single transition decide nothing', () => {
+    for (const value of ['map.get($t, fade)', "unquote('opacity 200ms')", 'e("opacity 200ms")', 'map-get((f: opacity 1s), f)', 'env(--t)', 'attr(data-t type(<time>))', 'theme(--duration) ease']) {
+      expect(checkMotion('transition', value, PLAIN), value).toEqual([]);
+    }
+    expect(checkMotion('transition', 'opacity 200ms, map.get($t, fade)', PLAIN)).toEqual([]);
+    expect(checkMotion('transition', 'map.get($t, fade), width 1s', PLAIN).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
+    // easing and math functions are never the name, so a transition with only those still names no property
+    for (const value of ['calc(200ms * 2) ease', 'min(1s, 2s) steps(2)', 'clamp(1s, 2s, 3s) cubic-bezier(0, 0, 1, 1)']) {
+      expect(checkMotion('transition', value, PLAIN).map((v) => v.rule), value).toEqual(['web/transition-all']);
+    }
+  });
+
+  it('item 2: a zero or omitted duration animates nothing, so it never fails', () => {
+    for (const value of ['0s', '0ms', 'all', 'ease', 'all 0s', 'width 0s', 'width', 'all 0s 200ms', 'width 0ms ease 1s', 'allow-discrete']) {
+      expect(checkMotion('transition', value, PLAIN), value).toEqual([]);
+    }
+    expect(checkMotion('transition', 'all 200ms 0s', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
+    expect(checkMotion('transition', 'width 0s, height 1s', PLAIN)).toEqual([{ rule: 'web/animated-layout-property', message: layout('height') }]);
+    expect(checkMotion('transition', 'ALL 1S', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']); // units compared lower-cased
+    // the longhand names properties only; their duration is another declaration's, so it is always judged
+    expect(checkMotion('transition-property', 'all', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
+  });
+
+  it('item 3: a trailing !important is not part of the value', () => {
+    expect(checkMotion('transition', '200ms ease !important', PLAIN)).toEqual([{ rule: 'web/transition-all', message: implicit('transition', '200ms ease') }]);
+    expect(checkMotion('transition', 'width 1s ! IMPORTANT', PLAIN).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
+  });
+
+  it('item 4: a token holding a template hole is unknown: a name or a non-zero duration', () => {
+    const hole = 'izzy-ds-hole';
+    expect(checkMotion('transition', `all ${hole}ms`, PLAIN, hole)).toEqual([{ rule: 'web/transition-all', message: explicit('transition', 'all …ms') }]);
+    expect(checkMotion('transition', `width ${hole}ms`, PLAIN, hole).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
+    expect(checkMotion('transition', `${hole}ms`, PLAIN, hole)).toEqual([]);
+    expect(checkMotion('transition', `opacity ${hole}ms`, PLAIN, hole)).toEqual([]);
+    expect(checkMotion('transition', `all ${hole}`, PLAIN, hole).map((v) => v.rule)).toEqual(['web/transition-all']);
+  });
+
+  it('item 6: a mirrored scale-up fails; a calc() factor decides nothing', () => {
+    expect(checkMotion('transform', 'scale(-1.05)', HOVER)).toEqual([{ rule: 'web/hover-scale', message: hoverScale('transform', 'scale(-1.05)') }]);
+    expect(checkMotion('scale', '-1.2 1', HOVER).map((v) => v.rule)).toEqual(['web/hover-scale']);
+    expect(checkMotion('transform', 'scale(-1)', HOVER)).toEqual([]);
+    expect(checkMotion('transform', 'scaleX(-1)', HOVER)).toEqual([]);
+    expect(checkMotion('transform', 'scale(calc(1 + 0.05))', HOVER)).toEqual([]);
+    expect(checkMotion('scale', 'calc(1.05)', HOVER)).toEqual([]);
+  });
+
+  it('item 6: hoverContext counts an even number of :not()s as hover, and reads an @scope prelude', () => {
+    expect(hoverContext(['.a:not(:not(:hover))'])).toBe(true);
+    expect(hoverContext(['.a:not(:not(:not(:hover)))'])).toBe(false);
+    expect(hoverContext(['@scope (.card:hover)', ':scope'])).toBe(true);
+    expect(hoverContext(['@scope (.card) to (.content:hover)', ':scope'])).toBe(false); // the limit excludes, as :not() does
+    expect(hoverContext(['@scope (.card)', ':scope'])).toBe(false);
+  });
+});
+
 describe('checkMotion: keyframes', () => {
   it('fails a layout property inside @keyframes only', () => {
     expect(checkMotion('left', '10px', KEYFRAMES)).toEqual([{ rule: 'web/animated-layout-property', message: layout('left') }]);

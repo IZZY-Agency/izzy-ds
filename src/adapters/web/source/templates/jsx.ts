@@ -404,7 +404,9 @@ export interface Resolved {
   text: string;
   dynamic: boolean;
   hole?: string; // `text` is a template with this text standing for each run-time part (value-check's Ctx)
-  unitOnly?: true; // `text` is `1<unit>`: of a value built at run time, only its final unit is known
+  // A template value whose `text` isn't the template itself (`1<unit>`, or a dynamic site): its static text with `hole`
+  // standing for each run-time part, which the motion rules read (checkSites).
+  written?: { text: string; hole: string };
 }
 // React adds px to a number, except for unitless properties and custom properties (set as written)
 const numText = (scan: Scan, n: number, property: string): Resolved => ({
@@ -428,17 +430,15 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
   if (parts.every((p) => 'text' in p)) return [{ text: parts.map((p) => (p as { text: string }).text).join(''), dynamic: false }];
   const exprs = parts.filter((p): p is { expr: Node } => 'expr' in p);
   const span = () => scan.text.slice(Math.min(...exprs.map((p) => p.expr.start)) + base, Math.max(...exprs.map((p) => p.expr.end)) + base);
+  const hole = holeFor(scan, parts.map((p) => ('text' in p ? p.text : '')).join(''));
+  const written = { text: parts.map((p) => ('text' in p ? p.text : hole)).join(''), hole };
   const first = parts[0];
   if (first !== undefined && 'text' in first && leadingFunction(first.text) === 'var') { // `v\61r(` too: names are decoded
-    const hole = holeFor(scan, parts.map((p) => ('text' in p ? p.text : '')).join(''));
-    return [
-      { text: display ?? span(), dynamic: true },
-      { text: parts.map((p) => ('text' in p ? p.text : hole)).join(''), dynamic: false, hole },
-    ];
+    return [{ text: display ?? span(), dynamic: true }, { text: written.text, dynamic: false, hole }];
   }
   const last = parts[parts.length - 1];
-  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false, unitOnly: true }];
-  return [{ text: span(), dynamic: true }];
+  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false, written }];
+  return [{ text: span(), dynamic: true, written }];
 }
 
 export function resolveValue(scan: Scan, node: unknown, base: number, property: string): Resolved[] {
@@ -494,7 +494,7 @@ export function addResolved(scan: Scan, property: string, resolved: Resolved[], 
   resolved.forEach((r, i) => {
     push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
       kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
-      ...(r.unitOnly ? { unitOnly: true as const } : {}),
+      ...(r.written === undefined ? {} : { written: r.written }),
     });
   });
 }

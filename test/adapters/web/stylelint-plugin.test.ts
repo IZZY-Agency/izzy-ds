@@ -194,6 +194,12 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(await motion('.a:not(:hover) { scale: 1.05; }\n.a:active { scale: 0.95; }\n.a:hover { scale: 0.98; }\n')).toEqual([]);
   });
 
+  it('review item 6: an @scope prelude is part of the chain, and :not(:not(:hover)) is hover', async () => {
+    // Test inputs
+    expect(await motion('@scope (.card:hover) {\n  :scope { scale: 1.05; }\n}\n')).toEqual([['izzy-ds/hover-scale', 2]]);
+    expect(await motion('.a:not(:not(:hover)) { transform: scale(-1.05); }\n')).toEqual([['izzy-ds/hover-scale', 1]]);
+  });
+
   it('fails a @keyframes or @-webkit-keyframes block that moves a layout property, once each', async () => {
     // Test input
     const css = '@keyframes slide { to { left: 10px; } }\n@-webkit-keyframes slide { to { left: 10px; } }\n@keyframes fade { to { opacity: 1; } }\n';
