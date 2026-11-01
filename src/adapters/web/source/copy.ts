@@ -6,15 +6,15 @@
 // The pseudo-locale catalog is never read: build generates it from the source catalog, and the pseudo-locale unit
 // judges it. A locale whose catalog doesn't exist is skipped; the pseudo-locale unit reports a missing source catalog.
 // Nothing here needs a build, so it runs in every tier, the edit tier included.
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isMap, isNode, isScalar, isSeq, parseDocument } from 'yaml';
 import { COPY_RULE, copyTellMessage, copyTells, type CopyTell } from '../../../check/copy-tells.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
-import { isRepoPath, readTextSafe } from '../../../core/safe-fs.js';
+import { isRepoPath, readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
-import { fold } from '../pseudo/catalogs.js';
 
 // UTF-8 byte order is code point order.
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -31,25 +31,60 @@ const errorUnit = (unit: string, detail: string): CheckUnitResult => ({ unit, sc
 // A JSON Pointer reference token (RFC 6901): `~` is written `~0` and `/` is written `~1`.
 const token = (key: string) => key.replaceAll('~', '~0').replaceAll('/', '~1');
 
-interface Catalog { file: string; locale: string; keep: readonly string[] }
+// `spellings`: every configured spelling that reaches the same file, the first one (`file`) naming the unit
+interface Catalog { file: string; spellings: string[]; locale: string; keep: readonly string[] }
+
+/**
+ * The file a repo path reaches, as the disk opens it: its device and inode (symlinks followed, inside the repo), so two
+ * spellings of one file compare equal whatever the disk folds (case, Unicode normalisation) and two files never do.
+ * `missing` when no file is there; `unknown` when the path can't be looked at (a repo path that resolves outside the
+ * repo, a folder that can't be read): its read gives the unit's error.
+ */
+async function fileIdentity(root: string, file: string): Promise<string | 'missing' | 'unknown'> {
+  try {
+    const st = await stat(await resolveInside(root, file));
+    return `${st.dev}:${st.ino}`;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unknown';
+  }
+}
 
 /**
  * Each real-locale catalog file once, as pseudoFiles lists them, normalised: every catalog path with `{locale}` replaced
- * by the source locale and each configured locale, inside packageDir. Two paths that a case-insensitive or
- * Unicode-normalising filesystem sees as one file (pseudoFiles' fold) are read once, under the first spelling. The
- * pseudo-locale's file is left out, also when the pseudo-locale is listed among the locales (BCP 47 tags compare
- * case-insensitively): that conflict is the pseudo-locale unit's to report.
+ * by the source locale and each configured locale, inside packageDir. Catalogs are told apart by the file each spelling
+ * reaches (PR #16 row 1), never by the spelling: a spelling that reaches no file is skipped and never hides one that
+ * does, two files are two catalogs, and one file reached by several spellings (a case-insensitive disk, a symlink) is
+ * read once, under the first spelling that reaches it. A path that isn't a repo path is kept as written, for the error
+ * unit. The pseudo-locale's file is left out, under any spelling that reaches it, also when the pseudo-locale is listed
+ * among the locales (BCP 47 tags compare case-insensitively): that conflict is the pseudo-locale unit's to report.
  */
-function catalogFiles(ctx: AdapterContext<WebOptions>): Catalog[] {
+async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]> {
   const { catalogs } = ctx.options.i18n;
   const pseudo = pseudoLocaleOf(ctx.options, ctx.config);
+  const identities = new Map<string, Promise<string | 'missing' | 'unknown'>>();
+  const identity = (file: string) => {
+    let id = identities.get(file);
+    if (id === undefined) identities.set(file, (id = fileIdentity(ctx.root, file)));
+    return id;
+  };
   const pseudoPaths = new Set(catalogs.map((c) => inPackage(ctx.config, c.path.replaceAll('{locale}', pseudo))));
-  const files = new Map<string, Catalog>(); // by the folded path
+  const pseudoFiles = new Set<string>();
+  for (const file of pseudoPaths) {
+    const id = isRepoPath(file) ? await identity(file) : 'unknown';
+    if (id !== 'missing' && id !== 'unknown') pseudoFiles.add(id);
+  }
+  const files = new Map<string, Catalog>(); // by the file reached (or, for a path not looked at, the spelling)
   for (const catalog of catalogs) {
     for (const locale of [ctx.config.sourceLocale, ...ctx.config.locales]) {
       if (locale.toLowerCase() === pseudo.toLowerCase()) continue;
       const file = inPackage(ctx.config, catalog.path.replaceAll('{locale}', locale));
-      if (!pseudoPaths.has(file) && !files.has(fold(file))) files.set(fold(file), { file, locale, keep: catalog.keep });
+      if (pseudoPaths.has(file)) continue;
+      const id = isRepoPath(file) ? await identity(file) : 'unknown';
+      if (id === 'missing' || pseudoFiles.has(id)) continue;
+      const key = id === 'unknown' ? `path:${file}` : `file:${id}`;
+      const seen = files.get(key);
+      if (seen === undefined) files.set(key, { file, spellings: [file], locale, keep: catalog.keep });
+      else if (!seen.spellings.includes(file)) seen.spellings.push(file);
     }
   }
   return [...files.values()];
@@ -154,14 +189,15 @@ export async function copyUnits(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const scoped = ctx.scope.all ? null : new Set(ctx.scope.files);
   const inScope = (file: string) => scoped === null || scoped.has(file);
   const units: CheckUnitResult[] = [];
-  const catalogs = catalogFiles(ctx);
+  const catalogs = await catalogFiles(ctx);
   const unsafe = catalogs.filter((c) => !isRepoPath(c.file) && inScope(c.file)).map((c) => JSON.stringify(c.file));
   if (unsafe.length > 0) {
     const detail = `these catalog paths (${FIELD}) aren't repo-relative POSIX paths, so izzy-ds doesn't read them: ${unsafe.join(', ')}`;
     units.push(errorUnit('web:source:copy', detail));
   }
   for (const catalog of catalogs) {
-    if (!isRepoPath(catalog.file) || !inScope(catalog.file)) continue;
+    // a scoped run names the file by any of its configured spellings; the unit keeps the first
+    if (!isRepoPath(catalog.file) || !catalog.spellings.some(inScope)) continue;
     const id = `web:source:copy:${catalog.file}`;
     let text: string;
     try {

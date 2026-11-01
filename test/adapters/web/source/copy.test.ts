@@ -1,5 +1,7 @@
 // Every catalog string, path and config value below is a test input: copy written for these tests, not taken from any
 // project. Each test builds its own temp repo (test/support/repo.ts).
+import { existsSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../../src/core/adapter.js';
 import type { CheckScope } from '../../../../src/core/seams.js';
@@ -8,7 +10,7 @@ import { webOptionsSchema, type WebOptions } from '../../../../src/adapters/web/
 import { copyUnits } from '../../../../src/adapters/web/source/copy.js';
 import { runSource } from '../../../../src/adapters/web/source/run-source.js';
 import { testConfig, testRegistry } from '../../../support/fixtures.js';
-import { makeRepo, removeRepo } from '../../../support/repo.js';
+import { makeRepo, removeRepo, writeRepoFile } from '../../../support/repo.js';
 
 const EN = 'src/i18n/en.json';
 const FR = 'src/i18n/fr.json';
@@ -236,12 +238,37 @@ describe('copyUnits', () => {
     }]);
   });
 
-  it('reads a catalog once when two catalog paths differ only in case, under the first spelling', async () => {
+  // PR #16 row 1: catalogs are told apart by the file each spelling reaches (its device and inode), never by the
+  // spelling: a case-insensitive disk (macOS, Windows) opens src/I18N/en.json as src/i18n/en.json, Linux opens nothing.
+  const UPPER = 'src/I18N/en.json';
+  const foldsCase = (root: string) => existsSync(path.join(root, UPPER)); // with only EN written
+
+  it('reads one file reached by two spellings once, under the first spelling that exists', async () => {
     const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    symlinkSync('i18n', path.join(root, 'src/lang'), 'dir'); // test input: a second spelling of the same folder
+    const linked = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/lang/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: linked })))).toEqual([`web:source:copy:${EN}`]);
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: [...linked].reverse() })))).toEqual(['web:source:copy:src/lang/en.json']);
+    // a spelling in another case reaches the same file only where the disk folds case
+    const cased = [{ path: 'src/I18N/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: cased })))).toEqual([`web:source:copy:${foldsCase(root) ? UPPER : EN}`]);
+  });
+
+  it('reads two files whose paths differ only in case as two units, where the disk keeps them apart', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const apart = !foldsCase(root);
+    if (apart) await writeRepoFile(root, UPPER, json({ b: 'Hello!' })); // test input: a second, distinct catalog
     const catalogs = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/I18N/{locale}.json' }];
-    expect(ids(await copyUnits(ctxOf(root, { catalogs })))).toEqual([`web:source:copy:${EN}`]);
-    const swapped = [{ path: 'src/I18N/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
-    expect(ids(await copyUnits(ctxOf(root, { catalogs: swapped })))).toEqual(['web:source:copy:src/I18N/en.json']);
+    const units = await copyUnits(ctxOf(root, { catalogs }));
+    expect(units.map((u) => [u.unit, u.findings.map((f) => f.symbol)])).toEqual(
+      apart ? [[`web:source:copy:${UPPER}`, ['/b']], [`web:source:copy:${EN}`, ['/a']]] : [[`web:source:copy:${EN}`, ['/a']]],
+    );
+  });
+
+  it('never lets a spelling that reaches no file hide one that does', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const missingFirst = [{ path: 'src/missing/{locale}.json' }, { path: 'src/I18N/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: missingFirst })))).toEqual([`web:source:copy:${foldsCase(root) ? UPPER : EN}`]);
   });
 
   it('reports a catalog path that is no repo path under a scoped run only when that path is in scope', async () => {
