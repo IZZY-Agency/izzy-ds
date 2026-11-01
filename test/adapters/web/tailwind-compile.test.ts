@@ -335,19 +335,32 @@ describe('Tailwind default-scale classes on test/fixtures/web-tailwind', () => {
   });
 
   // PR #15 second Codex review (P2): a class a selector only refers to isn't one its rule emits
-  it.each([':not(.p-4)', '[data-kind=".p-4"]', ':has(.p-4)'])('leaves p-4 reported beside a rule that only refers to it: %s', async (selector) => {
+  it.each([':not(.p-4)', '[data-kind=".p-4"]', ':has(.p-4)', ':nth-child(n of :not(.p-4))'])('leaves p-4 reported beside a rule that only refers to it: %s', async (selector) => {
     const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
     const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4');
     expect(found.map((f) => [f.file, f.line])).toEqual([['src/components/Scale.tsx', 7]]);
   });
 
-  it.each(['.p-4:hover', ':is(.p-4)', '.card .p-4', '.p-\\34 '])('counts p-4 as emitted by a rule that selects it: %s', async (selector) => {
+  // PR #15 fifth Codex review (P2): the selector list after `of` in :nth-child() and :nth-last-child() matches the
+  // element itself, as :is() does
+  it.each(['.p-4:hover', ':is(.p-4)', '.card .p-4', '.p-\\34 ', ':nth-child(n of .p-4)', ':nth-last-child(2 of .p-4)'])('counts p-4 as emitted by a rule that selects it: %s', async (selector) => {
     const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
     expect(findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4')).toEqual([]);
   });
 
   it('reads the classes a selector selects with the CSS tokenizer', () => {
-    expect(selectedClasses('.md\\:p-4:hover, :where(.a .b) > .c, :not(.d), [x=".e"], :has(.f), .g\\31 0, ".h", :nth-child(2n of .i)')).toEqual(['md:p-4', 'a', 'b', 'c', 'g10']);
+    expect(selectedClasses('.md\\:p-4:hover, :where(.a .b) > .c, :not(.d), [x=".e"], :has(.f), .g\\31 0, ".h", :nth-child(2n of .i)')).toEqual(['md:p-4', 'a', 'b', 'c', 'g10', 'i']);
+  });
+
+  it("reads :nth-child()'s and :nth-last-child()'s `of` list as :is(), and never their An+B", () => {
+    expect(selectedClasses(':nth-child(2n+1)')).toEqual([]);
+    expect(selectedClasses(':nth-child(.p-4)')).toEqual([]); // no `of`: all of it is An+B
+    expect(selectedClasses(':nth-child(n of :not(.p-4))')).toEqual([]);
+    expect(selectedClasses(':NTH-CHILD(odd OF .a, .b)')).toEqual(['a', 'b']);
+    expect(selectedClasses(':nth-last-child(2 \\6f f .c)')).toEqual(['c']); // an escaped `of`
+    expect(selectedClasses(':is(:nth-child(n of .d)) :not(:nth-child(n of .e))')).toEqual(['d']);
+    expect(selectedClasses(':nth-child(2nof .f)')).toEqual([]); // `2nof` is one token, a dimension: no `of`
+    expect(selectedClasses(':nth-of-type(n of .g)')).toEqual([]); // :nth-of-type() takes no selector list
   });
 
   // PR #15 Codex review (P2): the default-theme build dropped every @source inline(…), so a default-scale class
