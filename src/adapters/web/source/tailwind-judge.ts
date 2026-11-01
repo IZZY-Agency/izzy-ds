@@ -1,7 +1,8 @@
 // The Tailwind check, judge side (Plan 4 Task 22): each class candidate's compiled declarations judged with Task 3's
-// value rules, as the source stage judges a stylesheet, and reported on the class's file, line and column. Units:
-// web:source:tailwind:<file> (one per file in scope with a class), or one web:source:tailwind `error` (the entry
-// doesn't compile, tailwindcss is missing or outside its range) or `not-run` (no entry, or several).
+// value rules and the motion rules (unslop plan Task 4), as the source stage judges a stylesheet, and reported on the
+// class's file, line and column. Units: web:source:tailwind:<file> (one per file in scope with a class), or one
+// web:source:tailwind `error` (the entry doesn't compile, tailwindcss is missing or outside its range) or `not-run` (no
+// entry, or several).
 import path from 'node:path';
 import valueParser from 'postcss-value-parser';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -23,6 +24,7 @@ import { readTailwindMap, webDistDir } from '../tokens/output.js';
 import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
+import { checkMotion, hoverContext, type MotionRule } from './motion-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -98,13 +100,45 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
   );
 }
 
+/**
+ * The motion rules a class site's compiled declarations break (unslop plan Task 4), at most one finding per motion rule:
+ * `--tw-scale-x`, `--tw-scale-y` and `--tw-scale-z` each break web/hover-scale with a message of their own. A
+ * declaration stands under its compiled selectors and at-rules (a variant's `:hover`), and for an `@apply` under the
+ * at-rule's own enclosing rules too. A declaration copied as is from a run stylesheet (`written`) is judged here as well,
+ * since a variant can add the hover (`hover:lift` of `@utility lift { scale: 1.05 }`); a violation the source pass
+ * already reported there, on that line under the same rule, is the definition's and isn't repeated at each class.
+ */
+function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], reported: readonly Finding[]): Finding[] {
+  const found = new Set<MotionRule>();
+  const out: Finding[] = [];
+  for (const decl of decls) {
+    const context = { hover: hoverContext([...(site.enclosing?.chain ?? []), ...decl.chain]), keyframes: site.enclosing?.keyframes ?? false };
+    for (const m of checkMotion(decl.property, decl.value, context)) {
+      if (found.has(m.rule)) continue;
+      const at = decl.written;
+      if (at !== undefined && reported.some((f) => f.rule === m.rule && f.file === at.file && f.line === at.line)) continue;
+      found.add(m.rule);
+      out.push({
+        rule: m.rule,
+        scope: 'web',
+        stage: 'source',
+        message: `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${m.message}`,
+        file: site.file,
+        line: site.line,
+        symbol: site.symbol,
+        snippet: site.token,
+      });
+    }
+  }
+  return out;
+}
+
 // A compiled declaration's conditions (PR #14 re-review 2): every enclosing at-rule (`@media …`, `@supports …`) and
 // selector, its own class written `&`, so a sibling's `.ease-x` and the consumer's `.transition` read alike and a
 // condition the utility adds itself (`@utility x { @media … { --tw-ease: … } }`, `&:hover`) stays one.
 const SELECTOR_CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 function compiledConditions(decl: CompiledDecl, token: string): string[] {
-  if (decl.context === '') return [];
-  return decl.context.split(' » ').map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
+  return decl.chain.map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
 }
 // Whether a replacement applies wherever the consumer does: each of its conditions is one of the consumer's.
 function coveredBy(replacement: readonly string[], consumer: readonly string[]): boolean {
@@ -195,7 +229,8 @@ export function judgeClasses(
   const findings: Finding[] = [];
   for (const site of sites) {
     const decls = declsOf(site);
-    if (decls.length === 0) continue;
+    if (decls.length === 0) continue; // an off-scale class builds nothing here: its one finding is web/tailwind-off-scale
+    findings.push(...motionFindings(site, decls, reported));
     const own = new Map<string, string[]>();
     for (const d of decls) if (d.property.startsWith('--')) own.set(d.property, [...(own.get(d.property) ?? []), d.value]);
     const seen = new Set<string>();

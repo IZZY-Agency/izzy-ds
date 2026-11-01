@@ -1,7 +1,7 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
-import { checkMotion, type MotionContext } from '../motion-check.js';
+import { checkMotion, type Enclosing, type MotionContext } from '../motion-check.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
@@ -43,6 +43,7 @@ export interface ClassSite {
   group: string;
   conditional?: true; // applied only under a condition within its group (`on && 'x'`, an object key, a variant)
   apply?: true; // a class of an `@apply`
+  enclosing?: Enclosing; // an `@apply`'s enclosing rules and at-rules: its classes' declarations stand there (motion rules)
 }
 export interface ScriptBlock {
   code: string;

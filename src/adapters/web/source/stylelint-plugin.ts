@@ -22,8 +22,8 @@ import {
   type PreprocessorNode,
   type StyleFacts,
 } from './preprocessor.js';
-import { cssAtRule, cssIdentName } from './css-ident.js';
-import { checkMotion, hoverContext, type MotionContext, type MotionRule } from './motion-check.js';
+import { cssIdentName } from './css-ident.js';
+import { checkMotion, enclosingOf, hoverContext, type EnclosingNode, type MotionContext, type MotionRule } from './motion-check.js';
 import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
@@ -259,29 +259,9 @@ const noRawPreprocessorVariable = defineRule(
 
 // ---- the motion rules (unslop plan Task 3) ----
 
-// The postcss node fields the motion context reads.
-interface Enclosing {
-  type: string;
-  parent?: Enclosing | undefined;
-  selector?: string;
-  name?: string;
-  params?: string;
-  raws?: { afterName?: string };
-}
-
-// Where a declaration stands: its enclosing rules' selectors and at-rules (`@media …`), outermost first, for the hover
-// context; and whether one of those at-rules is a keyframes block (`@keyframes`, `@-webkit-keyframes`, escapes decoded).
+// Where a declaration stands (enclosingOf): under a hover selector, inside a keyframes block.
 function motionContext(node: ChildNode): MotionContext {
-  const chain: string[] = [];
-  let keyframes = false;
-  for (let n = node.parent as Enclosing | undefined; n !== undefined; n = n.parent) {
-    if (n.type === 'rule') chain.unshift(n.selector ?? '');
-    else if (n.type === 'atrule') {
-      const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
-      keyframes ||= name.toLowerCase().endsWith('keyframes');
-      chain.unshift(`@${name} ${params}`);
-    }
-  }
+  const { chain, keyframes } = enclosingOf(node as { parent?: EnclosingNode });
   return { hover: hoverContext(chain), keyframes };
 }
 

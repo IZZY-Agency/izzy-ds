@@ -20,6 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
+import { enclosingOf, type EnclosingNode } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -33,7 +34,10 @@ export interface CompiledDecl {
   value: string;
   important: boolean;
   context: string; // its at-rules and selector, outermost first, for the message
-  written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
+  chain: string[]; // the same at-rules and selectors, one entry each (the motion rules' hover context)
+  // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint; the motion rules judge it at the class
+  // too, where a variant can add a hover the stylesheet doesn't have
+  written?: { file: string; line: number };
 }
 export interface TailwindBuild {
   entry: string;
@@ -334,7 +338,7 @@ function stripInline(abs: string, text: string, repoRoot: string, keep: string |
 const SKIPPED_LAYERS = new Set(['theme', 'base', 'properties']);
 const CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 
-function contextOf(node: ChildNode): { context: string; skipped: boolean; theme: boolean } {
+function contextOf(node: ChildNode): { context: string; chain: string[]; skipped: boolean; theme: boolean } {
   const parts: string[] = [];
   let skipped = false;
   let theme = false;
@@ -353,7 +357,7 @@ function contextOf(node: ChildNode): { context: string; skipped: boolean; theme:
       parts.unshift((cur as postcss.Rule).selector);
     }
   }
-  return { context: parts.join(' » '), skipped, theme };
+  return { context: parts.join(' » '), chain: parts, skipped, theme };
 }
 
 /** The candidate a declaration belongs to: the longest candidate class in its nearest enclosing rule that has one. */
@@ -544,7 +548,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
   const other = new Map(baseline.other);
   const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
   postcss.parse(css, { map: false }).walkDecls((d) => {
-    const { context, skipped, theme } = contextOf(d);
+    const { context, chain, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
       if (name.startsWith('--')) out.theme.set(name, d.value);
@@ -572,7 +576,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
       out.orphans.push(context === '' ? `${d.prop}: ${d.value}` : context);
       return;
     }
-    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context };
+    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context, chain };
     out.nodes.set(decl, d);
     const list = out.byClass.get(owner);
     if (list === undefined) out.byClass.set(owner, [decl]);
@@ -1012,6 +1016,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     const start = rule.source?.start;
     if (start === undefined) return;
     const symbol = selectorChain(rule);
+    const enclosing = enclosingOf(rule as { parent?: EnclosingNode }); // where its classes' declarations stand
     // the params start after `@`, the name and what separates them; a class's place is its offset in them
     const head = 1 + rule.name.length + (rule.raws.afterName ?? ' ').length;
     const raw = (rule.raws as { params?: { raw?: string } }).params?.raw ?? rule.params;
@@ -1022,7 +1027,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
       const breaks = before.split('\n');
       const line = start.line + breaks.length - 1;
       const column = breaks.length === 1 ? start.column + head + m.index : breaks.at(-1)!.length + 1;
-      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true });
+      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, enclosing });
     }
   });
   return sites;

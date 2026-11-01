@@ -1,9 +1,10 @@
 // The motion rules (unslop plan Task 3): what impeccable's detector misses on unslop's own examples. A transition of
 // `all` (named, or implied by a shorthand that names no property), an animated layout property (transitioned, or moved
 // by a @keyframes block), and a scale-up on hover. One pure function, run on declarations wherever the registry rule
-// runs: the stylelint rules (source and compiled CSS) and the template scanner's inline style sites.
+// runs: the stylelint rules (source and compiled CSS), the template scanner's inline style sites, and the Tailwind
+// check's compiled classes (Task 4).
 import valueParser from 'postcss-value-parser';
-import { cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
+import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
 
 export type MotionRule = 'web/transition-all' | 'web/animated-layout-property' | 'web/hover-scale';
 export interface MotionViolation {
@@ -248,6 +249,41 @@ function scopeStart(atRule: string): string | null {
     }
   }
   return null;
+}
+
+/** The postcss node fields an enclosing chain reads. */
+export interface EnclosingNode {
+  type: string;
+  parent?: EnclosingNode | undefined;
+  selector?: string;
+  name?: string;
+  params?: string;
+  raws?: { afterName?: string };
+}
+// What encloses a node: its rules' selectors and at-rules (`@media …`), outermost first; whether one is a keyframes
+// block.
+export interface Enclosing {
+  chain: string[];
+  keyframes: boolean;
+}
+
+/**
+ * A node's enclosing rules and at-rules, outermost first, for hoverContext; and whether one of those at-rules is a
+ * keyframes block (`@keyframes`, `@-webkit-keyframes`, escapes decoded). Read for a declaration (the stylelint rules) and
+ * for an `@apply` (the Tailwind check: the classes it applies stand where it does).
+ */
+export function enclosingOf(node: { parent?: EnclosingNode | undefined }): Enclosing {
+  const chain: string[] = [];
+  let keyframes = false;
+  for (let n = node.parent; n !== undefined; n = n.parent) {
+    if (n.type === 'rule') chain.unshift(n.selector ?? '');
+    else if (n.type === 'atrule') {
+      const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
+      keyframes ||= name.toLowerCase().endsWith('keyframes');
+      chain.unshift(`@${name} ${params}`);
+    }
+  }
+  return { chain, keyframes };
 }
 
 /**

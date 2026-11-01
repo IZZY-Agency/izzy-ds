@@ -418,6 +418,156 @@ describe('the transition fix the message names', () => {
   }, 60_000);
 });
 
+// unslop plan Task 4: the motion rules (motion-check.ts) on each class's compiled declarations, under the fixture's
+// token theme, reported as the motion rule on the class, never as web/tailwind-utility-value.
+describe('motion rules on compiled Tailwind classes', () => {
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const COMPONENT = 'src/components/Motion.tsx';
+  const SHEET = 'src/styles/motion.module.css';
+  // test inputs: one class per line, so a finding's line names its class
+  const componentLines = [
+    '// Test input for izzy-ds tests (unslop plan Task 4): motion classes, one per line. Not a real component.',
+    'export function Motion() {',
+    '  return (',
+    '    <div className="group">',
+    '      <p className="transition-all" />',
+    '      <p className="hover:scale-105" />',
+    '      <p className="group-hover:scale-105" />',
+    '      <p className="transition-[width]" />',
+    '      <p className="transition" />',
+    '      <p className="transition-colors" />',
+    '      <p className="active:scale-95" />',
+    '      <p className="hover:bg-surface-default" />',
+    '    </div>',
+    '  );',
+    '}',
+    '',
+  ];
+  const sheetLines = [
+    '/* Test input for izzy-ds tests (unslop plan Task 4): @apply of motion classes. */',
+    '.lift {',
+    '  @apply hover:scale-105;',
+    '}',
+    '.card:hover {',
+    '  @apply scale-105;',
+    '}',
+    '.calm:not(:hover) {',
+    '  @apply scale-105;',
+    '}',
+    '@keyframes grow {',
+    '  to {',
+    '    @apply w-full;',
+    '  }',
+    '}',
+    '',
+  ];
+  const HOVER = (shown: string) => `scaling up on hover ("${shown}") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)`;
+  const columnOf = (lines: string[], line: number, token: string) => lines[line - 1]!.indexOf(token) + 1;
+  const motionOf = (findings: Finding[], file: string) => findings.filter((f) => MOTION.has(f.rule) && f.file === file);
+
+  let findings: Finding[];
+  beforeAll(async () => {
+    const root = copyOf((r) => {
+      write(r, COMPONENT, componentLines.join('\n'));
+      write(r, SHEET, sheetLines.join('\n'));
+    });
+    findings = findingsOf(await tailwind(root));
+  }, 60_000);
+
+  it('fails transition-all, hover:scale-105, group-hover:scale-105 and transition-[width], once each, as the motion rule', () => {
+    const cases: [number, string, string, string, string][] = [
+      [5, 'transition-all', 'web/transition-all', 'transition-property: all', '"transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)'],
+      [6, 'hover:scale-105', 'web/hover-scale', '--tw-scale-x: 105%', HOVER('--tw-scale-x: 105%')],
+      [7, 'group-hover:scale-105', 'web/hover-scale', '--tw-scale-x: 105%', HOVER('--tw-scale-x: 105%')],
+      [8, 'transition-[width]', 'web/animated-layout-property', 'transition-property: width', 'animating "width" re-runs layout on every frame; animate transform or opacity instead'],
+    ];
+    for (const [line, token, rule, compiled, motion] of cases) {
+      const found = motionOf(findings, COMPONENT).filter((f) => f.line === line);
+      expect(found, token).toEqual([
+        {
+          rule,
+          scope: 'web',
+          stage: 'source',
+          message: `Tailwind class "${token}" (column ${columnOf(componentLines, line, token)}) compiles to "${compiled}": ${motion}`,
+          file: COMPONENT,
+          line,
+          symbol: 'Motion',
+          snippet: token,
+        },
+      ]);
+    }
+  });
+
+  it('fails @apply hover:scale-105 in a CSS file, saying in @apply', () => {
+    const found = motionOf(findings, SHEET).filter((f) => f.line === 3);
+    expect(found).toEqual([
+      {
+        rule: 'web/hover-scale',
+        scope: 'web',
+        stage: 'source',
+        message: `Tailwind class "hover:scale-105" in @apply (column ${columnOf(sheetLines, 3, 'hover:scale-105')}) compiles to "--tw-scale-x: 105%": ${HOVER('--tw-scale-x: 105%')}`,
+        file: SHEET,
+        line: 3,
+        symbol: '.lift',
+        snippet: 'hover:scale-105',
+      },
+    ]);
+  });
+
+  it('passes transition, transition-colors, active:scale-95 and hover:bg-surface-default (a token utility)', () => {
+    expect(motionOf(findings, COMPONENT).filter((f) => (f.line ?? 0) >= 9)).toEqual([]);
+  });
+
+  it('reports a class compiling to several --tw-scale-* slots plus scale: once per class site, per motion rule', () => {
+    // --tw-scale-x, --tw-scale-y and --tw-scale-z each break web/hover-scale with a message of its own
+    const scale = motionOf(findings, COMPONENT).filter((f) => f.snippet === 'hover:scale-105' || f.snippet === 'group-hover:scale-105');
+    expect(scale.map((f) => [f.line, f.rule])).toEqual([
+      [6, 'web/hover-scale'],
+      [7, 'web/hover-scale'],
+    ]);
+  });
+
+  it("reads an @apply's enclosing rules: under :hover it fails, under :not(:hover) it passes, in @keyframes a layout property fails", () => {
+    expect(motionOf(findings, SHEET).map((f) => [f.line, f.rule, f.message])).toEqual([
+      [3, 'web/hover-scale', expect.any(String)],
+      [6, 'web/hover-scale', `Tailwind class "scale-105" in @apply (column 10) compiles to "--tw-scale-x: 105%": ${HOVER('--tw-scale-x: 105%')}`],
+      [13, 'web/animated-layout-property', 'Tailwind class "w-full" in @apply (column 12) compiles to "width: 100%": animating "width" re-runs layout on every frame; animate transform or opacity instead'],
+    ]);
+  });
+
+  it('gives a class that builds nothing under the token theme its off-scale finding only, whatever the default theme builds', async () => {
+    // test input: `transition-size` builds `transition-property: width` once the project's own reset is blanked (the
+    // default-theme build), and nothing under the project's theme
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n@theme inline {\n  --transition-property-size: width;\n}\n@theme {\n  --transition-property-*: initial;\n}\n`);
+      write(r, 'src/components/Size.tsx', '// test input\nexport const S = () => <p className="transition-size" />;\n');
+    });
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Size.tsx');
+    expect(found.map((f) => [f.rule, f.snippet])).toEqual([[OFF_SCALE, 'transition-size']]);
+  }, 60_000);
+
+  it('judges a declaration an @utility writes in the context the class adds: hover:lift fails at the class', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n@utility lift {\n  scale: 1.05;\n}\n`);
+      write(r, 'src/components/Lift.tsx', '// test input\nexport const L = () => <p className="hover:lift" />;\n');
+    });
+    const found = findingsOf(await tailwind(root)).filter((f) => MOTION.has(f.rule));
+    expect(found.map((f) => [f.file, f.line, f.rule, f.message])).toEqual([
+      ['src/components/Lift.tsx', 2, 'web/hover-scale', `Tailwind class "hover:lift" (column 38) compiles to "scale: 1.05": ${HOVER('scale: 1.05')}`],
+    ]);
+  }, 60_000);
+
+  it('leaves a motion finding the source pass reports where an @utility writes it to that line, not to each class', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n@utility grow {\n  &:hover {\n    scale: 1.05;\n  }\n}\n`);
+      write(r, 'src/components/Grow.tsx', '// test input\nexport const G = () => <p className="grow" />;\n');
+    });
+    const line = read(root, 'src/app/globals.css').split('\n').indexOf('    scale: 1.05;') + 1;
+    const found = (await runSource(await ctxOf(root))).flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule));
+    expect(found.map((f) => [f.file, f.line, f.rule])).toEqual([['src/app/globals.css', line, 'web/hover-scale']]);
+  }, 60_000);
+});
+
 describe("when the Tailwind check can't run", () => {
   const unitsOf = async (root: string) => (await tailwind(root)).map((u) => [u.unit, u.outcome, u.detail]);
 
