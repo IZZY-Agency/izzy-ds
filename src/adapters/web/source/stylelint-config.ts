@@ -1,6 +1,6 @@
-// The kit's stylelint config (Plan 4 Task 4, spec §7.2): raw values, hex colours, units, flow-relative layout and the
-// izzy-ds registry rules. Shared by the runner and the editor config; it names the plugins by path, hands stylelint the
-// syntax objects the kit loaded, and never loads stylelint itself.
+// The kit's stylelint config (Plan 4 Task 4, spec §7.2): raw values, hex colours, units, flow-relative layout, and the
+// izzy-ds registry and motion rules. Shared by the runner and the editor config; it names the plugins by path, hands
+// stylelint the syntax objects the kit loaded, and never loads stylelint itself.
 import path from 'node:path';
 import postcss, { Input, type Document, type Root, type Syntax } from 'postcss';
 import type stylelint from 'stylelint';
@@ -117,8 +117,8 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
 /**
  * The config for the compiled CSS of an SCSS or Less entry: the registry, custom-property declaration, redeclaration
  * and `@apply` rules, with the run's feeds, so a definition the compiler generates (`@each … { --x-#{$k}: $v }`) is
- * judged against every use in the run. The layout-mapping, strict-value and preprocessor-variable rules already ran on
- * the source.
+ * judged against every use in the run; and the motion rules, which see a value a preprocessor variable or mixin only
+ * spells out there. The layout-mapping, strict-value and preprocessor-variable rules already ran on the source.
  */
 export function compiledStylelintConfig(
   input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds'> & { registry: Registry },
@@ -127,7 +127,9 @@ export function compiledStylelintConfig(
   return {
     customSyntax: cssSyntax, // never reads the map a compiled `/*# sourceMappingURL=… */` (kept by Less) names
     plugins: [input.izzyPlugin],
-    rules: Object.fromEntries([RULES.use, RULES.declaration, RULES.redeclare, RULES.apply].map((r) => [r, [true, options]])),
+    rules: Object.fromEntries(
+      [RULES.use, RULES.declaration, RULES.redeclare, RULES.apply, RULES.transitionAll, RULES.layoutProperty, RULES.hoverScale].map((r) => [r, [true, options]]),
+    ),
   };
 }
 

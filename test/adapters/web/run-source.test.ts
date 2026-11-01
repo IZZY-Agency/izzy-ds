@@ -590,3 +590,40 @@ describe('template-finding markers come from the framework parser only (PR #13 r
     }
   }, 60_000);
 });
+
+describe('the motion rules through runSource (unslop plan Task 3)', () => {
+  // Test inputs: one file for each place the motion rules read declarations.
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const SOURCES: Record<string, string> = {
+    'src/motion.css': [
+      '.a { transition: all 200ms; }',
+      '.b:hover { transform: scale(1.05); }',
+      '@keyframes slide { to { left: 10px; } }',
+      '@-webkit-keyframes slide { to { left: 10px; } }',
+      '@keyframes fade { to { opacity: 1; } }',
+      '',
+    ].join('\n'),
+    'src/media.css': '@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n',
+    'src/hover.scss': '.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n',
+    'src/inline.html': '<p style="transition: width 200ms">x</p>\n',
+    'src/Motion.tsx': "export const Motion = () => <i style={{ transition: 'all 200ms' }} />;\n",
+  };
+
+  it('reports web/transition-all, web/animated-layout-property and web/hover-scale, an SCSS declaration once', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(SOURCES)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(SOURCES), components: [] }));
+    const motion = (id: string) => unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.snippet]);
+    expect(motion('web:source:stylelint:src/motion.css')).toEqual([
+      ['web/transition-all', 1, 'transition: all 200ms'],
+      ['web/hover-scale', 2, 'transform: scale(1.05)'],
+      ['web/animated-layout-property', 3, 'left: 10px'],
+      ['web/animated-layout-property', 4, 'left: 10px'],
+    ]);
+    expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
+    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
+    expect(motion('web:source:stylelint:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
+    expect(motion('web:source:templates:src/Motion.tsx')).toEqual([['web/transition-all', 1, "transition: 'all 200ms'"]]);
+  }, 60_000);
+});

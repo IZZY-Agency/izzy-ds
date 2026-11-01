@@ -404,6 +404,7 @@ export interface Resolved {
   text: string;
   dynamic: boolean;
   hole?: string; // `text` is a template with this text standing for each run-time part (value-check's Ctx)
+  unitOnly?: true; // `text` is `1<unit>`: of a value built at run time, only its final unit is known
 }
 // React adds px to a number, except for unitless properties and custom properties (set as written)
 const numText = (scan: Scan, n: number, property: string): Resolved => ({
@@ -436,7 +437,7 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
     ];
   }
   const last = parts[parts.length - 1];
-  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false }];
+  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false, unitOnly: true }];
   return [{ text: span(), dynamic: true }];
 }
 
@@ -493,6 +494,7 @@ export function addResolved(scan: Scan, property: string, resolved: Resolved[], 
   resolved.forEach((r, i) => {
     push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
       kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
+      ...(r.unitOnly ? { unitOnly: true as const } : {}),
     });
   });
 }

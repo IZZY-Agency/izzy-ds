@@ -1,6 +1,6 @@
 // The izzy-ds stylelint rules (Plan 4 Task 3; the preprocessor-variable rule from the Task 4 review; @property and
-// @apply from the PR #13 review). Built to dist/web/stylelint-plugin.js, because stylelint loads plugins with native
-// import(); see pluginPath().
+// @apply from the PR #13 review; the motion rules from the unslop plan's Task 3). Built to dist/web/stylelint-plugin.js,
+// because stylelint loads plugins with native import(); see pluginPath().
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ChildNode, Root } from 'postcss';
@@ -22,7 +22,8 @@ import {
   type PreprocessorNode,
   type StyleFacts,
 } from './preprocessor.js';
-import { cssIdentName } from './css-ident.js';
+import { cssAtRule, cssIdentName } from './css-ident.js';
+import { checkMotion, hoverContext, type MotionContext, type MotionRule } from './motion-check.js';
 import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
@@ -256,4 +257,68 @@ const noRawPreprocessorVariable = defineRule(
   true,
 );
 
-export default [registryOnly, noRawCustomProperty, registryRedeclared, noRawPreprocessorVariable, tailwindArbitraryValue];
+// ---- the motion rules (unslop plan Task 3) ----
+
+// The postcss node fields the motion context reads.
+interface Enclosing {
+  type: string;
+  parent?: Enclosing | undefined;
+  selector?: string;
+  name?: string;
+  params?: string;
+  raws?: { afterName?: string };
+}
+
+// Where a declaration stands: its enclosing rules' selectors and at-rules (`@media …`), outermost first, for the hover
+// context; and whether one of those at-rules is a keyframes block (`@keyframes`, `@-webkit-keyframes`, escapes decoded).
+function motionContext(node: ChildNode): MotionContext {
+  const chain: string[] = [];
+  let keyframes = false;
+  for (let n = node.parent as Enclosing | undefined; n !== undefined; n = n.parent) {
+    if (n.type === 'rule') chain.unshift(n.selector ?? '');
+    else if (n.type === 'atrule') {
+      const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
+      keyframes ||= name.toLowerCase().endsWith('keyframes');
+      chain.unshift(`@${name} ${params}`);
+    }
+  }
+  return { hover: hoverContext(chain), keyframes };
+}
+
+// A motion rule: every declaration through checkMotion, keeping its own rule's violations. It reads no registry, so it
+// needs no option; it accepts the registry rules' options, so a config can enable every rule alike, and skips generated
+// files as they do.
+function defineMotionRule(ruleName: string, motionRule: MotionRule) {
+  const messages = ruleMessages(ruleName, { rejected: (m: string) => m });
+  const rule: stylelint.Rule = (primary, secondary) => {
+    return (root, result) => {
+      const valid = validateOptions(
+        result,
+        ruleName,
+        { actual: primary, possible: [true] },
+        { actual: secondary, possible: POSSIBLE_OPTIONS, optional: true },
+      );
+      if (!valid) return;
+      const options = (secondary ?? {}) as PluginOptions;
+      if (isGenerated(root, options.generated, options.root)) return;
+      root.walkDecls((decl) => {
+        for (const v of checkMotion(propOf(decl), decl.value, motionContext(decl))) {
+          if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
+        }
+      });
+    };
+  };
+  rule.ruleName = ruleName;
+  rule.messages = messages;
+  rule.meta = { url: 'https://github.com/IZZY-Agency/izzy-ds' };
+  return createPlugin(ruleName, rule);
+}
+
+const transitionAll = defineMotionRule(RULES.transitionAll, 'web/transition-all');
+const animatedLayoutProperty = defineMotionRule(RULES.layoutProperty, 'web/animated-layout-property');
+const hoverScale = defineMotionRule(RULES.hoverScale, 'web/hover-scale');
+
+export default [
+  registryOnly, noRawCustomProperty, registryRedeclared, noRawPreprocessorVariable, tailwindArbitraryValue,
+  transitionAll, animatedLayoutProperty, hoverScale,
+];

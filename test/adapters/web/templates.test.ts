@@ -362,3 +362,44 @@ describe('HTML class attributes, however they are quoted (PR #13 row 15)', () =>
     expect(sites.map((s) => [s.line, s.snippet, s.symbol])).toEqual([[1, 'p-[13px]', 'div'], [2, 'm-[2px]', 'div'], [3, 'gap-[3px]', 'div'], [4, 'h-[4px]', 'p']]);
   });
 });
+
+describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const motion = async (file: string, code: string) => checkSites(await extractSites(file, code, project), scope).filter((f) => MOTION.has(f.rule));
+
+  it('fails a transition of all at the site its registry findings use', async () => {
+    // Test input: `200ms` is a raw duration, so the site has a registry finding too
+    const jsx = "export const A = () => <i style={{ transition: 'all 200ms' }} />;\n";
+    const all = checkSites(await extractSites('A.tsx', jsx, project), scope);
+    const registryOnly = all.find((f) => f.rule === R);
+    expect(registryOnly).toBeDefined();
+    expect(all.filter((f) => MOTION.has(f.rule))).toEqual([{
+      rule: 'web/transition-all',
+      scope: 'web',
+      stage: 'source',
+      message: '"transition: all 200ms" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)',
+      file: registryOnly!.file,
+      line: registryOnly!.line,
+      symbol: registryOnly!.symbol,
+      snippet: registryOnly!.snippet,
+    }]);
+  });
+
+  it('fails a transitioned layout property in a Vue style binding and a Svelte style directive', async () => {
+    // Test inputs
+    const vue = "<template>\n  <i :style=\"{ transition: 'width 200ms' }\" />\n</template>\n";
+    expect((await motion('A.vue', vue)).map((f) => [f.rule, f.line])).toEqual([['web/animated-layout-property', 2]]);
+    expect((await motion('A.svelte', '<i style:transition="width 200ms"></i>\n')).map((f) => [f.rule, f.line])).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('never reads an inline style as hovered', async () => {
+    // Test input: a Tailwind scale variable set to a scale-up, which fails only under :hover
+    expect(await motion('A.tsx', "export const A = () => <i style={{ '--tw-scale-x': '105%' }} />;\n")).toEqual([]);
+  });
+
+  it('judges only a value it reads whole: a template whose unit alone is known, or a dynamic value, decides nothing', async () => {
+    // Test inputs
+    expect(await motion('A.tsx', 'export const A = ({ ms }) => <i style={{ transition: `opacity ${ms}ms` }} />;\n')).toEqual([]);
+    expect(await motion('A.tsx', 'export const A = ({ t }) => <i style={{ transition: t }} />;\n')).toEqual([]);
+  });
+});

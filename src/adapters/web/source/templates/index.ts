@@ -1,6 +1,7 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
+import { checkMotion, type MotionContext } from '../motion-check.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
@@ -24,6 +25,7 @@ export interface StyleSite {
   snippet: string;
   dynamic?: boolean;
   hole?: string; // `value` is a template with this text for each run-time part; its site is reported dynamic too
+  unitOnly?: true; // `value` is `1<unit>`: of a value built at run time, only its final unit is known
 }
 /**
  * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
@@ -165,6 +167,8 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
 };
 
 const DEFINITION_KINDS = new Set<Violation['kind']>(['raw-custom-property', 'token-redeclared']);
+// An inline style applies to its own element as it is: never under :hover, never in a keyframes block.
+const INLINE: MotionContext = { hover: false, keyframes: false };
 const dynamicViolation = (site: StyleSite, property: string, prefix: string): Violation => ({
   kind: 'dynamic-value',
   text: site.value,
@@ -176,6 +180,8 @@ const dynamicViolation = (site: StyleSite, property: string, prefix: string): Vi
  * custom-property sites added; with several declarations of one, a use is accepted when any of them is (as
  * ValueScope.locals). A custom-property site is a definition: a registry name is redeclared, and its value is judged
  * against what the property feeds; a dynamic one is reported when the property feeds a constrained property.
+ * An inline style site whose whole value is known also goes through the motion rules (checkMotion, unslop plan Task 3),
+ * reported where its registry findings are; a Tailwind class site is judged in its compiled CSS instead.
  */
 export function checkSites(
   sites: StyleSite[],
@@ -212,6 +218,11 @@ export function checkSites(
         symbol: site.symbol,
         snippet: site.snippet,
       });
+    }
+    if (site.kind === 'style' && property !== '' && site.dynamic !== true && site.hole === undefined && site.unitOnly !== true) {
+      for (const m of checkMotion(property, site.value, INLINE)) {
+        findings.push({ rule: m.rule, scope: 'web', stage: 'source', message: m.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet });
+      }
     }
   }
   return findings;

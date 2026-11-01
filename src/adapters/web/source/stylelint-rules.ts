@@ -9,6 +9,10 @@ export const RULES = {
   redeclare: 'izzy-ds/registry-redeclared',
   variable: 'izzy-ds/no-raw-preprocessor-variable',
   apply: 'izzy-ds/tailwind-arbitrary-value',
+  // the motion rules (unslop plan Task 3, motion-check.ts): they never read the registry, but run wherever `use` does
+  transitionAll: 'izzy-ds/transition-all',
+  layoutProperty: 'izzy-ds/animated-layout-property',
+  hoverScale: 'izzy-ds/hover-scale',
 } as const;
 
 /**

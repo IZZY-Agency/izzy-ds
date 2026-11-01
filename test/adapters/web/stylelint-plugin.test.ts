@@ -146,9 +146,63 @@ describe('izzy-ds stylelint plugin', () => {
       redeclare: 'izzy-ds/registry-redeclared',
       variable: 'izzy-ds/no-raw-preprocessor-variable',
       apply: 'izzy-ds/tailwind-arbitrary-value',
+      transitionAll: 'izzy-ds/transition-all',
+      layoutProperty: 'izzy-ds/animated-layout-property',
+      hoverScale: 'izzy-ds/hover-scale',
     });
     const out = execFileSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(pluginPath())}).then(m => console.log(Array.isArray(m.default) ? m.default.length : -1))`]);
-    expect(out.toString().trim()).toBe('5');
+    expect(out.toString().trim()).toBe('8');
+  });
+});
+
+describe('the motion rules (unslop plan Task 3)', () => {
+  const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+  const scss = resolvePackage('postcss-scss');
+  // The three rules, each enabled with `options` as its secondary option, or with none at all.
+  const lintMotion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown> } = {}) => {
+    const res = await stylelint.lint({
+      code: text,
+      codeFilename: opts.customSyntax === undefined ? 'm.css' : 'm.scss',
+      config: {
+        plugins: [pluginPath()],
+        ...(opts.customSyntax === undefined ? {} : { customSyntax: opts.customSyntax }),
+        rules: Object.fromEntries(MOTION.map((r) => [r, opts.options === undefined ? true : [true, opts.options]])),
+      },
+    });
+    expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
+    return res.results[0]!.warnings;
+  };
+  const motion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown> } = {}) =>
+    (await lintMotion(text, opts)).map((w) => [w.rule, w.line] as const).sort((a, b) => a[1] - b[1]);
+
+  it('runs with no registry option, and with the options the registry rules take, and warns about neither', async () => {
+    // Test inputs
+    expect(await motion('.a { transition: all 200ms; }\n')).toEqual([['izzy-ds/transition-all', 1]]);
+    expect(await motion('.a { transition: all 200ms; }\n', { options: { registry, feeds: {}, tailwind: {} } })).toEqual([['izzy-ds/transition-all', 1]]);
+  });
+
+  it("reports checkMotion's messages", async () => {
+    // Test input
+    const [warning] = await lintMotion('.a { transition-property: width; }\n');
+    expect(warning!.text).toBe('animating "width" re-runs layout on every frame; animate transform or opacity instead (izzy-ds/animated-layout-property)');
+  });
+
+  it('takes the hover context from the ancestor chain: nested SCSS, and a hover rule inside @media (hover: hover)', async () => {
+    // Test inputs
+    expect(await motion('.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n', { customSyntax: scss })).toEqual([['izzy-ds/hover-scale', 3]]);
+    expect(await motion('@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n')).toEqual([['izzy-ds/hover-scale', 2]]);
+    expect(await motion('.a:not(:hover) { scale: 1.05; }\n.a:active { scale: 0.95; }\n.a:hover { scale: 0.98; }\n')).toEqual([]);
+  });
+
+  it('fails a @keyframes or @-webkit-keyframes block that moves a layout property, once each', async () => {
+    // Test input
+    const css = '@keyframes slide { to { left: 10px; } }\n@-webkit-keyframes slide { to { left: 10px; } }\n@keyframes fade { to { opacity: 1; } }\n';
+    expect(await motion(css)).toEqual([['izzy-ds/animated-layout-property', 1], ['izzy-ds/animated-layout-property', 2]]);
+  });
+
+  it('skips generated files, as the registry rules do', async () => {
+    // Test input
+    expect(await motion('.a { transition: all 200ms; }\n', { options: { generated: ['m.css'] } })).toEqual([]);
   });
 });
 
