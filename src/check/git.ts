@@ -2,14 +2,15 @@
 // and the web adapter's tools trust (spec §7.1, §7.2). git is the only program this module spawns, through execFile
 // (no shell), in `root` or, for the tracked-node_modules listing, in the work trees git names around and inside it
 // (its superprojects, the repositories its gitlinks hold), and with arguments that never come from data a repo
-// controls except the `base` ref, which is refused when it could be read as an option.
+// controls except the `base` ref, which is refused when it could be read as an option. The git it spawns is an absolute
+// path, found on PATH outside the repository and every node_modules folder (findGit), never a bare `git`.
 //
 // The change sets' paths are root-relative: `git diff --relative` and `git ls-files` (by default) make every path
 // relative to the current directory and leave out paths outside it, so they match the root-relative config globs when
 // `root` is below the git top level; the tracked listings say what theirs are relative to. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
@@ -57,13 +58,123 @@ function firstLine(text: string): string | undefined {
 // request can't change it, so a clean filter it defines runs here as in the developer's own `git diff`; repository
 // content, .gitattributes and .gitmodules included, is not.
 const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'] as const;
-const gitOptions = (root: string) =>
+
+// ---- which git (PR #15, Plan 3 P1) ----
+
+const NO_GIT =
+  'git is not installed or not on PATH outside the repository and node_modules folders: izzy-ds never runs a git from those (npm and npx put node_modules/.bin first on PATH); install git, or put its folder on PATH';
+
+/** What findGit reads: PATH's value, the folders whose work trees are refused, and the platform's rules. */
+export interface GitLookup {
+  pathEnv: string | undefined;
+  roots: readonly string[]; // each refused, with every git work tree it is in
+  platform: NodeJS.Platform;
+}
+
+// `file` (a real path) is inside the real folder `dir`, both compared folded (NFC, case), as APFS and NTFS compare them
+const withinFolded = (dir: string, file: string, sep: string) => {
+  const d = fold(dir);
+  const f = fold(file);
+  return f === d || f.startsWith(d.endsWith(sep) ? d : `${d}${sep}`);
+};
+
+/**
+ * The git the kit runs, and the PATH its own children get. npm and npx put `<folder>/node_modules/.bin` first on PATH
+ * for the folder they run in and each one above it, so a bare `git` ran a `node_modules/.bin/git` committed to the
+ * repository before any trust check (Plan 3 confirmed a planted git runs); Windows also looks in the working folder
+ * first. So PATH is walked in order, and an entry is skipped when it is empty or relative (the working folder), when
+ * its real path has a `node_modules` segment, or lies inside one of `roots` or a git work tree one of them is in (each
+ * folder at or above it that holds `.git`), compared folded. The first regular, executable `git` in the rest (on Windows
+ * only `git.exe`), whose own real path passes the same test, is the one. None: a GitError, never a bare `git`.
+ */
+export function findGit({ pathEnv, roots, platform }: GitLookup): { bin: string; trusted: string[] } {
+  const windows = platform === 'win32';
+  const name = windows ? 'git.exe' : 'git';
+  const delimiter = windows ? ';' : ':';
+  const sep = windows ? '\\' : '/';
+  const refused = new Set<string>();
+  for (const root of roots) {
+    const real = realOf(root);
+    refused.add(real);
+    for (let dir = real; ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) refused.add(dir);
+      if (path.dirname(dir) === dir) break;
+    }
+  }
+  const untrusted = (real: string) => inNodeModulesFolder(real.split(sep).join('/')) || [...refused].some((dir) => withinFolded(dir, real, sep));
+  const trusted: string[] = [];
+  let bin: string | null = null;
+  for (const entry of (pathEnv ?? '').split(delimiter)) {
+    if (entry === '' || !path.isAbsolute(entry)) continue;
+    let dir: string;
+    try {
+      dir = realpathSync.native(entry);
+    } catch {
+      continue;
+    }
+    if (untrusted(dir)) continue;
+    trusted.push(entry);
+    if (bin !== null) continue;
+    const file = path.join(dir, name);
+    try {
+      const real = realpathSync.native(file);
+      if (untrusted(real) || !statSync(real).isFile()) continue;
+      if (!windows) accessSync(real, fsConstants.X_OK);
+    } catch {
+      continue;
+    }
+    bin = file;
+  }
+  if (bin === null) throw new GitError(NO_GIT);
+  return { bin, trusted };
+}
+
+// PATH's name in `env`: `Path` and the like on Windows, whose environment ignores case
+function pathKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  if (platform !== 'win32') return 'PATH';
+  return Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path';
+}
+
+const found = new Map<string, { bin: string; trusted: string[] }>();
+/**
+ * The git for a call in `root` (findGit over this process's PATH, its working folder and `root`), resolved once per
+ * process for each: PATH and the working folder don't change in a run, and a run's calls are in one or two roots.
+ */
+export function gitExecutable(root: string): { bin: string; trusted: string[] } {
+  const key = pathKey(process.env, process.platform);
+  const pathEnv = process.env[key];
+  const id = `${pathEnv ?? ''}\0${process.cwd()}\0${root}`;
+  let hit = found.get(id);
+  if (hit === undefined) {
+    hit = findGit({ pathEnv, roots: [root, ...workTreeHolder(process.cwd())], platform: process.platform });
+    found.set(id, hit);
+  }
+  return hit;
+}
+// The working folder counts only through the git work tree it is in: running from `/` or a home folder refuses nothing.
+const workTreeHolder = (cwd: string): string[] => {
+  for (let dir = realOf(cwd); ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) return [dir];
+    if (path.dirname(dir) === dir) return [];
+  }
+};
+
+const gitOptions = (root: string, trusted: readonly string[]) =>
   ({
     cwd: root,
     encoding: 'utf8',
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '' },
+    // git's own children (a filter, a helper) see only the PATH entries findGit trusts, and never the working folder
+    env: {
+      ...process.env,
+      [pathKey(process.env, process.platform)]: trusted.join(process.platform === 'win32' ? ';' : ':'),
+      ...(process.platform === 'win32' ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}),
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ALLOW_PROTOCOL: '',
+    },
   }) as const;
 
 // The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.
@@ -85,7 +196,14 @@ function failure(args: readonly string[], code: unknown, signal: string | null |
 /** git's stdout, or a GitError: git's first stderr line, or a fixed message when git printed none. */
 function git(root: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', [...HARDENED, ...args], gitOptions(root), (err, stdout, stderr) => {
+    let found: { bin: string; trusted: string[] };
+    try {
+      found = gitExecutable(root);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    execFile(found.bin, [...HARDENED, ...args], gitOptions(root, found.trusted), (err, stdout, stderr) => {
       if (err === null) return resolve(stdout);
       reject(failure(args, err.code, err.signal, stderr, err.message));
     });
@@ -96,9 +214,11 @@ function git(root: string, args: readonly string[]): Promise<string> {
 function gitSync(root: string, args: readonly string[]): string {
   try {
     // LC_ALL=C: insideWorkTreeSync reads git's own "not a git repository" line
-    const options = gitOptions(root);
-    return execFileSync('git', [...HARDENED, ...args], { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const found = gitExecutable(root);
+    const options = gitOptions(root, found.trusted);
+    return execFileSync(found.bin, [...HARDENED, ...args], { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
+    if (err instanceof GitError) throw err;
     const e = err as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stderr?: unknown };
     throw failure(args, typeof e.status === 'number' ? e.status : e.code, e.signal, typeof e.stderr === 'string' ? e.stderr : '', e.message);
   }
@@ -195,8 +315,14 @@ function underRoot(entry: string, prefix: readonly string[]): { rel: string; fol
  */
 export async function committedBytes(root: string, rel: string): Promise<Buffer | null> {
   if (!isRepoPath(rel)) return null;
+  let found: { bin: string; trusted: string[] };
+  try {
+    found = gitExecutable(root);
+  } catch {
+    return null; // no git izzy-ds runs: nothing to compare with
+  }
   return new Promise((resolve) => {
-    execFile('git', [...HARDENED, 'cat-file', 'blob', `HEAD:./${rel}`], { ...gitOptions(root), encoding: 'buffer' }, (err, stdout) =>
+    execFile(found.bin, [...HARDENED, 'cat-file', 'blob', `HEAD:./${rel}`], { ...gitOptions(root, found.trusted), encoding: 'buffer' }, (err, stdout) =>
       resolve(err === null ? stdout : null),
     );
   });

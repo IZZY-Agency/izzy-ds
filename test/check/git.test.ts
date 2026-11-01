@@ -137,12 +137,14 @@ describe('changedSince', () => {
 });
 
 describe('git trouble and scope', () => {
-  it("with PATH stubbed to '' (vi.stubEnv), changedInWorkingTree throws GitError 'git is not installed or not on PATH'", async () => {
+  it("with PATH stubbed to '' (vi.stubEnv), changedInWorkingTree throws GitError 'git is not installed or not on PATH …'", async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     vi.stubEnv('PATH', '');
     const err = await thrown(changedInWorkingTree(root));
     expect(err).toBeInstanceOf(GitError);
-    expect((err as Error).message).toBe('git is not installed or not on PATH');
+    expect((err as Error).message).toBe(
+      'git is not installed or not on PATH outside the repository and node_modules folders: izzy-ds never runs a git from those (npm and npx put node_modules/.bin first on PATH); install git, or put its folder on PATH',
+    );
   });
 
   it('with root one directory below the git top level, changedInWorkingTree and changedSince return root-relative paths and omit changes outside root', async () => {
@@ -180,9 +182,12 @@ const index = (root: string, entry: string, file = 'a.txt') => {
   git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
 };
 
+// The kit spawns git by the absolute path findGit resolves (PR #15), never a bare `git`
+const kitGit = (cmd: unknown) => typeof cmd === 'string' && path.isAbsolute(cmd) && path.basename(cmd) === (process.platform === 'win32' ? 'git.exe' : 'git');
+
 describe('trackedNodeModulesSync', () => {
   const listed = (root: string) => trackedNodeModulesSync(root)?.entries.map((e) => e.path);
-  const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[]).includes('ls-files'));
+  const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => kitGit(cmd) && (args as string[]).includes('ls-files'));
 
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
@@ -370,7 +375,7 @@ describe('every kit git call', () => {
     trackedNodeModulesSync(root); // with a submodule: the recursive listing too
     await committedBytes(root, 'DESIGN.md');
     await workTreeDesignMdFiles(root);
-    const calls = [...vi.mocked(execFile).mock.calls, ...vi.mocked(execFileSync).mock.calls].filter(([cmd]) => cmd === 'git');
+    const calls = [...vi.mocked(execFile).mock.calls, ...vi.mocked(execFileSync).mock.calls].filter(([cmd]) => kitGit(cmd));
     const argv = calls.map(([, args]) => args as string[]);
     expect(argv.some((a) => a.includes('--recurse-submodules'))).toBe(true);
     expect(argv.some((a) => a.includes('cat-file'))).toBe(true); // the HEAD blob, read with cat-file

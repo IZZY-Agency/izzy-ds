@@ -12,6 +12,8 @@ import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
 import { tempDir } from '../../helpers/temp.js';
 
 vi.mock(import('node:child_process'), { spy: true });
+// The kit spawns git by the absolute path findGit resolves (PR #15); this file's own setup runs a bare `git`
+const kitGit = (cmd: unknown) => typeof cmd === 'string' && path.isAbsolute(cmd) && path.basename(cmd) === (process.platform === 'win32' ? 'git.exe' : 'git');
 
 let dir: string;
 let marker: string;
@@ -85,7 +87,7 @@ describe('a tool the package manager installed', () => {
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
     // one listing of every tracked path, from the work tree's top (a second, recursive one only where there are
     // submodules), serves the package check and the trust-boundary hook; later lookups ask git nothing
-    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
+    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => kitGit(cmd) && (args as string[] | undefined)?.includes('ls-files')).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
     const listing = calls() - before;
@@ -124,7 +126,7 @@ describe('a repo git refuses to read', () => {
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
     await write(path.join(dir, 'node_modules/impeccable/package.json'), JSON.stringify({ name: 'impeccable', version: '4.7.0' }));
     restore = simulateDubiousOwnership();
-    const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => cmd === 'git').map(([, args]) => args as string[]);
+    const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => kitGit(cmd)).map(([, args]) => args as string[]);
     const before = gitCalls().length;
     await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(refusal(dir));
     await expect(installedVersion(dir, 'impeccable')).rejects.toThrow(refusal(dir));
