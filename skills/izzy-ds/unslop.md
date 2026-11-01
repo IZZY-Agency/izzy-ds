@@ -1,0 +1,127 @@
+# The unslop review
+
+Adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), commit a6f121e: the checklist in its `SKILL.md` and the signs in its `references/signs.md`. unslop is licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). This file is licensed CC BY 4.0, not MIT. Keep this credit in every copy. The rest of izzy-ds is MIT.
+
+Changes:
+- Values come from the project's tokens and DESIGN.md, never from unslop's `tokens.md`.
+- Fixes only what the review found, without redesigning the screen: no new direction, palette, typeface, generated image or story video.
+- Signs that izzy-ds or impeccable already check are listed as "checked by" instead of being reviewed.
+- Wording adapted.
+
+## When
+
+Run this review after impeccable's `harden`, once `audit` (`audit.native` on iOS and Android) has no P0 or P1 findings. Run `polish` after it. It is one step of the definition of done.
+
+- Look at the rendered screen, light and dark, not only at its code.
+- Fix only what the review finds, without redesigning the screen, inside the brand that DESIGN.md describes. A choice DESIGN.md makes on purpose is the brand, not a sign.
+- Every value in a fix is a token. If no token fits, propose a token change with its reason instead of a raw value.
+- Larger ideas, such as a new layout, a new visual or a brand change, go in the report as suggestions.
+- A screen with no slop is reported as such and left alone.
+
+## Checked by the kit
+
+`izzy-ds check` and impeccable's detector already catch these signs. Don't review them again: fix what they report. Some impeccable rules are advisories, which impeccable lists but `izzy-ds check` doesn't fail on. Fix those too. These checks read web code only, so on iOS and Android, review these signs as well.
+
+- **Surfaces and colour:** colours outside the tokens (`web/registry-only`), purple and violet AI palettes (`impeccable:ai-color-palette`), gradient text (`impeccable:gradient-text`), coloured glows (`impeccable:dark-glow`).
+- **Type:** font sizes, weights, line heights and letter spacing outside the tokens (`web/registry-only`), an overused default typeface (`impeccable:overused-font`).
+- **Icons:** emoji used as icons or decoration in UI text (`web/copy-emoji`).
+- **Spacing:** values outside the spacing tokens (`web/registry-only`), Tailwind arbitrary values such as `mt-[13px]` (`web/tailwind-arbitrary-value`).
+- **Copy:** emoji (`web/copy-emoji`), exclamation marks, `!!` included (`web/copy-exclamation`), hype words (`impeccable:marketing-buzzword`).
+- **Components:** cards inside cards (`impeccable:nested-cards`), radii and shadows outside the tokens (`web/registry-only`).
+- **Landing pages:** a hype-word headline (`impeccable:marketing-buzzword`), a gradient on the headline (`impeccable:gradient-text`), grid lines drawn behind the hero (`impeccable:codex-grid-background`).
+- **Motion:** a transition of `all`, whether written, implied by a shorthand that names no property, or the `transition-all` class (`web/transition-all`); animated width, height, insets, margins or padding (`web/animated-layout-property`); a scale-up on hover (`web/hover-scale`); bouncy easing (`impeccable:bounce-easing`); durations and easings outside the tokens (`web/registry-only`); a looping animation on something that isn't live (`web/looping-animation`, rendered, W2).
+
+## Review
+
+The other signs need judgement. Go through every group. Each line is a sign, then its fix, and every value in the fix comes from a token or a DESIGN.md rule.
+
+### Surfaces
+
+- Blobs, orbs or colour washes behind content: remove them. The background is the plain surface token.
+- Neon or bright borders: the quiet border token.
+- Text in many close tints of one hue: the text roles the colour tokens define, usually primary, secondary and muted.
+- Everything highlighted, so nothing leads: neutral tokens for the chrome, and the accent token on the one thing that matters, such as the primary action, the selection or the key figure.
+- Glass cards, with a blur, a white inner highlight and a coloured shadow: a plain raised surface token with the border token.
+
+### Type, when DESIGN.md doesn't choose it
+
+A brand may choose heavy headings or uppercase labels on purpose. Review these only where DESIGN.md is silent.
+
+- Headings at weight 800 or 900: a lighter weight token. Size and colour carry the hierarchy.
+- Uppercase labels with wide tracking (`RECENT ORDERS`): sentence case (`Recent orders`) with the default tracking token.
+- Italic for emphasis: a colour or weight token instead.
+- Negative tracking on small text: zero, or the tracking token for small text. Tight tracking suits large display text only.
+- Numbers in mixed formats (`$1,200` next to `$3,450.75`): one format, from the locale's number formatter, with tabular figures (`font-variant-numeric: tabular-nums`).
+
+### Icons
+
+- Icons in mixed sizes, strokes or colours: one icon set from the project, at one size and one stroke, in the colour of their text role.
+- Icons off their column: the same icon box width in every row, and one gap token between icon and label.
+- A sparkle for anything AI: remove it, or use a plain icon where it explains something.
+
+### Spacing rhythm
+
+The kit checks each value. Review how the values work together.
+
+- Rows of one list with different heights or gaps: one height and one gap token for all of them.
+- Groups that sit closer to their neighbours than to their own items: a smaller spacing token inside a group, a larger one between groups.
+- Sibling cards with different padding: one padding token.
+- A large gap above a section and a cramped one below it: balance them with spacing tokens.
+
+### Copy
+
+Every UI string lives in a translation catalog. Fix copy in the source locale's catalog, and flag the other locales for translation.
+
+- A greeting headline (`Hi Sam, good to see you`): a title that names the page or the period (`Orders`).
+- A change with no reference (`+8%`): say what it compares to (`+8% vs last week`).
+- A wordy placeholder (`Type here to search everything...`): one or two words (`Search`).
+- A trailing period on a label, button, heading or caption: remove it. Paragraphs keep theirs.
+- A claim no one can check (`Trusted by thousands of teams`, `5x faster`): ask the team whether it is true and has a source. Make a true one specific and quiet, and remove the rest. List each one in the report.
+- Data that looks fake (`$99,999`, `[X]`): real data, or the component's fixtures. Never invent figures.
+
+### Components
+
+- Glowing pills for counts, plans or status: quiet text, often muted. A keyboard shortcut becomes a small keycap.
+- Badges such as `PRO`, `New` or `Beta` everywhere: remove them. Keep one, as quiet text, only where the product needs it.
+- Every element a full pill: radius tokens by size. An inner radius is the outer radius minus the padding between them, rounded to the nearest radius token.
+- Charts that compete: one main chart, clearly the largest. Other data is smaller and different in kind, such as a ranked list or a short table.
+- A chart in many hues, or in many shades of the accent: the accent token on the one series that matters, neutral steps for the rest, a muted grid and muted labels.
+- Stat cards filled with sparklines, mini bars or icons: a label, the figure and its change.
+- A row of equal cards with the same content: suggest varied widths in the report, such as compact stats above one wide chart.
+- A gradient or glossy logo: the brand's mark as DESIGN.md gives it. If the brand's own mark is the problem, suggest a change in the report and never redraw it.
+
+### Landing pages
+
+- A pill badge above the headline (`New: version 3`): remove it, or make it a quiet text link when the news is real.
+- A headline that would fit any product: say what this product does and for whom, with facts already on the page.
+- Everything stacked and centred: suggest an asymmetric split, or text over a large product view, in the report.
+- More than one primary and one secondary action, or chips and avatars under the buttons: one primary action and at most one secondary. Move the rest out of the hero.
+- Parallax, or elements that float on scroll: a static layout.
+- Feature cards that each have an emoji, a bold title and a vague line: concrete copy, with the project's line icons or none.
+
+### Visuals
+
+Never generate an image in this review. Suggest one in the report instead.
+
+- Filler 3D, such as glossy blobs, orbs, chrome shapes or a nebula: remove it. Suggest the product itself, or one concrete image of what it does.
+- AI cliches, such as robots, glowing brains, circuit lines or holograms: remove them, or show what the AI actually produces.
+- Text baked into an image: real text on the page. Text in an image can't be translated.
+- A visual on every section: keep the one that carries the page, usually the hero's, and drop the decorative rest.
+
+### Motion
+
+- Everything flying in on load: at most one entrance, a short fade and rise of the main content, with the motion tokens.
+
+### Template check
+
+- Swap another product's name in. Would the screen still fit? Judge it against PRODUCT.md and DESIGN.md. If it would, rewrite the copy with this product's own nouns and facts, and put anything larger in the report as a suggestion.
+
+## Report
+
+In the PR description, list:
+- each sign found, and where it lives;
+- what changed for each one;
+- the claims you asked about, and the answers;
+- the suggestions you didn't apply.
+
+A screen with no slop gets one line that says so.

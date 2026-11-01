@@ -1,0 +1,75 @@
+// The unslop review checklist, skills/izzy-ds/unslop.md (docs/plans/2026-11-01-unslop.md Task 5): the kit's one CC BY
+// 4.0 file, adapted from heydamir/unslop. These tests keep its credit in place and its citations honest: every kit rule
+// it says `izzy-ds check` runs exists in src/, and every impeccable rule it cites is one impeccable's detector reports.
+import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { engineBinary } from '../../src/adapters/web/source/impeccable-run.js';
+import { COPY_RULE } from '../../src/check/copy-tells.js';
+
+const repoRoot = path.resolve(import.meta.dirname, '../..');
+const read = (repoPath: string) => readFileSync(path.join(repoRoot, repoPath), 'utf8');
+const CHECKLIST = 'skills/izzy-ds/unslop.md';
+// Test inputs (test/fixtures/unslop/README.md): the smallest CSS and HTML each cited impeccable rule fires on.
+const PROBES = ['test/fixtures/unslop/probe.css', 'test/fixtures/unslop/probe.html'];
+const slow = process.env.IZZY_DS_SLOW_TESTS === '1';
+
+// The one cited rule src/ doesn't have yet: Plan 4 Task 12 adds it to the rendered pass (W2).
+const RENDERED_W2 = 'web/looping-animation';
+// The rules this plan adds (Tasks 2-4, and Task 12's rendered one): the checklist tells the agent not to review them.
+const PLAN_RULES = ['web/copy-emoji', 'web/copy-exclamation', 'web/transition-all', 'web/animated-layout-property', 'web/hover-scale', RENDERED_W2];
+
+// Markdown paragraphs: the blocks between blank lines, headings left out.
+const paragraphs = (md: string) => md.split(/\n[ \t]*\n/).map((b) => b.trim()).filter((b) => b !== '' && !b.startsWith('#'));
+// The distinct ids a pattern's first group captures, sorted.
+const cited = (md: string, pattern: RegExp) => [...new Set([...md.matchAll(pattern)].map((m) => m[1]!))].sort();
+const KIT_CITE = /`(web\/[^`\s]+)`/g;
+const IMPECCABLE_CITE = /`impeccable:([^`\s]+)`/g;
+
+function sourceText(dir: string): string {
+  return readdirSync(path.join(repoRoot, dir), { withFileTypes: true })
+    .map((e) => (e.isDirectory() ? sourceText(`${dir}/${e.name}`) : e.name.endsWith('.ts') ? read(`${dir}/${e.name}`) : ''))
+    .join('\n');
+}
+
+describe('the unslop review checklist', () => {
+  it('opens with the CC BY 4.0 credit, then the changes', () => {
+    const [credit, changes] = paragraphs(read(CHECKLIST));
+    expect(credit).toContain('Adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir))');
+    expect(credit).toContain('commit a6f121e');
+    expect(credit).toContain('[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)');
+    expect(credit).toContain('This file is licensed CC BY 4.0, not MIT');
+    expect(changes).toMatch(/^Changes:/);
+  });
+
+  it(`cites only kit rules that exist in src/, except ${RENDERED_W2} (rendered, W2)`, () => {
+    const ids = cited(read(CHECKLIST), KIT_CITE);
+    expect(ids).toEqual(expect.arrayContaining(PLAN_RULES));
+    const src = sourceText('src');
+    // A platform's copy rule ids are composed from COPY_RULE (copy.ts: `web/${COPY_RULE[kind]}`), not written out.
+    const composed = Object.values(COPY_RULE).map((rule) => `web/${rule}`);
+    const exists = (id: string) => src.includes(`'${id}'`) || composed.includes(id);
+    expect(exists(RENDERED_W2), `${RENDERED_W2} is in src/ now: drop its exception`).toBe(false);
+    expect(ids.filter((id) => id !== RENDERED_W2 && !exists(id))).toEqual([]);
+  });
+
+  it.skipIf(!slow)("cites only impeccable rules impeccable's detector reports on the probes", async () => {
+    const ids = cited(read(CHECKLIST), IMPECCABLE_CITE);
+    expect(ids.length).toBeGreaterThan(0);
+    // the repo's devDependency, through its native engine as the kit runs it (never the npm shim, which may download)
+    const run = spawnSync(await engineBinary(repoRoot), ['detect', '--json', '--no-config', '--no-design-system', ...PROBES], {
+      cwd: repoRoot, encoding: 'utf8', timeout: 60_000,
+    });
+    expect(run.status, run.stderr).toBe(2); // 2: the scan completed, with findings
+    const found = new Set((JSON.parse(run.stdout) as { antipattern: string }[]).map((f) => f.antipattern));
+    expect(ids.filter((id) => !found.has(id))).toEqual([]);
+  }, 90_000);
+
+  it('is credited in CREDITS.md and the README', () => {
+    for (const file of ['CREDITS.md', 'README.md']) {
+      expect(read(file), file).toContain('https://github.com/heydamir/unslop');
+      expect(read(file), file).toContain('CC BY 4.0');
+    }
+  });
+});
