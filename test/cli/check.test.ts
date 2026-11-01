@@ -691,11 +691,12 @@ describe('input errors', () => {
     expect(r.out).toBe('');
   });
 
-  it('a missing config → 2 with the config error line', async () => {
+  // PR #15: the error is about the file as a whole, so it is only its message (no `config error at (file): `)
+  it('a missing config → 2 with the not-found message alone', async () => {
     const root = await tracked({});
     const r = await check(root);
     expect(r.code).toBe(2);
-    expect(r.err).toBe("config error at (file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n");
+    expect(r.err).toBe(".izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n");
   });
 
   it("an invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'", async () => {

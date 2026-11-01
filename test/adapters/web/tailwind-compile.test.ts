@@ -17,13 +17,15 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
-import { buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import { blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 const ALL: CheckScope = { all: true };
 const RULE = 'web/tailwind-utility-value';
+const OFF_SCALE = 'web/tailwind-off-scale';
 
 async function ctxOf(root: string, scope: CheckScope = ALL): Promise<AdapterContext<WebOptions>> {
   const config = await loadConfig(root);
@@ -101,10 +103,11 @@ describe('the Tailwind check on test/fixtures/web-tailwind', () => {
   });
 
   it('gives exactly the README findings: each class that compiles to a raw value, where it is written', () => {
-    const rows = [...new Set(findings.map((f) => JSON.stringify([f.file, String(f.line), f.snippet])))].map((r) => JSON.parse(r) as string[]);
+    const raw = findings.filter((f) => f.rule !== OFF_SCALE);
+    const rows = [...new Set(raw.map((f) => JSON.stringify([f.file, String(f.line), f.snippet])))].map((r) => JSON.parse(r) as string[]);
     const key = (r: string[]) => r.join('\u0000');
     expect(rows.map(key).sort(byText)).toEqual(readmeTable('Expected Tailwind findings').map(key).sort(byText));
-    for (const f of findings) {
+    for (const f of raw) {
       expect(f).toMatchObject({ rule: RULE, scope: 'web', stage: 'source' });
       expect(isRepoPath(f.file!)).toBe(true);
       expect(f.message).toMatch(new RegExp(`^Tailwind class "${f.snippet!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"( in @apply)? \\(column \\d+\\) compiles to "`));
@@ -246,6 +249,145 @@ describe('the Tailwind check on test/fixtures/web-tailwind', () => {
       const solo = await buildTailwind(p, 'src/app/globals.css', [c], new Set());
       expect(batch.byClass.get(c), c).toEqual(solo.byClass.get(c));
     }
+  });
+});
+
+// Tailwind's default scale after the theme reset (follow-up to Task 22): a class that Tailwind's default theme builds but
+// the project's entry builds to nothing is reported, with the token utilities of its root that the project builds.
+describe('Tailwind default-scale classes on test/fixtures/web-tailwind', () => {
+  let units: CheckUnitResult[];
+  let offScale: Finding[];
+  beforeAll(async () => {
+    units = await tailwind(fixture);
+    offScale = findingsOf(units).filter((f) => f.rule === OFF_SCALE);
+  }, 60_000);
+
+  it('reports exactly the README off-scale classes, each with its suggestions, nearest value first', () => {
+    const rows = offScale.map((f) => [f.file!, String(f.line), f.snippet!, /; use (.*) \(at column \d+\)$/.exec(f.message)?.[1] ?? f.message]);
+    const key = (r: string[]) => r.join('\u0000');
+    expect(rows.map(key).sort(byText)).toEqual(readmeTable('Expected off-scale findings').map(key).sort(byText));
+  });
+
+  it('words the finding as the rule says, on the class, with its column', () => {
+    const [p4] = offScale.filter((f) => f.snippet === 'p-4');
+    expect(p4).toMatchObject({ rule: OFF_SCALE, scope: 'web', stage: 'source', file: 'src/components/Scale.tsx', line: 7, symbol: 'Scale' });
+    expect(p4!.message).toBe('"p-4" is Tailwind\'s default scale, not a design token; use p-stack-lg, p-inline-md, p-stack-sm (at column 21)');
+    const [md] = offScale.filter((f) => f.snippet === 'md:p-4');
+    expect(md!.message).toMatch(/^"md:p-4" is Tailwind's default scale, not a design token; use md:p-stack-lg, md:p-inline-md, md:p-stack-sm \(at column \d+\)$/);
+  });
+
+  it('leaves plain class names, a CSS-module key, a token utility and an arbitrary value alone', () => {
+    const line8 = findingsOf(units).filter((f) => f.file === 'src/components/Scale.tsx' && f.line === 8);
+    expect(line8).toEqual([]);
+    expect(offScale.filter((f) => ['card', 'btn', 'my-pad', 'group', 'p-inline-md', 'p-[13px]'].includes(f.snippet!))).toEqual([]);
+  });
+
+  it('keeps p-[13px] to its one web/tailwind-arbitrary-value', async () => {
+    const all = await runSource(await ctxOf(fixture));
+    const scale = all.filter((u) => u.unit.endsWith(':src/components/Scale.tsx')).flatMap((u) => u.findings).filter((f) => f.snippet === 'p-[13px]');
+    expect(scale.map((f) => f.rule)).toEqual(['web/tailwind-arbitrary-value']);
+  }, 60_000);
+
+  it('reports an @apply of a default-scale class as off-scale, not as an unknown class', async () => {
+    const root = copyOf((r) => write(r, 'src/styles/scale.module.css', '/* test input */\n.box {\n  @apply p-4;\n}\n'));
+    const unit = (await tailwind(root)).find((u) => u.unit === 'web:source:tailwind:src/styles/scale.module.css');
+    expect(unit?.outcome).toBe('fail');
+    expect(unit!.findings.map((f) => [f.rule, f.line, f.message])).toEqual([
+      [OFF_SCALE, 3, '"p-4" is Tailwind\'s default scale, not a design token; use p-stack-lg, p-inline-md, p-stack-sm (at column 10)'],
+    ]);
+  });
+
+  it("blanks every theme namespace reset for the default build, the project's own included, keeping its lines", () => {
+    const css = '@theme {\n  --spacing-*: initial;\n  --brand: red;\n}\n@theme inline { --*: initial; }\n.a { --x-*: 1; }\n';
+    const out = blankResets(css);
+    expect(out.split('\n').length).toBe(css.split('\n').length);
+    expect(out).not.toContain('initial');
+    expect(out).toContain('--brand: red;');
+    expect(out).toContain('.a { --x-*: 1; }'); // outside @theme: left alone
+  });
+
+  // W1 guide replay N3: a colour suggestion matches the utility's role, as Plan 1's standard names spell it
+  // (color.surface.*, color.text.*, color.border.* / color.focus.*): other colours only when none matches
+  it('suggests the colour tokens of the utility role: surface for bg-, text for text-', async () => {
+    const root = copyOf((r) => write(r, 'src/components/Colours.tsx', '// test input\nexport const C = () => <p className="bg-zinc-50 text-zinc-900" />;\n'));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Colours.tsx' && f.rule === OFF_SCALE);
+    const use = (token: string) => /; use (.*) \(at column \d+\)$/.exec(found.find((f) => f.snippet === token)!.message)?.[1];
+    expect(use('bg-zinc-50')).toBe('bg-surface-default');
+    expect(use('text-zinc-900')).toBe('text-text-default, text-text-on-action');
+  });
+
+  // PR #15 Codex review (P2): a `.p-4` rule the project writes in a scanned stylesheet is subtracted with the baseline,
+  // so p-4 looked like it emitted nothing. A class that emits any CSS in the project's build isn't the default scale.
+  it('leaves a class the project writes itself alone, and still reports one it does not write', async () => {
+    expect(offScale.filter((f) => f.snippet === 'p-4').map((f) => f.line)).toEqual([7]); // the fixture writes no .p-4
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n.p-4 {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.file === 'src/components/Scale.tsx');
+    expect(found.map((f) => f.snippet!).sort(byText)).toEqual(['font-semibold', 'leading-10', 'md:p-4', 'tracking-tight']);
+  });
+
+  // PR #15 second Codex review (P2): a shared selector list counted only its longest class as emitted
+  it('counts every class a shared selector list selects as emitted', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n.p-4,\n.custom-padding {\n  padding: var(--fx-space-inline-md);\n}\n`);
+      write(r, 'src/components/Shared.tsx', '// test input\nexport const S = () => <p className="custom-padding" />;\n');
+    });
+    expect(findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4')).toEqual([]);
+  });
+
+  // PR #15 second Codex review (P2): a class a selector only refers to isn't one its rule emits
+  it.each([':not(.p-4)', '[data-kind=".p-4"]', ':has(.p-4)', ':nth-child(n of :not(.p-4))'])('leaves p-4 reported beside a rule that only refers to it: %s', async (selector) => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4');
+    expect(found.map((f) => [f.file, f.line])).toEqual([['src/components/Scale.tsx', 7]]);
+  });
+
+  // PR #15 fifth Codex review (P2): the selector list after `of` in :nth-child() and :nth-last-child() matches the
+  // element itself, as :is() does
+  it.each(['.p-4:hover', ':is(.p-4)', '.card .p-4', '.p-\\34 ', ':nth-child(n of .p-4)', ':nth-last-child(2 of .p-4)'])('counts p-4 as emitted by a rule that selects it: %s', async (selector) => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    expect(findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4')).toEqual([]);
+  });
+
+  it('reads the classes a selector selects with the CSS tokenizer', () => {
+    expect(selectedClasses('.md\\:p-4:hover, :where(.a .b) > .c, :not(.d), [x=".e"], :has(.f), .g\\31 0, ".h", :nth-child(2n of .i)')).toEqual(['md:p-4', 'a', 'b', 'c', 'g10', 'i']);
+  });
+
+  it("reads :nth-child()'s and :nth-last-child()'s `of` list as :is(), and never their An+B", () => {
+    expect(selectedClasses(':nth-child(2n+1)')).toEqual([]);
+    expect(selectedClasses(':nth-child(.p-4)')).toEqual([]); // no `of`: all of it is An+B
+    expect(selectedClasses(':nth-child(n of :not(.p-4))')).toEqual([]);
+    expect(selectedClasses(':NTH-CHILD(odd OF .a, .b)')).toEqual(['a', 'b']);
+    expect(selectedClasses(':nth-last-child(2 \\6f f .c)')).toEqual(['c']); // an escaped `of`
+    expect(selectedClasses(':is(:nth-child(n of .d)) :not(:nth-child(n of .e))')).toEqual(['d']);
+    expect(selectedClasses(':nth-child(2nof .f)')).toEqual([]); // `2nof` is one token, a dimension: no `of`
+    expect(selectedClasses(':nth-of-type(n of .g)')).toEqual([]); // :nth-of-type() takes no selector list
+  });
+
+  // PR #15 Codex review (P2): the default-theme build dropped every @source inline(…), so a default-scale class
+  // safelisted there was never reported. It is, on that at-rule, as an inline class's raw value is.
+  it('reports a default-scale class an @source inline(…) safelists, on that at-rule, and leaves a token utility alone', async () => {
+    const root = copyOf((r) =>
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@source inline("p-px");\n', '@source inline("p-px");\n@source inline("p-4");\n@source inline("p-inline-md");\n')),
+    );
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css');
+    expect(found.filter((f) => f.rule === OFF_SCALE).map((f) => [f.line, f.snippet, f.symbol, f.message])).toEqual([
+      [5, 'p-4', '@source inline', '"p-4" is Tailwind\'s default scale, not a design token; use p-stack-lg, p-inline-md, p-stack-sm (at column 1)'],
+    ]);
+    expect(found.filter((f) => f.line === 6)).toEqual([]);
+  });
+
+  // PR #15 Codex review (P3): a negative utility's value was ranked against the tokens' positive values
+  it('ranks a negative utility by its size, keeping the sign: -m-4 (-16px) suggests -m-stack-lg first', async () => {
+    const root = copyOf((r) => write(r, 'src/components/Negative.tsx', '// test input\nexport const N = () => <p className="-m-4" />;\n'));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Negative.tsx' && f.rule === OFF_SCALE);
+    expect(found.map((f) => /; use (.*) \(at column \d+\)$/.exec(f.message)?.[1])).toEqual(['-m-stack-lg, -m-inline-md, -m-stack-sm']);
+  });
+
+  it('says so when no token utility of the registry fits the class', async () => {
+    const root = copyOf((r) => write(r, 'src/components/Blur.tsx', '// test input\nexport const B = () => <p className="text-sm" />;\n'));
+    const [f] = findingsOf(await tailwind(root)).filter((x) => x.file === 'src/components/Blur.tsx');
+    expect(f).toMatchObject({ rule: OFF_SCALE, snippet: 'text-sm' });
+    expect(f!.message).toBe('"text-sm" is Tailwind\'s default scale, not a design token; no token utility of the registry fits text-*: add a font-size token, or use an arbitrary value with a registry variable (at column 38)');
   });
 });
 

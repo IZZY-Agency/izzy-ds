@@ -2,61 +2,205 @@
   "$description": "Test input for izzy-ds tests. Not a real brand.",
   "space": {
     "$type": "dimension",
-    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
-    "2": { "$value": { "value": 8, "unit": "px" } },
-    "3": { "$value": { "value": 12, "unit": "px" } },
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "2": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "3": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    },
     "inline": {
-      "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
-      "md": { "$value": "{space.3}" }
+      "$extensions": {
+        "agency.izzy.ds": {
+          "tier": "semantic"
+        }
+      },
+      "md": {
+        "$value": "{space.3}"
+      }
+    },
+    "stack": {
+      "$extensions": {
+        "agency.izzy.ds": {
+          "tier": "semantic"
+        }
+      },
+      "sm": {
+        "$value": "{space.2}"
+      },
+      "lg": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        }
+      }
     }
   },
   "radius": {
     "$type": "dimension",
-    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
-    "1": { "$value": { "value": 4, "unit": "px" } },
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
+    "1": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
     "control": {
       "$value": "{radius.1}",
-      "$extensions": { "agency.izzy.ds": { "tier": "semantic" } }
+      "$extensions": {
+        "agency.izzy.ds": {
+          "tier": "semantic"
+        }
+      }
     }
   },
   "font": {
-    "$extensions": { "agency.izzy.ds": { "tier": "primitive" } },
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "primitive"
+      }
+    },
     "size": {
       "$type": "dimension",
-      "3": { "$value": { "value": 16, "unit": "px" } }
+      "3": {
+        "$value": {
+          "value": 16,
+          "unit": "px"
+        }
+      }
     },
     "weight": {
       "$type": "fontWeight",
-      "regular": { "$value": 400 }
+      "regular": {
+        "$value": 400
+      }
     },
     "line-height": {
       "$type": "number",
-      "body": { "$value": 1.5 }
+      "body": {
+        "$value": 1.5
+      }
     }
   },
   "motion": {
-    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
     "duration": {
       "$type": "duration",
-      "fast": { "$value": { "value": 150, "unit": "ms" } }
+      "fast": {
+        "$value": {
+          "value": 150,
+          "unit": "ms"
+        }
+      }
     }
   },
   "breakpoint": {
     "$type": "dimension",
-    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
-    "md": { "$value": { "value": 768, "unit": "px" } }
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 768,
+        "unit": "px"
+      }
+    }
   },
   "shadow": {
     "$type": "shadow",
-    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
     "raised": {
       "$value": {
         "color": "{palette.neutral.950}",
-        "offsetX": { "value": 0, "unit": "px" },
-        "offsetY": { "value": 2, "unit": "px" },
-        "blur": { "value": 4, "unit": "px" },
-        "spread": { "value": 0, "unit": "px" }
+        "offsetX": {
+          "value": 0,
+          "unit": "px"
+        },
+        "offsetY": {
+          "value": 2,
+          "unit": "px"
+        },
+        "blur": {
+          "value": 4,
+          "unit": "px"
+        },
+        "spread": {
+          "value": 0,
+          "unit": "px"
+        }
       }
+    }
+  },
+  "font-weight": {
+    "$type": "fontWeight",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "medium": {
+      "$value": 500
+    },
+    "bold": {
+      "$value": 700
+    }
+  },
+  "letter-spacing": {
+    "$type": "dimension",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "label": {
+      "$value": {
+        "value": 0.8,
+        "unit": "px"
+      }
+    },
+    "caps": {
+      "$value": {
+        "value": 1.6,
+        "unit": "px"
+      }
+    }
+  },
+  "line-height": {
+    "$type": "number",
+    "$extensions": {
+      "agency.izzy.ds": {
+        "tier": "semantic"
+      }
+    },
+    "body": {
+      "$value": 1.5
+    },
+    "heading": {
+      "$value": 1.2
     }
   }
 }

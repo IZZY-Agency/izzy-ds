@@ -46,10 +46,17 @@ export interface Config {
   levelChanges: LevelChange[];
 }
 
+/** The field of a ConfigError about the config file as a whole (it isn't there): no field of it is at fault. */
+export const FILE_FIELD = '(file)';
+
+/**
+ * A config the kit can't use: `<field>: <message>`, the field a dotted path into the config (`platforms.web.gaps`), or
+ * `(root)` for its top-level value. A file-level error (FILE_FIELD) is its message alone: its message names the file.
+ */
 export class ConfigError extends Error {
   readonly field: string;
   constructor(field: string, message: string) {
-    super(`${field}: ${message}`);
+    super(field === FILE_FIELD ? message : `${field}: ${message}`);
     this.name = 'ConfigError';
     this.field = field;
   }
@@ -278,7 +285,7 @@ export async function loadConfig(root: string): Promise<Config> {
     text = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new ConfigError('(file)', `${CONFIG_PATH} not found; izzy-ds init isn't built yet: ${SET_UP_BY_HAND}`);
+      throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; izzy-ds init isn't built yet: ${SET_UP_BY_HAND}`);
     }
     throw err;
   }

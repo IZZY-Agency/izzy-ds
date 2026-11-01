@@ -339,7 +339,7 @@ describe('loadConfig', () => {
   it('points a missing file at the setup guide while izzy-ds init is not built', async () => {
     const err = await loadConfig(root).catch((e: unknown) => e);
     expect((err as ConfigError).message).toBe(
-      "(file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
+      ".izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
     );
   });
 });

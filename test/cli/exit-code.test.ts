@@ -1,7 +1,12 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'tsdown';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
 
 // Resolved from this file, not the cwd, so the test passes wherever vitest is started. An absolute config path
 // also makes tsdown resolve the config's entry and outDir against the repo root.
@@ -10,6 +15,7 @@ const CLI = fileURLToPath(new URL('../../dist/cli/index.js', import.meta.url));
 
 const run = (...args: string[]) =>
   spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+const runIn = (cwd: string, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8' });
 
 describe('cli exit codes', () => {
   beforeAll(async () => {
@@ -41,5 +47,46 @@ describe('cli exit codes', () => {
     expect(v.status).toBe(0);
     expect(v.stdout).toBe('0.0.0\n');
     expect(run('--help').status).toBe(0);
+  });
+
+  // W1 guide final check: every command found its config only in the current folder. The project is the
+  // test/fixtures/tokens/basic test input, made a git work tree.
+  describe('the project root', () => {
+    it('is found from a folder below it (app/src), and --root overrides the walk', async () => {
+      const root = realpathSync(await copyFixture('basic'));
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: root });
+        const sub = path.join(root, 'app', 'src');
+        mkdirSync(sub, { recursive: true });
+        const fromSub = runIn(sub, 'build');
+        expect([fromSub.status, fromSub.stderr]).toEqual([0, '']);
+        expect(fromSub.stdout).toMatch(/^izzy-ds build: wrote \d+ files\n$/);
+        expect(existsSync(path.join(root, 'dist/registry.json'))).toBe(true);
+        expect(existsSync(path.join(sub, 'dist'))).toBe(false);
+        const elsewhere = realpathSync(tmpdir());
+        const overridden = runIn(elsewhere, '--root', root, 'build');
+        expect([overridden.status, overridden.stderr]).toEqual([0, '']);
+        const after = runIn(elsewhere, 'build', '--root', root);
+        expect([after.status, after.stderr]).toEqual([0, '']);
+        const check = runIn(sub, 'check', '--stage', 'freshness');
+        expect([check.status, check.stderr]).toEqual([0, '']);
+        expect(check.stdout).toMatch(/→ exit 0\n$/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    // PR #15: with no config on the walk, build and check printed the file-level error's field, `(file): `, before it
+    it('names the folders it searched, with no field before the message, when there is no config', () => {
+      const repo = realpathSync(tempDir('izzy-ds-no-config-'));
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      const sub = path.join(repo, 'app', 'src');
+      mkdirSync(sub, { recursive: true });
+      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)`;
+      const build = runIn(sub, 'build');
+      expect([build.status, build.stdout, build.stderr]).toEqual([2, '', `izzy-ds build: ${message}\n`]);
+      const check = runIn(sub, 'check', '--stage', 'freshness');
+      expect([check.status, check.stdout, check.stderr]).toEqual([2, '', `${message}\n`]);
+    });
   });
 });

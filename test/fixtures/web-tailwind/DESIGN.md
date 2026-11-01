@@ -18,6 +18,8 @@ rounded:
   "control": "4px"
 spacing:
   "inline-md": "12px"
+  "stack-lg": "16px"
+  "stack-sm": "8px"
 components:
   "button-primary":
     "backgroundColor": "{colors.action-primary}"

@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, committedBytes, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, committedBytes, committedPath, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -137,12 +137,14 @@ describe('changedSince', () => {
 });
 
 describe('git trouble and scope', () => {
-  it("with PATH stubbed to '' (vi.stubEnv), changedInWorkingTree throws GitError 'git is not installed or not on PATH'", async () => {
+  it("with PATH stubbed to '' (vi.stubEnv), changedInWorkingTree throws GitError 'git is not installed or not on PATH …'", async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     vi.stubEnv('PATH', '');
     const err = await thrown(changedInWorkingTree(root));
     expect(err).toBeInstanceOf(GitError);
-    expect((err as Error).message).toBe('git is not installed or not on PATH');
+    expect((err as Error).message).toBe(
+      'git is not installed or not on PATH outside node_modules folders: izzy-ds never runs a git from one (npm and npx put node_modules/.bin first on PATH), nor from an empty or relative PATH entry; install git, or put its folder on PATH',
+    );
   });
 
   it('with root one directory below the git top level, changedInWorkingTree and changedSince return root-relative paths and omit changes outside root', async () => {
@@ -180,9 +182,65 @@ const index = (root: string, entry: string, file = 'a.txt') => {
   git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},${entry}`);
 };
 
+// The kit spawns git by the absolute path findGit resolves (PR #15), never a bare `git`
+const kitGit = (cmd: unknown) => typeof cmd === 'string' && path.isAbsolute(cmd) && path.basename(cmd) === (process.platform === 'win32' ? 'git.exe' : 'git');
+
 describe('trackedNodeModulesSync', () => {
   const listed = (root: string) => trackedNodeModulesSync(root)?.entries.map((e) => e.path);
-  const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[]).includes('ls-files'));
+  const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => kitGit(cmd) && (args as string[]).includes('ls-files'));
+
+  // PR #15, Plan 3 round 5 row 1: what a work tree no gitlink names, around the root, tracks under <a>/node_modules
+  // for each folder a at or above the root inside it, and nothing beside them. Test inputs throughout.
+  it('lists an enclosing work tree only under node_modules folders at or above the root, with its own top and way out', async () => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    for (const rel of ['node_modules/a/i.js', 'packages/node_modules/b/i.js', 'other/node_modules/c/i.js', 'packages/app2/node_modules/d/i.js']) {
+      await writeRepoFile(outer, rel, 'test input\n');
+      git(outer, 'add', '-f', rel);
+    }
+    await writeRepoFile(outer, 'packages/app/README.md', '# test input\n');
+    const root = path.join(realpathSync(outer), 'packages', 'app');
+    initRepo(root); // its own repository, untracked in the outer one
+    const got = trackedNodeModulesSync(root)!;
+    expect(got.top).toBe(root);
+    expect(got.entries).toEqual([
+      { path: '../../node_modules/a/i.js', unlisted: false, enclosing: { top: realpathSync(outer), path: 'node_modules/a/i.js' } },
+      { path: '../node_modules/b/i.js', unlisted: false, enclosing: { top: realpathSync(outer), path: 'packages/node_modules/b/i.js' } },
+    ]);
+    expect(committedPath(got.entries[1]!)).toBe(path.join(realpathSync(outer), 'packages/node_modules/b'));
+    expect(untrackCommand(got.top, got.entries[1]!)).toBe(`git -C ${realpathSync(outer)} rm -r --cached packages/node_modules/b`);
+  });
+
+  // PR #15 fourth Codex review (P2): the ancestor check compared the index's spelling of an enclosing tree's path with
+  // the root's real path before folding, so a folder the index spells in another case or normalisation than the disk
+  // (APFS opens both) dropped out. Test inputs: the folder on disk and the index's spelling of it.
+  it.each([
+    ['another case', 'APP', 'app'],
+    ['NFD on disk, NFC in the index', 'cafe\u0301', 'caf\u00e9'],
+  ])('lists an enclosing entry above a root whose folder the index spells in %s', async (_, onDisk, inIndex) => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(outer, `${onDisk}/node_modules/evil/index.mjs`, 'test input\n');
+    if (!existsSync(path.join(outer, inIndex))) return; // only a file system that folds the two opens both
+    const blob = git(outer, 'hash-object', '-w', `${onDisk}/node_modules/evil/index.mjs`).trim();
+    git(outer, 'update-index', '--add', '--cacheinfo', `100644,${blob},${inIndex}/node_modules/evil/index.mjs`);
+    await writeRepoFile(outer, `${onDisk}/inner/README.md`, '# test input\n');
+    const root = path.join(realpathSync(outer), onDisk, 'inner');
+    initRepo(root); // its own repository, untracked in the outer one
+    expect(trackedNodeModulesSync(root)?.entries.map((e) => e.enclosing?.path)).toEqual([`${inIndex}/node_modules/evil/index.mjs`]);
+  });
+
+  // PR #15 third Codex review (P1, row 5): the enclosing trees are found by plain discovery, whatever repository the
+  // user's GIT_DIR and GIT_WORK_TREE select for the root's own listing.
+  it('finds an enclosing work tree whatever GIT_DIR and GIT_WORK_TREE select', async () => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(outer, 'node_modules/a/i.js', 'test input\n');
+    git(outer, 'add', '-f', 'node_modules/a/i.js');
+    await writeRepoFile(outer, 'app/README.md', '# test input\n');
+    const root = path.join(realpathSync(outer), 'app');
+    initRepo(root); // its own repository, untracked in the outer one
+    vi.stubEnv('GIT_DIR', path.join(root, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', root);
+    expect(trackedNodeModulesSync(root)?.entries.map((e) => e.path)).toEqual(['../node_modules/a/i.js']);
+  });
 
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
@@ -243,7 +301,8 @@ describe('trackedNodeModulesSync', () => {
     const top = await gitRepo({ 'a.txt': 'a\n' });
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'app');
     index(top, 'node_modules/above/index.mjs');
-    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), entries: [{ path: 'node_modules/above/index.mjs', unlisted: false }] });
+    const above = [{ path: 'node_modules/above/index.mjs', unlisted: false }];
+    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), entries: above, guard: { top: realpathSync(top), entries: above } });
   });
 
   it("lists an embedded repository through its own .git, under its folder; a gitlink it can't list covers its folder", async () => {
@@ -370,7 +429,7 @@ describe('every kit git call', () => {
     trackedNodeModulesSync(root); // with a submodule: the recursive listing too
     await committedBytes(root, 'DESIGN.md');
     await workTreeDesignMdFiles(root);
-    const calls = [...vi.mocked(execFile).mock.calls, ...vi.mocked(execFileSync).mock.calls].filter(([cmd]) => cmd === 'git');
+    const calls = [...vi.mocked(execFile).mock.calls, ...vi.mocked(execFileSync).mock.calls].filter(([cmd]) => kitGit(cmd));
     const argv = calls.map(([, args]) => args as string[]);
     expect(argv.some((a) => a.includes('--recurse-submodules'))).toBe(true);
     expect(argv.some((a) => a.includes('cat-file'))).toBe(true); // the HEAD blob, read with cat-file

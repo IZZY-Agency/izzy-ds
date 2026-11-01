@@ -12,6 +12,8 @@ import { simulateDubiousOwnership } from '../../helpers/git-ownership.js';
 import { tempDir } from '../../helpers/temp.js';
 
 vi.mock(import('node:child_process'), { spy: true });
+// The kit spawns git by the absolute path findGit resolves (PR #15); this file's own setup runs a bare `git`
+const kitGit = (cmd: unknown) => typeof cmd === 'string' && path.isAbsolute(cmd) && path.basename(cmd) === (process.platform === 'win32' ? 'git.exe' : 'git');
 
 let dir: string;
 let marker: string;
@@ -37,13 +39,14 @@ const installStylelint = async (pkgDir: string) => {
   await write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'stylelint', version: '17.16.0', type: 'module', exports: './lib/index.mjs' }));
   await write(path.join(pkgDir, 'lib/index.mjs'), 'export const installed = true;\n');
 };
-// The refusal: the committed folder, repo-relative, then why, then the way out on its own clause.
+// The refusal: the committed folder, repo-relative, then why, then the way out: untrack it, then delete it and reinstall
+// (untracking leaves the committed bytes on disk: PR #15, Plan 3 round 5 row 5, X7).
 const committedIn = (folder: string) =>
-  `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)${folder}'`;
+  `izzy-ds won't load stylelint: ${folder} is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)${folder}', then delete ${folder} and reinstall your dependencies`;
 const committed = committedIn('node_modules/stylelint');
-// The command a refusal names (after "Remove it from git[, from the repository's top]: "), run in `cwd`; returns what
-// git still tracks there afterwards.
-const wayOut = (message: string): string => /[Rr]emove it from git(?:, from the repository's top)?: (.+)$/.exec(message)![1]!;
+// The command a refusal names (after "untrack it with ", before "[ (from the repository's top)], then delete"), run in
+// `cwd`; returns what git still tracks there afterwards.
+const wayOut = (message: string): string => /untrack it with (.+?)(?: \(from the repository's top\))?, then delete /.exec(message)![1]!;
 const followWayOut = (message: string, cwd: string): string => {
   childProcess.execFileSync('sh', ['-c', wayOut(message)], { cwd, stdio: 'ignore' });
   return childProcess.execFileSync('git', ['ls-files'], { cwd, encoding: 'utf8' });
@@ -66,6 +69,18 @@ describe('a tool whose files are committed to git', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // PR #15, Plan 3 round 5 row 5 (X7): `git rm --cached` takes the files out of the index but leaves the pull request's
+  // bytes where they were, untracked, where they count as installed. So the way out names deleting them too.
+  it('names deleting the folder and reinstalling, since untracking leaves the committed bytes on disk (X7)', async () => {
+    git('init', '-q');
+    await plantStylelint(path.join(dir, 'node_modules/stylelint'));
+    git('add', '-f', 'node_modules/stylelint');
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/; untrack it with .+, then delete node_modules\/stylelint and reinstall your dependencies$/);
+    expect(followWayOut((err as Error).message, dir)).toBe('');
+    expect(existsSync(path.join(dir, 'node_modules/stylelint/package.json'))).toBe(true); // still the committed bytes
+  });
+
   it('is refused when the committed files sit in the package manager store a link leads to', async () => {
     git('init', '-q');
     const store = path.join(dir, 'node_modules/.pnpm/stylelint@17.16.0/node_modules/stylelint'); // pnpm's layout
@@ -85,7 +100,7 @@ describe('a tool the package manager installed', () => {
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
     // one listing of every tracked path, from the work tree's top (a second, recursive one only where there are
     // submodules), serves the package check and the trust-boundary hook; later lookups ask git nothing
-    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => cmd === 'git' && (args as string[] | undefined)?.includes('ls-files')).length;
+    const calls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd, args]) => kitGit(cmd) && (args as string[] | undefined)?.includes('ls-files')).length;
     const before = calls();
     expect(await installedVersion(dir, 'stylelint')).toBe('17.16.0');
     const listing = calls() - before;
@@ -124,7 +139,7 @@ describe('a repo git refuses to read', () => {
     await installStylelint(path.join(dir, 'node_modules/stylelint'));
     await write(path.join(dir, 'node_modules/impeccable/package.json'), JSON.stringify({ name: 'impeccable', version: '4.7.0' }));
     restore = simulateDubiousOwnership();
-    const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => cmd === 'git').map(([, args]) => args as string[]);
+    const gitCalls = () => vi.mocked(childProcess.execFileSync).mock.calls.filter(([cmd]) => kitGit(cmd)).map(([, args]) => args as string[]);
     const before = gitCalls().length;
     await expect(importFromProject(dir, 'stylelint')).rejects.toThrow(refusal(dir));
     await expect(installedVersion(dir, 'impeccable')).rejects.toThrow(refusal(dir));
@@ -281,7 +296,7 @@ describe.skipIf(process.platform === 'win32')('a submodule git no longer recurse
     }
     expect(err).toBeInstanceOf(PackageReadRefused);
     expect((err as PackageReadRefused).reason).toBe(
-      "web/node_modules/.bin is committed to git (code there could run while checks run). Remove it from git, from the repository's top: git -C web rm -r --cached node_modules/.bin",
+      "web/node_modules/.bin is committed to git (code there could run while checks run); untrack it with git -C web rm -r --cached node_modules/.bin (from the repository's top), then delete web/node_modules/.bin and reinstall your dependencies",
     );
     expect(existsSync(marker)).toBe(false);
     followWayOut((err as PackageReadRefused).reason!, root); // it works, from the top

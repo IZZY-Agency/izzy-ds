@@ -182,3 +182,84 @@ export function leadingFunction(value: string): string | null {
   const end = cssIdentEnd(text, 0);
   return end > 0 && text[end] === '(' ? cssIdentName(text.slice(0, end)).toLowerCase() : null;
 }
+
+// The functional pseudo-classes whose argument is a selector list the element itself matches (`:is()`, `:where()` and
+// their old names): a class there selects the element. `:not()`, `:has()` and every other one don't.
+const MATCHING = new Set(['is', 'where', 'matches', '-webkit-any', '-moz-any']);
+// The ones whose argument is An+B, then optionally `of` and a selector list the element itself matches (PR #15 fifth
+// Codex review): that list counts as :is()'s does; the An+B part never does.
+const NTH_OF = new Set(['nth-child', 'nth-last-child']);
+
+/**
+ * Every scanner in this file advances on each step or stops (audited in PR #15's third Codex review, where a backslash
+ * before a newline stalled this one; css-ident.test.ts fuzzes them all under a time cap).
+ *
+ * The classes a selector list selects with (PR #15 second Codex review): each `.ident` token in a compound selector,
+ * read as the tokenizer reads it (escapes decoded with cssIdentName), in every complex selector of the list and inside
+ * `:is()` and `:where()`, and in the selector list after `of` in `:nth-child()` and `:nth-last-child()` (the `of`
+ * keyword read as an identifier: any case, escapes decoded). Never one inside `:not()`, `:has()` or another functional
+ * pseudo-class, in An+B, an attribute selector, a string or a comment: those only refer to a class.
+ */
+export function selectedClasses(selector: string): string[] {
+  const out: string[] = [];
+  // for each open parenthesis, whether a class in it selects the element, and, in An+B awaiting `of`, what it will
+  const frames: { counting: boolean; of: boolean | null }[] = [{ counting: true, of: null }];
+  const top = () => frames.at(-1)!;
+  let i = 0;
+  while (i < selector.length) {
+    const c = selector[i]!;
+    // in An+B, an identifier that starts a token (`n`, `odd`, `of`, `\6f f`); one `of` turns the selector list on
+    if (top().of !== null && startsIdent(selector, i) && !isNameChar(selector[i - 1] ?? ' ')) {
+      const end = Math.max(cssIdentEnd(selector, i), i + 1);
+      if (cssIdentName(selector.slice(i, end)).toLowerCase() === 'of') frames[frames.length - 1] = { counting: top().of!, of: null };
+      i = end;
+    } else if (c === '"' || c === "'") i = stringEnd(selector, i);
+    else if (c === '/' && selector[i + 1] === '*') {
+      const end = selector.indexOf('*/', i + 2);
+      i = end === -1 ? selector.length : end + 2;
+    } else if (c === '[') i = attributeEnd(selector, i);
+    // an escape outside a name: one token; a backslash before a newline is no escape (CSS Syntax 3), a delimiter, and
+    // cssIdentEnd stops at it, so the scan steps over it (PR #15 third Codex review: it stood still there)
+    else if (c === '\\') i = Math.max(cssIdentEnd(selector, i), i + 1);
+    else if (c === '.') {
+      const end = cssIdentEnd(selector, i + 1);
+      const raw = selector.slice(i + 1, end);
+      if (raw !== '' && !/^-?\d/.test(raw) && raw !== '-' && top().counting) out.push(cssIdentName(raw));
+      i = Math.max(end, i + 1);
+    } else if (c === ':') {
+      const from = selector[i + 1] === ':' ? i + 2 : i + 1;
+      const end = cssIdentEnd(selector, from);
+      if (selector[end] === '(') {
+        const name = cssIdentName(selector.slice(from, end)).toLowerCase();
+        frames.push(NTH_OF.has(name) ? { counting: false, of: top().counting } : { counting: top().counting && MATCHING.has(name), of: null });
+        i = end + 1;
+      } else i = Math.max(end, from);
+    } else if (c === '(') {
+      frames.push({ counting: false, of: null });
+      i++;
+    } else if (c === ')') {
+      if (frames.length > 1) frames.pop();
+      i++;
+    } else i++;
+  }
+  return out;
+}
+
+// Whether an identifier starts at `at`: a name-start code point (a letter, `_`, anything past ASCII), `-` then one or
+// an escape, or an escape (a backslash not before a newline).
+function startsIdent(text: string, at: number): boolean {
+  const nameStart = (ch: string | undefined) => ch !== undefined && (/[A-Za-z_]/.test(ch) || ch.charCodeAt(0) >= 0x80);
+  const escape = (k: number) => text[k] === '\\' && k + 1 < text.length && !NEWLINE.has(text[k + 1]!);
+  if (nameStart(text[at]) || escape(at)) return true;
+  return text[at] === '-' && (nameStart(text[at + 1]) || text[at + 1] === '-' || escape(at + 1));
+}
+
+// Where the attribute selector opening at `from` ends: after its `]`, its strings and escapes skipped.
+function attributeEnd(text: string, from: number): number {
+  let i = from + 1;
+  while (i < text.length && text[i] !== ']') {
+    if (text[i] === '"' || text[i] === "'") i = stringEnd(text, i);
+    else i += text[i] === '\\' ? 2 : 1;
+  }
+  return Math.min(i + 1, text.length);
+}

@@ -943,7 +943,7 @@ export function findOrphans(root: string, produced: readonly GeneratedFile[]): P
 export function runBuild(root: string, config: Config, gens?: readonly Generator[]): Promise<{ written: string[]; removed: string[] }>;
 // cli/commands/build.ts
 export function buildCommand(o: { root: string; out: (s: string) => void; err: (s: string) => void; generators?: readonly Generator[] }): Promise<0 | 2>;
-export function register(program: Command): void;   // `izzy-ds build [--root <dir>]`
+export function register(program: Command): void;   // `izzy-ds [--root <dir>] build`: the root is Plan 2's projectRoot (src/cli/project-root.ts), found from the current folder unless the global --root names it
 ```
 
 `createTokensGenerator(...).generate(root, config)` steps, in order:

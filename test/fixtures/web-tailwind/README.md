@@ -12,13 +12,19 @@ classes are compiled with the real `tailwindcss` 4.3.3 and judged. Nothing here 
   hold a raw `padding: 13px` each (reported there by the source pass, not at their uses), and its `@source inline("p-px")`
   generates `p-px` by itself.
 - `platforms.web.options.classHelpers` is `["sx"]`: `Helpers.tsx`'s `sx(…)` is read like `clsx`.
+- `tokens/foundation/scale.tokens.json` adds, to the basic set, the test tokens `space.stack.{sm,lg}` (8px, 16px),
+  `font-weight.{medium,bold}` (500, 700), `letter-spacing.{label,caps}` (0.8px, 1.6px) and `line-height.{body,heading}`
+  (1.5, 1.2), so the off-scale suggestions have token utilities to name (`p-stack-lg`, `font-bold`, `tracking-label`,
+  `leading-body`, …).
+- `Scale.tsx` holds Tailwind default-scale classes, which the theme reset turns into nothing (`web/tailwind-off-scale`),
+  beside plain class names (`card`, the CSS-module key `btn`), a token utility and an arbitrary value.
 
 The classes are chosen so that every expectation holds with and without the W1 fixes stream's wider theme reset
 (H1(a)): none of them is a theme-driven utility that the reset turns into nothing.
 
 ## Expected Tailwind findings
 
-One row per `web/tailwind-utility-value` finding: file, line, class. Written with the fixture, before the
+One row per class with a `web/tailwind-utility-value` finding: file, line, class. Written with the fixture, before the
 implementation.
 
 | File | Line | Class |
@@ -62,6 +68,22 @@ class once. No other class gives one: the registry utilities (`p-inline-md`, `bg
 `web/tailwind-arbitrary-value`), `card` and `my-pad` (written in `globals.css`), and `cn`, `on`, and the other words
 that aren't classes.
 
+## Expected off-scale findings
+
+One row per `web/tailwind-off-scale` finding: file, line, class, and the token utilities it suggests, nearest value
+first (code-point order where the values can't be compared). Written with the test, before the implementation.
+
+| File | Line | Class | Suggestions |
+|---|---|---|---|
+| `src/components/Scale.tsx` | 7 | `p-4` | `p-stack-lg, p-inline-md, p-stack-sm` |
+| `src/components/Scale.tsx` | 7 | `font-semibold` | `font-bold, font-medium` |
+| `src/components/Scale.tsx` | 7 | `tracking-tight` | `tracking-label, tracking-caps` |
+| `src/components/Scale.tsx` | 7 | `leading-10` | `leading-body, leading-heading` |
+| `src/components/Scale.tsx` | 7 | `md:p-4` | `md:p-stack-lg, md:p-inline-md, md:p-stack-sm` |
+
+`card`, `btn`, `p-inline-md` and `p-[13px]` on line 8 give no off-scale finding (`p-[13px]` keeps its one
+`web/tailwind-arbitrary-value`).
+
 ## Expected Tailwind units
 
 | Unit | Outcome |
@@ -70,6 +92,7 @@ that aren't classes.
 | `web:source:tailwind:src/components/Card.tsx` | fail |
 | `web:source:tailwind:src/components/Helpers.tsx` | fail |
 | `web:source:tailwind:src/components/Panel.vue` | fail |
+| `web:source:tailwind:src/components/Scale.tsx` | fail |
 | `web:source:tailwind:src/components/Tokens.tsx` | pass |
 | `web:source:tailwind:src/page.html` | fail |
 | `web:source:tailwind:src/styles/button.module.css` | fail |

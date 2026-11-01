@@ -70,7 +70,7 @@ function check(url: string, parentURL: string | undefined): void {
   const file = realOf(fileURLToPath(url));
   const parent = parentURL?.startsWith('file:') ? realOf(fileURLToPath(parentURL)) : null;
   // a file in a guarded repo was loaded for a tool; anything else that imports (izzy-ds itself) starts a tool's load
-  const fromProject = parent !== null && !isKitCode(parent) && active.some((g) => within(g.boundary.top, parent));
+  const fromProject = parent !== null && !isKitCode(parent) && active.some((g) => within(g.boundary.guardTop, parent));
   const tool = fromProject ? (toolOf.get(parent) ?? packageOf(parent) ?? 'a project file') : (packageOf(file) ?? path.basename(path.dirname(file)));
   for (const g of active) {
     const refused = boundaryRefusal(g.boundary, file);

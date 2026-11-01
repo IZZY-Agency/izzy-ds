@@ -6,7 +6,10 @@ import { register as registerNotBuilt } from './commands/not-built.js';
 
 export function buildProgram(): Command {
   const program = new Command('izzy-ds');
-  program.version(pkg.version).exitOverride();
+  program
+    .version(pkg.version)
+    .option('--root <dir>', 'the project root (default: the nearest folder at or above this one with .izzy-ds/config.json, within the git work tree)')
+    .exitOverride();
   registerBuild(program);
   registerCheck(program);
   registerNotBuilt(program);

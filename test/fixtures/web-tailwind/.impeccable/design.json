@@ -33,12 +33,38 @@
       "radius.control": "rounded.control",
       "shadow.raised": "extensions.shadows.raised",
       "space.inline.md": "spacing.inline-md",
+      "space.stack.lg": "spacing.stack-lg",
+      "space.stack.sm": "spacing.stack-sm",
       "typography.body": "typography.body"
     },
     "notProjected": [
       {
         "name": "button.primary.focus-ring",
         "reason": "component-property-not-projected"
+      },
+      {
+        "name": "font-weight.bold",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "font-weight.medium",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "letter-spacing.caps",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "letter-spacing.label",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "line-height.body",
+        "reason": "type-not-projected"
+      },
+      {
+        "name": "line-height.heading",
+        "reason": "type-not-projected"
       }
     ],
     "permutations": [
