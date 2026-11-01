@@ -1931,7 +1931,7 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 ---
 name: izzy-ds
 description: Set up and run izzy-ds, the kit that makes a team's own design system enforceable for AI agents on web, SwiftUI and Jetpack Compose. Use when installing izzy-ds in a new or existing project, adding or changing a component or token, syncing a design-system home repository, migrating raw values to tokens, or when an izzy-ds command, plan or hook message appears.
-license: MIT, except unslop.md (CC BY 4.0); see CREDITS.md
+license: MIT AND CC-BY-4.0 (unslop.md is CC BY 4.0; see CREDITS.md)
 ---
 ```
 
@@ -2028,7 +2028,7 @@ git commit -m "feat(skill): izzy-ds skill with init, adopt, component, token and
 - **`plugin.json`:**
   - `name` `izzy-ds`
   - `version` equal to `package.json`
-  - a `description`, `author` `{ "name": "IZZY Agency" }`, `license` `MIT` and `repository` `https://github.com/IZZY-Agency/izzy-ds`
+  - a `description`, `author` `{ "name": "IZZY Agency" }`, `license` `MIT AND CC-BY-4.0` (SPDX: `skills/izzy-ds/unslop.md` is CC BY 4.0) and `repository` `https://github.com/IZZY-Agency/izzy-ds`
   - `"dependencies": [{ "name": "impeccable", "marketplace": "impeccable" }]`. impeccable's marketplace and plugin are both named `impeccable`, with source `./plugin`, per `pbakaus/impeccable` `.claude-plugin/marketplace.json`.
   - **No `version` on the dependency.** Constraints resolve against `<plugin>--v<version>` tags, and impeccable tags `skill-v*`. For a relative-path source, a version mismatch disables the dependent plugin, and impeccable's main branch already lists 4.7.1. The plugin therefore can't pin impeccable, so `doctor` reports a mismatch instead (spec §12).
   - **The version lives only in `plugin.json`.** An entry `version` as well raises a validate warning, which fails `--strict`.

@@ -2,7 +2,7 @@
   "name": "izzy-ds",
   "version": "0.0.0",
   "type": "module",
-  "license": "MIT",
+  "license": "MIT AND CC-BY-4.0",
   "bin": {
     "izzy-ds": "dist/cli/index.js"
   },

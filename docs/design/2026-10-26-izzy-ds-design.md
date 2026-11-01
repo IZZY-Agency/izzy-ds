@@ -709,7 +709,7 @@ Decided by IZZY: the repo stays private until IZZY has reviewed everything. Only
 ## 13. Licensing and credits
 
 - izzy-ds is MIT. It depends on, and never copies, Apache-2.0 projects (impeccable, Style Dictionary, Google's DESIGN.md tooling). Installing them as dependencies carries no Apache obligations; if any of their files or text is ever bundled, that part ships with the Apache-2.0 licence, a statement of changes, and their NOTICE text (Style Dictionary has one; impeccable's `NOTICE.md` credits ehmo's MIT `platform-design-skills` for its iOS/Android references).
-- `skills/izzy-ds/unslop.md` adapts unslop by Damir Sokolovsky. It ships under CC BY 4.0, not MIT, with the credit, the links and a statement of changes at its top. It's the only third-party text the kit includes.
+- `skills/izzy-ds/unslop.md` adapts unslop by Damir Sokolovsky. It ships under CC BY 4.0, not MIT, with the credit, the links and a statement of changes at its top. It's the only third-party text the kit includes. So the kit is MIT except that one file, and the package says so with the SPDX expression `MIT AND CC-BY-4.0`: in `package.json`, in the Claude Code plugin's `plugin.json` and in the skill's frontmatter.
 - Implementing the DESIGN.md format copies no files. Spec text, examples and schema files from that repo are never copied.
 - The W3C Community Final Specification Agreement asks implementers to credit the spec by name and version: "Design Tokens Format Module 2025.10" and "Design Tokens Resolver Module 2025.10".
 - Third-party names are used only to describe compatibility, never to suggest endorsement (Apache-2.0 §6 grants no trademark rights).
