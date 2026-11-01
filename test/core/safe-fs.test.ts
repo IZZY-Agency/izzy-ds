@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   UnsafePathError,
   isRepoPath,
+  mkdirSafe,
   readBytesSafe,
   readTextSafe,
   removeFileSafe,
@@ -394,6 +395,68 @@ describe('writeFileSafe', () => {
       await expectUnsafe(removeFileSafe(root, rel), rel);
     }
     expect(fs.readdirSync(tmp)).toEqual(['root']); // no `.izzy-tmp-*` file next to it
+  });
+});
+
+// Plan 3, Task 3, round 5 (the ruling on a kill between a folder's creation and its record): the apply makes each folder
+// level itself, and records the folder's device and inode before anything is written into it.
+describe('mkdirSafe', () => {
+  it('makes exactly one folder and returns its device and inode', async () => {
+    const made = await mkdirSafe(root, 'a');
+    const st = fs.lstatSync(path.join(root, 'a'), { bigint: true });
+    expect(st.isDirectory()).toBe(true);
+    expect(made).toEqual({ dev: st.dev, ino: st.ino });
+    const inner = await mkdirSafe(root, 'a/b');
+    expect(inner.ino).toBe(fs.lstatSync(path.join(root, 'a/b'), { bigint: true }).ino);
+  });
+
+  it('makes one level only: a missing parent rejects with the raw ENOENT error, and nothing is made', async () => {
+    const err = await mkdirSafe(root, 'x/y').catch((e: unknown) => e);
+    expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('never takes an entry already there: a folder or a file rejects with EEXIST', async () => {
+    fs.mkdirSync(path.join(root, 'd'));
+    fs.writeFileSync(path.join(root, 'f'), 'orig');
+    for (const rel of ['d', 'f']) expect(((await mkdirSafe(root, rel).catch((e: unknown) => e)) as NodeJS.ErrnoException).code, rel).toBe('EEXIST');
+    expect(read(root, 'f')).toBe('orig');
+  });
+
+  it('refuses the root itself and the paths writeFileSafe refuses', async () => {
+    for (const rel of ['.', '../out', 'a/../b', '/abs', 'a//b', 'a/']) await expectUnsafe(mkdirSafe(root, rel), rel);
+    expect(fs.readdirSync(tmp)).toEqual(['root']);
+  });
+
+  it.skipIf(noSymlinks)('refuses a link at the leaf, never following it', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(root, 'link'));
+    fs.symlinkSync(path.join(tmp, 'nowhere'), path.join(root, 'dangling'));
+    await expectUnsafe(mkdirSafe(root, 'link'), 'link');
+    await expectUnsafe(mkdirSafe(root, 'dangling'), 'dangling');
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(fs.existsSync(path.join(tmp, 'nowhere'))).toBe(false);
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent that leads out of the root, making nothing there', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(root, 'sub'));
+    await expectUnsafe(mkdirSafe(root, 'sub/new'), 'sub/new');
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.skipIf(noSymlinks)('refuses a parent swapped for an outside link while it makes the folder', async () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(path.join(root, 'sub'));
+    let swapped = false;
+    await withRace({ mkdir: () => { if (!swapped) { swapped = true; swapForSymlink(outside); } } }, async () => {
+      await expectUnsafe(mkdirSafe(root, 'sub/new'), 'sub/new');
+    });
+    expect(swapped).toBe(true);
+    expect(fs.readdirSync(outside)).toEqual([]);
   });
 });
 

@@ -14,6 +14,8 @@
 // another Unicode form (HFS+ keeps NFD) still counts as the folder that was checked. A read resolves `rel` inside the
 // root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
 // checks the descriptor is a regular file too.
+// `mkdirSafe` makes one folder level the same way: (1), (2), the leaf `lstat` (a symlink is refused), a non-recursive
+// `mkdir`, and the directory re-check (Plan 3 Task 3, round 5).
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -216,6 +218,26 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
     await fsp.unlink(tmp).catch(() => undefined);
     throw err;
   }
+}
+
+/**
+ * Makes the one folder `rel`, whose parent must already exist, and returns its device and inode (lstat, bigint): the
+ * identity a caller records before it writes anything into the folder (Plan 3, Task 3, round 5). It runs writeFileSafe's
+ * checks for one level:
+ * - the path and its parent resolve inside the root (`locate`);
+ * - a link at `rel` is refused, never followed;
+ * - an entry already there rejects with EEXIST, from mkdir itself (no `recursive`);
+ * - a missing parent rejects with the raw ENOENT error;
+ * - the parent is re-checked after the mkdir (`assertDirUnchanged`), so one swapped for a link meanwhile is refused.
+ */
+export async function mkdirSafe(root: string, rel: string): Promise<{ dev: bigint; ino: bigint }> {
+  const { dir, dest } = await locate(root, rel);
+  if ((await lstatOrNull(dest))?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to make a folder through it`);
+  await fsp.mkdir(dest);
+  await assertDirUnchanged(dir, rel);
+  const st = await fsp.lstat(dest, { bigint: true });
+  if (!st.isDirectory()) throw new UnsafePathError(rel, `${q(rel)} is no longer the folder just made`);
+  return { dev: st.dev, ino: st.ino };
 }
 
 export async function removeFileSafe(root: string, rel: string): Promise<void> {

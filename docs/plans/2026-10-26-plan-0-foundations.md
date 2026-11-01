@@ -1070,6 +1070,7 @@ export function readTextSafe(root: string, rel: string): Promise<string>;       
 export function readBytesSafe(root: string, rel: string): Promise<Uint8Array>;  // raw bytes; same resolve + O_RDONLY|O_NOFOLLOW open path as readTextSafe (one shared helper); use for anything hashed or non-text
 export function writeFileSafe(root: string, rel: string, data: string | Uint8Array): Promise<void>;
 export function removeFileSafe(root: string, rel: string): Promise<void>;          // same containment and symlink rules; missing file is not an error
+export function mkdirSafe(root: string, rel: string): Promise<{ dev: bigint; ino: bigint }>; // (added by Plan 3 Task 3, round 5) one folder level whose parent exists; writeFileSafe's containment and link rules, a link at `rel` refused, EEXIST/ENOENT raw, the parent re-checked after mkdir; its lstat identity
 export function toRepoPath(root: string, abs: string, pathImpl: path.PlatformPath = path): string;   // result always satisfies isRepoPath, else UnsafePathError
 export function isRepoPath(p: string): boolean;                                  // repo-relative POSIX: the only form stored in findings, baselines, journals, reports
 export function sha256(data: string | Uint8Array): string;                      // 'sha256:<64 hex>'
