@@ -270,7 +270,8 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     const added = resolvedAdditions(generated, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
     const outputs = new Set([...generated.files, ...generated.tokenDefinitions]);
-    const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]));
+    // only a custom property is ever a token definition, whatever a registry alias says (round 6 row 1)
+    const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]).filter((n) => n.startsWith('--')));
     return {
       ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames }))),
       added,

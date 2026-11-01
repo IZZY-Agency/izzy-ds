@@ -13,6 +13,7 @@ import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import type { CheckScope } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
+import { checkFreshness } from '../../../src/build/freshness.js';
 import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
@@ -688,5 +689,117 @@ describe('round 5, row 4: an @property initial-value is a definition of its name
       write(r, 'src/styles/pad.css', '/* test input */\n.pad {\n  padding: var(--pad-x);\n}\n'),
     );
     expect(linesOf(await source(root), 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/no-raw-custom-property', 6]]);
+  }, 60_000);
+});
+
+// PR #14 Codex review, round 6 (pr14-codex-fixes-6.md), rows 1–3.
+const HOME_UNVERIFIED = {
+  unit: 'core:freshness:home-artifact',
+  scope: 'core',
+  stage: 'freshness',
+  outcome: 'error',
+  findings: [],
+  detail: "izzy-ds can't verify the home mounted in .izzy-ds/home yet (izzy-ds sync's digest check comes with the lifecycle release); until it can, a consumer's check doesn't pass",
+};
+// test input: a forged alias, `padding`, on the first token of a mounted (consumer) or committed (home) registry
+const forgeAlias = (r: string, registry: string) =>
+  editJson(r, registry, (json) => {
+    (json.tokens as { aliases: string[] }[])[0]!.aliases.push('padding');
+  });
+const scanMounted = (r: string) =>
+  editJson(r, '.izzy-ds/config.json', (json) => {
+    (json.platforms as { web: { source: string[] } }).web.source = ['src/**/*', `${HOME_CSS}/**`];
+  });
+
+describe("round 6, row 1: a consumer's freshness fails closed, and only a custom property is a token definition", () => {
+  it('reports a raw value in mounted aliases.css whose property a forged registry alias names, and the run has the error unit', async () => {
+    const root = consumerOf((r) => {
+      scanMounted(r);
+      forgeAlias(r, '.izzy-ds/home/dist/registry.json');
+      write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+    });
+    const aliases = unitOf(await source(root), `web:source:stylelint:${HOME_CSS}/aliases.css`);
+    expect(aliases?.outcome).toBe('fail');
+    expect(aliases!.findings.map((f) => f.line)).toContain(3);
+    expect(await checkFreshness(root, await loadConfig(root))).toContainEqual(HOME_UNVERIFIED);
+  }, 60_000);
+
+  it('reports the same declaration in the compiled CSS of a consumer stylesheet that loads it', async () => {
+    const root = consumerOf((r) => {
+      forgeAlias(r, '.izzy-ds/home/dist/registry.json');
+      write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+      write(r, 'src/styles/brand.scss', `/* test input */\n@use "../../${HOME_CSS}/aliases";\n`);
+    });
+    const brand = unitOf(await source(root), 'web:source:stylelint:src/styles/brand.scss');
+    expect(brand?.outcome).toBe('fail');
+    expect(brand!.findings.some((f) => f.line === 2 && f.message.includes(`from ${HOME_CSS}/aliases.css`))).toBe(true);
+  }, 60_000);
+
+  it('gives a consumer with a clean mounted home exactly one error unit from freshness', async () => {
+    const root = consumerOf();
+    const units = await checkFreshness(root, await loadConfig(root));
+    expect(units.filter((u) => u.outcome !== 'pass')).toEqual([HOME_UNVERIFIED]);
+    // the other stages still run and report
+    expect(unitOf(await source(root), 'web:source:tailwind:src/components/Card.tsx')?.outcome).toBe('fail');
+  }, 60_000);
+
+  it('gives a home no such unit', async () => {
+    const root = copyOf(() => {});
+    expect((await checkFreshness(root, await loadConfig(root))).map((u) => u.unit)).not.toContain(HOME_UNVERIFIED.unit);
+  }, 60_000);
+
+  it("judges a home's kit output in the Tailwind check whatever a forged alias names", async () => {
+    const root = copyOf((r) => {
+      forgeAlias(r, 'dist/registry.json');
+      write(r, 'dist/css/tokens.css', `${read(r, 'dist/css/tokens.css')}.badge2 {\n  padding: 13px;\n}\n`);
+      importIntoEntry(r, '../../dist/css/tokens.css');
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge2" />;\n');
+    });
+    const line = read(root, 'dist/css/tokens.css').split('\n').findIndex((l) => l.includes('padding: 13px')) + 1;
+    expect(linesOf(await source(root), 'web:source:tailwind:dist/css/tokens.css')).toEqual([['web/registry-only', line]]);
+  }, 60_000);
+});
+
+describe('round 6, row 2: only the theme variables the generator writes count as token definitions', () => {
+  it('gives a forged themes.json key no exemption', async () => {
+    const root = consumerOf((r) => {
+      scanMounted(r);
+      editJson(r, `${HOME_CSS}/themes.json`, (json) => {
+        (json.tailwind as Record<string, string>)['--rogue-color'] = 'nonexistent';
+      });
+      write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n:root {\n  --rogue-color: #f00;\n}\n');
+    });
+    const aliases = unitOf(await source(root), `web:source:stylelint:${HOME_CSS}/aliases.css`);
+    expect(aliases?.outcome).toBe('fail');
+    expect(aliases!.findings.map((f) => [f.rule, f.line])).toContainEqual(['web/no-raw-custom-property', 3]);
+  }, 60_000);
+});
+
+describe('round 6, row 3: the compiled lint reads a tracked stylesheet under node_modules', () => {
+  // test inputs: a SCSS file under node_modules/vendor that git tracks, imported from the Tailwind entry
+  const vendor = (text: string) =>
+    copyOf((r) => {
+      rmSync(path.join(r, '.git'), { recursive: true, force: true });
+      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
+        if (name === 'tailwindcss' || name === '.bin') continue;
+        symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(r, 'node_modules', name), 'dir');
+      }
+      write(r, 'node_modules/vendor/safe.scss', text);
+      execFileSync('git', ['add', '-f', 'node_modules/vendor/safe.scss'], { cwd: r, stdio: 'ignore' });
+      importIntoEntry(r, '../../node_modules/vendor/safe.scss');
+    }, 'own');
+
+  it('passes a clean tracked safe.scss', async () => {
+    const root = vendor('/* test input */\n.safe {\n  padding: var(--fx-space-inline-md);\n}\n');
+    const safe = unitOf(await source(root), 'web:source:stylelint:node_modules/vendor/safe.scss');
+    expect({ outcome: safe?.outcome, detail: safe?.detail }).toEqual({ outcome: 'pass', detail: undefined });
+  }, 60_000);
+
+  it('fails the same file holding a raw padding, on its own line', async () => {
+    const root = vendor('/* test input */\n.safe {\n  padding: 13px;\n}\n');
+    const safe = unitOf(await source(root), 'web:source:stylelint:node_modules/vendor/safe.scss');
+    expect(safe?.outcome).toBe('fail');
+    expect(safe!.findings.map((f) => f.line)).toContain(3);
   }, 60_000);
 });

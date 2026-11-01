@@ -10,6 +10,7 @@ import { readTextSafe } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
+import { tailwindVariableOf } from '../tokens/output.js';
 import { cssIdentName } from './css-ident.js';
 import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
@@ -121,6 +122,22 @@ function symbolOf(node: ChildNode, text: string, starts: readonly number[]): str
 }
 
 const isDefinition = (n: ChildNode) => definitionOf(n as PreprocessorNode) !== null;
+
+/**
+ * The names a partly exempt kit file may define (round 5 row 1): each registry token's web name and generated aliases,
+ * and the Tailwind theme variables tailwind.css defines for them. Only a custom property (`--…`) is ever a token
+ * definition, whatever a registry alias says (round 6 row 1). A theme variable counts only when the generator itself
+ * writes it for a registry token (`tailwindVariableOf`) and themes.json maps it to that token (round 6 row 2): a key
+ * themes.json alone names exempts nothing.
+ */
+export function tokenDefinitionNames(registry: Registry, tailwind: Readonly<Record<string, string>>): Set<string> {
+  const names = registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]);
+  for (const t of registry.tokens) {
+    const variable = tailwindVariableOf(t);
+    if (variable !== null && (tailwind[variable] ?? tailwind[variable.replace(/^--/, '')]) === t.name) names.push(variable);
+  }
+  return new Set(names.filter((n) => n.startsWith('--')));
+}
 
 // Whether a warning sits in a declaration of a registry token's own custom property (`names`): the only part of a
 // partly exempt kit file the checks leave alone (round 5 row 1).
@@ -282,12 +299,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
   const tokenFiles = new Set(opts.tokenDefinitions ?? []);
-  // each registry token's web name and generated aliases, and the Tailwind theme variables the kit's tailwind.css
-  // defines for them (themes.json): the definitions a partly exempt kit file may hold
-  const tokenNames = new Set([
-    ...opts.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]),
-    ...Object.keys(opts.tailwind).map((v) => (v.startsWith('--') ? v : `--${v}`)),
-  ]);
+  const tokenNames = tokenDefinitionNames(opts.registry, opts.tailwind);
 
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
@@ -455,6 +467,7 @@ async function lintCompiled(
     cwd: root,
     ignoreDisables: true,
     ignorePath,
+    disableDefaultIgnores: true, // as the source lint: an entry under node_modules is one git tracks (round 6 row 3)
     quietDeprecationWarnings: true,
   });
   const result = out.results[0];

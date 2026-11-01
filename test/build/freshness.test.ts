@@ -246,15 +246,25 @@ describe('checkFreshness', () => {
     expect(fs.statSync(at('dist/registry.json')).mtimeMs).toBe(mtime);
   });
 
-  it('in a consumer, covers only consumer-role generators', async () => {
+  it("in a consumer, covers only consumer-role generators, and fails closed on the home it can't verify yet", async () => {
     const consumerStub: Generator = { name: 'consumer-stub', roles: ['consumer'], generate: async () => [{ path: 'dist/consumer.txt', contents: 'x\n' }] };
     const consumer: Config = { ...config, role: 'consumer', outputs: [] };
     const all = [...gens, consumerStub];
     await runBuild(root, consumer, all);
+    // PR #14 round 6 row 1: until Plan 3 Task 8's digest check, the mounted home is verified by nothing
+    const unverified = {
+      unit: 'core:freshness:home-artifact',
+      scope: 'core',
+      stage: 'freshness',
+      outcome: 'error',
+      findings: [],
+      detail: "izzy-ds can't verify the home mounted in .izzy-ds/home yet (izzy-ds sync's digest check comes with the lifecycle release); until it can, a consumer's check doesn't pass",
+    };
     expect(await checkFreshness(root, consumer, all)).toEqual([
+      unverified,
       { unit: 'core:freshness:dist/consumer.txt', scope: 'core', stage: 'freshness', outcome: 'pass', findings: [] },
     ]);
-    expect(await checkFreshness(root, consumer, gens)).toEqual([]);
+    expect(await checkFreshness(root, consumer, gens)).toEqual([unverified]);
   });
 });
 

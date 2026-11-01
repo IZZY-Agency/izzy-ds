@@ -347,11 +347,19 @@ function outputOptionsOf(config: Config): WebOutputOptions {
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
+/**
+ * The Tailwind theme variable the generator writes for `token` (themes.json `tailwind`, and its definition in
+ * tailwind.css), or null: none for a primitive, or for a name no theme namespace takes. The source checks take the same
+ * function to tell the kit's own theme definitions apart (PR #14 round 6 row 2).
+ */
+export function tailwindVariableOf(token: { name: string; type: DtcgType; tier: string }): string | null {
+  return token.tier === 'primitive' ? null : tailwindName(token.name, token.type);
+}
+
 function tailwindMap(tokens: ReadonlyMap<string, ResolvedToken>): Record<string, string> {
   const byVariable = new Map<string, string>();
   for (const token of tokens.values()) {
-    if (token.tier === 'primitive') continue;
-    const variable = tailwindName(token.name, token.type);
+    const variable = tailwindVariableOf(token);
     if (variable === null) continue;
     const other = byVariable.get(variable);
     if (other !== undefined) throw new Error(`tokens ${other} and ${token.name} are both the Tailwind variable ${variable}`);
