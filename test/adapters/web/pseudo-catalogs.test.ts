@@ -1,6 +1,5 @@
 // Inputs are test inputs (see test/fixtures/web-pseudo/README.md).
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pseudoCatalog, pseudoFiles } from '../../../src/adapters/web/pseudo/catalogs.js';
@@ -8,6 +7,7 @@ import { webPseudoGenerator } from '../../../src/adapters/web/pseudo/generator.j
 import { pseudoString } from '../../../src/adapters/web/pseudo/transform.js';
 import { BuildError, runBuild } from '../../../src/build/run-build.js';
 import { ConfigError, loadConfig, type Config } from '../../../src/core/config.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const FIXTURE = path.resolve('test/fixtures/web-pseudo');
 
@@ -26,7 +26,7 @@ describe('pseudoCatalog', () => {
 describe('pseudoFiles', () => {
   let tmp: string;
   beforeEach(async () => {
-    tmp = await mkdtemp(path.join(tmpdir(), 'pseudo-'));
+    tmp = tempDir('pseudo-');
     await cp(FIXTURE, tmp, { recursive: true });
   });
   afterEach(() => rm(tmp, { recursive: true, force: true }));
@@ -151,7 +151,7 @@ describe('pseudoFiles', () => {
     });
 
     it('refuses a destination whose folder leads out of the repo, and passes a catalog that does', async () => {
-      const outside = await mkdtemp(path.join(tmpdir(), 'pseudo-outside-'));
+      const outside = tempDir('pseudo-outside-');
       try {
         // test inputs: a French catalog linked to a file outside the repo (no write in the repo reaches it)
         await writeFile(path.join(outside, 'fr.json'), FR);

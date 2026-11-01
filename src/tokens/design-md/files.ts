@@ -81,7 +81,67 @@ export function spliceFrontmatter(existing: string | null, frontmatter: string):
   throw new DesignMdError('DESIGN.md opens a frontmatter block with `---` but never closes it; close it, or remove the opening line');
 }
 
-const FRONTMATTER_KEYS = ['version', 'name', 'description', 'colors', 'typography', 'rounded', 'spacing', 'components'];
+/** Every top-level key renderFrontmatter can write: the kit owns all of a DESIGN.md frontmatter (spec §9.3). */
+export const FRONTMATTER_KEYS = ['version', 'name', 'description', 'colors', 'typography', 'rounded', 'spacing', 'components'];
+
+/**
+ * The top-level keys of the leading `---` block of `text`, as spliceFrontmatter finds it (after an optional BOM, closed
+ * by the next line of exactly `---`): [] when there is no such block, null when there is one izzy-ds can't read as a
+ * YAML mapping (unterminated, closed by `...`, not YAML, not a mapping).
+ */
+export function frontmatterKeys(text: string): string[] | null {
+  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const open = /^---(?:\r\n|\n)/.exec(body);
+  if (open === null) return [];
+  for (let pos = open[0].length; pos <= body.length; ) {
+    const nl = body.indexOf('\n', pos);
+    const end = nl === -1 ? body.length : nl;
+    const line = body.slice(pos, end).replace(/\r$/, '');
+    if (line === '---') {
+      let value: unknown;
+      try {
+        value = parse(body.slice(open[0].length, pos));
+      } catch {
+        return null;
+      }
+      if (value === null || value === undefined) return [];
+      return typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : null;
+    }
+    if (/^\.\.\.[ \t]*$/.test(line) || nl === -1) return null;
+    pos = nl + 1;
+  }
+  return null;
+}
+
+/**
+ * Whether `text` is a design-system DESIGN.md as the kit writes one: it opens (after an optional BOM) with a `---` block,
+ * closed by the next line of exactly `---` as spliceFrontmatter reads it, that parses as a YAML mapping holding the
+ * keys renderFrontmatter always writes, a string `version` and a string `name`. An architecture doc that happens to be
+ * called DESIGN.md has no such block.
+ */
+export function isDesignMdDocument(text: string): boolean {
+  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  const open = /^---(?:\r\n|\n)/.exec(body);
+  if (open === null) return false;
+  for (let pos = open[0].length; pos <= body.length; ) {
+    const nl = body.indexOf('\n', pos);
+    const end = nl === -1 ? body.length : nl;
+    if (body.slice(pos, end).replace(/\r$/, '') === '---') {
+      let value: unknown;
+      try {
+        value = parse(body.slice(open[0].length, pos));
+      } catch {
+        return false;
+      }
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+      const { version, name } = value as Record<string, unknown>;
+      return typeof version === 'string' && typeof name === 'string';
+    }
+    if (nl === -1) return false;
+    pos = nl + 1;
+  }
+  return false;
+}
 
 /** Throws unless `span` is empty or YAML mapping with a DESIGN.md key: the kit never replaces prose. */
 function assertFrontmatter(span: string): void {

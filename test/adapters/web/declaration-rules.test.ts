@@ -1,6 +1,5 @@
 // The custom-property declaration rules across a run and in the compiled CSS (PR #13 rows 6, 14 and 16).
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fingerprintAll } from '../../../src/check/baseline.js';
@@ -9,13 +8,14 @@ import { collectScope } from '../../../src/adapters/web/source/feeds.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { compiledRows, fixtureRoot, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const of = (label: string) => `(in the compiled CSS of ${label})`;
 const rows = (run: ToolRun) => run.findings.map((f) => [f.file, f.line, f.rule]).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
 
 // Runs runStylelint on `lint`, with the run scope collected over every source (scripts included), in a temp root.
 async function runWithScope(sources: Record<string, string>, lint: string[]): Promise<ToolRun> {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-declaration-rules-')));
+  const dir = realpathSync(tempDir('izzy-declaration-rules-'));
   try {
     for (const [file, text] of Object.entries(sources)) writeFileSync(path.join(dir, file), text);
     const p: WebProject = { ...classifyProject({}, {}), root: dir, dir: fixtureRoot };

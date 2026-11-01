@@ -1,18 +1,18 @@
 // File names and contents in this suite are test inputs. /etc/hosts is read only by name, never opened.
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCI } from '../../src/core/env.js';
 import { expandRepoGlobs } from '../../src/core/glob.js';
+import { tempDir } from '../helpers/temp.js';
 
 const noSymlinks = process.platform === 'win32'; // creating symlinks needs elevated rights on Windows
 
 let tmp: string; // per-test scratch dir; `root` and everything "outside" it live here
 let root: string;
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-glob-'));
+  tmp = tempDir('izzy-ds-glob-');
   root = path.join(tmp, 'root');
   fs.mkdirSync(root);
 });

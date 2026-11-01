@@ -1,5 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -13,6 +12,7 @@ import { fingerprintAll } from '../../../src/check/baseline.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { sourceFiles, valueScope } from '../../../src/adapters/web/source/files.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // test/fixtures/web-source is a test input (see its README.md). Tests that need another layout copy it to a temporary
 // directory and change the copy; those copies link the kit's node_modules, so the tools resolve as they do in the repo.
@@ -59,7 +59,7 @@ const temps: string[] = [];
  * false). It has a `.git` folder, as a checked-out repo does, which ends impeccable's DESIGN.md lookup at its root.
  */
 function copyOf(edit: (root: string) => void, link = true): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-run-source-')));
+  const dir = realpathSync(tempDir('izzy-run-source-'));
   temps.push(dir);
   const root = path.join(dir, 'project');
   cpSync(fixture, root, { recursive: true });
@@ -145,7 +145,8 @@ describe('runSource on test/fixtures/web-source', () => {
       expect(unit(units, `web:source:stylelint:${file}`)).toMatchObject({
         outcome: 'error',
         findings: [],
-        detail: "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it",
+        // W1 Next.js run (L6): the message says what to do
+        detail: "unsupported stylesheet syntax (.sass / .styl); izzy-ds can't check it; exclude it from platforms.web.source",
       });
     }
     expect((await sourceFiles(await ctxOf(fixture))).unsupported).toEqual(['src/legacy.sass', 'src/legacy.styl']);
@@ -422,8 +423,8 @@ describe('runSource on changed copies of the fixture', () => {
     expect(of('web:source:templates:src/x/f.xhtml')).toEqual(['pass', []]);
     expect(unit(units, 'web:source:stylelint:src/x/g.pcss').findings.map((f) => f.rule)).toContain('web/registry-only');
     expect(of('web:source:stylelint:src/x/h.postcss')).toEqual(['pass', []]);
-    expect(unit(units, 'web:source:stylelint:src/x/i.sss')).toMatchObject({ outcome: 'error', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it" });
-    expect(unit(units, 'web:source:templates:src/x/j.mdx')).toMatchObject({ outcome: 'error', detail: "unsupported markup (.mdx); izzy-ds can't check it" });
+    expect(unit(units, 'web:source:stylelint:src/x/i.sss')).toMatchObject({ outcome: 'error', detail: "unsupported stylesheet syntax (.sss, SugarSS); izzy-ds can't check it; exclude it from platforms.web.source" });
+    expect(unit(units, 'web:source:templates:src/x/j.mdx')).toMatchObject({ outcome: 'error', detail: "unsupported markup (.mdx); izzy-ds can't check it; exclude it from platforms.web.source" });
     for (const f of Object.keys(files)) expect(units.some((u) => u.unit.endsWith(`:${f}`) && !u.unit.includes(':impeccable:'))).toBe(true);
     for (const f of Object.keys(files)) expect(unit(units, `web:source:impeccable:${f}`).outcome).toBe('pass');
   }, 60_000);

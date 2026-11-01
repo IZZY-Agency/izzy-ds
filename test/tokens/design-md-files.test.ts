@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import {
   DesignMdError,
+  isDesignMdDocument,
   isSidecarObject,
   renderFrontmatter,
   renderSidecar,
@@ -268,5 +269,23 @@ describe('sidecarGeneratedPart', () => {
   it('returns null when the text is not a JSON object', () => {
     expect(sidecarGeneratedPart('not json')).toBeNull();
     expect(sidecarGeneratedPart('[]')).toBeNull();
+  });
+});
+
+// The stale-copy check judges a DESIGN.md off impeccable's lookup path only when it is a design-system document (W1
+// Next.js run, M3 follow-up). The texts are test inputs.
+describe('isDesignMdDocument', () => {
+  it('recognises the kit-format frontmatter: a leading --- block with the generated version and name', () => {
+    expect(isDesignMdDocument('---\nversion: "alpha"\nname: "Fixture"\n---\n\n# Prose\n')).toBe(true);
+    expect(isDesignMdDocument('﻿---\r\nversion: "alpha"\r\nname: "Fixture"\r\ncolors:\r\n  "text": "#333333"\r\n---\r\n')).toBe(true);
+  });
+
+  it('refuses an ordinary markdown document, or a frontmatter block that is not the kit\'s', () => {
+    expect(isDesignMdDocument('# Architecture\n\nHow the services talk to each other.\n')).toBe(false);
+    expect(isDesignMdDocument('---\ntitle: "Architecture"\n---\n# Architecture\n')).toBe(false); // a docs site's frontmatter
+    expect(isDesignMdDocument('---\nname: "Fixture"\n---\n')).toBe(false); // no version
+    expect(isDesignMdDocument('---\nversion: "alpha"\nname: "Fixture"\n')).toBe(false); // never closed
+    expect(isDesignMdDocument('---\n: [\n---\n')).toBe(false); // not YAML
+    expect(isDesignMdDocument('text\n---\nversion: "alpha"\nname: "x"\n---\n')).toBe(false); // not leading
   });
 });

@@ -28,6 +28,7 @@ import { Input, type Document, type Root } from 'postcss';
 import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, PackageReadRefused } from '../packages.js';
+import { reportRefusal } from '../tool-guard.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import {
   compilerVersionIssue, importFromProject, requiredCompilers, resolveFromProject, ToolMissingError, toolPackage, ToolRefusedError, type CompilerName,
@@ -43,6 +44,7 @@ export interface Place {
   line: number;
   column?: number; // the mapped column, when the finding sits in a run file
   from?: string;
+  source?: string; // the repo file (repo-relative) the compiled position comes from, wherever the finding is reported
 }
 
 export interface CompiledEntry {
@@ -635,6 +637,49 @@ export interface CompilerSpec {
   root: string; // the repo root, absolute
   dir: string; // the package directory the compiler is installed in, absolute
 }
+/** A refusal of the module hook in the child, as it crosses the channel (PR #14 re-review 3; round 3 row 6: one protocol for the whole compile child, SCSS, Less and Tailwind alike). */
+export interface ChildRefusal {
+  kind: 'refused';
+  tool: string;
+  file: string;
+  reason: string;
+}
+/** The child's ChildRefusal of a ToolRefusedError. */
+export function childRefusal(r: ToolRefusedError): ChildRefusal {
+  return { kind: 'refused', tool: r.tool, file: r.file ?? '', reason: r.reason ?? r.message };
+}
+// The parent's check of what crossed: a tool named as npm names a package (or the hook's own fallbacks), short plain
+// text everywhere, so a child can't name a unit `web:compat:<anything>`.
+export function validRefusal(v: unknown): ChildRefusal | null {
+  if (v === null || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const text = (x: unknown, max: number) => typeof x === 'string' && x.length <= max && !/[\u0000-\u001f\u007f]/.test(x);
+  if (r.kind !== 'refused' || !text(r.tool, 214) || !text(r.file, 4096) || !text(r.reason, 4096)) return null;
+  if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(r.tool as string) && r.tool !== 'a project file') return null;
+  return { kind: 'refused', tool: r.tool as string, file: r.file as string, reason: r.reason as string };
+}
+
+/** Display text from the child: control characters escaped (`\t`, `\n`, `\u001b`), never dropped; at most 4096 units. */
+export function displayText(x: unknown): string {
+  const text = typeof x === 'string' ? x.slice(0, 4096) : '';
+  return text.replace(/[\u0000-\u001f\u007f]/g, (c) =>
+    c === '\t' ? '\\t' : c === '\n' ? '\\n' : c === '\r' ? '\\r' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
+/**
+ * A refusal the child reported, as the parent routes it (PR #14 round 4 row 6): its tool from a valid envelope, else
+ * `known` (the tool the parent asked the child to run), so it reaches `web:compat:<tool>` either way; its display text
+ * escaped, never dropped.
+ */
+export function routedRefusal(reply: { error: string; refusal?: unknown }, known: string): ToolRefusedError {
+  const valid = validRefusal(reply.refusal);
+  const raw = (reply.refusal ?? {}) as Record<string, unknown>;
+  const err = new ToolRefusedError(valid?.tool ?? known, displayText(reply.error), { file: displayText(raw.file), reason: displayText(raw.reason) });
+  reportRefusal(err);
+  return err;
+}
+
 /** One compile, sent to the child: a sheet's compiled input (its language's prepend, then its text). */
 export interface CompileRequest {
   id: number;
@@ -647,7 +692,7 @@ export interface CompileRequest {
 /** The child's answer: the CSS, its source map and the files it loaded (absolute), or the error line to report. */
 export type CompileReply =
   | { id: number; ok: true; css: string; map?: object | string; loaded: string[] }
-  | { id: number; ok: false; error: string; refused?: true }; // refused: the trust-boundary hook refused a load (tool-guard.ts)
+  | { id: number; ok: false; error: string; refused?: true; refusal?: ChildRefusal }; // refused: the trust-boundary hook refused a load (tool-guard.ts)
 
 /**
  * The compile a child runs for each request (exported for compile-child.ts, and for tests that watch its reads in
@@ -818,17 +863,31 @@ function track(child: ChildProcess) {
   });
 }
 
+/** What a child's failures say: `label` names what was being done (the file, the entry). */
+export interface ChildMessages {
+  timeout: (label: string, seconds: number) => string;
+  stopped: (label: string, why: string) => string;
+  notBuilt: (label: string, script: string) => string;
+}
+
 /**
- * The compile child of one language of a run: started on the first compile (and again after a timeout), sent one
- * compile at a time. A compile that doesn't answer within `seconds` has the child's process group killed, and fails.
+ * One kind of compile child (PR #14 row 2: the SCSS/Less compile and the Tailwind build share it): started on the
+ * first request (and again after a timeout), sent one request at a time. A request that doesn't answer within
+ * `seconds` has the child's process group killed, and fails; so does one whose child stops (a crash, a heap cap).
  */
-function compileChild(spec: CompilerSpec, seconds: number) {
+export function childRunner<Req extends object, Rep extends { id: number }>(
+  args: readonly string[],
+  execArgv: readonly string[],
+  seconds: number,
+  messages: ChildMessages,
+  failure: (id: number, error: string) => Rep,
+) {
   const script = compileChildPath();
   let child: ChildProcess | null = null;
   let exited: Promise<void> = Promise.resolve();
-  let pending: { id: number; file: string; settle: (reply: CompileReply) => void } | null = null;
+  let pending: { id: number; label: string; settle: (reply: Rep) => void } | null = null;
   let next = 0;
-  const settle = (reply: CompileReply) => {
+  const settle = (reply: Rep) => {
     const p = pending;
     if (p === null || p.id !== reply.id) return;
     pending = null;
@@ -836,9 +895,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
   };
   const start = (): ChildProcess => {
     // no shell: execPath with an explicit argv, IPC on the fourth descriptor, nothing else inherited
-    const c = fork(script, [spec.lang, spec.compiler, spec.root, spec.dir], {
+    const c = fork(script, [...args], {
       detached: true,
-      execArgv: [],
+      execArgv: [...execArgv],
       serialization: 'json',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -851,9 +910,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
     });
     const stopped = (why: string) => {
       if (child === c) child = null;
-      if (pending !== null) settle({ id: pending.id, ok: false, error: `${pending.file}: the compile process stopped (${why})` });
+      if (pending !== null) settle(failure(pending.id, messages.stopped(pending.label, why)));
     };
-    c.on('message', (m: CompileReply) => settle(m));
+    c.on('message', (m: Rep) => settle(m));
     c.once('exit', (code, signal) => stopped(signal ?? `exit code ${code}`));
     c.on('error', (err) => {
       stopped(firstLine(err));
@@ -862,9 +921,9 @@ function compileChild(spec: CompilerSpec, seconds: number) {
     return c;
   };
   return {
-    compile(req: Omit<CompileRequest, 'id'>): Promise<CompileReply> {
+    send(req: Req, label: string): Promise<Rep> {
       const id = ++next;
-      if (!existsSync(script)) return Promise.resolve({ id, ok: false, error: `${req.file}: izzy-ds's compile child ${script} isn't built` });
+      if (!existsSync(script)) return Promise.resolve(failure(id, messages.notBuilt(label, script)));
       return new Promise((resolve) => {
         const c = (child ??= start());
         const timer = setTimeout(() => {
@@ -872,22 +931,22 @@ function compileChild(spec: CompilerSpec, seconds: number) {
           pending = null; // answered by the deadline, not by the exit it causes
           if (child === c) child = null;
           killGroup(c);
-          void exited.then(() => resolve({ id, ok: false, error: `${req.file}: compile didn't finish in ${seconds} s` }));
+          void exited.then(() => resolve(failure(id, messages.timeout(label, seconds))));
         }, seconds * 1000);
         pending = {
           id,
-          file: req.file,
+          label,
           settle: (reply) => {
             clearTimeout(timer);
             resolve(reply);
           },
         };
         try {
-          c.send({ ...req, id } satisfies CompileRequest);
+          c.send({ ...req, id });
         } catch (err) {
-          // its channel closed before its exit was seen: the child is gone, and the next compile starts another
+          // its channel closed before its exit was seen: the child is gone, and the next request starts another
           if (child === c) child = null;
-          settle({ id, ok: false, error: `${req.file}: the compile process stopped (${firstLine(err)})` });
+          settle(failure(id, messages.stopped(label, firstLine(err))));
         }
       });
     },
@@ -898,6 +957,28 @@ function compileChild(spec: CompilerSpec, seconds: number) {
       if (c !== null) killGroup(c);
       await exited;
     },
+  };
+}
+
+/**
+ * The compile child of one language of a run: started on the first compile (and again after a timeout), sent one
+ * compile at a time. A compile that doesn't answer within `seconds` has the child's process group killed, and fails.
+ */
+function compileChild(spec: CompilerSpec, seconds: number) {
+  const runner = childRunner<Omit<CompileRequest, 'id'>, CompileReply>(
+    [spec.lang, spec.compiler, spec.root, spec.dir],
+    [],
+    seconds,
+    {
+      timeout: (file, n) => `${file}: compile didn't finish in ${n} s`,
+      stopped: (file, why) => `${file}: the compile process stopped (${why})`,
+      notBuilt: (file, script) => `${file}: izzy-ds's compile child ${script} isn't built`,
+    },
+    (id, error) => ({ id, ok: false, error }),
+  );
+  return {
+    compile: (req: Omit<CompileRequest, 'id'>): Promise<CompileReply> => runner.send(req, req.file),
+    close: () => runner.close(),
   };
 }
 
@@ -979,10 +1060,11 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     const entryLine = sheet.imports[0]?.line ?? sheet.block?.tagLine ?? 1;
     if (at === null) return { file: sheet.file, line: entryLine, from: 'an unmapped part of the output' };
     const rel = shown(p.root, at.file);
-    if (inRun.has(rel)) return { file: rel, line: at.line, ...(at.column !== undefined ? { column: at.column } : {}) };
+    if (inRun.has(rel)) return { file: rel, line: at.line, ...(at.column !== undefined ? { column: at.column } : {}), source: rel };
     if (!path.isAbsolute(rel) && generated(rel)) return null;
     const pkg = path.isAbsolute(rel) ? null : packageOfFile(rel);
     const from = pkg ?? rel;
+    const source = path.isAbsolute(rel) ? {} : { source: rel };
     // The loaded files outside the run that lead to it, through their own imports: a run file's import of any of them
     // is the one that brought it in.
     const reaching = new Set([rel]);
@@ -997,15 +1079,15 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     const closure = [sheet, ...sheets.filter((s) => s !== sheet && loaded.includes(s.abs))];
     for (const s of closure) {
       const hit = s.imports.find((i) => candidates(s, i.target, opts.loadPaths).some((c) => reaching.has(c)));
-      if (hit) return { file: s.file, line: hit.line, from };
+      if (hit) return { file: s.file, line: hit.line, from, ...source };
     }
     if (pkg !== null) {
       for (const s of closure) {
         const hit = s.imports.find((i) => packageOf(i.target) === pkg);
-        if (hit) return { file: s.file, line: hit.line, from };
+        if (hit) return { file: s.file, line: hit.line, from, ...source };
       }
     }
-    return { file: sheet.file, line: entryLine, from };
+    return { file: sheet.file, line: entryLine, from, ...source };
   };
 
   // The compiled entry: mapping through the source map, then the line map.
@@ -1097,7 +1179,8 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
       if (!reply.ok) {
         // a load the trust-boundary hook refused in the child: the compiler can't be trusted for any entry, so the run
         // fails as a whole (runStylelint rejects, and stylelint gets one error unit)
-        if (reply.refused === true) throw new ToolRefusedError(chosen.name, reply.error);
+        // the tool the hook named (else this compiler), routed to its compat unit as a refusal made in process
+        if (reply.refused === true) throw routedRefusal(reply, chosen.name);
         failed.push({ file: sheet.file, error: reply.error + note(sheet) });
         return null;
       }

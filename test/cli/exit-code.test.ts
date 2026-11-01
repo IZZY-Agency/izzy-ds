@@ -24,6 +24,18 @@ describe('cli exit codes', () => {
     expect(r.stderr).not.toMatch(/^\s+at /m);
   });
 
+  // W1 Next.js run (M1): neither command existed, so their guidance was unreachable.
+  it('exits 2 from izzy-ds init and izzy-ds scan with the web adapter\'s not-built message', () => {
+    const guide = 'set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)';
+    const init = run('init');
+    expect(init.status).toBe(2);
+    expect(init.stderr).toBe(`izzy-ds init: the web install steps aren't built yet (Plan 4 Task 15); ${guide}\n`);
+    const scan = run('scan');
+    expect(scan.status).toBe(2);
+    expect(scan.stderr).toBe(`izzy-ds scan: the web adoption scan isn't built yet (Plan 4 Task 14); ${guide}\n`);
+    expect(run('--help').stdout).toMatch(/^\s+init\b.*$/m);
+  });
+
   it('exits 0 for --version and --help', () => {
     const v = run('--version');
     expect(v.status).toBe(0);

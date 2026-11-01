@@ -93,6 +93,23 @@ describe('webOptionsSchema', () => {
     expect(issues.some((i) => i.startsWith('rendered.gallery.configDir'))).toBe(true);
   });
 
+  // Plan 4 Task 22
+  it('accepts a tailwindEntry stylesheet and class helper names, and still parses {} to the defaults', () => {
+    expect(webOptionsSchema.parse({ tailwindEntry: 'src/app/globals.css', classHelpers: ['sx', '$cls', '_cx'] })).toMatchObject({
+      tailwindEntry: 'src/app/globals.css',
+      classHelpers: ['sx', '$cls', '_cx'],
+    });
+    expect(webOptionsSchema.parse({})).toEqual({ i18n: { catalogs: [], pseudoLocale: null }, rendered: null });
+  });
+
+  it.each([['../x.css'], ['/x.css'], ['src/a.scss'], ['src\\a.css']])('rejects the tailwindEntry %s, naming the field', (entry) => {
+    expect(issuesOf(webOptionsSchema, { tailwindEntry: entry })[0]).toMatch(/^tailwindEntry:/);
+  });
+
+  it.each([['my-cn'], ['1cn'], ['']])('rejects the class helper %j, naming the field', (name) => {
+    expect(issuesOf(webOptionsSchema, { classHelpers: [name] })[0]).toMatch(/^classHelpers\.0:/);
+  });
+
   it.each(['packageDir', 'tailwind'])('rejects the moved key %s, naming it', (key) => {
     const issues = issuesOf(webOptionsSchema, { [key]: key === 'tailwind' ? true : '.' });
     expect(issues.join('\n')).toContain(key);

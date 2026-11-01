@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
+import { SET_UP_BY_HAND } from './setup-guide.js';
 import type { Gap, Level, Platform, Scope, ScopePolicy } from './types.js';
 
 export const CONFIG_PATH = '.izzy-ds/config.json';
@@ -218,6 +219,17 @@ const schema = z
     levelChanges: z.array(levelChange).default([]),
   })
   .superRefine((c, ctx) => {
+    // Gaps are allowed at observe (recorded there before the move to baseline: Plan 3 readiness) and baseline, where
+    // they excuse a not-run unit; strict ignores gaps, so listing one is a mistake (design §7.1).
+    const scopes: [PropertyKey[], { level: Level; gaps: Gap[] } | undefined][] = [
+      [['core'], c.core],
+      ...(['web', 'ios', 'android'] as const).map((p): [PropertyKey[], { level: Level; gaps: Gap[] } | undefined] => [['platforms', p], c.platforms[p]]),
+    ];
+    for (const [at, policy] of scopes) {
+      if (policy?.level === 'strict' && policy.gaps.length > 0) {
+        ctx.addIssue({ code: 'custom', path: [...at, 'gaps'], message: 'gaps are allowed at levels observe and baseline, not at strict (design §7.1)' });
+      }
+    }
     if (!c.locales.includes(c.sourceLocale)) {
       ctx.addIssue({ code: 'custom', path: ['locales'], message: 'must include sourceLocale' });
     }
@@ -266,7 +278,7 @@ export async function loadConfig(root: string): Promise<Config> {
     text = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new ConfigError('(file)', `${CONFIG_PATH} not found`);
+      throw new ConfigError('(file)', `${CONFIG_PATH} not found; izzy-ds init isn't built yet: ${SET_UP_BY_HAND}`);
     }
     throw err;
   }

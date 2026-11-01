@@ -6,6 +6,8 @@ Test inputs for `test/adapters/web/eslint-run.slow.test.ts` (Plan 4 Task 6) and 
 - `src/i18n/en.json`
 - `eslint.config.js`
 - `eslint-suppressions.json`
+- `editor.eslint.config.js`: the kit's editor config alone (`test/adapters/web/eslint-editor.slow.test.ts`; this project has no
+  eslint-config-next)
 
 `package.json` pins the project's own tools exactly, and `package-lock.json` locks them. Install with
 `npm ci --prefix test/fixtures/web-react`. `node_modules` is gitignored.

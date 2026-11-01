@@ -5,7 +5,8 @@ import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
 import { htmlSitesOf } from './html.js';
-import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type Node, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type ClassSink, type Node, type RawClassSite, type ScriptLang } from './jsx.js';
+import { lineOf } from '../lines.js';
 import { extOf, parseTemplate, SCRIPT_LANG, type ParsedTemplate } from './parse.js';
 import { svelteScripts, svelteSitesOf, svelteStyleBlocks } from './svelte.js';
 import { vueScripts, vueSitesOf, vueStyleBlocksOf } from './vue.js';
@@ -24,6 +25,21 @@ export interface StyleSite {
   dynamic?: boolean;
   hole?: string; // `value` is a template with this text for each run-time part; its site is reported dynamic too
 }
+/**
+ * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
+ * offset units), the enclosing symbol, and its group: the classes of one class attribute (one element's class
+ * attributes in Vue and Svelte), one helper call or one `@apply`, which apply to one element together.
+ */
+export interface ClassSite {
+  file: string;
+  line: number;
+  column: number;
+  symbol: string;
+  token: string;
+  group: string;
+  conditional?: true; // applied only under a condition within its group (`on && 'x'`, an object key, a variant)
+  apply?: true; // a class of an `@apply`
+}
 export interface ScriptBlock {
   code: string;
   lang: ScriptLang;
@@ -31,33 +47,41 @@ export interface ScriptBlock {
 
 // ---- derived from one parse ----
 
-const scans = new WeakMap<ParsedTemplate, { sites: StyleSite[]; classes: string[] }>();
+const scans = new WeakMap<ParsedTemplate, { sites: StyleSite[]; classes: string[]; classSites: ClassSite[] }>();
 
 /**
  * A parsed file's dynamic style values and Tailwind arbitrary values (`sites`), and every class token it meets, arbitrary
  * or not (`classes`, in source order). Computed once per parse. Throws when a Vue script block can't be parsed.
  */
-export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: string[] } {
+export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: string[]; classSites: ClassSite[] } {
   const hit = scans.get(parsed);
   if (hit) return hit;
   const { file, text } = parsed;
   const classes: string[] = [];
+  const raw: RawClassSite[] = [];
+  const sink: ClassSink = { classes, sites: raw, helpers: parsed.helpers };
   let sites: StyleSite[];
   switch (parsed.kind) {
     case 'script': {
       const { root } = parsed.script;
-      const scan = newScan(file, text, collectBindings([{ root, base: 0 }]), 'px', collectClassFns(root), classes);
+      const scan = newScan(file, text, collectBindings([{ root, base: 0 }]), 'px', collectClassFns(root, parsed.helpers), sink);
       walkJs(root, scan, 0, rootState());
       sites = sitesOf(scan);
       break;
     }
-    case 'vue': sites = vueSitesOf(file, text, parsed.descriptor, parsed.scripts(), classes); break;
-    case 'svelte': sites = svelteSitesOf(file, text, parsed.ast, classes); break;
-    case 'astro': sites = astroSitesOf(file, text, parsed.ast, classes); break;
-    case 'html': sites = htmlSitesOf(file, text, parsed.html, classes); break;
+    case 'vue': sites = vueSitesOf(file, text, parsed.descriptor, parsed.scripts(), sink); break;
+    case 'svelte': sites = svelteSitesOf(file, text, parsed.ast, sink); break;
+    case 'astro': sites = astroSitesOf(file, text, parsed.ast, sink); break;
+    case 'html': sites = htmlSitesOf(file, text, parsed.html, sink); break;
     default: sites = [];
   }
-  const out = { sites, classes };
+  const classSites = raw
+    .sort((a, b) => a.offset - b.offset)
+    .map((r): ClassSite => {
+      const line = lineOf(parsed.starts, r.offset);
+      return { file, line, column: r.offset - parsed.starts[line - 1]! + 1, symbol: r.symbol, token: r.token, group: `t:${r.group}`, ...(r.conditional ? { conditional: true as const } : {}) };
+    });
+  const out = { sites, classes, classSites };
   scans.set(parsed, out);
   return out;
 }
@@ -141,10 +165,10 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
 };
 
 const DEFINITION_KINDS = new Set<Violation['kind']>(['raw-custom-property', 'token-redeclared']);
-const dynamicViolation = (site: StyleSite, property: string): Violation => ({
+const dynamicViolation = (site: StyleSite, property: string, prefix: string): Violation => ({
   kind: 'dynamic-value',
   text: site.value,
-  message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--<prefix>-<token>)) or a static registry value.`,
+  message: `Dynamic value "${site.value}"${property === '' ? '' : ` in "${property}"`} cannot be checked; use a design token (var(--${prefix}-<token>)) or a static registry value.`,
 });
 
 /**
@@ -155,7 +179,7 @@ const dynamicViolation = (site: StyleSite, property: string): Violation => ({
  */
 export function checkSites(
   sites: StyleSite[],
-  scope: Pick<ValueScope, 'index' | 'feeds'>,
+  scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>,
   locals: ValueScope['locals'] = new Map(),
 ): Finding[] {
   const own = new Map<string, string[]>([...locals].map(([k, v]) => [k, typeof v === 'string' ? [v] : [...v]]));
@@ -163,16 +187,16 @@ export function checkSites(
     if (site.property?.startsWith('--') !== true || site.dynamic === true || site.hole !== undefined) continue;
     own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
   }
-  const full: ValueScope = { index: scope.index, feeds: scope.feeds, locals: own };
+  const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
   const findings: Finding[] = [];
   for (const site of sites) {
     const property = site.property ?? '';
     const definition = property.startsWith('--');
     let violations: Violation[];
     if (site.dynamic === true) {
-      if (!definition) violations = [dynamicViolation(site, property)];
+      if (!definition) violations = [dynamicViolation(site, property, scope.prefix)];
       else if (scope.index.has(property)) violations = checkDeclaration(property, site.value, full);
-      else violations = scope.feeds.has(property) ? [dynamicViolation(site, property)] : [];
+      else violations = scope.feeds.has(property) ? [dynamicViolation(site, property, scope.prefix)] : [];
     } else {
       violations = checkDeclaration(property, site.value, full, site.hole);
     }

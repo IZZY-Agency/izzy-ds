@@ -127,7 +127,7 @@ export function checkContrast(set: ResolvedSet, pairs: ContrastPair[], level: 'A
 export const contrastCheck: CoreCheck = homeCheck('tokens-contrast', 'spec', 'core:contrast', async (ctx, source) => {
   const pairs = await loadContrastPairs(ctx.root);
   if (pairs === null) {
-    return [{ unit: 'core:contrast', scope: 'core', stage: 'spec', outcome: 'not-run', findings: [], detail: `${CONTRAST_PATH} declares no pairs` }];
+    return [{ unit: 'core:contrast', scope: 'core', stage: 'spec', outcome: 'not-run', findings: [], detail: `${CONTRAST_PATH} is missing; strict needs the pairs it declares (see the setup guide)` }];
   }
   return checkContrast(source.set, pairs, ctx.config.a11yLevel);
 });

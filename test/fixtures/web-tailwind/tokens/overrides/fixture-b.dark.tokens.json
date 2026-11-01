@@ -1,0 +1,10 @@
+{
+  "$description": "Test input for izzy-ds tests. Not a real brand.",
+  "color": {
+    "$type": "color",
+    "$extensions": { "agency.izzy.ds": { "tier": "semantic" } },
+    "action": {
+      "primary": { "$value": { "colorSpace": "srgb", "components": [0.4, 0, 0], "hex": "#660000" } }
+    }
+  }
+}

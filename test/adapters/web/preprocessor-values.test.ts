@@ -8,11 +8,15 @@ const fixtureRoot = realpathSync(path.join(import.meta.dirname, '../../fixtures/
 
 // Test inputs: values judged against the web-css fixture's registry (prefix fx).
 let index: Map<string, RegistryToken>;
+let prefix: string;
 beforeAll(async () => {
-  index = indexRegistry(await loadRegistry(fixtureRoot));
+  const registry = await loadRegistry(fixtureRoot);
+  index = indexRegistry(registry);
+  prefix = registry.prefix;
 });
 const scope = (variables: Record<string, string[]> = {}): ValueScope => ({
   index,
+  prefix,
   locals: new Map(),
   feeds: new Map(),
   variables: new Map(Object.entries(variables)),

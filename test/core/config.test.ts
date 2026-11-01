@@ -1,9 +1,9 @@
 // URLs, paths, hashes and file contents in this suite are test inputs, not real data.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, policiesOf } from '../../src/core/config.js';
+import { tempDir } from '../helpers/temp.js';
 
 const MIN = {
   version: 1,
@@ -245,6 +245,28 @@ describe('parseConfig', () => {
     expect(parseConfig(lc('moving to strict after the cleanup')).levelChanges[0]!.reason).toBe('moving to strict after the cleanup');
   });
 
+  // W1 Next.js run (L4): gaps at strict were accepted and then ignored. observe keeps them: they are recorded there
+  // before the move to baseline (Plan 3, observe → baseline readiness).
+  it('refuses gaps at level strict, for core and for a platform; baseline and observe keep them', () => {
+    const gaps = [{ unit: 'web:rendered', reason: 'the rendered stage is not built in W1' }];
+    const message = (json: string) => {
+      try {
+        parseConfig(json);
+      } catch (err) {
+        expect(err).toBeInstanceOf(ConfigError);
+        return (err as ConfigError).message;
+      }
+      throw new Error('expected parseConfig to throw');
+    };
+    expect(message(cfg({ core: { level: 'strict', gaps: [{ unit: 'core:contrast', reason: 'r' }] } }))).toBe(
+      'core.gaps: gaps are allowed at levels observe and baseline, not at strict (design §7.1)',
+    );
+    expect(message(web({ level: 'strict', gaps }))).toBe('platforms.web.gaps: gaps are allowed at levels observe and baseline, not at strict (design §7.1)');
+    expect(parseConfig(web({ gaps })).platforms.web!.gaps).toEqual(gaps);
+    expect(parseConfig(web({ level: 'observe', gaps })).platforms.web!.gaps).toEqual(gaps);
+    expect(parseConfig(web({ level: 'strict', gaps: [] })).platforms.web!.gaps).toEqual([]);
+  });
+
   it('rejects a duplicate locale or output, naming the entry and the value', () => {
     const err = (json: string) => {
       try {
@@ -295,7 +317,7 @@ describe('policiesOf', () => {
 describe('loadConfig', () => {
   let root: string;
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-config-'));
+    root = tempDir('izzy-ds-config-');
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
@@ -312,5 +334,12 @@ describe('loadConfig', () => {
     expect(err).toBeInstanceOf(ConfigError);
     expect((err as ConfigError).name).toBe('ConfigError');
     expect((err as ConfigError).field).toBe('(file)');
+  });
+
+  it('points a missing file at the setup guide while izzy-ds init is not built', async () => {
+    const err = await loadConfig(root).catch((e: unknown) => e);
+    expect((err as ConfigError).message).toBe(
+      "(file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)",
+    );
   });
 });

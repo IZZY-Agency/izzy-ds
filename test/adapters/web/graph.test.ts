@@ -1,5 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +6,7 @@ import { importsOf, webDependencies } from '../../../src/adapters/web/graph.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import type { WebOptions } from '../../../src/adapters/web/options.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const fixture = path.resolve(fileURLToPath(new URL('../../fixtures/web-graph', import.meta.url)));
 const ctxOf = (root: string, packageDir = '.'): AdapterContext<WebOptions> =>
@@ -129,7 +129,7 @@ describe('importsOf', () => {
 
 describe('aliases and globs in a temp project', () => {
   let root: string;
-  beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'izzy-web-graph-')); });
+  beforeEach(async () => { root = tempDir('izzy-web-graph-'); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
   const put = async (files: Record<string, string>) => {

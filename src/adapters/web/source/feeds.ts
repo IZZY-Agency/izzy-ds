@@ -6,7 +6,8 @@ import type { Document, Root } from 'postcss';
 import { MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { addAliases, addFeed, addStyleFacts, constrainedFeeds, emptyFacts, propagateFeeds, type StyleFacts } from './preprocessor.js';
 import { cssSyntax, loadSyntaxOf, syntaxKindOf, type SyntaxKind } from './stylelint-config.js';
-import { extractSites, type StyleSite } from './templates/index.js';
+import { cssIdentName } from './css-ident.js';
+import { extractSites, type StyleBlock, type StyleSite } from './templates/index.js';
 import type { Feeds } from './value-check.js';
 
 export interface StyleSyntax {
@@ -70,4 +71,24 @@ export async function collectScope(
 /** The feeds of `collectScope`. */
 export async function collectFeeds(files: { path: string; text: string }[], p: WebProject): Promise<Feeds> {
   return (await collectScope(files, p)).feeds;
+}
+
+/**
+ * The custom properties a markup file's own `<style>` blocks declare, by the name the browser reads (cssIdentName),
+ * each with every value it is given.
+ */
+export async function markupLocals(blocks: readonly StyleBlock[], p: WebProject): Promise<Map<string, string[]>> {
+  const locals = new Map<string, string[]>();
+  for (const block of blocks) {
+    try {
+      const syntax = await loadSyntax(p, block.lang === 'scss' || block.lang === 'less' ? block.lang : 'css');
+      syntax.parse(block.css).walkDecls((d) => {
+        const name = cssIdentName(d.prop);
+        if (name.startsWith('--')) locals.set(name, [...(locals.get(name) ?? []), d.value]);
+      });
+    } catch {
+      // unparseable, or its parser isn't installed: stylelint reports the block
+    }
+  }
+  return locals;
 }

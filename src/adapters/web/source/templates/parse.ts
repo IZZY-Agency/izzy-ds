@@ -27,6 +27,7 @@ interface Common {
   file: string;
   text: string;
   starts: number[];
+  helpers: readonly string[]; // the project's own class helpers (platforms.web.options.classHelpers), read like clsx
 }
 export type ParsedTemplate = Common & (
   | { kind: 'script'; lang: ScriptLang; script: ScriptProgram }
@@ -44,7 +45,7 @@ export type ParsedTemplate = Common & (
  */
 export async function parseTemplate(file: string, text: string, p: WebProject): Promise<ParsedTemplate> {
   const ext = extOf(file);
-  const common: Common = { file, text, starts: lineStarts(text) };
+  const common: Common = { file, text, starts: lineStarts(text), helpers: p.classHelpers ?? [] };
   const lang = SCRIPT_LANG[ext];
   if (lang !== undefined) {
     const { program, comments } = parseScript(text, lang, COMMONJS.has(ext) ? 'commonjs' : undefined);

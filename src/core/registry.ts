@@ -19,6 +19,9 @@ export interface Registry {
   // POSIX paths of the generated files per platform, relative to the registry root
   // (`homeLayout(config).registryRoot`, which is the repo root only for roles 'home' and 'both')
   generated: Record<Platform, string[]>;
+  // Listed outputs izzy-ds build kept and reported because it can't tell it wrote them (PR #14 Codex round 3): each stays
+  // here while its file exists, so every later build and freshness run reports it; an entry is never removed by the build.
+  orphans?: string[];
 }
 
 export const REGISTRY_PATH = 'dist/registry.json';
@@ -52,6 +55,7 @@ const registrySchema = z.object({
     ios: z.array(z.string()),
     android: z.array(z.string()),
   }),
+  orphans: z.array(z.string()).optional(),
 });
 
 /**
@@ -84,6 +88,9 @@ export async function loadRegistry(root: string): Promise<Registry> {
       if (!isRepoPath(p)) throw bad(`generated.${platform}.${i}`, p, 'a repo-relative POSIX path');
     });
   }
+  (parsed.data.orphans ?? []).forEach((p, i) => {
+    if (!isRepoPath(p)) throw bad(`orphans.${i}`, p, 'a repo-relative POSIX path');
+  });
   return parsed.data;
 }
 

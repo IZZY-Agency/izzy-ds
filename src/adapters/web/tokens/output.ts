@@ -15,7 +15,9 @@ import { homeLayout } from '../../../core/layout.js';
 import { platformNames, type DtcgType } from '../../../core/names.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { GeneratedFile, Permutation, PlatformTokenOutput, ResolvedSet, ResolvedToken } from '../../../core/seams.js';
+import { ALIASES_CSS_PATH, loadAliases } from '../../../tokens/aliases.js';
 import { isUiToken, runStyleDictionary } from '../../../tokens/style-dictionary.js';
+import { groupOf } from '../source/constrained.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
 import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
@@ -203,19 +205,67 @@ export function tailwindName(name: string, type: DtcgType): string | null {
   return null;
 }
 
-// Clears Tailwind's defaults in the namespaces the registry fills, the way a later @theme clears the default theme, so
-// the registry names are the only theme values there (Tailwind docs, "Override a theme namespace").
+// Tailwind 4.3.3's theme namespaces: every variable of its theme.css belongs to one. `property` is one a namespace's
+// utilities set (null: no utility reads the namespace; preflight's html font follows --font-sans). The reset clears
+// each namespace whose utilities set a constrained property (groupOf), so p-4, max-w-3xl or font-semibold compile to
+// nothing and the registry's names are the only values there; a `keep` row (the namespaces variants read) stays
+// whatever its utilities set. Tailwind
+// clears by prefix (`--spacing-*` takes the bare `--spacing` too) and never across a namespace of its own, so
+// `--font-*` leaves `--font-weight-*` and `--text-*` leaves `--text-shadow-*`. The rows are checked against the
+// compiler and theme.css by token-output.test.ts and token-tailwind.slow.test.ts.
+export interface TailwindNamespace {
+  namespace: string;
+  property: string | null;
+  keep?: string;
+}
+export const TAILWIND_NAMESPACES: readonly TailwindNamespace[] = [
+  { namespace: '--font', property: 'font-family' },
+  { namespace: '--color', property: 'background-color' },
+  { namespace: '--spacing', property: 'padding' },
+  // Variants read these two (md:, and the container queries @md:), so they stay. The utilities they also drive
+  // (container, max-w-3xl, w-md, ...) are judged in the compiled CSS (Task 22), not by the reset.
+  { namespace: '--breakpoint', property: 'max-width', keep: 'responsive variants' },
+  { namespace: '--container', property: 'max-width', keep: 'container query variants' },
+  { namespace: '--text', property: 'font-size' },
+  { namespace: '--font-weight', property: 'font-weight' },
+  { namespace: '--tracking', property: 'letter-spacing' },
+  { namespace: '--leading', property: 'line-height' },
+  { namespace: '--radius', property: 'border-radius' },
+  { namespace: '--shadow', property: 'box-shadow' },
+  { namespace: '--inset-shadow', property: 'box-shadow' },
+  { namespace: '--drop-shadow', property: 'filter' }, // filter isn't a constrained property: stays, as --blur
+  { namespace: '--text-shadow', property: 'text-shadow' },
+  { namespace: '--ease', property: 'transition-timing-function' },
+  { namespace: '--animate', property: 'animation' },
+  { namespace: '--blur', property: 'filter' },
+  { namespace: '--perspective', property: 'perspective' },
+  { namespace: '--aspect', property: 'aspect-ratio' },
+  { namespace: '--default-transition', property: 'transition-duration' },
+  { namespace: '--default-font', property: null },
+  { namespace: '--default-mono-font', property: null },
+  { namespace: '--max-width', property: 'max-width' }, // max-w-prose, in theme.css's deprecated block
+];
+
+// Written before the @theme inline block, the way a later @theme clears the default theme (Tailwind docs, "Override a
+// theme namespace").
 const TAILWIND_RESET = [
   '@theme {',
-  '  --color-*: initial;',
-  '  --font-*: initial;',
-  '  --text-*: initial;',
-  '  --radius-*: initial;',
-  '  --shadow-*: initial;',
-  '  --ease-*: initial;',
+  ...TAILWIND_NAMESPACES.filter((n) => n.keep === undefined && n.property !== null && groupOf(n.property) !== null).map((n) => `  ${n.namespace}-*: initial;`),
   '}',
   '',
 ].join('\n');
+
+// Tailwind's default transition easing (Plan 4 Task 22 ruling): the `transition*` utilities fall back to
+// `--default-transition-timing-function` and `--default-transition-duration` when no `ease-*` / `duration-*` class sets
+// the slot. Plan 1's standard names define a default easing (`motion.easing.standard`, "Default easing curve for
+// transitions") but no default duration (`motion.duration` is a group), so only the easing is mapped, and only when the
+// set defines it as a UI token; the duration stays unset.
+const DEFAULT_EASING = 'motion.easing.standard';
+function transitionDefaults(tokens: ReadonlyMap<string, ResolvedToken>, prefix: string): string {
+  const easing = tokens.get(DEFAULT_EASING);
+  if (easing === undefined || easing.tier === 'primitive' || easing.type !== 'cubicBezier') return '';
+  return `@theme inline {\n  --default-transition-timing-function: var(${platformNames(DEFAULT_EASING, 'cubicBezier', prefix).web});\n}\n`;
+}
 
 // Style Dictionary ---------------------------------------------------------------------------------------------
 
@@ -297,11 +347,19 @@ function outputOptionsOf(config: Config): WebOutputOptions {
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
+/**
+ * The Tailwind theme variable the generator writes for `token` (themes.json `tailwind`, and its definition in
+ * tailwind.css), or null: none for a primitive, or for a name no theme namespace takes. The source checks take the same
+ * function to tell the kit's own theme definitions apart (PR #14 round 6 row 2).
+ */
+export function tailwindVariableOf(token: { name: string; type: DtcgType; tier: string }): string | null {
+  return token.tier === 'primitive' ? null : tailwindName(token.name, token.type);
+}
+
 function tailwindMap(tokens: ReadonlyMap<string, ResolvedToken>): Record<string, string> {
   const byVariable = new Map<string, string>();
   for (const token of tokens.values()) {
-    if (token.tier === 'primitive') continue;
-    const variable = tailwindName(token.name, token.type);
+    const variable = tailwindVariableOf(token);
     if (variable === null) continue;
     const other = byVariable.get(variable);
     if (other !== undefined) throw new Error(`tokens ${other} and ${token.name} are both the Tailwind variable ${variable}`);
@@ -312,29 +370,84 @@ function tailwindMap(tokens: ReadonlyMap<string, ResolvedToken>): Record<string,
   return out;
 }
 
+const TOKENS_CSS = 'tokens.css';
+const TAILWIND_CSS = 'tailwind.css';
+
+/**
+ * The paths `generate` writes for `config`: the one place they are named, so a check that exempts the kit's own CSS
+ * output (the Tailwind check, PR #14 round 4 row 5) takes them from the config, never from a registry a PR can edit.
+ */
+export function webOutputPaths(config: Config): { tokens: string; tailwind: string | null; themes: string } {
+  const dir = webDistDir(config);
+  return { tokens: `${dir}/${TOKENS_CSS}`, tailwind: outputOptionsOf(config).tailwind ? `${dir}/${TAILWIND_CSS}` : null, themes: `${dir}/themes.json` };
+}
+
+/**
+ * How much of a kit CSS file the source checks exempt: `file`, the whole file (skipped); `tokens`, only the definitions
+ * of the registry tokens' own custom properties (the file is checked, and anything else in it is judged as source).
+ */
+export type KitExemption = 'file' | 'tokens';
+export interface KitCss {
+  path: string; // repo-relative
+  exempt: KitExemption;
+}
+
+/**
+ * The kit's own web CSS at `root`, and how much of each the source checks exempt: the one list both the source scan
+ * (files.ts `generatedOf`) and the Tailwind check take, never `registry.json`, which a pull request can edit (PR #14
+ * round 4 row 5, fixes 5 row 2). A whole-file skip is allowed only where a registered check verifies the file's bytes
+ * (round 5 row 1).
+ * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
+ *   project names web aliases; none when web isn't one of the config's outputs. Freshness rebuilds them and compares
+ *   bytes, so each is skipped whole. Aliases izzy-ds can't read leave aliases.css out: it is then checked as source.
+ * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4), all three, since the
+ *   home's config isn't there to say which it wrote. Nothing verifies their bytes yet, so only token definitions are
+ *   exempt.
+ */
+export async function webGeneratedCss(root: string, config: Config): Promise<KitCss[]> {
+  const aliasesCss = path.posix.join(homeLayout(config).registryRoot, ALIASES_CSS_PATH);
+  if (config.role === 'consumer') {
+    // Consumer freshness skips the home's generators, and Plan 3's `sync` and its artifact digest check
+    // (core:freshness:home-artifact) aren't registered yet: until that check verifies the mounted bytes, these files are
+    // checked, only their token definitions exempt. Once it is registered, they move to the whole-file skip ('file').
+    const dir = webDistDir(config);
+    return [`${dir}/${TOKENS_CSS}`, `${dir}/${TAILWIND_CSS}`, aliasesCss].map((p) => ({ path: p, exempt: 'tokens' }));
+  }
+  if (!config.outputs.includes('web')) return [];
+  const paths = webOutputPaths(config);
+  let aliases = false;
+  try {
+    aliases = Object.keys((await loadAliases(root)).web).length > 0;
+  } catch {
+    // the build reports the aliases file; nothing of aliases.css is exempt meanwhile
+  }
+  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [aliasesCss] : [])].map((p) => ({ path: p, exempt: 'file' }));
+}
+
 export const webTokenOutput: PlatformTokenOutput = {
   platform: 'web',
   async generate(set: ResolvedSet, config: Config): Promise<GeneratedFile[]> {
     const options = outputOptionsOf(config);
     const dir = webDistDir(config);
+    const paths = webOutputPaths(config);
     const def = set.defaultPermutation;
 
     let tokensCss = '';
     for (const entry of blockOrder(set)) {
       const hooks = tokenHooks(entry.tokens, config.prefix);
       for (const selector of selectorsFor(entry.input, def)) {
-        const files = await runStyleDictionary(entry.tokens, platformFor(dir, [NAME, VALUE], 'tokens.css', isUiToken, selector), hooks);
-        tokensCss += textOf(files, `${dir}/tokens.css`);
+        const files = await runStyleDictionary(entry.tokens, platformFor(dir, [NAME, VALUE], TOKENS_CSS, isUiToken, selector), hooks);
+        tokensCss += textOf(files, paths.tokens);
       }
     }
-    const out: GeneratedFile[] = [{ path: `${dir}/tokens.css`, contents: tokensCss }];
+    const out: GeneratedFile[] = [{ path: paths.tokens, contents: tokensCss }];
 
     let tailwind: Record<string, string> = {};
     if (options.tailwind) {
       const tokens = defaultEntry(set).tokens;
-      const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], 'tailwind.css', forTailwind, ['@theme inline']);
+      const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], TAILWIND_CSS, forTailwind, ['@theme inline']);
       const files = await runStyleDictionary(tokens, platform, tailwindHooks(config.prefix));
-      out.push({ path: `${dir}/tailwind.css`, contents: TAILWIND_RESET + textOf(files, `${dir}/tailwind.css`) });
+      out.push({ path: paths.tailwind!, contents: TAILWIND_RESET + textOf(files, paths.tailwind!) + transitionDefaults(tokens, config.prefix) });
       tailwind = tailwindMap(tokens);
     }
 
@@ -347,7 +460,7 @@ export const webTokenOutput: PlatformTokenOutput = {
       projection: projectionOf(set),
       tailwind,
     };
-    out.push({ path: `${dir}/themes.json`, contents: `${JSON.stringify(manifest, null, 2)}\n` });
+    out.push({ path: paths.themes, contents: `${JSON.stringify(manifest, null, 2)}\n` });
     return out;
   },
 };

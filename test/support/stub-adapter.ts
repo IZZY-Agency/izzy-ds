@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type { Adapter } from '../../src/core/adapter.js';
 import type { CheckScope } from '../../src/core/seams.js';
-import type { CheckUnitResult, Platform } from '../../src/core/types.js';
+import type { CheckUnitResult, Platform, Stage } from '../../src/core/types.js';
 
 export interface StubInit {
   run?: (stage: 'source' | 'rendered', scope: CheckScope) => CheckUnitResult[] | Error;
@@ -12,7 +12,7 @@ export interface StubInit {
   hosts?: NodeJS.Platform[];
 }
 export interface StubAdapter extends Adapter {
-  calls: { method: string; stage?: string; scope?: CheckScope; files?: string[] }[];
+  calls: { method: string; stage?: string; stages?: readonly Stage[]; scope?: CheckScope; files?: string[] }[];
 }
 
 function restrict(rec: Record<string, string[]>, files: string[]): Record<string, string[]> {
@@ -30,8 +30,8 @@ export function stubAdapter(platform: Platform, init: StubInit = {}): StubAdapte
     outputOptionsSchema: z.strictObject({}),
     tokenOutput: { platform, generate: async () => [] },
     detect: async () => false,
-    async toolVersions() {
-      calls.push({ method: 'toolVersions' });
+    async toolVersions(_root, stages) {
+      calls.push({ method: 'toolVersions', ...(stages === undefined ? {} : { stages }) });
       if (init.toolVersions instanceof Error) throw init.toolVersions;
       return init.toolVersions ?? {};
     },

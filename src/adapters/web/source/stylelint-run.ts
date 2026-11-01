@@ -10,6 +10,8 @@ import { readTextSafe } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
+import { tailwindVariableOf } from '../tokens/output.js';
+import { cssIdentName } from './css-ident.js';
 import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
@@ -37,6 +39,10 @@ export interface StylelintRunOptions {
   feeds: Feeds; // collected across the whole run (collectScope)
   aliases?: ReadonlyMap<string, readonly Alias[]>; // the names each source definition refers to (collectScope); default none
   generated: string[]; // config globs, repo-relative
+  // The kit files checked with only their registry token definitions exempt (a consumer's mounted copy of the home's
+  // CSS, files.ts generatedOf): a finding on such a definition there, in the source pass or the compiled check, is
+  // dropped (PR #14 round 5 row 1). Default none.
+  tokenDefinitions?: readonly string[];
   variables: ReadonlyMap<string, readonly string[]>; // preprocessor variable definitions across the run (collectScope)
   functions: ReadonlySet<string>; // SCSS functions the run defines (collectScope)
   compile?: boolean; // the compiled check of SCSS and Less entries; default true (izzy-ds check)
@@ -116,6 +122,32 @@ function symbolOf(node: ChildNode, text: string, starts: readonly number[]): str
 }
 
 const isDefinition = (n: ChildNode) => definitionOf(n as PreprocessorNode) !== null;
+
+/**
+ * The names a partly exempt kit file may define (round 5 row 1): each registry token's web name and generated aliases,
+ * and the Tailwind theme variables tailwind.css defines for them. Only a custom property (`--…`) is ever a token
+ * definition, whatever a registry alias says (round 6 row 1). A theme variable counts only when the generator itself
+ * writes it for a registry token (`tailwindVariableOf`) and themes.json maps it to that token (round 6 row 2): a key
+ * themes.json alone names exempts nothing.
+ */
+export function tokenDefinitionNames(registry: Registry, tailwind: Readonly<Record<string, string>>): Set<string> {
+  const names = registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]);
+  for (const t of registry.tokens) {
+    const variable = tailwindVariableOf(t);
+    if (variable !== null && (tailwind[variable] ?? tailwind[variable.replace(/^--/, '')]) === t.name) names.push(variable);
+  }
+  return new Set(names.filter((n) => n.startsWith('--')));
+}
+
+// Whether a warning sits in a declaration of a registry token's own custom property (`names`): the only part of a
+// partly exempt kit file the checks leave alone (round 5 row 1).
+function inTokenDefinition(parsed: Root | Document, w: Pos, names: ReadonlySet<string>): boolean {
+  let hit = false;
+  parsed.walkDecls((d) => {
+    hit ||= names.has(cssIdentName(d.prop)) && spans(d, w);
+  });
+  return hit;
+}
 
 // A mixin or function definition with parameter defaults, when the warning is at its start (where the plugin reports).
 const isDefaultsAt = (n: ChildNode, pos: Pos) =>
@@ -266,6 +298,8 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     functions: [...opts.functions].sort(),
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
+  const tokenFiles = new Set(opts.tokenDefinitions ?? []);
+  const tokenNames = tokenDefinitionNames(opts.registry, opts.tailwind);
 
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
@@ -316,6 +350,10 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
         cwd: p.root,
         ignoreDisables: true,
         ignorePath,
+        // the kit chooses every file it lints, and never an installed package's: a stylesheet under node_modules here is
+        // one git tracks, which is repository content (PR #14 round 5 row 3), so stylelint's default ignore of
+        // node_modules is off
+        disableDefaultIgnores: true,
         quietDeprecationWarnings: true,
       });
       result = out.results[0];
@@ -352,7 +390,9 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       continue;
     }
     const starts = lineStarts(text);
-    const own: Finding[] = [...result.warnings]
+    const exempt = tokenFiles.has(file) ? (w: stylelint.Warning) => inTokenDefinition(parsed, w, tokenNames) : () => false;
+    const own: Finding[] = result.warnings
+      .filter((w) => !exempt(w))
       .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
       .map((w) => {
         const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) };
@@ -380,7 +420,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       if (!ours(entry.entry)) continue;
       let own: { finding: Finding; column: number | undefined }[] | string;
       try {
-        own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath);
+        own = await lintCompiled(linter, lintConfig, p.root, entry, ignorePath, { files: tokenFiles, names: tokenNames });
       } catch (err) {
         own = `${entry.label}: ${errorText(err).split('\n')[0]}`;
       }
@@ -418,6 +458,7 @@ async function lintCompiled(
   root: string,
   entry: CompiledEntry,
   ignorePath: string,
+  tokens: { files: ReadonlySet<string>; names: ReadonlySet<string> }, // partly exempt kit files (round 5 row 1)
 ): Promise<{ finding: Finding; column: number | undefined }[] | string> {
   const out = await linter.lint({
     code: entry.css,
@@ -426,6 +467,7 @@ async function lintCompiled(
     cwd: root,
     ignoreDisables: true,
     ignorePath,
+    disableDefaultIgnores: true, // as the source lint: an entry under node_modules is one git tracks (round 6 row 3)
     quietDeprecationWarnings: true,
   });
   const result = out.results[0];
@@ -439,6 +481,8 @@ async function lintCompiled(
   return result.warnings.flatMap((w) => {
     const at = entry.place(w.line, w.column);
     if (at === null) return []; // a generated file: exempt
+    // a registry token's definition that comes from a partly exempt kit file, wherever the finding would be reported
+    if (at.source !== undefined && tokens.files.has(at.source) && inTokenDefinition(parsed, w, tokens.names)) return [];
     const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
     const where = at.from === undefined ? `in the compiled CSS of ${entry.label}` : `in the compiled CSS of ${entry.label}, from ${at.from}`;
     const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet };

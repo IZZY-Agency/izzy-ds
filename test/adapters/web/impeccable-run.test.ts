@@ -1,9 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
@@ -13,6 +12,8 @@ import {
 import { ToolMissingError, ToolRefusedError } from '../../../src/adapters/web/tools.js';
 import { toRepoPath } from '../../../src/core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
+import { gone } from '../../helpers/processes.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Every spawn goes through the real one; the shim test checks that none happens.
 vi.mock('node:child_process', async (importOriginal) => {
@@ -26,9 +27,20 @@ const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const project = (root: string): WebProject => ({ ...classifyProject({}, {}), root, dir: repoRoot });
 
+// Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
+const foldsLongS = (() => {
+  const probe = tempDir('izzy-ds-impeccable-fold-');
+  try {
+    mkdirSync(path.join(probe, 'node_module\u017f'));
+    return existsSync(path.join(probe, 'node_modules'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 // A temporary root that is a repo as git checks it out: a `.git` folder, which ends impeccable's DESIGN.md lookup there.
 const gitRoot = (prefix: string): string => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  const root = realpathSync(tempDir(prefix));
   mkdirSync(path.join(root, '.git'));
   return root;
 };
@@ -123,7 +135,7 @@ describe('config ignores in a copy of the fixture', () => {
 
   // The fixture copied, with `.impeccable/<file>` holding each given config (test inputs) and no other config file.
   async function withConfigs(configs: Record<string, object>) {
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-')));
+    const root = realpathSync(tempDir('izzy-ds-impeccable-'));
     dirs.push(root);
     cpSync(fixture, root, { recursive: true });
     rmSync(path.join(root, '.impeccable/config.json'));
@@ -226,7 +238,7 @@ describe('config ignores in a copy of the fixture', () => {
 
   it("doesn't run impeccable when its config links outside the repo: izzy-ds can't mirror what it can't read", async () => {
     // Test input: config.json is a link to a config beside the repo, which the engine would read and apply.
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-cfglink-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-cfglink-'));
     dirs.push(base);
     const root = path.join(base, 'repo');
     cpSync(fixture, root, { recursive: true });
@@ -364,21 +376,6 @@ describe('runImpeccable timeout', () => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  // A killed process whose parent is gone is reparented to PID 1; in a container whose PID 1 doesn't reap (CI's
-  // Playwright image), it stays a zombie, which `kill(pid, 0)` still finds. A zombie runs nothing, so it counts as gone.
-  const zombie = (pid: number) => {
-    if (process.platform !== 'linux') return false;
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-    } catch {
-      return false;
-    }
-  };
-  const gone = (pid: number) => {
-    try { process.kill(pid, 0); return zombie(pid); } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
-  };
-
   it('kills the engine and its grandchild and names the timeout', async () => {
     // Test input: a stub engine that spawns a grandchild `sleep 300`, records both pids and sleeps.
     const root = gitRoot('izzy-ds-impeccable-stub-');
@@ -492,7 +489,7 @@ describe("impeccable's native engine, never its npm shim", () => {
   it('refuses an engine package linked to committed workspace code, and its binary never runs', async () => {
     // Test input: a real git repo whose committed tools/native is a native engine, linked (untracked, as a package
     // manager links a workspace) at node_modules/@impeccable/cli-<target>.
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-workspace-')));
+    const root = realpathSync(tempDir('izzy-ds-impeccable-workspace-'));
     dirs.push(root);
     spawnSync('git', ['init', '-q'], { cwd: root });
     writeFileSync(path.join(root, '.gitignore'), 'node_modules/\nengine-ran\n');
@@ -512,9 +509,42 @@ describe("impeccable's native engine, never its npm shim", () => {
     expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
   }, 20_000);
 
+  // U+017F (long s): APFS checks node_module\u017f/… out into an existing node_modules/, and git's icase doesn't fold it.
+  it('refuses an engine the index names under node_module\u017f, and its binary never runs', async () => {
+    // Test input: a real git repo whose index holds the engine binary under that spelling.
+    const root = realpathSync(tempDir('izzy-ds-impeccable-long-s-'));
+    dirs.push(root);
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    spawnSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), 'node_modules/\nengine-ran\n');
+    stubImpeccable(root, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');`);
+    const bin = `node_modules/@impeccable/cli-${TARGET}/bin/impeccable`;
+    const blob = spawnSync('git', ['hash-object', '-w', bin], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['update-index', '--add', '--cacheinfo', `100755,${blob},${bin.replace('node_modules', 'node_module\u017f')}`], { cwd: root });
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    await expect(engineBinary(root)).rejects.toBeInstanceOf(ToolRefusedError);
+    const err = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run)');
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(false);
+  }, 20_000);
+
+  // APFS opens a folder spelled node_module\u017f as node_modules, and the engine's real path keeps that spelling: it
+  // is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
+  it.runIf(foldsLongS)('runs an untracked engine whose folder on disk is spelled node_module\u017f', async () => {
+    const root = gitRoot('izzy-ds-impeccable-long-s-disk-');
+    dirs.push(root);
+    mkdirSync(path.join(root, 'node_module\u017f'));
+    stubImpeccable(root, `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'engine-ran'))}, ''); process.stdout.write('[]');`);
+    writeFileSync(path.join(root, 'a.css'), '/* test input */\n');
+    const run = await runImpeccable({ ...project(root), dir: root }, [path.join(root, 'a.css')]);
+    expect(run.error).toBeUndefined();
+    expect(existsSync(path.join(root, 'engine-ran'))).toBe(true);
+  }, 20_000);
+
   it('refuses an engine binary that links out of its package, as a tool entry is refused', async () => {
     // Test input: the stub's binary replaced by a link to a script beside the repo, which would leave a marker.
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-binlink-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-binlink-'));
     dirs.push(base);
     const root = path.join(base, 'repo');
     mkdirSync(path.join(root, '.git'), { recursive: true });
@@ -532,7 +562,7 @@ describe("impeccable's native engine, never its npm shim", () => {
   it('with the platform package missing: ToolMissingError, and no process, download or ~/.impeccable write', async () => {
     // Test inputs: impeccable 4.7.0's real npm shim and manifest without its platform package, a HOME of our own, and a
     // local server standing in for the release download, which serves a stub engine with its checksum and logs requests.
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-shim-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-shim-'));
     dirs.push(base);
     const root = path.join(base, 'repo');
     const home = path.join(base, 'home');
@@ -587,7 +617,7 @@ describe('stylesheets impeccable would read for a target', () => {
   // A repo (with `.git`, which ends impeccable's root-relative walk) inside a base directory that also holds a
   // stylesheet outside the repo. Every file is a test input.
   function repo(files: Record<string, string>, opts: { git?: boolean } = {}) {
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-links-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-links-'));
     dirs.push(base);
     const root = path.join(base, 'repo');
     mkdirSync(path.join(root, 'src'), { recursive: true });
@@ -721,7 +751,7 @@ describe('DESIGN.md impeccable would look for', () => {
 
   // A repo in a base folder that holds a DESIGN.md and a docs/DESIGN.md outside the repo. Every file is a test input.
   function repo(files: Record<string, string>, markers: string[]) {
-    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-design-')));
+    const base = realpathSync(tempDir('izzy-ds-impeccable-design-'));
     dirs.push(base);
     const root = path.join(base, 'repo');
     mkdirSync(path.join(root, 'src'), { recursive: true });

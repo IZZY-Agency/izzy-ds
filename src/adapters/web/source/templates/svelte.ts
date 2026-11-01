@@ -3,8 +3,8 @@ import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, isNode, isStyleProperty, patternNames, newScan, resolveParts,
-  rootState, sitesOf, type Node, type Scan, type ScriptLang, type State,
+  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, inClassGroup, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -69,12 +69,16 @@ function walk(node: unknown, scan: Scan, st: State): void {
   let next = st;
   if (ELEMENTS.has(node.type)) {
     next = { ...st, tags: [...st.tags, String(node.name)] };
-    for (const attr of node.attributes ?? []) {
-      if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, next);
-      else if (attr.type === 'StyleDirective') styleDirective(attr, scan, next);
-      else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, next);
-      else if (attr.type === 'ClassDirective') addClassString(scan, String(attr.name), attr.start + 'class:'.length, next);
-    }
+    const inner = next;
+    // an element's class attribute and class: directives are one group: the classes it applies together
+    inClassGroup(scan, node.start, () => {
+      for (const attr of node.attributes ?? []) {
+        if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
+        else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);
+        else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
+        else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
+      }
+    });
   }
   for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
 }
@@ -117,11 +121,13 @@ function templateNames(node: unknown, out: Set<string>): void {
 }
 
 /** The style sites of a parsed Svelte component. */
-export function svelteSitesOf(file: string, text: string, ast: Node, classes?: string[]): StyleSite[] {
+export function svelteSitesOf(file: string, text: string, ast: Node, sink: ClassSink = {}): StyleSite[] {
   const programs = [ast.module, ast.instance].flatMap((s: Node | null) => (isNode(s) && isNode(s.content) ? [s.content] : []));
   const shadowed = new Set<string>();
   templateNames(ast.fragment, shadowed);
-  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs), classes);
+  const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs, sink.helpers), sink);
   walk(ast.fragment, scan, rootState());
+  // the script blocks too (PR #14 row 9): offsets in Svelte's AST are the file's own
+  for (const program of programs) walkJs(program, scan, 0, rootState());
   return sitesOf(scan);
 }

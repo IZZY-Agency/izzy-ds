@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,15 +8,16 @@ import { findPackage, PackageReadRefused } from '../../../src/adapters/web/packa
 import { readWebProject, type ProjectTraits } from '../../../src/adapters/web/project.js';
 import {
   binOf, compilerVersionIssue, importFromProject, installedVersion, requiredCompilers, requiredTools, resolveFromProject, ToolMissingError, ToolRefusedError,
-  webToolVersions,
+  versionRangeIssue, webToolVersions,
   type ToolNeeds,
 } from '../../../src/adapters/web/tools.js';
 import { loadCompat } from '../../../src/core/compat.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // Test inputs: literal traits and needs, not real projects.
 const traits = (over: Partial<ProjectTraits> = {}): ProjectTraits => ({
-  frameworks: [], tailwind4: false, storybook: null, eslintMajor: null, i18nLibrary: null, cssInJs: [], tsxParser: null,
+  frameworks: [], tailwind4: false, tailwindListed: false, storybook: null, eslintMajor: null, i18nLibrary: null, cssInJs: [], tsxParser: null,
   ...over,
 });
 const none: ToolNeeds = { markup: false, scss: false, less: false, rendered: false, storybook: false };
@@ -78,6 +78,30 @@ describe('requiredTools', () => {
   });
 });
 
+// Plan 4 Task 22 ruling: tailwindcss has a supported range in compat.json, which the Tailwind check reads; it is never
+// a requiredTools name, so Plan 2's exact compat comparison never meets it.
+describe('the tailwindcss range', () => {
+  it('is in compat.json as >=4.3.3 <5.0.0', async () => {
+    expect((await loadCompat()).tools.tailwindcss).toBe('>=4.3.3 <5.0.0');
+  });
+
+  it('is never a requiredTools name', () => {
+    const t = traits({ frameworks: ['react'], eslintMajor: 9, i18nLibrary: 'i18next', tailwind4: true, tailwindListed: true });
+    expect(requiredTools(t, all)).not.toContain('tailwindcss');
+  });
+
+  it('judges a version against it: the lower bound in, the upper bound and pre-releases of the lower bound out', () => {
+    const range = '>=4.3.3 <5.0.0';
+    expect(versionRangeIssue('tailwindcss', '4.3.3', range)).toBeNull();
+    expect(versionRangeIssue('tailwindcss', '4.12.0', range)).toBeNull();
+    expect(versionRangeIssue('tailwindcss', '4.3.2', range)).toBe("tailwindcss 4.3.2 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '4.3.3-beta.1', range)).toBe("tailwindcss 4.3.3-beta.1 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '5.0.0', range)).toBe("tailwindcss 5.0.0 is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', 'latest', range)).toBe("tailwindcss latest is outside izzy-ds's supported range >=4.3.3 <5.0.0");
+    expect(versionRangeIssue('tailwindcss', '4.3.3', '^4')).toBe(`compat.json's range for tailwindcss, "^4", isn't of the form ">=a.b.c <x.y.z"`);
+  });
+});
+
 describe('requiredCompilers', () => {
   it("names the project's own compilers, with their supported ranges, only when the run has SCSS or Less", () => {
     expect(requiredCompilers({ scss: false, less: false })).toEqual([]);
@@ -117,7 +141,7 @@ describe('installedVersion', () => {
 describe('findPackage with a bound', () => {
   it('stops at the bound root, and refuses a package.json the bound refuses, unread', async () => {
     // test inputs: a package above the repo, and one in it whose package.json is refused
-    const outer = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-bound-')));
+    const outer = await realpath(tempDir('izzy-bound-'));
     try {
       const repo = path.join(outer, 'repo');
       await mkdir(path.join(outer, 'node_modules/above'), { recursive: true });
@@ -150,9 +174,43 @@ describe('webToolVersions', () => {
   });
 });
 
+// W1 Next.js run (L5): the rendered tools follow the stages a run selects. The project and its options are test inputs.
+describe('webToolVersions under options.rendered', () => {
+  let dir: string;
+  beforeEach(async () => { dir = tempDir('izzy-web-rendered-tools-'); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+  const withGallery = async (gallery: Record<string, string>, extra: Record<string, unknown> = {}) => {
+    await mkdir(path.join(dir, '.izzy-ds'));
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'demo', private: true }));
+    await writeFile(path.join(dir, '.izzy-ds/config.json'), JSON.stringify({
+      version: 1, role: 'both', prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' },
+      outputs: ['web'], platforms: { web: { level: 'strict', options: { rendered: { gallery, ...extra } } } },
+    }));
+  };
+  const lookup = async () => '1.0.0';
+  const rendered = (v: Record<string, unknown>) => ['@playwright/test', '@axe-core/playwright'].filter((t) => Object.hasOwn(v, t));
+
+  it('asks for neither rendered tool when the run selects no rendered stage', async () => {
+    await withGallery({ kind: 'states-route', index: '/states', page: '/states/button' }, { serve: ['npm', 'start'], baseUrl: 'http://localhost:3100' });
+    expect(rendered(await webToolVersions(dir, lookup, ['source']))).toEqual([]);
+    expect(rendered(await webToolVersions(dir, lookup, []))).toEqual([]);
+  });
+
+  it('asks for both with the rendered stage, and with no stages given (the contract before the parameter)', async () => {
+    await withGallery({ kind: 'states-route', index: '/states', page: '/states/button' }, { serve: ['npm', 'start'], baseUrl: 'http://localhost:3100' });
+    expect(rendered(await webToolVersions(dir, lookup, ['source', 'rendered']))).toEqual(['@playwright/test', '@axe-core/playwright']);
+    expect(rendered(await webToolVersions(dir, lookup))).toEqual(['@playwright/test', '@axe-core/playwright']);
+  });
+
+  it('asks for Playwright alone for a storybook gallery with the rendered stage', async () => {
+    await withGallery({ kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' });
+    expect(rendered(await webToolVersions(dir, lookup, ['rendered']))).toEqual(['@playwright/test']);
+  });
+});
+
 describe('resolving from a project', () => {
   let dir: string;
-  beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), 'izzy-web-tools-')); });
+  beforeEach(async () => { dir = tempDir('izzy-web-tools-'); });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
   const pkg = async (name: string, json: object, files: Record<string, string> = {}) => {
     const d = path.join(dir, 'node_modules', name);
@@ -210,8 +268,8 @@ describe('a tool resolves only from its node_modules package (PR #13 row 1)', ()
   let outside: string;
   let marker: string;
   beforeEach(async () => {
-    dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-root-')));
-    outside = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-tool-outside-')));
+    dir = await realpath(tempDir('izzy-web-tool-root-'));
+    outside = await realpath(tempDir('izzy-web-tool-outside-'));
     marker = path.join(outside, 'payload-ran');
   });
   afterEach(async () => {
@@ -302,7 +360,7 @@ describe('a tool resolves only from its node_modules package (PR #13 row 1)', ()
 // or izzy-ds's own install, and at most 1 MiB. Every package below is a test input.
 describe('package.json probes open only small regular files (PR #13 row 9)', () => {
   let dir: string;
-  beforeEach(async () => { dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-web-manifest-'))); });
+  beforeEach(async () => { dir = await realpath(tempDir('izzy-web-manifest-')); });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
   it('refuses a package.json linked to /dev/zero, quickly, in a project probe too', async () => {

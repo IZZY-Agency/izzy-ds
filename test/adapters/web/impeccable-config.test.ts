@@ -2,14 +2,14 @@
 // test vectors: impeccable engine-v0.1.16, crates/detect/src/config.rs `mod tests` (globs, colors, normalize,
 // detection_extensions). Configs and findings here are test inputs.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   canHide, findingValue, GLOB_MAX, globTooLong, hiddenBy, readEffectiveConfig, usesHtmlEngine, type RawFinding,
 } from '../../../src/adapters/web/source/impeccable-config.js';
 import { engineBinary } from '../../../src/adapters/web/source/impeccable-run.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 
@@ -18,7 +18,7 @@ afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 async function configOf(files: Record<string, object>) {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-config-')));
+  const root = realpathSync(tempDir('izzy-ds-impeccable-config-'));
   dirs.push(root);
   mkdirSync(path.join(root, '.impeccable'));
   for (const [f, c] of Object.entries(files)) writeFileSync(path.join(root, '.impeccable', f), JSON.stringify(c, null, 2));
@@ -225,7 +225,7 @@ describe('the merge', () => {
   });
 
   it('ignores a config file that is not a JSON object, and every key outside hook and detector', async () => {
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-ds-impeccable-config-')));
+    const root = realpathSync(tempDir('izzy-ds-impeccable-config-'));
     dirs.push(root);
     mkdirSync(path.join(root, '.impeccable'));
     writeFileSync(path.join(root, '.impeccable/config.json'), '["not", "an object"]');

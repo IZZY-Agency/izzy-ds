@@ -1,7 +1,7 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, newScan, parseExpression, rootState, sitesOf, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, newScan, parseExpression, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
@@ -61,6 +61,8 @@ function walk(node: VueNode, scan: Scan, st: State): void {
   let next = st;
   if (node.type === ELEMENT) {
     if (node.tag !== 'template') next = { ...st, tags: [...st.tags, node.tag] };
+    // an element's class and :class are one group: the classes it applies together
+    scan.group = node.loc.start.offset;
     for (const prop of node.props ?? []) {
       if (prop.type === ATTRIBUTE && prop.name === 'class' && prop.value) {
         const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
@@ -71,6 +73,7 @@ function walk(node: VueNode, scan: Scan, st: State): void {
         else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next));
       }
     }
+    delete scan.group;
   }
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
 }
@@ -93,12 +96,14 @@ function templateNames(node: VueNode, out: Set<string>): void {
 }
 
 /** The style sites of a parsed SFC, given its script blocks' programs (each with its offset in the file). */
-export function vueSitesOf(file: string, text: string, d: Descriptor, blocks: { root: Node; base: number }[], classes?: string[]): StyleSite[] {
+export function vueSitesOf(file: string, text: string, d: Descriptor, blocks: { root: Node; base: number }[], sink: ClassSink = {}): StyleSite[] {
   const shadowed = new Set<string>();
   const ast = d.template?.ast as unknown as VueNode | null | undefined;
   if (ast) templateNames(ast, shadowed);
-  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root)), classes);
+  const scan = newScan(file, text, collectBindings(blocks, shadowed), '', collectClassFns(blocks.map((b) => b.root), sink.helpers), sink);
   if (ast) walk(ast, scan, rootState());
+  // the script blocks too (PR #14 row 9): a class helper called there (`const c = clsx('p-px')`) is a class site
+  for (const b of blocks) walkJs(b.root, scan, b.base, rootState());
   return sitesOf(scan);
 }
 

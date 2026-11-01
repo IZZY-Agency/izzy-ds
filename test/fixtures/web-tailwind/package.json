@@ -1,0 +1,8 @@
+{
+  "name": "izzy-ds-fixture-web-tailwind",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "tailwindcss": "4.3.3"
+  }
+}

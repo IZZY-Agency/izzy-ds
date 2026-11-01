@@ -6,19 +6,28 @@
 // - an output that can't be written, or an orphan that can't be removed (a symlink anywhere between the root and the
 //   file, the file a directory, a file where a directory must go).
 // Only then is anything written, each file atomically through writeFileSafe, and the orphans removed through
-// removeFileSafe. The build never writes or removes through a symlink, not even one that stays inside the repo.
-import { lstat } from 'node:fs/promises';
+// removeFileSafe. The build never writes or removes through a symlink, not even one that stays inside the repo. The
+// registry that lists the orphans is committed, so a pull request can forge it: an orphan is removed only when its real
+// path lies in the output folder (`dist/`) and it carries the kit's marker; any other listed one is reported, never
+// removed (findOrphans). The DESIGN.md mirrors are never removed (tokens/design-md/mirror.ts).
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../core/config.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
-import { isRepoPath, removeFileSafe, resolveInside, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
+import { isRepoPath, readBytesSafe, removeFileSafe, resolveInside, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
+import { KIT_OUTPUT_MARKER } from '../tokens/aliases.js';
+import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
+import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
 
 export { BuildError } from './build-error.js';
 
 const q = (s: string) => JSON.stringify(s);
+// The output folder, under the root: platform token outputs live there (Global Constraints), and only there are
+// orphans removed.
+const OUTPUT_DIR = 'dist';
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
 // UTF-8 byte order is code-point order (never localeCompare).
@@ -121,31 +130,94 @@ async function onDiskRegistry(root: string): Promise<Registry | null> {
   }
 }
 
-async function orphansOf(root: string, registry: Registry, produced: readonly GeneratedFile[]): Promise<string[]> {
+/** A listed orphan izzy-ds can't tell it wrote: reported, never removed. */
+export const unownedOrphan = (rel: string) => `${rel} is listed in ${REGISTRY_PATH} but izzy-ds can't tell it wrote it; delete it if it's stale`;
+
+async function orphansOf(root: string, registry: Registry, produced: readonly GeneratedFile[]): Promise<Orphans> {
   const made = new Set(produced.map((f) => f.path));
-  const listed = new Set([...registry.generated.web, ...registry.generated.ios, ...registry.generated.android]);
-  const orphans: string[] = [];
-  for (const rel of [...listed].sort(byCodePoint)) {
-    if (made.has(rel) || !rel.startsWith('dist/')) continue;
-    if ((await entry(root, rel)) !== null) orphans.push(rel);
+  // a listed path that is the same file as one the build writes (a case variant on a case-insensitive filesystem) is no orphan
+  const madeFiles = new Set<string>();
+  for (const rel of made) {
+    const st = await entry(root, rel);
+    if (st !== null) madeFiles.add(identity(st));
   }
-  return orphans;
+  const listed = new Set([...registry.generated.web, ...registry.generated.ios, ...registry.generated.android]);
+  const kept = new Set(registry.orphans ?? []); // reported before: only ever reported again
+  const out: Orphans = { deletable: [], unowned: [] };
+  let output: string | null;
+  try {
+    output = path.join(await realpath(root), OUTPUT_DIR); // the output folder where it is meant to be, never where a link leads
+  } catch {
+    output = null;
+  }
+  for (const rel of [...new Set([...listed, ...kept])].sort(byCodePoint)) {
+    if (made.has(rel)) continue;
+    const st = await entry(root, rel);
+    if (st === null || madeFiles.has(identity(st))) continue;
+    const deletable = listed.has(rel) && !kept.has(rel) && output !== null && rel.startsWith(`${OUTPUT_DIR}/`) && (await ownOutput(root, rel, output));
+    (deletable ? out.deletable : out.unowned).push(rel);
+  }
+  return out;
 }
 
 /**
- * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated that still exist and that
- * `produced` no longer contains, sorted. Only paths under `dist/` count: platform token outputs live there (Global
- * Constraints), so an entry elsewhere was never generated and is never removed. A missing or unreadable registry has
- * none (runBuild refuses an unreadable one itself).
+ * `files` with the registry the build writes listing `unowned` under `orphans` (registry-build.ts renderRegistry), so
+ * every later build and freshness run still knows them while their files exist (PR #14 Codex round 3). The same in
+ * runBuild and freshness, so a fresh registry compares equal.
  */
-export async function findOrphans(root: string, produced: readonly GeneratedFile[]): Promise<string[]> {
+export function withRegistryOrphans(files: readonly GeneratedFile[], unowned: readonly string[]): GeneratedFile[] {
+  if (unowned.length === 0) return [...files];
+  return files.map((f) => {
+    if (f.path !== REGISTRY_PATH) return f;
+    const registry = JSON.parse(typeof f.contents === 'string' ? f.contents : Buffer.from(f.contents).toString('utf8')) as Registry;
+    return { ...f, contents: renderRegistry({ ...registry, orphans: [...unowned].sort(byCodePoint) }) };
+  });
+}
+
+// Whether the listed `rel` is an output the build can remove: its real path lies in the output folder, and it carries
+// the kit's marker (read without following a link: a link is never one).
+async function ownOutput(root: string, rel: string, output: string): Promise<boolean> {
+  let real: string;
+  try {
+    real = await realpath(path.join(root, rel));
+  } catch {
+    return false;
+  }
+  const below = path.relative(output, real);
+  if (below === '' || below === '..' || below.startsWith(`..${path.sep}`) || path.isAbsolute(below)) return false;
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBytesSafe(root, rel);
+  } catch {
+    return false;
+  }
+  return Buffer.from(bytes).subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER;
+}
+
+/** The orphans of a build: the ones it removes, and the listed ones it can't tell it wrote (reported, never removed). */
+export interface Orphans {
+  deletable: string[];
+  unowned: string[];
+}
+
+/**
+ * The paths the on-disk registry (`dist/registry.json` under `root`) lists as generated, or as orphans it kept before,
+ * that still exist and that `produced` no longer contains, sorted, split by what the build may do with them. The registry is committed, so a
+ * pull request can list any path in it: a path is `deletable` only when its real path lies in the output folder
+ * (`dist/` under the root's real path) and it carries the kit's marker (`KIT_OUTPUT_MARKER`); any other is `unowned`,
+ * reported and never removed, and so is every path the registry lists under `orphans` (a forged entry can only cause a
+ * report). Only the tokens generator's `dist/css/aliases.css` carries the marker; the web adapter's
+ * token outputs (`dist/css/tokens.css`, `tailwind.css`, `themes.json`) carry none, so their orphans are report-only.
+ * A missing or unreadable registry has none (runBuild refuses an unreadable one itself).
+ */
+export async function findOrphans(root: string, produced: readonly GeneratedFile[]): Promise<Orphans> {
   let registry: Registry | null;
   try {
     registry = await onDiskRegistry(root);
   } catch {
-    return [];
+    return { deletable: [], unowned: [] };
   }
-  return registry === null ? [] : orphansOf(root, registry, produced);
+  return registry === null ? { deletable: [], unowned: [] } : orphansOf(root, registry, produced);
 }
 
 // Refuses a path writeFileSafe or removeFileSafe would act on through a symlink or fail on midway: an existing
@@ -176,18 +248,23 @@ export async function assertPlainPath(root: string, rel: string, action: 'write'
 
 /**
  * Generates everything (generateAll), checks every destination and orphan, then writes each file in order and removes
- * each orphan. An orphan that is the same file as one just written (a case variant on a case-insensitive filesystem)
- * is kept. A consumer removes none: its only registry is the synced home's, under homeLayout(config).registryRoot,
- * which lists the home's files, and `izzy-ds sync` owns those.
+ * each deletable orphan (findOrphans: in `dist/` by real path, with the kit's marker). An orphan that is the same file
+ * as one just written (a case variant on a case-insensitive filesystem) is kept. Returns the listed orphans it can't
+ * tell it wrote, `unowned`, for the caller to report. A consumer removes none: its only registry is the synced home's,
+ * under homeLayout(config).registryRoot, which lists the home's files, and `izzy-ds sync` owns those.
  */
 export async function runBuild(
   root: string,
   config: Config,
   gens: readonly Generator[] = generators,
-): Promise<{ written: string[]; removed: string[] }> {
-  const files = await generateAll(root, config, gens);
+): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
+  const generatedFiles = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
-  const orphans = registry === null ? [] : await orphansOf(root, registry, files);
+  // the DESIGN.md mirrors' ownership, decided before the first write (design-md/mirror.ts); a mirror is never removed
+  if (config.role !== 'consumer') await assertMirrorsWritable(root, config, generatedFiles);
+  const found = registry === null ? { deletable: [], unowned: [] } : await orphansOf(root, registry, generatedFiles);
+  const orphans = found.deletable;
+  const files = withRegistryOrphans(generatedFiles, found.unowned); // kept orphans stay listed, so later runs report them
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
 
@@ -209,5 +286,5 @@ export async function runBuild(
     await removeFileSafe(root, rel);
     removed.push(rel);
   }
-  return { written: files.map((f) => f.path), removed };
+  return { written: files.map((f) => f.path), removed, unowned: found.unowned };
 }

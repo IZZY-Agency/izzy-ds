@@ -1,8 +1,7 @@
 // Repo files, configs, specs, adapter results and digest extras below are test inputs.
 import fs from 'node:fs';
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDigester } from '../../src/check/digest.js';
@@ -18,6 +17,7 @@ import type { Platform } from '../../src/core/types.js';
 import { testConfig, testRegistry, testSpec } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Real implementations; the spy only counts how often the repo is walked.
 vi.mock(import('../../src/core/glob.js'), { spy: true });
@@ -609,7 +609,7 @@ describe('affectedComponents', () => {
   });
 
   it.skipIf(process.platform === 'win32')('lists the root and packageDir once each, not below, and still finds the web build inputs in both', async () => {
-    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+    const outside = tempDir('izzy-ds-outside-');
     roots.push(outside);
     await writeFile(path.join(outside, 'next.config.js'), 'export default {};\n');
     const root = await repo({
@@ -769,7 +769,7 @@ describe('componentDigest', () => {
 
   it.skipIf(process.platform === 'win32')('rejects, without hashing it, a closure file that is a symlink resolving outside the repo', async () => {
     const root = await repo();
-    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+    const outside = tempDir('izzy-ds-outside-');
     roots.push(outside);
     await writeFile(path.join(outside, 'secret.css'), 'secret\n');
     await rm(path.join(root, 'src/styles/button.css'));

@@ -3,35 +3,49 @@
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
-import { homeLayout } from '../../../core/layout.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
-import { readTailwindMap } from '../tokens/output.js';
+import { readTailwindMap, webGeneratedCss } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
-import type { Aliases } from './preprocessor.js';
-import { parseTemplate, scanOf, styleBlocksOf, type StyleBlock, type StyleSite } from './templates/index.js';
+import { propagateFeeds, type Aliases } from './preprocessor.js';
+import { parseTemplate, scanOf, styleBlocksOf, type ClassSite, type StyleBlock, type StyleSite } from './templates/index.js';
+import { cachedReader, findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
-import type { ValueScope } from './value-check.js';
+import type { FeedKey, ValueScope } from './value-check.js';
 
 /** The source set by kind, plus the files izzy-ds can't check (`.sass`, `.styl`, `.sss`, `.mdx`), reported, never skipped. */
 export interface SourceFiles extends FileKinds {
   unsupported: string[];
 }
 
-/** The generated files of the web platform: the config's globs, and the registry's list (relative to its root). */
-export function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'registry'>): { globs: string[]; files: Set<string> } {
-  const registryRoot = homeLayout(ctx.config).registryRoot;
-  return {
-    globs: ctx.config.platforms.web?.generated ?? [],
-    files: new Set(ctx.registry.generated.web.map((f) => path.posix.join(registryRoot, f))),
-  };
+/** The web platform's generated files: what the source scan skips, and the kit files only partly exempt. */
+export interface GeneratedFiles {
+  globs: string[]; // the config's `platforms.web.generated`: skipped
+  files: Set<string>; // the kit's own web CSS a registered check verifies byte for byte: skipped whole
+  tokenDefinitions: Set<string>; // the kit's own web CSS nothing verifies yet: checked, its registry token definitions exempt
 }
 
 /**
- * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (config globs and
- * `registry.generated.web`), intersected with `scope.files` when the scope isn't the whole set.
+ * The generated files of the web platform: the config's globs, and the kit's own web CSS from the config's generators
+ * (`webGeneratedCss`, both roles, with how much of each is exempt), never `registry.generated.web`: a pull request can
+ * edit the committed registry, and a forged entry there would take any file out of the stylelint scan (PR #14 fixes 5,
+ * row 2). A whole kit file is skipped only where freshness fails a hand edit of it at the PR tier (round 5 row 1).
+ */
+export async function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'>): Promise<GeneratedFiles> {
+  const kit = await webGeneratedCss(ctx.root, ctx.config);
+  return {
+    globs: ctx.config.platforms.web?.generated ?? [],
+    files: new Set(kit.filter((k) => k.exempt === 'file').map((k) => k.path)),
+    tokenDefinitions: new Set(kit.filter((k) => k.exempt === 'tokens').map((k) => k.path)),
+  };
+}
+const isGenerated = (generated: GeneratedFiles, file: string) => generated.files.has(file) || generated.globs.some((g) => path.posix.matchesGlob(file, g));
+
+/**
+ * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (generatedOf: config globs and
+ * the kit's own web CSS), intersected with `scope.files` when the scope isn't the whole set.
  */
 export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
   return narrow(await wholeSourceFiles(ctx), ctx.scope);
@@ -39,8 +53,8 @@ export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<Sour
 
 /** The whole source set, whatever the context's scope: one walk of the source globs. */
 export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
-  const generated = generatedOf(ctx);
-  const keep = (file: string) => !generated.files.has(file) && !generated.globs.some((g) => path.posix.matchesGlob(file, g));
+  const generated = await generatedOf(ctx);
+  const keep = (file: string) => !isGenerated(generated, file);
   const kinds = kindsOf((await expandRepoGlobs(ctx.root, ctx.config.platforms.web?.source ?? [])).filter(keep));
   return { css: kinds.css, markup: kinds.markup, scripts: kinds.scripts, unsupported: kinds.unsupported };
 }
@@ -60,6 +74,7 @@ export function narrow(files: SourceFiles, scope: AdapterContext<WebOptions>['sc
  */
 export interface TemplateSummary {
   sites: StyleSite[];
+  classSites: ClassSite[]; // every class token, where it is written (the Tailwind check, Task 22)
   styleBlocks: StyleBlock[];
   lines: number;
   markers: MarkerSources;
@@ -72,6 +87,7 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
   if (hit === undefined) {
     hit = parseTemplate(file, text, p).then((parsed) => ({
       sites: scanOf(parsed).sites,
+      classSites: scanOf(parsed).classSites,
       styleBlocks: styleBlocksOf(parsed),
       lines: parsed.starts.length,
       markers: markerSourcesOf(parsed),
@@ -83,14 +99,17 @@ export function summaryOf(cache: ParseCache, file: string, text: string, p: WebP
 }
 
 /** The project in `packageDir`; without a package.json there, a project with no traits (as the module graph reads it). */
-export async function webProjectOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'>): Promise<WebProject> {
+export async function webProjectOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'> & { options?: Pick<WebOptions, 'classHelpers'> }): Promise<WebProject> {
   const packageDir = ctx.config.packageDir;
+  const helpers = ctx.options?.classHelpers ?? [];
+  let project: WebProject;
   try {
-    return await readWebProject(ctx.root, packageDir);
+    project = await readWebProject(ctx.root, packageDir);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    return { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, packageDir) };
+    project = { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, packageDir) };
   }
+  return helpers.length > 0 ? { ...project, classHelpers: helpers } : project;
 }
 
 /** Each file's text, read once per run; a file that can't be read is absent (the tool runs report it). */
@@ -123,7 +142,7 @@ export async function tokenIndex(ctx: Pick<AdapterContext<WebOptions>, 'root' | 
 
 // `aliases`: the names each source definition refers to, so the compiled check can close compiled-only aliases over
 // the same graph (stylelint-run.ts)
-export type RunScope = Pick<ValueScope, 'index' | 'feeds' | 'variables' | 'functions'> & { aliases: Aliases };
+export type RunScope = Pick<ValueScope, 'index' | 'prefix' | 'feeds' | 'variables' | 'functions'> & { aliases: Aliases };
 
 /**
  * The value scope every check of the run shares, always over the whole source set: the registry index (with the
@@ -143,13 +162,49 @@ export async function runScope(ctx: AdapterContext<WebOptions>, texts: Map<strin
   tailwind: Record<string, string>;
   project: WebProject;
   whole: SourceFiles;
+  tailwindEntry: TailwindEntry;
 }> {
   const project = await webProjectOf(ctx);
   const whole = await wholeSourceFiles(ctx);
+  const tailwindEntry = await findTailwindEntry(ctx, project, whole.css, cachedReader(ctx.root, texts));
   const files = [...whole.css, ...whole.markup, ...whole.scripts, ...(ctx.options.preprocessor?.prepend ?? [])];
   await readTexts(ctx.root, files, texts);
   const inputs = [...new Set(files)].filter((f) => texts.has(f)).map((f) => ({ path: f, text: texts.get(f)! }));
   const facts = await collectScope(inputs, project, async (file, text) => (await summaryOf(parses, file, text, project)).sites);
   const { index, tailwind } = await tokenIndex(ctx);
-  return { scope: { index, feeds: facts.feeds, aliases: facts.aliases, variables: facts.variables, functions: facts.functions }, tailwind, project, whole };
+  const scope = { index, prefix: ctx.registry.prefix, feeds: facts.feeds, aliases: facts.aliases, variables: facts.variables, functions: facts.functions };
+  return { scope, tailwind, project, whole, tailwindEntry };
+}
+
+/**
+ * The run with the stylesheets Tailwind's loader resolved that the source globs miss (PR #14 row 3, re-review 1: the
+ * entry and what it imports, through a relative, package or `#` import): added to the source set, and their facts
+ * (feeds, aliases, preprocessor variables) to the run's, closed again. Generated files stay out.
+ */
+export async function withResolvedStylesheets(
+  ctx: AdapterContext<WebOptions>,
+  run: { project: WebProject; whole: SourceFiles; scope: RunScope; texts: Map<string, string>; parses: ParseCache },
+  added: readonly string[],
+): Promise<{ whole: SourceFiles; scope: RunScope }> {
+  if (added.length === 0) return { whole: run.whole, scope: run.scope };
+  await readTexts(ctx.root, added, run.texts);
+  const inputs = added.filter((f) => run.texts.has(f)).map((f) => ({ path: f, text: run.texts.get(f)! }));
+  const facts = await collectScope(inputs, run.project, async (file, text) => (await summaryOf(run.parses, file, text, run.project)).sites);
+  const feeds = new Map<string, Set<FeedKey>>([...run.scope.feeds].map(([k, v]) => [k, new Set(v)]));
+  for (const [k, v] of facts.feeds) feeds.set(k, new Set([...(feeds.get(k) ?? []), ...v]));
+  const aliases: Aliases = new Map(run.scope.aliases);
+  for (const [k, v] of facts.aliases) aliases.set(k, [...(aliases.get(k) ?? []), ...v]);
+  const variables = new Map<string, string[]>([...(run.scope.variables ?? new Map())].map(([k, v]) => [k, [...v]]));
+  for (const [k, v] of facts.variables) variables.set(k, [...(variables.get(k) ?? []), ...v]);
+  propagateFeeds(feeds, aliases);
+  return {
+    whole: { ...run.whole, css: kindsOf([...run.whole.css, ...added]).css },
+    scope: { ...run.scope, feeds, aliases, variables, functions: new Set([...(run.scope.functions ?? []), ...facts.functions]) },
+  };
+}
+
+/** The stylesheets of `resolved` the source set lacks: not generated (generatedOf), a kind the source pass checks. */
+export function resolvedAdditions(generated: GeneratedFiles, whole: SourceFiles, resolved: readonly string[]): string[] {
+  const known = new Set(whole.css);
+  return resolved.filter((f) => !known.has(f) && !isGenerated(generated, f) && kindsOf([f]).css.length === 1);
 }

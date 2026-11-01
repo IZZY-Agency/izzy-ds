@@ -2,8 +2,6 @@
 // freshness and source stages, with the real registered adapters and core checks. The token documents are the
 // test/fixtures/tokens/basic test inputs (prefix fx); the web source files below are test inputs too.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runBuild } from '../../../src/build/run-build.js';

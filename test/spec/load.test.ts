@@ -1,13 +1,13 @@
 // All spec text and paths below are test inputs (fixtures derived from the design §6.2 example).
 import * as fs from 'node:fs';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdtemp, symlink, writeFile } from 'node:fs/promises';
+import { chmod, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadSpecs } from '../../src/spec/load.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
+import { tempDir } from '../helpers/temp.js';
 
 const read = (p: string): string => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const BUTTON = read('fixtures/specs/components/button.md');
@@ -89,7 +89,7 @@ describe('loadSpecs', () => {
 
   it("a spec file that is a symlink resolving outside the repo is a problem with field '(file)' and is never read", async () => {
     const root = await repo({ 'specs/components/.keep': '' });
-    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-test-outside-'));
+    const outside = tempDir('izzy-ds-test-outside-');
     cleanup.push(outside);
     await writeFile(path.join(outside, 'evil.md'), BUTTON); // would parse as a valid spec if it were read
     await symlink(path.join(outside, 'evil.md'), path.join(root, 'specs/components/evil.md'));
@@ -113,7 +113,7 @@ describe('loadSpecs', () => {
 
   it('a symlinked specs subdirectory pointing outside the repo is a problem on the directory, and nothing in it is read', async () => {
     const root = await repo({ 'specs/patterns/form-row.md': FORM_ROW });
-    const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-test-outside-'));
+    const outside = tempDir('izzy-ds-test-outside-');
     cleanup.push(outside);
     await writeFile(path.join(outside, 'evil.md'), BUTTON); // would parse as a valid spec if it were read
     await symlink(outside, path.join(root, 'specs/components'));

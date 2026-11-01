@@ -1,7 +1,6 @@
 // File names and file contents in this suite ('orig', 'new', 'a/b.css', …) are test inputs.
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -16,6 +15,7 @@ import {
   writeFileSafe,
 } from '../../src/core/safe-fs.js';
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Creating symlinks needs elevated rights on Windows.
 const noSymlinks = process.platform === 'win32';
@@ -26,7 +26,7 @@ let tmp: string; // per-test scratch dir; `root` and everything "outside" it liv
 let root: string;
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'izzy-ds-safe-fs-'));
+  tmp = tempDir('izzy-ds-safe-fs-');
   root = path.join(tmp, 'root');
   fs.mkdirSync(root);
 });

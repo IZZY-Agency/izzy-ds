@@ -55,8 +55,38 @@ describe('ci.yml', () => {
         'npm ci --prefix test/fixtures/web-react',
         'npm ci --prefix test/fixtures/web-react-eslint10',
         'npm ci --prefix test/fixtures/web-react-eslint8',
+        // eslint-editor.slow.test.ts (W1 Next.js run, M2); --omit=optional drops next's SWC binaries, which ESLint never loads
+        'npm ci --omit=optional --prefix test/fixtures/web-next-eslint',
+        'npm ci --prefix test/fixtures/web-tailwind-plugin',
         'IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web',
       ]);
+    });
+  });
+
+  // Plan 4 Task 22 ruling: the kit tests tailwindcss's lower bound everywhere else (its pinned devDependency); this job
+  // tests the newest 4.x npm's minimum release age allows.
+  describe('the web-tailwind-latest job', () => {
+    const job = ci.jobs['web-tailwind-latest']!;
+    it('checks out and sets up Node as the node job does', () => {
+      const node = ci.jobs.node!;
+      expect(job['runs-on']).toBe('ubuntu-24.04');
+      expect(job['timeout-minutes']).toBe(15);
+      expect(usesOf(job, 'actions/checkout')).toEqual(usesOf(node, 'actions/checkout'));
+      expect(usesOf(job, 'actions/setup-node')?.uses).toBe(usesOf(node, 'actions/setup-node')?.uses);
+      expect(usesOf(job, 'actions/setup-node')?.with).toEqual({ 'node-version-file': '.nvmrc', cache: 'npm' });
+    });
+
+    it('installs the newest tailwindcss 4.x at least three days old, then runs the Tailwind tests', () => {
+      const steps = runs(job);
+      expect(steps.slice(0, 2)).toEqual(['npm ci', 'npm run build']);
+      expect(steps[2]).toBe(`npm install --no-save "tailwindcss@>=4.3.3 <5.0.0" --before="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)"`);
+      expect(steps[3]).toBe('node -p "require(\'tailwindcss/package.json\').version"');
+      expect(steps[4]).toBe('npx vitest run test/adapters/web/tailwind-compile.test.ts test/adapters/web/class-sites.test.ts');
+      expect(steps).toHaveLength(5);
+    });
+
+    it("uses the range compat.json gives tailwindcss", () => {
+      expect(runs(job)[2]).toContain(`"tailwindcss@${compat.tools.tailwindcss}"`);
     });
   });
 

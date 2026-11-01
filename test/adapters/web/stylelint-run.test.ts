@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +18,7 @@ import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { installedVersion, resolveFromProject } from '../../../src/adapters/web/tools.js';
 import { compiledRows as compiled, LINTERS, linkKitPackages, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // test/fixtures/web-css is a test input; its README.md holds the expected findings, written before the runner.
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-css'));
@@ -277,7 +277,7 @@ describe('interpolated and merged property names', () => {
     // Test inputs
     const scss = ['.a {', '  padding-#{$side}: 13px;', '  #{$p}: 13px;', '  #{$q}: var(--fx-space-inline-md);', '}', ''].join('\n');
     const less = ['.a {', '  padding-@{side}: 13px;', '  @{prop}: 13px;', '  padding+: 13px;', '}', ''].join('\n');
-    const raw = (property: string) => `Raw value "13px" in "${property}"; use a design token: var(--<prefix>-<token>) from the registry.`;
+    const raw = (property: string) => `Raw value "13px" in "${property}"; use a design token: var(--fx-<token>) from the registry.`;
     expect(izzy(await runOn({ 'p.scss': scss }, { variables: 'run' }))).toEqual([
       [2, 'web/registry-only', raw('padding-#{$side}')],
       [3, 'web/registry-only', dynamic],
@@ -629,7 +629,7 @@ describe('editorRoot', () => {
   });
 
   it('falls back to the directory itself with a schema-valid config, packageDir "." when there is none', async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-root-')));
+    const dir = realpathSync(tempDir('izzy-editor-root-'));
     try {
       const found = await editorRoot(dir);
       expect(found.root).toBe(dir);
@@ -682,7 +682,7 @@ describe('izzy-ds/stylelint/editor (built)', () => {
   });
 
   it('loads in a directory with no .izzy-ds/config.json, and says so on one stderr line', () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-none-')));
+    const dir = realpathSync(tempDir('izzy-editor-none-'));
     try {
       const config = load(dir, `izzy-ds: no .izzy-ds/config.json at or above ${dir}; stylelint runs without the registry rules\n`);
       for (const r of ['color-no-hex', 'property-layout-mappings', 'unit-layout-mappings', 'value-keyword-layout-mappings']) {
@@ -723,7 +723,7 @@ describe('izzy-ds/stylelint/editor (built)', () => {
   });
 
   it('names themes.json when it is not valid JSON', () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-editor-themes-')));
+    const dir = realpathSync(tempDir('izzy-editor-themes-'));
     try {
       // Test input: the fixture's config and registry, a broken themes.json, and the kit's packages.
       mkdirSync(path.join(dir, '.izzy-ds'));

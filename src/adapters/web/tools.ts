@@ -3,10 +3,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
 import { ConfigError, loadConfig, type Config } from '../../core/config.js';
+import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
+import { ToolRefusals } from '../../check/tool-refusals.js';
 import {
-  assertTrustedExecutable, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, repoOf, resetPackageChecks,
+  assertTrustedExecutable, boundaryRefusal, findPackage, installedVersion, locatePackage, PackageCommitted, PackageReadRefused, PackageUncheckable, repoOf,
+  resetPackageChecks,
+  trustBoundary, type TrustBoundary,
 } from './packages.js';
 import { guarded } from './tool-guard.js';
 import { classifyProject, fileKinds, readWebProject, type ProjectTraits } from './project.js';
@@ -28,9 +32,15 @@ export class ToolMissingError extends Error {
  * missing tool does without this one too, with this message.
  */
 export class ToolRefusedError extends ToolMissingError {
-  constructor(tool: string, message: string) {
+  // the refused file (repo-relative) and why, when the module hook refused a load (PR #14 re-review 3: they cross the
+  // compile child's channel as structured fields)
+  readonly file: string | undefined;
+  readonly reason: string | undefined;
+  constructor(tool: string, message: string, detail: { file?: string; reason?: string } = {}) {
     super(tool, message);
     this.name = 'ToolRefusedError';
+    this.file = detail.file;
+    this.reason = detail.reason;
   }
 }
 
@@ -38,12 +48,10 @@ const within = (dir: string, file: string) => {
   const rel = path.relative(dir, file);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+// A committed package's refusal is its own sentence, with the way out (packages.ts committedRefusal).
 const refusedRead = (tool: string, err: PackageReadRefused) =>
   err instanceof PackageCommitted
-    ? new ToolRefusedError(
-        tool,
-        `${err.package} has files committed to git under node_modules; izzy-ds doesn't run tools from the repository's own content — remove them from the index and reinstall`,
-      )
+    ? new ToolRefusedError(tool, err.message)
     : new ToolRefusedError(tool, `izzy-ds doesn't load ${tool}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
 const nameOf = (specifier: string) => specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
 
@@ -88,16 +96,18 @@ export function resolveFromProject(dir: string, specifier: string): string {
   if (!within(realPkg, real) || within(path.join(realPkg, 'node_modules'), real)) {
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: its entry leads outside its package ${pkgDir}`);
   }
-  // the trust boundary (tool-guard.ts): inside the repo, only code under node_modules runs as a tool, so a
-  // node_modules link to a workspace folder (`node_modules/stylelint` → `tools/stylelint`) is refused here already
-  let repo: string;
+  // the trust boundary (tool-guard.ts, packages.ts boundaryRefusal): inside the repo's work tree, only code under
+  // node_modules runs as a tool, so a node_modules link to a workspace folder (`node_modules/stylelint` →
+  // `tools/stylelint`) is refused here already
+  let boundary: TrustBoundary;
   try {
-    repo = realpathSync.native(repoOf(dir));
-  } catch {
-    repo = path.resolve(repoOf(dir));
+    boundary = trustBoundary(repoOf(dir));
+  } catch (err) {
+    if (err instanceof GitError) throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: the repo can't be checked against git: ${err.message}`);
+    throw err;
   }
-  if (within(repo, real) && !path.relative(repo, real).split(path.sep).includes('node_modules')) {
-    const rel = path.relative(repo, real).split(path.sep).join('/');
+  if (boundaryRefusal(boundary, real) === 'not-installed') {
+    const rel = path.relative(boundary.top, real).split(path.sep).join('/');
     throw new ToolRefusedError(specifier, `izzy-ds doesn't load ${specifier}: it resolves to ${rel}, and inside the repo only installed code under node_modules runs as a tool`);
   }
   return result.path;
@@ -169,6 +179,7 @@ export async function binOf(dir: string, pkg: string, bin?: string): Promise<str
   try {
     assertTrustedExecutable(file, found.dir, repoOf(dir));
   } catch (err) {
+    if (err instanceof PackageCommitted) throw new ToolRefusedError(pkg, `izzy-ds won't run ${pkg}: ${err.refusal}`);
     if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't run ${pkg}: its bin ${err.reason ?? 'leads outside the repo'}`);
     throw err;
   }
@@ -242,10 +253,30 @@ export function compilerVersionIssue(name: CompilerName, version: string): strin
   return below || above ? `${name} ${version} is outside izzy-ds's supported range ${shown}` : null;
 }
 
-// The installed version (null if absent) of every required tool.
+/**
+ * Why `version` of `name` is outside `range` (`>=a.b.c <x.y.z`, as compat.json gives tailwindcss's), or null when it is
+ * inside. A pre-release counts as below its version; a range izzy-ds can't read is an issue too, never a pass.
+ */
+export function versionRangeIssue(name: string, version: string, range: string): string | null {
+  const r = /^>=(\d+)\.(\d+)\.(\d+) <(\d+)\.(\d+)\.(\d+)$/.exec(range.trim());
+  if (r === null) return `compat.json's range for ${name}, "${range}", isn't of the form ">=a.b.c <x.y.z"`;
+  const m = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(version.trim());
+  const outside = `${name} ${version} is outside izzy-ds's supported range ${range}`;
+  if (m === null) return outside;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const cmp = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+  const low = cmp(v, [Number(r[1]), Number(r[2]), Number(r[3])]);
+  const high = cmp(v, [Number(r[4]), Number(r[5]), Number(r[6])]);
+  if (low < 0 || (low === 0 && m[4] !== undefined) || high >= 0) return outside;
+  return null;
+}
+
+// The installed version (null if absent) of every required tool. The rendered tools are required only when `stages`
+// selects the rendered stage, or when no stages are given (Adapter.toolVersions).
 export async function webToolVersions(
   root: string,
   lookup: typeof installedVersion = installedVersion,
+  stages?: readonly Stage[],
 ): Promise<Record<string, string | null>> {
   // A check run compares its tools first, so the git verdicts of the tool lookups start afresh here: one per run.
   // A GitRefusedError thrown below becomes the platform's one compat error unit (its stages don't run).
@@ -271,10 +302,22 @@ export async function webToolVersions(
     markup: kinds.markup.length > 0,
     scss: kinds.css.some((f) => f.endsWith('.scss')),
     less: kinds.css.some((f) => f.endsWith('.less')),
-    rendered: options.rendered !== null,
+    rendered: options.rendered !== null && (stages === undefined || stages.includes('rendered')),
     storybook: options.rendered?.gallery.kind === 'storybook',
   };
+  // A refusal of one tool is that tool's compat error (ToolRefusals); git failing to list the repo refuses every tool
+  // alike and is the platform's one error, as git refusing the repo (GitRefusedError) is.
   const versions: Record<string, string | null> = {};
-  for (const name of requiredTools(project, needs)) versions[name] = await lookup(project.dir, name);
+  const refusals = new Map<string, string>();
+  for (const name of requiredTools(project, needs)) {
+    try {
+      versions[name] = await lookup(project.dir, name);
+    } catch (err) {
+      if (err instanceof PackageUncheckable) throw new Error(`izzy-ds can't check the web tools against git: ${err.gitMessage}`, { cause: err });
+      if (!(err instanceof PackageReadRefused)) throw err;
+      refusals.set(name, refusedRead(name, err).message);
+    }
+  }
+  if (refusals.size > 0) throw new ToolRefusals(versions, refusals);
   return versions;
 }

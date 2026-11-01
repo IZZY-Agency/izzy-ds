@@ -1,9 +1,9 @@
-import { chmod, mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, fileKinds, findWebPackageDirs, readWebProject } from '../../../src/adapters/web/project.js';
 import { isRepoPath } from '../../../src/core/safe-fs.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Test inputs: literal package.json shapes and installed versions, not real projects.
 describe('classifyProject', () => {
@@ -11,6 +11,12 @@ describe('classifyProject', () => {
     const t = classifyProject({ dependencies: { astro: '^7.4.2' }, devDependencies: { tailwindcss: '^4.3.3' } }, { tailwindcss: '4.3.3' });
     expect(t.frameworks).toEqual(['astro']);
     expect(t.tailwind4).toBe(true);
+  });
+
+  it('tells whether package.json lists tailwindcss (Task 22)', () => {
+    expect(classifyProject({ devDependencies: { tailwindcss: '4.3.3' } }, {}).tailwindListed).toBe(true);
+    expect(classifyProject({ dependencies: { tailwindcss: '^4' } }, {}).tailwindListed).toBe(true);
+    expect(classifyProject({ dependencies: { react: '19.3.1' } }, { tailwindcss: '4.3.3' }).tailwindListed).toBe(false);
   });
 
   it('is not tailwind4 on tailwind 3', () => {
@@ -52,7 +58,7 @@ describe('classifyProject', () => {
 
 describe('on disk', () => {
   let root: string;
-  beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'izzy-web-project-')); });
+  beforeEach(async () => { root = tempDir('izzy-web-project-'); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
   const put = async (rel: string, body = '') => {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });

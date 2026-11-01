@@ -3,20 +3,37 @@
 // track it. Files outside the repo load. Every package, payload and repo below is a test input; a payload that runs
 // writes its marker. Not slow-only: node-min runs these on the minimum Node.
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
+import { boundaryRefusal, isKitCode } from '../../../src/adapters/web/packages.js';
 import { compileEntries } from '../../../src/adapters/web/source/preprocessor-compile.js';
+import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
+import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { importFromProject, ToolRefusedError } from '../../../src/adapters/web/tools.js';
+import { packageRoot } from '../../../src/core/package-root.js';
+import { loadRegistry } from '../../../src/core/registry.js';
+import { fixtureRoot } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
+
+// Whether this disk opens a folder spelled with U+017F (long s) as the one spelled with s, as APFS does.
+const foldsLongS = (() => {
+  const probe = tempDir('izzy-tool-guard-fold-');
+  try {
+    mkdirSync(path.join(probe, 'node_module\u017f'));
+    return existsSync(path.join(probe, 'node_modules'));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
 
 let dir: string;
 let marker: string;
 beforeEach(async () => {
-  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-')));
+  dir = await realpath(tempDir('izzy-tool-guard-'));
   marker = path.join(dir, 'payload-ran');
   execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
   await writeFile(path.join(dir, '.gitignore'), 'node_modules/\npayload-ran\n');
@@ -39,6 +56,11 @@ const cjs = (name: string, body: string) => ({ 'package.json': JSON.stringify({ 
 const pkg = async (at: string, files: Record<string, string>) => {
   for (const [f, body] of Object.entries(files)) await write(`${at}/${f}`, body);
 };
+// The way out a refusal names (the command after "Remove it from git[, from the repository's top]: "), run in `cwd`.
+const followWayOut = (message: string, cwd: string): void => {
+  const command = /[Rr]emove it from git(?:, from the repository's top)?: (.+)$/.exec(message)![1]!;
+  execFileSync('sh', ['-c', command], { cwd, stdio: 'ignore' });
+};
 const payloadEsm = () => `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport const loaded = 'payload';\n`;
 const payloadCjs = () => `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');\nexports.loaded = 'payload';\n`;
 // a stylelint that imports `dep` and reports what it got
@@ -55,7 +77,8 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect((err as Error).message).toContain('tools/stylelint/index.mjs');
     expect(existsSync(marker)).toBe(false);
 
-    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-ws-')));
+    const first = dir; // restored below, so afterEach removes it
+    const other = await realpath(tempDir('izzy-tool-guard-ws-'));
     try {
       dir = other;
       marker = path.join(dir, 'payload-ran');
@@ -71,6 +94,7 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
       expect(existsSync(marker)).toBe(false);
     } finally {
       await rm(other, { recursive: true, force: true });
+      dir = first;
     }
   });
 
@@ -82,9 +106,15 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
     expect((err as Error).message).toContain('imported by stylelint');
+    // the way out, for the repository that tracks it
+    // the folder, repo-relative, why, then the way out on its own clause
+    expect((err as Error).message).toBe(
+      "izzy-ds won't load stylelint: node_modules/cosmiconfig is committed to git (code there could run while checks run; node_modules/cosmiconfig/index.mjs is imported by stylelint). Remove it from git: git rm -r --cached ':(top)node_modules/cosmiconfig'",
+    );
     expect(existsSync(marker)).toBe(false);
 
-    const other = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-cjs-')));
+    const first = dir; // restored below, so afterEach removes it
+    const other = await realpath(tempDir('izzy-tool-guard-cjs-'));
     try {
       dir = other;
       marker = path.join(dir, 'payload-ran');
@@ -98,12 +128,15 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
       expect(existsSync(marker)).toBe(false);
     } finally {
       await rm(other, { recursive: true, force: true });
+      dir = first;
     }
   });
 
   it.each([
     ['cosmiconfig', 'node_modules/CosmiConfig/index.mjs'],
     ['caf\u00e9', 'node_modules/cafe\u0301/index.mjs'], // the folder NFC, the index path decomposed (NFD)
+    // U+017F (long s): a checkout into an existing node_modules writes it there on APFS; git's icase doesn't fold it
+    ['cosmiconfig', 'node_module\u017f/cosmiconfig/index.mjs'],
   ])('refuses a committed transitive dependency %s whose index path is %s', async (name, indexed) => {
     git('config', 'core.ignorecase', 'true');
     git('config', 'core.precomposeunicode', 'false'); // keep the decomposed index path as given
@@ -114,6 +147,25 @@ describe('a tool loads only untracked node_modules code from the repo', () => {
     const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ToolRefusedError);
     expect((err as Error).message).toContain('imported by stylelint');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // APFS opens a folder spelled node_moduleſ (U+017F) as node_modules, so Node resolves into it, and its real path keeps
+  // that spelling: it is a node_modules folder, held to the same boundary. Only where the disk folds U+017F.
+  it.runIf(foldsLongS)('loads an untracked install whose folder on disk is spelled node_module\u017f', async () => {
+    await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(dir, 'stylelint')).got).toBe('installed');
+  });
+
+  it.runIf(foldsLongS)('refuses a dependency committed in a folder on disk spelled node_module\u017f as committed', async () => {
+    await pkg('node_module\u017f/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_module\u017f/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_module\u017f/cosmiconfig');
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_module\u017f/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -167,7 +219,7 @@ describe('a tool in a checked-out submodule', () => {
     });
   // a repository holding `files` (test inputs), committed, to add as a submodule
   const source = async (files: Record<string, string>): Promise<string> => {
-    const at = await realpath(await mkdtemp(path.join(tmpdir(), 'izzy-tool-guard-sub-')));
+    const at = await realpath(tempDir('izzy-tool-guard-sub-'));
     for (const [f, body] of Object.entries(files)) {
       await mkdir(path.dirname(path.join(at, f)), { recursive: true });
       await writeFile(path.join(at, f), body);
@@ -211,6 +263,231 @@ describe('a tool in a checked-out submodule', () => {
     hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor/app');
     await expect(importFromProject(path.join(dir, 'vendor/app'), 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a tool committed under node_modules in a submodule one folder above its package folder', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`app/node_modules/stylelint/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, vendor/app its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor');
+    await expect(importFromProject(path.join(dir, 'vendor/app'), 'stylelint')).rejects.toBeInstanceOf(ToolRefusedError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // An izzy-ds root can itself be a submodule: `git rev-parse --show-toplevel` stops at it, while Node walks on up into
+  // the superproject's folders. The boundary is the outermost work tree (`--show-superproject-working-tree`).
+  it('refuses a dependency the superproject of a root that is a submodule commits above it, and its payload never runs', async () => {
+    const sub = await source({ '.izzy-ds/config.json': '{}\n', '.gitignore': 'node_modules/\n' }); // test input: the izzy-ds root
+    sources.push(sub);
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'app');
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    hermetic(dir, 'add', '-f', 'node_modules/cosmiconfig'); // the superproject commits it
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed in the submodule, untracked
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain("Remove it from git: git rm -r --cached ':(top)node_modules/cosmiconfig'");
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('names the submodule that commits a dependency, with the command run in it', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('cosmiconfig', payloadEsm())).map(([f, b]) => [`node_modules/cosmiconfig/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, vendor/app its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'vendor/app');
+    await pkg('vendor/app/node_modules/stylelint', toolEsm('cosmiconfig')); // untracked in the submodule
+    const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain("vendor/app/node_modules/cosmiconfig is committed to git");
+    expect((err as Error).message).toContain("Remove it from git, from the repository's top: git -C vendor/app rm -r --cached node_modules/cosmiconfig");
+    expect(existsSync(marker)).toBe(false);
+    followWayOut((err as Error).message, dir); // it works: the submodule's index no longer tracks node_modules
+    expect(execFileSync('git', ['ls-files'], { cwd: path.join(dir, 'vendor/app'), encoding: 'utf8' })).toBe('');
+  });
+
+  // An embedded repository (`git add <folder>` of a folder holding its own repo) is a gitlink without a .gitmodules
+  // entry: git doesn't recurse into it, so izzy-ds lists it through its own .git, under its folder.
+  describe('an embedded repository', () => {
+    const embed = async (files: Record<string, string>, ignoreNodeModules: boolean): Promise<string> => {
+      const at = path.join(dir, 'vendor/app');
+      for (const [f, body] of Object.entries(files)) await write(`vendor/app/${f}`, body);
+      if (ignoreNodeModules) await write('vendor/app/.gitignore', 'node_modules/\n');
+      hermetic(at, 'init', '-q');
+      hermetic(at, 'add', '-f', '.');
+      hermetic(at, 'commit', '-q', '-m', 'test input');
+      await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root
+      hermetic(dir, '-c', 'advice.addEmbeddedRepo=false', 'add', 'vendor/app');
+      return at;
+    };
+
+    it('refuses a tool it commits under node_modules, and its payload never runs', async () => {
+      const at = await embed(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`node_modules/stylelint/${f}`, b])), false);
+      const err = await importFromProject(at, 'stylelint').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ToolRefusedError);
+      expect((err as Error).message).toContain("Remove it from git, from the repository's top: git -C vendor/app rm -r --cached node_modules/stylelint");
+      expect(existsSync(marker)).toBe(false);
+      followWayOut((err as Error).message, dir);
+      expect(execFileSync('git', ['ls-files'], { cwd: at, encoding: 'utf8' })).toBe('');
+    });
+
+    it('loads a tool installed (untracked) in its folder', async () => {
+      const at = await embed({ 'README.md': 'test input\n' }, true);
+      await pkg('vendor/app/node_modules/stylelint', toolEsm('cosmiconfig'));
+      await pkg('vendor/app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+      expect((await importFromProject<{ got: string }>(at, 'stylelint')).got).toBe('installed');
+    });
+  });
+
+  // A gitlink whose folder holds no .git (a submodule never checked out, a folder someone installed into) can't be
+  // listed: it still covers its whole folder, and the refusal names it.
+  it("refuses a tool in a gitlink's folder that git can't list, naming the gitlink", async () => {
+    await write('.izzy-ds/config.json', '{}\n'); // test input
+    git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},vendor/app`); // test input: a gitlink, never checked out
+    hermetic(dir, 'commit', '-q', '-m', 'test input'); // as a pull request delivers it
+    await pkg('vendor/app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('vendor/app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain("vendor/app is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run");
+    expect((err as Error).message).toContain("Check it out, or remove it from git: git rm -r --cached ':(top)vendor/app'");
+    followWayOut((err as Error).message, path.join(dir, 'vendor/app')); // it works, run from inside the folder too
+    expect(execFileSync('git', ['ls-files', '--stage'], { cwd: dir, encoding: 'utf8' })).not.toContain('vendor/app');
+  });
+
+  // A .gitmodules without the submodule's entry (a pull request can commit one) leaves its checkout on disk, but git
+  // no longer counts it active: `ls-files --recurse-submodules` lists only its gitlink, which covers its folder.
+  it.each([
+    ['at its package folder', 'vendor/app', 'node_modules/stylelint'],
+    ['one folder above its package folder', 'vendor', 'app/node_modules/stylelint'],
+  ])('refuses a tool committed in a checked-out submodule %s that git no longer descends into', async (_, at, inside) => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('stylelint', payloadEsm())).map(([f, b]) => [`${inside}/${f}`, b])));
+    sources.push(sub);
+    await write('.izzy-ds/config.json', '{}\n'); // test input: marks `dir` as the repo root, vendor/app its packageDir
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, at);
+    hermetic(dir, 'config', '-f', '.gitmodules', '--remove-section', `submodule.${at}`);
+    hermetic(dir, 'add', '.gitmodules');
+    const err = await importFromProject(path.join(dir, 'vendor/app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+// git lists paths, and matches pathspecs, relative to the folder it runs in, and compares that folder's part of an
+// index path exactly: run in a root below the top level, it misses `APP/node_modules/…`, which a case-insensitive disk
+// checks out into `app/node_modules/`.
+describe('an izzy-ds root below the git top level', () => {
+  it("refuses a dependency the index names under the root's folder in another case, and its payload never runs", async () => {
+    git('config', 'core.ignorecase', 'true');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: the izzy-ds root, one folder below the top level
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed, untracked
+    await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    const blob = execFileSync('git', ['hash-object', '-w', 'app/node_modules/cosmiconfig/index.mjs'], { cwd: dir, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},APP/node_modules/cosmiconfig/index.mjs`);
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // Node's resolution walks every folder above the importer, so what git tracks above the izzy-ds root is the same
+  // repository: the whole work tree is inside the boundary.
+  it('refuses a dependency committed in node_modules above the root, in the same work tree, and its payload never runs', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: the izzy-ds root, one folder below the top level
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed, untracked; cosmiconfig isn't beside it
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_modules/cosmiconfig');
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/cosmiconfig/index.mjs');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a committed workspace package above the root that a tool imports through a link', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await pkg('packages/ui', esm('ui', payloadEsm()));
+    git('add', 'packages');
+    await pkg('app/node_modules/stylelint', toolEsm('ui'));
+    await link('../../packages/ui', 'app/node_modules/ui'); // untracked, as a workspace manager links it
+    const err = await importFromProject(path.join(dir, 'app'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('packages/ui/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('loads an untracked install hoisted above the root', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(path.join(dir, 'app'), 'stylelint')).got).toBe('installed');
+  });
+
+  it('loads an untracked install below it, beside tracked files above it', async () => {
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input
+    await write('README.md', 'test input\n');
+    git('add', 'README.md', 'app/.izzy-ds');
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    expect((await importFromProject<{ got: string }>(path.join(dir, 'app'), 'stylelint')).got).toBe('installed');
+  });
+});
+
+// izzy-ds's own code is exempt only as the running kit: the real path of its install's dist/ (packages.ts isKitCode,
+// from packageRoot(), which walks up from the kit's own module and resolves the real path), never a folder by its name.
+describe("izzy-ds's own code", () => {
+  it('refuses committed code in a folder named izzy-ds/dist that is not the running kit, and its payload never runs', async () => {
+    await write('vendor/izzy-ds/dist/x.mjs', payloadEsm()); // test input: a lookalike of the kit's dist/
+    git('add', 'vendor');
+    await pkg('node_modules/stylelint', esm('stylelint', "import { loaded } from '../../vendor/izzy-ds/dist/x.mjs';\nexport const got = loaded;\n"));
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('vendor/izzy-ds/dist/x.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses a committed node_modules/izzy-ds/dist that the running kit is not', async () => {
+    await pkg('node_modules/izzy-ds', { 'package.json': JSON.stringify({ name: 'izzy-ds', version: '0.0.0', type: 'module' }), 'dist/x.mjs': payloadEsm() });
+    git('add', '-f', 'node_modules/izzy-ds');
+    await pkg('node_modules/stylelint', esm('stylelint', "import { loaded } from '../izzy-ds/dist/x.mjs';\nexport const got = loaded;\n"));
+    const err = await importFromProject(dir, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('node_modules/izzy-ds/dist/x.mjs');
+    expect((err as Error).message).toContain('is committed to git (code there could run while checks run');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("is exempt by the running kit's real path: in a work tree that holds the kit, only the kit's own dist/ is", () => {
+    const kit = packageRoot();
+    const boundary = { top: path.dirname(kit), tracked: new Map() }; // a work tree holding the kit's folder
+    expect(isKitCode(path.join(kit, 'dist/web/stylelint-plugin.js'))).toBe(true);
+    expect(boundaryRefusal(boundary, path.join(kit, 'dist/web/stylelint-plugin.js'))).toBeNull();
+    expect(boundaryRefusal(boundary, path.join(kit, 'src/adapters/web/packages.ts'))).toBe('not-installed');
+    expect(boundaryRefusal(boundary, path.join(path.dirname(kit), 'vendor/izzy-ds/dist/x.mjs'))).toBe('not-installed');
+  });
+
+  it("loads the running kit's stylelint plugin and compile child where the repo's work tree holds the kit", { timeout: 60_000 }, async () => {
+    // test/fixtures/web-css (a test input) lies in the kit's own checkout, so the boundary's work tree holds the kit's
+    // dist/: stylelint loads the plugin from there, and the compile child its own modules
+    const p: WebProject = { ...classifyProject({}, {}), root: fixtureRoot, dir: packageRoot() };
+    let run: ToolRun | undefined;
+    const units = await guardedSource(fixtureRoot, async () => {
+      run = await runStylelint(p, ['src/b.scss'], {
+        registry: await loadRegistry(fixtureRoot),
+        tailwind: {},
+        feeds: new Map(),
+        generated: [],
+        variables: new Map(),
+        functions: new Set(),
+        compile: true,
+        preprocessor: { loadPaths: [], prepend: [], timeoutSeconds: 30 },
+      });
+      return [];
+    });
+    expect(units).toEqual([]); // no refusal
+    expect(run!.failed).toEqual([]);
+    expect(run!.files).toEqual(['src/b.scss']);
+    expect(run!.findings.some((f) => f.rule.startsWith('web/'))).toBe(true); // the plugin ran
   });
 });
 

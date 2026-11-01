@@ -16,7 +16,7 @@ import path from 'node:path';
 import { Parser } from 'htmlparser2';
 import { readTextSafe, toRepoPath } from '../../../core/safe-fs.js';
 import type { Finding } from '../../../core/types.js';
-import { assertTrustedExecutable, findPackage, PackageReadRefused, projectBound, repoOf } from '../packages.js';
+import { assertTrustedExecutable, findPackage, PackageCommitted, PackageReadRefused, projectBound, repoOf } from '../packages.js';
 import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from '../project.js';
 import { ToolMissingError, ToolRefusedError } from '../tools.js';
 import { loadSyntax } from './feeds.js';
@@ -30,6 +30,7 @@ import { styleComments } from './stylelint-run.js';
 import { annotate, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 import { parseTemplate } from './templates/index.js';
 import { markerSourcesOf, type MarkerSources } from './templates/markers.js';
+import { withHint } from '../../../check/hints.js';
 
 export interface ImpeccableFinding {
   antipattern: string; name: string; description: string; severity: string; category: string;
@@ -93,6 +94,7 @@ export async function engineBinary(dir: string): Promise<string> {
     try {
       return await findPackage(from, pkg, bound);
     } catch (err) {
+      if (err instanceof PackageCommitted) throw new ToolRefusedError(pkg, err.message);
       if (err instanceof PackageReadRefused) throw new ToolRefusedError(pkg, `izzy-ds doesn't load ${pkg}: ${err.file} ${err.reason ?? 'leads outside the repo'}`);
       throw err;
     }
@@ -134,6 +136,7 @@ export async function engineBinary(dir: string): Promise<string> {
   try {
     assertTrustedExecutable(bin, engine.dir, repoOf(dir));
   } catch (err) {
+    if (err instanceof PackageCommitted) throw new ToolRefusedError(name, `izzy-ds won't run ${name}: ${err.refusal}`);
     if (err instanceof PackageReadRefused) throw new ToolRefusedError(name, `izzy-ds doesn't run ${name}: its binary ${err.reason ?? 'leads outside the repo'}`);
     throw err;
   }
@@ -177,9 +180,9 @@ function entryFinding(e: ConfigEntry, root: string): ImpeccableFinding | null {
   const reason = reasonOf(e);
   const fix = reason !== undefined ? ''
     : e.kind === 'ignoreValues'
-      ? '; add a reason to the entry (impeccable ignores add-value --reason), or remove it and use an izzy-ds suppression'
-      : '; impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"';
-  const message = `impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression${fix}`;
+      ? 'add a reason to the entry (impeccable ignores add-value --reason), or remove it and use an izzy-ds suppression'
+      : 'impeccable cannot store a reason here; remove the ignore and use an izzy-ds inline marker with a reason, or izzy-ds check --accept <id> --reason "<who: why>"';
+  const message = withHint(`impeccable config hides ${rule}${detail}; izzy-ds reports the ignore as a suppression`, fix);
   return {
     antipattern: rule, name: message, description: message, severity: 'warning', category: CONFIG_CATEGORY,
     ...located(e.at, root),

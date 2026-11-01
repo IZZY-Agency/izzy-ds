@@ -23,6 +23,10 @@ export interface WebOptions {
   // the compiled check (Task 4): Sass/Less load paths, and files injected before every entry and block (as Vite's
   // additionalData), all repo-relative POSIX; and one compile's deadline in seconds (PR #13 row 10)
   preprocessor?: { loadPaths: string[]; prepend: string[]; timeoutSeconds: number };
+  // the Tailwind check (Task 22): the stylesheet that imports tailwindcss, repo-relative POSIX (absent: the one source
+  // stylesheet that does); and the project's own class helpers, read like clsx beside the common ones
+  tailwindEntry?: string;
+  classHelpers?: string[];
 }
 export interface WebOutputOptions {
   tailwind: boolean;
@@ -87,6 +91,14 @@ export const webOptionsSchema: z.ZodType<WebOptions> = z.strictObject({
       prepend: z.array(z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' })).default([]),
       timeoutSeconds: z.number().int().min(1).max(600).default(60),
     })
+    .optional(),
+  tailwindEntry: z
+    .string()
+    .refine(isRepoPath, { message: 'must be a repo-relative POSIX path' })
+    .refine((p) => /\.(?:css|pcss|postcss)$/i.test(p), { message: 'must be a .css, .pcss or .postcss stylesheet' })
+    .optional(),
+  classHelpers: z
+    .array(z.string().regex(/^[A-Za-z_$][\w$]*$/, { message: 'must be a JavaScript identifier' }))
     .optional(),
 });
 

@@ -4,6 +4,7 @@
 // data that would look real. This module only exports: src/adapters/index.ts lists the adapter.
 import { defineAdapter } from '../../core/adapter.js';
 import { ConfigError, loadConfig } from '../../core/config.js';
+import { SET_UP_BY_HAND } from '../../core/setup-guide.js';
 import type { CheckUnitResult } from '../../core/types.js';
 import { webDependencies } from './graph.js';
 import { webOptionsSchema, webOutputOptionsSchema, type WebOptions } from './options.js';
@@ -24,7 +25,9 @@ export const RENDERED_NOT_BUILT: CheckUnitResult = {
   detail: "the web rendered stage isn't built yet (Plan 4 Tasks 11–13); run izzy-ds check --stage spec freshness source",
 };
 
-const SET_UP_BY_HAND = 'set the project up by hand (see the W1 setup guide)';
+/** The NotBuiltError messages of the adoption scan and the install steps; `izzy-ds scan` and `izzy-ds init` print them. */
+export const SCAN_NOT_BUILT = `the web adoption scan isn't built yet (Plan 4 Task 14); ${SET_UP_BY_HAND}`;
+export const INSTALL_STEPS_NOT_BUILT = `the web install steps aren't built yet (Plan 4 Task 15); ${SET_UP_BY_HAND}`;
 
 /** A part of the web adapter that isn't built yet (W1): its message names the task that builds it. */
 export class NotBuiltError extends Error {
@@ -50,7 +53,7 @@ export const webAdapter = defineAdapter<WebOptions>({
   outputOptionsSchema: webOutputOptionsSchema,
   tokenOutput: webTokenOutput,
   detect,
-  toolVersions: (root) => webToolVersions(root),
+  toolVersions: (root, stages) => webToolVersions(root, undefined, stages),
   async run(ctx, stage) {
     // the source stage runs the project's tools in this process: under the trust-boundary hook (tool-guard.ts)
     return stage === 'source' ? guardedSource(ctx.root, () => runSource(ctx)) : [{ ...RENDERED_NOT_BUILT, findings: [] }];
@@ -58,9 +61,9 @@ export const webAdapter = defineAdapter<WebOptions>({
   tokenUsage: webTokenUsage,
   dependencies: webDependencies,
   async scan() {
-    throw new NotBuiltError(`the web adoption scan isn't built yet (Plan 4 Task 14); ${SET_UP_BY_HAND}`);
+    throw new NotBuiltError(SCAN_NOT_BUILT);
   },
   async installSteps() {
-    throw new NotBuiltError(`the web install steps aren't built yet (Plan 4 Task 15); ${SET_UP_BY_HAND}`);
+    throw new NotBuiltError(INSTALL_STEPS_NOT_BUILT);
   },
 });

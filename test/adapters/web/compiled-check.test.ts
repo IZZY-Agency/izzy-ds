@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as sass from 'sass';
@@ -7,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { webOptionsSchema } from '../../../src/adapters/web/options.js';
 import { compiledRows, LINTERS, linkKitPackages, runOn } from './run-on.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // Every source below is a test input.
 const fnLeak = (name: string) => ['@function gap() {', '  @return 13px;', '}', `.${name} {`, '  padding: gap();', '}', ''].join('\n');
@@ -256,7 +256,7 @@ describe('the compiled check: Sass lookup', () => {
 
 // Whether this machine's temp filesystem ignores case (APFS and NTFS by default do; Linux CI's ext4 doesn't).
 const caseInsensitive = (() => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'izzy-case-'));
+  const dir = tempDir('izzy-case-');
   try {
     writeFileSync(path.join(dir, 'a'), '');
     return existsSync(path.join(dir, 'A'));
@@ -294,7 +294,7 @@ describe('the compiled check: pkg: as Sass resolves it', () => {
   const paddings = (css: string) => [...css.matchAll(/padding: (\d+px)/g)].map((m) => `padding: ${m[1]}`).sort();
 
   it('loads the files Sass NodePackageImporter loads: subpath exports, patterns, the shorthand, nested node_modules', async () => {
-    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-pkg-')));
+    const dir = realpathSync(tempDir('izzy-pkg-'));
     let real: string[];
     try {
       for (const [file, text] of Object.entries(layout)) {

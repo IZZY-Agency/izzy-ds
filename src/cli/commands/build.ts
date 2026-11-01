@@ -2,7 +2,7 @@
 // (src/build/run-build.ts).
 import path from 'node:path';
 import type { Command } from 'commander';
-import { runBuild } from '../../build/run-build.js';
+import { runBuild, unownedOrphan } from '../../build/run-build.js';
 import { loadConfig } from '../../core/config.js';
 import type { Generator } from '../../core/seams.js';
 import { exitCodeTwo, processIO } from '../command-io.js';
@@ -29,8 +29,9 @@ export async function buildCommand(o: {
 }): Promise<0 | 2> {
   try {
     const config = await loadConfig(o.root);
-    const { written, removed } = await runBuild(o.root, config, o.generators);
+    const { written, removed, unowned } = await runBuild(o.root, config, o.generators);
     o.out(`izzy-ds build: wrote ${written.length} files${removed.length > 0 ? `, removed ${removed.length}` : ''}\n`);
+    for (const rel of unowned) o.out(`izzy-ds build: ${oneLine(unownedOrphan(rel))}\n`); // listed, never removed
     return 0;
   } catch (err) {
     o.err(`izzy-ds build: ${oneLine(err instanceof Error ? err.message : String(err))}\n`);

@@ -1,8 +1,7 @@
 // Configs, registries, adapter results, core checks, compat pins, findings, baseline entries, reasons, ids, refs,
 // file contents and environments below are test inputs.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -24,6 +23,7 @@ import { testRegistry } from '../support/fixtures.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
+import { tempDir } from '../helpers/temp.js';
 
 // The real runCheck, wrapped so a test can see whether the command reached it and what it returned.
 vi.mock(import('../../src/check/run.js'), async (importOriginal) => {
@@ -45,7 +45,7 @@ const BUTTON = readFileSync(new URL('../fixtures/specs/components/button.md', im
 // What the temp directory's file system ignores when it looks a name up (APFS by default: letter case and Unicode
 // normalisation). Probed once with throwaway test files.
 function probe(stored: string, asked: string): boolean {
-  const dir = mkdtempSync(path.join(tmpdir(), 'izzy-ds-probe-'));
+  const dir = tempDir('izzy-ds-probe-');
   try {
     writeFileSync(path.join(dir, stored), '');
     return existsSync(path.join(dir, asked));
@@ -695,7 +695,7 @@ describe('input errors', () => {
     const root = await tracked({});
     const r = await check(root);
     expect(r.code).toBe(2);
-    expect(r.err).toBe('config error at (file): .izzy-ds/config.json not found\n');
+    expect(r.err).toBe("config error at (file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n");
   });
 
   it("an invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'", async () => {

@@ -63,4 +63,26 @@ jobs:
       - run: npm ci --prefix test/fixtures/web-react
       - run: npm ci --prefix test/fixtures/web-react-eslint10
       - run: npm ci --prefix test/fixtures/web-react-eslint8
+      - run: npm ci --omit=optional --prefix test/fixtures/web-next-eslint
+      - run: npm ci --prefix test/fixtures/web-tailwind-plugin
       - run: IZZY_DS_SLOW_TESTS=1 npx vitest run test/adapters/web
+
+  # The Tailwind check (Plan 4 Task 22) against the newest tailwindcss 4.x that npm's three-day minimum release age
+  # allows: every other job tests the lower bound of compat.json's range (the pinned devDependency). A 4.x whose API
+  # izzy-ds can't use fails here, and gives users an honest error unit, never a silent pass.
+  web-tailwind-latest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save "tailwindcss@>=4.3.3 <5.0.0" --before="$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+      - run: node -p "require('tailwindcss/package.json').version"
+      - run: npx vitest run test/adapters/web/tailwind-compile.test.ts test/adapters/web/class-sites.test.ts

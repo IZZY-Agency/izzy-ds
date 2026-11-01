@@ -61,3 +61,30 @@ describe('izzy-ds check in a repo git refuses to read', () => {
     expect(report.evaluation.exitCode).toBe(2);
   }, 120_000);
 });
+
+// A refusal that belongs to one tool is that tool's compat error, `web:compat:<tool>`, beside its other compat errors
+// (missing, wrong version), with its own baseline identity; one that belongs to no single tool (git refusing the repo,
+// above) stays `web:compat`.
+describe('izzy-ds check with a tool committed to git', () => {
+  it('gives that tool its own compat error unit, naming the way out, and runs no web stage', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+    git('add', '-f', 'node_modules/stylelint'); // test input: the link to the tool, committed (as a pull request could)
+    let report;
+    try {
+      report = await runCheck({ root, tier: 'pr', scope: { all: true }, stages: ['source'] }, { readOnly: true, env: {} });
+    } finally {
+      git('rm', '-q', '--cached', 'node_modules/stylelint');
+    }
+    expect(report.results.filter((r) => r.scope === 'web')).toEqual([
+      {
+        unit: 'web:compat:stylelint',
+        scope: 'web',
+        stage: 'source',
+        outcome: 'error',
+        findings: [],
+        detail: "izzy-ds won't load stylelint: node_modules/stylelint is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)node_modules/stylelint'",
+      },
+    ]);
+    expect(report.evaluation.exitCode).toBe(2);
+  }, 120_000);
+});

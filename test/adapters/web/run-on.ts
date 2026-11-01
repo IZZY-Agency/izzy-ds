@@ -1,12 +1,12 @@
 // A test helper (Plan 4 Task 4): runs runStylelint on test-input sources written to a temp root.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import { collectScope } from '../../../src/adapters/web/source/feeds.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
+import { tempDir } from '../../helpers/temp.js';
 
 // test/fixtures/web-css is a test input: its registry (prefix fx) serves every run here.
 export const fixtureRoot = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-css'));
@@ -23,7 +23,7 @@ export interface RunOnOptions {
 
 /** Writes `sources` (repo-relative path → text) to a temp root, runs runStylelint, and removes the root. */
 export async function runOn(sources: Record<string, string>, opts: RunOnOptions = {}): Promise<ToolRun> {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'izzy-stylelint-run-')));
+  const dir = realpathSync(tempDir('izzy-stylelint-run-'));
   try {
     for (const [file, text] of Object.entries(sources)) {
       mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });

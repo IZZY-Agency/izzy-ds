@@ -1,8 +1,7 @@
 // Configs, specs, repo files, adapter results, tool versions and compat pins below are test inputs.
 import { promises as fsPromises, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CACHE_DIR } from '../../src/check/cache.js';
@@ -23,6 +22,7 @@ import { testRegistry, testSpec } from '../support/fixtures.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter, type StubInit } from '../support/stub-adapter.js';
+import { tempDir } from '../helpers/temp.js';
 
 // The real getGraph, wrapped so a test can make one call reject.
 vi.mock(import('../../src/check/graph.js'), async (importOriginal) => {
@@ -369,7 +369,7 @@ describe('runRenderedStage through runCheck: errors', () => {
   it.skipIf(process.platform === 'win32')(
     "a graph input that is a symlink leading outside the repo → error 'web:rendered'; the adapter is not called",
     async () => {
-      const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+      const outside = tempDir('izzy-ds-outside-');
       cleanup.push(outside);
       await writeFile(path.join(outside, 'Card.tsx'), 'export const Card = 1;\n');
       const root = await repo({ 'src/components/Card.tsx': null });
@@ -387,7 +387,7 @@ describe('runRenderedStage through runCheck: errors', () => {
   it.skipIf(process.platform === 'win32')(
     'nightly and readOnly (no cache read or write) digest nothing, so the same symlink is not an error there',
     async () => {
-      const outside = await mkdtemp(path.join(tmpdir(), 'izzy-ds-outside-'));
+      const outside = tempDir('izzy-ds-outside-');
       cleanup.push(outside);
       await writeFile(path.join(outside, 'Card.tsx'), 'export const Card = 1;\n');
       const root = await repo({ 'src/components/Card.tsx': null });
@@ -1061,6 +1061,7 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     { where: 'staged', files: 'only staged' },
     { where: 'nested', files: 'under a nested .izzy-ds/cache/' },
     { where: 'case', files: 'spelled in another letter case' },
+    { where: 'long-s', files: 'under .izzy-d\u017f (U+017F, long s), which a case-insensitive disk opens as .izzy-ds' },
   ] as const)('cache files $files → ignored the same way', async ({ where }) => {
     const root = await repo();
     initRepo(root);
@@ -1070,6 +1071,7 @@ describe('runRenderedStage through runCheck: when the cache is trusted', () => {
     // index entries only: a checkout would write them where a case-insensitive file system reads the real cache
     if (where === 'nested') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},packages/site/.izzy-ds/cache/rendered/x.json`);
     if (where === 'case') git(root, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},.IZZY-DS/Cache/rendered/x.json`);
+    if (where === 'long-s') git(root, 'update-index', '--add', '--cacheinfo', `100644,${blob},.izzy-d\u017f/cache/rendered/x.json`);
     const web = failingRoute();
     const r = await go(root, {}, { deps: { adapters: [web] } });
     expect(renderedCalls(web)).toEqual([{ all: true }]);
