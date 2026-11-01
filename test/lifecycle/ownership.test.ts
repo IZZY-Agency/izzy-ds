@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
@@ -31,6 +30,7 @@ import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from '../../src/lifecycle/plan/types.js';
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Every config, journal, manifest, path and hook entry below is a test input.
 const COMMANDS: LifecycleCommand[] = ['init', 'adopt', 'sync', 'update', 'migrate', 'remove'];
@@ -1634,7 +1634,7 @@ describe('round 6: residuals after 6640ca3 (R5-1 to R5-5)', () => {
 
   it.skipIf(process.platform !== 'darwin')('R5-1: on a real HFS+ volume, .claude+ZWNJ -> tools/claude is read as .claude, and is refused', async (ctx) => {
     // A scratch HFS+ image (no sudo needed): HFS+ ignores U+200C when it looks a name up.
-    const scratch = await mkdtemp(path.join(tmpdir(), 'izzy-ds-hfs-'));
+    const scratch = tempDir('izzy-ds-hfs-');
     const mount = path.join(scratch, 'mnt');
     const image = path.join(scratch, 'r6.dmg');
     let attached = false;

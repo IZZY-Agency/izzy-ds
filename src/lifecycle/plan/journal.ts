@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, directoryInTheWay, fileInTheWay, isProjectEditPath, isStatePath } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, directoryInTheWay, fileInTheWay, isDirectoryRead, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -103,7 +103,7 @@ export async function loadJournal(root: string): Promise<Journal> {
     text = await readTextSafe(root, JOURNAL_PATH);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, entries: [], pending: null };
-    if ((e as NodeJS.ErrnoException).code === 'EISDIR') throw directoryInTheWay(JOURNAL_PATH);
+    if (isDirectoryRead(e)) throw directoryInTheWay(JOURNAL_PATH);
     // a file at .izzy-ds, where the folder should be
     if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
     throw e;

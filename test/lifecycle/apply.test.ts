@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adapters } from '../../src/adapters/index.js';
@@ -24,6 +23,7 @@ import { testConfig } from '../support/fixtures.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter } from '../support/stub-adapter.js';
 import { readTree } from './helpers/tree.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Every repo, file, plan, journal, config and command below is a test input. Every test keeps the per-user records
 // (plan record, pending record) under its own XDG_CONFIG_HOME, never the real profile.
@@ -58,7 +58,7 @@ let home = '';
 let env: NodeJS.ProcessEnv = {};
 beforeEach(async () => {
   root = await makeRepo({});
-  home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+  home = tempDir('izzy-ds-user-');
   env = { XDG_CONFIG_HOME: path.join(home, 'config') };
 });
 afterEach(async () => {
@@ -566,7 +566,7 @@ describe('applyPlan', () => {
   it.skipIf(process.platform !== 'darwin')('writes, backs up and restores in new non-ASCII folders on an HFS+ volume', async (ctx) => {
     // A scratch HFS+ image (no sudo needed): HFS+ stores a new folder's name decomposed (NFD), so `Café` created by
     // izzy-ds reads back as `Cafe` + U+0301.
-    const scratch = await mkdtemp(path.join(tmpdir(), 'izzy-ds-hfs-'));
+    const scratch = tempDir('izzy-ds-hfs-');
     const mount = path.join(scratch, 'mnt');
     const image = path.join(scratch, 't3.dmg');
     let attached = false;

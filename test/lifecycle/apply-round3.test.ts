@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs, { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises';
+import { mkdir, rename, rm, symlink } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { hostname, tmpdir } from 'node:os';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
@@ -12,6 +12,7 @@ import { applyLockPath, pendingRecordPath, userStateDir, withApplyLock, writeUse
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Task 3, round 3 (task-3-round3.md). Every repo, link, package, plan and lock below is a test input.
 let f: Fixture;
@@ -66,7 +67,7 @@ describe.skipIf(process.platform === 'win32')('row 1: sameness checks never fold
 
   it('a link to a sibling that differs only in letter case is a changed folder, on a case-sensitive volume', async (ctx) => {
     // A case-sensitive APFS image on macOS (no sudo); elsewhere the temp folder, when it is case-sensitive.
-    const scratch = await mkdtemp(path.join(tmpdir(), 'izzy-ds-cs-'));
+    const scratch = tempDir('izzy-ds-cs-');
     let attached = '';
     try {
       let base = scratch;

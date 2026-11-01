@@ -1,11 +1,11 @@
-import { chmod, mkdir, mkdtemp, rm, stat, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, rm, stat, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import type { Plan } from '../../src/lifecycle/plan/types.js';
 import { ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Every directory below is a test input; the first block reads and writes nothing, the second only temp folders.
 describe('userStateDir and pendingRecordPath', () => {
@@ -32,7 +32,7 @@ describe('userStateDir and pendingRecordPath', () => {
 describe('the per-user folder is 0700 and owned by the user (round 8 follow-up)', () => {
   let home = '';
   beforeEach(async () => {
-    home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    home = tempDir('izzy-ds-user-');
   });
   afterEach(async () => {
     await rm(home, { recursive: true, force: true });
@@ -68,7 +68,7 @@ describe('the per-user folder is 0700 and owned by the user (round 8 follow-up)'
 
 describe('round 9: a symlinked state folder (M-8)', () => {
   it.skipIf(process.platform === 'win32')('refuses a state folder that is a symlink instead of chmod-ing its target', async () => {
-    const home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    const home = tempDir('izzy-ds-user-');
     try {
       await mkdir(path.join(home, 'config'));
       await mkdir(path.join(home, 'elsewhere'), { mode: 0o755 });

@@ -1,5 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
@@ -10,6 +9,7 @@ import { planDigest, readPlan, writePlan } from '../../src/lifecycle/plan/plan-f
 import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { ensureUserStateDir, planRecordPath } from '../../src/lifecycle/user-dir.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Round 8, R7-4: plan.json is repo content, so consent and authorship are recorded per user, outside the repo.
 // Every repo, plan and block below is a test input.
@@ -19,7 +19,7 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
   let env: NodeJS.ProcessEnv = {};
   beforeEach(async () => {
     root = await makeRepo({});
-    home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    home = tempDir('izzy-ds-user-');
     env = { XDG_CONFIG_HOME: path.join(home, 'config') }; // not created yet: recordPlan makes it
   });
   afterEach(async () => {
@@ -123,7 +123,7 @@ describe('round 9: the record file, concurrent runs, and a forged plan (M-1, M-4
   let env: NodeJS.ProcessEnv = {};
   const roots: string[] = [];
   beforeEach(async () => {
-    home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+    home = tempDir('izzy-ds-user-');
     env = { XDG_CONFIG_HOME: path.join(home, 'config') };
   });
   afterEach(async () => {

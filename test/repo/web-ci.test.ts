@@ -16,8 +16,11 @@ describe('ci.yml', () => {
   it('builds before it tests, in every job that tests', () => {
     for (const name of ['node', 'node-min']) {
       const steps = runs(ci.jobs[name]!);
+      // the node job's test step is its matrix leg's (Plan 3: ubuntu runs npm test, windows a part of the suite)
+      const tests = steps.findIndex((s) => s === 'npm test' || s === '${{ matrix.test }}');
+      expect(tests, name).toBeGreaterThan(-1);
       expect(steps, name).toContain('npm run build');
-      expect(steps.indexOf('npm run build'), name).toBeLessThan(steps.indexOf('npm test'));
+      expect(steps.indexOf('npm run build'), name).toBeLessThan(tests);
     }
   });
 

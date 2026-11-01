@@ -1,7 +1,6 @@
 // Test-only helpers for the apply tests; every repo, plan, file and command built with them is a test input. Each
 // fixture keeps the per-user records (plan record, pending record, apply lock) under its own XDG_CONFIG_HOME.
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { ApplyOptions } from '../../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../../src/lifecycle/plan/consent.js';
@@ -10,6 +9,7 @@ import { writePlan } from '../../../src/lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../../src/lifecycle/plan/run.js';
 import type { ApplyStep, Plan, PlanDraft } from '../../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo } from '../../support/repo.js';
+import { tempDir } from '../../helpers/temp.js';
 
 export const TODAY = '2026-10-30';
 
@@ -43,7 +43,7 @@ export interface Fixture {
 }
 export async function makeFixture(files: Record<string, string> = {}): Promise<Fixture> {
   const root = await makeRepo(files);
-  const home = await mkdtemp(path.join(tmpdir(), 'izzy-ds-user-'));
+  const home = tempDir('izzy-ds-user-');
   return { root, home, env: { XDG_CONFIG_HOME: path.join(home, 'config') } };
 }
 export async function dropFixture(f: Fixture): Promise<void> {

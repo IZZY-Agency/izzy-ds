@@ -16,7 +16,7 @@ import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
 import { CONSUMER_ROOT_COPIES, assertAllowed, assertPlanAllowed, isIzzyOnlyHookHost, isProtectedKitBlock, isRegeneratedKitBlock, kitPathTrusted, loadOwnership, protectedKindVia, readAgentLinks, type Ownership } from './ownership.js';
-import { directoryInTheWay, isProjectEditPath } from './paths.js';
+import { directoryInTheWay, isDirectoryRead, isProjectEditPath } from './paths.js';
 import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertRunAllowed } from './run.js';
@@ -30,7 +30,6 @@ interface DiskFile {
 
 const SYMLINK = 'is a symlink; izzy-ds never writes through one';
 const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
-const isDirectory = (e: unknown) => (e as NodeJS.ErrnoException).code === 'EISDIR';
 const FOREIGN_REGISTRY = "dist/registry.json is in the way and isn't izzy-ds's";
 const NOT_KIT_BLOCK = "isn't izzy-ds's own block; kept";
 const KIT_THROUGH_LINK = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';
@@ -78,7 +77,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   try {
     diskConfig = await readTextSafe(root, CONFIG_PATH);
   } catch (e) {
-    if (isDirectory(e)) throw new PlanError('invalid', `${CONFIG_PATH} is a directory, not a file; fix or delete ${CONFIG_PATH}, then re-run ${await cli()} init`);
+    if (isDirectoryRead(e)) throw new PlanError('invalid', `${CONFIG_PATH} is a directory, not a file; fix or delete ${CONFIG_PATH}, then re-run ${await cli()} init`);
     if (!isMissing(e)) throw e;
   }
   let homeOnDisk = false;
@@ -166,7 +165,7 @@ async function buildPlan(
       const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
       file = { text, digest: sha256(bytes), utf8: Buffer.from(text, 'utf8').equals(bytes) };
     } catch (e) {
-      if (isDirectory(e)) throw new PlanError('invalid', `${p} is a directory, not a file; a plan step needs a file there`);
+      if (isDirectoryRead(e)) throw new PlanError('invalid', `${p} is a directory, not a file; a plan step needs a file there`);
       if (!isMissing(e)) throw e;
     }
     disk.set(p, file);
@@ -390,7 +389,7 @@ async function buildPlan(
       await loadRegistry(root);
     } catch (e) {
       if (e instanceof RegistryError) conflicts.push({ path: REGISTRY_PATH, reason: FOREIGN_REGISTRY });
-      else if (isDirectory(e)) throw directoryInTheWay(REGISTRY_PATH);
+      else if (isDirectoryRead(e)) throw directoryInTheWay(REGISTRY_PATH);
       else if (!isMissing(e)) throw e;
     }
   }

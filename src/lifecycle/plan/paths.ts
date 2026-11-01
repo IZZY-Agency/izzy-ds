@@ -36,6 +36,15 @@ export const fold = (s: string): string =>
     .toUpperCase()
     .toLowerCase();
 
+/**
+ * Whether a read failed because the path is a directory: the EISDIR of a plain read, or safe-fs's own refusal (its
+ * reads take only a regular file, and name a directory as `"<rel>" is a directory, not a regular file`).
+ */
+export function isDirectoryRead(e: unknown): boolean {
+  if ((e as NodeJS.ErrnoException | null)?.code === 'EISDIR') return true;
+  return e instanceof UnsafePathError && e.message === `${JSON.stringify(e.path)} is a directory, not a regular file`;
+}
+
 /** The PlanError for a directory where izzy-ds reads a file (its journal, manifest, registry or config). */
 export function directoryInTheWay(p: string): PlanError {
   return new PlanError('invalid', `${p} is a directory, not a file; fix or delete ${p}, then plan again`);

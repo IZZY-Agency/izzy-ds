@@ -14,7 +14,7 @@ import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
 import { loadManifest, type KitManifest } from './manifest.js';
-import { directoryInTheWay, fold, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
+import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 
@@ -334,7 +334,7 @@ async function configTextOnDisk(root: string): Promise<string | null> {
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    if (code === 'EISDIR') throw new ConfigError('(file)', `${CONFIG_PATH} is a directory, not a file`);
+    if (isDirectoryRead(e)) throw new ConfigError('(file)', `${CONFIG_PATH} is a directory, not a file`);
     throw e;
   }
 }
@@ -368,7 +368,7 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
-    if (code === 'EISDIR') throw directoryInTheWay(REGISTRY_PATH);
+    if (isDirectoryRead(e)) throw directoryInTheWay(REGISTRY_PATH);
     if (e instanceof RegistryError && !homeOnDisk) return [];
     throw e;
   }
