@@ -3,7 +3,7 @@
 // each says so: the rendered stage as one not-run unit, the scan and the install steps as a NotBuiltError, never as empty
 // data that would look real. This module only exports: src/adapters/index.ts lists the adapter.
 import { defineAdapter } from '../../core/adapter.js';
-import { ConfigError, loadConfig } from '../../core/config.js';
+import { ConfigError, FILE_FIELD, loadConfig } from '../../core/config.js';
 import { SET_UP_BY_HAND } from '../../core/setup-guide.js';
 import type { CheckUnitResult } from '../../core/types.js';
 import { webDependencies } from './graph.js';
@@ -42,7 +42,7 @@ async function detect(root: string): Promise<boolean> {
   try {
     if ((await loadConfig(root)).platforms.web !== undefined) return true;
   } catch (err) {
-    if (!(err instanceof ConfigError && err.field === '(file)')) throw err; // no config: look for a web package
+    if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err; // no config: look for a web package
   }
   return (await findWebPackageDirs(root)).length > 0;
 }

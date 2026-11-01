@@ -8,7 +8,7 @@ import { TRUST_CACHE_ENV } from '../../check/cache.js';
 import { escapeControls, formatHuman, shortId } from '../../check/format.js';
 import { changedInWorkingTree, changedSince, GitError } from '../../check/git.js';
 import { runCheck, type RunCheckExtras } from '../../check/run.js';
-import { ConfigError } from '../../core/config.js';
+import { ConfigError, FILE_FIELD } from '../../core/config.js';
 import { isCI } from '../../core/env.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { CheckScope, RunCheckOptions } from '../../core/seams.js';
@@ -143,6 +143,11 @@ export async function checkCommand(opts: CheckCliOptions, io: CommandIO, extras:
     return report.evaluation.exitCode;
   } catch (err) {
     if (err instanceof ConfigError) {
+      // a file-level error (the config isn't there) is its message alone; a field's is `config error at <field>: …`
+      if (err.field === FILE_FIELD) {
+        io.err(line(err.message));
+        return 2;
+      }
       // ConfigError's message is '<field>: <message>'
       const prefix = `${err.field}: `;
       const message = err.message.startsWith(prefix) ? err.message.slice(prefix.length) : err.message;

@@ -86,6 +86,24 @@ describe('izzy-ds build', () => {
     expect(err.join('').split('\n').filter((l) => l.startsWith('    at '))).toEqual([]);
   });
 
+  // PR #15: a ConfigError about the file as a whole printed its field, `(file): `, as if it were part of the message
+  it('exits 2 with only the message of a missing config, no field before it', async () => {
+    fs.rmSync(path.join(root, CONFIG_PATH));
+    const { code, out, err } = await run();
+    expect(code).toBe(2);
+    expect(out).toEqual([]);
+    expect(err).toEqual([
+      "izzy-ds build: .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n",
+    ]);
+  });
+
+  it('keeps the field of a field-level config error', async () => {
+    editConfig((c) => {
+      c.lvl = 1;
+    });
+    expect((await run()).err).toEqual(['izzy-ds build: lvl: unknown key "lvl"\n']);
+  });
+
   it('exits 2 naming an invalid outputOptions entry', async () => {
     editConfig((c) => {
       c.outputOptions = { web: { extra: 1 } };

@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ResolverFactory } from 'oxc-resolver';
-import { ConfigError, loadConfig, type Config } from '../../core/config.js';
+import { ConfigError, FILE_FIELD, loadConfig, type Config } from '../../core/config.js';
 import type { Stage } from '../../core/types.js';
 import { webOptionsSchema } from './options.js';
 import { GitError } from '../../check/git.js';
@@ -285,7 +285,7 @@ export async function webToolVersions(
   try {
     config = await loadConfig(root);
   } catch (err) {
-    if (!(err instanceof ConfigError && err.field === '(file)')) throw err;
+    if (!(err instanceof ConfigError && err.field === FILE_FIELD)) throw err;
   }
   const packageDir = config?.packageDir ?? '.';
   const web = config?.platforms.web;

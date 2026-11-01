@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'tsdown';
+import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 
 // Resolved from this file, not the cwd, so the test passes wherever vitest is started. An absolute config path
@@ -74,5 +75,18 @@ describe('cli exit codes', () => {
         rmSync(root, { recursive: true, force: true });
       }
     }, 120_000);
+
+    // PR #15: with no config on the walk, build and check printed the file-level error's field, `(file): `, before it
+    it('names the folders it searched, with no field before the message, when there is no config', () => {
+      const repo = realpathSync(tempDir('izzy-ds-no-config-'));
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      const sub = path.join(repo, 'app', 'src');
+      mkdirSync(sub, { recursive: true });
+      const message = `.izzy-ds/config.json not found (searched ${sub}, ${path.join(repo, 'app')}, ${repo}); izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)`;
+      const build = runIn(sub, 'build');
+      expect([build.status, build.stdout, build.stderr]).toEqual([2, '', `izzy-ds build: ${message}\n`]);
+      const check = runIn(sub, 'check', '--stage', 'freshness');
+      expect([check.status, check.stdout, check.stderr]).toEqual([2, '', `${message}\n`]);
+    });
   });
 });

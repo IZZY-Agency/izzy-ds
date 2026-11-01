@@ -1008,7 +1008,7 @@ Every rejection asserts `err instanceof ConfigError`, `err.name === 'ConfigError
 - `checks levelChanges dates`: `2026-10-27` parses; `2026-13-01`, `2026-02-30` and `27/10/2026` are rejected with field `levelChanges.0.date`.
 - `policiesOf maps core and each platform to {level, gaps}`: core strict and `platforms.web` at baseline with gap `{ unit: 'web:rendered', reason: 'r' }` give exactly `{ core: { level: 'strict', gaps: [] }, web: { level: 'baseline', gaps: [{ unit: 'web:rendered', reason: 'r' }] } }`.
 - `refuses gaps at level strict` (W1 Next.js run, L4): a non-empty `core.gaps` with `core.level` `strict` → field `core.gaps`, message `gaps are allowed at levels observe and baseline, not at strict (design §7.1)`; the same for `platforms.<p>.gaps`. `baseline` and `observe` keep their gaps (Plan 3 records them at `observe` before the move to `baseline`).
-- `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError`, field `(file)` and message `(file): .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (<SETUP_GUIDE_URL>)` (W1 Next.js run, M1; `src/core/setup-guide.ts` holds the guide URL and `SET_UP_BY_HAND`).
+- `loadConfig reads .izzy-ds/config.json from a temp root`: the minimal config written there loads deep-equal to the first test's object; with no file, `loadConfig` rejects with `ConfigError`, field `(file)` and message `.izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (<SETUP_GUIDE_URL>)` (W1 Next.js run, M1; `src/core/setup-guide.ts` holds the guide URL and `SET_UP_BY_HAND`).
 
 - [ ] **Step 2: Run them to verify they fail**
 
@@ -1019,7 +1019,7 @@ Expected: FAIL.
 
 - Use zod `strictObject`, so unknown keys fail.
 - `ConfigError.field` is the first zod issue's `path.join('.')`. For an `unrecognized_keys` issue it is `[...path, keys[0]].join('.')`. An empty field becomes `(root)`, and so does a JSON parse error.
-- `loadConfig` maps a missing file (`ENOENT` from `readTextSafe`) to `ConfigError('(file)', …)`; other read errors propagate unchanged.
+- `loadConfig` maps a missing file (`ENOENT` from `readTextSafe`) to `ConfigError('(file)', …)`; other read errors propagate unchanged. A ConfigError's message is `<field>: <message>`, except a file-level one (field `(file)`, `FILE_FIELD`), which is its message alone: the message names the file, and every command prints it as is (PR #15: `izzy-ds build: (file): .izzy-ds/config.json not found …`).
 - `options` is `z.unknown()`.
 - `sourceLocale` and each `locales` entry are BCP 47, meaning `Intl.getCanonicalLocales(value)` does not throw.
 - `home.url` is accepted when it starts with `https://`, or when it is a local path, absolute or relative. A local path contains no `://`, is not of the scp form `user@host:path` (e.g. `git@…`), and `..` is allowed because the kit only reads from it. Any value starting with `-` is rejected (it would reach git as an option).

@@ -55,7 +55,7 @@ describe('projectRoot', () => {
     config('outer');
     gitInit(dir('outer', 'repo'));
     const cwd = dir('outer', 'repo', 'src');
-    expect(await notFound(cwd)).toBe(`(file): .izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE}`);
+    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${cwd}, ${path.join(tmp, 'outer', 'repo')}); ${GUIDE}`);
   });
 
   // Intended: a nested project (a config in a folder below the repo's) is its own project from inside it.
@@ -70,6 +70,6 @@ describe('projectRoot', () => {
     config('plain');
     expect(await projectRoot(dir('plain', 'a', 'b'), undefined)).toBe(path.join(tmp, 'plain'));
     const cwd = dir('none', 'x', 'y');
-    expect(await notFound(cwd)).toBe(`(file): .izzy-ds/config.json not found (searched ${upTo(cwd, path.parse(cwd).root).join(', ')}); ${GUIDE}`);
+    expect(await notFound(cwd)).toBe(`.izzy-ds/config.json not found (searched ${upTo(cwd, path.parse(cwd).root).join(', ')}); ${GUIDE}`);
   });
 });
