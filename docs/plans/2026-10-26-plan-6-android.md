@@ -1064,7 +1064,7 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
 9. Copy tells. `android/copy-emoji` and `android/copy-exclamation` read the in-scope files that match `platforms.android.translations` (`…/src/main/res/values*/strings*.xml`). They run at every tier, because they read files and run no tool.
    - Read: `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`.
    - Skipped: strings with `translatable="false"`, and any `values-en-rXA` or `values-ar-rXB` folder. Those pseudo-locales come from the build (debug `isPseudoLocalesEnabled`), never from the team's copy.
-   - Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the string, and the message is ``copyTellMessage(tell, `"<name>" (<locale>)`)``. `<locale>` is the config locale whose `androidQualifier` names the folder; plain `values` is `sourceLocale`.
+   - Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the string, and the message is ``copyTellMessage(tells, `"<name>" (<locale>)`)``, one finding per string and kind. `<locale>` is the config locale whose `androidQualifier` names the folder; plain `values` is `sourceLocale`.
    - One unit per file, `android:source:copy:<file>`: `fail` with its findings, otherwise `pass`.
 
 **`renderDetektYaml(engine)`:**
