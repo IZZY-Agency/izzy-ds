@@ -184,16 +184,16 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
 
   it("fails a shorthand's layout property once a later transition-duration gives it a duration, on that declaration", () => {
     expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', 'var(--izzy-motion-duration-fast)']), PLAIN)).toEqual([
-      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
     ]);
     expect(checkMotionBlock(block(['transition', 'all'], ['transition-duration', '200ms']), PLAIN)).toEqual([
-      { rule: 'web/transition-all', message: explicit('transition', 'all'), at: 1 },
+      { rule: 'web/transition-all', message: explicit('transition', 'all'), at: 1, quoted: 0 },
     ]);
   });
 
   it('reads a later transition-property over the shorthand: its names replace the implicit all', () => {
     expect(checkMotionBlock(block(['transition', '200ms'], ['transition-property', 'width']), PLAIN)).toEqual([
-      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 1 },
     ]);
     expect(checkMotionBlock(block(['transition', '200ms'], ['transition-property', 'opacity']), PLAIN)).toEqual([]);
   });
@@ -208,7 +208,7 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
   it('repeats the duration list to the length of the property list, as the browser does', () => {
     expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '200ms, 0s']), PLAIN)).toEqual([]);
     expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '0s, 200ms']), PLAIN)).toEqual([
-      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
     ]);
   });
 
@@ -218,7 +218,7 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
 
   it('keeps the per-declaration rules on their own declarations', () => {
     expect(checkMotionBlock(block(['color', 'red'], ['scale', '1.05']), HOVER)).toEqual([
-      { rule: 'web/hover-scale', message: hoverScale('scale', '1.05'), at: 1 },
+      { rule: 'web/hover-scale', message: hoverScale('scale', '1.05'), at: 1, quoted: 1 },
     ]);
   });
 });

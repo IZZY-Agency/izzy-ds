@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { enclosingOf, type EnclosingNode } from './motion-check.js';
+import { enclosingOf, stylesheetMotion, type EnclosingNode, type MotionRule } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -35,9 +35,26 @@ export interface CompiledDecl {
   important: boolean;
   context: string; // its at-rules and selector, outermost first, for the message
   chain: string[]; // the same at-rules and selectors, one entry each (the motion rules' hover context)
-  // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint; the motion rules judge it at the class
-  // too, where a variant can add a hover the stylesheet doesn't have
+  // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
   written?: { file: string; line: number };
+  // copied as is from a repo stylesheet, scanned or not (an `@utility` body): the declaration it copies, and the motion
+  // rules the source pass reports on that declaration there, which the class never repeats (PR #16 rows 4 and 6)
+  origin?: { file: string; line: number; column: number; motion: MotionRule[] };
+}
+/**
+ * A motion finding in a repo stylesheet Tailwind loads (PR #16 rows 2, 3 and 6): `definition`, the source pass's verdict
+ * on a stylesheet the run doesn't scan (as stylelint judges a scanned one); `compiled`, a violation Tailwind's build adds
+ * to a declaration of any repo stylesheet (a custom `@variant` that compiles to `:hover`), at that declaration.
+ */
+export interface StylesheetMotion {
+  kind: 'definition' | 'compiled';
+  rule: MotionRule;
+  message: string;
+  file: string; // repo-relative
+  line: number;
+  symbol: string; // its enclosing selectors and at-rules, as written
+  snippet: string; // the declaration as written
+  context?: string; // `compiled`: where Tailwind's build puts it
 }
 export interface TailwindBuild {
   entry: string;
@@ -49,6 +66,7 @@ export interface TailwindBuild {
   resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
   offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
+  motion: StylesheetMotion[]; // the motion findings in the repo stylesheets the entry loads
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -445,15 +463,24 @@ type Placed = { kind: 'covered' | 'other' | 'skip' } | { kind: 'unscanned'; decl
 
 // The repo file and line Tailwind wrote a node of its output from, by its source map: the nearest mapping on the node's
 // own generated line.
-function originOf(byLine: ReadonlyMap<number, SourceMap['mappings']>, node: ChildNode): { file: string; line: number } | null {
+function originOf(byLine: ReadonlyMap<number, SourceMap['mappings']>, node: ChildNode): { file: string; line: number; column: number } | null {
   const start = node.source?.start;
   if (start === undefined) return null;
   const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
   const url = near?.originalPosition?.source.url;
   if (url === null || url === undefined) return null;
   const abs = url.startsWith('file://') ? new URL(url).pathname : url;
-  return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line };
+  return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line, column: near!.originalPosition!.column };
 }
+const linesOf = (map: SourceMap | null): Map<number, SourceMap['mappings']> => {
+  const byLine = new Map<number, SourceMap['mappings']>();
+  for (const m of map?.mappings ?? []) {
+    const list = byLine.get(m.generatedPosition.line);
+    if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
+    else list.push(m);
+  }
+  return byLine;
+};
 
 /**
  * Where each declaration of one build's output is written, from that build's source map. Trust is decided per
@@ -589,42 +616,112 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
 
 type SourceMap = ReturnType<Awaited<ReturnType<Compile>>['buildSourceMap']>;
 
-async function markWritten(split: Split, map: SourceMap, root: string, runStylesheets: ReadonlySet<string>): Promise<void> {
-  const byLine = new Map<number, SourceMap['mappings']>();
-  for (const m of map.mappings) {
-    const list = byLine.get(m.generatedPosition.line);
-    if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
-    else list.push(m);
-  }
-  const real = realOr(root) ?? root;
-  const parsed = new Map<string, Root | null>();
-  const declsAt = async (file: string, line: number): Promise<Declaration[]> => {
-    if (!parsed.has(file)) {
+/**
+ * The repo stylesheets a build reads back, each parsed once (null: unreadable or not CSS to postcss), with the motion
+ * rules the source pass reports on each declaration (stylesheetMotion, as the stylelint rules judge it).
+ */
+class SourceSheets {
+  private readonly parsed = new Map<string, Root | null>();
+  private readonly verdicts = new Map<string, { rules: Map<Declaration, MotionRule[]>; findings: SheetFindings }>();
+  constructor(private readonly root: string) {}
+
+  async parse(file: string): Promise<Root | null> {
+    if (!this.parsed.has(file)) {
       try {
-        parsed.set(file, postcss.parse(await readTextSafe(root, file), { map: false }));
+        this.parsed.set(file, postcss.parse(await readTextSafe(this.root, file), { map: false }));
       } catch {
-        parsed.set(file, null);
+        this.parsed.set(file, null);
       }
     }
-    const out: Declaration[] = [];
-    parsed.get(file)?.walkDecls((d) => {
-      if (d.source?.start?.line === line) out.push(d);
-    });
-    return out;
-  };
-  for (const [decl, node] of split.nodes) {
-    const start = node.source?.start;
-    if (start === undefined) continue;
-    const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
-    const url = near?.originalPosition?.source.url;
-    if (near === undefined || url === null || url === undefined) continue;
-    const abs = url.startsWith('file://') ? new URL(url).pathname : url;
-    const rel = within(real, realOr(abs) ?? abs) ? posix(real, realOr(abs) ?? abs) : null;
-    if (rel === null || !runStylesheets.has(rel)) continue;
-    const line = near.originalPosition!.line;
-    const same = (await declsAt(rel, line)).some((d) => propOf(d.prop) === decl.property && d.value.replace(/\s+/g, ' ').trim() === decl.value.replace(/\s+/g, ' ').trim());
-    if (same) decl.written = { file: rel, line };
+    return this.parsed.get(file)!;
   }
+
+  /** The declaration a source map position names: on that line, the same property and value, nearest that column. */
+  async declAt(file: string, line: number, column: number, property: string, value: string): Promise<Declaration | null> {
+    const flat = (v: string) => v.replace(/\s+/g, ' ').trim();
+    const found: Declaration[] = [];
+    (await this.parse(file))?.walkDecls((d) => {
+      if (d.source?.start?.line === line && propOf(d.prop) === property && flat(d.value) === flat(value)) found.push(d);
+    });
+    return found.sort((a, b) => Math.abs(a.source!.start!.column - column) - Math.abs(b.source!.start!.column - column))[0] ?? null;
+  }
+
+  /** The motion rules the source pass reports on each declaration of `file`, with the findings themselves. */
+  async motion(file: string): Promise<{ rules: Map<Declaration, MotionRule[]>; findings: SheetFindings }> {
+    let verdict = this.verdicts.get(file);
+    if (verdict === undefined) {
+      const decls: Declaration[] = [];
+      (await this.parse(file))?.walkDecls((d) => void decls.push(d));
+      const findings = stylesheetMotion(decls);
+      const rules = new Map<Declaration, MotionRule[]>();
+      for (const { decl, violation } of findings) rules.set(decl, [...(rules.get(decl) ?? []), violation.rule]);
+      verdict = { rules, findings };
+      this.verdicts.set(file, verdict);
+    }
+    return verdict;
+  }
+}
+type SheetFindings = ReturnType<typeof stylesheetMotion<Declaration>>;
+
+/**
+ * Each candidate declaration copied as is from a repo stylesheet (an `@utility` body), by the build's source map: from a
+ * run stylesheet it is `written` (stylelint judges its value there); from any repo stylesheet it gets its `origin`, the
+ * declaration it copies and the motion rules the source pass reports on it there.
+ */
+async function markWritten(split: Split, map: SourceMap, root: string, runStylesheets: ReadonlySet<string>, isRepo: (abs: string) => boolean, sheets: SourceSheets): Promise<void> {
+  const byLine = linesOf(map);
+  const real = realOr(root) ?? root;
+  for (const [decl, node] of split.nodes) {
+    const at = originOf(byLine, node);
+    if (at === null || !within(real, at.file) || !isRepo(at.file)) continue;
+    const rel = posix(real, at.file);
+    const source = await sheets.declAt(rel, at.line, at.column, decl.property, decl.value);
+    if (source === null) continue;
+    if (runStylesheets.has(rel)) decl.written = { file: rel, line: at.line };
+    decl.origin = { file: rel, line: at.line, column: source.source!.start!.column, motion: (await sheets.motion(rel)).rules.get(source) ?? [] };
+  }
+}
+
+// A stylesheet node's enclosing selectors and at-rules, as a finding's symbol names them.
+const symbolOf = (decl: Declaration) => enclosingOf(decl as { parent?: EnclosingNode }).chain.join(' » ') || '(root)';
+
+/**
+ * The motion findings of the repo stylesheets a build loads (PR #16 rows 2, 3 and 6). Each one the run doesn't scan
+ * gets the source pass's verdict, as stylelint gives a scanned one. And Tailwind's own output (`baseline`, the entry's
+ * CSS as Tailwind compiles it) is judged in its compiled context: a violation there at a declaration copied as is from a
+ * repo stylesheet, which the source pass doesn't report on that declaration (a custom `@variant` compiled to `:hover`),
+ * is reported at that declaration.
+ */
+async function stylesheetsMotion(
+  baseline: { css: string; map: SourceMap | null },
+  root: string,
+  loaded: readonly string[], // the repo stylesheets the loader returned, repo-relative
+  runStylesheets: ReadonlySet<string>,
+  isRepo: (abs: string) => boolean,
+  sheets: SourceSheets,
+): Promise<StylesheetMotion[]> {
+  const out: StylesheetMotion[] = [];
+  for (const file of loaded) {
+    if (runStylesheets.has(file)) continue;
+    for (const { decl, quoted, violation } of (await sheets.motion(file)).findings) {
+      out.push({ kind: 'definition', ...violation, file, line: decl.source?.start?.line ?? 1, symbol: symbolOf(decl), snippet: `${quoted.prop}: ${quoted.value}` });
+    }
+  }
+  const compiled: Declaration[] = [];
+  postcss.parse(baseline.css, { map: false }).walkDecls((d) => void compiled.push(d));
+  const byLine = linesOf(baseline.map);
+  const real = realOr(root) ?? root;
+  for (const { decl, quoted, violation } of stylesheetMotion(compiled)) {
+    const at = originOf(byLine, decl);
+    if (at === null || !within(real, at.file) || !isRepo(at.file)) continue;
+    const file = posix(real, at.file);
+    const source = await sheets.declAt(file, at.line, at.column, propOf(decl.prop), decl.value);
+    if (source === null || ((await sheets.motion(file)).rules.get(source) ?? []).includes(violation.rule)) continue;
+    out.push({
+      kind: 'compiled', ...violation, file, line: source.source?.start?.line ?? at.line, symbol: symbolOf(source), snippet: `${quoted.prop}: ${quoted.value}`, context: symbolOf(decl),
+    });
+  }
+  return out;
 }
 
 // ---- Tailwind's default scale (off-scale) ----
@@ -868,12 +965,15 @@ export async function buildTailwind(
     rule !== null && isRepoContent(rule.file) ? { file: posix(repo, rule.file), line: rule.line } : { file: entry, line: 1 };
   const placer = (map: SourceMap | null) => placerOf(map, classify, registryNames, unmapped);
   const baselineCss = apiCall(entry, version, () => compiler.build([]));
-  const baseline = baselineOf(baselineCss, placer(apiCall(entry, version, () => compiler.buildSourceMap())));
+  const baselineMap = apiCall(entry, version, () => compiler.buildSourceMap());
+  const baseline = baselineOf(baselineCss, placer(baselineMap));
   const css = apiCall(entry, version, () => compiler.build([...set]));
   const batchMap = apiCall(entry, version, () => compiler.buildSourceMap());
   const parts = split(css, baseline, set, placer(batchMap));
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
-  if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets);
+  const sheets = new SourceSheets(p.root);
+  if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets, isRepoContent, sheets);
+  const motion = await stylesheetsMotion({ css: baselineCss, map: baselineMap }, p.root, resolved, runStylesheets, isRepoContent, sheets);
   const unscanned = [...baseline.unscannedDecls, ...parts.unscanned];
 
   // what every generated declaration feeds, closed later over the run's aliases (PR #14 row 7): the baseline, every
@@ -943,7 +1043,7 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, motion };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -958,6 +1058,7 @@ export interface BuildWire {
   resolved: string[];
   unscanned: UnscannedDecl[];
   offScale: [string, OffScale][];
+  motion: StylesheetMotion[];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -975,6 +1076,7 @@ export function toWire(b: TailwindBuild): BuildWire {
     resolved: [...b.resolved],
     unscanned: [...b.unscanned],
     offScale: [...b.offScale],
+    motion: [...b.motion],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -993,6 +1095,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
     resolved: w.resolved,
     unscanned: w.unscanned,
     offScale: new Map(w.offScale),
+    motion: w.motion,
   };
 }
 

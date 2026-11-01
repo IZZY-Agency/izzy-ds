@@ -23,7 +23,7 @@ import {
   type StyleFacts,
 } from './preprocessor.js';
 import { cssIdentName } from './css-ident.js';
-import { checkMotionBlock, enclosingOf, hoverContext, type EnclosingNode, type MotionContext, type MotionRule } from './motion-check.js';
+import { stylesheetMotion, type MotionRule } from './motion-check.js';
 import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
@@ -259,14 +259,8 @@ const noRawPreprocessorVariable = defineRule(
 
 // ---- the motion rules (unslop plan Task 3) ----
 
-// Where a declaration stands (enclosingOf): under a hover selector, inside a keyframes block.
-function motionContext(node: ChildNode): MotionContext {
-  const { chain, keyframes } = enclosingOf(node as { parent?: EnclosingNode });
-  return { hover: hoverContext(chain), keyframes };
-}
-
 // A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
-// checkMotionBlock, keeping its own rule's violations, each on the declaration it sits on. It reads no registry, so it
+// stylesheetMotion, keeping its own rule's violations, each on the declaration it sits on. It reads no registry, so it
 // needs no option; it accepts the registry rules' options, so a config can enable every rule alike, and skips generated
 // files as they do.
 function defineMotionRule(ruleName: string, motionRule: MotionRule) {
@@ -282,17 +276,10 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
       if (isGenerated(root, options.generated, options.root)) return;
-      const blocks = new Map<unknown, Declaration[]>();
-      root.walkDecls((decl) => {
-        const block = blocks.get(decl.parent);
-        if (block === undefined) blocks.set(decl.parent, [decl]);
-        else block.push(decl);
-      });
-      for (const decls of blocks.values()) {
-        const block = decls.map((d) => ({ property: propOf(d), value: d.value, important: d.important === true }));
-        for (const v of checkMotionBlock(block, motionContext(decls[0]!))) {
-          if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decls[v.at]! });
-        }
+      const decls: Declaration[] = [];
+      root.walkDecls((decl) => void decls.push(decl));
+      for (const { decl, violation: v } of stylesheetMotion(decls)) {
+        if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
       }
     };
   };

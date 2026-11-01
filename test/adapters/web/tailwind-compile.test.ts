@@ -438,6 +438,7 @@ describe('motion rules on compiled Tailwind classes', () => {
     '      <p className="transition-colors" />',
     '      <p className="active:scale-95" />',
     '      <p className="hover:bg-surface-default" />',
+    '      <p className="hover:scale-95" />',
     '    </div>',
     '  );',
     '}',
@@ -514,7 +515,7 @@ describe('motion rules on compiled Tailwind classes', () => {
     ]);
   });
 
-  it('passes transition, transition-colors, active:scale-95 and hover:bg-surface-default (a token utility)', () => {
+  it('passes transition, transition-colors, active:scale-95, hover:bg-surface-default (a token utility) and hover:scale-95 (95%: a scale-down)', () => {
     expect(motionOf(findings, COMPONENT).filter((f) => (f.line ?? 0) >= 9)).toEqual([]);
   });
 
@@ -565,6 +566,60 @@ describe('motion rules on compiled Tailwind classes', () => {
     const line = read(root, 'src/app/globals.css').split('\n').indexOf('    scale: 1.05;') + 1;
     const found = (await runSource(await ctxOf(root))).flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule));
     expect(found.map((f) => [f.file, f.line, f.rule])).toEqual([['src/app/globals.css', line, 'web/hover-scale']]);
+  }, 60_000);
+
+  // PR #16: the review's repros. Each runs the whole source stage (stylelint, the templates and the Tailwind check).
+  const motionIn = async (root: string, scope: CheckScope = ALL) =>
+    (await runSource(await ctxOf(root, scope))).flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.rule, f.snippet]);
+  const entryLine = (root: string, text: string) => read(root, 'src/app/globals.css').split('\n').indexOf(text) + 1;
+  const appendEntry = (r: string, text: string) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n${text}`);
+
+  it('row 2: judges an imported stylesheet the run does not scan with the motion rules, at its own lines', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/raw.txt', '/* test input */\n.card {\n  transition-property: all;\n}\n.card:hover {\n  scale: 1.05;\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
+      write(r, 'src/components/Card.tsx', '// test input\nexport const C = () => <p className="card" />;\n');
+    });
+    expect(await motionIn(root)).toEqual([
+      ['src/app/raw.txt', 3, 'web/transition-all', 'transition-property: all'],
+      ['src/app/raw.txt', 6, 'web/hover-scale', 'scale: 1.05'],
+    ]);
+  }, 60_000);
+
+  it('row 3: a scale-up inside @variant hover, or a custom variant that compiles to :hover, fails exactly once', async () => {
+    const applied = copyOf((r) => write(r, 'src/styles/card.module.css', '/* test input */\n.card {\n  @variant hover {\n    @apply scale-105;\n  }\n}\n'));
+    expect(await motionIn(applied)).toEqual([['src/styles/card.module.css', 4, 'web/hover-scale', 'scale-105']]);
+    const direct = copyOf((r) => appendEntry(r, '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n'));
+    expect(await motionIn(direct)).toEqual([['src/app/globals.css', entryLine(direct, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
+    const custom = copyOf((r) => appendEntry(r, '@custom-variant pointer (&:hover);\n.card {\n  @variant pointer {\n    scale: 1.05;\n  }\n}\n'));
+    expect(await motionIn(custom)).toEqual([['src/app/globals.css', entryLine(custom, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
+  }, 60_000);
+
+  it('row 4: a finding the source pass reports on the same line never hides a class finding', async () => {
+    const root = copyOf((r) => {
+      appendEntry(r, '.old:hover { scale: 1.02 } @utility lift { scale: 1.05 }\n');
+      write(r, 'src/components/Lift.tsx', '// test input\nexport const L = () => <p className="hover:lift" />;\n');
+    });
+    const line = entryLine(root, '.old:hover { scale: 1.02 } @utility lift { scale: 1.05 }');
+    expect(await motionIn(root)).toEqual([
+      ['src/app/globals.css', line, 'web/hover-scale', 'scale: 1.02'],
+      ['src/components/Lift.tsx', 2, 'web/hover-scale', 'hover:lift'],
+    ]);
+  }, 60_000);
+
+  it("row 6: a finding's place never depends on the scope", async () => {
+    const root = copyOf((r) => {
+      appendEntry(r, '@utility grow {\n  &:hover {\n    scale: 1.05;\n  }\n}\n@utility fade {\n  transition: all 200ms;\n}\n@utility lift {\n  scale: 1.05;\n}\n');
+      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="grow fade hover:lift" />;\n');
+    });
+    const lift: unknown[] = ['src/components/Btn.tsx', 2, 'web/hover-scale', 'hover:lift'];
+    expect(await motionIn(root)).toEqual([
+      ['src/app/globals.css', entryLine(root, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05'],
+      ['src/app/globals.css', entryLine(root, '  transition: all 200ms;'), 'web/transition-all', 'transition: all 200ms'],
+      lift,
+    ]);
+    // the definitions are out of an edit scope that holds only Btn.tsx: reported nowhere, never at the class
+    expect(await motionIn(root, { all: false, files: ['src/components/Btn.tsx'], components: [] })).toEqual([lift]);
   }, 60_000);
 });
 

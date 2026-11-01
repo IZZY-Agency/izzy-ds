@@ -137,9 +137,13 @@ export interface MotionDecl {
   important?: boolean;
   hole?: string; // a template value's run-time part (checkMotion)
 }
-/** A violation of a block, on the declaration (`at`, its index) it belongs to. */
+/**
+ * A violation of a block, on the declaration (`at`, its index) it sits on; `quoted` is the declaration its message
+ * quotes or names (for a transition, the one that gives the property; else `at`).
+ */
 export interface BlockViolation extends MotionViolation {
   at: number;
+  quoted: number;
 }
 
 const IMPORTANT = /\s*!\s*important\s*$/i;
@@ -191,11 +195,11 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   const shown = `${source.property}: ${shownValue(withoutImportant(source.value), source.hole)}`;
   const out: BlockViolation[] = [];
   if (all === 'explicit') {
-    out.push({ rule: 'web/transition-all', message: `"${shown}" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)`, at });
+    out.push({ rule: 'web/transition-all', message: `"${shown}" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)`, at, quoted: from });
   } else if (all === 'implicit') {
-    out.push({ rule: 'web/transition-all', message: `"${shown}" names no property, so it transitions all of them; name the properties instead`, at });
+    out.push({ rule: 'web/transition-all', message: `"${shown}" names no property, so it transitions all of them; name the properties instead`, at, quoted: from });
   }
-  for (const name of layout) out.push({ ...layoutViolation(name), at });
+  for (const name of layout) out.push({ ...layoutViolation(name), at, quoted: from });
   return out;
 }
 
@@ -254,8 +258,40 @@ export function checkMotionBlock(decls: readonly MotionDecl[], context: MotionCo
   const out: BlockViolation[] = [];
   decls.forEach((decl, at) => {
     out.push(...transitions.filter((v) => v.at === at));
-    out.push(...declarationViolations(decl, context).map((v) => ({ ...v, at })));
+    out.push(...declarationViolations(decl, context).map((v) => ({ ...v, at, quoted: at })));
   });
+  return out;
+}
+
+/** A postcss declaration, as stylesheetMotion reads it. */
+export interface MotionDeclNode {
+  prop: string;
+  value: string;
+  important?: boolean;
+  parent?: unknown;
+}
+
+/**
+ * The motion rules a stylesheet's declarations break, as the stylelint rules judge them: each block (the declarations
+ * of one rule or at-rule) through checkMotionBlock, in the context of its enclosing rules and at-rules (enclosingOf), each
+ * violation with the declaration it sits on and the one its message quotes. The Tailwind check judges a stylesheet it
+ * loads, and Tailwind's own output, the same way.
+ */
+export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): { decl: D; quoted: D; violation: MotionViolation }[] {
+  const blocks = new Map<unknown, D[]>();
+  for (const decl of decls) {
+    const block = blocks.get(decl.parent);
+    if (block === undefined) blocks.set(decl.parent, [decl]);
+    else block.push(decl);
+  }
+  const out: { decl: D; quoted: D; violation: MotionViolation }[] = [];
+  for (const block of blocks.values()) {
+    const { chain, keyframes } = enclosingOf(block[0] as { parent?: EnclosingNode });
+    const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
+    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain), keyframes })) {
+      out.push({ decl: block[at]!, quoted: block[quoted]!, violation: { rule, message } });
+    }
+  }
   return out;
 }
 

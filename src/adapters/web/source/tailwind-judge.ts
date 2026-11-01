@@ -24,7 +24,7 @@ import { readTailwindMap, webDistDir } from '../tokens/output.js';
 import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
-import { checkMotion, hoverContext, type MotionRule } from './motion-check.js';
+import { checkMotionBlock, hoverContext, type MotionRule } from './motion-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -102,27 +102,33 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
 
 /**
  * The motion rules a class site's compiled declarations break (unslop plan Task 4), at most one finding per motion rule:
- * `--tw-scale-x`, `--tw-scale-y` and `--tw-scale-z` each break web/hover-scale with a message of their own. A
- * declaration stands under its compiled selectors and at-rules (a variant's `:hover`), and for an `@apply` under the
- * at-rule's own enclosing rules too. A declaration copied as is from a run stylesheet (`written`) is judged here as well,
- * since a variant can add the hover (`hover:lift` of `@utility lift { scale: 1.05 }`); a violation the source pass
- * already reported there, on that line under the same rule, is the definition's and isn't repeated at each class.
+ * `--tw-scale-x`, `--tw-scale-y` and `--tw-scale-z` each break web/hover-scale with a message of their own. Each compiled
+ * rule's declarations are one block (PR #16 row 5), under its compiled selectors and at-rules (a variant's `:hover`), and
+ * for an `@apply` under the at-rule's own enclosing rules too. A declaration an `@utility` writes (`origin`) is judged at
+ * the class only for what the class adds: a violation the source pass reports on that very declaration where it is
+ * written is the definition's, reported there whatever the scope, never at the class (PR #16 rows 4 and 6), while
+ * `hover:lift` of `@utility lift { scale: 1.05 }` fails at the class, whose variant adds the hover.
  */
-function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], reported: readonly Finding[]): Finding[] {
+function motionFindings(site: ClassSite, decls: readonly CompiledDecl[]): Finding[] {
+  const blocks = new Map<string, CompiledDecl[]>();
+  for (const decl of decls) {
+    const key = decl.chain.join('\u0000');
+    blocks.set(key, [...(blocks.get(key) ?? []), decl]);
+  }
   const found = new Set<MotionRule>();
   const out: Finding[] = [];
-  for (const decl of decls) {
-    const context = { hover: hoverContext([...(site.enclosing?.chain ?? []), ...decl.chain]), keyframes: site.enclosing?.keyframes ?? false };
-    for (const m of checkMotion(decl.property, decl.value, context)) {
-      if (found.has(m.rule)) continue;
-      const at = decl.written;
-      if (at !== undefined && reported.some((f) => f.rule === m.rule && f.file === at.file && f.line === at.line)) continue;
-      found.add(m.rule);
+  for (const block of blocks.values()) {
+    const chain = [...(site.enclosing?.chain ?? []), ...block[0]!.chain];
+    const context = { hover: hoverContext(chain), keyframes: site.enclosing?.keyframes ?? false };
+    for (const v of checkMotionBlock(block.map((d) => ({ property: d.property, value: d.value, important: d.important })), context)) {
+      if (found.has(v.rule) || block[v.at]!.origin?.motion.includes(v.rule) === true) continue;
+      found.add(v.rule);
+      const decl = block[v.quoted]!;
       out.push({
-        rule: m.rule,
+        rule: v.rule,
         scope: 'web',
         stage: 'source',
-        message: `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${m.message}`,
+        message: `Tailwind class "${site.token}"${site.apply ? ' in @apply' : ''} (column ${site.column}) compiles to "${decl.property}: ${decl.value}": ${v.message}`,
         file: site.file,
         line: site.line,
         symbol: site.symbol,
@@ -132,6 +138,21 @@ function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], reporte
   }
   return out;
 }
+
+/**
+ * The motion findings in the repo stylesheets the entry loads (StylesheetMotion), by file: the source pass's verdict on
+ * a stylesheet the run doesn't scan, with judgeUnscanned's note, and what Tailwind's build adds, with where it puts it.
+ */
+function stylesheetFindings(build: TailwindBuild): Map<string, Finding[]> {
+  const out = new Map<string, Finding[]>();
+  for (const m of build.motion) {
+    const hint = m.kind === 'definition' ? unscannedHint(m.file, build) : `Tailwind's build puts it under "${m.context ?? ''}"`;
+    const finding: Finding = { rule: m.rule, scope: 'web', stage: 'source', message: withHint(m.message, hint), file: m.file, line: m.line, symbol: m.symbol, snippet: m.snippet };
+    out.set(m.file, [...(out.get(m.file) ?? []), finding]);
+  }
+  return out;
+}
+const unscannedHint = (file: string, build: TailwindBuild) => `${file} is part of ${build.entry}'s Tailwind build and isn't one of the stylesheets izzy-ds lints, so the Tailwind check judges it`;
 
 // A compiled declaration's conditions (PR #14 re-review 2): every enclosing at-rule (`@media …`, `@supports …`) and
 // selector, its own class written `&`, so a sibling's `.ease-x` and the consumer's `.transition` read alike and a
@@ -230,7 +251,7 @@ export function judgeClasses(
   for (const site of sites) {
     const decls = declsOf(site);
     if (decls.length === 0) continue; // an off-scale class builds nothing here: its one finding is web/tailwind-off-scale
-    findings.push(...motionFindings(site, decls, reported));
+    findings.push(...motionFindings(site, decls));
     const own = new Map<string, string[]>();
     for (const d of decls) if (d.property.startsWith('--')) own.set(d.property, [...(own.get(d.property) ?? []), d.value]);
     const seen = new Set<string>();
@@ -478,11 +499,20 @@ export async function tailwindUnitsOf(
   const { project, files, scope, texts, parses, reported } = run;
   const inScope = new Set([...files.css, ...files.markup, ...files.scripts]);
   const units: CheckUnitResult[] = [];
+  // the motion findings in the stylesheets Tailwind loads, each file's joined to that file's unit (made for them when
+  // it has none), whenever the file is in the run's scope
+  const sheetMotion = stylesheetFindings(build);
+  const takeMotion = (file: string): Finding[] => {
+    const found = sheetMotion.get(file) ?? [];
+    sheetMotion.delete(file);
+    return ctx.scope.all || ctx.scope.files.includes(file) ? found : [];
+  };
   for (const [file, list] of [...prepared.sitesOf].sort((a, b) => byCodePoint(a[0], b[0]))) {
     if (!inScope.has(file)) continue;
     const id = `web:source:tailwind:${file}`;
     const unknown = list.find((s) => s.apply === true && !build.byClass.has(s.token) && !build.offScale.has(s.token));
     if (unknown !== undefined) {
+      takeMotion(file); // the file's one unit is this error
       units.push(unit(id, 'error', [], `Tailwind class "${unknown.token}" in @apply (line ${unknown.line}) has no rule in ${build.entry}'s build, so izzy-ds can't judge it`));
       continue;
     }
@@ -498,6 +528,7 @@ export async function tailwindUnitsOf(
         const off = build.offScale.get(site.token);
         return off === undefined ? [] : [offScaleFinding(site, off, prepared.kit ?? { value: () => undefined, name: () => undefined })];
       }),
+      ...takeMotion(file),
     ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
     units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
@@ -506,9 +537,12 @@ export async function tailwindUnitsOf(
   // write) is judged here, at its own lines
   const byFile = new Map<string, UnscannedDecl[]>();
   for (const d of build.unscanned) byFile.set(d.file, [...(byFile.get(d.file) ?? []), d]);
+  for (const file of sheetMotion.keys()) if (!byFile.has(file)) byFile.set(file, []);
   for (const [file, decls] of [...byFile].sort((a, b) => byCodePoint(a[0], b[0]))) {
     if (!ctx.scope.all && !ctx.scope.files.includes(file)) continue;
-    const findings = judgeUnscanned(decls, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds });
+    const findings = [...judgeUnscanned(decls, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }), ...takeMotion(file)].sort(
+      (a, b) => (a.line ?? 0) - (b.line ?? 0),
+    );
     let markers: Suppression[] = [];
     try {
       markers = findSuppressions(texts.get(file) ?? (await readTextSafe(ctx.root, file)));
@@ -537,7 +571,7 @@ function judgeUnscanned(decls: readonly UnscannedDecl[], build: TailwindBuild, s
         rule: UNSCANNED_RULE[v.kind] ?? 'web/registry-only',
         scope: 'web',
         stage: 'source',
-        message: withHint(v.message, `${d.file} is part of ${build.entry}'s Tailwind build and isn't one of the stylesheets izzy-ds lints, so the Tailwind check judges it`),
+        message: withHint(v.message, unscannedHint(d.file, build)),
         file: d.file,
         line: d.line,
         symbol: d.selector === '' ? '(root)' : d.selector,

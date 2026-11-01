@@ -416,7 +416,8 @@ describe('round 4, row 3: a repo file is judged in any context', () => {
       write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
     });
     const units = await source(root);
-    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 4], ['web/registry-only', 9]]);
+    // and, PR #16 row 2, the motion rules: @keyframes moving padding (a layout property)
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 4], ['web/registry-only', 9], ['web/animated-layout-property', 9]]);
     // Tailwind's own preflight (layer base, from the package) raises nothing
     expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
   }, 60_000);
@@ -428,7 +429,7 @@ describe('round 4, row 3: a repo file is judged in any context', () => {
       write(r, 'src/components/Wiggle.tsx', '// test input\nexport const W = () => <p className="animate-wiggle" />;\n');
     });
     const units = await source(root);
-    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 6]]);
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 6], ['web/animated-layout-property', 6]]); // PR #16 row 2
     // Tailwind's own keyframes (animate-spin, from the package) raise nothing
     expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
   }, 60_000);
