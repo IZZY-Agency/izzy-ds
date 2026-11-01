@@ -62,161 +62,49 @@ const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'] as
 // ---- which git (PR #15, Plan 3 P1) ----
 
 const NO_GIT =
-  'git is not installed or not on PATH outside the repository and node_modules folders: izzy-ds never runs a git from those (npm and npx put node_modules/.bin first on PATH); install git, or put its folder on PATH';
+  'git is not installed or not on PATH outside node_modules folders: izzy-ds never runs a git from one (npm and npx put node_modules/.bin first on PATH), nor from an empty or relative PATH entry; install git, or put its folder on PATH';
 
-/** What findGit reads: PATH's value, the working folder, the environment, the izzy-ds roots, and the platform's rules. */
+/** What findGit reads: PATH's value and the platform's rules. */
 export interface GitLookup {
   pathEnv: string | undefined;
-  cwd: string;
-  env: NodeJS.ProcessEnv; // GIT_DIR, GIT_WORK_TREE, GIT_EXEC_PATH
-  roots: readonly string[]; // the izzy-ds root and --root, when known: each refused, with every git work tree it is in
   platform: NodeJS.Platform;
 }
 
-// `file` (a real path) is inside the real folder `dir`, both compared folded (NFC, case), as APFS and NTFS compare them
-const withinFolded = (dir: string, file: string, sep: string) => {
-  const d = fold(dir);
-  const f = fold(file);
-  return f === d || f.startsWith(d.endsWith(sep) ? d : `${d}${sep}`);
-};
-
-// The value of `[core] worktree` in a git config file's text, or null: a minimal INI read (sections, `key = value`,
-// quotes, backslash escapes, comments), the last one winning as in git. Not followed: an `include` or `includeIf` (git
-// configuration is the developer's own, and a PATH entry into that work tree would be needed as well; design §7.2).
-function coreWorktree(text: string): string | null {
-  let core = false;
-  let value: string | null = null;
-  for (const raw of text.split(/\r?\n/)) {
-    let line = raw.trim();
-    const header = /^\[\s*([^\]\s"]+)\s*("(?:[^"\\]|\\.)*")?\s*\]/.exec(line);
-    if (header !== null) {
-      core = header[1]!.toLowerCase() === 'core' && header[2] === undefined;
-      line = line.slice(header[0].length).trim();
-    }
-    const entry = /^([A-Za-z][A-Za-z0-9-]*)\s*=(.*)$/.exec(line);
-    if (core && entry !== null && entry[1]!.toLowerCase() === 'worktree') value = iniValue(entry[2]!);
-  }
-  return value;
-}
-function iniValue(raw: string): string {
-  let out = '';
-  let quoted = false;
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i]!;
-    if (c === '\\' && i + 1 < raw.length) {
-      const next = raw[++i]!;
-      out += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'b' ? '\b' : next;
-    } else if (c === '"') quoted = !quoted;
-    else if (!quoted && (c === '#' || c === ';')) break;
-    else out += c;
-  }
-  return out.trim();
-}
-
-// The git folder for `from`: GIT_DIR (against the working folder), or the nearest `.git` folder at or above `from`, or
-// the folder a `.git` file's `gitdir:` line names.
-function gitFolderOf(from: string, cwd: string, env: NodeJS.ProcessEnv): string | null {
-  if (env.GIT_DIR) return realOf(path.resolve(cwd, env.GIT_DIR));
-  for (let dir = from; ; dir = path.dirname(dir)) {
-    const dotGit = path.join(dir, '.git');
-    try {
-      const st = statSync(dotGit);
-      if (st.isDirectory()) return realOf(dotGit);
-      const pointer = /^gitdir:\s*(.*?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
-      return pointer === undefined ? null : realOf(path.resolve(dir, pointer));
-    } catch {
-      // no .git here
-    }
-    if (path.dirname(dir) === dir) return null;
-  }
-}
-
-// Each `core.worktree` the git folder's own config files name (its `config`, `config.worktree`, and a linked work
-// tree's common `config`), resolved as git does: a relative one against the folder holding that config.
-function configuredWorkTrees(gitFolder: string): string[] {
-  const configs = [path.join(gitFolder, 'config'), path.join(gitFolder, 'config.worktree')];
-  try {
-    const common = readFileSync(path.join(gitFolder, 'commondir'), 'utf8').trim();
-    if (common !== '') configs.push(path.join(path.resolve(gitFolder, common), 'config'));
-  } catch {
-    // not a linked work tree
-  }
-  const out: string[] = [];
-  for (const file of configs) {
-    let text: string;
-    try {
-      text = readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    const value = coreWorktree(text);
-    if (value !== null && value !== '') out.push(realOf(path.resolve(path.dirname(file), value)));
-  }
-  return out;
-}
-
 /**
- * The folders a git the kit runs (or one git runs for it) may never come from, as real paths (PR #15 second Codex
- * review, P1): the working folder; each folder at or above it, or at or above an izzy-ds root, that holds a `.git`
- * entry; each root itself; GIT_WORK_TREE; and each `core.worktree` the git folder's own config files name (the git folder
- * from GIT_DIR, else the nearest `.git` folder or `gitdir:` file), read without running git.
+ * The git the kit runs, and the PATH its own children get (PR #15; the boundary from its third Codex review). npm and npx
+ * put `<folder>/node_modules/.bin` first on PATH for the folder they run in and each one above it, so a bare `git` ran
+ * a `node_modules/.bin/git` committed to the repository before any trust check (Plan 3 confirmed a planted git runs).
+ * The rest of the environment is the user's own and trusted, like git's configuration: the PATH entries they set
+ * (direnv's included, which `direnv allow` trusts), GIT_DIR, GIT_WORK_TREE, GIT_EXEC_PATH and the other GIT_*
+ * variables, which their own git honours too. So only what package managers inject is removed: each PATH entry with a
+ * `node_modules` segment (compared folded, on the entry as written and on its real path), and each empty or relative
+ * one, which resolves against the working folder. The first regular, executable `git` in the rest (on Windows only
+ * `git.exe`) whose real path has no node_modules segment either is the one; the rest of PATH is what git's own children
+ * see. None: a GitError, never a bare `git`.
  */
-export function excludedFolders({ cwd, env, roots }: Pick<GitLookup, 'cwd' | 'env' | 'roots'>): string[] {
-  const out = new Set<string>();
-  const start = realOf(cwd);
-  for (const from of [start, ...roots.map(realOf)]) {
-    out.add(from);
-    for (let dir = from; ; dir = path.dirname(dir)) {
-      if (existsSync(path.join(dir, '.git'))) out.add(dir);
-      if (path.dirname(dir) === dir) break;
-    }
-    const gitFolder = gitFolderOf(from, cwd, env);
-    if (gitFolder !== null) for (const tree of configuredWorkTrees(gitFolder)) out.add(tree);
-  }
-  if (env.GIT_WORK_TREE) out.add(realOf(path.resolve(cwd, env.GIT_WORK_TREE)));
-  return [...out];
-}
-
-/**
- * The git the kit runs, and the PATH its own children get. npm and npx put `<folder>/node_modules/.bin` first on PATH
- * for the folder they run in and each one above it, so a bare `git` ran a `node_modules/.bin/git` committed to the
- * repository before any trust check (Plan 3 confirmed a planted git runs); Windows also looks in the working folder
- * first. So PATH is walked in order, and an entry is skipped when it is empty or relative (the working folder), when
- * its real path has a `node_modules` segment, or lies inside one of the excludedFolders, compared folded. The first
- * regular, executable `git` in the rest (on Windows only `git.exe`), whose own real path passes the same test, is the
- * one. None: a GitError, never a bare `git`. git also puts GIT_EXEC_PATH first on its children's PATH, so one inside the
- * excluded folders is refused (one outside them is kept).
- */
-export function findGit({ pathEnv, cwd, env, roots, platform }: GitLookup): { bin: string; trusted: string[] } {
+export function findGit({ pathEnv, platform }: GitLookup): { bin: string; trusted: string[] } {
   const windows = platform === 'win32';
   const name = windows ? 'git.exe' : 'git';
   const delimiter = windows ? ';' : ':';
   const sep = windows ? '\\' : '/';
-  const refused = excludedFolders({ cwd, env, roots });
-  const untrusted = (real: string) => inNodeModulesFolder(real.split(sep).join('/')) || refused.some((dir) => withinFolded(dir, real, sep));
-  if (env.GIT_EXEC_PATH) {
-    const execPath = path.resolve(cwd, env.GIT_EXEC_PATH);
-    if (untrusted(realOf(execPath))) {
-      throw new GitError(`GIT_EXEC_PATH points into the repository (${execPath}): izzy-ds won't run git with it; unset it or point it outside the repository`);
-    }
-  }
+  const injected = (p: string) => inNodeModulesFolder(p.split(sep).join('/'));
   const trusted: string[] = [];
   let bin: string | null = null;
   for (const entry of (pathEnv ?? '').split(delimiter)) {
-    if (entry === '' || !path.isAbsolute(entry)) continue;
+    if (entry === '' || !path.isAbsolute(entry) || injected(entry)) continue;
     let dir: string;
     try {
       dir = realpathSync.native(entry);
     } catch {
       continue;
     }
-    if (untrusted(dir)) continue;
+    if (injected(dir)) continue;
     trusted.push(entry);
     if (bin !== null) continue;
     const file = path.join(dir, name);
     try {
       const real = realpathSync.native(file);
-      if (untrusted(real) || !statSync(real).isFile()) continue;
+      if (injected(real) || !statSync(real).isFile()) continue;
       if (!windows) accessSync(real, fsConstants.X_OK);
     } catch {
       continue;
@@ -234,39 +122,46 @@ function pathKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
 }
 
 const found = new Map<string, { bin: string; trusted: string[] }>();
-/**
- * The git for a call in `root` (findGit over this process's PATH, working folder and environment, and `root`), resolved
- * once per process for each: they don't change in a run, and a run's calls are in one or two roots.
- */
-export function gitExecutable(root: string): { bin: string; trusted: string[] } {
-  const env = process.env;
-  const pathEnv = env[pathKey(env, process.platform)];
-  const id = [pathEnv, process.cwd(), root, env.GIT_DIR, env.GIT_WORK_TREE, env.GIT_EXEC_PATH].map((v) => v ?? '').join('\0');
-  let hit = found.get(id);
+/** The git for this process (findGit over its PATH), resolved once for each PATH it has. */
+export function gitExecutable(): { bin: string; trusted: string[] } {
+  const pathEnv = process.env[pathKey(process.env, process.platform)];
+  let hit = found.get(pathEnv ?? '');
   if (hit === undefined) {
-    hit = findGit({ pathEnv, cwd: process.cwd(), env, roots: [root], platform: process.platform });
-    found.set(id, hit);
+    hit = findGit({ pathEnv, platform: process.platform });
+    found.set(pathEnv ?? '', hit);
   }
   return hit;
 }
 
-const gitOptions = (root: string, trusted: readonly string[]) =>
-  ({
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: MAX_BUFFER,
-    windowsHide: true,
+// The GIT_* variables that select a repository, removed for the probes of the folders around a work tree, which plain
+// discovery must find whatever repository the user's own environment selects for the root (PR #15 third Codex review).
+const REPOSITORY_SELECTING = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+];
+/** How a git call treats the environment: the user's (`own`, the default) or with the repository-selecting GIT_* removed. */
+type GitEnv = 'own' | 'discover';
+
+const gitOptions = (root: string, trusted: readonly string[], mode: GitEnv = 'own') => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
     // git's own children (a filter, a helper) see only the PATH entries findGit trusts, and never the working folder
-    env: {
-      ...process.env,
-      [pathKey(process.env, process.platform)]: trusted.join(process.platform === 'win32' ? ';' : ':'),
-      ...(process.platform === 'win32' ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}),
-      GIT_OPTIONAL_LOCKS: '0',
-      GIT_NO_LAZY_FETCH: '1',
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_ALLOW_PROTOCOL: '',
-    },
-  }) as const;
+    [pathKey(process.env, process.platform)]: trusted.join(process.platform === 'win32' ? ';' : ':'),
+    ...(process.platform === 'win32' ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}),
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: '',
+  };
+  if (mode === 'discover') for (const key of REPOSITORY_SELECTING) delete env[key];
+  return { cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env } as const;
+};
 
 // The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.
 function failure(args: readonly string[], code: unknown, signal: string | null | undefined, stderr: string, message: string): GitError {
@@ -289,7 +184,7 @@ function git(root: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     let found: { bin: string; trusted: string[] };
     try {
-      found = gitExecutable(root);
+      found = gitExecutable();
     } catch (err) {
       reject(err);
       return;
@@ -302,11 +197,11 @@ function git(root: string, args: readonly string[]): Promise<string> {
 }
 
 /** `git` for a caller that can't wait (the web adapter's synchronous tool resolution): the same argv, options and errors. */
-function gitSync(root: string, args: readonly string[]): string {
+function gitSync(root: string, args: readonly string[], mode: GitEnv = 'own'): string {
   try {
     // LC_ALL=C: insideWorkTreeSync reads git's own "not a git repository" line
-    const found = gitExecutable(root);
-    const options = gitOptions(root, found.trusted);
+    const found = gitExecutable();
+    const options = gitOptions(root, found.trusted, mode);
     return execFileSync(found.bin, [...HARDENED, ...args], { ...options, env: { ...options.env, LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     if (err instanceof GitError) throw err;
@@ -408,7 +303,7 @@ export async function committedBytes(root: string, rel: string): Promise<Buffer 
   if (!isRepoPath(rel)) return null;
   let found: { bin: string; trusted: string[] };
   try {
-    found = gitExecutable(root);
+    found = gitExecutable();
   } catch {
     return null; // no git izzy-ds runs: nothing to compare with
   }
@@ -431,9 +326,9 @@ async function insideWorkTree(root: string): Promise<boolean> {
 }
 // As insideWorkTree, except that git's own answer that no repository is here (a bare `.git` folder that holds none)
 // means none; any other failure where a `.git` exists (dubious ownership, a broken index) still counts as a work tree.
-function insideWorkTreeSync(root: string): boolean {
+function insideWorkTreeSync(root: string, mode: GitEnv = 'own'): boolean {
   try {
-    return gitSync(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
+    return gitSync(root, ['rev-parse', '--is-inside-work-tree'], mode).trim() === 'true';
   } catch (err) {
     if (err instanceof GitError && /^fatal: not a git repository\b/.test(err.message)) return false;
     return hasDotGit(root);
@@ -517,7 +412,7 @@ const MAX_NESTING = 16;
  * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
  * "nothing tracked"; git refusing the repo as of dubious ownership is a GitOwnershipError.
  */
-export function trackedNodeModulesSync(root: string): { top: string; entries: TrackedEntry[] } | null {
+export function trackedNodeModulesSync(root: string): TrackedListing | null {
   // each work tree's top and, on the next line when it is a submodule, its superproject's: one git call per level
   const levels = ['rev-parse', '--show-toplevel', '--show-superproject-working-tree'];
   const first = trackedGitSync(root, levels);
@@ -532,49 +427,66 @@ export function trackedNodeModulesSync(root: string): { top: string; entries: Tr
     shown = trackedGitSync(topOf(above), levels) ?? '';
   }
   belowTop(top, root);
-  const out = new Map<string, TrackedEntry>();
-  listWorkTree(top, '', out, 0);
-  listEnclosing(top, realOf(root), levels, out);
-  return { top, entries: [...out.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
+  const own = new Map<string, TrackedEntry>();
+  listWorkTree(top, '', own, 0);
+  const around = listAround(top, realOf(root));
+  const sorted = (list: Iterable<TrackedEntry>) => [...list].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const all = new Map(own);
+  for (const [key, entry] of around.entries) if (!all.has(key)) all.set(key, entry);
+  return {
+    top,
+    entries: sorted([...all.values()].filter((e) => e.enclosing === undefined || around.reached.has(e.path))),
+    guard: { top: around.outermost, entries: sorted(all.values()) },
+  };
 }
 
-// Adds what each work tree enclosing `top` tracks under `<a>/node_modules`, for each folder `a` at or above `root`
-// inside it (see trackedNodeModulesSync), keyed from `top`.
-function listEnclosing(top: string, root: string, levels: readonly string[], out: Map<string, TrackedEntry>): void {
-  let inner = top;
-  for (let dir = path.dirname(inner), depth = 0; ; dir = path.dirname(dir)) {
+/** The tracked-node_modules listing (trackedNodeModulesSync). */
+export interface TrackedListing {
+  top: string; // the root's own outermost work tree (superprojects followed)
+  entries: TrackedEntry[]; // its node_modules, and the enclosing work trees' under each folder at or above the root
+  guard: { top: string; entries: TrackedEntry[] }; // the outermost enclosing work tree, and every node_modules entry in it
+}
+
+// Every work tree around `top`, each folder above it that is a work tree's top, up to the outermost, found by plain
+// discovery (the repository-selecting GIT_* variables removed) and listed with its own ls-files (gitlinks followed as
+// for the root's): every node_modules entry, keyed from `top`; `reached` holds those under `<a>/node_modules` for a
+// folder `a` at or above `root`.
+function listAround(top: string, root: string): { outermost: string; entries: Map<string, TrackedEntry>; reached: Set<string> } {
+  const entries = new Map<string, TrackedEntry>();
+  let outermost = top;
+  let depth = 0;
+  for (let dir = path.dirname(top); ; dir = path.dirname(dir)) {
     if (existsSync(path.join(dir, '.git'))) {
-      // the work tree there, and the superprojects around it
-      let enclosing: string | null = null;
-      let shown = trackedGitSync(dir, levels);
-      for (let level = 0; shown !== null; level++) {
-        const [here = '', above = ''] = shown.split('\n');
-        enclosing = topOf(here);
-        if (above.trim() === '') break;
-        if (level === MAX_NESTING) throw new GitError(`${root} is nested in more than ${MAX_NESTING} superprojects`);
-        shown = trackedGitSync(topOf(above), levels);
-      }
-      if (enclosing !== null && enclosing !== inner && within(enclosing, inner)) {
+      const shown = trackedGitSync(dir, ['rev-parse', '--show-toplevel'], 'discover');
+      if (shown !== null && topOf(shown) === dir) {
         if (++depth > MAX_NESTING) throw new GitError(`${root} is nested in more than ${MAX_NESTING} work trees`);
-        const under = new Set<string>(); // fold(a) + '/' for each folder a at or above root inside it ('' for its top)
-        for (let a = root; within(enclosing, a); a = path.dirname(a)) {
-          const rel = path.relative(enclosing, a).split(path.sep).join('/');
-          under.add(rel === '' ? '' : `${fold(rel)}/`);
-          if (a === enclosing) break;
+        outermost = dir;
+        const listed = new Map<string, TrackedEntry>();
+        listWorkTree(dir, '', listed, 0, 'discover');
+        for (const [rel, entry] of listed) {
+          const key = path.relative(top, path.join(dir, ...rel.split('/'))).split(path.sep).join('/');
+          if (!entries.has(key)) entries.set(key, { path: key, unlisted: entry.unlisted, enclosing: { top: dir, path: rel } });
         }
-        for (const r of stageRecords(trackedGitSync(enclosing, ['ls-files', '-z', '--stage', '--full-name', '--', ':(top)']) ?? '')) {
-          const folded = fold(r.path);
-          const reached = [...under].some((prefix) => folded.startsWith(prefix) && folded.slice(prefix.length).split('/')[0] === 'node_modules');
-          if (!reached) continue;
-          const key = path.relative(top, path.join(enclosing, ...r.path.split('/'))).split(path.sep).join('/');
-          if (!out.has(key)) out.set(key, { path: key, unlisted: false, enclosing: { top: enclosing, path: r.path } });
-        }
-        inner = enclosing;
-        dir = enclosing;
       }
     }
-    if (path.dirname(dir) === dir) return;
+    if (path.dirname(dir) === dir) break;
   }
+  // the folders at or above the root inside the outermost work tree, whose node_modules Node and npm's PATH reach
+  const above: string[] = [];
+  for (let a = root; within(outermost, a); a = path.dirname(a)) {
+    above.push(a);
+    if (a === outermost) break;
+  }
+  const reached = new Set<string>();
+  for (const entry of entries.values()) {
+    const abs = path.join(entry.enclosing!.top, ...entry.enclosing!.path.split('/'));
+    const under = above.some((a) => {
+      const rel = path.relative(a, abs);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && fold(rel.split(path.sep)[0]!) === 'node_modules';
+    });
+    if (under) reached.add(entry.path);
+  }
+  return { outermost, entries, reached };
 }
 const within = (dir: string, file: string) => {
   const rel = path.relative(dir, file);
@@ -595,18 +507,18 @@ function stageRecords(listed: string): { path: string; gitlink: boolean }[] {
 
 // Adds what the work tree at `dir` (its real path; `prefix`, its path below the outermost top, '' or ending in '/')
 // tracks in node_modules folders, and what every gitlink in it holds.
-function listWorkTree(dir: string, prefix: string, out: Map<string, TrackedEntry>, depth: number): void {
+function listWorkTree(dir: string, prefix: string, out: Map<string, TrackedEntry>, depth: number, mode: GitEnv = 'own'): void {
   const listing = ['ls-files', '-z', '--stage', '--full-name'];
   const add = (entry: string) => {
     if (!out.has(entry)) out.set(entry, { path: entry, unlisted: false });
   };
   let gitlinks = false;
-  for (const r of stageRecords(trackedGitSync(dir, [...listing, '--', ':(top)']) ?? '')) {
+  for (const r of stageRecords(trackedGitSync(dir, [...listing, '--', ':(top)'], mode) ?? '')) {
     gitlinks ||= r.gitlink;
     if (inNodeModulesFolder(prefix + r.path)) add(prefix + r.path);
   }
   if (!gitlinks) return;
-  for (const r of stageRecords(submoduleListing(dir, listing) ?? '')) {
+  for (const r of stageRecords(submoduleListing(dir, listing, mode) ?? '')) {
     const entry = prefix + r.path;
     if (!r.gitlink) {
       if (inNodeModulesFolder(entry)) add(entry);
@@ -616,9 +528,9 @@ function listWorkTree(dir: string, prefix: string, out: Map<string, TrackedEntry
     const folder = path.join(dir, ...r.path.split('/'));
     const nested = new Map<string, TrackedEntry>();
     let listed = false;
-    if (depth < MAX_NESTING && ownRepository(folder)) {
+    if (depth < MAX_NESTING && ownRepository(folder, mode)) {
       try {
-        listWorkTree(realOf(folder), `${entry}/`, nested, depth + 1);
+        listWorkTree(realOf(folder), `${entry}/`, nested, depth + 1, mode);
         listed = true;
       } catch (err) {
         if (!(err instanceof GitError)) throw err; // git can't list it: unlisted, below
@@ -634,10 +546,10 @@ function listWorkTree(dir: string, prefix: string, out: Map<string, TrackedEntry
 
 // Whether `folder` holds a repository of its own (a `.git` there, and git's top for it is the folder itself), so that
 // listing it never lists the repository around it instead.
-function ownRepository(folder: string): boolean {
+function ownRepository(folder: string, mode: GitEnv = 'own'): boolean {
   if (!existsSync(path.join(folder, '.git'))) return false;
   try {
-    return topOf(gitSync(folder, ['rev-parse', '--show-toplevel'])) === realOf(folder);
+    return topOf(gitSync(folder, ['rev-parse', '--show-toplevel'], mode)) === realOf(folder);
   } catch {
     return false;
   }
@@ -671,9 +583,19 @@ export function committedPath(entry: TrackedEntry): string {
  */
 export function untrackCommand(top: string, entry: TrackedEntry): string {
   if (entry.enclosing !== undefined) {
-    // run anywhere: the enclosing work tree, by its absolute top
-    const folder = committedPath({ path: entry.enclosing.path, unlisted: entry.unlisted });
-    return `git -C ${shellWord(entry.enclosing.top)} rm -r --cached ${shellWord(folder)}`;
+    // run anywhere: the work tree that tracks it (the enclosing one, or a repository nested in it), by its absolute top
+    const listed = entry.enclosing.top;
+    const folder = committedPath(entry);
+    let dir = path.dirname(path.join(listed, ...entry.enclosing.path.split('/')));
+    while (dir !== listed && !isDirectory(dir)) dir = path.dirname(dir);
+    let owner = listed;
+    try {
+      const shown = topOf(gitSync(dir, ['rev-parse', '--show-toplevel'], 'discover'));
+      if (within(listed, shown)) owner = shown;
+    } catch {
+      // git can't say: the enclosing work tree's command
+    }
+    return `git -C ${shellWord(owner)} rm -r --cached ${shellWord(path.relative(owner, folder).split(path.sep).join('/'))}`;
   }
   const segments = entry.path.split('/');
   // the work tree that tracks it holds its folder (a gitlink's is the one around it); the nearest folder on disk asks
@@ -701,12 +623,12 @@ function isDirectory(p: string): boolean {
 
 // The recursive listing; when git refuses it and is older than MIN_GIT_FOR_SUBMODULES, a GitError naming both
 // versions instead of git's own refusal ("ls-files --recurse-submodules unsupported mode" before 2.36.0).
-function submoduleListing(root: string, listing: readonly string[]): string | null {
+function submoduleListing(root: string, listing: readonly string[], mode: GitEnv = 'own'): string | null {
   try {
-    return trackedGitSync(root, [...listing, '--recurse-submodules', '--', ':(top)']);
+    return trackedGitSync(root, [...listing, '--recurse-submodules', '--', ':(top)'], mode);
   } catch (err) {
     if (err instanceof GitError && !(err instanceof GitOwnershipError)) {
-      const found = gitVersionSync(root);
+      const found = gitVersionSync(root, mode);
       if (found !== null && olderThan(found, MIN_GIT_FOR_SUBMODULES)) {
         throw new GitError(`izzy-ds needs git \u2265 ${MIN_GIT_FOR_SUBMODULES} to list submodule files (found ${found})`);
       }
@@ -714,9 +636,9 @@ function submoduleListing(root: string, listing: readonly string[]): string | nu
     throw err;
   }
 }
-function gitVersionSync(root: string): string | null {
+function gitVersionSync(root: string, mode: GitEnv = 'own'): string | null {
   try {
-    return /\d+\.\d+(?:\.\d+)?/.exec(gitSync(root, ['--version']))?.[0] ?? null;
+    return /\d+\.\d+(?:\.\d+)?/.exec(gitSync(root, ['--version'], mode))?.[0] ?? null;
   } catch {
     return null;
   }
@@ -730,13 +652,13 @@ function olderThan(found: string, min: string): boolean {
 
 // gitSync for the tracked listing: null where git answers that `root` is in no work tree; git refusing the repo as of
 // dubious ownership is a GitOwnershipError; any other failure where a `.git` exists at or above `root` is the GitError.
-function trackedGitSync(root: string, args: readonly string[]): string | null {
+function trackedGitSync(root: string, args: readonly string[], mode: GitEnv = 'own'): string | null {
   try {
-    return gitSync(root, args);
+    return gitSync(root, args, mode);
   } catch (err) {
     const dubious = err instanceof GitError ? DUBIOUS.exec(err.message) : null;
     if (dubious !== null) throw new GitOwnershipError((err as GitError).message, dubious[1]!);
-    if (err instanceof GitError && !insideWorkTreeSync(root)) return null;
+    if (err instanceof GitError && !insideWorkTreeSync(root, mode)) return null;
     throw err;
   }
 }

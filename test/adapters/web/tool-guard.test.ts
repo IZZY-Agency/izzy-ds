@@ -332,6 +332,61 @@ describe('a tool in a checked-out submodule', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // PR #15 third Codex review (P1, row 4): an enclosing work tree that is a checked-out submodule's (super/sub, around
+  // an untracked repository super/sub/inner) is listed with its own ls-files, so what the submodule commits counts.
+  it('refuses a dependency a checked-out submodule commits above a root that is an untracked repository in it', async () => {
+    const sub = await source(Object.fromEntries(Object.entries(esm('evil', payloadEsm())).map(([f, b]) => [`node_modules/evil/${f}`, b])));
+    sources.push(sub);
+    hermetic(dir, 'submodule', 'add', '-q', '--force', sub, 'sub');
+    const inner = path.join(dir, 'sub', 'inner');
+    await mkdir(inner);
+    hermetic(inner, 'init', '-q');
+    await write('sub/inner/.izzy-ds/config.json', '{}\n'); // test input: marks inner as the izzy-ds root
+    await pkg('sub/inner/node_modules/stylelint', toolEsm('evil')); // installed in inner, untracked
+    const err = await importFromProject(inner, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain(`${path.join(dir, 'sub', 'node_modules/evil')} is committed to git`);
+    expect((err as Error).message).toContain(`untrack it with git -C ${path.join(dir, 'sub')} rm -r --cached node_modules/evil`);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  // PR #15 third Codex review (P1, row 6): the load guard's boundary is the outermost enclosing work tree. A file there
+  // loads only from a node_modules folder no work tree tracks, whatever folder a link reaches it from.
+  const appIn = async (tool: string): Promise<string> => {
+    const app = path.join(dir, 'app');
+    await mkdir(app);
+    hermetic(app, 'init', '-q');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: marks app as the izzy-ds root
+    await pkg('app/node_modules/stylelint', toolEsm(tool)); // installed in app, untracked
+    return app;
+  };
+
+  it('refuses a file an enclosing work tree commits outside node_modules, reached through a node_modules link it commits', async () => {
+    await pkg('payload', esm('evil', payloadEsm()));
+    await link('../payload', 'node_modules/evil');
+    git('add', '-f', 'payload', 'node_modules/evil'); // the enclosing work tree commits the link and its target
+    const err = await importFromProject(await appIn('evil'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('../payload/index.mjs');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a file committed in a sibling's node_modules, reached through a link in a node_modules above the root", async () => {
+    await pkg('sibling/node_modules/real', esm('evil', payloadEsm()));
+    git('add', '-f', 'sibling/node_modules/real'); // committed, in a folder no lookup from app reaches
+    await link('../sibling/node_modules/real', 'node_modules/evil'); // untracked, as a workspace install makes it
+    const err = await importFromProject(await appIn('evil'), 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain(`${path.join(dir, 'sibling/node_modules/real')} is committed to git`);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('loads the same layout when nothing there is tracked', async () => {
+    await pkg('sibling/node_modules/real', esm('evil', "export const loaded = 'installed';\n"));
+    await link('../sibling/node_modules/real', 'node_modules/evil');
+    expect((await importFromProject<{ got: string }>(await appIn('evil'), 'stylelint')).got).toBe('installed');
+  });
+
   it("loads beside a node_modules an enclosing work tree commits in a sibling folder, not above the root", async () => {
     await pkg('other/node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
     git('add', '-f', 'other/node_modules/cosmiconfig'); // committed, but no folder above the root holds it
@@ -519,7 +574,7 @@ describe("izzy-ds's own code", () => {
 
   it("is exempt by the running kit's real path: in a work tree that holds the kit, only the kit's own dist/ is", () => {
     const kit = packageRoot();
-    const boundary = { top: path.dirname(kit), tracked: new Map() }; // a work tree holding the kit's folder
+    const boundary = { top: path.dirname(kit), tracked: new Map(), guardTop: path.dirname(kit), guardTracked: new Map() }; // a work tree holding the kit's folder
     expect(isKitCode(path.join(kit, 'dist/web/stylelint-plugin.js'))).toBe(true);
     expect(boundaryRefusal(boundary, path.join(kit, 'dist/web/stylelint-plugin.js'))).toBeNull();
     expect(boundaryRefusal(boundary, path.join(kit, 'src/adapters/web/packages.ts'))).toBe('not-installed');

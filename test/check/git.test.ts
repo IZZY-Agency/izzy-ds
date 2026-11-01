@@ -143,7 +143,7 @@ describe('git trouble and scope', () => {
     const err = await thrown(changedInWorkingTree(root));
     expect(err).toBeInstanceOf(GitError);
     expect((err as Error).message).toBe(
-      'git is not installed or not on PATH outside the repository and node_modules folders: izzy-ds never runs a git from those (npm and npx put node_modules/.bin first on PATH); install git, or put its folder on PATH',
+      'git is not installed or not on PATH outside node_modules folders: izzy-ds never runs a git from one (npm and npx put node_modules/.bin first on PATH), nor from an empty or relative PATH entry; install git, or put its folder on PATH',
     );
   });
 
@@ -210,6 +210,20 @@ describe('trackedNodeModulesSync', () => {
     expect(untrackCommand(got.top, got.entries[1]!)).toBe(`git -C ${realpathSync(outer)} rm -r --cached packages/node_modules/b`);
   });
 
+  // PR #15 third Codex review (P1, row 5): the enclosing trees are found by plain discovery, whatever repository the
+  // user's GIT_DIR and GIT_WORK_TREE select for the root's own listing.
+  it('finds an enclosing work tree whatever GIT_DIR and GIT_WORK_TREE select', async () => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(outer, 'node_modules/a/i.js', 'test input\n');
+    git(outer, 'add', '-f', 'node_modules/a/i.js');
+    await writeRepoFile(outer, 'app/README.md', '# test input\n');
+    const root = path.join(realpathSync(outer), 'app');
+    initRepo(root); // its own repository, untracked in the outer one
+    vi.stubEnv('GIT_DIR', path.join(root, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', root);
+    expect(trackedNodeModulesSync(root)?.entries.map((e) => e.path)).toEqual(['../node_modules/a/i.js']);
+  });
+
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });
     for (const entry of ['node_module\u017f/evil/index.mjs', 'Node_Modules/x/index.mjs', 'node_modules/ok/index.mjs', 'src/node_modules.mjs', 'nodemodules/x.mjs']) index(root, entry);
@@ -269,7 +283,8 @@ describe('trackedNodeModulesSync', () => {
     const top = await gitRepo({ 'a.txt': 'a\n' });
     git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'app');
     index(top, 'node_modules/above/index.mjs');
-    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), entries: [{ path: 'node_modules/above/index.mjs', unlisted: false }] });
+    const above = [{ path: 'node_modules/above/index.mjs', unlisted: false }];
+    expect(trackedNodeModulesSync(path.join(top, 'app'))).toEqual({ top: realpathSync(top), entries: above, guard: { top: realpathSync(top), entries: above } });
   });
 
   it("lists an embedded repository through its own .git, under its folder; a gitlink it can't list covers its folder", async () => {

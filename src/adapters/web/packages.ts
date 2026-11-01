@@ -9,7 +9,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
-import { committedPath, GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
+import { committedPath, GitError, GitOwnershipError, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry, type TrackedListing } from '../../check/git.js';
 import { CONFIG_PATH } from '../../core/config.js';
 import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
@@ -186,6 +186,10 @@ export function resetPackageChecks(): void {
 export interface TrustBoundary {
   readonly top: string;
   readonly tracked: ReadonlyMap<string, TrackedEntry>; // keyed by the folded path
+  // the load guard's (PR #15 third Codex review): the outermost work tree around `top` (`top` itself when none), and
+  // every node_modules entry any work tree in it tracks, keyed as `tracked` (from `top`, `../…` above it)
+  readonly guardTop: string;
+  readonly guardTracked: ReadonlyMap<string, TrackedEntry>;
 }
 
 /**
@@ -200,7 +204,7 @@ export function trustBoundary(repo: string): TrustBoundary {
   if (unreadable !== undefined) throw unreadable;
   let boundary = boundaries.get(realRepo);
   if (boundary === undefined) {
-    let listed: { top: string; entries: TrackedEntry[] } | null;
+    let listed: TrackedListing | null;
     try {
       listed = trackedNodeModulesSync(realRepo);
     } catch (err) {
@@ -209,7 +213,15 @@ export function trustBoundary(repo: string): TrustBoundary {
       refusedRepos.set(realRepo, refused);
       throw refused;
     }
-    boundary = listed === null ? { top: realRepo, tracked: new Map() } : { top: listed.top, tracked: new Map(listed.entries.map((e) => [fold(e.path), e])) };
+    boundary =
+      listed === null
+        ? { top: realRepo, tracked: new Map(), guardTop: realRepo, guardTracked: new Map() }
+        : {
+            top: listed.top,
+            tracked: new Map(listed.entries.map((e) => [fold(e.path), e])),
+            guardTop: listed.guard.top,
+            guardTracked: new Map(listed.guard.entries.map((e) => [fold(e.path), e])),
+          };
     boundaries.set(realRepo, boundary);
   }
   return boundary;
@@ -235,17 +247,16 @@ export function isKitCode(real: string): boolean {
  * own (`isKitCode`).
  */
 export function boundaryRefusal(boundary: TrustBoundary, real: string): 'not-installed' | 'committed' | null {
-  if (isKitCode(real)) return null;
-  // outside the work tree, only what an enclosing work tree commits above the root is refused (PR #15, Plan 3 round 5)
-  if (!inside(boundary.top, real)) return coveredByTracked(boundary.tracked, fold(posixRel(boundary.top, real))) ? 'committed' : null;
-  const rel = posixRel(boundary.top, real);
-  if (!inNodeModulesFolder(rel)) return 'not-installed';
-  return coveredByTracked(boundary.tracked, fold(rel)) ? 'committed' : null;
+  // the outermost work tree around the root is the boundary (PR #15 third Codex review: a link a work tree around it
+  // commits under node_modules led to a file it commits elsewhere), checked against every node_modules entry in it
+  if (!inside(boundary.guardTop, real) || isKitCode(real)) return null;
+  if (!inNodeModulesFolder(posixRel(boundary.guardTop, real))) return 'not-installed';
+  return coveredByTracked(boundary.guardTracked, fold(posixRel(boundary.top, real))) ? 'committed' : null;
 }
 
 /** The tracked entry that covers the real path `real` under `boundary` (boundaryRefusal said 'committed'). */
 export function coveringEntry(boundary: TrustBoundary, real: string): TrackedEntry | undefined {
-  return coveredByTracked(boundary.tracked, fold(posixRel(boundary.top, real)));
+  return coveredByTracked(boundary.guardTracked, fold(posixRel(boundary.top, real)));
 }
 
 // The boundary for a check that refuses through PackageReadRefused: git failing in a work tree refuses `file`
