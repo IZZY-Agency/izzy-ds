@@ -48,7 +48,7 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     // round 2, M-4: the message names the tracked path; round 4, row 4: and the way out, check/git.ts untrackCommand
     expect(err).toMatchObject({
       code: 'run',
-      message: `node_modules/impeccable/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run ${IMPECCABLE_COMMAND.join(' ')}; run the step yourself, or remove node_modules/impeccable from git first: git rm -r --cached ':(top)node_modules/impeccable'`,
+      message: `node_modules/impeccable/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run ${IMPECCABLE_COMMAND.join(' ')}; run the step yourself, or untrack it with git rm -r --cached ':(top)node_modules/impeccable', then delete node_modules/impeccable and reinstall your dependencies`,
     });
     expect(run.calls).toEqual([]);
     expect(existsSync(path.join(f.root, 'planted-ran'))).toBe(false);
@@ -63,7 +63,7 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
       code: 'run',
       message:
-        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0; run the step yourself, or remove web/node_modules/stylelint from git first: git rm -r --cached ':(top)web/node_modules/stylelint'",
+        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0; run the step yourself, or untrack it with git rm -r --cached ':(top)web/node_modules/stylelint', then delete web/node_modules/stylelint and reinstall your dependencies",
     });
   });
 

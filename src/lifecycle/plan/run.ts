@@ -10,7 +10,7 @@ import { constants } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import spawn from 'cross-spawn';
-import { GitError, committedPath, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
+import { GitError, committedPath, inNodeModulesFolder, trackedNodeModulesSync, trackedPath, untrackCommand, type TrackedEntry } from '../../check/git.js';
 import type { Compat } from '../../core/compat.js';
 import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -207,32 +207,11 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
   return out;
 }
 
-// Runs `fn`, which spawns synchronously, with this process's PATH narrowed to `dirs` (and, on Windows,
-// NoDefaultCurrentDirectoryInExePath set, as childEnv sets it for the run steps' own children). The shared git runner
-// (check/git.ts) looks `git` up on this process's PATH, and the run-step check must never run a git the repo planted
-// there (round 4: Plan 3's own listing ran git found outside the repo, and still does). `fn` is synchronous, so no other
-// code runs on this thread while PATH is narrowed, and the old values are back before anything else runs.
-function withPath<T>(dirs: readonly string[], fn: () => T): T {
-  const saved = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(childEnv({ [pathKey(process.env)]: '' }, dirs))) {
-    saved.set(key, process.env[key]);
-    process.env[key] = value;
-  }
-  try {
-    return fn();
-  } finally {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
 const RUN_TRUST =
   "every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it)";
 
-// What the listing found: its first `entry` in the outermost work tree at `top`, how many folders are committed
-// (committedPath), and the entry's way out (untrackCommand).
+// What the listing found: its first `entry` (top-relative; an enclosing work tree's has `enclosing`) in the root's
+// outermost work tree at `top`, how many folders are committed (committedPath), and the entry's way out (untrackCommand).
 interface Committed {
   top: string;
   entry: TrackedEntry;
@@ -240,24 +219,28 @@ interface Committed {
   untrack: string;
 }
 
-// The refusal for `found`, naming the folder to run its way out in when that isn't the izzy-ds root's real path `here`.
+// The refusal for `found`, in main's two steps (round 5, row 5): untrack the folder, then delete it and reinstall, since
+// the committed bytes stay on disk, untracked, after `git rm --cached` (design §7.2). `here` is the izzy-ds root's real
+// path. Paths are top-relative when the root is the top, else absolute, and the untrack command names the folder to run
+// it in, `(in <top>)`, unless it runs anywhere (an enclosing work tree's absolute `git -C`).
 function committedRefusal({ top, entry, count, untrack }: Committed, here: string, cmd: string): PlanError {
-  const where = here === top ? '' : ` (in ${top})`;
+  const atTop = here === top;
+  const shown = (rel: string) => (atTop ? rel : path.join(top, ...rel.split('/')));
+  const tracked = entry.enclosing !== undefined ? trackedPath(top, entry) : shown(entry.path);
+  const folder = entry.enclosing !== undefined ? committedPath(entry) : shown(committedPath(entry));
+  const where = atTop || entry.enclosing !== undefined ? '' : ` (in ${top})`;
+  const untrackIt = `untrack it with ${untrack}${where}`;
+  const wayOut = entry.unlisted && !inNodeModulesFolder(entry.path) ? untrackIt : `${untrackIt}, then delete ${folder} and reinstall your dependencies`;
   if (entry.unlisted) {
     return new PlanError(
       'run',
-      `${entry.path} is a submodule or embedded repository git can't list (its folder holds no repository of its own), so izzy-ds can't tell ` +
-        `what it commits under node_modules, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, check ${entry.path} out, ` +
-        `or remove it from git first${where}: ${untrack}`,
+      `${tracked} is a submodule or embedded repository git can't list (its folder holds no repository of its own), so izzy-ds can't tell ` +
+        `what it commits under node_modules, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, check ${tracked} out, or ${wayOut}`,
     );
   }
   const others = count - 1;
   const more = others === 0 ? '' : `, as ${others} other folder${others === 1 ? ' is' : 's are'}`;
-  return new PlanError(
-    'run',
-    `${entry.path} is committed under node_modules${more}, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; ` +
-      `run the step yourself, or remove ${committedPath(entry)} from git first${where}: ${untrack}`,
-  );
+  return new PlanError('run', `${tracked} is committed under node_modules${more}, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, or ${wayOut}`);
 }
 
 /**
@@ -266,27 +249,25 @@ function committedRefusal({ top, entry, count, untrack }: Committed, here: strin
  * reached through the project's node_modules: npm and npx put its `.bin` on PATH, and Node's `require` walks ancestor
  * folders, above packageDir and the izzy-ds root too.
  *
- * Round 4, rows 2 and 4: what is tracked comes from the one shared listing, check/git.ts trackedNodeModulesSync (the
- * outermost work tree, so a root that is a submodule counts its superproject; submodules, gitlinks git doesn't recurse
- * into and embedded repositories, each listed through its own repository; segments matched folded, so `node_moduleſ`
- * counts; a gitlink it can't list is refused). The message names the first tracked path, how many other folders are
- * committed, and the way out, check/git.ts untrackCommand, with the folder to run it in when that isn't the izzy-ds
- * root. git is looked up only outside the repo and outside every node_modules folder (withPath). Outside a git work
- * tree nothing is tracked; git failing in one (a broken index, dubious ownership) is refused, naming why.
+ * What is tracked comes from the one shared listing, check/git.ts trackedNodeModulesSync, and its up-front refusal set
+ * (`entries`): the root's outermost work tree (a root that is a submodule counts its superproject; submodules, gitlinks
+ * git doesn't recurse into and embedded repositories, each listed through its own repository; a gitlink it can't list is
+ * refused), and, round 5 row 1, every enclosing work tree no gitlink names (a main checkout around a linked worktree, an
+ * outer repository around an untracked one), under each folder at or above the root. Segments are matched folded, so
+ * `node_moduleſ` counts. The message names the first tracked path, how many other folders are committed, and the way out
+ * (committedRefusal). Which git runs, and the PATH its children see, is check/git.ts's (findGit: never one from an empty
+ * or relative PATH entry or a node_modules folder, round 5 row 2). Outside a git work tree nothing is tracked; git
+ * failing in one, or not found, is refused, naming why.
  */
 export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void> {
   const cmd = argv.join(' ');
-  // npm and npx put <folder>/node_modules/.bin on PATH for every folder from the one they run in up, the work tree's
-  // top included, which outsidePath (only the root and below) keeps
-  const dirs = (await outsidePath(process.env[pathKey(process.env)], root)).filter((dir) => !inNodeModulesFolder(dir.split(path.sep).join('/')));
-  let found: Committed | null;
+  let found: Committed | null = null;
   try {
-    found = withPath(dirs, () => {
-      const listed = trackedNodeModulesSync(root);
-      const entry = listed?.entries[0];
-      if (listed === null || entry === undefined) return null;
-      return { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size, untrack: untrackCommand(listed.top, entry) };
-    });
+    const listed = trackedNodeModulesSync(root);
+    const entry = listed?.entries[0];
+    if (listed !== null && entry !== undefined) {
+      found = { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size, untrack: untrackCommand(listed.top, entry) };
+    }
   } catch (err) {
     if (err instanceof GitError) throw new PlanError('run', `izzy-ds can't check for files committed under node_modules (${err.message}); it won't run ${cmd}`);
     throw err;
