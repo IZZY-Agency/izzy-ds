@@ -11,7 +11,8 @@
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file, or a
 //   design-system DESIGN.md elsewhere in the git work tree, isn't the home's or its current mirror and differs from it;
-// - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
+// - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates;
+// - web:source:copy:<catalog>: `fail` for each emoji and exclamation mark in a real-locale catalog's strings (copy.ts).
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
 import { existsSync } from 'node:fs';
@@ -28,6 +29,7 @@ import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
+import { copyUnits } from './copy.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { markupLocals } from './feeds.js';
@@ -112,6 +114,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),
+    ...(await copyUnits(ctx)),
   ];
   return units.sort((a, b) => byCodePoint(a.unit, b.unit));
 }

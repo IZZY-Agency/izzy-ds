@@ -20,6 +20,7 @@ Test inputs for `test/adapters/web/run-source.test.ts` and `test/adapters/web/us
   - `src/main.scss` loops over `spacing.$steps` (`13px`, from `src/_spacing.scss`) with `@each`. The raw value reaches `padding` only in the compiled CSS, so `main.scss` gets a compiled `web/registry-only` finding. `_spacing.scss` passes.
   - `src/legacy.sass` and `src/legacy.styl` use syntaxes izzy-ds can't check. Each is an `error`, never a silent skip.
   - `src/i18n/en-XA.json` is stale: it holds the source text, not the pseudo-locale.
+- Clean copy: `src/i18n/en.json` has no emoji and no exclamation mark (`©` is not an emoji), so its copy unit passes. `src/i18n/en-XA.json` is the pseudo-locale, which the copy check never reads.
 - Clean files: `src/a.css`, `src/panel.html` (the alias `--bg` and the class `bg-surface-raised`) and `src/util.ts`.
 
 ## Expected units
@@ -28,6 +29,7 @@ What `runSource` gives with `scope: { all: true }`. Written with the fixture, be
 
 | Unit | Outcome |
 |---|---|
+| `web:source:copy:src/i18n/en.json` | pass |
 | `web:source:impeccable:src/_spacing.scss` | pass |
 | `web:source:impeccable:src/a.css` | pass |
 | `web:source:impeccable:src/b.css` | pass |

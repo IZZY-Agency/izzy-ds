@@ -1,0 +1,223 @@
+// Every catalog string, path and config value below is a test input: copy written for these tests, not taken from any
+// project. Each test builds its own temp repo (test/support/repo.ts).
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AdapterContext } from '../../../../src/core/adapter.js';
+import type { CheckScope } from '../../../../src/core/seams.js';
+import type { CheckUnitResult } from '../../../../src/core/types.js';
+import { webOptionsSchema, type WebOptions } from '../../../../src/adapters/web/options.js';
+import { copyUnits } from '../../../../src/adapters/web/source/copy.js';
+import { runSource } from '../../../../src/adapters/web/source/run-source.js';
+import { testConfig, testRegistry } from '../../../support/fixtures.js';
+import { makeRepo, removeRepo } from '../../../support/repo.js';
+
+const EN = 'src/i18n/en.json';
+const FR = 'src/i18n/fr.json';
+const ALL: CheckScope = { all: true };
+const json = (x: unknown) => JSON.stringify(x, null, 2);
+
+const repos: string[] = [];
+afterEach(async () => {
+  for (const root of repos.splice(0)) await removeRepo(root);
+});
+async function repo(files: Record<string, string>): Promise<string> {
+  const root = await makeRepo(files);
+  repos.push(root);
+  return root;
+}
+
+interface Setup {
+  scope?: CheckScope;
+  locales?: string[];
+  packageDir?: string;
+  catalogs?: { path: string; keep?: string[] }[];
+  pseudoLocale?: string;
+}
+// sourceLocale 'en' (testConfig's); locales must include it, so 'fr' is listed with it
+function ctxOf(root: string, s: Setup = {}): AdapterContext<WebOptions> {
+  const options = {
+    i18n: {
+      catalogs: s.catalogs ?? [{ path: 'src/i18n/{locale}.json', keep: ['href'] }],
+      ...(s.pseudoLocale ? { pseudoLocale: s.pseudoLocale } : {}),
+    },
+  };
+  const config = testConfig({
+    locales: s.locales ?? ['en', 'fr'],
+    platforms: { web: { level: 'strict', source: ['src/**/*.css'], options } },
+    outputs: ['web'],
+    packageDir: s.packageDir ?? '.',
+  });
+  return { root, config, options: webOptionsSchema.parse(options), registry: testRegistry([]), specs: [], tier: 'pr', scope: s.scope ?? ALL };
+}
+
+const ids = (units: CheckUnitResult[]) => units.map((u) => u.unit);
+const unitOf = (units: CheckUnitResult[], id: string) => {
+  const found = units.find((u) => u.unit === id);
+  if (found === undefined) throw new Error(`no unit ${id}; units: ${ids(units).join(', ')}`);
+  return found;
+};
+
+describe('copyUnits', () => {
+  it('fails a catalog string with an emoji, at its line and JSON Pointer, and skips keep keys', async () => {
+    const root = await repo({ [EN]: json({ nav: { home: '🏠 Home', href: 'https://x.test/#!/a' } }) });
+    const units = await copyUnits(ctxOf(root));
+    expect(units).toEqual([{
+      unit: `web:source:copy:${EN}`,
+      scope: 'web',
+      stage: 'source',
+      outcome: 'fail',
+      findings: [{
+        rule: 'web/copy-emoji',
+        scope: 'web',
+        stage: 'source',
+        file: EN,
+        line: 3,
+        symbol: '/nav/home',
+        snippet: '🏠 Home',
+        message: `"/nav/home" (en) has an emoji ("🏠"): say it in words, or use an icon from the project's icon set`,
+      }],
+    }]);
+  });
+
+  it("reads every locale's catalog and names its locale", async () => {
+    const root = await repo({ [EN]: json({ cta: 'Get started' }), [FR]: json({ cta: 'Lancez-vous !' }) });
+    const units = await copyUnits(ctxOf(root));
+    expect(ids(units)).toEqual([`web:source:copy:${EN}`, `web:source:copy:${FR}`]);
+    expect(unitOf(units, `web:source:copy:${EN}`)).toMatchObject({ outcome: 'pass', findings: [] });
+    expect(unitOf(units, `web:source:copy:${FR}`).findings).toEqual([{
+      rule: 'web/copy-exclamation',
+      scope: 'web',
+      stage: 'source',
+      file: FR,
+      line: 2,
+      symbol: '/cta',
+      snippet: 'Lancez-vous !',
+      message: '"/cta" (fr) has an exclamation mark ("!"): state it plainly',
+    }]);
+  });
+
+  it('gives each tell its own finding, in text order', async () => {
+    const root = await repo({ [EN]: json({ hero: '🚀 Launch now!!' }) });
+    const [unit] = await copyUnits(ctxOf(root));
+    expect(unit!.findings.map((f) => [f.rule, f.line, f.symbol, f.snippet])).toEqual([
+      ['web/copy-emoji', 2, '/hero', '🚀 Launch now!!'],
+      ['web/copy-exclamation', 2, '/hero', '🚀 Launch now!!'],
+    ]);
+  });
+
+  it('points into arrays by index and escapes ~ and / in keys', async () => {
+    const root = await repo({ [EN]: json({ steps: ['Go!'], 'a/b': 'Yes!', 'c~d': 'No!' }) });
+    const [unit] = await copyUnits(ctxOf(root));
+    expect(unit!.findings.map((f) => [f.symbol, f.line])).toEqual([['/steps/0', 3], ['/a~1b', 5], ['/c~0d', 6]]);
+  });
+
+  it('reads catalogs however they are formatted', async () => {
+    const root = await repo({
+      [EN]: JSON.stringify({ a: 'Fine', b: ['Wow!'] }), // one line
+      [FR]: JSON.stringify({ nav: { home: 'Oui', go: 'Allez !' } }, null, '\t'),
+    });
+    const units = await copyUnits(ctxOf(root));
+    expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/b/0', 1]]);
+    expect(unitOf(units, `web:source:copy:${FR}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/nav/go', 4]]);
+  });
+
+  it('reads only strings: numbers, booleans and null pass', async () => {
+    const root = await repo({ [EN]: json({ save: 'Save', count: 3, on: true, none: null, list: [1, 'Done'] }) });
+    expect(await copyUnits(ctxOf(root))).toEqual([{
+      unit: `web:source:copy:${EN}`, scope: 'web', stage: 'source', outcome: 'pass', findings: [],
+    }]);
+  });
+
+  it('skips a keep key at any depth, with everything under it', async () => {
+    const root = await repo({ [EN]: json({ items: [{ href: '/#!/a', title: 'Fine' }], href: { deep: 'Wow!' } }) });
+    expect((await copyUnits(ctxOf(root)))[0]).toMatchObject({ outcome: 'pass', findings: [] });
+  });
+
+  it('never makes a unit of the pseudo-locale catalog, even when it exists', async () => {
+    const pseudo = { nav: { home: '⟦🏠 Ĥöɱé⟧!' } };
+    const root = await repo({ [EN]: json({ save: 'Save' }), 'src/i18n/en-XA.json': json(pseudo), 'src/i18n/qps.json': json(pseudo) });
+    expect(ids(await copyUnits(ctxOf(root)))).toEqual([`web:source:copy:${EN}`]);
+    // the pseudo-locale also listed among the locales (the pseudo-locale unit reports that conflict): the default one,
+    // and one set in i18n.pseudoLocale
+    expect(ids(await copyUnits(ctxOf(root, { locales: ['en', 'en-XA'] })))).toEqual([`web:source:copy:${EN}`]);
+    expect(ids(await copyUnits(ctxOf(root, { locales: ['en', 'qps'], pseudoLocale: 'qps' })))).toEqual([`web:source:copy:${EN}`]);
+  });
+
+  it("skips a locale whose catalog doesn't exist, without an error", async () => {
+    const root = await repo({ [EN]: json({ save: 'Save' }) });
+    expect(await copyUnits(ctxOf(root))).toEqual([{
+      unit: `web:source:copy:${EN}`, scope: 'web', stage: 'source', outcome: 'pass', findings: [],
+    }]);
+    // the locale's whole folder missing
+    const byFolder = await repo({ 'src/locales/en/messages.json': json({ save: 'Save' }) });
+    const catalogs = [{ path: 'src/locales/{locale}/messages.json' }];
+    expect(ids(await copyUnits(ctxOf(byFolder, { catalogs })))).toEqual(['web:source:copy:src/locales/en/messages.json']);
+  });
+
+  it("gives a catalog that isn't valid JSON one error unit", async () => {
+    const root = await repo({ [EN]: '{ "a": ', [FR]: json({ a: 'Bien' }) });
+    const units = await copyUnits(ctxOf(root));
+    expect(ids(units)).toEqual([`web:source:copy:${EN}`, `web:source:copy:${FR}`]);
+    const en = unitOf(units, `web:source:copy:${EN}`);
+    expect(en).toMatchObject({ outcome: 'error', findings: [] });
+    expect(en.detail).toMatch(/^src\/i18n\/en\.json is not valid JSON/);
+  });
+
+  it('reads only the catalogs in scope', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }), [FR]: json({ a: 'Salut !' }) });
+    const scope: CheckScope = { all: false, files: [FR], components: [] };
+    expect(ids(await copyUnits(ctxOf(root, { scope })))).toEqual([`web:source:copy:${FR}`]);
+    const none: CheckScope = { all: false, files: ['src/a.css'], components: [] };
+    expect(await copyUnits(ctxOf(root, { scope: none }))).toEqual([]);
+  });
+
+  it('finds the catalogs under packageDir, and reports them at repo-relative paths', async () => {
+    const root = await repo({ 'app/src/i18n/en.json': json({ a: 'Hi!' }) });
+    const units = await copyUnits(ctxOf(root, { packageDir: 'app' }));
+    expect(ids(units)).toEqual(['web:source:copy:app/src/i18n/en.json']);
+    expect(units[0]!.findings.map((f) => f.file)).toEqual(['app/src/i18n/en.json']);
+  });
+
+  it('reads each catalog once, when two catalog paths or two locales name the same file', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const catalogs = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
+    const units = await copyUnits(ctxOf(root, { catalogs }));
+    expect(ids(units)).toEqual([`web:source:copy:${EN}`]);
+    expect(units[0]!.findings).toHaveLength(1);
+  });
+
+  it('reads a key given twice as JSON.parse does: its last value, at that line', async () => {
+    const root = await repo({ [EN]: '{\n  "a": "Hi!",\n  "a": "Bye!"\n}\n' });
+    const [unit] = await copyUnits(ctxOf(root));
+    expect(unit!.findings.map((f) => [f.symbol, f.snippet, f.line])).toEqual([['/a', 'Bye!', 3]]);
+  });
+
+  it('names a catalog by its normalised repo path, and gives one that is no repo path an error unit', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const units = await copyUnits(ctxOf(root, { catalogs: [{ path: 'src/./i18n//{locale}.json' }], scope: { all: false, files: [EN], components: [] } }));
+    expect(units.map((u) => [u.unit, u.outcome, u.findings[0]?.file])).toEqual([[`web:source:copy:${EN}`, 'fail', EN]]);
+    const bad = await copyUnits(ctxOf(root, { catalogs: [{ path: 'src/i18n/\u0001{locale}.json' }] }));
+    expect(bad).toEqual([{
+      unit: 'web:source:copy',
+      scope: 'web',
+      stage: 'source',
+      outcome: 'error',
+      findings: [],
+      detail: 'these catalog paths (platforms.web.options.i18n.catalogs) aren\'t repo-relative POSIX paths, so izzy-ds doesn\'t read them: '
+        + '"src/i18n/\\u0001en.json", "src/i18n/\\u0001fr.json"',
+    }]);
+  });
+
+  it('gives no unit when no catalog is configured', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    expect(await copyUnits(ctxOf(root, { catalogs: [] }))).toEqual([]);
+  });
+});
+
+describe('runSource', () => {
+  it('includes the copy units', async () => {
+    const root = await repo({ [EN]: json({ nav: { home: '🏠 Home' } }), [FR]: json({ nav: { home: 'Accueil' } }) });
+    const units = await runSource(ctxOf(root));
+    expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => f.rule)).toEqual(['web/copy-emoji']);
+    expect(unitOf(units, `web:source:copy:${FR}`).outcome).toBe('pass');
+  }, 60_000);
+});

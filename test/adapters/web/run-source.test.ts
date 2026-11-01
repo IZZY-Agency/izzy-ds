@@ -173,11 +173,13 @@ describe('runSource under scope.files', () => {
     expect(main.findings.map((f) => [f.rule, f.line, f.snippet])).toEqual([['web/registry-only', 6, 'padding: 13px']]);
   }, 60_000);
 
-  it('runs the pseudo-locale check only when a catalog or a pseudo file is in scope', async () => {
-    for (const file of ['src/i18n/en.json', 'src/i18n/en-XA.json']) {
-      const units = await runSource(await ctxOf(fixture, { all: false, files: [file], components: [] }));
-      expect(pairs(units)).toEqual([['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail']]);
-    }
+  it('runs the pseudo-locale check only when a catalog or a pseudo file is in scope, and the copy check only on a catalog in scope', async () => {
+    const run = async (file: string) => pairs(await runSource(await ctxOf(fixture, { all: false, files: [file], components: [] })));
+    expect(await run('src/i18n/en.json')).toEqual([
+      ['web:source:copy:src/i18n/en.json', 'pass'],
+      ['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail'],
+    ]);
+    expect(await run('src/i18n/en-XA.json')).toEqual([['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail']]);
   }, 60_000);
 });
 
