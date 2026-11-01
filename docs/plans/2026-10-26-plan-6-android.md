@@ -144,6 +144,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 - `android/compose-rules.<Id>`, `android/lint.<Id>`, `android/inline-suppression`
 - `android/screenshot-changed`, `android/screenshot-missing-golden`
 - `android/a11y.<Check>`
+- `android/copy-emoji`, `android/copy-exclamation` (Task 8, added by the unslop plan)
 
 ### Example content and assets
 - Copy comes only from izzy.agency commit `b078e5c0d93ff3f1ab3dd4ccf4278a8d1e6ed1c7`:
@@ -254,7 +255,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - `izzy-ds check --platform <p…> --tier <t> --json`. `--json` is a boolean that prints the report to stdout, so a file is written by redirection.
   - Reason-less `Finding.suppression` fails.
   - Coverage counts any unit of a (component, state).
-  - `izzy-ds attest`. For specs covering web, iOS and Android, `--commands` must be `harden audit audit.native polish audit audit.native`.
+  - `izzy-ds attest`. For specs covering web, iOS and Android, `--commands` must be `harden audit audit.native unslop polish audit audit.native`.
 - **Plan 3:**
   - Applies `create`, `integrate`, `set-platform-config` and `run` steps. The tools step is its allowlist form `['izzy-ds','tools','fetch','android']`.
   - `ciInstallSteps(pm, packageDir?)` from `src/lifecycle/ci/workflow.ts` (Task 6), which Task 11's generated workflow uses.
@@ -1022,7 +1023,7 @@ git commit -m "feat(android): pin detekt engines and add 'izzy-ds tools fetch an
 - Test: `test/adapters/android/source.test.ts`, fixtures `test/fixtures/android/source-repo/`
 
 **Interfaces:**
-- Consumes: Tasks 1, 4 (`loadMaterialRoles`), 5, 6 and 7; Plan 0 `AdapterContext`, `CheckUnitResult`, `Registry`, `yamlScalar`, `NativeIntegrityError`.
+- Consumes: Tasks 1, 4 (`loadMaterialRoles`, `androidQualifier`), 5, 6 and 7; Plan 0 `AdapterContext`, `CheckUnitResult`, `Registry`, `yamlScalar`, `NativeIntegrityError`. The unslop plan's Task 2 (`docs/plans/2026-11-01-unslop.md`): `copyTells`, `COPY_RULE` and `copyTellMessage` from `src/check/copy-tells.ts`.
 - Produces:
 
 ```ts
@@ -1060,6 +1061,11 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
    - Parse `<module dir>/build/reports/lint-results-<variant>.xml` into units `android:source:lint:<file>`.
    - `baselineApplied`, a non-zero exit or a missing report → `error` unit `android:source:lint`.
 8. Any `outsideRoot` path → `error` unit `android:source:paths`.
+9. Copy tells. `android/copy-emoji` and `android/copy-exclamation` read the in-scope files that match `platforms.android.translations` (`…/src/main/res/values*/strings*.xml`). They run at every tier, because they read files and run no tool.
+   - Read: `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`.
+   - Skipped: strings with `translatable="false"`, and any `values-en-rXA` or `values-ar-rXB` folder. Those pseudo-locales come from the build (debug `isPseudoLocalesEnabled`), never from the team's copy.
+   - Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the string, and the message is ``copyTellMessage(tell, `"<name>" (<locale>)`)``. `<locale>` is the config locale whose `androidQualifier` names the folder; plain `values` is `sourceLocale`.
+   - One unit per file, `android:source:copy:<file>`: `fail` with its findings, otherwise `pass`.
 
 **`renderDetektYaml(engine)`:**
 - `IzzyDs.DsTokenUse.registrySymbols`: `kotlinSymbolKey(names.android)` of every registry token whose type isn't `fontFamily` (a `fontFamily` token has no Kotlin symbol, Global Constraints). Plan 0's names carry no backticks, and `DsTokenUse` strips them from user code, so `` DsColor.`is` `` in code matches `DsColor.is` here.
@@ -1089,6 +1095,7 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
 - `LintBaseline → error`.
 - `generated and .izzy-ds files never reach --input`.
 - `a reason-less suppression appears as a finding with suppression.reason undefined`.
+- `copy tells in string resources` (test inputs, `sourceLocale` `en`): a `<string>` in `values/strings.xml` ending in `!` gives `android/copy-exclamation` with `(en)`, and an emoji in a `<plurals>` item of `values-fr/strings.xml` gives `android/copy-emoji` with `(fr)`. A `translatable="false"` string and a `values-en-rXA/strings.xml` give nothing. The units are `android:source:copy:<file>`, and they run at `edit` too.
 - `renderDetektYaml` parses with `yaml`, and `registrySymbols` contains `'DsColor.textDefault'`.
 - `the allowlist holds registry names without backticks`: with registry tokens `color.is` (`names.android` `DsColor.is`, `// test input`) and `font.family.display` (type `fontFamily`, `names.android` `DsFont.familyDisplay`, `// test input`), `registrySymbols` contains `'DsColor.is'`, contains no string with a backtick, and doesn't contain `'DsFont.familyDisplay'`.
 
@@ -2421,7 +2428,7 @@ Expected: exit `0` for both, with no Android baseline entries except Step 5's on
 
 - [ ] **Step 5: Run the reviews and record the attestations**
 
-For each spec this plan edits (`Button`, `TextField`, `Card`, `Navigation`, `EmptyState`), run impeccable `harden`, `audit`, `audit.native`, `polish`, `audit`, `audit.native`, and fix every P0 and P1. If a fix changed a component's token usage, re-derive its `tokens.android` as in Task 21 first. Then run `(cd examples/izzy && node ../../dist/cli/index.js attest <Name> --impeccable 4.7.0 --commands harden audit audit.native polish audit audit.native --p0 0 --p1 0)`. This is Plan 2's `validateCommands` sequence for specs covering web, iOS and Android.
+For each spec this plan edits (`Button`, `TextField`, `Card`, `Navigation`, `EmptyState`), run impeccable `harden`, `audit`, `audit.native`, the unslop review (`skills/izzy-ds/unslop.md`), `polish`, `audit`, `audit.native`, and fix every P0 and P1. If a fix changed a component's token usage, re-derive its `tokens.android` as in Task 21 first. Then run `(cd examples/izzy && node ../../dist/cli/index.js attest <Name> --impeccable 4.7.0 --commands harden audit audit.native unslop polish audit audit.native --p0 0 --p1 0)`. This is Plan 2's `validateCommands` sequence for specs covering web, iOS and Android.
 Expected: each `attest` exits 0.
 
 If impeccable's `overused-font` fires for Space Grotesk, record exactly one acceptance:

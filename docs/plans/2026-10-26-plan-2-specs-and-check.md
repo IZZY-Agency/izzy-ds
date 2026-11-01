@@ -1241,7 +1241,7 @@ git commit -m "feat(cli): izzy-ds check with JSON output, git scopes and baselin
 export function tokenValueDigests(set: ResolvedSet, names: string[]): Record<string, string>;
 // src/check/attest.ts
 export const REVIEWS_DIR = '.izzy-ds/reviews';
-export type ReviewCommand = 'harden' | 'audit' | 'audit.native' | 'polish';
+export type ReviewCommand = 'harden' | 'audit' | 'audit.native' | 'unslop' | 'polish';
 export interface AttestationContext { digest: string; files: Record<string, string>; tokens: Record<string, string>; children: Record<string, string> }
 export interface Attestation {
   version: 1; spec: string; date: string; impeccable: string;   // date YYYY-MM-DD; impeccable x.y.z
@@ -1273,7 +1273,7 @@ Context (§7.6), over the spec's platforms that are built here:
 - **`children`:** for each direct `builtFrom` name, the digest of the file at `reviewPath(name)`, or `missing` (including a dangling name with no spec). Only direct children are read, so cycles can't loop.
 - **`digest`:** `sha256(canonicalJson({ files, tokens, children }))`.
 - **`auditsFor`:** `['audit']` when web is among the platforms, plus `['audit.native']` when ios or android is.
-- **`validateCommands`:** accepts exactly `harden`, then every audit from `auditsFor` (in that order), then `polish`, then every audit again.
+- **`validateCommands`:** accepts exactly `harden`, then every audit from `auditsFor` (in that order), then `unslop`, then `polish`, then every audit again.
 - **`changedInputs`:** the sorted labels `file:<path>`, `token:<name>` and `child:<Name>` whose digest differs or that appear on only one side.
 - **`parseAttestation`:** zod strict validation, with the same field rule as Task 1. Every key of `context.files` passes `isRepoPath`.
 - **`attestCommand`:**
@@ -1289,8 +1289,8 @@ Context (§7.6), over the spec's platforms that are built here:
 
 `attest.test.ts`:
 - `auditsFor(['web'])` → `['audit']`; `(['ios','android'])` → `['audit.native']`; `(['web','ios'])` → `['audit','audit.native']`.
-- `validateCommands` accepts `harden audit polish audit` for web.
-- It rejects, with field `commands`: `harden polish audit`, `harden audit polish` (no final audit), and `audit.native` in a web-only repo.
+- `validateCommands` accepts `harden audit unslop polish audit` for web.
+- It rejects, with field `commands`: `harden unslop polish audit`, `harden audit unslop polish` (no final audit), `harden audit polish audit` (unslop missing), `harden unslop audit polish audit` (unslop before the audits), and `audit.native` in a web-only repo.
 - `computeContext.files keys` are exactly: the Button spec, `specs/foundations/color.md`, `PRODUCT.md`, `DESIGN.md`, `src/components/Button.tsx`, `src/components/Icon.tsx` and `src/components/Button.stories.tsx`. Setup: `translations: ['src/locales/*.json']`, `generated: ['src/generated/**']`, and the web stub's closure for `Button.tsx` is `['src/components/Icon.tsx', 'src/locales/en.json', 'src/generated/tokens.ts']`. Neither `src/locales/en.json` nor `src/generated/tokens.ts` is a key.
 - `the digest is identical across two computations`.
 - `the digest changes for each of: the spec, a foundations spec, PRODUCT.md, DESIGN.md, Button.tsx, Icon.tsx, Button.stories.tsx, the dark value of an allowlisted token, Icon's review file`.
@@ -1303,8 +1303,8 @@ Context (§7.6), over the spec's platforms that are built here:
 - `serializeAttestation` ends with one newline, uses two-space indentation, lists keys in the type's order, and `parseAttestation(serializeAttestation(a))` deep-equals `a`.
 
 `test/cli/attest.test.ts`, with `fakeIO`:
-- `attest Button --impeccable 4.7.0 --commands harden audit polish audit --p0 0 --p1 0` writes `.izzy-ds/reviews/button.json`. It deep-equals `{ version: 1, spec: 'Button', date: io.today(), impeccable: '4.7.0', commands: [...], findings: { p0: 0, p1: 0 }, context }` and returns 0.
-- `--p1 1 → 1, and nothing is written`. `Commands harden polish audit → 2`. `Unknown spec → 2`. `No resolver → 2`. `--impeccable latest → 2`. `A registry file that isn't valid JSON → 2, and err contains the RegistryError message`.
+- `attest Button --impeccable 4.7.0 --commands harden audit unslop polish audit --p0 0 --p1 0` writes `.izzy-ds/reviews/button.json`. It deep-equals `{ version: 1, spec: 'Button', date: io.today(), impeccable: '4.7.0', commands: [...], findings: { p0: 0, p1: 0 }, context }` and returns 0.
+- `--p1 1 → 1, and nothing is written`. `Commands harden unslop polish audit → 2`. `Unknown spec → 2`. `No resolver → 2`. `--impeccable latest → 2`. `A registry file that isn't valid JSON → 2, and err contains the RegistryError message`.
 
 - [ ] **Step 2: Run them to verify they fail**
 

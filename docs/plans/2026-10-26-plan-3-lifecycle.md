@@ -741,7 +741,7 @@ Before calling a component or screen done:
 
 1. `npx izzy-ds check` passes.
 2. Its spec exists and lists the tokens the code uses.
-3. impeccable `harden` has run, then `audit` (web) or `audit.native` (iOS, Android) with no P0 or P1 findings, then `polish`, then one more audit. Record it with `npx izzy-ds attest`, as the izzy-ds skill describes.
+3. impeccable `harden` has run, then `audit` (web) or `audit.native` (iOS, Android) with no P0 or P1 findings, then the unslop review (`unslop.md` in the izzy-ds skill), then `polish`, then one more audit. Record it with `npx izzy-ds attest`, as the izzy-ds skill describes.
 4. Screenshots exist for light and dark, left-to-right and right-to-left, and default and largest text size.
 
 The `izzy-ds` skill has the playbooks for setup, adoption, new components, token changes and migration waves.
@@ -1918,6 +1918,7 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 **Files:**
 - Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
 - Modify: `skills/izzy-ds/SKILL.md` (replaces Task 5's placeholder)
+- Exists already: `skills/izzy-ds/unslop.md`, from Task 5 of the unslop plan (`docs/plans/2026-11-01-unslop.md`). This task links it and doesn't change it.
 - Test: `test/repo/skill.test.ts`
 
 **Interfaces:**
@@ -1942,7 +1943,7 @@ license: MIT
      - Never edit generated files, or `.izzy-ds/{baseline,journal,manifest}.json`.
      - Use exact versions. Run izzy-ds the way the CLI's last printed line names it: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` once installed, `npx izzy-ds@<version> <cmd>` before. The playbooks write `npx izzy-ds <cmd>` for short, which runs the installed copy only when `packageDir` is `.`.
      - Never invent content.
-  3. Which playbook to use.
+  3. Which playbook to use. `new-component.md` holds the definition of done, and its review step links `unslop.md`.
   4. A command table: `init`, `adopt`, `apply`, `sync`, `update`, `migrate`, `doctor`, `remove`, `trust`, `build`, `check` and `attest`.
 - **Playbooks.** Each step names its exact command.
   - `init.md` (spec §9.1):
@@ -1967,8 +1968,8 @@ license: MIT
     1. Copy the spec from `.izzy-ds/templates/specs/component.md`.
     2. Implement it per platform.
     3. `npx izzy-ds check`.
-    4. impeccable `harden`, then `audit` or `audit.native`, then `polish`, then a final audit.
-    5. `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit polish audit --p0 <n> --p1 <n>`, with `audit.native` for iOS and Android (Plan 2 Task 13). Draft specs need no attestation.
+    4. impeccable `harden`, then `audit` or `audit.native`, then the unslop review (a link to `../unslop.md`), then `polish`, then a final audit.
+    5. `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit unslop polish audit --p0 <n> --p1 <n>`, with `audit.native` for iOS and Android (Plan 2 Task 13). Draft specs need no attestation.
   - `token-change.md` (spec §9.4):
     - In the home: edit `tokens/` with the reason, then `npx izzy-ds build`, `npx izzy-ds check`, a PR, and the tag `izzy-ds-home@<semver>`.
     - In a consumer: `npx izzy-ds sync --ref izzy-ds-home@<semver>`, apply, `npx izzy-ds check`, and a PR.
