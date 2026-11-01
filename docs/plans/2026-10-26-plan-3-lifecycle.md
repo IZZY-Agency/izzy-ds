@@ -1913,7 +1913,7 @@ git add src/lifecycle/trust src/check/core-checks.ts src/cli test/lifecycle/trus
 git commit -m "feat(lifecycle): per-machine trust store covering config, package and native executables"
 ```
 
-### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, and after Plans 1–2 merge)
+### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, after Plans 1–2 merge, and after the unslop plan's Task 5)
 
 **Files:**
 - Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
@@ -1931,7 +1931,7 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 ---
 name: izzy-ds
 description: Set up and run izzy-ds, the kit that makes a team's own design system enforceable for AI agents on web, SwiftUI and Jetpack Compose. Use when installing izzy-ds in a new or existing project, adding or changing a component or token, syncing a design-system home repository, migrating raw values to tokens, or when an izzy-ds command, plan or hook message appears.
-license: MIT AND CC-BY-4.0 (unslop.md is CC BY 4.0; see CREDITS.md)
+license: MIT AND CC-BY-4.0
 ---
 ```
 
@@ -1945,6 +1945,7 @@ license: MIT AND CC-BY-4.0 (unslop.md is CC BY 4.0; see CREDITS.md)
      - Never invent content.
   3. Which playbook to use. `new-component.md` holds the definition of done, and its review step links `unslop.md`.
   4. A command table: `init`, `adopt`, `apply`, `sync`, `update`, `migrate`, `doctor`, `remove`, `trust`, `build`, `check` and `attest`.
+  5. A closing credits line: `unslop.md` adapts [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)) and is licensed CC BY 4.0; the rest of the skill is MIT. The line is here because `CREDITS.md` isn't copied into projects.
 - **Playbooks.** Each step names its exact command.
   - `init.md` (spec §9.1):
     1. `npx izzy-ds@<version> init`, show the diff, get approval, then `npx izzy-ds@<version> apply`.
@@ -1980,6 +1981,7 @@ license: MIT AND CC-BY-4.0 (unslop.md is CC BY 4.0; see CREDITS.md)
 
 `skill.test.ts`:
 - The frontmatter parses and meets the limits above, and `SKILL.md` has fewer than 500 lines.
+- The frontmatter's `license` is exactly `MIT AND CC-BY-4.0`, and the last non-empty line of `SKILL.md` contains `https://github.com/heydamir/unslop` and `CC BY 4.0`.
 - Every `npx izzy-ds <cmd>` in the skill folder names a command that `buildProgram()` registers, and every `--flag` after it on the same line is one of that command's options.
 - No file contains `@latest`.
 - `reference/proposal.md` names, in backticks, every key in Task 11's `PROPOSAL_KEYS`, `CLUSTER_KEYS` and `MEMBER_KEYS`.

@@ -220,6 +220,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
 
 **Task order.** Every task needs only tasks numbered before it; no task was renumbered.
 - **Task 18's `build` needs Task 11** (adapter registration) merged. `build` reaches the Android output only through the adapter registered in Plan 0's `adapters` array.
+- **Task 8** needs the unslop plan's Task 2 (`src/check/copy-tells.ts`, `docs/plans/2026-11-01-unslop.md`) on main, for its copy units.
 - **Task 11** needs Plan 3 Task 6 (`ciInstallSteps(pm, packageDir?)`, `ACTION_PINS`, `workflowHygieneProblems`) on main, because the generated workflow is built from them.
 - **Task 15** (Stream B) needs **Task 17** (Stream C) merged, because `npm run native:android` step 4 reads `native/android/kit/kit-files.json`, and **Plan 3 Task 20** on main, because step 5 and the verification run `scripts/write-native-manifest.mjs`.
 - **Tasks 19–22:** Task 19 answers the JVM questions that need no gallery. Task 21 creates the components, previews and gallery, and adds the `bridge` capability test that needs them. Task 22 adds the preview tester and is the first task that runs the rendered stage.
@@ -269,6 +270,7 @@ The example in `examples/izzy/android/` consumes the kit the way users do, from 
   - Its run allowlist refuses an adapter step that installs `izzy-ds`, so no Android step does.
 - **Plan 4:** the IZZY tokens, which use the standard semantic names Task 1's `'auto'` mapping reads; `size.target.android` (48px); `examples/izzy/fonts/` with `fonts.lock.json`; and the example specs, including `specs/patterns/empty-state.md`.
 - **Plan 5:** merges its example before this plan's (merge order above).
+- **The unslop plan** (`docs/plans/2026-11-01-unslop.md`): Task 2's `copyTells`, `COPY_RULE` and `copyTellMessage` (`src/check/copy-tells.ts`), for Task 8's copy units.
 
 ---
 
@@ -1061,11 +1063,19 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
    - Parse `<module dir>/build/reports/lint-results-<variant>.xml` into units `android:source:lint:<file>`.
    - `baselineApplied`, a non-zero exit or a missing report → `error` unit `android:source:lint`.
 8. Any `outsideRoot` path → `error` unit `android:source:paths`.
-9. Copy tells. `android/copy-emoji` and `android/copy-exclamation` read the in-scope files that match `platforms.android.translations` (`…/src/main/res/values*/strings*.xml`). They run at every tier, because they read files and run no tool.
-   - Read: `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`.
-   - Skipped: strings with `translatable="false"`, and any `values-en-rXA` or `values-ar-rXB` folder. Those pseudo-locales come from the build (debug `isPseudoLocalesEnabled`), never from the team's copy.
-   - Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the string, and the message is ``copyTellMessage(tells, `"<name>" (<locale>)`)``, one finding per string and kind. `<locale>` is the config locale whose `androidQualifier` names the folder; plain `values` is `sourceLocale`.
-   - One unit per file, `android:source:copy:<file>`: `fail` with its findings, otherwise `pass`.
+9. Copy tells. `android/copy-emoji` and `android/copy-exclamation` run at every tier, because they read files and run no tool. One unit per file, `android:source:copy:<file>`: `fail` with its findings, otherwise `pass`.
+   - **Which files.** A full run reads every committed file that matches `platforms.android.translations` (`…/src/main/res/values*/strings*.xml`), whatever the `source` globs are. A scoped run reads the files in `scope.files` that match `translations`.
+   - **Locale.** The folder's language and region qualifiers decide it (`values-fr`, `values-fr-rCA`, `values-b+zh+Hant+TW`). Other qualifiers, such as `night` or `sw600dp`, are ignored.
+     - The locale is the configured one (`sourceLocale` or one of `locales`) whose `androidQualifier` matches.
+     - With no language qualifier (`values`, `values-night`), it is `sourceLocale`.
+     - A language qualifier that no configured locale matches is used as written, for example `(de)`, and the file is still checked.
+   - **Skipped.** Strings with `translatable="false"`, and any folder whose language and region qualifiers are `en-rXA` or `ar-rXB`. Those pseudo-locales come from the build (debug `isPseudoLocalesEnabled`), never from the team's copy.
+   - **Read.** `<string>`, and the `<item>`s of `<plurals>` and `<string-array>`.
+     - A string's text is its whole text content, including the text inside nested elements such as `<xliff:g>` or `<b>`.
+     - Android's escapes (`\'`, `\"`, `\n`, `\t`, `\uXXXX`, `\@`, `\?`) are decoded before `copyTells`.
+     - `line` is the element's start line.
+   - **Malformed XML** gives one `error` unit for the file.
+   - **Findings.** Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the decoded string, and the message is ``copyTellMessage(tells, `"<name>" (<locale>)`)``, one finding per string and kind.
 
 **`renderDetektYaml(engine)`:**
 - `IzzyDs.DsTokenUse.registrySymbols`: `kotlinSymbolKey(names.android)` of every registry token whose type isn't `fontFamily` (a `fontFamily` token has no Kotlin symbol, Global Constraints). Plan 0's names carry no backticks, and `DsTokenUse` strips them from user code, so `` DsColor.`is` `` in code matches `DsColor.is` here.
@@ -1095,7 +1105,16 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
 - `LintBaseline → error`.
 - `generated and .izzy-ds files never reach --input`.
 - `a reason-less suppression appears as a finding with suppression.reason undefined`.
-- `copy tells in string resources` (test inputs, `sourceLocale` `en`): a `<string>` in `values/strings.xml` ending in `!` gives `android/copy-exclamation` with `(en)`, and an emoji in a `<plurals>` item of `values-fr/strings.xml` gives `android/copy-emoji` with `(fr)`. A `translatable="false"` string and a `values-en-rXA/strings.xml` give nothing. The units are `android:source:copy:<file>`, and they run at `edit` too.
+- `copy tells in string resources` (test inputs, `sourceLocale` `en`, `locales` `['fr']`):
+  - a `<string>` in `values/strings.xml` ending in `!` gives `android/copy-exclamation` with `(en)`, on the element's start line;
+  - an emoji in a `<plurals>` item of `values-fr/strings.xml`, and one in a `<string-array>` item, each give `android/copy-emoji` with `(fr)`;
+  - a string in `values/strings_services.xml` is read;
+  - `Hi <b>there</b>!` gives one finding with snippet `Hi there!`, and `It\'s done!` one with snippet `It's done!`;
+  - `values-fr-night/strings.xml` reports `(fr)`, and `values-de/strings.xml`, where `de` isn't configured, reports `(de)`;
+  - a `translatable="false"` string, `values-en-rXA/strings.xml` and `values-ar-rXB/strings.xml` give nothing;
+  - a malformed `values/strings.xml` gives one `error` unit for that file;
+  - a full run reads a `translations` file that no `source` glob matches, and with `scope.files` naming one of two files, only that file's unit runs;
+  - the units are `android:source:copy:<file>`, and they run at `edit` too.
 - `renderDetektYaml` parses with `yaml`, and `registrySymbols` contains `'DsColor.textDefault'`.
 - `the allowlist holds registry names without backticks`: with registry tokens `color.is` (`names.android` `DsColor.is`, `// test input`) and `font.family.display` (type `fontFamily`, `names.android` `DsFont.familyDisplay`, `// test input`), `registrySymbols` contains `'DsColor.is'`, contains no string with a backtick, and doesn't contain `'DsFont.familyDisplay'`.
 
