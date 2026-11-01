@@ -5,19 +5,18 @@
 // `node <pkgRoot>/dist/cli/index.js`. But an install step runs the project's own install scripts and package-manager
 // config (.npmrc, .pnpmfile.cjs, .yarnrc.yml), as `npm install` would: those are trusted like the project's build
 // (Task 3 review I-2). Content committed under node_modules is not, so assertNoCommittedNodeModules refuses every run
-// step while git tracks anything under a node_modules folder.
-import { execFile } from 'node:child_process';
+// step while git tracks anything under a node_modules folder (the shared listing, check/git.ts).
 import { constants } from 'node:fs';
-import { access, lstat, realpath, stat } from 'node:fs/promises';
+import { access, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import spawn from 'cross-spawn';
+import { GitError, committedPath, inNodeModulesFolder, trackedNodeModulesSync, untrackCommand, type TrackedEntry } from '../../check/git.js';
 import type { Compat } from '../../core/compat.js';
 import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
-import { fold } from './paths.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
 export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
@@ -208,64 +207,91 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
   return out;
 }
 
-const GIT_ARGS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always', '-c', 'core.fsmonitor=false'];
-// git with argument arrays (never a shell), resolved on PATH outside the repo; its stdout, or its error.
-async function runGit(root: string, cwd: string, args: readonly string[]): Promise<{ out: string } | { error: string }> {
-  const dirs = await outsidePath(process.env[pathKey(process.env)], root);
-  const git = await findProgram('git', dirs, process.env);
-  if (git === null) return { error: 'git was not found on PATH (outside the repo)' };
-  const env = { ...childEnv(process.env, dirs), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
-  return new Promise((resolve) => {
-    execFile(git, [...GIT_ARGS, ...args], { cwd, env, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) resolve({ error: stderr.split(/\r?\n/).find((l) => l.trim() !== '')?.trim() ?? err.message });
-      else resolve({ out: stdout });
-    });
-  });
+// Runs `fn`, which spawns synchronously, with this process's PATH narrowed to `dirs` (and, on Windows,
+// NoDefaultCurrentDirectoryInExePath set, as childEnv sets it for the run steps' own children). The shared git runner
+// (check/git.ts) looks `git` up on this process's PATH, and the run-step check must never run a git the repo planted
+// there (round 4: Plan 3's own listing ran git found outside the repo, and still does). `fn` is synchronous, so no other
+// code runs on this thread while PATH is narrowed, and the old values are back before anything else runs.
+function withPath<T>(dirs: readonly string[], fn: () => T): T {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(childEnv({ [pathKey(process.env)]: '' }, dirs))) {
+    saved.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
-// True when `root` or a folder above it holds a `.git` entry: only then can a git failure hide committed files.
-async function underGit(root: string): Promise<boolean> {
-  for (let dir = await realpath(root); ; dir = path.dirname(dir)) {
-    if ((await lstat(path.join(dir, '.git')).catch(() => null)) !== null) return true;
-    if (path.dirname(dir) === dir) return false;
+const RUN_TRUST =
+  "every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it)";
+
+// What the listing found: its first `entry` in the outermost work tree at `top`, how many folders are committed
+// (committedPath), and the entry's way out (untrackCommand).
+interface Committed {
+  top: string;
+  entry: TrackedEntry;
+  count: number;
+  untrack: string;
+}
+
+// The refusal for `found`, naming the folder to run its way out in when that isn't the izzy-ds root's real path `here`.
+function committedRefusal({ top, entry, count, untrack }: Committed, here: string, cmd: string): PlanError {
+  const where = here === top ? '' : ` (in ${top})`;
+  if (entry.unlisted) {
+    return new PlanError(
+      'run',
+      `${entry.path} is a submodule or embedded repository git can't list (its folder holds no repository of its own), so izzy-ds can't tell ` +
+        `what it commits under node_modules, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, check ${entry.path} out, ` +
+        `or remove it from git first${where}: ${untrack}`,
+    );
   }
+  const others = count - 1;
+  const more = others === 0 ? '' : `, as ${others} other folder${others === 1 ? ' is' : 's are'}`;
+  return new PlanError(
+    'run',
+    `${entry.path} is committed under node_modules${more}, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; ` +
+      `run the step yourself, or remove ${committedPath(entry)} from git first${where}: ${untrack}`,
+  );
 }
 
 /**
- * Throws PlanError('run') while git tracks any path with a node_modules segment anywhere in the repo (Task 3, round 2,
+ * Throws PlanError('run') while git tracks any path in a node_modules folder anywhere in the repository (Task 3, round 2,
  * I-2 and M-4, the tool-trust ruling; round 3: every run step, `izzy-ds build` included). Every run step executes code
  * reached through the project's node_modules: npm and npx put its `.bin` on PATH, and Node's `require` walks ancestor
- * folders, above packageDir and the izzy-ds root too. The message names the tracked path and the way out:
- * `git rm -r --cached <folder>`, or running the step by hand.
- * Round 3, row 3: the work tree is found with `git rev-parse --show-toplevel` (an izzy-ds root below the toplevel is
- * covered), every tracked path is listed from the top with `git ls-files -z --recurse-submodules` (a submodule's committed
- * node_modules is covered), and the segments are matched in JS with `fold` (`node_moduleſ`, case variants, ignorables).
- * One rev-parse and one ls-files per call; applyPlan makes it once. Outside a git work tree nothing is tracked; a git
- * that can't answer under a `.git` (at the root or above) is refused.
+ * folders, above packageDir and the izzy-ds root too.
+ *
+ * Round 4, rows 2 and 4: what is tracked comes from the one shared listing, check/git.ts trackedNodeModulesSync (the
+ * outermost work tree, so a root that is a submodule counts its superproject; submodules, gitlinks git doesn't recurse
+ * into and embedded repositories, each listed through its own repository; segments matched folded, so `node_moduleſ`
+ * counts; a gitlink it can't list is refused). The message names the first tracked path, how many other folders are
+ * committed, and the way out, check/git.ts untrackCommand, with the folder to run it in when that isn't the izzy-ds
+ * root. git is looked up only outside the repo and outside every node_modules folder (withPath). Outside a git work
+ * tree nothing is tracked; git failing in one (a broken index, dubious ownership) is refused, naming why.
  */
 export async function assertNoCommittedNodeModules(root: string, argv: readonly string[]): Promise<void> {
   const cmd = argv.join(' ');
-  const cantCheck = (why: string) => new PlanError('run', `izzy-ds can't check for files committed under node_modules (${why}); it won't run ${cmd}`);
-  const top = await runGit(root, root, ['rev-parse', '--show-toplevel']);
-  if ('error' in top) {
-    if (await underGit(root)) throw cantCheck(top.error);
-    return; // not a git work tree: nothing under node_modules is committed
+  // npm and npx put <folder>/node_modules/.bin on PATH for every folder from the one they run in up, the work tree's
+  // top included, which outsidePath (only the root and below) keeps
+  const dirs = (await outsidePath(process.env[pathKey(process.env)], root)).filter((dir) => !inNodeModulesFolder(dir.split(path.sep).join('/')));
+  let found: Committed | null;
+  try {
+    found = withPath(dirs, () => {
+      const listed = trackedNodeModulesSync(root);
+      const entry = listed?.entries[0];
+      if (listed === null || entry === undefined) return null;
+      return { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size, untrack: untrackCommand(listed.top, entry) };
+    });
+  } catch (err) {
+    if (err instanceof GitError) throw new PlanError('run', `izzy-ds can't check for files committed under node_modules (${err.message}); it won't run ${cmd}`);
+    throw err;
   }
-  const toplevel = top.out.trim();
-  const listed = await runGit(root, toplevel, ['ls-files', '-z', '--recurse-submodules', '--', ':(top)']);
-  if ('error' in listed) throw cantCheck(listed.error);
-  for (const tracked of listed.out.split('\0')) {
-    if (tracked === '') continue;
-    const segments = tracked.split('/');
-    const at = segments.findIndex((seg) => fold(seg) === 'node_modules');
-    if (at === -1) continue;
-    const folder = segments.slice(0, at + 1).join('/');
-    throw new PlanError(
-      'run',
-      `${tracked} is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, ` +
-        `Node's require walks up to it), so izzy-ds won't run ${cmd}; remove ${folder} from git (git rm -r --cached ${folder}), or run the step yourself`,
-    );
-  }
+  if (found !== null) throw committedRefusal(found, await realpath(root), cmd);
 }
 
 const STDERR_KEPT = 64 * 1024; // the tail of a command's stderr kept for the error message

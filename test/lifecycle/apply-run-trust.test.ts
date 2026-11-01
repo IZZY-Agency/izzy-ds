@@ -45,10 +45,10 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     const run = fakeRunner();
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: run.runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
-    // round 2, M-4: the message names the tracked path
+    // round 2, M-4: the message names the tracked path; round 4, row 4: and the way out, check/git.ts untrackCommand
     expect(err).toMatchObject({
       code: 'run',
-      message: `node_modules/impeccable/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run ${IMPECCABLE_COMMAND.join(' ')}; remove node_modules from git (git rm -r --cached node_modules), or run the step yourself`,
+      message: `node_modules/impeccable/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run ${IMPECCABLE_COMMAND.join(' ')}; run the step yourself, or remove node_modules/impeccable from git first: git rm -r --cached ':(top)node_modules/impeccable'`,
     });
     expect(run.calls).toEqual([]);
     expect(existsSync(path.join(f.root, 'planted-ran'))).toBe(false);
@@ -63,7 +63,7 @@ describe('run steps never resolve a package committed under node_modules (I-2)',
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
       code: 'run',
       message:
-        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0; remove web/node_modules from git (git rm -r --cached web/node_modules), or run the step yourself",
+        "web/node_modules/stylelint/bin.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install --save-dev --save-exact stylelint@17.16.0; run the step yourself, or remove web/node_modules/stylelint from git first: git rm -r --cached ':(top)web/node_modules/stylelint'",
     });
   });
 

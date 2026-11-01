@@ -83,7 +83,7 @@ describe('I-2, M-4: no run step while git tracks anything under a node_modules f
     expect(err).toBeInstanceOf(PlanError);
     expect(err).toMatchObject({
       code: 'run',
-      message: "node_modules/.bin/husky is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run npm --prefix web install; remove node_modules from git (git rm -r --cached node_modules), or run the step yourself",
+      message: "node_modules/.bin/husky is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm --prefix web install; run the step yourself, or remove node_modules/.bin from git first: git rm -r --cached ':(top)node_modules/.bin'",
     });
     expect(r.calls).toEqual([]);
     expect(existsSync(path.join(f.root, 'husky-ran'))).toBe(false);
@@ -96,7 +96,7 @@ describe('I-2, M-4: no run step while git tracks anything under a node_modules f
     const plan = await planned(f, draft('init', [run], { packageManager: 'npm' }));
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({
       code: 'run',
-      message: "packages/x/node_modules/y/index.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it), so izzy-ds won't run npm install; remove packages/x/node_modules from git (git rm -r --cached packages/x/node_modules), or run the step yourself",
+      message: "packages/x/node_modules/y/index.js is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); izzy-ds won't run npm install; run the step yourself, or remove packages/x/node_modules/y from git first: git rm -r --cached ':(top)packages/x/node_modules/y'",
     });
   });
 });

@@ -880,7 +880,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const ctx = await context(root, plan, journal, opts);
   for (const step of plan.steps) if (step.kind === 'run') assertRunAllowed(step.command, ctx.compat, plan.packageManager, plan.packageDir, plan.command);
   // a command never resolves a package committed under node_modules (the tool-trust ruling, review I-2)
-  // one git ls-files per apply (round 2, I-2): nothing under any node_modules folder in the repo is committed
+  // one listing per apply (round 2, I-2; round 4, the shared check/git.ts one): nothing in any node_modules folder in the
+  // repository is committed
   const firstRun = plan.steps.find((st) => st.kind === 'run');
   if (firstRun?.kind === 'run') await assertNoCommittedNodeModules(root, firstRun.command);
   if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
