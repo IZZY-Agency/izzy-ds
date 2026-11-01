@@ -9,7 +9,7 @@ Test inputs for `test/adapters/web/run-source.test.ts` and `test/adapters/web/us
 - `dist/registry.json` holds four tokens.
   - `color.surface.page` has the alias `--bg`.
   - `generated.web` lists `dist/css/tokens.css` and `dist/css/themes.json`.
-- `dist/css/tokens.css` stands in for the generated token output. Its raw values are exempt because the registry lists the file as generated, so it gets no source units.
+- `dist/css/tokens.css` stands in for the generated token output. Its raw values are exempt because the config's generators write it (a home whose `outputs` lists web), so it gets no source units. The registry's `generated.web` list is not what exempts it.
 - `dist/css/themes.json` maps the Tailwind theme variable `--color-surface-raised` to `color.surface.raised`.
 - `DESIGN.md` declares colours, a radius and a typography scale. `Inter` is not among its fonts.
 - Labelled violations:

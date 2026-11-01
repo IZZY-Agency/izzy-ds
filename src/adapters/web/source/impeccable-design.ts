@@ -99,9 +99,17 @@ const normalizeWorkspacePattern = (pattern: string): string => {
 /** The lookups of one repo, memoised: a run looks up every target, and targets share folders. */
 export function designLookups(root: string): (target: string) => Promise<DesignLookup> {
   const memo = new Map<string, Promise<unknown>>();
+  // Each stored promise is marked handled (PR #14 fixes 5, row 1): one nobody awaits yet, such as `realRoot` when no
+  // lookup needs it, never rejects unobserved, which would end the process (a repo removed mid-run). Every caller still
+  // awaits the same promise and sees its error.
   const once = <T>(k: string, f: () => Promise<T>): Promise<T> => {
-    if (!memo.has(k)) memo.set(k, f());
-    return memo.get(k) as Promise<T>;
+    let hit = memo.get(k) as Promise<T> | undefined;
+    if (hit === undefined) {
+      hit = f();
+      hit.catch(() => {});
+      memo.set(k, hit);
+    }
+    return hit;
   };
   const env = process.env;
   const home = (process.platform === 'win32' ? env.USERPROFILE ?? env.HOME : env.HOME ?? env.USERPROFILE) ?? '';

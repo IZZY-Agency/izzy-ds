@@ -362,21 +362,37 @@ function tailwindMap(tokens: ReadonlyMap<string, ResolvedToken>): Record<string,
   return out;
 }
 
+const TOKENS_CSS = 'tokens.css';
+const TAILWIND_CSS = 'tailwind.css';
+
 /**
  * The paths `generate` writes for `config`: the one place they are named, so a check that exempts the kit's own CSS
  * output (the Tailwind check, PR #14 round 4 row 5) takes them from the config, never from a registry a PR can edit.
  */
 export function webOutputPaths(config: Config): { tokens: string; tailwind: string | null; themes: string } {
   const dir = webDistDir(config);
-  return { tokens: `${dir}/tokens.css`, tailwind: outputOptionsOf(config).tailwind ? `${dir}/tailwind.css` : null, themes: `${dir}/themes.json` };
+  return { tokens: `${dir}/${TOKENS_CSS}`, tailwind: outputOptionsOf(config).tailwind ? `${dir}/${TAILWIND_CSS}` : null, themes: `${dir}/themes.json` };
 }
 
 /**
- * The CSS files the build writes for web at `root` (the tokens generator's rule): this output's stylesheets, and
- * aliases.css when the project names web aliases. None when web isn't one of the config's outputs (a consumer's outputs
- * are empty). Aliases izzy-ds can't read leave aliases.css out: its rules are then judged as source.
+ * The kit's own web CSS at `root`, repo-relative: the one list both the source scan's skip list (files.ts
+ * `generatedOf`) and the Tailwind check's exemption take, never `registry.json`, which a pull request can edit (PR #14
+ * round 4 row 5, fixes 5 row 2).
+ * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
+ *   project names web aliases. None when web isn't one of the config's outputs. Aliases izzy-ds can't read leave
+ *   aliases.css out: it is then checked as source.
+ * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4). The home's config
+ *   isn't there to say which it wrote, so all three are named; `izzy-ds sync` writes only the artifact's.
+ * Skipping a whole file is safe because freshness fails any hand edit at the PR tier: a home rebuilds and compares
+ * bytes, and a consumer verifies the mounted home's digests (Plan 3's home-artifact check), where a file the artifact
+ * doesn't list fails too.
  */
 export async function webGeneratedCss(root: string, config: Config): Promise<string[]> {
+  const aliasesCss = path.posix.join(homeLayout(config).registryRoot, ALIASES_CSS_PATH);
+  if (config.role === 'consumer') {
+    const dir = webDistDir(config);
+    return [`${dir}/${TOKENS_CSS}`, `${dir}/${TAILWIND_CSS}`, aliasesCss];
+  }
   if (!config.outputs.includes('web')) return [];
   const paths = webOutputPaths(config);
   let aliases = false;
@@ -385,7 +401,7 @@ export async function webGeneratedCss(root: string, config: Config): Promise<str
   } catch {
     // the build reports the aliases file; nothing of aliases.css is exempt meanwhile
   }
-  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [ALIASES_CSS_PATH] : [])];
+  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [aliasesCss] : [])];
 }
 
 export const webTokenOutput: PlatformTokenOutput = {
@@ -400,7 +416,7 @@ export const webTokenOutput: PlatformTokenOutput = {
     for (const entry of blockOrder(set)) {
       const hooks = tokenHooks(entry.tokens, config.prefix);
       for (const selector of selectorsFor(entry.input, def)) {
-        const files = await runStyleDictionary(entry.tokens, platformFor(dir, [NAME, VALUE], 'tokens.css', isUiToken, selector), hooks);
+        const files = await runStyleDictionary(entry.tokens, platformFor(dir, [NAME, VALUE], TOKENS_CSS, isUiToken, selector), hooks);
         tokensCss += textOf(files, paths.tokens);
       }
     }
@@ -409,7 +425,7 @@ export const webTokenOutput: PlatformTokenOutput = {
     let tailwind: Record<string, string> = {};
     if (options.tailwind) {
       const tokens = defaultEntry(set).tokens;
-      const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], 'tailwind.css', forTailwind, ['@theme inline']);
+      const platform = platformFor(dir, [TAILWIND_NAME, TAILWIND_VALUE], TAILWIND_CSS, forTailwind, ['@theme inline']);
       const files = await runStyleDictionary(tokens, platform, tailwindHooks(config.prefix));
       out.push({ path: paths.tailwind!, contents: TAILWIND_RESET + textOf(files, paths.tailwind!) + transitionDefaults(tokens, config.prefix) });
       tailwind = tailwindMap(tokens);

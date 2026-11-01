@@ -3,12 +3,11 @@
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { expandRepoGlobs } from '../../../core/glob.js';
-import { homeLayout } from '../../../core/layout.js';
 import { indexRegistry, type RegistryToken } from '../../../core/registry.js';
 import { readTextSafe, resolveInside } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
 import { classifyProject, kindsOf, readWebProject, type FileKinds, type WebProject } from '../project.js';
-import { readTailwindMap } from '../tokens/output.js';
+import { readTailwindMap, webGeneratedCss } from '../tokens/output.js';
 import { collectScope } from './feeds.js';
 import { propagateFeeds, type Aliases } from './preprocessor.js';
 import { parseTemplate, scanOf, styleBlocksOf, type ClassSite, type StyleBlock, type StyleSite } from './templates/index.js';
@@ -21,18 +20,26 @@ export interface SourceFiles extends FileKinds {
   unsupported: string[];
 }
 
-/** The generated files of the web platform: the config's globs, and the registry's list (relative to its root). */
-export function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'registry'>): { globs: string[]; files: Set<string> } {
-  const registryRoot = homeLayout(ctx.config).registryRoot;
-  return {
-    globs: ctx.config.platforms.web?.generated ?? [],
-    files: new Set(ctx.registry.generated.web.map((f) => path.posix.join(registryRoot, f))),
-  };
+/** The web platform's generated files, which the source scan skips. */
+export interface GeneratedFiles {
+  globs: string[]; // the config's `platforms.web.generated`
+  files: Set<string>; // the kit's own web CSS, repo-relative
 }
 
 /**
- * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (config globs and
- * `registry.generated.web`), intersected with `scope.files` when the scope isn't the whole set.
+ * The generated files of the web platform: the config's globs, and the kit's own web CSS from the config's generators
+ * (`webGeneratedCss`, both roles), never `registry.generated.web`: a pull request can edit the committed registry, and
+ * a forged entry there would take any file out of the stylelint scan (PR #14 fixes 5, row 2). A whole kit file is
+ * skipped; freshness fails a hand edit of one at the PR tier (webGeneratedCss).
+ */
+export async function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'>): Promise<GeneratedFiles> {
+  return { globs: ctx.config.platforms.web?.generated ?? [], files: new Set(await webGeneratedCss(ctx.root, ctx.config)) };
+}
+const isGenerated = (generated: GeneratedFiles, file: string) => generated.files.has(file) || generated.globs.some((g) => path.posix.matchesGlob(file, g));
+
+/**
+ * The files of `platforms.web.source` by kind (Task 1's kinds), minus the generated files (generatedOf: config globs and
+ * the kit's own web CSS), intersected with `scope.files` when the scope isn't the whole set.
  */
 export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
   return narrow(await wholeSourceFiles(ctx), ctx.scope);
@@ -40,8 +47,8 @@ export async function sourceFiles(ctx: AdapterContext<WebOptions>): Promise<Sour
 
 /** The whole source set, whatever the context's scope: one walk of the source globs. */
 export async function wholeSourceFiles(ctx: AdapterContext<WebOptions>): Promise<SourceFiles> {
-  const generated = generatedOf(ctx);
-  const keep = (file: string) => !generated.files.has(file) && !generated.globs.some((g) => path.posix.matchesGlob(file, g));
+  const generated = await generatedOf(ctx);
+  const keep = (file: string) => !isGenerated(generated, file);
   const kinds = kindsOf((await expandRepoGlobs(ctx.root, ctx.config.platforms.web?.source ?? [])).filter(keep));
   return { css: kinds.css, markup: kinds.markup, scripts: kinds.scripts, unsupported: kinds.unsupported };
 }
@@ -190,10 +197,8 @@ export async function withResolvedStylesheets(
   };
 }
 
-/** The stylesheets of `resolved` the source set lacks: not generated, a kind the source pass checks. */
-export function resolvedAdditions(ctx: Pick<AdapterContext<WebOptions>, 'config' | 'registry'>, whole: SourceFiles, resolved: readonly string[]): string[] {
-  const generated = generatedOf(ctx);
-  const isGenerated = (f: string) => generated.files.has(f) || generated.globs.some((g) => path.posix.matchesGlob(f, g));
+/** The stylesheets of `resolved` the source set lacks: not generated (generatedOf), a kind the source pass checks. */
+export function resolvedAdditions(generated: GeneratedFiles, whole: SourceFiles, resolved: readonly string[]): string[] {
   const known = new Set(whole.css);
-  return resolved.filter((f) => !known.has(f) && !isGenerated(f) && kindsOf([f]).css.length === 1);
+  return resolved.filter((f) => !known.has(f) && !isGenerated(generated, f) && kindsOf([f]).css.length === 1);
 }

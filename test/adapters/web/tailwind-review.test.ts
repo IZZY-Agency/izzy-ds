@@ -2,11 +2,12 @@
 // test/fixtures/web-tailwind (a test input, see its README.md), changed by test-input files; the copies link the kit's
 // node_modules unless a case builds its own. The Tailwind compile runs in the compile child (row 2), so these tests
 // need the built kit (`npm run build`).
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
+import { homeLayout } from '../../../src/core/layout.js';
 import { packageRoot } from '../../../src/core/package-root.js';
 import { loadRegistry } from '../../../src/core/registry.js';
 import type { CheckScope } from '../../../src/core/seams.js';
@@ -14,6 +15,7 @@ import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
 import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
+import { generatedOf } from '../../../src/adapters/web/source/files.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
 import { guardedSource } from '../../../src/adapters/web/tool-guard.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -22,7 +24,8 @@ const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-
 
 async function ctxOf(root: string, scope: CheckScope = { all: true }): Promise<AdapterContext<WebOptions>> {
   const config = await loadConfig(root);
-  return { root, config, options: webOptionsSchema.parse(config.platforms.web?.options ?? {}), registry: await loadRegistry(root), specs: [], tier: 'pr', scope };
+  const registry = await loadRegistry(path.join(root, homeLayout(config).registryRoot)); // a consumer's is the mounted home's
+  return { root, config, options: webOptionsSchema.parse(config.platforms.web?.options ?? {}), registry, specs: [], tier: 'pr', scope };
 }
 const tailwind = async (root: string) => tailwindUnits(await ctxOf(root));
 const source = async (root: string) => runSource(await ctxOf(root));
@@ -484,5 +487,78 @@ describe('round 4, row 6: routing is kept apart from display text', () => {
     expect(compat?.outcome).toBe('error');
     expect(compat!.detail).toContain('src/lib/com\\tmitted.js');
     expect(compat!.detail).not.toMatch(/\t/);
+  }, 60_000);
+});
+
+// PR #14 fixes 5, row 2: one source for the kit's own web CSS, for both roles (webGeneratedCss), and never
+// registry.json: it decides what the stylelint scan skips (generatedOf) as well as the Tailwind judge's exemption.
+const HOME_CSS = '.izzy-ds/home/dist/css';
+/**
+ * The fixture as a consumer (design §9.4): the home's files mounted under .izzy-ds/home as `izzy-ds sync` writes them,
+ * no outputs, and only the kit's names marking generated files (no `generated` globs). The pin is a test input.
+ */
+function consumerOf(edit: (root: string) => void = () => {}): string {
+  return copyOf((r) => {
+    mkdirSync(path.join(r, '.izzy-ds/home'));
+    for (const f of ['dist', 'tokens', 'specs', 'DESIGN.md', '.impeccable']) renameSync(path.join(r, f), path.join(r, '.izzy-ds/home', f));
+    editJson(r, '.izzy-ds/config.json', (json) => {
+      json.role = 'consumer';
+      json.outputs = [];
+      delete json.outputOptions;
+      json.home = { url: 'https://example.com/home.git', ref: 'main', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` };
+      (json.platforms as { web: { generated: string[] } }).web.generated = [];
+    });
+    write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('"../../dist/css/tailwind.css"', `"../../${HOME_CSS}/tailwind.css"`));
+    edit(r);
+  });
+}
+
+describe("fixes 5, row 2: the kit's own web CSS comes from the config, for both roles", () => {
+  it('lints a stylesheet a forged registry entry names, and reports its raw value', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'dist/registry.json', (json) => {
+        (json.generated as { web: string[] }).web.push('src/app/raw.css');
+      });
+      write(r, 'src/app/raw.css', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+    });
+    const raw = unitOf(await source(root), 'web:source:stylelint:src/app/raw.css');
+    expect(raw?.outcome).toBe('fail');
+    expect(raw!.findings.map((f) => f.line)).toContain(3);
+  }, 60_000);
+
+  it("names the home's output files: tokens.css, tailwind.css when on, aliases.css when the project names aliases", async () => {
+    const root = copyOf(() => {});
+    const generated = await generatedOf(await ctxOf(root));
+    expect([...generated.files].sort()).toEqual(['dist/css/aliases.css', 'dist/css/tailwind.css', 'dist/css/tokens.css']);
+    expect(generated.globs).toEqual(['dist/**']);
+  });
+
+  it('names the same kit files under the mounted home in a consumer', async () => {
+    const root = consumerOf();
+    const generated = await generatedOf(await ctxOf(root));
+    expect([...generated.files].sort()).toEqual([`${HOME_CSS}/aliases.css`, `${HOME_CSS}/tailwind.css`, `${HOME_CSS}/tokens.css`]);
+  });
+
+  it("skips the mounted home's output in a consumer's stylelint scan: no token is reported as redeclared", async () => {
+    const root = consumerOf((r) => {
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        (json.platforms as { web: { source: string[] } }).web.source = ['src/**/*', `${HOME_CSS}/**`];
+      });
+    });
+    const units = await source(root);
+    expect(units.filter((u) => u.unit.includes('.izzy-ds/home'))).toEqual([]);
+    expect(findingsOf(units).filter((f) => f.message.includes('do not redeclare'))).toEqual([]);
+  }, 60_000);
+
+  it("raises no Tailwind finding for the token definitions of the mounted home's tokens.css that a consumer imports", async () => {
+    const root = consumerOf((r) => {
+      const entry = `@import "../../${HOME_CSS}/tailwind.css";`;
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace(entry, `${entry}\n@import "../../${HOME_CSS}/tokens.css";`));
+    });
+    expect(read(root, 'src/app/globals.css')).toContain(`@import "../../${HOME_CSS}/tokens.css";`);
+    const units = await tailwind(root);
+    expect(errorOf(units)).toBeUndefined();
+    expect(units.filter((u) => u.unit.includes('.izzy-ds/home'))).toEqual([]);
+    expect(unitOf(units, 'web:source:tailwind:src/components/Tokens.tsx')).toMatchObject({ outcome: 'pass' });
   }, 60_000);
 });

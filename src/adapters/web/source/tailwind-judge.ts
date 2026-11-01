@@ -12,11 +12,10 @@ import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
 import { cssIdentName, cssValueText } from './css-ident.js';
 import { loadSyntax, markupLocals } from './feeds.js';
-import { narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
+import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { webGeneratedCss } from '../tokens/output.js';
 import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
@@ -263,12 +262,13 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
   const seconds = ctx.options.preprocessor?.timeoutSeconds ?? COMPILE_TIMEOUT_SECONDS;
   const session = tailwindSession(project, seconds);
   try {
+    // round 4 row 5, fixes 5 row 2: the kit's own CSS output from the config's generators, for both roles (never
+    // registry.json), which the scan skips and where only the registry tokens' own custom properties are exempt
+    const generated = await generatedOf(ctx);
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
-    const added = resolvedAdditions(ctx, whole, await session.resolve(choice.entry));
+    const added = resolvedAdditions(generated, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
-    // round 4 row 5: the kit's own CSS output from the config's generators (never registry.json), where only the
-    // registry tokens' own custom properties are exempt
-    const outputs = new Set(await webGeneratedCss(ctx.root, ctx.config));
+    const outputs = generated.files;
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]));
     return {
       ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames }))),

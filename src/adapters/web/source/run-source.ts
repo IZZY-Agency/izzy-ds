@@ -136,7 +136,7 @@ async function stylelintUnits(
   // run. Only the scope's own compiled closure (compileFiles) is linted and reported.
   const factFiles = ctx.scope.all || entries.length === 0 ? undefined : sorted([...whole.css, ...whole.markup]);
   if (lint.length === 0 && (compileFiles ?? []).length === 0 && factFiles === undefined) return { units, feeds: scope.feeds };
-  const generated = generatedOf(ctx);
+  const generated = await generatedOf(ctx);
   let run: ToolRun;
   try {
     run = await runStylelint(p, lint, {

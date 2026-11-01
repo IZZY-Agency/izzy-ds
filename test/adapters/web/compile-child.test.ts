@@ -178,3 +178,22 @@ export async function compileStringAsync() {
     expect(processesNaming(root)).toEqual([]);
   });
 });
+
+// PR #14 fixes 5, row 1: the child answers every request. A compile whose own error handling throws (here, on a thrown
+// value that can't be turned into text) used to reject a promise the child never handled, which ended the child: the
+// request then failed as a stopped process, and the reason was lost.
+describe('a compile whose error handling throws', () => {
+  it('is answered with that error, not lost with a stopped child', { timeout: 60_000 }, async () => {
+    const root = tempRoot('izzy-compile-unprintable-');
+    // Test input: a stub `sass` (an in-range version) that throws an object with no prototype, which String() refuses.
+    const pkg = path.join(root, 'node_modules/sass');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'sass', version: '1.106.1', type: 'module', exports: './index.mjs' }));
+    writeFileSync(path.join(pkg, 'index.mjs'), 'export async function compileStringAsync() {\n  throw Object.create(null);\n}\n');
+    writeFileSync(path.join(root, 'a.scss'), '.a {\n  margin: 0;\n}\n');
+    const p: WebProject = { ...classifyProject({}, {}), root, dir: root };
+    const out = await compileEntries(p, ['a.scss'], { loadPaths: [], prepend: [], generated: [], timeoutSeconds: 30 });
+    expect(out.failed).toEqual([{ file: 'a.scss', error: 'a.scss: Cannot convert object to primitive value' }]);
+    expect(processesNaming(root)).toEqual([]);
+  });
+});
