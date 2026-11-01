@@ -1,7 +1,7 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
-import { checkMotion, type Enclosing, type MotionContext } from '../motion-check.js';
+import { checkMotionBlock, type Enclosing, type MotionContext, type MotionDecl } from '../motion-check.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
@@ -28,6 +28,7 @@ export interface StyleSite {
   // A template value whose `value` isn't the template itself (`1<unit>`, or a dynamic site): its static text with `hole`
   // standing for each run-time part, which the motion rules read.
   written?: { text: string; hole: string };
+  block?: number; // the style object or declaration string it belongs to: the motion rules judge them as one block
 }
 /**
  * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
@@ -198,6 +199,7 @@ export function checkSites(
     own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
   }
   const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
+  const motion = motionFindings(sites);
   const findings: Finding[] = [];
   for (const site of sites) {
     const property = site.property ?? '';
@@ -223,12 +225,42 @@ export function checkSites(
         snippet: site.snippet,
       });
     }
-    const read = site.written ?? (site.dynamic === true ? null : { text: site.value, hole: site.hole });
-    if (site.kind === 'style' && property !== '' && read !== null) {
-      for (const m of checkMotion(property, read.text, INLINE, read.hole)) {
-        findings.push({ rule: m.rule, scope: 'web', stage: 'source', message: m.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet });
+    findings.push(...(motion.get(site) ?? []));
+  }
+  return findings;
+}
+
+// What the motion rules read of an inline style site: its value, or for a template its static text with each run-time
+// part a hole; null for a site with no static text.
+const motionRead = (site: StyleSite) => site.written ?? (site.dynamic === true ? null : { text: site.value, hole: site.hole });
+const transitionName = (property: string) => property.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, '');
+
+/**
+ * The motion findings of each inline style site, reported where its registry findings are. A style object's or
+ * declaration string's sites are one block (PR #16 row 5: its effective transition, on the site that completes it),
+ * unless one of its transition properties takes several values (`a ? 'width 1s' : 'none'`): then each site alone.
+ */
+function motionFindings(sites: readonly StyleSite[]): Map<StyleSite, Finding[]> {
+  const groups = new Map<unknown, StyleSite[]>();
+  for (const site of sites) {
+    if (site.kind !== 'style' || (site.property ?? '') === '' || motionRead(site) === null) continue;
+    const key = site.block ?? site;
+    groups.set(key, [...(groups.get(key) ?? []), site]);
+  }
+  const out = new Map<StyleSite, Finding[]>();
+  for (const group of groups.values()) {
+    const names = group.map((s) => transitionName(s.property!)).filter((n) => n.startsWith('transition'));
+    const blocks = new Set(names).size < names.length ? group.map((s) => [s]) : [group];
+    for (const block of blocks) {
+      const decls: MotionDecl[] = block.map((s) => {
+        const read = motionRead(s)!;
+        return { property: s.property!, value: read.text, ...(read.hole === undefined ? {} : { hole: read.hole }) };
+      });
+      for (const v of checkMotionBlock(decls, INLINE)) {
+        const site = block[v.at]!;
+        out.set(site, [...(out.get(site) ?? []), { rule: v.rule, scope: 'web', stage: 'source', message: v.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet }]);
       }
     }
   }
-  return findings;
+  return out;
 }

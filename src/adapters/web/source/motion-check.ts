@@ -100,41 +100,102 @@ function tokenOf(node: valueParser.Node, shorthand: boolean, hole: string | unde
   return { kind: 'name', name };
 }
 
+// The durations of a block's transitions: `zero` animates nothing; `animates` is a non-zero duration, or one not known
+// here (a var(), a math function, a preprocessor reference, a template hole), which may be non-zero.
+type Duration = 'zero' | 'animates';
+// One transition's property: the names it gives (none: a single transition that names no property, so `all`), or null
+// when it decides nothing (an unknown where the name stands, another function, a CSS-wide keyword).
+type PropertyItem = { names: string[] } | null;
+
 // One item of `transition` (a single transition) or `transition-property` (a list entry): the property names it gives,
-// and whether it animates; null when it decides nothing. A single transition animates only when its duration may be
-// non-zero: its duration is its first time, and an unknown before that may hold it; an omitted one is the default, 0s.
-// A `transition-property` entry's duration is another declaration's, so it always counts as animating.
-function itemOf(item: valueParser.Node[], shorthand: boolean, hole: string | undefined): { names: string[]; animates: boolean } | null {
+// and, for a single transition, its duration: its first time, an unknown before that may hold it, and an omitted one is
+// the default, 0s. An item that decides nothing still has a duration (unknown), which a later transition-property uses.
+function itemOf(item: valueParser.Node[], shorthand: boolean, hole: string | undefined): { property: PropertyItem; duration: Duration } {
   const tokens = item.map((node) => tokenOf(node, shorthand, hole));
-  if (tokens.some((t) => t.kind === 'opaque' || t.kind === 'keyword')) return null;
+  if (tokens.some((t) => t.kind === 'opaque' || t.kind === 'keyword')) return { property: null, duration: 'animates' };
   const names = tokens.flatMap((t) => (t.kind === 'name' ? [t.name] : []));
+  const first = tokens.find((t) => t.kind === 'time' || t.kind === 'unknown');
+  const duration: Duration = first === undefined || (first.kind === 'time' && first.zero) ? 'zero' : 'animates';
   // with no name, an unknown may be it; with one, whatever an unknown beside it stands for, the name decides
-  if (names.length === 0 && tokens.some((t) => t.kind === 'unknown')) return null;
-  const duration = tokens.find((t) => t.kind === 'time' || t.kind === 'unknown');
-  return { names, animates: !shorthand || (duration !== undefined && !(duration.kind === 'time' && duration.zero)) };
+  if (names.length === 0 && tokens.some((t) => t.kind === 'unknown')) return { property: null, duration };
+  return { property: { names }, duration };
 }
 
-function transitionViolations(property: string, value: string, shorthand: boolean, hole: string | undefined): MotionViolation[] {
-  const shown = `${property}: ${shownValue(value, hole)}`;
+// One entry of `transition-duration`: a time, or an unknown (non-zero unless known to be 0s); `initial` and `unset` are
+// the initial 0s.
+function durationOf(item: valueParser.Node[], hole: string | undefined): Duration {
+  const [token] = item.map((node) => tokenOf(node, false, hole));
+  if (token?.kind === 'time') return token.zero ? 'zero' : 'animates';
+  if (token?.kind === 'name' && (token.name === 'initial' || token.name === 'unset')) return 'zero';
+  return 'animates';
+}
+
+/** A declaration of a block, for checkMotionBlock: as written, `!important` either in `important` or at the end of `value`. */
+export interface MotionDecl {
+  property: string;
+  value: string;
+  important?: boolean;
+  hole?: string; // a template value's run-time part (checkMotion)
+}
+/** A violation of a block, on the declaration (`at`, its index) it belongs to. */
+export interface BlockViolation extends MotionViolation {
+  at: number;
+}
+
+const IMPORTANT = /\s*!\s*important\s*$/i;
+
+/**
+ * A block's effective transition (PR #16 row 5): `transition` and its longhands `transition-property` and
+ * `transition-duration`, merged in source order (an `!important` one after the others, as the cascade does), each
+ * replacing what the earlier ones set. The duration list repeats to the length of the property list. A block that sets
+ * no property (only a duration) is the cascade's: the rendered stage judges it. A block's longhand transition-property
+ * with no duration in the block takes its duration from the cascade, so it counts as animating. A violation sits on the
+ * declaration that completes it, the later of the one that gives the property and the one that gives the duration; its
+ * message quotes the declaration that gives the property.
+ */
+function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
+  let property: { items: PropertyItem[]; from: number; shorthand: boolean } | null = null;
+  let duration: { items: Duration[]; from: number } | null = null;
+  const order = decls.map((d, i) => ({ d, i, important: d.important === true || IMPORTANT.test(d.value) }));
+  for (const { d, i } of [...order.filter((o) => !o.important), ...order.filter((o) => o.important)]) {
+    const name = propertyName(d.property);
+    const value = withoutImportant(d.value);
+    const list = items(value).filter((item) => item.length > 0);
+    if (name === 'transition') {
+      const read = list.map((item) => itemOf(item, true, d.hole));
+      property = { items: read.map((r) => r.property), from: i, shorthand: true };
+      duration = { items: read.length > 0 ? read.map((r) => r.duration) : ['zero'], from: i };
+    } else if (name === 'transition-property') {
+      property = { items: list.map((item) => itemOf(item, false, d.hole).property), from: i, shorthand: false };
+    } else if (name === 'transition-duration') {
+      duration = { items: list.length > 0 ? list.map((item) => durationOf(item, d.hole)) : ['animates'], from: i };
+    }
+  }
+  if (property === null) return [];
+  const { items: names, from, shorthand } = property;
+  const durations = duration;
+  const at = Math.max(from, durations?.from ?? from);
   let all: 'explicit' | 'implicit' | null = null;
   const layout: string[] = [];
-  for (const item of items(value)) {
-    const read = item.length === 0 ? null : itemOf(item, shorthand, hole);
-    if (read === null || !read.animates) continue;
+  names.forEach((item, n) => {
+    const animates = durations === null ? !shorthand : durations.items[n % durations.items.length] !== 'zero';
+    if (item === null || !animates) return;
     // a single transition that names no property transitions all of them
-    if (read.names.length === 0 && shorthand) all ??= 'implicit';
-    for (const name of read.names) {
+    if (item.names.length === 0 && shorthand) all ??= 'implicit';
+    for (const name of item.names) {
       if (name === 'all') all = 'explicit';
       else if (LAYOUT_PROPERTIES.has(name) && !layout.includes(name)) layout.push(name);
     }
-  }
-  const out: MotionViolation[] = [];
+  });
+  const source = decls[from]!;
+  const shown = `${source.property}: ${shownValue(withoutImportant(source.value), source.hole)}`;
+  const out: BlockViolation[] = [];
   if (all === 'explicit') {
-    out.push({ rule: 'web/transition-all', message: `"${shown}" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)` });
+    out.push({ rule: 'web/transition-all', message: `"${shown}" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)`, at });
   } else if (all === 'implicit') {
-    out.push({ rule: 'web/transition-all', message: `"${shown}" names no property, so it transitions all of them; name the properties instead` });
+    out.push({ rule: 'web/transition-all', message: `"${shown}" names no property, so it transitions all of them; name the properties instead`, at });
   }
-  for (const name of layout) out.push(layoutViolation(name));
+  for (const name of layout) out.push({ ...layoutViolation(name), at });
   return out;
 }
 
@@ -167,24 +228,44 @@ function scaleFactors(name: string, value: string): number[] {
   return SCALE_PROPERTIES.has(name) ? nodes.map(factorOf).filter((f): f is number => f !== null) : [];
 }
 
-/**
- * The motion rules a declaration breaks, given where it stands. `hole`, for a template value (an inline style built at
- * run time), is the text standing for each run-time part: a token holding it may be a name or a non-zero duration.
- */
-export function checkMotion(property: string, value: string, context: MotionContext, hole?: string): MotionViolation[] {
-  const name = propertyName(property);
-  const own = withoutImportant(value);
+// The rules one declaration breaks on its own: a layout property inside @keyframes, a scale-up on hover.
+function declarationViolations(decl: MotionDecl, context: MotionContext): MotionViolation[] {
+  const name = propertyName(decl.property);
+  const own = withoutImportant(decl.value);
   const out: MotionViolation[] = [];
-  if (name === 'transition' || name === 'transition-property') out.push(...transitionViolations(property, own, name === 'transition', hole));
   if (context.keyframes && LAYOUT_PROPERTIES.has(name)) out.push(layoutViolation(name));
   // a mirrored scale-up (`scale(-1.05)`) is a scale-up too
   if (context.hover && scaleFactors(name, own).some((f) => Math.abs(f) > 1)) {
     out.push({
       rule: 'web/hover-scale',
-      message: `scaling up on hover ("${property}: ${shownValue(own, hole)}") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)`,
+      message: `scaling up on hover ("${decl.property}: ${shownValue(own, decl.hole)}") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)`,
     });
   }
   return out;
+}
+
+/**
+ * The motion rules a declaration block breaks, given where it stands (every declaration of the block shares its
+ * context), each on the declaration it belongs to: the block's effective transition (transitionViolations), and each
+ * declaration's own rules. In source order; on one declaration, the transition's violations first.
+ */
+export function checkMotionBlock(decls: readonly MotionDecl[], context: MotionContext): BlockViolation[] {
+  const transitions = transitionViolations(decls);
+  const out: BlockViolation[] = [];
+  decls.forEach((decl, at) => {
+    out.push(...transitions.filter((v) => v.at === at));
+    out.push(...declarationViolations(decl, context).map((v) => ({ ...v, at })));
+  });
+  return out;
+}
+
+/**
+ * The motion rules a declaration breaks on its own, given where it stands: a block of that one declaration. `hole`, for
+ * a template value (an inline style built at run time), is the text standing for each run-time part: a token holding it
+ * may be a name or a non-zero duration.
+ */
+export function checkMotion(property: string, value: string, context: MotionContext, hole?: string): MotionViolation[] {
+  return checkMotionBlock([{ property, value, ...(hole === undefined ? {} : { hole }) }], context).map(({ rule, message }) => ({ rule, message }));
 }
 
 // Whether a selector holds a `:hover` pseudo-class that isn't negated: inside an even number of `:not(…)`s, none
@@ -286,15 +367,27 @@ export function enclosingOf(node: { parent?: EnclosingNode | undefined }): Enclo
   return { chain, keyframes };
 }
 
+// Tailwind's `@variant <name>` (PR #16 row 3): `hover`, or a variant of another element's hover (`group-hover`,
+// `peer-hover/<group>`, `has-hover`), never a negated one (`not-hover`).
+const HOVER_VARIANT = /^(?:[\w-]+-)?hover(?:\/[\w-]+)?$/;
+function variantHover(atRule: string): boolean | null {
+  const head = /^@variant(?![\w-])\s*/i.exec(atRule);
+  if (head === null) return null;
+  const name = cssIdentName(atRule.slice(head[0].length).trim()).toLowerCase();
+  return HOVER_VARIANT.test(name) && !name.startsWith('not-');
+}
+
 /**
  * Whether a declaration under this chain of enclosing rules and at-rules (outermost first) applies on hover: a selector
- * in it, or the scoping root of an `@scope` prelude, holds a `:hover` that isn't negated. Other at-rules
- * (`@media (hover: hover)`) are conditions, never a hover state.
+ * in it, or the scoping root of an `@scope` prelude, holds a `:hover` that isn't negated, or Tailwind's `@variant` names
+ * a hover variant. Other at-rules (`@media (hover: hover)`, a custom `@variant`) are conditions, never a hover state.
  */
 export function hoverContext(selectors: readonly string[]): boolean {
   return selectors.some((entry) => {
     const s = entry.trimStart();
     if (!s.startsWith('@')) return hasHover(s);
+    const variant = variantHover(s);
+    if (variant !== null) return variant;
     const start = scopeStart(s);
     return start !== null && hasHover(start);
   });

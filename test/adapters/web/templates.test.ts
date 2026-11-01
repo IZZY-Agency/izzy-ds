@@ -422,4 +422,13 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     expect(await motion('A.tsx', tsx('opacity ${ms}ms'))).toEqual([]);
     expect((await motion('A.svelte', '<i style:transition="all {ms}ms"></i>\n')).map((f) => f.rule)).toEqual(['web/transition-all']);
   });
+
+  it("PR #16 row 5: judges a style object's effective transition, on the property that completes it", async () => {
+    // Test inputs
+    const jsx = "export const A = () => (\n  <i style={{\n    transition: 'width',\n    transitionDuration: '200ms',\n  }} />\n);\n";
+    expect((await motion('A.tsx', jsx)).map((f) => [f.rule, f.line, f.snippet])).toEqual([['web/animated-layout-property', 4, "transitionDuration: '200ms'"]]);
+    const css = "export const A = () => <i style={'transition: width; transition-duration: 200ms'} />;\n"; // a style string (Solid, Preact)
+    expect((await motion('A.tsx', css)).map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+    expect(await motion('A.tsx', "export const A = () => <i style={{ transition: 'width' }} />;\n")).toEqual([]);
+  });
 });

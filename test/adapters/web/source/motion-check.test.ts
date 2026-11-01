@@ -1,6 +1,6 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
-import { checkMotion, hoverContext, LAYOUT_PROPERTIES, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import { checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
 const HOVER: MotionContext = { hover: true, keyframes: false };
@@ -175,6 +175,82 @@ describe('hoverContext', () => {
     expect(hoverContext(['[data-state=":hover"]'])).toBe(false);
     expect(hoverContext(['@media (any-hover:hover)', '.a'])).toBe(false);
     expect(hoverContext([])).toBe(false);
+  });
+});
+
+// PR #16 row 5: a block's effective transition, the shorthand merged with the longhands after it, in source order.
+describe('checkMotionBlock: the effective transition of a declaration block', () => {
+  const block = (...decls: [string, string, boolean?][]) => decls.map(([property, value, important]) => ({ property, value, ...(important ? { important } : {}) }));
+
+  it("fails a shorthand's layout property once a later transition-duration gives it a duration, on that declaration", () => {
+    expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', 'var(--izzy-motion-duration-fast)']), PLAIN)).toEqual([
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+    ]);
+    expect(checkMotionBlock(block(['transition', 'all'], ['transition-duration', '200ms']), PLAIN)).toEqual([
+      { rule: 'web/transition-all', message: explicit('transition', 'all'), at: 1 },
+    ]);
+  });
+
+  it('reads a later transition-property over the shorthand: its names replace the implicit all', () => {
+    expect(checkMotionBlock(block(['transition', '200ms'], ['transition-property', 'width']), PLAIN)).toEqual([
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+    ]);
+    expect(checkMotionBlock(block(['transition', '200ms'], ['transition-property', 'opacity']), PLAIN)).toEqual([]);
+  });
+
+  it('passes a block whose effective duration is zero, and an earlier declaration a later one replaces', () => {
+    expect(checkMotionBlock(block(['transition', 'all 200ms'], ['transition-duration', '0s']), PLAIN)).toEqual([]);
+    expect(checkMotionBlock(block(['transition-property', 'width'], ['transition-duration', '0s']), PLAIN)).toEqual([]);
+    expect(checkMotionBlock(block(['transition', 'all 200ms'], ['transition', 'opacity 200ms']), PLAIN)).toEqual([]);
+    expect(checkMotionBlock(block(['transition', 'opacity 200ms', true], ['transition', 'all 200ms']), PLAIN)).toEqual([]); // !important wins
+  });
+
+  it('repeats the duration list to the length of the property list, as the browser does', () => {
+    expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '200ms, 0s']), PLAIN)).toEqual([]);
+    expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '0s, 200ms']), PLAIN)).toEqual([
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1 },
+    ]);
+  });
+
+  it('leaves a block that sets only a duration to the rendered stage: its property comes from the cascade', () => {
+    expect(checkMotionBlock(block(['transition-duration', '300ms']), PLAIN)).toEqual([]);
+  });
+
+  it('keeps the per-declaration rules on their own declarations', () => {
+    expect(checkMotionBlock(block(['color', 'red'], ['scale', '1.05']), HOVER)).toEqual([
+      { rule: 'web/hover-scale', message: hoverScale('scale', '1.05'), at: 1 },
+    ]);
+  });
+});
+
+// PR #16 row 3: Tailwind's @variant hover, and a hover variant of a group or peer, are hover states.
+describe('hoverContext: @variant', () => {
+  it('reads @variant hover and @variant <name>-hover[/<group>] as hover', () => {
+    for (const v of ['hover', 'group-hover', 'peer-hover/x', 'group-hover/item', 'has-hover']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(true);
+  });
+
+  it('reads no other variant as hover, a negated one included', () => {
+    for (const v of ['focus', 'pointer', 'not-hover', 'hovered', 'md']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+  });
+});
+
+// PR #16 row 8: tests that kill the review's surviving mutants.
+describe('checkMotion: the review mutants', () => {
+  it('decides nothing for another function beside a duration: map.get($t, p) 200ms', () => {
+    expect(checkMotion('transition', 'map.get($t,p) 200ms', PLAIN)).toEqual([]);
+  });
+
+  it('reads a preprocessor variable beside all as a possible duration: all $d fails', () => {
+    expect(checkMotion('transition', 'all $d', PLAIN)).toEqual([{ rule: 'web/transition-all', message: explicit('transition', 'all $d') }]);
+  });
+
+  it('reads a vendor-prefixed transition and transform as the standard ones', () => {
+    expect(checkMotion('-webkit-transition', 'all 200ms', PLAIN)).toEqual([{ rule: 'web/transition-all', message: explicit('-webkit-transition', 'all 200ms') }]);
+    expect(checkMotion('-webkit-transform', 'scale(1.05)', HOVER)).toEqual([{ rule: 'web/hover-scale', message: hoverScale('-webkit-transform', 'scale(1.05)') }]);
+  });
+
+  it('divides a percentage by 100: 95% is a scale-down', () => {
+    expect(checkMotion('--tw-scale-x', '95%', HOVER)).toEqual([]);
   });
 });
 

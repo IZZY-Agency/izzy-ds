@@ -33,6 +33,7 @@ export interface Scan {
   classSites?: RawClassSite[]; // when set, every class token met, where it is written (Task 22)
   group?: number; // the offset of the class attribute, element or helper call being read: its tokens are siblings
   conditional?: number; // > 0 while a class is read under a condition (`?:`, `&&`/`||`, an object key, a cva/tv variant)
+  block?: number; // the offset of the style object or declaration string being read: its declarations are one block
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -102,7 +103,7 @@ const symbolOf = (st: State) => st.fn ?? (st.tags.join('>') || '<root>');
 function push(scan: Scan, key: string, offset: number, st: State, site: Omit<StyleSite, 'file' | 'line' | 'symbol'>): void {
   if (scan.seen.has(key)) return;
   scan.seen.add(key);
-  const full: StyleSite = { file: scan.file, line: lineAt(scan, offset), symbol: symbolOf(st), ...site };
+  const full: StyleSite = { file: scan.file, line: lineAt(scan, offset), symbol: symbolOf(st), ...site, ...(scan.block === undefined ? {} : { block: scan.block }) };
   if (full.dynamic !== true) delete full.dynamic;
   scan.found.push({ offset, site: full });
 }
@@ -521,6 +522,15 @@ function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
 
 // `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0].
 function addStyleDeclarations(scan: Scan, css: string, start: number, st: State): void {
+  const outer = scan.block;
+  scan.block ??= start; // one block, also when spread into a style object
+  try {
+    declarations(scan, css, start, st);
+  } finally {
+    scan.block = outer;
+  }
+}
+function declarations(scan: Scan, css: string, start: number, st: State): void {
   let depth = 0;
   let from = 0;
   const declare = (to: number) => {
@@ -547,16 +557,24 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
   if (!isNode(node)) return;
   const n = unwrap(node);
   switch (n.type) {
-    case 'ObjectExpression':
-      for (const p of n.properties) {
-        if (p.type === 'SpreadElement') { addStyleExpr(scan, p.argument, base, st); continue; }
-        if (p.type !== 'Property') continue;
-        if (p.computed) { dynamicSite(scan, p, base, st); continue; }
-        const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
-        if (key === null) continue;
-        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
+    case 'ObjectExpression': {
+      // one block (PR #16 row 5): an object's properties and what it spreads into itself
+      const outer = scan.block;
+      scan.block ??= n.start + base;
+      try {
+        for (const p of n.properties) {
+          if (p.type === 'SpreadElement') { addStyleExpr(scan, p.argument, base, st); continue; }
+          if (p.type !== 'Property') continue;
+          if (p.computed) { dynamicSite(scan, p, base, st); continue; }
+          const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
+          if (key === null) continue;
+          addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
+        }
+      } finally {
+        scan.block = outer;
       }
       break;
+    }
     case 'ArrayExpression': for (const el of n.elements) addStyleExpr(scan, el, base, st); break;
     case 'ConditionalExpression': addStyleExpr(scan, n.consequent, base, st); addStyleExpr(scan, n.alternate, base, st); break;
     case 'LogicalExpression':

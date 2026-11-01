@@ -3,7 +3,7 @@
 // because stylelint loads plugins with native import(); see pluginPath().
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { ChildNode, Root } from 'postcss';
+import type { ChildNode, Declaration, Root } from 'postcss';
 import stylelint from 'stylelint';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../core/registry.js';
 import {
@@ -23,7 +23,7 @@ import {
   type StyleFacts,
 } from './preprocessor.js';
 import { cssIdentName } from './css-ident.js';
-import { checkMotion, enclosingOf, hoverContext, type EnclosingNode, type MotionContext, type MotionRule } from './motion-check.js';
+import { checkMotionBlock, enclosingOf, hoverContext, type EnclosingNode, type MotionContext, type MotionRule } from './motion-check.js';
 import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
@@ -265,7 +265,8 @@ function motionContext(node: ChildNode): MotionContext {
   return { hover: hoverContext(chain), keyframes };
 }
 
-// A motion rule: every declaration through checkMotion, keeping its own rule's violations. It reads no registry, so it
+// A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
+// checkMotionBlock, keeping its own rule's violations, each on the declaration it sits on. It reads no registry, so it
 // needs no option; it accepts the registry rules' options, so a config can enable every rule alike, and skips generated
 // files as they do.
 function defineMotionRule(ruleName: string, motionRule: MotionRule) {
@@ -281,11 +282,18 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
       if (isGenerated(root, options.generated, options.root)) return;
+      const blocks = new Map<unknown, Declaration[]>();
       root.walkDecls((decl) => {
-        for (const v of checkMotion(propOf(decl), decl.value, motionContext(decl))) {
-          if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
-        }
+        const block = blocks.get(decl.parent);
+        if (block === undefined) blocks.set(decl.parent, [decl]);
+        else block.push(decl);
       });
+      for (const decls of blocks.values()) {
+        const block = decls.map((d) => ({ property: propOf(d), value: d.value, important: d.important === true }));
+        for (const v of checkMotionBlock(block, motionContext(decls[0]!))) {
+          if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decls[v.at]! });
+        }
+      }
     };
   };
   rule.ruleName = ruleName;

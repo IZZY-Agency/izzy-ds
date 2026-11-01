@@ -210,6 +210,17 @@ describe('the motion rules (unslop plan Task 3)', () => {
     // Test input
     expect(await motion('.a { transition: all 200ms; }\n', { options: { generated: ['m.css'] } })).toEqual([]);
   });
+
+  it("PR #16 row 5: judges a block's effective transition, on the declaration that completes it", async () => {
+    // Test inputs
+    expect(await motion('.a {\n  transition: width;\n  transition-duration: var(--izzy-motion-duration-fast);\n}\n')).toEqual([['izzy-ds/animated-layout-property', 3]]);
+    expect(await motion('.a {\n  transition: width;\n}\n.a {\n  transition-duration: 200ms;\n}\n')).toEqual([]); // two blocks: the cascade's
+  });
+
+  it('PR #16 row 3: a declaration inside @variant hover is under hover', async () => {
+    // Test input
+    expect(await motion('.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n')).toEqual([['izzy-ds/hover-scale', 3]]);
+  });
 });
 
 describe('PR #13: definitions, registrations and @apply', () => {
