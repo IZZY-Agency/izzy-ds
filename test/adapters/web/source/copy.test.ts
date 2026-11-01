@@ -1,6 +1,6 @@
 // Every catalog string, path and config value below is a test input: copy written for these tests, not taken from any
 // project. Each test builds its own temp repo (test/support/repo.ts).
-import { existsSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../../src/core/adapter.js';
@@ -285,6 +285,22 @@ describe('copyUnits', () => {
       findings: [],
       detail: `these catalog paths (platforms.web.options.i18n.catalogs) aren't repo-relative POSIX paths, so izzy-ds doesn't read them: ${JSON.stringify(unsafe)}`,
     }]);
+  });
+
+  // PR #16 row 8: only a catalog that isn't there is skipped; one that can't be read is an error unit
+  it('gives an error unit for a catalog path that is a folder, or that the disk refuses to read', async () => {
+    const root = await repo({ 'src/i18n/en.json/keep.txt': 'test input: a folder where the catalog should be' });
+    expect((await copyUnits(ctxOf(root))).map((u) => [u.unit, u.outcome, u.detail])).toEqual([
+      [`web:source:copy:${EN}`, 'error', `"${EN}" is a directory, not a regular file`],
+    ]);
+    if (process.platform === 'win32' || process.getuid?.() === 0) return; // no permission bits to refuse with
+    const locked = await repo({ [EN]: json({ a: 'Hi!' }) });
+    chmodSync(path.join(locked, 'src/i18n'), 0o000);
+    try {
+      expect((await copyUnits(ctxOf(locked, { locales: ['en'] }))).map((u) => [u.unit, u.outcome, u.detail?.includes('EACCES')])).toEqual([[`web:source:copy:${EN}`, 'error', true]]);
+    } finally {
+      chmodSync(path.join(locked, 'src/i18n'), 0o755);
+    }
   });
 
   it('gives no unit when no catalog is configured', async () => {
