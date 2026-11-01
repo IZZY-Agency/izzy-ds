@@ -182,3 +182,58 @@ export function leadingFunction(value: string): string | null {
   const end = cssIdentEnd(text, 0);
   return end > 0 && text[end] === '(' ? cssIdentName(text.slice(0, end)).toLowerCase() : null;
 }
+
+// The functional pseudo-classes whose argument is a selector list the element itself matches (`:is()`, `:where()` and
+// their old names): a class there selects the element. `:not()`, `:has()` and every other one don't.
+const MATCHING = new Set(['is', 'where', 'matches', '-webkit-any', '-moz-any']);
+
+/**
+ * The classes a selector list selects with (PR #15 second Codex review): each `.ident` token in a compound selector,
+ * read as the tokenizer reads it (escapes decoded with cssIdentName), in every complex selector of the list and inside
+ * `:is()` and `:where()`. Never one inside `:not()`, `:has()` or another functional pseudo-class, an attribute
+ * selector, a string or a comment: those only refer to a class.
+ */
+export function selectedClasses(selector: string): string[] {
+  const out: string[] = [];
+  const counting: boolean[] = [true]; // for each open parenthesis, whether a class in it selects the element
+  let i = 0;
+  while (i < selector.length) {
+    const c = selector[i]!;
+    if (c === '"' || c === "'") i = stringEnd(selector, i);
+    else if (c === '/' && selector[i + 1] === '*') {
+      const end = selector.indexOf('*/', i + 2);
+      i = end === -1 ? selector.length : end + 2;
+    } else if (c === '[') i = attributeEnd(selector, i);
+    else if (c === '\\') i = cssIdentEnd(selector, i); // an escape outside a name: one token
+    else if (c === '.') {
+      const end = cssIdentEnd(selector, i + 1);
+      const raw = selector.slice(i + 1, end);
+      if (raw !== '' && !/^-?\d/.test(raw) && raw !== '-' && counting.at(-1) === true) out.push(cssIdentName(raw));
+      i = Math.max(end, i + 1);
+    } else if (c === ':') {
+      const from = selector[i + 1] === ':' ? i + 2 : i + 1;
+      const end = cssIdentEnd(selector, from);
+      if (selector[end] === '(') {
+        counting.push(counting.at(-1) === true && MATCHING.has(cssIdentName(selector.slice(from, end)).toLowerCase()));
+        i = end + 1;
+      } else i = Math.max(end, from);
+    } else if (c === '(') {
+      counting.push(false);
+      i++;
+    } else if (c === ')') {
+      if (counting.length > 1) counting.pop();
+      i++;
+    } else i++;
+  }
+  return out;
+}
+
+// Where the attribute selector opening at `from` ends: after its `]`, its strings and escapes skipped.
+function attributeEnd(text: string, from: number): number {
+  let i = from + 1;
+  while (i < text.length && text[i] !== ']') {
+    if (text[i] === '"' || text[i] === "'") i = stringEnd(text, i);
+    else i += text[i] === '\\' ? 2 : 1;
+  }
+  return Math.min(i + 1, text.length);
+}

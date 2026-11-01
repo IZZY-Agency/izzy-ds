@@ -19,7 +19,7 @@ import { inNodeModulesFolder } from '../../../check/git.js';
 import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
-import { cssIdentName } from './css-ident.js';
+import { cssIdentName, selectedClasses } from './css-ident.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -366,12 +366,25 @@ function ownerOf(node: ChildNode, candidates: ReadonlySet<string>): string | nul
   return null;
 }
 
-/** Each candidate that owns a declaration of `css`, before any baseline subtraction: the classes that emit any CSS. */
+/**
+ * Each candidate a rule of `css` with a declaration selects (selectedClasses: every class of the selector list and of
+ * each enclosing rule, never one a selector only refers to), before any baseline subtraction: the classes that emit any
+ * CSS (PR #15 second Codex review: `.p-4, .custom-padding` emits for both; `:not(.p-4)` for neither).
+ */
 function emittersOf(css: string, candidates: ReadonlySet<string>): Set<string> {
   const out = new Set<string>();
+  const selected = new Map<postcss.Rule, string[]>();
   postcss.parse(css, { map: false }).walkDecls((d) => {
-    const owner = ownerOf(d, candidates);
-    if (owner !== null) out.add(owner);
+    for (let cur = d.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
+      if (cur.type !== 'rule') continue;
+      const rule = cur as postcss.Rule;
+      let classes = selected.get(rule);
+      if (classes === undefined) {
+        classes = selectedClasses(rule.selector);
+        selected.set(rule, classes);
+      }
+      for (const name of classes) if (candidates.has(name)) out.add(name);
+    }
   });
   return out;
 }

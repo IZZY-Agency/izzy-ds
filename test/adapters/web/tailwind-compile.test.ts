@@ -19,6 +19,7 @@ import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
 import { blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
+import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
@@ -322,6 +323,31 @@ describe('Tailwind default-scale classes on test/fixtures/web-tailwind', () => {
     const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n.p-4 {\n  padding: var(--fx-space-inline-md);\n}\n`));
     const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.file === 'src/components/Scale.tsx');
     expect(found.map((f) => f.snippet!).sort(byText)).toEqual(['font-semibold', 'leading-10', 'md:p-4', 'tracking-tight']);
+  });
+
+  // PR #15 second Codex review (P2): a shared selector list counted only its longest class as emitted
+  it('counts every class a shared selector list selects as emitted', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n.p-4,\n.custom-padding {\n  padding: var(--fx-space-inline-md);\n}\n`);
+      write(r, 'src/components/Shared.tsx', '// test input\nexport const S = () => <p className="custom-padding" />;\n');
+    });
+    expect(findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4')).toEqual([]);
+  });
+
+  // PR #15 second Codex review (P2): a class a selector only refers to isn't one its rule emits
+  it.each([':not(.p-4)', '[data-kind=".p-4"]', ':has(.p-4)'])('leaves p-4 reported beside a rule that only refers to it: %s', async (selector) => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4');
+    expect(found.map((f) => [f.file, f.line])).toEqual([['src/components/Scale.tsx', 7]]);
+  });
+
+  it.each(['.p-4:hover', ':is(.p-4)', '.card .p-4', '.p-\\34 '])('counts p-4 as emitted by a rule that selects it: %s', async (selector) => {
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n${selector} {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    expect(findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.snippet === 'p-4')).toEqual([]);
+  });
+
+  it('reads the classes a selector selects with the CSS tokenizer', () => {
+    expect(selectedClasses('.md\\:p-4:hover, :where(.a .b) > .c, :not(.d), [x=".e"], :has(.f), .g\\31 0, ".h", :nth-child(2n of .i)')).toEqual(['md:p-4', 'a', 'b', 'c', 'g10']);
   });
 
   // PR #15 Codex review (P2): the default-theme build dropped every @source inline(…), so a default-scale class

@@ -10,7 +10,7 @@
 // `root` is below the git top level; the tracked listings say what theirs are relative to. A failure is a GitError, never an empty change set (Review Focus 5); a path that can't be stored
 // is skipped and reported, and the rest still count.
 import { execFile, execFileSync } from 'node:child_process';
-import { accessSync, constants as fsConstants, existsSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
@@ -64,10 +64,12 @@ const HARDENED = ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false'] as
 const NO_GIT =
   'git is not installed or not on PATH outside the repository and node_modules folders: izzy-ds never runs a git from those (npm and npx put node_modules/.bin first on PATH); install git, or put its folder on PATH';
 
-/** What findGit reads: PATH's value, the folders whose work trees are refused, and the platform's rules. */
+/** What findGit reads: PATH's value, the working folder, the environment, the izzy-ds roots, and the platform's rules. */
 export interface GitLookup {
   pathEnv: string | undefined;
-  roots: readonly string[]; // each refused, with every git work tree it is in
+  cwd: string;
+  env: NodeJS.ProcessEnv; // GIT_DIR, GIT_WORK_TREE, GIT_EXEC_PATH
+  roots: readonly string[]; // the izzy-ds root and --root, when known: each refused, with every git work tree it is in
   platform: NodeJS.Platform;
 }
 
@@ -78,30 +80,126 @@ const withinFolded = (dir: string, file: string, sep: string) => {
   return f === d || f.startsWith(d.endsWith(sep) ? d : `${d}${sep}`);
 };
 
+// The value of `[core] worktree` in a git config file's text, or null: a minimal INI read (sections, `key = value`,
+// quotes, backslash escapes, comments), the last one winning as in git. Not followed: an `include` or `includeIf` (git
+// configuration is the developer's own, and a PATH entry into that work tree would be needed as well; design §7.2).
+function coreWorktree(text: string): string | null {
+  let core = false;
+  let value: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.trim();
+    const header = /^\[\s*([^\]\s"]+)\s*("(?:[^"\\]|\\.)*")?\s*\]/.exec(line);
+    if (header !== null) {
+      core = header[1]!.toLowerCase() === 'core' && header[2] === undefined;
+      line = line.slice(header[0].length).trim();
+    }
+    const entry = /^([A-Za-z][A-Za-z0-9-]*)\s*=(.*)$/.exec(line);
+    if (core && entry !== null && entry[1]!.toLowerCase() === 'worktree') value = iniValue(entry[2]!);
+  }
+  return value;
+}
+function iniValue(raw: string): string {
+  let out = '';
+  let quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!;
+    if (c === '\\' && i + 1 < raw.length) {
+      const next = raw[++i]!;
+      out += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'b' ? '\b' : next;
+    } else if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === '#' || c === ';')) break;
+    else out += c;
+  }
+  return out.trim();
+}
+
+// The git folder for `from`: GIT_DIR (against the working folder), or the nearest `.git` folder at or above `from`, or
+// the folder a `.git` file's `gitdir:` line names.
+function gitFolderOf(from: string, cwd: string, env: NodeJS.ProcessEnv): string | null {
+  if (env.GIT_DIR) return realOf(path.resolve(cwd, env.GIT_DIR));
+  for (let dir = from; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, '.git');
+    try {
+      const st = statSync(dotGit);
+      if (st.isDirectory()) return realOf(dotGit);
+      const pointer = /^gitdir:\s*(.*?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))?.[1];
+      return pointer === undefined ? null : realOf(path.resolve(dir, pointer));
+    } catch {
+      // no .git here
+    }
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+// Each `core.worktree` the git folder's own config files name (its `config`, `config.worktree`, and a linked work
+// tree's common `config`), resolved as git does: a relative one against the folder holding that config.
+function configuredWorkTrees(gitFolder: string): string[] {
+  const configs = [path.join(gitFolder, 'config'), path.join(gitFolder, 'config.worktree')];
+  try {
+    const common = readFileSync(path.join(gitFolder, 'commondir'), 'utf8').trim();
+    if (common !== '') configs.push(path.join(path.resolve(gitFolder, common), 'config'));
+  } catch {
+    // not a linked work tree
+  }
+  const out: string[] = [];
+  for (const file of configs) {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const value = coreWorktree(text);
+    if (value !== null && value !== '') out.push(realOf(path.resolve(path.dirname(file), value)));
+  }
+  return out;
+}
+
+/**
+ * The folders a git the kit runs (or one git runs for it) may never come from, as real paths (PR #15 second Codex
+ * review, P1): the working folder; each folder at or above it, or at or above an izzy-ds root, that holds a `.git`
+ * entry; each root itself; GIT_WORK_TREE; and each `core.worktree` the git folder's own config files name (the git folder
+ * from GIT_DIR, else the nearest `.git` folder or `gitdir:` file), read without running git.
+ */
+export function excludedFolders({ cwd, env, roots }: Pick<GitLookup, 'cwd' | 'env' | 'roots'>): string[] {
+  const out = new Set<string>();
+  const start = realOf(cwd);
+  for (const from of [start, ...roots.map(realOf)]) {
+    out.add(from);
+    for (let dir = from; ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, '.git'))) out.add(dir);
+      if (path.dirname(dir) === dir) break;
+    }
+    const gitFolder = gitFolderOf(from, cwd, env);
+    if (gitFolder !== null) for (const tree of configuredWorkTrees(gitFolder)) out.add(tree);
+  }
+  if (env.GIT_WORK_TREE) out.add(realOf(path.resolve(cwd, env.GIT_WORK_TREE)));
+  return [...out];
+}
+
 /**
  * The git the kit runs, and the PATH its own children get. npm and npx put `<folder>/node_modules/.bin` first on PATH
  * for the folder they run in and each one above it, so a bare `git` ran a `node_modules/.bin/git` committed to the
  * repository before any trust check (Plan 3 confirmed a planted git runs); Windows also looks in the working folder
  * first. So PATH is walked in order, and an entry is skipped when it is empty or relative (the working folder), when
- * its real path has a `node_modules` segment, or lies inside one of `roots` or a git work tree one of them is in (each
- * folder at or above it that holds `.git`), compared folded. The first regular, executable `git` in the rest (on Windows
- * only `git.exe`), whose own real path passes the same test, is the one. None: a GitError, never a bare `git`.
+ * its real path has a `node_modules` segment, or lies inside one of the excludedFolders, compared folded. The first
+ * regular, executable `git` in the rest (on Windows only `git.exe`), whose own real path passes the same test, is the
+ * one. None: a GitError, never a bare `git`. git also puts GIT_EXEC_PATH first on its children's PATH, so one inside the
+ * excluded folders is refused (one outside them is kept).
  */
-export function findGit({ pathEnv, roots, platform }: GitLookup): { bin: string; trusted: string[] } {
+export function findGit({ pathEnv, cwd, env, roots, platform }: GitLookup): { bin: string; trusted: string[] } {
   const windows = platform === 'win32';
   const name = windows ? 'git.exe' : 'git';
   const delimiter = windows ? ';' : ':';
   const sep = windows ? '\\' : '/';
-  const refused = new Set<string>();
-  for (const root of roots) {
-    const real = realOf(root);
-    refused.add(real);
-    for (let dir = real; ; dir = path.dirname(dir)) {
-      if (existsSync(path.join(dir, '.git'))) refused.add(dir);
-      if (path.dirname(dir) === dir) break;
+  const refused = excludedFolders({ cwd, env, roots });
+  const untrusted = (real: string) => inNodeModulesFolder(real.split(sep).join('/')) || refused.some((dir) => withinFolded(dir, real, sep));
+  if (env.GIT_EXEC_PATH) {
+    const execPath = path.resolve(cwd, env.GIT_EXEC_PATH);
+    if (untrusted(realOf(execPath))) {
+      throw new GitError(`GIT_EXEC_PATH points into the repository (${execPath}): izzy-ds won't run git with it; unset it or point it outside the repository`);
     }
   }
-  const untrusted = (real: string) => inNodeModulesFolder(real.split(sep).join('/')) || [...refused].some((dir) => withinFolded(dir, real, sep));
   const trusted: string[] = [];
   let bin: string | null = null;
   for (const entry of (pathEnv ?? '').split(delimiter)) {
@@ -137,27 +235,20 @@ function pathKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
 
 const found = new Map<string, { bin: string; trusted: string[] }>();
 /**
- * The git for a call in `root` (findGit over this process's PATH, its working folder and `root`), resolved once per
- * process for each: PATH and the working folder don't change in a run, and a run's calls are in one or two roots.
+ * The git for a call in `root` (findGit over this process's PATH, working folder and environment, and `root`), resolved
+ * once per process for each: they don't change in a run, and a run's calls are in one or two roots.
  */
 export function gitExecutable(root: string): { bin: string; trusted: string[] } {
-  const key = pathKey(process.env, process.platform);
-  const pathEnv = process.env[key];
-  const id = `${pathEnv ?? ''}\0${process.cwd()}\0${root}`;
+  const env = process.env;
+  const pathEnv = env[pathKey(env, process.platform)];
+  const id = [pathEnv, process.cwd(), root, env.GIT_DIR, env.GIT_WORK_TREE, env.GIT_EXEC_PATH].map((v) => v ?? '').join('\0');
   let hit = found.get(id);
   if (hit === undefined) {
-    hit = findGit({ pathEnv, roots: [root, ...workTreeHolder(process.cwd())], platform: process.platform });
+    hit = findGit({ pathEnv, cwd: process.cwd(), env, roots: [root], platform: process.platform });
     found.set(id, hit);
   }
   return hit;
 }
-// The working folder counts only through the git work tree it is in: running from `/` or a home folder refuses nothing.
-const workTreeHolder = (cwd: string): string[] => {
-  for (let dir = realOf(cwd); ; dir = path.dirname(dir)) {
-    if (existsSync(path.join(dir, '.git'))) return [dir];
-    if (path.dirname(dir) === dir) return [];
-  }
-};
 
 const gitOptions = (root: string, trusted: readonly string[]) =>
   ({
