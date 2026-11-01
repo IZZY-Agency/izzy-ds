@@ -188,6 +188,9 @@ export function leadingFunction(value: string): string | null {
 const MATCHING = new Set(['is', 'where', 'matches', '-webkit-any', '-moz-any']);
 
 /**
+ * Every scanner in this file advances on each step or stops (audited in PR #15's third Codex review, where a backslash
+ * before a newline stalled this one; css-ident.test.ts fuzzes them all under a time cap).
+ *
  * The classes a selector list selects with (PR #15 second Codex review): each `.ident` token in a compound selector,
  * read as the tokenizer reads it (escapes decoded with cssIdentName), in every complex selector of the list and inside
  * `:is()` and `:where()`. Never one inside `:not()`, `:has()` or another functional pseudo-class, an attribute
@@ -204,7 +207,9 @@ export function selectedClasses(selector: string): string[] {
       const end = selector.indexOf('*/', i + 2);
       i = end === -1 ? selector.length : end + 2;
     } else if (c === '[') i = attributeEnd(selector, i);
-    else if (c === '\\') i = cssIdentEnd(selector, i); // an escape outside a name: one token
+    // an escape outside a name: one token; a backslash before a newline is no escape (CSS Syntax 3), a delimiter, and
+    // cssIdentEnd stops at it, so the scan steps over it (PR #15 third Codex review: it stood still there)
+    else if (c === '\\') i = Math.max(cssIdentEnd(selector, i), i + 1);
     else if (c === '.') {
       const end = cssIdentEnd(selector, i + 1);
       const raw = selector.slice(i + 1, end);

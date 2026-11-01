@@ -1,7 +1,8 @@
 // PR #13 round 2, row 4: cssIdentName reads a CSS identifier as the CSS tokenizer does (CSS Syntax 3, "consume an
 // escaped code point"). Every name below is a test input.
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { cssAtRule, cssIdentName, cssValueText } from '../../../src/adapters/web/source/css-ident.js';
+import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText, leadingFunction, selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 
 describe('cssIdentName', () => {
   it('leaves a name without escapes as it is, non-ASCII included', () => {
@@ -68,5 +69,51 @@ describe('cssAtRule', () => {
     expect(cssAtRule(String.raw`prop\65 rty`, '--x', ' ')).toEqual({ name: 'property', params: '--x' }); // postcss-scss
     expect(cssAtRule('property', '--x', ' ')).toEqual({ name: 'property', params: '--x' });
     expect(cssAtRule('media', String.raw`\28 x)`, ' ')).toEqual({ name: 'media', params: String.raw`\28 x)` });
+  });
+});
+
+// PR #15 third Codex review (P2): a backslash before a newline is no escape (CSS Syntax 3), and the selector scanner
+// stood still on it until the compile child's deadline. Each call runs under a vm timeout, so a stall fails the test
+// (V8 stops the loop) instead of hanging it. Every selector below is a test input.
+const capped = <T>(run: () => T, ms = 50): T => runInNewContext('run()', { run }, { timeout: ms }) as T;
+
+describe('selectedClasses never stands still', () => {
+  it.each([
+    ['LF', '\n'],
+    ['CR', '\r'],
+    ['CRLF', '\r\n'],
+    ['FF', '\f'],
+  ])('reads past a backslash before a newline (%s), as a delimiter', (_, newline) => {
+    const start = performance.now();
+    expect(capped(() => selectedClasses(`:is(.real, x\\${newline}.p-4)`))).toEqual(['real', 'p-4']);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+
+  // a property-style fuzz: random strings over the characters the scanners treat specially, each scanner capped
+  it('finishes every random input in time, in every scanner of css-ident.ts', () => {
+    let seed = 0x2f6e2b1; // mulberry32: every bit of its output varies, so each pair of symbols turns up
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+    const alphabet = ['\\', '\n', '\r', '\f', ' ', '\t', '(', ')', '[', ']', '"', "'", '.', ':', ',', '>', '/', '*', '=', '-', '_', 'a', 'p', '4', 'f', '0', 'é', '\u{1F600}', '\0', ';', '{', '}', 'is', 'not', 'url(', 'calc('];
+    for (let n = 0; n < 3000; n++) {
+      const length = next() % 40;
+      let text = '';
+      for (let k = 0; k < length; k++) text += alphabet[next() % alphabet.length];
+      const at = length === 0 ? 0 : next() % text.length;
+      const scans: (() => unknown)[] = [() => selectedClasses(text), () => cssIdentName(text), () => cssIdentEnd(text, at), () => cssValueText(text).text, () => leadingFunction(text)];
+      for (const scan of scans) {
+        try {
+          capped(scan);
+        } catch (err) {
+          const message = (err as { message?: unknown }).message; // the vm's error comes from another realm
+          if (typeof message === 'string' && /timed out/.test(message)) throw new Error(`stood still on ${JSON.stringify(text)} (at ${at}): ${message}`);
+          throw err;
+        }
+      }
+    }
   });
 });
