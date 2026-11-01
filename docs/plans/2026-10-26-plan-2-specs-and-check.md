@@ -313,7 +313,11 @@ export function projectRoot(cwd: string, rootOption: string | undefined): Promis
   // Otherwise: the nearest folder at or above realpath(cwd) that holds .izzy-ds/config.json, never above the top of
   // the git work tree cwd is in (`workTreeTop`, src/check/git.ts: `git rev-parse --show-toplevel`; a git failure where
   // a `.git` exists is a GitError), and outside git up to the filesystem root. A nested config closer to cwd wins: that
-  // is intended, a nested project is its own project from inside it. None found: ConfigError('(file)', '.izzy-ds/config.json
+  // is intended, a nested project is its own project from inside it. The current folder, each folder above it and the
+  // top are compared as real paths (fs.promises.realpath, native: a case-folding file system answers with the folder's
+  // own case; PR #15 Codex review, P2: a GIT_WORK_TREE spelled in another case never matched, and the walk went on to a
+  // parent project's config). A top that can't be resolved, or that isn't at or above the current folder, is a
+  // GitError: the walk never goes on without its boundary. None found: ConfigError('(file)', '.izzy-ds/config.json
   // not found (searched <each folder, cwd first>); izzy-ds init isn't built yet: set the project up by hand (<guide URL>)').
   // A command finds its root only after its flags are valid; every stored path stays relative to the root found.
   // Tests (project-root.test.ts, exit-code.test.ts with the built CLI): from app/src the root config is found and `build`

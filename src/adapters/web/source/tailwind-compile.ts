@@ -366,6 +366,25 @@ function ownerOf(node: ChildNode, candidates: ReadonlySet<string>): string | nul
   return null;
 }
 
+/** Each candidate that owns a declaration of `css`, before any baseline subtraction: the classes that emit any CSS. */
+function emittersOf(css: string, candidates: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  postcss.parse(css, { map: false }).walkDecls((d) => {
+    const owner = ownerOf(d, candidates);
+    if (owner !== null) out.add(owner);
+  });
+  return out;
+}
+
+/** The class names in the selectors of `css`. */
+function selectorClasses(css: string): Set<string> {
+  const classes = new Set<string>();
+  postcss.parse(css, { map: false }).walkRules((r) => {
+    for (const m of r.selector.matchAll(CLASS)) classes.add(cssIdentName(m[1]!));
+  });
+  return classes;
+}
+
 const declKey = (d: Declaration, context: string) => `${context}|${d.prop}:${d.value}${d.important ? '!' : ''}`;
 const propOf = (prop: string) => {
   const name = cssIdentName(prop);
@@ -629,6 +648,7 @@ export interface OffScale {
   property: string; // the first constrained property Tailwind's default theme gives it (else its first property)
   value: string; // that declaration's value, the default theme's variables resolved
   root: string; // the shortest utility root of the class (`p` for `md:p-4`), for a message without suggestions
+  negative: boolean; // a negative utility (`-m-4`): ranked by its size, its suggestions written with the sign
   suggestions: { utility: string; themeVar: string }[]; // the kit's token utilities of the class's root, built by the project
 }
 
@@ -676,13 +696,15 @@ function resolveVars(value: string, theme: ReadonlyMap<string, string>): string 
 }
 
 /**
- * The off-scale classes of a build, each with its kit token utilities (those the project's compiler builds).
- * `splitProject` builds more classes with the project's compiler and splits the output as the batch is split.
+ * The off-scale classes of a build, each with its kit token utilities (those the project's compiler builds): each
+ * candidate that emits no CSS at all in the project's build (`emitted`, before any baseline subtraction: a `.p-4` the
+ * project writes itself emits its own rule, PR #15 Codex review) and does build under Tailwind's default theme
+ * (`defaults`). `splitProject` builds more classes with the project's compiler and splits the output as the batch is.
  */
 function offScaleOf(
   candidates: ReadonlySet<string>,
-  projectByClass: ReadonlyMap<string, readonly CompiledDecl[]>,
-  defaults: Split,
+  emitted: ReadonlySet<string>,
+  defaults: { byClass: ReadonlyMap<string, readonly CompiledDecl[]>; theme: ReadonlyMap<string, string> },
   themeVars: readonly string[],
   splitProject: (classes: string[]) => Split,
 ): Map<string, OffScale> {
@@ -690,7 +712,7 @@ function offScaleOf(
   const tries = new Map<string, { utility: string; themeVar: string; root: string }[]>();
   for (const token of candidates) {
     const decls = defaults.byClass.get(token);
-    if (decls === undefined || projectByClass.has(token)) continue;
+    if (decls === undefined || emitted.has(token)) continue;
     const main = decls.find((d) => !d.property.startsWith('--') && groupsOf(d.property).length > 0) ?? decls.find((d) => !d.property.startsWith('--')) ?? decls[0]!;
     const parts = classParts(token);
     const segments = parts.base.split('-');
@@ -706,7 +728,7 @@ function offScaleOf(
       }
     }
     tries.set(token, list);
-    found.set(token, { property: main.property, value: resolveVars(main.value, defaults.theme), root: segments[0]!, suggestions: [] });
+    found.set(token, { property: main.property, value: resolveVars(main.value, defaults.theme), root: segments[0]!, negative: parts.negative, suggestions: [] });
   }
   const asked = [...new Set([...tries.values()].flat().map((t) => t.utility))];
   if (asked.length > 0) {
@@ -842,41 +864,61 @@ export async function buildTailwind(
   const facts = emptyFacts();
   addStyleFacts(postcss.parse(css, { map: false }), facts);
 
-  // each @source inline(…) at-rule alone: what its own compile's baseline adds to the stylesheets' own CSS
-  const inline: { site: ClassSite; decls: CompiledDecl[] }[] = [];
-  const unique = [...new Map(inlineSources.map((s) => [s.key, s])).values()];
-  for (const source of unique) {
-    const alone = await compileOnce(compile, p, entry, source.key, () => {}, () => {});
-    const generated = apiCall(entry, version, () => alone.build([]));
-    const classes = new Set<string>();
-    postcss.parse(generated, { map: false }).walkRules((r) => {
-      for (const m of r.selector.matchAll(CLASS)) classes.add(cssIdentName(m[1]!));
-    });
-    addStyleFacts(postcss.parse(generated, { map: false }), facts);
-    const own = split(generated, baseline, classes, placer(apiCall(entry, version, () => alone.buildSourceMap())));
-    unscanned.push(...own.unscanned);
-    for (const [token, decls] of own.byClass) {
-      inline.push({ site: { file: source.file, line: source.line, column: source.column, symbol: '@source inline', token, group: `s:${source.key}` }, decls });
-    }
-  }
-
-  // Tailwind's default scale: the same entry with every namespace reset blanked, built from the same candidates. A class
-  // it builds and the project's entry doesn't is off-scale; its suggestions are built by the project's compiler. Both
-  // builds are split as the batch is (each declaration placed by its own build's source map), so a class differs only
-  // by the theme. What they place as unscanned is the batch's already, and is left out.
-  let offScale = new Map<string, OffScale>();
-  if (themeVars !== undefined) {
-    let defaults: Awaited<ReturnType<Compile>>;
+  // Tailwind's default scale (themeVars given): the same entry with every namespace reset blanked, built from the same
+  // candidates, and each @source inline(…) at-rule alone below. Both builds are split as the batch is (each declaration
+  // placed by its own build's source map), so a class differs only by the theme. What they place as unscanned is the
+  // project build's already, and is left out.
+  const compileDefault = async (keepInline: string | null) => {
     try {
-      defaults = await compileOnce(compile, p, entry, null, () => {}, () => {}, undefined, true);
+      return await compileOnce(compile, p, entry, keepInline, () => {}, () => {}, undefined, true);
     } catch (err) {
       throw new TailwindCompileError(entry, `with Tailwind's default theme: ${err instanceof TailwindCompileError ? err.message.slice(err.message.indexOf(': ') + 2) : firstLine(err)}`);
     }
-    const defaultCss = apiCall(entry, version, () => defaults.build([]));
-    const defaultBaseline = baselineOf(defaultCss, placer(apiCall(entry, version, () => defaults.buildSourceMap())));
-    const defaultBatch = apiCall(entry, version, () => defaults.build([...set]));
-    const defaultParts = split(defaultBatch, defaultBaseline, set, placer(apiCall(entry, version, () => defaults.buildSourceMap())));
-    offScale = offScaleOf(set, parts.byClass, defaultParts, themeVars, (classes) => {
+  };
+  let defaults: { baseline: Baseline; parts: Split } | null = null;
+  if (themeVars !== undefined) {
+    const compiled = await compileDefault(null);
+    const defaultCss = apiCall(entry, version, () => compiled.build([]));
+    const defaultBaseline = baselineOf(defaultCss, placer(apiCall(entry, version, () => compiled.buildSourceMap())));
+    const defaultBatch = apiCall(entry, version, () => compiled.build([...set]));
+    defaults = { baseline: defaultBaseline, parts: split(defaultBatch, defaultBaseline, set, placer(apiCall(entry, version, () => compiled.buildSourceMap()))) };
+  }
+
+  // each @source inline(…) at-rule alone: what its own compile's baseline adds to the stylesheets' own CSS; with the
+  // default scale checked, the classes it adds under Tailwind's default theme that it emits nothing for under the
+  // project's (PR #15 Codex review: a safelisted `p-4`), reported on the at-rule as off-scale
+  const inline: { site: ClassSite; decls: CompiledDecl[] }[] = [];
+  const inlineDefaults = { byClass: new Map<string, readonly CompiledDecl[]>(), theme: new Map<string, string>() };
+  const unique = [...new Map(inlineSources.map((s) => [s.key, s])).values()];
+  for (const source of unique) {
+    const at = (token: string): ClassSite => ({ file: source.file, line: source.line, column: source.column, symbol: '@source inline', token, group: `s:${source.key}` });
+    const alone = await compileOnce(compile, p, entry, source.key, () => {}, () => {});
+    const generated = apiCall(entry, version, () => alone.build([]));
+    addStyleFacts(postcss.parse(generated, { map: false }), facts);
+    const own = split(generated, baseline, selectorClasses(generated), placer(apiCall(entry, version, () => alone.buildSourceMap())));
+    unscanned.push(...own.unscanned);
+    for (const [token, decls] of own.byClass) inline.push({ site: at(token), decls });
+    if (defaults === null) continue;
+    const aloneDefault = await compileDefault(source.key);
+    const generatedDefault = apiCall(entry, version, () => aloneDefault.build([]));
+    const classes = selectorClasses(generatedDefault);
+    const ownDefault = split(generatedDefault, defaults.baseline, classes, placer(apiCall(entry, version, () => aloneDefault.buildSourceMap())));
+    const emittedHere = emittersOf(generated, classes);
+    for (const [token, decls] of ownDefault.byClass) {
+      if (emittedHere.has(token)) continue;
+      if (!inlineDefaults.byClass.has(token)) inlineDefaults.byClass.set(token, decls);
+      inline.push({ site: at(token), decls: [] }); // judged as off-scale only: it builds nothing here
+    }
+    for (const [name, value] of ownDefault.theme) inlineDefaults.theme.set(name, value);
+  }
+
+  // A class that emits no CSS at all in the project's build and builds under the default theme is off-scale; its
+  // suggestions are built by the project's compiler.
+  let offScale = new Map<string, OffScale>();
+  if (defaults !== null) {
+    const byClass = new Map([...inlineDefaults.byClass, ...defaults.parts.byClass]);
+    const theme = new Map([...inlineDefaults.theme, ...defaults.parts.theme]);
+    offScale = offScaleOf(new Set([...set, ...inlineDefaults.byClass.keys()]), emittersOf(css, set), { byClass, theme }, themeVars!, (classes) => {
       const built = apiCall(entry, version, () => compiler.build(classes));
       return split(built, baseline, new Set([...set, ...classes]), placer(apiCall(entry, version, () => compiler.buildSourceMap())));
     });

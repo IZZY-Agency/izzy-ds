@@ -263,7 +263,10 @@ export interface KitTokens {
 }
 
 function offScaleFinding(site: ClassSite, off: OffScale, kit: KitTokens): Finding {
-  const target = measure(off.value);
+  // a negative utility (`-m-4`, -16px) is ranked by its size against the tokens' values (PR #15 Codex review), and its
+  // suggestions keep the sign
+  const measured = measure(off.value);
+  const target = measured !== null && off.negative ? { ...measured, n: Math.abs(measured.n) } : measured;
   const distance = (themeVar: string) => {
     const v = kit.value(themeVar);
     const m = v === undefined ? null : measure(v);

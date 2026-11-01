@@ -315,6 +315,35 @@ describe('Tailwind default-scale classes on test/fixtures/web-tailwind', () => {
     expect(use('text-zinc-900')).toBe('text-text-default, text-text-on-action');
   });
 
+  // PR #15 Codex review (P2): a `.p-4` rule the project writes in a scanned stylesheet is subtracted with the baseline,
+  // so p-4 looked like it emitted nothing. A class that emits any CSS in the project's build isn't the default scale.
+  it('leaves a class the project writes itself alone, and still reports one it does not write', async () => {
+    expect(offScale.filter((f) => f.snippet === 'p-4').map((f) => f.line)).toEqual([7]); // the fixture writes no .p-4
+    const root = copyOf((r) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n.p-4 {\n  padding: var(--fx-space-inline-md);\n}\n`));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.rule === OFF_SCALE && f.file === 'src/components/Scale.tsx');
+    expect(found.map((f) => f.snippet!).sort(byText)).toEqual(['font-semibold', 'leading-10', 'md:p-4', 'tracking-tight']);
+  });
+
+  // PR #15 Codex review (P2): the default-theme build dropped every @source inline(…), so a default-scale class
+  // safelisted there was never reported. It is, on that at-rule, as an inline class's raw value is.
+  it('reports a default-scale class an @source inline(…) safelists, on that at-rule, and leaves a token utility alone', async () => {
+    const root = copyOf((r) =>
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@source inline("p-px");\n', '@source inline("p-px");\n@source inline("p-4");\n@source inline("p-inline-md");\n')),
+    );
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/app/globals.css');
+    expect(found.filter((f) => f.rule === OFF_SCALE).map((f) => [f.line, f.snippet, f.symbol, f.message])).toEqual([
+      [5, 'p-4', '@source inline', '"p-4" is Tailwind\'s default scale, not a design token; use p-stack-lg, p-inline-md, p-stack-sm (at column 1)'],
+    ]);
+    expect(found.filter((f) => f.line === 6)).toEqual([]);
+  });
+
+  // PR #15 Codex review (P3): a negative utility's value was ranked against the tokens' positive values
+  it('ranks a negative utility by its size, keeping the sign: -m-4 (-16px) suggests -m-stack-lg first', async () => {
+    const root = copyOf((r) => write(r, 'src/components/Negative.tsx', '// test input\nexport const N = () => <p className="-m-4" />;\n'));
+    const found = findingsOf(await tailwind(root)).filter((f) => f.file === 'src/components/Negative.tsx' && f.rule === OFF_SCALE);
+    expect(found.map((f) => /; use (.*) \(at column \d+\)$/.exec(f.message)?.[1])).toEqual(['-m-stack-lg, -m-inline-md, -m-stack-sm']);
+  });
+
   it('says so when no token utility of the registry fits the class', async () => {
     const root = copyOf((r) => write(r, 'src/components/Blur.tsx', '// test input\nexport const B = () => <p className="text-sm" />;\n'));
     const [f] = findingsOf(await tailwind(root)).filter((x) => x.file === 'src/components/Blur.tsx');

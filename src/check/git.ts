@@ -10,6 +10,7 @@
 // is skipped and reported, and the rest still count.
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isRepoPath } from '../core/safe-fs.js';
 import { fold } from './files.js';
@@ -462,16 +463,27 @@ function trackedGitSync(root: string, args: readonly string[]): string | null {
 }
 
 /**
- * The top folder of the git work tree `cwd` is in (`git rev-parse --show-toplevel`), or null outside one. A git that
- * fails where a `.git` exists at or above `cwd` (dubious ownership, a broken repo) is a GitError, never "no work tree".
+ * The real path of the top folder of the git work tree `cwd` is in (`git rev-parse --show-toplevel`), or null outside
+ * one. Real as `fs.promises.realpath` gives it (native: a case-folding file system answers with the folder's own case),
+ * so it compares with another real path: git spells the top as GIT_WORK_TREE does, in any case (PR #15 Codex review).
+ * A git that fails where a `.git` exists at or above `cwd` (dubious ownership, a broken repo) is a GitError, never "no
+ * work tree"; so is a top that can't be resolved (GIT_WORK_TREE naming a folder that isn't there).
  */
 export async function workTreeTop(cwd: string): Promise<string | null> {
+  let top: string;
   try {
-    const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
-    return top === '' ? null : path.resolve(top);
+    top = (await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
   } catch (err) {
     if (err instanceof GitError && !(await insideWorkTree(cwd))) return null;
     throw err;
+  }
+  if (top === '') return null;
+  const spelled = path.resolve(cwd, top);
+  try {
+    return await realpath(spelled);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.message : String(err));
+    throw new GitError(`git's work tree top ${spelled} can't be resolved (${code}), so izzy-ds can't tell where the project ends`);
   }
 }
 
