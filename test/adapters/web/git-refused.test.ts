@@ -82,7 +82,7 @@ describe('izzy-ds check with a tool committed to git', () => {
         stage: 'source',
         outcome: 'error',
         findings: [],
-        detail: "izzy-ds won't load stylelint: node_modules/stylelint is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)node_modules/stylelint'",
+        detail: "izzy-ds won't load stylelint: node_modules/stylelint is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)node_modules/stylelint', then delete node_modules/stylelint and reinstall your dependencies",
       },
     ]);
     expect(report.evaluation.exitCode).toBe(2);

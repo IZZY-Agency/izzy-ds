@@ -66,17 +66,23 @@ export class PackageCommitted extends PackageReadRefused {
 
 /**
  * Why code the tracked `entry` covers doesn't run, after `izzy-ds won't load <tool>: `: the folder, relative to the
- * repository's top, is committed to git (or is a gitlink git can't list), why that matters (`detail` adds to it), then
- * the way out on its own clause (check/git.ts untrackCommand), from the repository's top when it is a `git -C`.
+ * repository's top (absolute in an enclosing work tree), is committed to git (or is a gitlink git can't list), why that
+ * matters (`detail` adds to it), then the way out: untrack it (check/git.ts untrackCommand, from the repository's top
+ * when it is a `git -C` into a work tree the repository holds), then delete the folder and reinstall, since `git rm
+ * --cached` leaves the committed bytes on disk, untracked, where they count as installed (PR #15, Plan 3 round 5 row 5).
+ * A gitlink outside node_modules delivers no bytes, and its folder holds what was put there, so it isn't deleted.
  */
 export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, detail = ''): string {
   const command = untrackCommand(boundary.top, entry);
   // a `git -C` into a work tree the repository holds runs from its top; one into an enclosing work tree, from anywhere
-  const where = command.startsWith('git -C ') && entry.enclosing === undefined ? ", from the repository's top" : '';
+  const where = command.startsWith('git -C ') && entry.enclosing === undefined ? " (from the repository's top)" : '';
+  const folder = committedPath(entry);
+  const untrack = `untrack it with ${command}${where}`;
+  const wayOut = entry.unlisted && !inNodeModulesFolder(entry.path) ? untrack : `${untrack}, then delete ${folder} and reinstall your dependencies`;
   if (entry.unlisted) {
-    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}). Check it out, or remove it from git${where}: ${command}`;
+    return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}); check it out, or ${wayOut}`;
   }
-  return `${committedPath(entry)} is committed to git (code there could run while checks run${detail}). Remove it from git${where}: ${command}`;
+  return `${folder} is committed to git (code there could run while checks run${detail}); ${wayOut}`;
 }
 
 /**

@@ -1073,17 +1073,18 @@ ERROR    web:source:eslint:shared/Badge.tsx  outside packageDir app: ESLint runs
 
 ## Committed `node_modules`
 
-izzy-ds runs only installed tools. While a tool runs, code inside the git work tree may load only from a `node_modules` folder that git doesn't track. A `node_modules` folder committed anywhere in the work tree (or in a submodule) is refused, and the refusal names the command that fixes it. With `stylelint-declaration-strict-value` committed by `git add -f`, the check exited 2 with:
+izzy-ds runs only installed tools. While a tool runs, code inside the git work tree may load only from a `node_modules` folder that git doesn't track. A `node_modules` folder committed anywhere in the work tree (or in a submodule, or in a work tree around it above the project, such as the main checkout around a linked worktree) is refused, and the refusal names the way out. With `stylelint-declaration-strict-value` committed by `git add -f`, the check exited 2 with:
 
 ```text
-ERROR    web:compat:stylelint-declaration-strict-value  izzy-ds won't load stylelint-declaration-strict-value: node_modules/stylelint-declaration-strict-value is committed to git (code there could run while checks run). Remove it from git: git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value'
+ERROR    web:compat:stylelint-declaration-strict-value  izzy-ds won't load stylelint-declaration-strict-value: node_modules/stylelint-declaration-strict-value is committed to git (code there could run while checks run); untrack it with git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value', then delete node_modules/stylelint-declaration-strict-value and reinstall your dependencies
 ```
 
-After that command and a commit, the check exited 0 again:
+Untracking alone isn't enough: `git rm --cached` leaves the committed files on disk, untracked, where they count as installed. Untrack the folder, commit, then reinstall: `npm ci` deletes `node_modules` and installs it again from the lockfile. After that, the check exited 0 again:
 
 ```sh
 git rm -r --cached ':(top)node_modules/stylelint-declaration-strict-value'
 git commit -m "Stop tracking node_modules"
+npm ci
 ```
 
 ## What W2 adds
