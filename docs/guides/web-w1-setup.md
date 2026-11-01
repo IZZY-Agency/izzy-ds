@@ -542,6 +542,16 @@ Commit them all, with `tokens/` and `.izzy-ds/config.json`. The check compares t
 
 Run the build again after every token change. Never edit the generated files by hand.
 
+### Where izzy-ds looks for the project
+
+Every command works on the project root: the nearest folder, at or above the one you run it from, that holds `.izzy-ds/config.json`. The search never goes above the top of the git work tree (outside git, it goes up to the filesystem root). So `npx --no-install izzy-ds check --stage spec freshness source` run in `src/components/` checks the whole project, as it does from the root. When no folder on the way up has the config, the command stops (exit 2) with `.izzy-ds/config.json not found`, then the folders it searched and a link to this guide.
+
+To name the root yourself, pass `--root <dir>`, before or after the command. It is resolved from the current folder, and nothing is searched. From the folder that holds `my-app/`:
+
+```sh
+my-app/node_modules/.bin/izzy-ds --root my-app check --stage spec freshness source
+```
+
 ## 6. Wire the token CSS into the app
 
 `src/app/globals.css` imports Tailwind, the token blocks and the token theme, in this order:
@@ -782,7 +792,7 @@ Add `--json` for the full report, with every unit and finding.
 
 ### While you edit
 
-The `edit` tier checks only the files you name, with the source stage only. It took under a second on one file:
+The `edit` tier checks only the files you name, with the source stage only. It took about a second on one file:
 
 ```sh
 npx --no-install izzy-ds check --tier edit --files src/components/Card.tsx
@@ -995,26 +1005,40 @@ These rules came out of the W1 build and the first real run.
 
 **2. An app in a subfolder: set `packageDir`, and never copy DESIGN.md by hand.** impeccable looks for `DESIGN.md` from each file's folder up to the nearest folder with a `package.json` or `.git`. `izzy-ds build` writes `DESIGN.md` at the repository root, which impeccable can't reach from an app in `app/` with its own `package.json`. So when `packageDir` isn't `"."`, the build also writes a mirror into the app: `<packageDir>/DESIGN.md` and `<packageDir>/.impeccable/design.json`. Commit them with the other generated files; the freshness check covers them.
 
-The build records each mirror it writes, with a hash of its bytes, in `.izzy-ds/mirrors.json`; commit that file too. The build never overwrites a file it didn't write. If the app already has its own `DESIGN.md`, the build stops before writing anything (exit 2):
+In this layout izzy-ds is installed in `app/node_modules` and the config is at the root. Run every izzy-ds command inside `app/` (or a folder below it) with `npx --no-install izzy-ds`: it finds the config at the root (see [Where izzy-ds looks for the project](#where-izzy-ds-looks-for-the-project)). From the repository root, `npx` doesn't find izzy-ds, because it isn't installed there.
+
+The build never overwrites a file it didn't write, and never deletes a mirror. It writes a mirror only where there is no file yet, or where the file holds what izzy-ds writes there: the bytes it is about to write, or the root `DESIGN.md` as it is on disk or as committed. If the app already has its own `DESIGN.md`, the build stops before writing anything (exit 2):
 
 ```text
 izzy-ds build: app/DESIGN.md exists and isn't izzy-ds's mirror; move what you need into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build
 ```
 
-Do what it says: move the notes you want to keep into the root `DESIGN.md`, then, from the repository root:
+Do what it says: move the notes you want to keep into the root `DESIGN.md`, then, in `app/`:
 
 ```sh
-git rm -q app/DESIGN.md
-app/node_modules/.bin/izzy-ds build
+git rm -q DESIGN.md
+npx --no-install izzy-ds build
 ```
 
-In this layout izzy-ds is installed in `app/node_modules`, but the config is at the root, so run every izzy-ds command from the root through `app/node_modules/.bin/izzy-ds` (for example `app/node_modules/.bin/izzy-ds check --stage spec freshness source`). `npx --no-install izzy-ds build` run inside `app/` stops with `.izzy-ds/config.json not found`.
+izzy-ds writes all of a DESIGN.md's frontmatter: `version`, `name`, `description`, `colors`, `typography`, `rounded`, `spacing` and `components`. Any other key marks the file as someone's own, so the build refuses a file at the mirror's place whose frontmatter has one, even a byte-for-byte copy of the root `DESIGN.md`. With this at the top of `app/DESIGN.md`, the build stops with the same message as above:
 
-A hand edit to the mirror fails the check as `core/stale-output` (`app/DESIGN.md is out of date; run izzy-ds build`), and the build then refuses it with the same message as above, because the bytes are no longer the ones it wrote. Delete the file and build again.
+```md
+---
+version: "alpha"
+owner: "web-team"
+```
 
-Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. One that differs from the generated file fails `web/design-md-copy`: `docs/DESIGN.md isn't generated by izzy-ds and differs from DESIGN.md; delete it`. A `DESIGN.md` that isn't an izzy-ds file (an architecture note in `docs/`, with no izzy-ds frontmatter) is left alone.
+A hand edit to the mirror fails the check as `core/stale-output`:
 
-In a copy of the example app moved to `app/`, with `"packageDir": "app"`, `"source": ["app/src/**/*"]` and the CSS imports pointed one folder further up, `izzy-ds build` wrote 11 files (the mirror and `.izzy-ds/mirrors.json` included), and the check exited 0.
+```text
+FAIL     core/stale-output  app/DESIGN.md  app/DESIGN.md was edited by hand, so izzy-ds build won't overwrite it: move your changes into DESIGN.md, delete app/DESIGN.md, then run izzy-ds build
+```
+
+The build then refuses it with the message above, because the bytes are no longer ones izzy-ds writes there. Do what the message says.
+
+Don't put a DESIGN.md of your own on impeccable's lookup path, or a copy of the generated one anywhere in the work tree. Each fails `web/design-md-copy`, even a copy identical to the generated file, since it goes stale with the next token change: `docs/DESIGN.md isn't generated by izzy-ds any more (or never was); delete it`. Away from impeccable's lookup path, a `DESIGN.md` that isn't an izzy-ds file (an architecture note in `docs/`, with no izzy-ds frontmatter) is left alone.
+
+In a copy of the example app moved to `app/`, with `"packageDir": "app"`, `"source": ["app/src/**/*"]` and the CSS imports pointed one folder further up, `npx --no-install izzy-ds build` run in `app/` wrote 10 files (the mirror's two included), and the check run there exited 0.
 
 **3. Keep JSX inside `packageDir`.** ESLint runs from the project in `packageDir`. A `.tsx` file outside it is an error until you take it out of `source`. With `"packageDir": "app"` and `shared/**/*` in `source`:
 
