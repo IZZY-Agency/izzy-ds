@@ -2,7 +2,8 @@
 // test/fixtures/web-tailwind (a test input, see its README.md), changed by test-input files; the copies link the kit's
 // node_modules unless a case builds its own. The Tailwind compile runs in the compile child (row 2), so these tests
 // need the built kit (`npm run build`).
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
@@ -533,20 +534,23 @@ describe("fixes 5, row 2: the kit's own web CSS comes from the config, for both 
     expect(generated.globs).toEqual(['dist/**']);
   });
 
-  it('names the same kit files under the mounted home in a consumer', async () => {
+  // round 5 row 1: a consumer's mounted files are scanned, only their token definitions exempt, until Plan 3's
+  // artifact digest check verifies them
+  it('names the same kit files under the mounted home in a consumer, exempting only their token definitions', async () => {
     const root = consumerOf();
     const generated = await generatedOf(await ctxOf(root));
-    expect([...generated.files].sort()).toEqual([`${HOME_CSS}/aliases.css`, `${HOME_CSS}/tailwind.css`, `${HOME_CSS}/tokens.css`]);
+    expect([...generated.files]).toEqual([]);
+    expect([...generated.tokenDefinitions].sort()).toEqual([`${HOME_CSS}/aliases.css`, `${HOME_CSS}/tailwind.css`, `${HOME_CSS}/tokens.css`]);
   });
 
-  it("skips the mounted home's output in a consumer's stylelint scan: no token is reported as redeclared", async () => {
+  it("scans the mounted home's output in a consumer, where no token definition is reported as redeclared", async () => {
     const root = consumerOf((r) => {
       editJson(r, '.izzy-ds/config.json', (json) => {
         (json.platforms as { web: { source: string[] } }).web.source = ['src/**/*', `${HOME_CSS}/**`];
       });
     });
     const units = await source(root);
-    expect(units.filter((u) => u.unit.includes('.izzy-ds/home'))).toEqual([]);
+    for (const f of ['aliases.css', 'tailwind.css', 'tokens.css']) expect(unitOf(units, `web:source:stylelint:${HOME_CSS}/${f}`)).toMatchObject({ outcome: 'pass' });
     expect(findingsOf(units).filter((f) => f.message.includes('do not redeclare'))).toEqual([]);
   }, 60_000);
 
@@ -560,5 +564,129 @@ describe("fixes 5, row 2: the kit's own web CSS comes from the config, for both 
     expect(errorOf(units)).toBeUndefined();
     expect(units.filter((u) => u.unit.includes('.izzy-ds/home'))).toEqual([]);
     expect(unitOf(units, 'web:source:tailwind:src/components/Tokens.tsx')).toMatchObject({ outcome: 'pass' });
+  }, 60_000);
+});
+
+// PR #14 Codex review, round 5 (pr14-codex-fixes-5.md), rows 1–4: Codex's repros.
+describe("round 5, row 1: a consumer's mounted files are scanned until a check verifies their bytes", () => {
+  it('reports a raw value written into a mounted aliases.css (a consumer without Tailwind, no generated globs)', async () => {
+    const root = consumerOf((r) => {
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        (json.platforms as { web: { source: string[] } }).web.source = ['src/**/*', `${HOME_CSS}/**`];
+      });
+      write(r, 'src/app/globals.css', '/* test input: no Tailwind */\n.page {\n  margin: 0;\n}\n');
+      editJson(r, 'package.json', (json) => {
+        for (const field of ['dependencies', 'devDependencies']) delete (json[field] as Record<string, string> | undefined)?.tailwindcss;
+      });
+      write(r, `${HOME_CSS}/aliases.css`, '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+    });
+    const units = await source(root);
+    expect(units.filter((u) => u.unit.startsWith('web:source:tailwind'))).toEqual([]);
+    const aliases = unitOf(units, `web:source:stylelint:${HOME_CSS}/aliases.css`);
+    expect(aliases?.outcome).toBe('fail');
+    expect(aliases!.findings.map((f) => f.line)).toContain(3);
+  }, 60_000);
+
+  it("keeps the home's whole-file skip: its own output in the source globs gets no unit", async () => {
+    const root = copyOf((r) => {
+      editJson(r, '.izzy-ds/config.json', (json) => {
+        const web = (json.platforms as { web: { source: string[]; generated: string[] } }).web;
+        web.source = ['src/**/*', 'dist/css/**'];
+        web.generated = [];
+      });
+      write(r, 'dist/css/tokens.css', `${read(r, 'dist/css/tokens.css')}.badge {\n  padding: 13px;\n}\n`);
+    });
+    const units = await source(root);
+    expect(units.filter((u) => u.unit.startsWith('web:source:stylelint:dist/'))).toEqual([]);
+  }, 60_000);
+
+  it("raises nothing for a mounted tokens.css a consumer's SCSS loads into its compiled CSS", async () => {
+    const root = consumerOf((r) => {
+      write(r, 'src/styles/brand.scss', `/* test input */\n@use "../../${HOME_CSS}/tokens";\n.brand {\n  padding: var(--fx-space-inline-md);\n}\n`);
+    });
+    const units = await source(root);
+    expect(unitOf(units, 'web:source:stylelint:src/styles/brand.scss')).toMatchObject({ outcome: 'pass' });
+    expect(findingsOf(units).filter((f) => f.message.includes('do not redeclare'))).toEqual([]);
+  }, 60_000);
+});
+
+describe('round 5, row 2: trust is decided per declaration, from its own origin', () => {
+  it('reports a token a repo file redeclares in @theme static, which Tailwind merges into its own :root rule', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/app/raw.txt', '/* test input */\n@theme static {\n  --fx-color-text-default: #f00;\n}\n');
+      importIntoEntry(r, './raw.txt');
+    });
+    const units = await source(root);
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-redeclared', 3]]);
+    // Tailwind's own theme and preflight raise nothing
+    expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
+  }, 60_000);
+});
+
+describe("round 5, row 3: a file git tracks under node_modules isn't a package", () => {
+  // test inputs: a stylesheet under node_modules/rogue, imported relatively from the entry
+  const rogue = (track: boolean) =>
+    copyOf((r) => {
+      rmSync(path.join(r, '.git'), { recursive: true, force: true });
+      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
+      write(r, 'node_modules/rogue/raw.txt', '/* test input */\n@layer base {\n  .badge {\n    padding: 13px;\n  }\n}\n');
+      if (track) execFileSync('git', ['add', '-f', 'node_modules/rogue/raw.txt'], { cwd: r, stdio: 'ignore' });
+      importIntoEntry(r, '../../node_modules/rogue/raw.txt');
+      write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
+    }, 'own');
+
+  it('judges a committed stylesheet under node_modules in any context', async () => {
+    const units = await tailwind(rogue(true));
+    expect(linesOf(units, 'web:source:tailwind:node_modules/rogue/raw.txt')).toEqual([['web/registry-only', 4]]);
+  }, 60_000);
+
+  it('scans a committed stylesheet under node_modules that is CSS by name, with the files the loader resolved', async () => {
+    const root = copyOf((r) => {
+      rmSync(path.join(r, '.git'), { recursive: true, force: true });
+      execFileSync('git', ['init', '-q'], { cwd: r, stdio: 'ignore' });
+      // the kit's packages, each linked, so stylelint and the rest load while node_modules/rogue is the repo's own
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) {
+        if (name === 'tailwindcss' || name === '.bin') continue;
+        symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(r, 'node_modules', name), 'dir');
+      }
+      write(r, 'node_modules/rogue/raw.css', '/* test input */\n.badge {\n  padding: 13px;\n}\n');
+      execFileSync('git', ['add', '-f', 'node_modules/rogue/raw.css'], { cwd: r, stdio: 'ignore' });
+      importIntoEntry(r, '../../node_modules/rogue/raw.css');
+    }, 'own');
+    const raw = unitOf(await source(root), 'web:source:stylelint:node_modules/rogue/raw.css');
+    expect(raw?.outcome).toBe('fail');
+    expect(raw!.findings.map((f) => f.line)).toContain(3);
+  }, 60_000);
+
+  it('leaves the same stylesheet alone when it is installed, not committed', async () => {
+    const units = await tailwind(rogue(false));
+    expect(errorOf(units)).toBeUndefined();
+    expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
+  }, 60_000);
+});
+
+describe('round 5, row 4: an @property initial-value is a definition of its name', () => {
+  const withRaw = (text: string, extra: (r: string) => void = () => {}) =>
+    copyOf((r) => {
+      write(r, 'src/app/raw.txt', text);
+      importIntoEntry(r, './raw.txt');
+      extra(r);
+    });
+
+  it('reports a token registered again in an @property nested in @layer base', async () => {
+    const root = withRaw('/* test input */\n@layer base {\n  @property --fx-color-text-default {\n    syntax: "<color>";\n    inherits: false;\n    initial-value: #f00;\n  }\n}\n');
+    expect(linesOf(await source(root), 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-redeclared', 6]]);
+  }, 60_000);
+
+  it('reports a token registered again in a top-level @property, once', async () => {
+    const root = withRaw('/* test input */\n@property --fx-color-text-default {\n  syntax: "<color>";\n  inherits: false;\n  initial-value: #f00;\n}\n');
+    expect(linesOf(await source(root), 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-redeclared', 5]]);
+  }, 60_000);
+
+  it('reports a raw initial-value of a name that feeds a constrained property', async () => {
+    const root = withRaw('/* test input */\n@layer base {\n  @property --pad-x {\n    syntax: "<length>";\n    inherits: false;\n    initial-value: 13px;\n  }\n}\n', (r) =>
+      write(r, 'src/styles/pad.css', '/* test input */\n.pad {\n  padding: var(--pad-x);\n}\n'),
+    );
+    expect(linesOf(await source(root), 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/no-raw-custom-property', 6]]);
   }, 60_000);
 });

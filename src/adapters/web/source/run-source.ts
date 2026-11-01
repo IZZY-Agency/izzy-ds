@@ -145,6 +145,7 @@ async function stylelintUnits(
       feeds: scope.feeds,
       aliases: scope.aliases,
       generated: [...generated.globs, ...generated.files],
+      tokenDefinitions: [...generated.tokenDefinitions],
       variables: scope.variables ?? new Map(),
       functions: scope.functions ?? new Set(),
       ...(ctx.options.preprocessor ? { preprocessor: ctx.options.preprocessor } : {}),

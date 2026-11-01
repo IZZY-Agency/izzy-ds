@@ -375,23 +375,35 @@ export function webOutputPaths(config: Config): { tokens: string; tailwind: stri
 }
 
 /**
- * The kit's own web CSS at `root`, repo-relative: the one list both the source scan's skip list (files.ts
- * `generatedOf`) and the Tailwind check's exemption take, never `registry.json`, which a pull request can edit (PR #14
- * round 4 row 5, fixes 5 row 2).
- * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
- *   project names web aliases. None when web isn't one of the config's outputs. Aliases izzy-ds can't read leave
- *   aliases.css out: it is then checked as source.
- * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4). The home's config
- *   isn't there to say which it wrote, so all three are named; `izzy-ds sync` writes only the artifact's.
- * Skipping a whole file is safe because freshness fails any hand edit at the PR tier: a home rebuilds and compares
- * bytes, and a consumer verifies the mounted home's digests (Plan 3's home-artifact check), where a file the artifact
- * doesn't list fails too.
+ * How much of a kit CSS file the source checks exempt: `file`, the whole file (skipped); `tokens`, only the definitions
+ * of the registry tokens' own custom properties (the file is checked, and anything else in it is judged as source).
  */
-export async function webGeneratedCss(root: string, config: Config): Promise<string[]> {
+export type KitExemption = 'file' | 'tokens';
+export interface KitCss {
+  path: string; // repo-relative
+  exempt: KitExemption;
+}
+
+/**
+ * The kit's own web CSS at `root`, and how much of each the source checks exempt: the one list both the source scan
+ * (files.ts `generatedOf`) and the Tailwind check take, never `registry.json`, which a pull request can edit (PR #14
+ * round 4 row 5, fixes 5 row 2). A whole-file skip is allowed only where a registered check verifies the file's bytes
+ * (round 5 row 1).
+ * - home, both: what the build writes (the tokens generator's rule): this output's stylesheets, and aliases.css when the
+ *   project names web aliases; none when web isn't one of the config's outputs. Freshness rebuilds them and compares
+ *   bytes, so each is skipped whole. Aliases izzy-ds can't read leave aliases.css out: it is then checked as source.
+ * - consumer: the same kit file names under the mounted home (`<HOME_DIR>/dist/css`, design §9.4), all three, since the
+ *   home's config isn't there to say which it wrote. Nothing verifies their bytes yet, so only token definitions are
+ *   exempt.
+ */
+export async function webGeneratedCss(root: string, config: Config): Promise<KitCss[]> {
   const aliasesCss = path.posix.join(homeLayout(config).registryRoot, ALIASES_CSS_PATH);
   if (config.role === 'consumer') {
+    // Consumer freshness skips the home's generators, and Plan 3's `sync` and its artifact digest check
+    // (core:freshness:home-artifact) aren't registered yet: until that check verifies the mounted bytes, these files are
+    // checked, only their token definitions exempt. Once it is registered, they move to the whole-file skip ('file').
     const dir = webDistDir(config);
-    return [`${dir}/${TOKENS_CSS}`, `${dir}/${TAILWIND_CSS}`, aliasesCss];
+    return [`${dir}/${TOKENS_CSS}`, `${dir}/${TAILWIND_CSS}`, aliasesCss].map((p) => ({ path: p, exempt: 'tokens' }));
   }
   if (!config.outputs.includes('web')) return [];
   const paths = webOutputPaths(config);
@@ -401,7 +413,7 @@ export async function webGeneratedCss(root: string, config: Config): Promise<str
   } catch {
     // the build reports the aliases file; nothing of aliases.css is exempt meanwhile
   }
-  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [aliasesCss] : [])];
+  return [paths.tokens, ...(paths.tailwind === null ? [] : [paths.tailwind]), ...(aliases ? [aliasesCss] : [])].map((p) => ({ path: p, exempt: 'file' }));
 }
 
 export const webTokenOutput: PlatformTokenOutput = {

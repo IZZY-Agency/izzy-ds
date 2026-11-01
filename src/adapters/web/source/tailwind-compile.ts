@@ -15,11 +15,12 @@ import { ResolverFactory } from 'oxc-resolver';
 import postcss, { type AtRule, type ChildNode, type Container, type Declaration, type Root } from 'postcss';
 import { loadCompat } from '../../../core/compat.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
-import { locatePackage, PackageReadRefused, projectBound } from '../packages.js';
+import { inNodeModulesFolder } from '../../../check/git.js';
+import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName } from './css-ident.js';
-import { addStyleFacts, emptyFacts, propagateFeeds, type Alias, type Aliases, type StyleFacts } from './preprocessor.js';
+import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { applyTokens } from './tailwind.js';
 import type { ClassSite } from './templates/index.js';
@@ -396,45 +397,92 @@ export interface UnscannedDecl {
   property: string;
   value: string;
 }
-// Where a rule of the output is written: `covered` (a stylesheet the run scans), `kit` (the kit's own CSS output),
-// `unscanned` (any other repo file outside node_modules), or `other` (a package's CSS, or nowhere the source map says).
+// Where a declaration of the output is written: `covered` (a stylesheet the run scans), `kit` (the kit's own CSS
+// output), `unscanned` (any other repository content: repoContent), or `other` (an installed package's CSS).
 type Origin = { kind: 'covered' } | { kind: 'kit'; file: string } | { kind: 'unscanned'; file: string } | { kind: 'other' };
-type Placed = { kind: 'covered' | 'other' } | { kind: 'unscanned'; decl: UnscannedDecl };
+// `skip`: never judged as a property (an @property rule's syntax and inherits descriptors; Tailwind's restatement of a
+// repo @property's initial-value, judged at the @property itself)
+type Placed = { kind: 'covered' | 'other' | 'skip' } | { kind: 'unscanned'; decl: UnscannedDecl };
+
+// The repo file and line Tailwind wrote a node of its output from, by its source map: the nearest mapping on the node's
+// own generated line.
+function originOf(byLine: ReadonlyMap<number, SourceMap['mappings']>, node: ChildNode): { file: string; line: number } | null {
+  const start = node.source?.start;
+  if (start === undefined) return null;
+  const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
+  const url = near?.originalPosition?.source.url;
+  if (url === null || url === undefined) return null;
+  const abs = url.startsWith('file://') ? new URL(url).pathname : url;
+  return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line };
+}
 
 /**
- * Where each declaration of one build's output is written, from that build's source map. In the kit's own output only a
- * registry token's own custom property is covered (PR #14 round 4 row 5): anything else written there is judged as
- * source, like an unscanned file's.
+ * Where each declaration of one build's output is written, from that build's source map. Trust is decided per
+ * declaration, from the declaration's own origin, never from the rule Tailwind merged it into (PR #14 round 5 row 2:
+ * a repo file's `@theme` variable lands in the `:root, :host` rule of Tailwind's own theme); a declaration with no
+ * origin is repo content (fail closed), judged where its rule comes from when that is a repo file, else at the entry.
+ * In the kit's own output only a registry token's own custom property is covered (round 4 row 5): anything else written
+ * there is judged as source, like an unscanned file's. In a repo file's `@property` rule, at any depth, the
+ * `initial-value` is a definition of the registered name and its other descriptors are never judged (round 5 row 4);
+ * Tailwind restates a top-level one's initial-value in its `@layer properties` fallback, from the @property's own
+ * position, which is skipped: the @property is judged once, at its initial-value.
  */
-function placerOf(map: SourceMap | null, classify: (file: string) => Origin, registryNames: ReadonlySet<string>): (d: Declaration, context: string) => Placed {
+function placerOf(
+  map: SourceMap | null,
+  classify: (file: string) => Origin,
+  registryNames: ReadonlySet<string>,
+  unmapped: (rule: { file: string; line: number } | null) => { file: string; line: number },
+): (d: Declaration, context: string) => Placed {
   const byLine = new Map<number, SourceMap['mappings']>();
   for (const m of map?.mappings ?? []) {
     const list = byLine.get(m.generatedPosition.line);
     if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
     else list.push(m);
   }
-  const origin = (node: ChildNode): { file: string; line: number } | null => {
-    const start = node.source?.start;
-    if (start === undefined) return null;
-    const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
-    const url = near?.originalPosition?.source.url;
-    if (url === null || url === undefined) return null;
-    const abs = url.startsWith('file://') ? new URL(url).pathname : url;
-    return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line };
+  const origin = (node: ChildNode) => originOf(byLine, node);
+  // per output: each repo @property's origin, name and initial-value, which Tailwind's fallback restates
+  const registrations = new WeakMap<Root, Set<string>>();
+  const registered = (root: Root): Set<string> => {
+    let keys = registrations.get(root);
+    if (keys === undefined) {
+      keys = new Set();
+      registrations.set(root, keys);
+      root.walkAtRules((a) => {
+        const name = registeredName(a as unknown as PreprocessorNode);
+        const at = name === null ? null : origin(a);
+        if (name === null || at === null) return;
+        a.each((child) => {
+          if (child.type === 'decl' && cssIdentName(child.prop).toLowerCase() === 'initial-value') keys!.add(`${at.file}\0${at.line}\0${name}\0${child.value}`);
+        });
+      });
+    }
+    return keys;
+  };
+  const ruleOf = (d: Declaration): ChildNode | null => {
+    for (let cur = d.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
+      if (cur.type === 'rule') return cur as ChildNode;
+    }
+    return null;
   };
   return (d, context) => {
-    let rule: ChildNode = d;
-    for (let cur = d.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
-      if (cur.type === 'rule') {
-        rule = cur as ChildNode;
-        break;
-      }
+    const own = origin(d);
+    if (own === null) {
+      const rule = ruleOf(d);
+      const at = unmapped(rule === null ? null : origin(rule));
+      return { kind: 'unscanned', decl: { file: at.file, line: at.line, selector: context, property: propOf(d.prop), value: d.value } };
     }
-    const from = origin(rule);
-    const where: Origin = from === null ? { kind: 'other' } : classify(from.file);
+    const where = classify(own.file);
     if (where.kind === 'covered' || where.kind === 'other') return { kind: where.kind };
-    if (where.kind === 'kit' && registryNames.has(propOf(d.prop))) return { kind: 'covered' };
-    return { kind: 'unscanned', decl: { file: where.file, line: origin(d)?.line ?? from!.line, selector: context, property: propOf(d.prop), value: d.value } };
+    let property = propOf(d.prop);
+    const name = registeredName(d.parent as unknown as PreprocessorNode);
+    if (name !== null) {
+      if (property !== 'initial-value') return { kind: 'skip' };
+      property = name;
+    } else if (property.startsWith('--') && registered(d.root()).has(`${own.file}\0${own.line}\0${property}\0${d.value}`)) {
+      return { kind: 'skip' };
+    }
+    if (where.kind === 'kit' && registryNames.has(property)) return { kind: 'covered' };
+    return { kind: 'unscanned', decl: { file: where.file, line: own.line, selector: context, property, value: d.value } };
   };
 }
 
@@ -444,6 +492,7 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
     const { context } = contextOf(d);
     const key = declKey(d, context);
     const where = place(d, context);
+    if (where.kind === 'skip') return;
     const into = where.kind === 'covered' ? out.covered : where.kind === 'unscanned' ? out.unscanned : out.other;
     into.set(key, (into.get(key) ?? 0) + 1);
     // round 4 row 3: a repo file's rule is judged in any context (base, theme, properties, keyframes): the exclusions are
@@ -541,6 +590,26 @@ async function markWritten(split: Split, map: SourceMap, root: string, runStyles
 
 // ---- the build ----
 
+/**
+ * Whether a stylesheet's real path is repository content, which the Tailwind check judges in any context, rather than
+ * an installed package's (PR #14 round 5 row 3): in the repo, and outside node_modules or under a node_modules folder
+ * git tracks there. "Package" is the tool guard's own rule (packages.ts `trustBoundary` and `coveringEntry` over the
+ * shared `trackedNodeModulesSync` listing: node_modules folders and tracked paths compared folded, a tracked entry
+ * covering everything beneath it). A tracked file under node_modules is still loaded, as CSS, but judged as source.
+ * Anything outside the repo is a package only where the loader's own boundary lets it be read at all. git failing in a
+ * work tree throws, as it does for the tool guard.
+ */
+function repoContent(root: string): (file: string) => boolean {
+  const repo = realOr(root) ?? root;
+  let boundary: ReturnType<typeof trustBoundary> | undefined;
+  return (file) => {
+    if (!within(repo, file)) return false;
+    if (!inNodeModulesFolder(posix(repo, file))) return true;
+    boundary ??= trustBoundary(repo);
+    return coveringEntry(boundary, file) !== undefined;
+  };
+}
+
 /** tailwindcss from packageDir, once its version is inside compat.json's range: the JS isn't loaded otherwise. */
 async function loadTailwind(p: WebProject, entry: string): Promise<{ compile: Compile; version: string }> {
   const pkg = await toolPackage(p.dir, 'tailwindcss');
@@ -608,17 +677,20 @@ export async function buildTailwind(
   const set = new Set(candidates);
   // re-review 1: the repo stylesheets the loader returned are the run's to scan; only their rules leave the build
   const repo = realOr(p.root) ?? p.root;
-  const inRepo = (file: string) => within(repo, file) && !path.relative(repo, file).split(path.sep).includes('node_modules');
-  const resolved = [...loaded].filter((f) => loaded.has(f) && inRepo(f)).map((f) => posix(repo, f)).sort();
+  const isRepoContent = repoContent(p.root);
+  const resolved = [...loaded].filter(isRepoContent).map((f) => posix(repo, f)).sort();
   // round 3 row 3: only a rule written in a stylesheet the run scans leaves the build; round 4 row 5: in the kit's CSS
   // output (paths from the config's generators), only a registry token's own custom property does
   const classify = (file: string): Origin => {
-    if (!inRepo(file)) return { kind: 'other' };
+    if (!isRepoContent(file)) return { kind: 'other' };
     const rel = posix(repo, file);
     if (runStylesheets.has(rel)) return { kind: 'covered' };
     return kitOutputs.has(rel) ? { kind: 'kit', file: rel } : { kind: 'unscanned', file: rel };
   };
-  const placer = (map: SourceMap | null) => placerOf(map, classify, registryNames);
+  // a declaration with no origin (round 5 row 2, fail closed): judged at its rule's repo file, else at the entry
+  const unmapped = (rule: { file: string; line: number } | null) =>
+    rule !== null && isRepoContent(rule.file) ? { file: posix(repo, rule.file), line: rule.line } : { file: entry, line: 1 };
+  const placer = (map: SourceMap | null) => placerOf(map, classify, registryNames, unmapped);
   const baselineCss = apiCall(entry, version, () => compiler.build([]));
   const baseline = baselineOf(baselineCss, placer(apiCall(entry, version, () => compiler.buildSourceMap())));
   const css = apiCall(entry, version, () => compiler.build([...set]));
@@ -798,13 +870,13 @@ export async function childTailwind(p: WebProject, req: TailwindRequest): Promis
 // instead of the machine's memory.
 export const TAILWIND_HEAP_MB = 512;
 
-/** The repo stylesheets (outside node_modules, repo-relative) the confined loader returns compiling `entry`. */
+/** The repo stylesheets (repoContent, repo-relative) the confined loader returns compiling `entry`. */
 export async function resolveTailwind(p: WebProject, entry: string): Promise<string[]> {
   const { compile } = await loadTailwind(p, entry);
   const loaded = new Set<string>();
   await compileOnce(compile, p, entry, null, () => {}, () => {}, loaded);
   const repo = realOr(p.root) ?? p.root;
-  return [...loaded].filter((f) => within(repo, f) && !path.relative(repo, f).split(path.sep).includes('node_modules')).map((f) => posix(repo, f)).sort();
+  return [...loaded].filter(repoContent(p.root)).map((f) => posix(repo, f)).sort();
 }
 
 /**

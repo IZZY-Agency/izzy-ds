@@ -20,20 +20,26 @@ export interface SourceFiles extends FileKinds {
   unsupported: string[];
 }
 
-/** The web platform's generated files, which the source scan skips. */
+/** The web platform's generated files: what the source scan skips, and the kit files only partly exempt. */
 export interface GeneratedFiles {
-  globs: string[]; // the config's `platforms.web.generated`
-  files: Set<string>; // the kit's own web CSS, repo-relative
+  globs: string[]; // the config's `platforms.web.generated`: skipped
+  files: Set<string>; // the kit's own web CSS a registered check verifies byte for byte: skipped whole
+  tokenDefinitions: Set<string>; // the kit's own web CSS nothing verifies yet: checked, its registry token definitions exempt
 }
 
 /**
  * The generated files of the web platform: the config's globs, and the kit's own web CSS from the config's generators
- * (`webGeneratedCss`, both roles), never `registry.generated.web`: a pull request can edit the committed registry, and
- * a forged entry there would take any file out of the stylelint scan (PR #14 fixes 5, row 2). A whole kit file is
- * skipped; freshness fails a hand edit of one at the PR tier (webGeneratedCss).
+ * (`webGeneratedCss`, both roles, with how much of each is exempt), never `registry.generated.web`: a pull request can
+ * edit the committed registry, and a forged entry there would take any file out of the stylelint scan (PR #14 fixes 5,
+ * row 2). A whole kit file is skipped only where freshness fails a hand edit of it at the PR tier (round 5 row 1).
  */
 export async function generatedOf(ctx: Pick<AdapterContext<WebOptions>, 'root' | 'config'>): Promise<GeneratedFiles> {
-  return { globs: ctx.config.platforms.web?.generated ?? [], files: new Set(await webGeneratedCss(ctx.root, ctx.config)) };
+  const kit = await webGeneratedCss(ctx.root, ctx.config);
+  return {
+    globs: ctx.config.platforms.web?.generated ?? [],
+    files: new Set(kit.filter((k) => k.exempt === 'file').map((k) => k.path)),
+    tokenDefinitions: new Set(kit.filter((k) => k.exempt === 'tokens').map((k) => k.path)),
+  };
 }
 const isGenerated = (generated: GeneratedFiles, file: string) => generated.files.has(file) || generated.globs.some((g) => path.posix.matchesGlob(file, g));
 

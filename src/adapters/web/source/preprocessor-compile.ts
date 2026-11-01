@@ -44,6 +44,7 @@ export interface Place {
   line: number;
   column?: number; // the mapped column, when the finding sits in a run file
   from?: string;
+  source?: string; // the repo file (repo-relative) the compiled position comes from, wherever the finding is reported
 }
 
 export interface CompiledEntry {
@@ -1059,10 +1060,11 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     const entryLine = sheet.imports[0]?.line ?? sheet.block?.tagLine ?? 1;
     if (at === null) return { file: sheet.file, line: entryLine, from: 'an unmapped part of the output' };
     const rel = shown(p.root, at.file);
-    if (inRun.has(rel)) return { file: rel, line: at.line, ...(at.column !== undefined ? { column: at.column } : {}) };
+    if (inRun.has(rel)) return { file: rel, line: at.line, ...(at.column !== undefined ? { column: at.column } : {}), source: rel };
     if (!path.isAbsolute(rel) && generated(rel)) return null;
     const pkg = path.isAbsolute(rel) ? null : packageOfFile(rel);
     const from = pkg ?? rel;
+    const source = path.isAbsolute(rel) ? {} : { source: rel };
     // The loaded files outside the run that lead to it, through their own imports: a run file's import of any of them
     // is the one that brought it in.
     const reaching = new Set([rel]);
@@ -1077,15 +1079,15 @@ export async function compileEntries(p: WebProject, files: readonly string[], op
     const closure = [sheet, ...sheets.filter((s) => s !== sheet && loaded.includes(s.abs))];
     for (const s of closure) {
       const hit = s.imports.find((i) => candidates(s, i.target, opts.loadPaths).some((c) => reaching.has(c)));
-      if (hit) return { file: s.file, line: hit.line, from };
+      if (hit) return { file: s.file, line: hit.line, from, ...source };
     }
     if (pkg !== null) {
       for (const s of closure) {
         const hit = s.imports.find((i) => packageOf(i.target) === pkg);
-        if (hit) return { file: s.file, line: hit.line, from };
+        if (hit) return { file: s.file, line: hit.line, from, ...source };
       }
     }
-    return { file: sheet.file, line: entryLine, from };
+    return { file: sheet.file, line: entryLine, from, ...source };
   };
 
   // The compiled entry: mapping through the source map, then the line map.

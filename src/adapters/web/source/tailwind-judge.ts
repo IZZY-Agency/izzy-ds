@@ -263,12 +263,13 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
   const session = tailwindSession(project, seconds);
   try {
     // round 4 row 5, fixes 5 row 2: the kit's own CSS output from the config's generators, for both roles (never
-    // registry.json), which the scan skips and where only the registry tokens' own custom properties are exempt
+    // registry.json); in each the Tailwind check exempts only the registry tokens' own custom properties, whether the
+    // source scan skips the file whole (a home's) or checks it (a consumer's mounted copy, round 5 row 1)
     const generated = await generatedOf(ctx);
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
     const added = resolvedAdditions(generated, whole, await session.resolve(choice.entry));
     const scanned = { ...whole, css: [...whole.css, ...added] };
-    const outputs = generated.files;
+    const outputs = new Set([...generated.files, ...generated.tokenDefinitions]);
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]));
     return {
       ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames }))),
