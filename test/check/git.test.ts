@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, committedBytes, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, committedBytes, committedPath, GitError, trackedCacheFiles, trackedNodeModulesSync, untrackCommand, workTreeDesignMdFiles } from '../../src/check/git.js';
 import { removeFileSafe } from '../../src/core/safe-fs.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
@@ -188,6 +188,27 @@ const kitGit = (cmd: unknown) => typeof cmd === 'string' && path.isAbsolute(cmd)
 describe('trackedNodeModulesSync', () => {
   const listed = (root: string) => trackedNodeModulesSync(root)?.entries.map((e) => e.path);
   const lsFiles = () => vi.mocked(execFileSync).mock.calls.filter(([cmd, args]) => kitGit(cmd) && (args as string[]).includes('ls-files'));
+
+  // PR #15, Plan 3 round 5 row 1: what a work tree no gitlink names, around the root, tracks under <a>/node_modules
+  // for each folder a at or above the root inside it, and nothing beside them. Test inputs throughout.
+  it('lists an enclosing work tree only under node_modules folders at or above the root, with its own top and way out', async () => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    for (const rel of ['node_modules/a/i.js', 'packages/node_modules/b/i.js', 'other/node_modules/c/i.js', 'packages/app2/node_modules/d/i.js']) {
+      await writeRepoFile(outer, rel, 'test input\n');
+      git(outer, 'add', '-f', rel);
+    }
+    await writeRepoFile(outer, 'packages/app/README.md', '# test input\n');
+    const root = path.join(realpathSync(outer), 'packages', 'app');
+    initRepo(root); // its own repository, untracked in the outer one
+    const got = trackedNodeModulesSync(root)!;
+    expect(got.top).toBe(root);
+    expect(got.entries).toEqual([
+      { path: '../../node_modules/a/i.js', unlisted: false, enclosing: { top: realpathSync(outer), path: 'node_modules/a/i.js' } },
+      { path: '../node_modules/b/i.js', unlisted: false, enclosing: { top: realpathSync(outer), path: 'packages/node_modules/b/i.js' } },
+    ]);
+    expect(committedPath(got.entries[1]!)).toBe(path.join(realpathSync(outer), 'packages/node_modules/b'));
+    expect(untrackCommand(got.top, got.entries[1]!)).toBe(`git -C ${realpathSync(outer)} rm -r --cached packages/node_modules/b`);
+  });
 
   it('counts a path when any of its segments folds to node_modules: another case, or U+017F (long s) for s', async () => {
     const root = await gitRepo({ 'a.txt': 'a\n' });

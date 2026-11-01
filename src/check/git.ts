@@ -471,11 +471,14 @@ export const MIN_GIT_FOR_SUBMODULES = '2.36.0';
 /**
  * One path the tracked-node_modules listing holds: `path`, relative to the outermost work tree's top in the index's
  * spelling, is tracked in a node_modules folder (by that work tree or one nested in it), or, with `unlisted`, is a
- * gitlink whose folder git can't list (it holds no repository of its own), which covers everything beneath it.
+ * gitlink whose folder git can't list (it holds no repository of its own), which covers everything beneath it. One an
+ * enclosing work tree tracks (a work tree around the outermost one that no gitlink names) has `enclosing`: that work
+ * tree's real top and the path relative to it; its `path` leads there from the outermost top (`../node_modules/x`).
  */
 export interface TrackedEntry {
   path: string;
   unlisted: boolean;
+  enclosing?: { top: string; path: string };
 }
 
 // How deep the listing follows gitlinks into nested repositories; one nested deeper counts as unlisted (fail closed).
@@ -503,6 +506,12 @@ const MAX_NESTING = 16;
  *   all) is listed the same way through the repository its folder holds, under its folder, so an install in such a
  *   folder still loads while what it commits doesn't. One whose folder holds no repository of its own can't be listed:
  *   it is an `unlisted` entry, covering its whole folder.
+ * - **Enclosing work trees** (PR #15, Plan 3 round 5 row 1). A work tree around the outermost one that no gitlink names
+ *   (a main checkout around a linked worktree at `.worktrees/feat`; an outer repository around an untracked one) is
+ *   found by walking up from the folder above the top to each folder holding `.git`, asking git there, until none is
+ *   left; the outermost is included. In each, only the entries under `<a>/node_modules` count, for each folder `a` at
+ *   or above the root inside it: Node's resolution and npm's PATH reach exactly those. Its way out is a `git -C <its
+ *   top>` (untrackCommand).
  * - Out of scope: an untracked nested repository (no gitlink names it) can't be delivered by a commit.
  *
  * As for the cache, git failing in what is still a work tree (a `.git` at or above `root`) is a GitError, never
@@ -525,8 +534,52 @@ export function trackedNodeModulesSync(root: string): { top: string; entries: Tr
   belowTop(top, root);
   const out = new Map<string, TrackedEntry>();
   listWorkTree(top, '', out, 0);
+  listEnclosing(top, realOf(root), levels, out);
   return { top, entries: [...out.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
 }
+
+// Adds what each work tree enclosing `top` tracks under `<a>/node_modules`, for each folder `a` at or above `root`
+// inside it (see trackedNodeModulesSync), keyed from `top`.
+function listEnclosing(top: string, root: string, levels: readonly string[], out: Map<string, TrackedEntry>): void {
+  let inner = top;
+  for (let dir = path.dirname(inner), depth = 0; ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, '.git'))) {
+      // the work tree there, and the superprojects around it
+      let enclosing: string | null = null;
+      let shown = trackedGitSync(dir, levels);
+      for (let level = 0; shown !== null; level++) {
+        const [here = '', above = ''] = shown.split('\n');
+        enclosing = topOf(here);
+        if (above.trim() === '') break;
+        if (level === MAX_NESTING) throw new GitError(`${root} is nested in more than ${MAX_NESTING} superprojects`);
+        shown = trackedGitSync(topOf(above), levels);
+      }
+      if (enclosing !== null && enclosing !== inner && within(enclosing, inner)) {
+        if (++depth > MAX_NESTING) throw new GitError(`${root} is nested in more than ${MAX_NESTING} work trees`);
+        const under = new Set<string>(); // fold(a) + '/' for each folder a at or above root inside it ('' for its top)
+        for (let a = root; within(enclosing, a); a = path.dirname(a)) {
+          const rel = path.relative(enclosing, a).split(path.sep).join('/');
+          under.add(rel === '' ? '' : `${fold(rel)}/`);
+          if (a === enclosing) break;
+        }
+        for (const r of stageRecords(trackedGitSync(enclosing, ['ls-files', '-z', '--stage', '--full-name', '--', ':(top)']) ?? '')) {
+          const folded = fold(r.path);
+          const reached = [...under].some((prefix) => folded.startsWith(prefix) && folded.slice(prefix.length).split('/')[0] === 'node_modules');
+          if (!reached) continue;
+          const key = path.relative(top, path.join(enclosing, ...r.path.split('/'))).split(path.sep).join('/');
+          if (!out.has(key)) out.set(key, { path: key, unlisted: false, enclosing: { top: enclosing, path: r.path } });
+        }
+        inner = enclosing;
+        dir = enclosing;
+      }
+    }
+    if (path.dirname(dir) === dir) return;
+  }
+}
+const within = (dir: string, file: string) => {
+  const rel = path.relative(dir, file);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
 
 // The `<mode> <object> <stage>\t<path>` records of one `ls-files -z --stage` output.
 function stageRecords(listed: string): { path: string; gitlink: boolean }[] {
@@ -598,6 +651,10 @@ const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace
  * itself when it is an unlisted gitlink or names no package.
  */
 export function committedPath(entry: TrackedEntry): string {
+  if (entry.enclosing !== undefined) {
+    const folder = committedPath({ path: entry.enclosing.path, unlisted: entry.unlisted });
+    return path.join(entry.enclosing.top, ...folder.split('/')); // absolute: it isn't in the repository's own tree
+  }
   if (entry.unlisted) return entry.path;
   const segments = entry.path.split('/');
   const at = fold(entry.path).split('/').indexOf('node_modules');
@@ -613,6 +670,11 @@ export function committedPath(entry: TrackedEntry): string {
  * embedded repository tracks, `git -C <its path, repo-relative> rm -r --cached <the folder there>`, from the top.
  */
 export function untrackCommand(top: string, entry: TrackedEntry): string {
+  if (entry.enclosing !== undefined) {
+    // run anywhere: the enclosing work tree, by its absolute top
+    const folder = committedPath({ path: entry.enclosing.path, unlisted: entry.unlisted });
+    return `git -C ${shellWord(entry.enclosing.top)} rm -r --cached ${shellWord(folder)}`;
+  }
   const segments = entry.path.split('/');
   // the work tree that tracks it holds its folder (a gitlink's is the one around it); the nearest folder on disk asks
   let dir = path.join(top, ...segments.slice(0, -1));

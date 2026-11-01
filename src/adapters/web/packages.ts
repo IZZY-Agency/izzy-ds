@@ -71,7 +71,8 @@ export class PackageCommitted extends PackageReadRefused {
  */
 export function committedRefusal(boundary: TrustBoundary, entry: TrackedEntry, detail = ''): string {
   const command = untrackCommand(boundary.top, entry);
-  const where = command.startsWith('git -C ') ? ", from the repository's top" : '';
+  // a `git -C` into a work tree the repository holds runs from its top; one into an enclosing work tree, from anywhere
+  const where = command.startsWith('git -C ') && entry.enclosing === undefined ? ", from the repository's top" : '';
   if (entry.unlisted) {
     return `${entry.path} is a submodule or embedded repository git can't list (its folder holds no .git; code there could run while checks run${detail}). Check it out, or remove it from git${where}: ${command}`;
   }
@@ -228,7 +229,9 @@ export function isKitCode(real: string): boolean {
  * own (`isKitCode`).
  */
 export function boundaryRefusal(boundary: TrustBoundary, real: string): 'not-installed' | 'committed' | null {
-  if (!inside(boundary.top, real) || isKitCode(real)) return null;
+  if (isKitCode(real)) return null;
+  // outside the work tree, only what an enclosing work tree commits above the root is refused (PR #15, Plan 3 round 5)
+  if (!inside(boundary.top, real)) return coveredByTracked(boundary.tracked, fold(posixRel(boundary.top, real))) ? 'committed' : null;
   const rel = posixRel(boundary.top, real);
   if (!inNodeModulesFolder(rel)) return 'not-installed';
   return coveredByTracked(boundary.tracked, fold(rel)) ? 'committed' : null;

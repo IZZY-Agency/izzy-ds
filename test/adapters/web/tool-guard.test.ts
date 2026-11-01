@@ -290,6 +290,56 @@ describe('a tool in a checked-out submodule', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // PR #15, Plan 3 round 5 row 1: a root inside an enclosing work tree no gitlink names. `--show-superproject-working-tree`
+  // says nothing there, while Node walks on up into the enclosing tree's node_modules. Each repository is a test input.
+  it('refuses a dependency an enclosing work tree commits above a root that is an untracked repository in it (X4)', async () => {
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'node_modules/cosmiconfig'); // the enclosing work tree commits it
+    const app = path.join(dir, 'app');
+    await mkdir(app);
+    hermetic(app, 'init', '-q');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: marks app as the izzy-ds root
+    await write('app/.gitignore', 'node_modules/\n');
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig')); // installed in app, untracked
+    const err = await importFromProject(app, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain(`${path.join(dir, 'node_modules/cosmiconfig')} is committed to git`);
+    expect((err as Error).message).toContain(`git -C ${dir} rm -r --cached node_modules/cosmiconfig`);
+    expect(existsSync(marker)).toBe(false);
+    followWayOut((err as Error).message, app); // it works from the root: the enclosing tree no longer tracks it
+    expect(execFileSync('git', ['ls-files', 'node_modules'], { cwd: dir, encoding: 'utf8' })).toBe('');
+  });
+
+  it('refuses a dependency the main checkout commits above a root that is a linked worktree in it (X5)', async () => {
+    hermetic(dir, 'add', '.gitignore');
+    hermetic(dir, 'commit', '-q', '-m', 'test input');
+    hermetic(dir, 'worktree', 'add', '-q', '.worktrees/feat');
+    await pkg('node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    hermetic(dir, 'add', '-f', 'node_modules/cosmiconfig'); // the main checkout commits it, after the branch
+    hermetic(dir, 'commit', '-q', '-m', 'test input: node_modules');
+    const root = path.join(dir, '.worktrees/feat');
+    await write('.worktrees/feat/.izzy-ds/config.json', '{}\n'); // test input: marks the worktree as the izzy-ds root
+    await pkg('.worktrees/feat/node_modules/stylelint', toolEsm('cosmiconfig')); // installed in the worktree, untracked
+    const err = await importFromProject(root, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain(`${path.join(dir, 'node_modules/cosmiconfig')} is committed to git`);
+    expect((err as Error).message).toContain(`git -C ${dir} rm -r --cached node_modules/cosmiconfig`);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("loads beside a node_modules an enclosing work tree commits in a sibling folder, not above the root", async () => {
+    await pkg('other/node_modules/cosmiconfig', esm('cosmiconfig', payloadEsm()));
+    git('add', '-f', 'other/node_modules/cosmiconfig'); // committed, but no folder above the root holds it
+    const app = path.join(dir, 'app');
+    await mkdir(app);
+    hermetic(app, 'init', '-q');
+    await write('app/.izzy-ds/config.json', '{}\n'); // test input: marks app as the izzy-ds root
+    await pkg('app/node_modules/cosmiconfig', esm('cosmiconfig', "export const loaded = 'installed';\n"));
+    await pkg('app/node_modules/stylelint', toolEsm('cosmiconfig'));
+    expect((await importFromProject<{ got: string }>(app, 'stylelint')).got).toBe('installed');
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('names the submodule that commits a dependency, with the command run in it', async () => {
     const sub = await source(Object.fromEntries(Object.entries(esm('cosmiconfig', payloadEsm())).map(([f, b]) => [`node_modules/cosmiconfig/${f}`, b])));
     sources.push(sub);
