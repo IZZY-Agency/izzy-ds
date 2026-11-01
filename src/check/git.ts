@@ -135,7 +135,7 @@ export function gitExecutable(): { bin: string; trusted: string[] } {
 
 // The GIT_* variables that select a repository, removed for the probes of the folders around a work tree, which plain
 // discovery must find whatever repository the user's own environment selects for the root (PR #15 third Codex review).
-const REPOSITORY_SELECTING = [
+const REPOSITORY_SELECTING = new Set([
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_COMMON_DIR',
@@ -144,7 +144,14 @@ const REPOSITORY_SELECTING = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_NAMESPACE',
   'GIT_PREFIX',
-];
+]);
+/**
+ * `env` without the repository-selecting GIT_* variables, each name compared upper-cased (PR #15 fourth Codex review:
+ * Windows reads `Git_Dir` as GIT_DIR); harmless on POSIX, where git reads only the exact names.
+ */
+export function discoveryEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !REPOSITORY_SELECTING.has(key.toUpperCase())));
+}
 /** How a git call treats the environment: the user's (`own`, the default) or with the repository-selecting GIT_* removed. */
 type GitEnv = 'own' | 'discover';
 
@@ -159,8 +166,7 @@ const gitOptions = (root: string, trusted: readonly string[], mode: GitEnv = 'ow
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: '',
   };
-  if (mode === 'discover') for (const key of REPOSITORY_SELECTING) delete env[key];
-  return { cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env } as const;
+  return { cwd: root, encoding: 'utf8', maxBuffer: MAX_BUFFER, windowsHide: true, env: mode === 'discover' ? discoveryEnv(env) : env } as const;
 };
 
 // The GitError for a failed run: `code` is the exit status (a number) or the spawn error's code.
@@ -440,6 +446,18 @@ export function trackedNodeModulesSync(root: string): TrackedListing | null {
   };
 }
 
+/**
+ * The one key a tracked path and a resolved file are compared by (PR #15 fourth Codex review): the absolute path, `/`
+ * separated and folded (`fold`: NFC, then full case folding), so the index's spelling of a folder and the disk's real
+ * path of it meet on a case- or normalisation-insensitive file system. The listing's ancestor check and the web
+ * adapter's trust boundary (stored keys and looked-up keys alike) build every key with it.
+ */
+export function trackedKey(abs: string): string {
+  return fold(path.resolve(abs).split(path.sep).join('/'));
+}
+/** The absolute path of a listing's `entry`, `top` being the listing's top. */
+export const trackedPath = (top: string, entry: TrackedEntry): string => path.join(top, ...entry.path.split('/'));
+
 /** The tracked-node_modules listing (trackedNodeModulesSync). */
 export interface TrackedListing {
   top: string; // the root's own outermost work tree (superprojects followed)
@@ -477,14 +495,12 @@ function listAround(top: string, root: string): { outermost: string; entries: Ma
     above.push(a);
     if (a === outermost) break;
   }
+  // compared as keys (trackedKey): the index spells the folders above the root as it does, the disk as it does
+  const aboveKeys = above.map((a) => { const k = trackedKey(a); return k.endsWith('/') ? k : `${k}/`; });
   const reached = new Set<string>();
   for (const entry of entries.values()) {
-    const abs = path.join(entry.enclosing!.top, ...entry.enclosing!.path.split('/'));
-    const under = above.some((a) => {
-      const rel = path.relative(a, abs);
-      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) && fold(rel.split(path.sep)[0]!) === 'node_modules';
-    });
-    if (under) reached.add(entry.path);
+    const key = trackedKey(path.join(entry.enclosing!.top, ...entry.enclosing!.path.split('/')));
+    if (aboveKeys.some((a) => key.startsWith(a) && key.slice(a.length).split('/')[0] === 'node_modules')) reached.add(entry.path);
   }
   return { outermost, entries, reached };
 }

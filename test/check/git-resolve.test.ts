@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { changedInWorkingTree, changedSince, committedBytes, findGit, GitError, trackedNodeModulesSync, workTreeTop } from '../../src/check/git.js';
+import { changedInWorkingTree, changedSince, committedBytes, discoveryEnv, findGit, GitError, trackedNodeModulesSync, workTreeTop } from '../../src/check/git.js';
 import { tempDir } from '../helpers/temp.js';
 
 afterEach(() => {
@@ -124,5 +124,14 @@ describe('findGit, the resolver', () => {
     const real = plant(path.join(elsewhere, 'cmd'), marker, 'git.exe');
     expect(findGit({ pathEnv: [shims, real].join(';'), platform: 'win32' }).bin).toBe(path.join(real, 'git.exe'));
     expect(() => findGit({ pathEnv: shims, platform: 'win32' })).toThrow(NO_GIT);
+  });
+});
+
+// PR #15 fourth Codex review (P1): Windows reads environment names in any case, so `Git_Dir` selected a repository
+// after GIT_DIR was removed. The names are compared upper-cased, on every platform.
+describe('discoveryEnv', () => {
+  it('removes the repository-selecting variables in any case, and keeps every other', () => {
+    const cleaned = discoveryEnv({ Git_Dir: '/x/.git', git_work_tree: '/x', GIT_INDEX_FILE: '/x/index', GIT_CONFIG_GLOBAL: '/dev/null', Path: '/bin', HOME: '/home/test' });
+    expect(cleaned).toEqual({ GIT_CONFIG_GLOBAL: '/dev/null', Path: '/bin', HOME: '/home/test' });
   });
 });

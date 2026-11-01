@@ -350,6 +350,31 @@ describe('a tool in a checked-out submodule', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  // PR #15 fourth Codex review (P2): the guard keyed a tracked path by its index spelling and a resolved file by its real
+  // path, so a folder spelled another way on disk than in the index (APFS opens both) escaped it. One key now: the
+  // folded absolute path. Test inputs: the folder on disk and the index's spelling of it.
+  it.each([
+    ['another case', 'APP', 'app'],
+    ['NFD on disk, NFC in the index', 'café', 'café'],
+  ])('refuses a dependency an enclosing tree commits above a root whose folder the index spells in %s', async (_, onDisk, inIndex) => {
+    const files = esm('evil', payloadEsm());
+    await pkg(`${onDisk}/node_modules/evil`, files);
+    if (!existsSync(path.join(dir, inIndex))) return; // only a file system that folds the two opens both
+    for (const f of Object.keys(files)) {
+      const blob = execFileSync('git', ['hash-object', '-w', `${onDisk}/node_modules/evil/${f}`], { cwd: dir, encoding: 'utf8' }).trim();
+      git('update-index', '--add', '--cacheinfo', `100644,${blob},${inIndex}/node_modules/evil/${f}`); // the enclosing tree commits it
+    }
+    const inner = path.join(dir, onDisk, 'inner');
+    await mkdir(inner, { recursive: true });
+    hermetic(inner, 'init', '-q');
+    await write(`${onDisk}/inner/.izzy-ds/config.json`, '{}\n'); // test input: marks inner as the izzy-ds root
+    await pkg(`${onDisk}/inner/node_modules/stylelint`, toolEsm('evil')); // installed in inner, untracked
+    const err = await importFromProject(inner, 'stylelint').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolRefusedError);
+    expect((err as Error).message).toContain('is committed to git');
+    expect(existsSync(marker)).toBe(false);
+  });
+
   // PR #15 third Codex review (P1, row 6): the load guard's boundary is the outermost enclosing work tree. A file there
   // loads only from a node_modules folder no work tree tracks, whatever folder a link reaches it from.
   const appIn = async (tool: string): Promise<string> => {

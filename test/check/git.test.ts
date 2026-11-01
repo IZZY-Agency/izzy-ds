@@ -210,6 +210,24 @@ describe('trackedNodeModulesSync', () => {
     expect(untrackCommand(got.top, got.entries[1]!)).toBe(`git -C ${realpathSync(outer)} rm -r --cached packages/node_modules/b`);
   });
 
+  // PR #15 fourth Codex review (P2): the ancestor check compared the index's spelling of an enclosing tree's path with
+  // the root's real path before folding, so a folder the index spells in another case or normalisation than the disk
+  // (APFS opens both) dropped out. Test inputs: the folder on disk and the index's spelling of it.
+  it.each([
+    ['another case', 'APP', 'app'],
+    ['NFD on disk, NFC in the index', 'cafe\u0301', 'caf\u00e9'],
+  ])('lists an enclosing entry above a root whose folder the index spells in %s', async (_, onDisk, inIndex) => {
+    const outer = await gitRepo({ 'a.txt': 'a\n' });
+    await writeRepoFile(outer, `${onDisk}/node_modules/evil/index.mjs`, 'test input\n');
+    if (!existsSync(path.join(outer, inIndex))) return; // only a file system that folds the two opens both
+    const blob = git(outer, 'hash-object', '-w', `${onDisk}/node_modules/evil/index.mjs`).trim();
+    git(outer, 'update-index', '--add', '--cacheinfo', `100644,${blob},${inIndex}/node_modules/evil/index.mjs`);
+    await writeRepoFile(outer, `${onDisk}/inner/README.md`, '# test input\n');
+    const root = path.join(realpathSync(outer), onDisk, 'inner');
+    initRepo(root); // its own repository, untracked in the outer one
+    expect(trackedNodeModulesSync(root)?.entries.map((e) => e.enclosing?.path)).toEqual([`${inIndex}/node_modules/evil/index.mjs`]);
+  });
+
   // PR #15 third Codex review (P1, row 5): the enclosing trees are found by plain discovery, whatever repository the
   // user's GIT_DIR and GIT_WORK_TREE select for the root's own listing.
   it('finds an enclosing work tree whatever GIT_DIR and GIT_WORK_TREE select', async () => {
