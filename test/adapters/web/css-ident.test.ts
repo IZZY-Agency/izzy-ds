@@ -1,6 +1,6 @@
 // PR #13 round 2, row 4: cssIdentName reads a CSS identifier as the CSS tokenizer does (CSS Syntax 3, "consume an
 // escaped code point"). Every name below is a test input.
-import { runInNewContext } from 'node:vm';
+import { createContext, Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText, leadingFunction, selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 
@@ -75,7 +75,13 @@ describe('cssAtRule', () => {
 // PR #15 third Codex review (P2): a backslash before a newline is no escape (CSS Syntax 3), and the selector scanner
 // stood still on it until the compile child's deadline. Each call runs under a vm timeout, so a stall fails the test
 // (V8 stops the loop) instead of hanging it. Every selector below is a test input.
-const capped = <T>(run: () => T, ms = 50): T => runInNewContext('run()', { run }, { timeout: ms }) as T;
+// one context and one compiled script, reused: a new context per call costs more than the scans themselves
+const sandbox = createContext({ run: (): unknown => undefined });
+const callRun = new Script('run()');
+const capped = <T>(run: () => T, ms = 50): T => {
+  (sandbox as { run: () => unknown }).run = run;
+  return callRun.runInContext(sandbox, { timeout: ms }) as T;
+};
 
 describe('selectedClasses never stands still', () => {
   it.each([
@@ -90,7 +96,7 @@ describe('selectedClasses never stands still', () => {
   });
 
   // a property-style fuzz: random strings over the characters the scanners treat specially, each scanner capped
-  it('finishes every random input in time, in every scanner of css-ident.ts', () => {
+  it('finishes every random input in time, in every scanner of css-ident.ts', { timeout: 60_000 }, () => {
     let seed = 0x2f6e2b1; // mulberry32: every bit of its output varies, so each pair of symbols turns up
     const next = () => {
       seed = (seed + 0x6d2b79f5) | 0;
@@ -107,7 +113,7 @@ describe('selectedClasses never stands still', () => {
       const scans: (() => unknown)[] = [() => selectedClasses(text), () => cssIdentName(text), () => cssIdentEnd(text, at), () => cssValueText(text).text, () => leadingFunction(text)];
       for (const scan of scans) {
         try {
-          capped(scan);
+          capped(scan, 250); // far above a scan's microseconds, so a loaded machine never trips it; a stall always does
         } catch (err) {
           const message = (err as { message?: unknown }).message; // the vm's error comes from another realm
           if (typeof message === 'string' && /timed out/.test(message)) throw new Error(`stood still on ${JSON.stringify(text)} (at ${at}): ${message}`);
