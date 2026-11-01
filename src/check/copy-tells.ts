@@ -11,11 +11,16 @@ export const COPY_RULE: Record<CopyTellKind, string> = { emoji: 'copy-emoji', ex
 // Every RGI emoji, one match per sequence: a keycap, a flag, a skin tone or a ZWJ sequence is one emoji. A symbol whose
 // default presentation is text, written without U+FE0F (©, ®, ™, →, ✓, •, a bare ⚠), isn't in the set.
 const EMOJI = /\p{RGI_Emoji}/gv;
-// A run of one exclamation mark: !, the inverted ¡, the fullwidth ！, ‼ and ⁉. A run splits where the mark changes, so
-// `!!` is one tell and `¡Hola!` two.
-const MARKS = /([!¡！‼⁉])\1*/gu;
-// ‼️ and ⁉️ (with U+FE0F) are RGI emoji as well: MARKS reports them, as exclamation marks.
-const MARK_EMOJI = /^[‼⁉]️$/u;
+// The exclamation marks: ! and the inverted ¡, the fullwidth ！, ‼, ⁉, ⁈, the small ﹗ and the vertical ︕.
+const MARK = '[!\u00A1\uFF01\u203C\u2049\u2048\uFE57\uFE15]';
+// A run of one mark, each with the U+FE0F that may follow it: `!!` is one tell, and so is `‼` U+FE0F `‼` U+FE0F;
+// `¡Hola!` is two.
+const MARKS = new RegExp(`(${MARK})\\uFE0F?(?:\\1\\uFE0F?)*`, 'gu');
+// A mark with U+FE0F that is an RGI emoji too (`‼` or `⁉` with U+FE0F): MARKS reports it, as an exclamation mark.
+const MARK_EMOJI = new RegExp(`^${MARK}\\uFE0F$`, 'u');
+// A `!` that is markup, not copy: the `<!` of an HTML comment or doctype, and the `![` of a Markdown image. MARKS reads
+// the text with each one replaced by a space, which is no mark and has the same length, so no offset moves.
+const MARKUP_BANG = /(?<=<)!|!(?=\[)/g;
 
 /** The tells in `text`, in text order: one per emoji sequence and one per run of the same exclamation mark. */
 export function copyTells(text: string): CopyTell[] {
@@ -23,13 +28,23 @@ export function copyTells(text: string): CopyTell[] {
   for (const m of text.matchAll(EMOJI)) {
     if (!MARK_EMOJI.test(m[0])) tells.push({ kind: 'emoji', index: m.index, match: m[0] });
   }
-  for (const m of text.matchAll(MARKS)) tells.push({ kind: 'exclamation', index: m.index, match: m[0] });
+  for (const m of text.replace(MARKUP_BANG, ' ').matchAll(MARKS)) tells.push({ kind: 'exclamation', index: m.index, match: m[0] });
   return tells.sort((a, b) => a.index - b.index);
 }
 
-/** The finding message for `tell`; `where` names the string, such as `"/nav/home" (en)`. */
-export function copyTellMessage(tell: CopyTell, where: string): string {
-  return tell.kind === 'emoji'
-    ? `${where} has an emoji ("${tell.match}"): say it in words, or use an icon from the project's icon set`
-    : `${where} has an exclamation mark ("${tell.match}"): state it plainly`;
+/**
+ * The finding message for `tells`, which are all of one kind (the tells of one string, in text order); `where` names
+ * the string, such as `"/nav/home" (en)`.
+ */
+export function copyTellMessage(tells: CopyTell[], where: string): string {
+  const kind = tells[0]?.kind;
+  if (kind === undefined || tells.some((t) => t.kind !== kind)) throw new Error('copyTellMessage needs at least one tell, all of one kind');
+  const n = tells.length;
+  const list = tells.map((t) => `"${t.match}"`).join(', ');
+  if (kind === 'emoji') {
+    return n === 1
+      ? `${where} has an emoji (${list}): say it in words, or use an icon from the project's icon set`
+      : `${where} has ${n} emoji (${list}): say them in words, or use icons from the project's icon set`;
+  }
+  return n === 1 ? `${where} has an exclamation mark (${list}): state it plainly` : `${where} has ${n} exclamation marks (${list}): state them plainly`;
 }

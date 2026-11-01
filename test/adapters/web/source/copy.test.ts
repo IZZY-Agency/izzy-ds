@@ -95,13 +95,24 @@ describe('copyUnits', () => {
     }]);
   });
 
-  it('gives each tell its own finding, in text order', async () => {
-    const root = await repo({ [EN]: json({ hero: '🚀 Launch now!!' }) });
+  it('gives one finding per string and kind, at its line, ordered by the first tell, and words every tell', async () => {
+    const root = await repo({ [EN]: json({ hero: '🚀 Launch now!!', thanks: 'Done! Thanks!', cheer: 'Go! 🎉 🎈' }) });
     const [unit] = await copyUnits(ctxOf(root));
-    expect(unit!.findings.map((f) => [f.rule, f.line, f.symbol, f.snippet])).toEqual([
-      ['web/copy-emoji', 2, '/hero', '🚀 Launch now!!'],
-      ['web/copy-exclamation', 2, '/hero', '🚀 Launch now!!'],
+    expect(unit!.findings.map((f) => [f.rule, f.line, f.symbol, f.snippet, f.message])).toEqual([
+      ['web/copy-emoji', 2, '/hero', '🚀 Launch now!!', `"/hero" (en) has an emoji ("🚀"): say it in words, or use an icon from the project's icon set`],
+      ['web/copy-exclamation', 2, '/hero', '🚀 Launch now!!', '"/hero" (en) has an exclamation mark ("!!"): state it plainly'],
+      ['web/copy-exclamation', 3, '/thanks', 'Done! Thanks!', '"/thanks" (en) has 2 exclamation marks ("!", "!"): state them plainly'],
+      ['web/copy-exclamation', 4, '/cheer', 'Go! 🎉 🎈', '"/cheer" (en) has an exclamation mark ("!"): state it plainly'],
+      ['web/copy-emoji', 4, '/cheer', 'Go! 🎉 🎈', `"/cheer" (en) has 2 emoji ("🎉", "🎈"): say them in words, or use icons from the project's icon set`],
     ]);
+  });
+
+  it('reports findings in text order, by line and then column, also under integer-like keys', async () => {
+    // JSON.parse lists the keys "1" and "2" before "b"; the catalog text has them after it
+    const root = await repo({ [EN]: '{\n  "b": "x!",\n  "2": "y!",\n  "1": "z!"\n}\n', [FR]: '{"b":"x!","a":["y!"],"1":"z!"}' });
+    const units = await copyUnits(ctxOf(root));
+    expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/b', 2], ['/2', 3], ['/1', 4]]);
+    expect(unitOf(units, `web:source:copy:${FR}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/b', 1], ['/a/0', 1], ['/1', 1]]);
   });
 
   it('points into arrays by index and escapes ~ and / in keys', async () => {
@@ -118,6 +129,24 @@ describe('copyUnits', () => {
     const units = await copyUnits(ctxOf(root));
     expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/b/0', 1]]);
     expect(unitOf(units, `web:source:copy:${FR}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/nav/go', 4]]);
+  });
+
+  it('counts CRLF, CR and LF each as one line break', async () => {
+    const lf = json({ a: 'Fine', b: 'Hi!', c: ['Yo!'] });
+    const breaks = ['\r', '\r\n', '\n'];
+    const mixed = lf.split('\n').map((l, i, all) => l + (i < all.length - 1 ? breaks[i % 3] : '')).join('');
+    for (const [name, text] of [['LF', lf], ['CR', lf.replaceAll('\n', '\r')], ['CRLF', lf.replaceAll('\n', '\r\n')], ['mixed', mixed]] as const) {
+      const root = await repo({ [EN]: text });
+      const [unit] = await copyUnits(ctxOf(root));
+      expect(unit!.findings.map((f) => [f.symbol, f.line]), name).toEqual([['/b', 3], ['/c/0', 5]]);
+    }
+  });
+
+  it('finds the line of a string under a key holding a line or paragraph separator, or written with escapes', async () => {
+    const root = await repo({ [EN]: json({ 'a\u2028b': 'Hi!', 'c\u0085': 'Yo!' }), [FR]: '{\n  "\\u0061": "Oui !"\n}' });
+    const units = await copyUnits(ctxOf(root));
+    expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/a\u2028b', 2], ['/c\u0085', 3]]);
+    expect(unitOf(units, `web:source:copy:${FR}`).findings.map((f) => [f.symbol, f.line])).toEqual([['/a', 2]]);
   });
 
   it('reads only strings: numbers, booleans and null pass', async () => {
@@ -204,6 +233,30 @@ describe('copyUnits', () => {
       findings: [],
       detail: 'these catalog paths (platforms.web.options.i18n.catalogs) aren\'t repo-relative POSIX paths, so izzy-ds doesn\'t read them: '
         + '"src/i18n/\\u0001en.json", "src/i18n/\\u0001fr.json"',
+    }]);
+  });
+
+  it('reads a catalog once when two catalog paths differ only in case, under the first spelling', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const catalogs = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/I18N/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs })))).toEqual([`web:source:copy:${EN}`]);
+    const swapped = [{ path: 'src/I18N/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: swapped })))).toEqual(['web:source:copy:src/I18N/en.json']);
+  });
+
+  it('reports a catalog path that is no repo path under a scoped run only when that path is in scope', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi!' }) });
+    const unsafe = 'src/x/\u0001fr.json';
+    const catalogs = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/x/\u0001{locale}.json' }];
+    const scoped = (files: string[]): CheckScope => ({ all: false, files, components: [] });
+    expect(ids(await copyUnits(ctxOf(root, { catalogs, scope: scoped([EN]) })))).toEqual([`web:source:copy:${EN}`]);
+    expect(await copyUnits(ctxOf(root, { catalogs, scope: scoped([unsafe]) }))).toEqual([{
+      unit: 'web:source:copy',
+      scope: 'web',
+      stage: 'source',
+      outcome: 'error',
+      findings: [],
+      detail: `these catalog paths (platforms.web.options.i18n.catalogs) aren't repo-relative POSIX paths, so izzy-ds doesn't read them: ${JSON.stringify(unsafe)}`,
     }]);
   });
 
