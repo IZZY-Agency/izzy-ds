@@ -142,8 +142,11 @@ describe('row 5: a failed final journal save never records the plan as applied o
     const plan = await second();
     const err = await withFailingJournalSaves([3, 5], () => applyPlan(f.root, applyOpts(f, plan))).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toContain("rolling back finished, but the journal couldn't be saved (ENOSPC");
-    expect((err as Error).message).toContain('run izzy-ds apply --rollback');
+    // round 5, row 4: the whole message, so the branch that keeps it (and not "rolling back failed too") is held
+    expect((err as Error).message).toBe(
+      "recording the applied plan failed: ENOSPC: no space left on device, rename; rolling back finished, but the journal couldn't be saved " +
+        '(ENOSPC: no space left on device, rename); run izzy-ds apply --rollback',
+    );
     expect(readFileSync(path.join(f.root, 'docs/a.md'), 'utf8')).toBe('a\n');
     const journal = await loadJournal(f.root);
     expect(journal.entries.map((e) => e.id)).not.toContain(plan.digest);

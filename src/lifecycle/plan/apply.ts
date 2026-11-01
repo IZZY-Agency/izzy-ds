@@ -191,7 +191,9 @@ async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.P
 }
 
 // Records, in the per-user record, the identity of each folder the plan needed that a step has now created (round 4,
-// row 3: the preferred form, so a restore can tell the folder it created from one put in its place).
+// row 3: the preferred form, so a restore can tell the folder it created from one put in its place). Called right after
+// each step that writes, and when a transaction resumes, before any step (round 5, row 3): a run killed between its
+// write and this note created folders nothing recorded, and a step whose target already holds its result doesn't write.
 async function noteCreatedFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
   const known = record.segments ?? {};
   const realRoot = await resolveInside(root, '.');
@@ -456,7 +458,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
         for (const [rel, now] of await segmentIds(root, p)) {
           const was = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
           const same = was === undefined ? !now.link : was.dev === now.dev && was.ino === now.ino && was.link === now.link;
-          if (!same) throw new PlanError('invalid', `its folder ${rel} isn't the one ${was === undefined ? 'the apply created' : 'that was there when the apply began'}`);
+          const created = record.folders?.includes(rel) === true;
+          if (!same) throw new PlanError('invalid', `its folder ${rel} isn't the one ${created ? 'the apply created' : 'that was there when the apply began'}`);
         }
       }
       if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new PlanError('invalid', 'a symlinked folder leads this kit file elsewhere');
@@ -898,7 +901,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     journal = await loadJournal(root);
     record = await recordOf(root, journal.pending!, env);
   }
-  if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
+  if (resuming) {
+    await removeDebris(root, record, false); // the temp files a killed run left
+    record = await noteCreatedFolders(root, record, env); // and the folders it created (round 5, row 3)
+  }
   const done = new Set(journal.pending!.done);
   const previouslyDone = done.size;
   const ran: string[][] = [];
