@@ -13,7 +13,6 @@ const read = (repoPath: string) => readFileSync(path.join(repoRoot, repoPath), '
 const CHECKLIST = 'skills/izzy-ds/unslop.md';
 // Test inputs (test/fixtures/unslop/README.md): the smallest CSS and HTML each cited impeccable rule fires on.
 const PROBES = ['test/fixtures/unslop/probe.css', 'test/fixtures/unslop/probe.html'];
-const slow = process.env.IZZY_DS_SLOW_TESTS === '1';
 
 // The one cited rule src/ doesn't have yet: Plan 4 Task 12 adds it to the rendered pass (W2).
 const RENDERED_W2 = 'web/looping-animation';
@@ -54,11 +53,16 @@ describe('the unslop review checklist', () => {
     expect(ids.filter((id) => id !== RENDERED_W2 && !exists(id))).toEqual([]);
   });
 
-  it.skipIf(!slow)("cites only impeccable rules impeccable's detector reports on the probes", async () => {
+  // A fast test, in every CI job: the native engine scans both probes in tens of milliseconds. An engine that isn't
+  // installed (a platform without its optional dependency) fails it; it never skips.
+  it("cites only impeccable rules impeccable's detector reports on the probes", async () => {
     const ids = cited(read(CHECKLIST), IMPECCABLE_CITE);
     expect(ids.length).toBeGreaterThan(0);
     // the repo's devDependency, through its native engine as the kit runs it (never the npm shim, which may download)
-    const run = spawnSync(await engineBinary(repoRoot), ['detect', '--json', '--no-config', '--no-design-system', ...PROBES], {
+    const engine = await engineBinary(repoRoot).catch((err: unknown) => {
+      throw new Error(`impeccable's native engine checks the checklist's impeccable citations: ${(err as Error).message}`);
+    });
+    const run = spawnSync(engine, ['detect', '--json', '--no-config', '--no-design-system', ...PROBES], {
       cwd: repoRoot, encoding: 'utf8', timeout: 60_000,
     });
     expect(run.status, run.stderr).toBe(2); // 2: the scan completed, with findings

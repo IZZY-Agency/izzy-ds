@@ -2,7 +2,7 @@
 
 Test inputs for `test/repo/unslop-checklist.test.ts` (docs/plans/2026-11-01-unslop.md Task 5). None of it is real project code, real copy or a real design system, and none of it comes from unslop.
 
-The slow test (`IZZY_DS_SLOW_TESTS=1`) runs the repo's impeccable, `impeccable detect --json --no-config --no-design-system`, on both files, and expects every impeccable rule that `skills/izzy-ds/unslop.md` cites among its findings. So a rule impeccable renames or drops fails the test, and the checklist can't cite a rule the detector doesn't have.
+A fast test, run in every CI job, runs the repo's impeccable, `impeccable detect --json --no-config --no-design-system`, on both files, and expects every impeccable rule that `skills/izzy-ds/unslop.md` cites among its findings. So a rule impeccable renames or drops fails the test, and the checklist can't cite a rule the detector doesn't have.
 
 Each file holds the smallest construct that makes each rule fire on impeccable 4.7.0 (checked 2026-11-01), and nothing else fires:
 
