@@ -16,8 +16,8 @@ describe('class sites', () => {
   it('records each token with its line, 1-based column and symbol', async () => {
     const text = ['export function Card() {', '  return <p className="p-px  rounded-full" />;', '}', ''].join('\n');
     expect(await sitesOf('src/Card.tsx', text)).toEqual([
-      { file: 'src/Card.tsx', line: 2, column: 24, symbol: 'Card', token: 'p-px', group: expect.any(String) },
-      { file: 'src/Card.tsx', line: 2, column: 30, symbol: 'Card', token: 'rounded-full', group: expect.any(String) },
+      { file: 'src/Card.tsx', line: 2, column: 24, symbol: 'Card', token: 'p-px', group: expect.any(String), motion: { list: expect.any(String), part: 0 } },
+      { file: 'src/Card.tsx', line: 2, column: 30, symbol: 'Card', token: 'rounded-full', group: expect.any(String), motion: { list: expect.any(String), part: 0 } },
     ]);
   });
 
@@ -87,8 +87,35 @@ describe('class sites', () => {
 
   it('records HTML class tokens with their column', async () => {
     expect(await sitesOf('src/page.html', '<p class="a  md:b">x</p>\n')).toEqual([
-      { file: 'src/page.html', line: 1, column: 11, symbol: 'p', token: 'a', group: expect.any(String) },
-      { file: 'src/page.html', line: 1, column: 14, symbol: 'p', token: 'md:b', group: expect.any(String) },
+      { file: 'src/page.html', line: 1, column: 11, symbol: 'p', token: 'a', group: expect.any(String), motion: { list: expect.any(String), part: 0 } },
+      { file: 'src/page.html', line: 1, column: 14, symbol: 'p', token: 'md:b', group: expect.any(String), motion: { list: expect.any(String), part: 0 } },
     ]);
+  });
+
+  // PR #16 round 4: the motion rules judge one element's static class list, and skip what a second place decides
+  it("marks one element's class list for the motion rules, never a component's, a spread element's or a helper call's", async () => {
+    const motionOf = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion === undefined ? null : s.motion.dynamic === true ? 'dynamic' : 'static']);
+    const tsx = [
+      "const extra = cn('ring');",
+      'export const A = ({ c, p }) => (',
+      '  <div>',
+      "    <p className={cn('a', c && 'b')} />",
+      '    <p className={`d ${c}`} />',
+      "    <p className={cn('e', c)} />",
+      "    <p className={cn('f', { g: c, ...p })} />",
+      '    <Card className="h" />',
+      '    <p {...p} className="i" />',
+      "    <p className={c && 'j'} />",
+      '  </div>',
+      ');',
+      '',
+    ].join('\n');
+    expect(await motionOf('src/A.tsx', tsx)).toEqual([
+      ['ring', null], ['a', 'static'], ['b', 'static'], ['d', 'dynamic'], ['e', 'dynamic'], ['f', 'dynamic'], ['g', 'dynamic'], ['h', null], ['i', null], ['j', 'static'],
+    ]);
+    const vue = '<template>\n  <div>\n    <p class="a" :class="c" />\n    <Card class="b" />\n    <p v-bind="attrs" class="d" />\n    <p class="e" />\n  </div>\n</template>\n';
+    expect(await motionOf('src/A.vue', vue)).toEqual([['a', 'dynamic'], ['b', null], ['d', null], ['e', 'static']]);
+    const svelte = '<p class="a {c}"></p>\n<Card class="b" />\n<p {...p} class="d"></p>\n<p class="e" class:f={c}></p>\n';
+    expect(await motionOf('src/A.svelte', svelte)).toEqual([['a', 'dynamic'], ['b', null], ['d', null], ['e', 'static'], ['f', 'static']]);
   });
 });
