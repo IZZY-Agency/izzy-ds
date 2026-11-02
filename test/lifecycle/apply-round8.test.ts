@@ -2,6 +2,8 @@ import fs, { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, uti
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
@@ -314,3 +316,42 @@ describe('row 6: the temp names in .izzy-ds are derived and swept by name', () =
   });
 });
 
+
+// Round 8b: every planning run records its plan's digest before writePlan (Tasks 9, 12-16), so a planning run stopped
+// part way through writing plan.json or plan.diff always leaves a temp name the sweep can derive from a recorded digest.
+describe('row 6b: the sweep removes the temp names of every plan recorded for this user, by exact name', () => {
+  for (const target of ['plan.json', 'plan.diff'] as const) {
+    const unapplied = async () => {
+      const a = await finalizePlan(f.root, draft('init', [create('docs/a.md', 'a\n')], { phase: 'never applied' }), undefined);
+      await recordPlan(f.root, a, f.env); // what a planning run does first
+      const r = await stopAt(scope(), { n: 1, after: false }, () => writePlan(f.root, a), (op, args) => op === 'rename' && (args[1] ?? '').endsWith(`${path.sep}${target}`));
+      expect(r.stopped).toBe(true);
+      const temp = `.izzy-ds/${tempNameFor(a.digest, 'file', `.izzy-ds/${target}`)}`;
+      expect(existsSync(at(temp))).toBe(true);
+      return temp;
+    };
+
+    it(`a planning run stopped while writing ${target}, its plan never applied: the next apply of another plan removes its temp file`, async () => {
+      const temp = await unapplied();
+      const b = await planned(f, draft('init', [create('docs/b.md', 'b\n')], { phase: 'another' }));
+      expect((await applyPlan(f.root, applyOpts(f, b))).status).toBe('applied');
+      expect(existsSync(at(temp))).toBe(false);
+    });
+
+    it(`a planning run stopped while writing ${target}, its plan never applied: --rollback with nothing pending removes its temp file`, async () => {
+      const temp = await unapplied();
+      expect(await rollbackPending(f.root, f.env)).toEqual([]);
+      expect(existsSync(at(temp))).toBe(false);
+    });
+  }
+
+  it("a team file in .izzy-ds named like a temp file, but not derived from a recorded digest, survives an apply and --rollback", async () => {
+    const unrecorded = 'sha256:' + 'e'.repeat(64); // test input: a digest no planning run recorded here
+    const names = ['.izzy-ds/.izzy-tmp-0123456789abcdef', ...[PLAN_PATH, PLAN_DIFF_PATH].map((p) => `.izzy-ds/${tempNameFor(unrecorded, 'file', p)}`)];
+    for (const n of names) await writeRepoFile(f.root, n, TEAM);
+    const plan = await planned(f, draft('init', [create('docs/a.md', 'a\n')]));
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+    expect(await rollbackPending(f.root, f.env)).toEqual([]);
+    for (const n of names) expect(readFileSync(at(n), 'utf8')).toBe(TEAM);
+  });
+});

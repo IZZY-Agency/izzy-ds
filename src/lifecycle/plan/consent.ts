@@ -2,12 +2,12 @@
 // drop a step's `needs-confirmation` mark and recompute the digest. So a plan counts only when this machine's user made
 // it (a per-user record beside pending.json, outside every repo), the developer's consent is bound to the digest they
 // confirmed, and the mark is re-derived from the disk at apply time. Tasks 3, 12-16 call these.
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { checkUserStateFile, ensureUserStateDir, planRecordPath, withUserStateLock, writeUserStateFile } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, planRecordPath, userStateDir, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -52,8 +52,9 @@ async function recordedDigests(dir: string, realRoot: string, env: NodeJS.Proces
  * Records `plan.digest` as made by izzy-ds for `root` on this machine, in the repo's own record file in the per-user
  * folder (ensureUserStateDir: 0700, the user's own). The update holds withUserStateLock and writes through
  * writeUserStateFile (writeFileSafe's temp file and rename, then mode 0600 under any umask), so concurrent planning runs
- * lose no digest. Every planning run calls it
- * right after `writePlan` (Tasks 9, 12-16); `env` is for tests (XDG_CONFIG_HOME).
+ * lose no digest. Every planning run calls it right before `writePlan` (Tasks 9, 12-16; Task 3, round 8b): a run stopped
+ * part way through writing plan.json or plan.diff then leaves a temp name derived from a recorded digest, which Task 3's
+ * sweep removes (plansMadeHere). `env` is for tests (XDG_CONFIG_HOME).
  */
 export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = await ensureUserStateDir(env);
@@ -64,6 +65,24 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
     // staged in the lock folder and renamed into place: a killed run leaves nothing in the state folder (round 2, M-1)
     await writeUserStateFile(name, prettyJson({ version: 1, root: realRoot, digests: [...kept, plan.digest].slice(-KEPT_PER_REPO) }), env, undefined, lockDir);
   });
+}
+
+/**
+ * The digests recordPlan recorded for `root` (at most 20), read only (Task 3, round 8b: the sweep removes their temp names
+ * by exact name). Nothing is made or changed: none when the per-user folder is absent, a link, not a folder or (off
+ * Windows) another user's, or when the record fails checkUserStateFile; such a record vouches for nothing.
+ */
+export async function plansMadeHere(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+  try {
+    const dir = userStateDir(env);
+    const st = await lstat(dir);
+    if (!st.isDirectory()) return [];
+    const uid = process.getuid?.();
+    if (process.platform !== 'win32' && uid !== undefined && st.uid !== uid) return [];
+    return await recordedDigests(dir, await realpath(root), env);
+  } catch {
+    return [];
+  }
 }
 
 /**

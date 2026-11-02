@@ -27,7 +27,7 @@ import { findPoisonedKey, prettyJson } from '../json.js';
 import { kitVersion } from '../package.js';
 import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, withApplyLock, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { blockDigest, findBlock, upsertBlock } from './blocks.js';
-import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './consent.js';
+import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHere } from './consent.js';
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type KitManifest } from './manifest.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
@@ -709,7 +709,7 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
   });
-  await sweepState(root, null, [record.id]);
+  await sweepState(root, null, [record.id], env);
   return outcome;
 }
 
@@ -728,11 +728,12 @@ const keptList = (id: string, conflicts: Restored['conflicts']) =>
 const conflictMessage = (id: string, conflicts: Restored['conflicts']) => `the rollback finished, but ${keptList(id, conflicts)}`;
 
 // `.izzy-ds`'s own debris (round 2, M-1): the temp files of the journal, the manifest, plan.json and plan.diff for the
-// transactions (plan digests) in `ids` and for every staging folder it removes, by the exact names tempNameFor derives (round 8, row 6: no pattern, so a team's
+// transactions (plan digests) in `ids`, for every plan recorded for this user (plansMadeHere, at most 20: a planning run
+// records its digest before writePlan, round 8b) and for every staging folder it removes, by the exact names tempNameFor derives (round 8, row 6: no pattern, so a team's
 // `.izzy-tmp-*` entry stays), every staging folder except `keep`'s (the pending transaction's, which no journal entry but
 // `pending` references) and those marked kept (a rollback's conflicts, round 8, row 2), and `.izzy-ds/staging` once it is
 // empty. Each staging folder goes through removeStagingDir (no symlink on its path); a name that isn't a plan digest stays.
-async function sweepState(root: string, keep: string | null, ids: readonly string[]): Promise<void> {
+async function sweepState(root: string, keep: string | null, ids: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
   const realRoot = await resolveInside(root, '.');
   if (!(await realFolder(realRoot, '.izzy-ds'))) return;
   const sweepTemps = async (id: string) => {
@@ -741,14 +742,15 @@ async function sweepState(root: string, keep: string | null, ids: readonly strin
       if ((await lstat(path.join(realRoot, ...temp.split('/'))).catch(() => null))?.isFile()) await removeFileSafe(root, temp);
     }
   };
-  for (const id of ids) await sweepTemps(id);
+  const swept = new Set([...ids, ...(await plansMadeHere(root, env))]);
+  for (const id of swept) await sweepTemps(id);
   if (!(await realFolder(realRoot, STAGING_ROOT))) return;
   for (const name of await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])) {
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || id === keep) continue;
     if (await isKept(root, id)) continue;
     // a transaction whose copies go is over: its temp files are debris too
-    if (!ids.includes(id)) await sweepTemps(id);
+    if (!swept.has(id)) await sweepTemps(id);
     await removeStagingDir(root, id);
   }
   // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver)
@@ -762,7 +764,7 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === digest) all.delete(realRoot);
   });
-  await sweepState(root, null, [digest]);
+  await sweepState(root, null, [digest], env);
   await removeFileSafe(root, PLAN_DIFF_PATH);
   await removeFileSafe(root, PLAN_PATH);
 }
@@ -955,7 +957,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   if (await isKept(root, plan.digest)) {
     throw new PlanError('invalid', `${stagingDir(plan.digest)} holds the versions from before an earlier apply of this plan, which a rollback kept; delete it once you no longer need them, then apply again`);
   }
-  await sweepState(root, null, [plan.digest]); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
+  await sweepState(root, null, [plan.digest], env); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
@@ -1049,7 +1051,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     if (record !== null && !journal.entries.some((e) => e.id === record.id) && (await stagingExists(root, record.id))) {
       return finishedAfterStop(record.id, await rollBack(root, record, journal, env, true));
     }
-    await sweepState(root, null, record === null ? [] : [record.id]);
+    await sweepState(root, null, record === null ? [] : [record.id], env);
     // always through the record lock, so a dead run's lock and its leftovers there are swept too (round 2, M-1)
     await updateRecords(root, env, (all, realRoot) => {
       if (record !== null) all.delete(realRoot);

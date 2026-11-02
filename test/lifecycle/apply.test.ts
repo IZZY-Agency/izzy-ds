@@ -66,11 +66,11 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-// finalizePlan, writePlan and recordPlan: what a planning command does.
+// finalizePlan, recordPlan and writePlan: what a planning command does (the digest recorded first, round 8b).
 async function planned(d: PlanDraft, at = root): Promise<Plan> {
   const plan = await finalizePlan(at, d);
-  await writePlan(at, plan);
   await recordPlan(at, plan, env);
+  await writePlan(at, plan);
   return plan;
 }
 const opts = (plan: Plan, over: Partial<ApplyOptions> = {}): ApplyOptions => ({
@@ -230,8 +230,8 @@ describe('applyPlan', () => {
     const made = await finalizePlan(root, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
     const { digest: _digest, ...body } = { ...made, kitVersion: '9.9.9' }; // test input: another kit version
     const plan: Plan = { ...body, digest: planDigest(body) };
-    await writePlan(root, plan);
     await recordPlan(root, plan, env);
+    await writePlan(root, plan);
     const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
     expect(err).toMatchObject({ name: 'PlanError', code: 'invalid' });
     expect((err as Error).message).toContain('9.9.9');
@@ -349,8 +349,8 @@ describe('applyPlan', () => {
     const handMade = async (steps: ApplyStep[], base: Plan['base']): Promise<Plan> => {
       const { digest: _digest, ...body } = { ...made, steps, base };
       const plan: Plan = { ...body, digest: planDigest(body) };
-      await writePlan(root, plan);
       await recordPlan(root, plan, env);
+      await writePlan(root, plan);
       return plan;
     };
     const del = await handMade([{ kind: 'delete', path: 'docs/team.md', digest: sha256('team\n'), description: 'test input' }], { 'docs/team.md': sha256('team\n') });

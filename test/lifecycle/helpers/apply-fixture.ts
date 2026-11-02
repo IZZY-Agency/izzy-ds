@@ -51,11 +51,11 @@ export async function dropFixture(f: Fixture): Promise<void> {
   await rm(f.home, { recursive: true, force: true });
 }
 
-// finalizePlan, writePlan and recordPlan: what a planning command does.
+// finalizePlan, recordPlan and writePlan: what a planning command does (the digest recorded first, round 8b).
 export async function planned(f: Fixture, d: PlanDraft): Promise<Plan> {
   const plan = await finalizePlan(f.root, d, undefined);
-  await writePlan(f.root, plan);
   await recordPlan(f.root, plan, f.env);
+  await writePlan(f.root, plan);
   return plan;
 }
 
