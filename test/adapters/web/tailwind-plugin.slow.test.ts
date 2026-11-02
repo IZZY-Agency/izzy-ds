@@ -31,7 +31,9 @@ describe('the Tailwind check, slow', () => {
     }
   }, 120_000);
 
-  it('keeps the scoped Tailwind check cheap: under 500 ms on the fixture, about 10x what was measured', async () => {
+  // Measured for PR #16 round 4, 20 interleaved runs each on a dev Mac at load 7.7-9.0: origin/main median 237 ms (p90
+  // 258), round 4 median 228 ms (p90 264). The budget is about twice that; never raise it to pass.
+  it('keeps the scoped Tailwind check cheap: under 500 ms on the fixture, about twice the measured median', async () => {
     const root = fixture('web-tailwind');
     await tailwindUnits(await ctxOf(root)); // warm: the first run loads tailwindcss and the parsers once per process
     const ctx = await ctxOf(root, { all: false, files: ['src/components/Card.tsx'], components: [] });
