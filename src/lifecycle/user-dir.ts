@@ -30,6 +30,13 @@ export function userStateDir(env: NodeJS.ProcessEnv = process.env, platform: Nod
   throw new Error('cannot locate the per-user izzy-ds directory: set XDG_CONFIG_HOME or HOME');
 }
 
+// A path as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted.
+const shellWord = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// The way out when a run under sudo left the per-user folder, or a record in it, owned by root (Task 3, round 10): the exact
+// chown that gives it back to the user running izzy-ds (`uid`), then the same command again.
+const makeYours = (uid: number, p: string, folder: boolean) =>
+  `make it yours (sudo chown ${folder ? '-R ' : ''}${uid} ${shellWord(p)}), then run the command again`;
+
 /**
  * The per-user folder, ready for a record: created with mode 0700 when it is missing (its parents with the default
  * mode), tightened to 0700 when the user owns it with a wider mode, and refused with PlanError('user-dir') when another
@@ -56,7 +63,10 @@ export async function ensureUserStateDir(
   const st = await stat(dir);
   if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
   if (uid !== undefined && st.uid !== uid) {
-    throw new PlanError('user-dir', `${dir} is owned by another user (uid ${st.uid}); izzy-ds keeps its per-user records only in a folder you own`);
+    throw new PlanError(
+      'user-dir',
+      `${dir} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ${makeYours(uid, dir, true)}`,
+    );
   }
   if ((st.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
   return dir;
@@ -125,7 +135,8 @@ export function planRecordPath(realRoot: string, env?: NodeJS.ProcessEnv, platfo
  * Checks a record file in the per-user folder before it is trusted (round 9, M-1): 'absent' when there is none;
  * otherwise it must be a regular file (not a symbolic link or a folder) and, off Windows, owned by the user (`uid`) and
  * writable by nobody else (`mode & 0o022 === 0`). Anything else vouches for nothing: PlanError('user-dir', '<path> is
- * <reason>; delete it and re-run'). On Windows the owner and mode checks are skipped (POSIX modes don't apply there).
+ * <reason>; delete it and re-run'), or, for one another user owns (a run under sudo), the chown that makes it the user's
+ * (Task 3, round 10). On Windows the owner and mode checks are skipped (POSIX modes don't apply there).
  */
 export async function checkUserStateFile(
   file: string,
@@ -143,7 +154,9 @@ export async function checkUserStateFile(
   if (st.isSymbolicLink()) throw refuse('a symbolic link');
   if (!st.isFile()) throw refuse('not a regular file');
   if (platform !== 'win32') {
-    if (uid !== undefined && st.uid !== uid) throw refuse(`owned by another user (uid ${st.uid})`);
+    if (uid !== undefined && st.uid !== uid) {
+      throw new PlanError('user-dir', `${file} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; ${makeYours(uid, file, false)}`);
+    }
     if ((st.mode & 0o022) !== 0) throw refuse('writable by group or others');
   }
   return 'ok';

@@ -9,7 +9,7 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
-import { applyLockPath, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
+import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 
@@ -600,6 +600,47 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       await follow([{ message: `${file} is ${why}; delete it and re-run`, fix: () => rmSync(file) }, notStartedHere(plan)], []);
     });
   }
+
+  // A run under sudo leaves the per-user folder, or a record in it, owned by root. The `uid` parameter stands in for the
+  // user running izzy-ds; the same call with the owning uid stands in for the chown the message names.
+  it.skipIf(process.getuid === undefined)('the per-user folder is owned by another user: make it yours, then --rollback finishes', async () => {
+    await base();
+    const dir = userStateDir(f.env);
+    const owner = lstatSync(dir).uid;
+    const me = owner + 1; // test input: the user running izzy-ds, who isn't the folder's owner
+    expect(message(await outcome(ensureUserStateDir(f.env, process.platform, me)))).toBe(
+      `${dir} is owned by another user (uid ${owner}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ` +
+        `make it yours (sudo chown -R ${me} ${dir}), then run the command again`,
+    );
+    expect(await ensureUserStateDir(f.env, process.platform, owner)).toBe(dir); // after the chown, the folder is the user's
+    expect(await rollbackPending(f.root, f.env)).toEqual(['docs/x.md']);
+    expect(read('docs/x.md')).toBe('x\n');
+    expect(await pending()).toBeNull();
+  });
+
+  it.skipIf(process.getuid === undefined)('the per-user folder is owned by another user, at a path with a space and a quote: the command quotes it', async () => {
+    const env = { XDG_CONFIG_HOME: path.join(f.home, "my config's") };
+    const dir = await ensureUserStateDir(env);
+    const owner = lstatSync(dir).uid;
+    expect(message(await outcome(ensureUserStateDir(env, process.platform, owner + 1)))).toBe(
+      `${dir} is owned by another user (uid ${owner}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ` +
+        `make it yours (sudo chown -R ${owner + 1} '${path.join(f.home, "my config'\\''s", 'izzy-ds')}'), then run the command again`,
+    );
+  });
+
+  it.skipIf(process.getuid === undefined)('the per-user pending record is owned by another user: make it yours, then --rollback finishes', async () => {
+    await base();
+    const file = pendingRecordPath(f.env);
+    const owner = lstatSync(file).uid;
+    const me = owner + 1; // test input: the user running izzy-ds, who isn't the record's owner
+    expect(message(await outcome(checkUserStateFile(file, process.platform, me)))).toBe(
+      `${file} is owned by another user (uid ${owner}), as a run under sudo leaves it; make it yours (sudo chown ${me} ${file}), then run the command again`,
+    );
+    expect(await checkUserStateFile(file, process.platform, owner)).toBe('ok'); // after the chown, the record is the user's
+    expect(await rollbackPending(f.root, f.env)).toEqual(['docs/x.md']);
+    expect(read('docs/x.md')).toBe('x\n');
+    expect(await pending()).toBeNull();
+  });
 
   it('the per-user folder is a link: replace it with the folder it led to', async () => {
     await base();
