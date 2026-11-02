@@ -50,6 +50,9 @@ describe('astroNesting', () => {
     expect(astroNesting(deep('div', 1999))).toBe(1999);
     expect(astroNesting(`<p>${'<br>'.repeat(5000)}${'<Comp />'.repeat(5000)}</p>`)).toBe(2);
     expect(astroNesting(`<ul>${'<li>x</li>'.repeat(5000)}</ul>`)).toBe(2);
+    // a close tag closes only the innermost element, and only one of its name: a stray `</p>` closes no `<div>`
+    expect(astroNesting(`${'<div></p>'.repeat(3000)}${'</div>'.repeat(3000)}`)).toBe(3000);
+    expect(astroNesting(`<b>${'<div></b>'.repeat(3000)}`)).toBe(3001);
   });
 
   it('skips the frontmatter, comments and raw text, but counts their code where the compiler parses it', () => {

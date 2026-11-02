@@ -612,6 +612,11 @@ describe('round 8: one block, as written', () => {
     expect(variantKind("[&[data-x='\\:hover']]")).toBe('condition');
     expect(variantKind('[&[data-x="a]b"]:hover]')).toBe('hover');
     expect(variantKind("[&:is('a,b')]")).toBe('condition');
+    // an attribute selector's operator `~=` and its case flag's space are no combinators
+    expect(variantKind('[&[data-x~=y]]')).toBe('condition');
+    expect(variantKind('[&[data-x=y_i]]')).toBe('condition');
+    expect(variantKind('[&[data-x~=y]:hover]')).toBe('hover');
+    expect(variantKind('[&_[data-x=y]]')).toBe('other');
   });
 
   it("the confirm's X1 and X2: vertical-rl's block sides and horizontal-tb rtl's inline sides are each a writing mode", () => {
