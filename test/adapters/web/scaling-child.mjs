@@ -77,6 +77,7 @@ const FAMILIES = {
   'jsx: many holes': ['classes', 'A.tsx', (k) => `export const A = ({ a }) => <p className={\`transition-all ${'p-px ${a} '.repeat(k)}\`} />;\n`],
   'jsx: joined strings': ['classes', 'A.tsx', (k) => `export const A = () => <p className={${range(k, (i) => `'d-${i % 10}' + `)}'transition-all'} />;\n`],
   'jsx: style object': ['tpl', 'A.tsx', (k) => `export const A = () => <p style={{ ${'transitionDuration: \'1ms\', '.repeat(k)}transitionProperty: 'width' }} />;\n`],
+  'jsx: many custom properties': ['tpl', 'A.tsx', (k) => `export const A = () => <p style={'transition: width 1s; ${'--x: 1px; '.repeat(k)}'} />;\n`],
   'jsx: long attribute value': ['tpl', 'A.tsx', (k) => `export const A = () => <p style={'transition: width 1s; font-family: ${'a, '.repeat(k)}b'} />;\n`],
   'jsx: entity-heavy text': ['tpl', 'A.tsx', (k) => `export const A = () => <p className="transition-all" style={{ transition: 'width 1s' }}>${'&amp; '.repeat(k)}</p>;\n`],
   // Vue

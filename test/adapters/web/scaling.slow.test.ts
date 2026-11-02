@@ -13,7 +13,7 @@ const FAMILIES = [
   'html: deep nesting', 'html: many attributes', 'html: duplicate attributes', 'html: long class list', 'html: long attribute value',
   'html: many declarations', 'html: entity-heavy text', 'html: long transition list',
   'jsx: deep nesting', 'jsx: many attributes', 'jsx: duplicate attributes', 'jsx: long class list', 'jsx: many holes', 'jsx: joined strings',
-  'jsx: style object', 'jsx: long attribute value', 'jsx: entity-heavy text',
+  'jsx: style object', 'jsx: many custom properties', 'jsx: long attribute value', 'jsx: entity-heavy text',
   'vue: deep nesting', 'vue: many attributes', 'vue: long class list', 'vue: many holes', 'vue: many declarations', 'vue: entity-heavy text',
   'svelte: deep nesting', 'svelte: deeper than its parser reads', 'svelte: many attributes', 'svelte: long class list', 'svelte: many holes in a class', 'svelte: many holes in a style',
   'svelte: long attribute value', 'svelte: entity-heavy text',
