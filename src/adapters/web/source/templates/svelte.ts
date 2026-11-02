@@ -190,8 +190,11 @@ function mixedStyle(parts: Part[], maps: ReadonlyMap<Part, OffsetMap>, scan: Sca
       value = valueParser(raw).nodes.map((t) => (filled(valueStart + t.sourceIndex, valueStart + t.sourceEndIndex) ? RUN_TIME : raw.slice(t.sourceIndex, t.sourceEndIndex))).join('');
       hole = RUN_TIME;
     }
-    const to = n.source?.end?.offset ?? css.length;
-    const snippet = scan.text.slice(fileAt(from), fileAt(Math.max(from, to - 1), true)).trim().replace(/;$/, '');
+    // a declaration's span holds its own `;`, which its snippet leaves out; a `;` a character reference gives (the
+    // `&#115;` of `1&#115;`) is the reference's, and stays
+    let to = n.source?.end?.offset ?? css.length;
+    if (css[to - 1] === ';' && css[to - 2] !== '\\') to--;
+    const snippet = scan.text.slice(fileAt(from), fileAt(Math.max(from, to - 1), true)).trim();
     const resolved = hole === undefined ? { text: value, dynamic: false } : { text: value, dynamic: false, hole };
     addResolved(scan, property, [resolved], st, snippet, fileAt(from), 0, { motionOnly: true, static: true, ...(n.important ? { important: true } : {}) });
   }

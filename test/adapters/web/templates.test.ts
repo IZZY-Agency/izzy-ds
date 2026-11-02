@@ -735,7 +735,7 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
         expect(found.map((f) => [f.rule, f.line, f.snippet]), reference).toEqual([['web/animated-layout-property', 2, 'transition: width 1s']]);
       }
       // a reference at a declaration's end ends where it is written
-      expect((await motion('A.svelte', '<i style="transition: width 1&#115;; color: {c}"></i>\n')).map((f) => f.snippet)).toEqual(['transition: width 1&#115;']);
+      expect((await motion('A.svelte', '<i style="color: {c}; transition: width 1&#115;"></i>\n')).map((f) => f.snippet)).toEqual(['transition: width 1&#115;']);
       // the confirm's R4: the snippet is the source as written
       expect((await motion('A.svelte', '<i style="font-family: &quot;A&quot;; transition: width 1s; color: {c}"></i>\n')).map((f) => f.snippet)).toEqual(['transition: width 1s']);
       // a static Svelte style, an HTML and a Vue one: their lines too

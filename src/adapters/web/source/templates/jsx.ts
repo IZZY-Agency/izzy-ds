@@ -774,7 +774,7 @@ export function addStyleDeclarations(scan: Scan, css: string, start: number, st:
       const only = !isStyleProperty(property);
       if (only && !isMotionStyle(cssIdentName(property))) return;
       const from = d.source?.start?.offset ?? 0;
-      const snippet = css.slice(from, d.source?.end?.offset ?? css.length).trim().replace(/;$/, '');
+      const snippet = css.slice(from, d.source?.end?.offset ?? css.length).trim().replace(/(?<!\\);$/, ''); // its own `;`, never an escaped one
       addResolved(scan, property, [{ text: d.value, dynamic: false }], st, snippet, fileAt(from), 0, { ...more, ...(d.important ? { important: true } : {}), ...(only ? { motionOnly: true } : {}) });
     });
     return;
