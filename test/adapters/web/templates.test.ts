@@ -533,7 +533,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
   describe('round 5: one element, as written', () => {
     it('row 2: a mixed Svelte style beside a comment holding every UTF-16 code unit finishes fast, with one finding', async () => {
       let every = '';
-      for (let c = 1; c <= 0xffff; c++) if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
+      // valid UTF-8: every code unit outside the surrogates, and 1,024 astral characters whose pairs hold every surrogate
+      for (let c = 0; c <= 0xffff; c++) if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
+      for (let k = 0; k < 1024; k++) every += String.fromCodePoint(0x10000 + k * 1024 + k);
       const svelte = `<i style="transition: width 200ms; color: {c}"></i>\n<!-- ${every.replace(/-->/g, '')} -->\n`;
       const start = performance.now();
       const found = await motion('A.svelte', svelte);

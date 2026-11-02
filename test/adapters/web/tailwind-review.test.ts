@@ -360,11 +360,16 @@ describe("PR #16 round 5, row 9: the sibling check compares a declaration's cond
   // test input: a package whose two utilities sit under attribute selectors holding the display separator ` » `
   it('reports the fallback a sibling under a different condition leaves unfilled', async () => {
     const root = copyOf((r) => {
+      // test input: an easing token, so the filler's slot value is a proven one (as in row 6 above)
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
       write(r, 'node_modules/sep-kit/package.json', JSON.stringify({ name: 'sep-kit', version: '1.0.0', style: 'index.css' }));
       write(r, 'node_modules/sep-kit/index.css', '/* test input */\n@utility filler {\n  &[data-key="a » b » c » d"] {\n    --tw-ease: var(--fx-motion-easing-emphasized);\n  }\n}\n@utility consumer {\n  &[data-key="a » c » b » d"] {\n    transition-timing-function: var(--tw-ease, ease);\n  }\n}\n');
       write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "sep-kit";'));
       write(r, 'src/components/Sep.tsx', '// test input\nexport const S = () => <i className="filler consumer" data-key="a » c » b » d" />;\n');
     }, 'links');
+    await runBuild(root, await loadConfig(root));
     const units = await source(root);
     expect(errorOf(units)).toBeUndefined();
     const found = findingsOf(units).filter((f) => f.file === 'src/components/Sep.tsx' && f.rule === 'web/tailwind-utility-value');
