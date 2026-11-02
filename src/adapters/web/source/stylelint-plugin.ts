@@ -45,6 +45,7 @@ export interface PluginOptions {
   unknownVariables?: 'report' | 'skip'; // 'skip' in an editor, where `variables` holds only the open file's definitions
   generated?: string[]; // globs, relative to `root`: generated files are exempt
   root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
+  hoverVariants?: string[]; // the variants Tailwind compiles to :hover (the run's variant map): `@variant <name>` is hover
 }
 
 // An option set to undefined counts as absent.
@@ -60,6 +61,7 @@ const POSSIBLE_OPTIONS = {
   variables: [isObject],
   functions: [isString],
   unknownVariables: ['report', 'skip'],
+  hoverVariants: [isString],
 };
 
 const fileRegistries = new Map<string, { mtimeMs: number; registry: Registry }>();
@@ -287,7 +289,7 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       root.walkDecls((decl) => {
         if (!boundElementStyle(decl)) decls.push(decl);
       });
-      for (const { decl, violation: v } of stylesheetMotion(decls)) {
+      for (const { decl, violation: v } of stylesheetMotion(decls, new Set(options.hoverVariants ?? []))) {
         if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
       }
     };

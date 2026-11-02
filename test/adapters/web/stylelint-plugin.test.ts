@@ -217,9 +217,11 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(await motion('.a {\n  transition: width;\n}\n.a {\n  transition-duration: 200ms;\n}\n')).toEqual([]); // two blocks: the cascade's
   });
 
-  it('PR #16 row 3: a declaration inside @variant hover is under hover', async () => {
+  it('PR #16 row 3, round 3: a declaration inside @variant <name> is under hover when the variant map names it', async () => {
     // Test input
-    expect(await motion('.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n')).toEqual([['izzy-ds/hover-scale', 3]]);
+    const css = '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n';
+    expect(await motion(css, { options: { hoverVariants: ['hover'] } })).toEqual([['izzy-ds/hover-scale', 3]]);
+    expect(await motion(css)).toEqual([]); // no map: no Tailwind, only a literal :hover counts
   });
 });
 

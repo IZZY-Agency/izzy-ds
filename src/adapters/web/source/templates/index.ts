@@ -64,6 +64,7 @@ export interface ClassSite {
   conditional?: true; // applied only under a condition within its group (`on && 'x'`, an object key, a variant)
   apply?: true; // a class of an `@apply`
   enclosing?: Enclosing; // an `@apply`'s enclosing rules and at-rules: its classes' declarations stand there (motion rules)
+  motionOnly?: true; // an `@apply` of a stylesheet the run doesn't scan: judged for the motion rules only (PR #16 round 3)
 }
 export interface ScriptBlock {
   code: string;

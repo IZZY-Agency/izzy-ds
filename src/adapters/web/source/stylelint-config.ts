@@ -44,6 +44,7 @@ export interface KitStylelintInput {
   // so a variable it doesn't define is unknown and not reported (only izzy-ds check reports undefined variables).
   variables: Record<string, string[]> | null;
   functions: string[]; // SCSS functions the run defines ([] in an editor: the open file's are added by the plugin)
+  hoverVariants?: string[]; // the variants Tailwind compiles to :hover (the run's variant map); none in an editor
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -91,6 +92,7 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     variables: input.variables ?? {},
     functions: input.functions,
     unknownVariables: input.variables === null ? 'skip' : 'report',
+    hoverVariants: input.hoverVariants ?? [],
   };
   // every file kind gets a kit syntax, plain CSS too: stylelint's own parses never read a source map (cssSyntax)
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
@@ -121,9 +123,9 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
  * spells out there. The layout-mapping, strict-value and preprocessor-variable rules already ran on the source.
  */
 export function compiledStylelintConfig(
-  input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds'> & { registry: Registry },
+  input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds' | 'hoverVariants'> & { registry: Registry },
 ): StylelintConfig {
-  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated };
+  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated, hoverVariants: input.hoverVariants ?? [] };
   return {
     customSyntax: cssSyntax, // never reads the map a compiled `/*# sourceMappingURL=… */` (kept by Less) names
     plugins: [input.izzyPlugin],

@@ -434,29 +434,24 @@ export function enclosingOf(node: { parent?: EnclosingNode | undefined }): Enclo
   return { chain, keyframes };
 }
 
-// Tailwind's `@variant <name>` (PR #16 row 3): `hover`, or a variant of another element's hover (`group-hover`,
-// `peer-hover/<group>`, `has-hover`), never a negated one (`not-hover`, `group-not-hover`).
-const HOVER_VARIANT = /^(?:[\w-]+-)?hover(?:\/[\w-]+)?$/;
 /** The variant a `@variant <name>` chain entry names, as written (escapes decoded); null for another entry. */
 export function variantName(entry: string): string | null {
   const head = /^@variant(?![\w-])\s*/i.exec(entry.trimStart());
   return head === null ? null : cssIdentName(entry.trimStart().slice(head[0].length).trim());
 }
-// `hoverVariants` (PR #16 round 2, row 9): the project's custom variants that compile to :hover in one of their branches.
+// Tailwind's `@variant <name>`: hover exactly when Tailwind's own compile of it says so (PR #16 round 3). `hoverVariants`
+// is the run's variant map, the names whose probe emits a rule with :hover outside :not() (variantMap); no name is
+// read for what it looks like (`can-hover` may be a media query, `group-hover/not` names a group).
 function variantHover(atRule: string, hoverVariants: ReadonlySet<string>): boolean | null {
   const name = variantName(atRule);
-  if (name === null) return null;
-  if (hoverVariants.has(name)) return true;
-  const lower = name.toLowerCase();
-  // a negated hover (`not-hover`, `group-not-hover`) is no hover state
-  return HOVER_VARIANT.test(lower) && !lower.split(/[-/]/).includes('not');
+  return name === null ? null : hoverVariants.has(name);
 }
 
 /**
  * Whether a declaration under this chain of enclosing rules and at-rules (outermost first) applies on hover: a selector
  * in it, or the scoping root of an `@scope` prelude, holds a `:hover` that isn't negated, or Tailwind's `@variant` names
- * a hover variant, or one of `hoverVariants`, the project's custom variants that compile to :hover. Other at-rules
- * (`@media (hover: hover)`, another custom `@variant`) are conditions, never a hover state.
+ * one of `hoverVariants`, the variants Tailwind compiles to :hover. Without them (no Tailwind) only a literal :hover
+ * counts. Other at-rules (`@media (hover: hover)`) are conditions, never a hover state.
  */
 export function hoverContext(selectors: readonly string[], hoverVariants: ReadonlySet<string> = NO_VARIANTS): boolean {
   return selectors.some((entry) => {

@@ -55,6 +55,7 @@ export interface StylelintRunOptions {
   // among `compileFiles` are linted, and only their failures reported.
   factFiles?: string[];
   preprocessor?: { loadPaths: string[]; prepend: string[]; timeoutSeconds?: number }; // web option `preprocessor`: load paths and prepended files, repo-relative; one compile's deadline
+  hoverVariants?: readonly string[]; // the variants Tailwind compiles to :hover (the run's variant map); default none
 }
 
 /** The kit's empty ignore file: stylelint reads `.stylelintignore` from its cwd unless `ignorePath` names another. */
@@ -296,6 +297,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     root: p.root,
     variables: Object.fromEntries([...opts.variables].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, [...v]])),
     functions: [...opts.functions].sort(),
+    hoverVariants: [...(opts.hoverVariants ?? [])].sort(),
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
   const tokenFiles = new Set(opts.tokenDefinitions ?? []);
@@ -411,7 +413,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     const checked = opts.factFiles === undefined ? null : new Set(opts.compileFiles ?? files);
     const ours = (file: string) => checked === null || checked.has(file);
     failed.push(...outcome.failed.filter((f) => ours(f.file)));
-    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated });
+    const lintConfig = compiledStylelintConfig({ izzyPlugin: pluginPath(), registry: opts.registry, tailwind: opts.tailwind, feeds, root: p.root, generated: opts.generated, hoverVariants: [...(opts.hoverVariants ?? [])].sort() });
     // A compiled finding is new unless a source-level finding of its rule sits on the same property at that line (and
     // column, when the map gives one), and it counts once: a partial that several entries include gives the same
     // (rule, file, line, snippet) each time.

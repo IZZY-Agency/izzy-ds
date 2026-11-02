@@ -17,14 +17,14 @@ import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf,
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
-import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type OffScale, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
+import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, variantPrefixes, type CompiledDecl, type OffScale, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
 import { checkSites, type ClassSite } from './templates/index.js';
 import { readTailwindMap, webDistDir } from '../tokens/output.js';
-import postcss, { type Declaration } from 'postcss';
+import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
-import { checkMotionBlock, enclosingOf, hoverContext, stylesheetMotion, variantName, type EnclosingNode, type MotionRule } from './motion-check.js';
+import { checkMotionBlock, hoverContext, type MotionRule } from './motion-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -102,12 +102,13 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
 
 /**
  * The motion rules a class site's compiled declarations break (unslop plan Task 4), at most one finding per motion rule:
- * `--tw-scale-x`, `--tw-scale-y` and `--tw-scale-z` each break web/hover-scale with a message of their own. Each compiled
- * rule's declarations are one block (PR #16 row 5), under its compiled selectors and at-rules (a variant's `:hover`), and
- * for an `@apply` under the at-rule's own enclosing rules too. A declaration an `@utility` writes (`origin`) is judged at
- * the class only for what the class adds: a violation the source pass reports on that very declaration where it is
- * written is the definition's, reported there whatever the scope, never at the class (PR #16 rows 4 and 6), while
- * `hover:lift` of `@utility lift { scale: 1.05 }` fails at the class, whose variant adds the hover.
+ * `--tw-scale-x`, `--tw-scale-y` and `--tw-scale-z` each break web/hover-scale with a message of their own.
+ * - A Tailwind or package utility: each compiled rule's declarations are one block (PR #16 row 5), under its compiled
+ *   selectors and at-rules (a variant's `:hover`), and for an `@apply` under the at-rule's own enclosing rules too.
+ * - The project's own utility (a declaration `repo`, from an `@utility` in a repo stylesheet): what it does in its own
+ *   context, the variants written inside it included, is judged where it is written, whatever the scope (PR #16 rows 4
+ *   and 6, round 3 row 4). The class adds only the hover its own variants or its `@apply`'s enclosing rules add
+ *   (`hover:lift`), as Tailwind compiles them (the variant map).
  */
 function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], hoverVariants: ReadonlySet<string>): Finding[] {
   const blocks = new Map<string, CompiledDecl[]>();
@@ -115,13 +116,16 @@ function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], hoverVa
     const key = decl.chain.join('\u0000');
     blocks.set(key, [...(blocks.get(key) ?? []), decl]);
   }
+  const own = decls.some((d) => d.repo === true);
+  const added = hoverContext(site.enclosing?.chain ?? [], hoverVariants) || variantPrefixes(site.token).some((v) => hoverVariants.has(v));
+  if (own && !added) return [];
   const found = new Set<MotionRule>();
   const out: Finding[] = [];
   for (const block of blocks.values()) {
     const chain = [...(site.enclosing?.chain ?? []), ...block[0]!.chain];
-    const context = { hover: hoverContext(chain, hoverVariants), keyframes: site.enclosing?.keyframes ?? false };
+    const context = own ? { hover: true, keyframes: false } : { hover: hoverContext(chain, hoverVariants), keyframes: site.enclosing?.keyframes ?? false };
     for (const v of checkMotionBlock(block.map((d) => ({ property: d.property, value: d.value, important: d.important })), context)) {
-      if (found.has(v.rule) || block[v.at]!.origin?.motion.includes(v.rule) === true) continue;
+      if (found.has(v.rule) || (own && v.rule !== 'web/hover-scale')) continue;
       found.add(v.rule);
       const decl = block[v.quoted]!;
       out.push({
@@ -138,6 +142,9 @@ function motionFindings(site: ClassSite, decls: readonly CompiledDecl[], hoverVa
   }
   return out;
 }
+
+// The variants Tailwind compiles to :hover, from the build's variant map.
+const hoverVariantsOf = (build: TailwindBuild) => new Set([...build.variants].flatMap(([name, hover]) => (hover ? [name] : [])));
 
 /**
  * The motion findings in the repo stylesheets the entry loads (StylesheetMotion), by file: the source pass's verdict on
@@ -248,11 +255,12 @@ export function judgeClasses(
     return out;
   };
   const findings: Finding[] = [];
-  const hoverVariants = new Set(build.hoverVariants);
+  const hoverVariants = hoverVariantsOf(build);
   for (const site of sites) {
     const decls = declsOf(site);
     if (decls.length === 0) continue; // an off-scale class builds nothing here: its one finding is web/tailwind-off-scale
     findings.push(...motionFindings(site, decls, hoverVariants));
+    if (site.motionOnly === true) continue; // an @apply of a stylesheet the run doesn't scan: its values are judgeUnscanned's
     const own = new Map<string, string[]>();
     for (const d of decls) if (d.property.startsWith('--')) own.set(d.property, [...(own.get(d.property) ?? []), d.value]);
     const seen = new Set<string>();
@@ -383,7 +391,6 @@ export interface PreparedTailwind {
   sitesOf: Map<string, ClassSite[]>;
   markersOf: Map<string, Suppression[]>;
   kit?: KitTokens; // the kit's theme variables' tokens (off-scale suggestions)
-  variantMotion?: Map<string, Finding[]>; // custom hover variants in the scanned stylesheets (variantFindings), by file
 }
 
 /**
@@ -404,15 +411,21 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     // source scan skips the file whole (a home's) or checks it (a consumer's mounted copy, round 5 row 1)
     const generated = await generatedOf(ctx);
     // re-review 1: the files the loader actually resolves are scanned first, whatever import reached them
-    const added = resolvedAdditions(generated, whole, await session.resolve(choice.entry));
+    const resolved = await session.resolve(choice.entry);
+    const added = resolvedAdditions(generated, whole, resolved);
     const scanned = { ...whole, css: [...whole.css, ...added] };
+    // a stylesheet the entry loads that the run doesn't scan: its @apply classes are judged where they are written, for
+    // the motion rules only (PR #16 round 3, row 2), its values by judgeUnscanned
+    const known = new Set(scanned.css);
+    const unscanned = resolved.filter((f) => !known.has(f));
     const outputs = new Set([...generated.files, ...generated.tokenDefinitions]);
     // only a custom property is ever a token definition, whatever a registry alias says (round 6 row 1)
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]).filter((n) => n.startsWith('--')));
     // the kit's Tailwind theme variables: the default scale is checked against them, a token's value orders them
     const { themeVars, kit } = await kitThemeOf(ctx);
     return {
-      ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars }))),
+      ...(await prepareSites(ctx, run, scanned, unscanned, sitesOf, markersOf, (candidates, variants) =>
+        session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars, variants }))),
       added,
       kit,
     };
@@ -428,9 +441,10 @@ async function prepareSites(
   ctx: AdapterContext<WebOptions>,
   run: Omit<TailwindRun, 'files' | 'scope'>,
   whole: SourceFiles,
+  unscanned: readonly string[],
   sitesOf: Map<string, ClassSite[]>,
   markersOf: Map<string, Suppression[]>,
-  build: (candidates: string[]) => Promise<TailwindBuild>,
+  build: (candidates: string[], variants: string[]) => Promise<TailwindBuild>,
 ): Promise<Omit<PreparedTailwind, 'added'>> {
   const { project, texts, parses } = run;
   const add = (file: string, list: readonly ClassSite[]) => {
@@ -460,53 +474,26 @@ async function prepareSites(
       // stylelint reports a stylesheet it can't parse
     }
   }
-  const candidates = [...new Set([...sitesOf.values()].flat().map((s) => s.token))].sort(byCodePoint);
-  const built = await build(candidates);
-  for (const i of built.inline) add(i.site.file, [i.site]);
-  for (const i of built.inline) if (!markersOf.has(i.site.file) && texts.has(i.site.file)) markersOf.set(i.site.file, findSuppressions(texts.get(i.site.file)!));
-  const variantMotion = new Map<string, Finding[]>();
-  const hoverVariants = new Set(built.hoverVariants);
-  for (const file of hoverVariants.size === 0 ? [] : [...whole.css, ...whole.markup]) {
-    const text = texts.get(file);
-    const kind = syntaxKindOf(file);
-    if (text === undefined || kind === null || !/@variant\b/i.test(text)) continue;
+  for (const file of unscanned) {
     try {
-      const found = variantFindings(file, (await loadSyntax(project, kind)).parse(text, { from: path.join(ctx.root, file) }) as never, hoverVariants, built.entry);
-      if (found.length > 0) variantMotion.set(file, found);
+      const text = texts.get(file) ?? (await readTextSafe(ctx.root, file));
+      if (!/@apply\b/i.test(text)) continue;
+      add(file, applySitesOf(file, postcss.parse(text, { from: path.join(ctx.root, file) })).map((site) => ({ ...site, motionOnly: true as const })));
       if (!markersOf.has(file)) markersOf.set(file, findSuppressions(text));
     } catch {
-      // stylelint reports a stylesheet it can't parse
+      // judgeUnscanned reports what it can read of it
     }
   }
-  return { build: built, sitesOf, markersOf, variantMotion };
-}
-
-/**
- * What a scanned stylesheet (or a markup file's `<style>`) breaks once the project's custom variants that compile to
- * `:hover` are read as hover (PR #16 round 2, rows 3 and 9): the source pass's motion verdict with them, less what the
- * source pass (stylelint) reports without them, declaration by declaration. So a declaration under `@variant pointer`
- * fails in a CSS module, a Vue `<style>` or the entry itself, once, wherever Tailwind compiles it.
- */
-function variantFindings(file: string, parsed: { walkDecls(cb: (d: Declaration) => void): void }, hoverVariants: ReadonlySet<string>, entry: string): Finding[] {
-  const decls: Declaration[] = [];
-  parsed.walkDecls((d) => void decls.push(d));
-  const plain = new Set(stylesheetMotion(decls).map(({ decl, violation }) => `${decls.indexOf(decl)}\u0000${violation.rule}`));
-  return stylesheetMotion(decls, hoverVariants)
-    .filter(({ decl, violation }) => !plain.has(`${decls.indexOf(decl)}\u0000${violation.rule}`))
-    .map(({ decl, quoted, violation }) => {
-      const chain = enclosingOf(decl as { parent?: EnclosingNode }).chain;
-      const names = chain.map(variantName).filter((n): n is string => n !== null && hoverVariants.has(n));
-      return {
-        rule: violation.rule,
-        scope: 'web' as const,
-        stage: 'source' as const,
-        message: withHint(violation.message, `${names.map((n) => `@variant ${n}`).join(', ')} compiles to :hover in ${entry}`),
-        file,
-        line: decl.source?.start?.line ?? 1,
-        symbol: chain.join(' » ') || '(root)',
-        snippet: `${quoted.prop}: ${quoted.value}`,
-      };
-    });
+  // the `@variant` names of the run's stylesheets and <style> blocks: the variant map probes each (PR #16 round 3)
+  const variants = new Set<string>();
+  for (const file of [...whole.css, ...whole.markup]) {
+    for (const m of (texts.get(file) ?? '').matchAll(/@variant\s+([^\s{;]+)/gi)) variants.add(cssIdentName(m[1]!));
+  }
+  const candidates = [...new Set([...sitesOf.values()].flat().map((s) => s.token))].sort(byCodePoint);
+  const built = await build(candidates, [...variants].sort(byCodePoint));
+  for (const i of built.inline) add(i.site.file, [i.site]);
+  for (const i of built.inline) if (!markersOf.has(i.site.file) && texts.has(i.site.file)) markersOf.set(i.site.file, findSuppressions(texts.get(i.site.file)!));
+  return { build: built, sitesOf, markersOf };
 }
 
 /**
@@ -546,13 +533,18 @@ export async function tailwindUnitsOf(
   // the motion findings in the stylesheets Tailwind loads, each file's joined to that file's unit (made for them when
   // it has none), whenever the file is in the run's scope
   const sheetMotion = stylesheetFindings(build);
-  for (const [file, found] of prepared.variantMotion ?? []) sheetMotion.set(file, [...(sheetMotion.get(file) ?? []), ...found]);
   const takeMotion = (file: string): Finding[] => {
     const found = sheetMotion.get(file) ?? [];
     sheetMotion.delete(file);
     return ctx.scope.all || ctx.scope.files.includes(file) ? found : [];
   };
   for (const [file, list] of [...prepared.sitesOf].sort((a, b) => byCodePoint(a[0], b[0]))) {
+    if (list.every((s) => s.motionOnly === true)) {
+      // a stylesheet the run doesn't scan: its @apply classes' motion findings join its unit with judgeUnscanned's
+      const found = judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, new Map(), reported);
+      if (found.length > 0) sheetMotion.set(file, [...(sheetMotion.get(file) ?? []), ...found]);
+      continue;
+    }
     if (!inScope.has(file)) continue;
     const id = `web:source:tailwind:${file}`;
     const unknown = list.find((s) => s.apply === true && !build.byClass.has(s.token) && !build.offScale.has(s.token));

@@ -34,10 +34,11 @@ const source = async (root: string) => runSource(await ctxOf(root));
 
 /**
  * A copy of the fixture, changed by `edit`. `modules`: link the kit's node_modules whole ('kit'); a node_modules of its
- * own holding a link to the kit's `tailwindcss` ('own'); or an empty one ('none'), for a test-input package. Never write
- * into a linked package: the write would go through the link into the kit's own install.
+ * own holding a link to the kit's `tailwindcss` ('own'), or to each of the kit's packages ('links', so stylelint runs
+ * too); or an empty one ('none'), for a test-input package. Never write into a linked package: the write would go
+ * through the link into the kit's own install.
  */
-function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'none' = 'kit'): string {
+function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'links' | 'none' = 'kit'): string {
   const root = path.join(realpathSync(tempDir('izzy-tailwind-review-')), 'project');
   cpSync(fixture, root, { recursive: true });
   mkdirSync(path.join(root, '.git'));
@@ -45,6 +46,9 @@ function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'none' = 
   else {
     mkdirSync(path.join(root, 'node_modules'));
     if (modules === 'own') symlinkSync(path.join(packageRoot(), 'node_modules', 'tailwindcss'), path.join(root, 'node_modules', 'tailwindcss'), 'dir');
+    if (modules === 'links') {
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(root, 'node_modules', name));
+    }
   }
   edit(root);
   return root;
@@ -328,17 +332,51 @@ describe('re-review 3: a refusal in the compile child keeps its tool', () => {
 });
 
 // PR #14 Codex review, round 3 (pr14-codex-fixes-3.md), rows 3, 4 and 6.
-describe("PR #16 round 2, row 2: a compiled clone keeps its declaration's identity", () => {
-  // Tailwind's source map maps only the last clone of a declaration a custom variant repeats in each branch. With the
-  // variant in a package (so izzy-ds can't read it as hover from the repo's own @custom-variant rules), the hover clone,
-  // first and unmapped, is judged in the compiled pass through the clone that is mapped.
+describe('PR #16 round 3, rows 3 and 4: a package variant is hover as Tailwind compiles it', () => {
+  // test input: a CSS package that defines hocus with a hover branch and a focus branch
+  const hocusKit = (r: string) => {
+    write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
+    write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
+  };
+  const withEntry = (r: string, text: string) =>
+    write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n${text}`);
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const motionOf = (units: CheckUnitResult[]) => findingsOf(units).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.snippet]);
+
+  it('row 3: two identical declarations under it fail at their own lines', async () => {
+    const root = copyOf((r) => {
+      hocusKit(r);
+      withEntry(r, '.c {\n  @variant hocus {\n    .a {\n      scale: 1.05;\n    }\n    .b {\n      scale: 1.05;\n    }\n  }\n}\n');
+    }, 'links');
+    const lines = read(root, 'src/app/globals.css').split('\n').flatMap((l, i) => (l === '      scale: 1.05;' ? [i + 1] : []));
+    expect(motionOf(await source(root))).toEqual(lines.map((line) => ['src/app/globals.css', line, 'scale: 1.05']));
+  }, 30_000);
+
+  it("row 4: an @apply under it fails at the @apply, and a utility's own use of it at the utility, whatever the scope", async () => {
+    const root = copyOf((r) => {
+      hocusKit(r);
+      withEntry(r, '.c {\n  @variant hocus {\n    @apply scale-105;\n  }\n}\n@utility lift {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n');
+      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="lift" />;\n');
+    }, 'links');
+    expect(motionOf(await source(root)).sort((a, b) => (a[1] as number) - (b[1] as number))).toEqual([
+      ['src/app/globals.css', lineOf(root, 'src/app/globals.css', '@apply scale-105;'), 'scale-105'],
+      ['src/app/globals.css', lineOf(root, 'src/app/globals.css', '    scale: 1.05;'), 'scale: 1.05'],
+    ]);
+    const scoped = await runSource(await ctxOf(root, { all: false, files: ['src/components/Btn.tsx'], components: [] }));
+    expect(motionOf(scoped)).toEqual([]);
+  }, 30_000);
+});
+
+describe("PR #16 round 2, row 2, with round 3's variant map: a package variant's hover branch, first or not", () => {
+  // Tailwind's source map maps only the last clone of a declaration a custom variant repeats in each branch; the
+  // variant map reads the variant as Tailwind compiles it, so the declaration is judged where it is written
   it('fails a declaration under a package variant whose hover branch comes first, at the declaration', async () => {
     const root = copyOf((r) => {
       write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
       write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
       write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n.card {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n`);
-    }, 'own');
-    const units = await tailwind(root);
+    }, 'links');
+    const units = await source(root);
     expect(errorOf(units)).toBeUndefined();
     const line = lineOf(root, 'src/app/globals.css', 'scale: 1.05');
     expect(findingsOf(units).filter((f) => f.rule === 'web/hover-scale').map((f) => [f.file, f.line, f.snippet])).toEqual([['src/app/globals.css', line, 'scale: 1.05']]);

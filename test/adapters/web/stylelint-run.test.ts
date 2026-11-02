@@ -573,6 +573,7 @@ describe('kitStylelintConfig', () => {
     root: '/abs/repo',
     variables: { $gap: ['13px'] },
     functions: ['twice'],
+    hoverVariants: ['pointer'], // the run's variant map (PR #16 round 3)
   };
 
   it('loads the two plugins and sets the strict-value, unit, hex, layout and izzy-ds rules', () => {
@@ -594,7 +595,7 @@ describe('kitStylelintConfig', () => {
     for (const r of Object.values(RULES)) {
       expect(rules[r]).toEqual([true, {
         registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['dist/**'], root: '/abs/repo',
-        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report',
+        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report', hoverVariants: ['pointer'],
       }]);
     }
   });

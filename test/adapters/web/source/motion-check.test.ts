@@ -260,20 +260,18 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
   });
 });
 
-// PR #16 row 3: Tailwind's @variant hover, and a hover variant of a group or peer, are hover states.
+// PR #16 round 3: `@variant <name>` is hover exactly when the run's variant map says Tailwind compiles it to :hover; no
+// name is read for what it looks like, and without a map (no Tailwind) only a literal :hover counts.
 describe('hoverContext: @variant', () => {
-  it('reads @variant hover and @variant <name>-hover[/<group>] as hover', () => {
-    for (const v of ['hover', 'group-hover', 'peer-hover/x', 'group-hover/item', 'has-hover']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(true);
+  it('reads a variant as hover only when the variant map names it', () => {
+    const map = new Set(['hover', 'group-hover/not', 'pointer']);
+    for (const v of ['hover', 'group-hover/not', 'pointer']) expect(hoverContext(['.card', `@variant ${v}`], map), v).toBe(true);
+    for (const v of ['focus', 'can-hover', 'card-hover', 'group-hover', 'not-hover']) expect(hoverContext(['.card', `@variant ${v}`], map), v).toBe(false);
   });
 
-  // PR #16 round 2, row 9: the project's custom variants that compile to :hover
-  it('reads a custom variant named in hoverVariants as hover, and only then', () => {
-    expect(hoverContext(['.card', '@variant pointer'], new Set(['pointer']))).toBe(true);
-    expect(hoverContext(['.card', '@variant pointer'], new Set(['hocus']))).toBe(false);
-  });
-
-  it('reads no other variant as hover, a negated one included', () => {
-    for (const v of ['focus', 'pointer', 'not-hover', 'hovered', 'md', 'group-not-hover', 'peer-not-hover/x']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+  it('reads no variant as hover without a map', () => {
+    for (const v of ['hover', 'group-hover', 'peer-hover/x']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+    expect(hoverContext(['.card:hover'])).toBe(true);
   });
 });
 
