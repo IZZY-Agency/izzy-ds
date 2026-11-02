@@ -39,11 +39,9 @@ export function checkedPseudoLocale(options: WebOptions, config: Config): string
   throw new ConfigError(PSEUDO_FIELD, `${named} is ${which}; its catalogs are real translations. Set i18n.pseudoLocale to a tag that isn't in sourceLocale or locales (such as en-XA)`);
 }
 
-/**
- * One path as a case-insensitive or Unicode-normalising filesystem (APFS and NTFS by default) sees it, as runBuild
- * compares generated paths (src/build/run-build.ts): `src/i18n/FR.json` and `src/i18n/fr.json` are one file there.
- */
-export const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
+// One path as a case-insensitive or Unicode-normalising filesystem (APFS and NTFS by default) sees it, as runBuild
+// compares generated paths (src/build/run-build.ts): `src/i18n/FR.json` and `src/i18n/fr.json` are one file there.
+const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 
 const GENERATOR = 'web-pseudo-locale';
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;

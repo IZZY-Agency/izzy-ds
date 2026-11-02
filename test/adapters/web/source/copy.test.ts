@@ -1,6 +1,6 @@
 // Every catalog string, path and config value below is a test input: copy written for these tests, not taken from any
 // project. Each test builds its own temp repo (test/support/repo.ts).
-import { chmodSync, existsSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../../src/core/adapter.js';
@@ -249,6 +249,9 @@ describe('copyUnits', () => {
     const linked = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/lang/{locale}.json' }];
     expect(ids(await copyUnits(ctxOf(root, { catalogs: linked })))).toEqual([`web:source:copy:${EN}`]);
     expect(ids(await copyUnits(ctxOf(root, { catalogs: [...linked].reverse() })))).toEqual(['web:source:copy:src/lang/en.json']);
+    // PR #16 round 2, row 11 (R1e): a scoped run may name the file by any of its spellings; the unit keeps the first
+    const byLink: CheckScope = { all: false, files: ['src/lang/en.json'], components: [] };
+    expect(ids(await copyUnits(ctxOf(root, { catalogs: linked, scope: byLink })))).toEqual([`web:source:copy:${EN}`]);
     // a spelling in another case reaches the same file only where the disk folds case
     const cased = [{ path: 'src/I18N/{locale}.json' }, { path: 'src/i18n/{locale}.json' }];
     expect(ids(await copyUnits(ctxOf(root, { catalogs: cased })))).toEqual([`web:source:copy:${foldsCase(root) ? UPPER : EN}`]);
@@ -263,6 +266,22 @@ describe('copyUnits', () => {
     expect(units.map((u) => [u.unit, u.findings.map((f) => f.symbol)])).toEqual(
       apart ? [[`web:source:copy:${UPPER}`, ['/b']], [`web:source:copy:${EN}`, ['/a']]] : [[`web:source:copy:${EN}`, ['/a']]],
     );
+  });
+
+  // PR #16 round 2, row 11 (R1f): the pseudo-locale's catalog is the pseudo-locale unit's, under any spelling
+  it("reads no real-locale catalog path that reaches the pseudo-locale's catalog", async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi' }), 'src/i18n/en-XA.json': json({ a: '[Ĥí] 🏠' }) });
+    mkdirSync(path.join(root, 'src/alias'));
+    symlinkSync('../i18n/en-XA.json', path.join(root, 'src/alias/fr.json')); // test input: a real-locale path linked to it
+    const catalogs = [{ path: 'src/i18n/{locale}.json' }, { path: 'src/alias/{locale}.json' }];
+    expect(ids(await copyUnits(ctxOf(root, { catalogs })))).toEqual([`web:source:copy:${EN}`]);
+  });
+
+  // PR #16 round 2, row 11 (CU3): BCP 47 tags compare case-insensitively, so a locale listed as `en-xa` is the
+  // pseudo-locale en-XA, and its catalog is never read, whether or not the disk keeps en-xa.json apart from en-XA.json
+  it('reads no catalog of the pseudo-locale listed among the locales in another case', async () => {
+    const root = await repo({ [EN]: json({ a: 'Hi' }), 'src/i18n/en-xa.json': json({ a: '[Ĥí] 🏠' }) });
+    expect(ids(await copyUnits(ctxOf(root, { locales: ['en', 'en-xa'] })))).toEqual([`web:source:copy:${EN}`]);
   });
 
   it('never lets a spelling that reaches no file hide one that does', async () => {
