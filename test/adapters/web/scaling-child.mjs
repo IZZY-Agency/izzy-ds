@@ -30,6 +30,7 @@ const require = createRequire(path.join(repo, 'package.json'));
 const src = (name) => import(pathToFileURL(path.join(repo, 'src', name)).href);
 
 const t = await src('adapters/web/source/templates/index.ts');
+const { markerSourcesOf } = await src('adapters/web/source/templates/markers.ts');
 const { classifyProject } = await src('adapters/web/project.ts');
 const { indexRegistry } = await src('core/registry.ts');
 const { classMotion, NO_UTILITIES } = await src('adapters/web/source/tailwind-motion.ts');
@@ -161,7 +162,12 @@ async function prepare(kind, file, text) {
   const scan = async () => t.scanOf(html ? await t.parseTemplate(file, text, project) : { ...parsed });
   switch (kind) {
     case 'tpl':
-      return async () => t.checkSites((await scan()).sites, scope).length;
+      // the template unit's work: the scan, its markers (comments and style blocks), and the checks
+      return async () => {
+        const sites = (await scan()).sites;
+        markerSourcesOf(html ? await t.parseTemplate(file, text, project) : { ...parsed });
+        return t.checkSites(sites, scope).length;
+      };
     case 'classes': {
       const build = await buildOf((await scan()).classSites.map((s) => s.token));
       return async () => classMotion((await scan()).classSites, build.declsOf, build.rank, NO_UTILITIES).size;

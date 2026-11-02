@@ -213,7 +213,10 @@ export function checkSites(
   const own = new Map<string, string[]>([...locals].map(([k, v]) => [k, typeof v === 'string' ? [v] : [...v]]));
   for (const site of sites) {
     if (site.property?.startsWith('--') !== true || site.dynamic === true || site.hole !== undefined) continue;
-    own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
+    // added to its list, never a copy of the list per site (PR #16 round 7, row 1's audit)
+    const values = own.get(site.property);
+    if (values === undefined) own.set(site.property, [site.value]);
+    else values.push(site.value);
   }
   const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
   // PR #16 rounds 6 and 7, rows 2 and 15: a failure in the motion rules costs only their findings, never the file's value

@@ -1019,10 +1019,20 @@ export class NoUtilitiesError extends Error {
 export function applySitesOf(file: string, parsed: Root | postcss.Document): ClassSite[] {
   const sites: ClassSite[] = [];
   const parts = new Map<unknown, number>(); // each block's @apply rules so far
-  parsed.walkAtRules((rule: AtRule) => {
-    if (cssIdentName(rule.name).toLowerCase() !== 'apply') return;
+  // every at-rule, in source order, with a stack of its own: postcss's walk recurses over the nesting depth (PR #16 round
+  // 7, row 15)
+  const atRules: AtRule[] = [];
+  const stack: { type: string; nodes?: unknown[] }[] = [parsed];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.type === 'atrule') atRules.push(node as unknown as AtRule);
+    const children = node.nodes ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i] as { type: string; nodes?: unknown[] });
+  }
+  for (const rule of atRules) {
+    if (cssIdentName(rule.name).toLowerCase() !== 'apply') continue;
     const start = rule.source?.start;
-    if (start === undefined) return;
+    if (start === undefined) continue;
     const symbol = selectorChain(rule);
     const block = rule.parent as (Container & BlockNode) | undefined;
     const part = parts.get(block) ?? 0;
@@ -1035,7 +1045,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
       if (!applyTokens(token).includes(token)) continue; // `!important`
       sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, ...motion });
     }
-  });
+  }
   return sites;
 }
 
