@@ -269,6 +269,14 @@ function declarationViolations(decl: MotionDecl, context: MotionContext): Motion
 }
 
 /**
+ * A block's transition rules alone (its effective transition): an inline style's, which never stands under :hover or
+ * in a keyframes block.
+ */
+export function checkTransitions(decls: readonly MotionDecl[]): BlockViolation[] {
+  return transitionViolations(decls);
+}
+
+/**
  * The motion rules a declaration block breaks, given where it stands (every declaration of the block shares its
  * context), each on the declaration it belongs to: the block's effective transition (transitionViolations), and each
  * declaration's own rules. In source order; on one declaration, the transition's violations first.

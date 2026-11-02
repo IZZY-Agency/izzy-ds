@@ -259,6 +259,13 @@ const noRawPreprocessorVariable = defineRule(
 
 // ---- the motion rules (unslop plan Task 3) ----
 
+// A static style attribute in a Vue or Svelte template: its element's bound styles (`:style`, `style:x`) apply after it,
+// so the template scanner judges them as one block (PR #16 round 3, row 15); the motion rules leave it to it.
+function boundElementStyle(decl: Declaration): boolean {
+  const own = decl.root() as Root & { source?: { inline?: boolean; input?: { file?: string } } };
+  return own.source?.inline === true && /\.(?:vue|svelte)$/i.test(own.source.input?.file ?? '');
+}
+
 // A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
 // stylesheetMotion, keeping its own rule's violations, each on the declaration it sits on. It reads no registry, so it
 // needs no option; it accepts the registry rules' options, so a config can enable every rule alike, and skips generated
@@ -277,7 +284,9 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       const options = (secondary ?? {}) as PluginOptions;
       if (isGenerated(root, options.generated, options.root)) return;
       const decls: Declaration[] = [];
-      root.walkDecls((decl) => void decls.push(decl));
+      root.walkDecls((decl) => {
+        if (!boundElementStyle(decl)) decls.push(decl);
+      });
       for (const { decl, violation: v } of stylesheetMotion(decls)) {
         if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
       }

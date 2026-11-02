@@ -1,7 +1,7 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
-import { checkMotionBlock, type Enclosing, type MotionContext, type MotionDecl } from '../motion-check.js';
+import { checkTransitions, type Enclosing, type MotionDecl } from '../motion-check.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
@@ -29,6 +29,8 @@ export interface StyleSite {
   // standing for each run-time part, which the motion rules read.
   written?: { text: string; hole: string };
   important?: true; // written with !important (a style string's declaration): its priority, for the motion rules
+  decl?: string; // the declaration it is one value of: a value's alternatives share it (PR #16 round 3, row 11)
+  motionOnly?: true; // a static style attribute's declaration, in its element's block for the motion rules only (row 15)
   // each style application it is part of (PR #16 round 2, rows 4-6): the motion rules judge the declarations that
   // reach one element, in the order they apply, in every combination of the choices they are present under
   motion?: MotionPlace[];
@@ -44,6 +46,8 @@ export interface MotionPlace {
   app: number;
   order: number;
   guard: readonly Choice[];
+  occurrence: number; // one reading of its declaration: its alternatives share it, and it is present as one of them or absent
+  key?: string; // the key of the object that holds it: an object keeps one value per key
 }
 /**
  * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
@@ -186,8 +190,6 @@ const STYLE_RULE: Record<Violation['kind'], string> = {
 };
 
 const DEFINITION_KINDS = new Set<Violation['kind']>(['raw-custom-property', 'token-redeclared']);
-// An inline style applies to its own element as it is: never under :hover, never in a keyframes block.
-const INLINE: MotionContext = { hover: false, keyframes: false };
 const dynamicViolation = (site: StyleSite, property: string, prefix: string): Violation => ({
   kind: 'dynamic-value',
   text: site.value,
@@ -217,6 +219,10 @@ export function checkSites(
   const motion = motionFindings(sites);
   const findings: Finding[] = [];
   for (const site of sites) {
+    if (site.motionOnly === true) {
+      findings.push(...(motion.get(site) ?? [])); // a static style attribute: stylelint judges its values
+      continue;
+    }
     const property = site.property ?? '';
     const definition = property.startsWith('--');
     let violations: Violation[];
@@ -253,60 +259,144 @@ const motionRead = (site: StyleSite): { text: string; hole?: string | undefined 
   site.written ?? (site.dynamic === true ? RUN_TIME : { text: site.value, hole: site.hole });
 const isTransition = (property: string) => /^transition(?:-property|-duration)?$/.test(property.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
 
-// Above this many conditional motion declarations in one application, every combination is too many to judge: the
-// application is judged with all of them present, and with each one absent (PR #16 round 2's bound).
-const MAX_CHOICES = 8;
+// Above this many states of an application's conditional declarations, its combinations aren't enumerated (PR #16
+// round 3, row 1): the count is taken before anything is built, and the fallback judges all of them present, all
+// absent, each one absent, and each one alone. Repo content decides the count, so it never grows past this.
+export const MAX_STATES = 256;
 
 interface Entry {
   site: StyleSite;
   order: number;
-  guard: readonly Choice[];
+  key?: string | undefined;
+}
+// One reading of a declaration in an application: present as one of its alternatives, or, when it applies only under a
+// condition, absent. Nested conditions collapse into its one presence: they are never enumerated one by one.
+interface Occurrence {
+  alternatives: Entry[];
+  canBeAbsent: boolean;
 }
 
-// Each combination of the choices the entries are present under: one option per choice, as a map from choice id.
-function combinations(entries: readonly Entry[]): ((e: Entry) => boolean)[] {
-  const conditional = entries.filter((e) => e.guard.length > 0);
-  if (conditional.length > MAX_CHOICES) {
-    return [() => true, ...conditional.map((absent) => (e: Entry) => e !== absent)];
+// Whether a declaration's alternatives may all be absent: a condition every one of them shares (a guard around the
+// whole), or a choice whose options they don't all cover (the right of a `&&`, a `?:` with one side empty).
+function canBeAbsent(guards: readonly (readonly Choice[])[]): boolean {
+  const options = new Map<number, { of: number; seen: Set<number>; everywhere: number }>();
+  for (const guard of guards) {
+    for (const c of guard) {
+      const o = options.get(c.id) ?? { of: c.of, seen: new Set<number>(), everywhere: 0 };
+      o.seen.add(c.option);
+      o.everywhere++;
+      options.set(c.id, o);
+    }
   }
-  const arity = new Map<number, number>();
-  for (const e of conditional) for (const c of e.guard) arity.set(c.id, c.of);
-  let picks: Map<number, number>[] = [new Map()];
-  for (const [id, of] of arity) picks = picks.flatMap((pick) => Array.from({ length: of }, (_, option) => new Map([...pick, [id, option]])));
-  return picks.map((pick) => (e: Entry) => e.guard.every((c) => pick.get(c.id) === c.option));
+  for (const o of options.values()) {
+    if ((o.everywhere === guards.length && o.seen.size === 1) || o.seen.size < o.of) return true;
+  }
+  return false;
+}
+
+// The states of each conditional occurrence (absent, when it can be, then each alternative), unconditional ones fixed.
+const statesOf = (o: Occurrence) => (o.canBeAbsent ? 1 : 0) + o.alternatives.length;
+
+/**
+ * The combinations an application is judged in, lazily: each one picks, for each occurrence, -1 (absent) or the index
+ * of the alternative it is present as. At most MAX_STATES of them when the states multiply to that many; else the
+ * fallback, which judges all present (each alternative in turn), all absent, each one absent and each one alone.
+ */
+function* combinations(occurrences: readonly Occurrence[]): Generator<readonly number[]> {
+  const fixed: number[] = occurrences.map((o) => (o.canBeAbsent ? -1 : 0)); // all absent, the unconditional ones present
+  const varying = occurrences.map((o, i) => i).filter((i) => statesOf(occurrences[i]!) > 1);
+  let count = 1;
+  for (const i of varying) {
+    count *= statesOf(occurrences[i]!);
+    if (count > MAX_STATES) break;
+  }
+  if (count <= MAX_STATES) {
+    // a mixed-radix counter over the varying occurrences: state 0 is absent when it can be, else the first alternative
+    const digits = varying.map(() => 0);
+    for (;;) {
+      const pick = [...fixed];
+      varying.forEach((i, d) => {
+        const o = occurrences[i]!;
+        pick[i] = o.canBeAbsent ? digits[d]! - 1 : digits[d]!;
+      });
+      yield pick;
+      let d = 0;
+      while (d < digits.length && ++digits[d]! === statesOf(occurrences[varying[d]!]!)) digits[d++] = 0;
+      if (d === digits.length) return;
+    }
+  }
+  const most = Math.max(1, ...occurrences.map((o) => o.alternatives.length));
+  const present = (alternative: number) => occurrences.map((o) => Math.min(alternative, o.alternatives.length - 1));
+  for (let a = 0; a < most; a++) yield present(a);
+  yield fixed;
+  for (const i of varying) {
+    if (occurrences[i]!.canBeAbsent) yield present(0).map((p, j) => (j === i ? -1 : p));
+    for (let a = 0; a < occurrences[i]!.alternatives.length; a++) yield fixed.map((p, j) => (j === i ? a : p));
+  }
 }
 
 /**
- * The motion findings of each inline style site, reported where its registry findings are (PR #16 round 2, rows 4-6).
+ * The declarations a combination applies, in the order the element receives them. An object keeps one value per key
+ * (PR #16 round 3, row 8): a key set again keeps the place it was first set and takes the last value, as a spread does.
+ */
+function blockOf(occurrences: readonly Occurrence[], pick: readonly number[]): Entry[] {
+  const present = occurrences.flatMap((o, i) => (pick[i]! < 0 ? [] : [o.alternatives[pick[i]!]!])).sort((a, b) => a.order - b.order);
+  const block: Entry[] = [];
+  const byKey = new Map<string, number>();
+  for (const e of present) {
+    const at = e.key === undefined ? undefined : byKey.get(e.key);
+    if (at !== undefined) block[at] = e;
+    else {
+      if (e.key !== undefined) byKey.set(e.key, block.length);
+      block.push(e);
+    }
+  }
+  return block;
+}
+
+/**
+ * The motion findings of each inline style site, reported where its registry findings are (PR #16 rounds 2 and 3).
  * The transitions that reach one element are one block, in the order the element receives them (a spread's where it
- * is spread, a shared object's at each use). A declaration present only under a condition (`&&`, `||`, `?:`, one value
- * of several) is a choice, and every combination of the choices is judged: a violation in any of them fails, on the
- * declaration that completes it. A shared object's findings are deduped by rule and declaration site, once every
- * application is judged. A transition site read outside any application (a Svelte style directive) is its own block.
+ * is spread, a shared object's at each use, a static style attribute before its element's bound styles). Each
+ * occurrence of a declaration is present as one of its values or, under a condition, absent, and every combination is
+ * judged (bounded by MAX_STATES): a violation in any of them fails, on the declaration that completes it. Findings are
+ * deduped by rule and declaration, once every application is judged. A transition site read outside any application
+ * is its own block.
  */
 function motionFindings(sites: readonly StyleSite[]): Map<StyleSite, Finding[]> {
-  const applications = new Map<unknown, Entry[]>();
+  const applications = new Map<unknown, Map<number, { entries: Entry[]; guards: (readonly Choice[])[] }>>();
   for (const site of sites) {
     if (site.kind !== 'style' || !isTransition(site.property ?? '')) continue;
-    const places = site.motion ?? [{ app: site, order: 0, guard: [] }];
-    for (const { app, order, guard } of places) applications.set(app, [...(applications.get(app) ?? []), { site, order, guard }]);
+    const places: readonly (Omit<MotionPlace, 'app'> & { app: unknown })[] = site.motion ?? [{ app: site, order: 0, guard: [], occurrence: -1 }];
+    for (const { app, order, guard, occurrence, key } of places) {
+      const byOccurrence = applications.get(app) ?? new Map<number, { entries: Entry[]; guards: (readonly Choice[])[] }>();
+      const o = byOccurrence.get(occurrence) ?? { entries: [], guards: [] };
+      o.entries.push({ site, order, key });
+      o.guards.push(guard);
+      byOccurrence.set(occurrence, o);
+      applications.set(app, byOccurrence);
+    }
   }
   const out = new Map<StyleSite, Finding[]>();
-  const reported = new Map<StyleSite, Set<string>>();
-  for (const entries of applications.values()) {
-    entries.sort((a, b) => a.order - b.order);
-    for (const present of combinations(entries)) {
-      const block = entries.filter(present);
+  const reported = new Set<string>();
+  const identity = new Map<StyleSite, string>();
+  const idOf = (site: StyleSite) => site.decl ?? identity.get(site) ?? (identity.set(site, `site:${identity.size}`), identity.get(site)!);
+  for (const byOccurrence of applications.values()) {
+    const occurrences: Occurrence[] = [...byOccurrence.values()].map((o) => ({
+      alternatives: o.entries.sort((a, b) => a.order - b.order),
+      canBeAbsent: canBeAbsent(o.guards),
+    }));
+    for (const pick of combinations(occurrences)) {
+      const block = blockOf(occurrences, pick);
       const decls: MotionDecl[] = block.map(({ site }) => {
         const read = motionRead(site);
         return { property: site.property!, value: read.text, ...(read.hole === undefined ? {} : { hole: read.hole }), ...(site.important ? { important: true } : {}) };
       });
-      for (const v of checkMotionBlock(decls, INLINE)) {
+      for (const v of checkTransitions(decls)) {
         const site = block[v.at]!.site;
-        const rules = reported.get(site) ?? new Set<string>();
-        if (rules.has(v.rule)) continue;
-        rules.add(v.rule);
-        reported.set(site, rules);
+        const key = `${idOf(site)}\u0000${v.rule}`;
+        if (reported.has(key)) continue;
+        reported.add(key);
         out.set(site, [...(out.get(site) ?? []), { rule: v.rule, scope: 'web', stage: 'source', message: v.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet }]);
       }
     }

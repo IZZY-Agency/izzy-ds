@@ -3,7 +3,7 @@ import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isNode, isStyleProperty, patternNames, newScan, resolveParts,
   rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
@@ -51,16 +51,26 @@ function styleDirective(node: Node, scan: Scan, st: State): void {
   if (!isStyleProperty(property)) return;
   const snippet = scan.text.slice(node.start, node.end);
   const parts = partsOf(node.value);
+  // `style:x|important` keeps its priority on every branch (PR #16 round 3, row 9)
+  const more = Array.isArray(node.modifiers) && node.modifiers.includes('important') ? { important: true } : {};
   if (parts === null) {
     // `style:color` shorthand reads a variable of that name
-    addResolved(scan, property, [{ text: property, dynamic: true }], st, snippet, node.start, 0);
+    addResolved(scan, property, [{ text: property, dynamic: true }], st, snippet, node.start, 0, more);
   } else if (parts.length === 1 && parts[0]!.type === 'ExpressionTag') {
-    addStyleValue(scan, property, parts[0]!.expression, 0, st, snippet, node.start);
+    addStyleValue(scan, property, parts[0]!.expression, 0, st, snippet, node.start, more);
   } else {
     const display = parts.length === 0 ? '' : scan.text.slice(parts[0]!.start, parts[parts.length - 1]!.end);
     const resolved = resolveParts(parts.map((x) => (x.type === 'Text' ? { text: x.data ?? '' } : { expr: x.expression! })), scan, 0, display);
-    addResolved(scan, property, resolved, st, snippet, node.start, 0);
+    addResolved(scan, property, resolved, st, snippet, node.start, 0, more);
   }
+}
+
+// A static `style="…"` attribute (only text): it reaches the element before its style directives, which override it
+// (PR #16 round 3, row 15), so it joins the element's block for the motion rules; stylelint judges its values.
+function staticStyle(node: Node, scan: Scan, st: State): void {
+  const parts = partsOf(node.value);
+  if (parts === null || parts.length === 0 || !parts.every((x) => x.type === 'Text')) return;
+  addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true });
 }
 
 function walk(node: unknown, scan: Scan, st: State): void {
@@ -73,6 +83,7 @@ function walk(node: unknown, scan: Scan, st: State): void {
     // an element's class attribute and class: directives are one group: the classes it applies together
     // and its style directives are one style application: they reach the element together (PR #16 round 2)
     inClassGroup(scan, node.start, () => inStyleApplication(scan, () => {
+      for (const attr of node.attributes ?? []) if (attr.type === 'Attribute' && attr.name === 'style') staticStyle(attr, scan, inner);
       for (const attr of node.attributes ?? []) {
         if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
         else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);

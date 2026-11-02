@@ -1,6 +1,7 @@
 // The shared expression scanner (Plan 4 Task 5): style objects and class strings in oxc-style ESTree nodes.
 // JSX/TSX use it directly; the Astro, Vue and Svelte scanners hand it their embedded expressions.
 import { parseSync } from 'oxc-parser';
+import postcss from 'postcss';
 import { groupsOf } from '../constrained.js';
 import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
@@ -123,6 +124,7 @@ function push(scan: Scan, key: string, offset: number, st: State, site: Omit<Sty
 // Application and choice ids, unique across scans: a file's sites may come from several scans (Vue's script and template).
 let nextApplication = 0;
 let nextChoice = 0;
+let nextOccurrence = 0;
 
 /**
  * Reads `read` as one style application: the declarations it records reach one element, in the order recorded, a
@@ -572,19 +574,37 @@ export function addResolved(
   snippet: string,
   offset: number,
   tag: number,
-  more: { guards?: readonly (readonly Choice[])[]; important?: boolean } = {},
+  more: StyleMore & { guards?: readonly (readonly Choice[])[] } = {},
 ): void {
   const name = cssIdentName(property);
+  if (more.motionOnly === true && !isTransition(name)) return;
+  // one declaration, whatever value it takes (PR #16 round 3, row 11): its alternatives share its identity, and each
+  // reading of it in an application is one occurrence, present or absent, as one of its alternatives
+  const decl = `s:${offset}:${tag}`;
+  const occurrence = nextOccurrence++;
   resolved.forEach((r, i) => {
-    const site = push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
-      kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
+    const site = push(scan, `${decl}:${i}:${r.text}`, offset, st, {
+      kind: 'style', property: name, value: r.text, snippet, decl, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
       ...(r.written === undefined ? {} : { written: r.written }), ...(more.important === true ? { important: true } : {}),
+      ...(more.motionOnly === true ? { motionOnly: true } : {}),
     });
     // its place in the application being read, at each application: the motion rules judge them block by block
     if (scan.app !== undefined && isTransition(name)) {
-      site.motion = [...(site.motion ?? []), { app: scan.app, order: scan.order!++, guard: more.guards?.[i] ?? scan.guard ?? [] }];
+      const place = { app: scan.app, order: scan.order!++, guard: more.guards?.[i] ?? scan.guard ?? [], occurrence, ...(more.key === undefined ? {} : { key: more.key }) };
+      site.motion = [...(site.motion ?? []), place];
     }
   });
+}
+
+/**
+ * How a style declaration was written: `important` (`!important`, Svelte's `|important`); `key`, the key of the object
+ * that holds it (an object keeps one value per key, PR #16 round 3, row 8); `motionOnly`, a static style attribute that
+ * joins its element's block for the motion rules only (stylelint judges its values, row 15).
+ */
+export interface StyleMore {
+  important?: boolean;
+  key?: string;
+  motionOnly?: boolean;
 }
 
 /**
@@ -597,10 +617,10 @@ export const isStyleProperty = (property: string) => {
 };
 
 /** Records a constrained or custom property with each value `value` can take. */
-export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number): void {
+export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number, more: StyleMore = {}): void {
   if (!isStyleProperty(property)) return;
   const choices = valueChoices(scan, value, base, property, scan.guard ?? []);
-  addResolved(scan, property, choices.map((c) => c.r), st, snippet, offset, isNode(value) ? value.start + base : 0, { guards: choices.map((c) => c.guard) });
+  addResolved(scan, property, choices.map((c) => c.r), st, snippet, offset, isNode(value) ? value.start + base : 0, { ...more, guards: choices.map((c) => c.guard) });
 }
 
 function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
@@ -609,7 +629,28 @@ function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
 }
 
 // `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0].
-function addStyleDeclarations(scan: Scan, css: string, start: number, st: State): void {
+export function addStyleDeclarations(scan: Scan, css: string, start: number, st: State, more: StyleMore = {}): void {
+  // read as CSS (PR #16 round 3, row 10), so a declaration keeps its priority however it is written (`!/**/important`)
+  let root: postcss.Root | null = null;
+  try {
+    root = postcss.parse(css, { map: false });
+  } catch {
+    // not CSS postcss reads: the declarations as the splitter below finds them
+  }
+  if (root !== null && root.nodes.every((n) => n.type === 'decl' || n.type === 'comment')) {
+    root.walkDecls((d) => {
+      const name = d.prop.trim();
+      const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
+      if (!isStyleProperty(property)) return;
+      const from = d.source?.start?.offset ?? 0;
+      const snippet = css.slice(from, d.source?.end?.offset ?? css.length).trim().replace(/;$/, '');
+      addResolved(scan, property, [{ text: d.value, dynamic: false }], st, snippet, start + from, 0, { ...more, ...(d.important ? { important: true } : {}) });
+    });
+    return;
+  }
+  splitDeclarations(scan, css, start, st, more);
+}
+function splitDeclarations(scan: Scan, css: string, start: number, st: State, more: StyleMore): void {
   let depth = 0;
   let from = 0;
   const declare = (to: number) => {
@@ -623,7 +664,7 @@ function addStyleDeclarations(scan: Scan, css: string, start: number, st: State)
     if (!isStyleProperty(property)) return;
     const offset = start + from + (decl.length - decl.trimStart().length);
     // its priority stays with it (PR #16 round 2, row 8): an important declaration beats a later normal one
-    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0, { important: value !== raw });
+    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0, { ...more, important: value !== raw });
   };
   for (let i = 0; i < css.length; i++) {
     if (css[i] === '(') depth++;
@@ -652,7 +693,7 @@ function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
         if (p.computed) { dynamicSite(scan, p, base, st); continue; }
         const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
         if (key === null) continue;
-        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
+        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base, { key });
       }
       break;
     case 'ArrayExpression': for (const el of n.elements) styleExpr(scan, el, base, st); break;

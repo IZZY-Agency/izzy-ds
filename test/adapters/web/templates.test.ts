@@ -493,4 +493,81 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     const ternary = "export const A = ({ on }) => <i style={{ transition: on ? 'width 1s' : 'none' }} />;\n";
     expect(at(await motion('A.tsx', ternary))).toEqual([['web/animated-layout-property', 1]]);
   });
+
+  // PR #16 round 3. Test inputs throughout.
+  const timed = async (file: string, code: string) => {
+    const start = performance.now();
+    const found = await motion(file, code);
+    return { found, ms: performance.now() - start };
+  };
+  const spreads = (n: number, body: (i: number) => string) => Array.from({ length: n }, (_, i) => body(i)).join(', ');
+
+  it('row 1: nested guards on one declaration are one site, judged at once', async () => {
+    let value = "{ transition: 'width 200ms' }";
+    for (let i = 29; i >= 0; i--) value = `(g${i} && ${value})`;
+    const { found, ms } = await timed('A.tsx', `export const A = (p) => <i style={${value}} />;\n`);
+    expect(found.map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('row 1: beyond 256 states, judges all present, all absent, each one absent and each one alone, fast', async () => {
+    // 12 conditional zero durations before an unconditional shorthand that resets them: every state animates width
+    const twelve = `export const A = (p) => <i style={{ ${spreads(12, (i) => `...(c${i} && { transitionDuration: '0s' })`)}, transition: 'width 200ms' }} />;\n`;
+    const a = await timed('A.tsx', twelve);
+    expect(a.found.map((f) => [f.rule, f.snippet])).toEqual([['web/animated-layout-property', "transition: 'width 200ms'"]]);
+    expect(a.ms).toBeLessThan(1000);
+    // nine conditional zero durations after it: only the state with all of them absent animates width
+    const nine = `export const A = (p) => <i style={{ transition: 'width 200ms', ${spreads(9, (i) => `...(c${i} && { transitionDuration: '0s' })`)} }} />;\n`;
+    expect((await motion('A.tsx', nine)).map((f) => [f.rule, f.snippet])).toEqual([['web/animated-layout-property', "transition: 'width 200ms'"]]);
+    // 40 sites: 2^40 states, never enumerated
+    const forty = `export const A = (p) => <i style={{ transition: 'width 200ms', ${spreads(40, (i) => `...(c${i} && { transitionDuration: '0s' })`)} }} />;\n`;
+    const b = await timed('A.tsx', forty);
+    expect(b.found.map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+    expect(b.ms).toBeLessThan(1000);
+  });
+
+  it('row 1: eight spreads, three conditions deep each, finish fast: 256 states, judged lazily', async () => {
+    const deep = (i: number) => `...(c${i}a ? (c${i}b ? (c${i}c ? { transitionDuration: '${i + 1}ms' } : null) : null) : null)`;
+    const { found, ms } = await timed('A.tsx', `export const A = (p) => <i style={{ transition: 'width 0s', ${spreads(8, deep)} }} />;\n`);
+    // each duration completes the animation in the states where it is the last one present
+    expect(found.map((f) => f.rule)).toEqual(Array(8).fill('web/animated-layout-property'));
+    expect(new Set(found.map((f) => f.snippet)).size).toBe(8);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('row 1: within 256 states, every combination is judged, also one the fallback would miss', async () => {
+    // width animates only with the width property and the 200ms duration present, and the opacity and 0s ones absent
+    const mix = "export const A = ({ a, b, c, d }) => <i style={{ transition: 'opacity 0s', ...(a && { transitionProperty: 'width' }), ...(b && { transitionProperty: 'opacity' }), ...(c && { transitionDuration: '200ms' }), ...(d && { transitionDuration: '0s' }) }} />;\n";
+    expect((await motion('A.tsx', mix)).map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+  });
+
+  it('row 8: a repeated spread keeps a key where it was first set, with its last value', async () => {
+    const trans = "const trans = { transition: 'width 200ms' };\n";
+    expect(await motion('A.tsx', `${trans}export const A = () => <i style={{ ...trans, transitionDuration: '0s', ...trans }} />;\n`)).toEqual([]);
+    expect(at(await motion('A.tsx', `${trans}export const A = () => <i style={{ transitionDuration: '0s', ...trans }} />;\n`))).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it("row 9: a Svelte style directive's |important beats a later normal declaration", async () => {
+    expect(await motion('A.svelte', '<i style:transition|important="width" style:transition-duration="200ms"></i>\n')).toEqual([]);
+    expect(at(await motion('A.svelte', '<i style:transition="width" style:transition-duration="200ms"></i>\n'))).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 10: a commented !important in a style string is still a priority', async () => {
+    const vue = "<template>\n  <i :style=\"'transition: width !/**/important; transition-duration: 200ms'\" />\n</template>\n";
+    expect(await motion('A.vue', vue)).toEqual([]);
+  });
+
+  it("row 11: a declaration's alternatives share its identity: one finding", async () => {
+    const both = "export const A = ({ on }) => <i style={{ transition: on ? 'width 200ms' : 'width 300ms' }} />;\n";
+    expect(at(await motion('A.tsx', both))).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 14 (N21): || and ?? apply their right side only when the left is falsy, so it may be absent', async () => {
+    for (const op of ['||', '??']) {
+      const reset = `export const A = ({ x }) => <i style={{ transition: 'width 200ms', ...(x ${op} { transitionDuration: '0s' }) }} />;\n`;
+      expect((await motion('A.tsx', reset)).map((f) => f.rule), op).toEqual(['web/animated-layout-property']);
+      const together = `export const A = ({ x, y }) => <i style={{ ...(x ${op} { transition: 'width' }), ...(y ${op} { transitionDuration: '200ms' }) }} />;\n`;
+      expect((await motion('A.tsx', together)).map((f) => f.rule), op).toEqual(['web/animated-layout-property']);
+    }
+  });
 });
