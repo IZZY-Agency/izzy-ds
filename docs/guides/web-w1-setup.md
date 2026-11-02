@@ -842,6 +842,11 @@ Five rules fail the motion and copy habits that make a screen read as machine-ma
 
 The motion rules read stylesheets (CSS, SCSS, Less), inline styles and Tailwind classes; the copy rules read the JSON catalogs. Each finding is a `fail`, and no setting turns a rule off: a brand that wants one of these keeps it in the baseline, where the decision is reviewed.
 
+At source, a motion rule fails only what one place proves: one stylesheet block, one element's literal classes, or one element's static inline style. A hover is a `:hover` in the block's own selector, or Tailwind's built-in `hover`, `group-hover` or `peer-hover` variant. Motion that needs a second place to decide is left to W2's rendered pass, which reads the transitions and hover scale the browser computes on every page. That covers:
+- a class or style under a condition (`cn('transition-all', off && 'duration-0')`) or from a spread;
+- a shared style object, a component's `className`, a custom or package variant (`@custom-variant pointer`);
+- a repo `@utility` used as a class, an `@apply` beside hand-written transitions, and a stylesheet the check doesn't scan.
+
 ```text
 FAIL     web/transition-all  src/components/Btn.tsx:2  Tailwind class "transition-all" (column 45) compiles to "transition-property: all": "transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)  [88232d08ad66]
 FAIL     web/hover-scale  src/components/Btn.tsx:2  Tailwind class "hover:scale-105" (column 60) compiles to "--tw-scale-x: 105%": scaling up on hover ("--tw-scale-x: 105%") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)  [6fc6331c1568]
@@ -858,7 +863,7 @@ npx --no-install izzy-ds check --accept 88232d08ad66 --reason "Design team: the 
 
 The entry goes into `.izzy-ds/baseline.json`, so it shows up in review. A finding in the baseline no longer fails; a new one does.
 
-**shadcn/ui.** Its components ship classes these rules fail, such as the Button's `transition-all` and the Sidebar's `transition-[left,right,width]`. So a shadcn/ui project starts with a baseline for them. This accepts every motion finding of one run; read the list first, because it accepts your own motion findings too:
+**shadcn/ui.** Its components ship classes these rules fail, such as the Button's `transition-all` and the Sidebar's `transition-[left,right,width]`. Those sit in `cva` configs and in `cn()` calls that merge the caller's `className`, so the source stage leaves them to W2's rendered pass, which reports them on each page. When a source run does report shadcn/ui motion (a component edited to plain classes), this accepts every motion finding of one run; read the list first, because it accepts your own motion findings too:
 
 ```sh
 npx --no-install izzy-ds check --stage source \
