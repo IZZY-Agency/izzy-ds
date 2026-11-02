@@ -63,7 +63,7 @@ export interface State {
   fn: string | null;
   tags: string[];
   // PR #16 round 4: the element whose attributes are being read is an element whose class and style attributes are its
-  // own: not a component (it decides where they go and what joins them), with no spread attribute and no fallthrough
+  // own: not a component (it decides where they go and what joins them), and with no spread attribute
   element?: boolean;
 }
 export const rootState = (): State => ({ fn: null, tags: [] });

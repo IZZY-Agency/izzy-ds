@@ -573,6 +573,9 @@ describe('motion rules on compiled Tailwind classes', () => {
     expect(await motionIn(applied)).toEqual([['src/styles/card.module.css', 4, 'web/hover-scale', 'scale-105']]);
     const direct = copyOf((r) => appendEntry(r, '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n'));
     expect(await motionIn(direct)).toEqual([['src/app/globals.css', entryLine(direct, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
+    // Codex r3 #9: a class's place is read from the @apply's own params, line breaks included, never a source map
+    const split = copyOf((r) => write(r, 'src/styles/split.module.css', '/* test input */\n.safe {\n  @apply scale-100;\n}\n.bad:hover {\n  @apply\n      scale-105;\n}\n'));
+    expect(await motionIn(split)).toEqual([['src/styles/split.module.css', 7, 'web/hover-scale', 'scale-105']]);
   }, 60_000);
 
   it("row 6: a finding's place never depends on the scope, and a repo utility's consumer never gets one", async () => {
