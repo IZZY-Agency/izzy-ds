@@ -326,9 +326,14 @@ describe('the motion rules, round 6', () => {
     for (const code of [`.a { color: red${' '.repeat(160_000)}blue; }\n`, `.a { color: red${' '.repeat(80_000)}!${' '.repeat(80_000)}x; }\n`]) {
       for (const rule of MOTION) expect((await timed(code, [rule])) - (await timed(code, [])), rule).toBeLessThan(200);
     }
-    const nested = '.a:hover { transition: all 1s; '.repeat(8000) + '}'.repeat(8000);
-    expect((await timed(nested, MOTION)) - (await timed(nested, []))).toBeLessThan(2000);
-    expect((await lint(nested)).length).toBe(8000);
+    // 8,000 nested blocks under 2 s, or, on a machine loaded enough to slow everything, within 8 times the cost of 2,000
+    // (linear work is 4 times; the per-declaration chain walk this replaced was 16 times, 33 s at 8,000)
+    const nest = (n: number) => '.a:hover { transition: all 1s; '.repeat(n) + '}'.repeat(n);
+    const own = async (code: string) => (await timed(code, MOTION)) - (await timed(code, []));
+    const quarter = await own(nest(2000));
+    const full = await own(nest(8000));
+    expect(full < 2000 || full < 8 * quarter + 300, `${Math.round(full)} ms at 8,000, ${Math.round(quarter)} ms at 2,000`).toBe(true);
+    expect((await lint(nest(8000))).length).toBe(8000);
   }, 60_000);
 
   it("row 17: `&` inside :not() negates the parent's hover; @at-root's own selector decides it", async () => {
