@@ -4,8 +4,8 @@
 // CPU time (each measure repeats the run for 30 ms of it; the sizes are measured in turn), after a warm-up run, and
 // `wall` the same measures' minimum in wall time, what a user waits; `out` what the run gives (its count of findings or
 // sites, or `error: …` when a tool refuses the input, as a unit's error would); `share`, of the timed work at the larger
-// size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU profile of three
-// more runs. Every input is a test input built here.
+// size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU profile of more
+// runs, three at least and 300 ms of CPU time. Every input is a test input built here.
 // Usage: node --max-old-space-size=256 scaling-child.mjs <family> <bytes,bytes,...>
 import { existsSync, readFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
@@ -252,14 +252,24 @@ async function measure(run) {
   return { cpu: (clock() - start) / runs, wall: (performance.now() - wallStart) / runs };
 }
 
-// The share of a run's CPU samples with izzy-ds's own code on the stack (inclusive) and on top of it (self).
+// The share of a run's CPU samples with izzy-ds's own code on the stack (inclusive) and on top of it (self), of the samples
+// in code: the garbage collector's are counted apart (`gc`), since a profile puts them on no code's stack, though the
+// timed code's allocations cause them (20% to 40% of a string-heavy family's samples, which otherwise made its share
+// swing about the half).
 async function shareOf(run) {
   const session = new Session();
   session.connect();
   await session.post('Profiler.enable');
   await session.post('Profiler.setSamplingInterval', { interval: 100 });
   await session.post('Profiler.start');
-  for (let k = 0; k < 3; k++) await run();
+  // at least 300 ms of CPU time, about 2,000 samples: three runs of a 2 ms family gave a few dozen, and a share that
+  // swung from 48% to 83% between test runs
+  const start = clock();
+  let runs = 0;
+  do {
+    await run();
+    runs++;
+  } while (runs < 3 || clock() - start < 300);
   const { profile } = await session.post('Profiler.stop');
   session.disconnect();
   const ours = (node) => node.callFrame.url.includes('/src/');
@@ -284,14 +294,19 @@ async function shareOf(run) {
   let total = 0;
   let mine = 0;
   let self = 0;
+  let gc = 0;
   for (const id of profile.samples) {
     const node = byId.get(id);
     if (node.callFrame.functionName === '(idle)' || node.callFrame.functionName === '(program)') continue;
+    if (node.callFrame.functionName === '(garbage collector)') {
+      gc++;
+      continue;
+    }
     total++;
     if (under(id)) mine++;
     if (ours(node)) self++;
   }
-  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, samples: total };
+  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), samples: total };
 }
 
 const [family, sizes] = process.argv.slice(2);
