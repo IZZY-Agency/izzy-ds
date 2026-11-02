@@ -112,13 +112,21 @@ function walk(node: VueNode, scan: Scan, st: State): void {
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
 }
 
+// The alias part of a `v-for` (`(item, i)` of `(item, i) in items`): the text before its first ` in ` or ` of `. Found
+// with single-character boundaries (PR #16 round 6, row 15's audit): `/^([\s\S]*?)\s+(?:in|of)\s+/` backtracks over each
+// whitespace run, quadratic on a long one.
+export function forAliases(expression: string): string | null {
+  const m = /\s(?:in|of)\s/.exec(expression);
+  return m === null ? null : expression.slice(0, m.index).trimEnd();
+}
+
 // Names a template introduces (v-for aliases, v-slot / # / slot-scope parameters); they shadow script bindings.
 function templateNames(node: VueNode, out: Set<string>): void {
   if (node.type === ELEMENT) {
     for (const prop of node.props ?? []) {
       let source: string | null = null;
       if (prop.type === DIRECTIVE && prop.exp) {
-        if (prop.name === 'for') source = /^([\s\S]*?)\s+(?:in|of)\s+[\s\S]*$/.exec(prop.exp.content)?.[1] ?? null;
+        if (prop.name === 'for') source = forAliases(prop.exp.content);
         else if (prop.name === 'slot') source = prop.exp.content;
       } else if (prop.type === ATTRIBUTE && prop.name === 'slot-scope' && prop.value) {
         source = prop.value.content;

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { indexRegistry, type Registry, type RegistryToken } from '../../../src/core/registry.js';
 import { ToolMissingError } from '../../../src/adapters/web/tools.js';
+import { forAliases } from '../../../src/adapters/web/source/templates/vue.js';
 import {
   checkSites, extractSites, scriptBlocks, styleBlocks, type StyleSite,
 } from '../../../src/adapters/web/source/templates/index.js';
@@ -638,9 +639,21 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(at(await motion('A.svelte', '<i style:all="initial" style:transition="all 1s"></i>\n')).map(([rule]) => rule)).toEqual(['web/transition-all']);
     });
 
+    it("row 15's audit: a v-for's aliases are read in linear time, and still shadow a script binding", async () => {
+      // Vue's own compiler-sfc parse of the same template runs a similar pattern (forAliasRE) and is far slower still:
+      // that is the project's vue, upstream of the scan
+      const start = performance.now();
+      expect(forAliases(`a${' '.repeat(160_000)}x`)).toBeNull();
+      expect(performance.now() - start).toBeLessThan(100);
+      expect(forAliases('(item, i)  in  items')).toBe('(item, i)');
+      const vue = "<script setup>\nconst s = { transition: 'width 1s' };\n</script>\n<template>\n  <i v-for=\"s in items\" :style=\"s\" />\n</template>\n";
+      expect(await motion('A.vue', vue)).toEqual([]);
+    });
+
     it("row 13 (the confirm's 5): a repeated HTML style attribute is the browser's choice; one alone is judged here", async () => {
       // rendered web/animated-layout-property
       expect(await motion('A.html', '<p style="transition: none" style="transition: width 1s">x</p>\n')).toEqual([]);
+      expect(await motion('A.html', '<p style="transition: width 1s" style="transition: none">x</p>\n')).toEqual([]);
       expect(at(await motion('A.html', '<p style="transition: width 1s">x</p>\n'))).toEqual([['web/animated-layout-property', 1]]);
     });
   });
