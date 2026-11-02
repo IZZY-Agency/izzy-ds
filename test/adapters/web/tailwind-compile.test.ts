@@ -725,6 +725,7 @@ describe('motion rules on compiled Tailwind classes', () => {
   // PR #16 round 5 (Codex rows 1, 5-8, 18-20, 25; the confirm's 3-6 and 12). Test inputs throughout; each line of a
   // component is one case, so a finding's line names its case.
   describe('round 5: one class list, as written', () => {
+    const sixteen = (slot: string) => Array.from({ length: 16 }, () => `var(--tw-${slot})`).join('+');
     const LINES = [
       '// test input: one case per line (PR #16 round 5)',
       "import { cn } from './cn';",
@@ -754,6 +755,7 @@ describe('motion rules on compiled Tailwind classes', () => {
       '    <div class="transition-all" className="duration-0" />',
       '    <div class="transition-all" classList={{ "duration-0": c }} />',
       "    <p className={'transition-all ' + 'duration-' + '0'} />",
+      `    <p className="transition-all [--tw-duration:calc(${sixteen('b')})] [--tw-b:calc(${sixteen('c')})] [--tw-c:calc(${sixteen('d')})] [--tw-d:200ms]" />`,
       '  </div>',
       ');',
       '',
@@ -778,6 +780,12 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(lines('src/components/Round5.tsx').filter(([line]) => (line as number) <= at('    <p className="transition-all duration-300" />'))).toEqual([
         [at('    <p className="transition-all duration-300" />'), 'web/transition-all'],
       ]);
+    });
+
+    it('row 1: a slot filled in past 4,096 characters is skipped', () => {
+      // slots that multiply a value at each step: rendered web/transition-all reads the computed duration
+      const line = LINES.findIndex((l) => l.includes('[--tw-d:200ms]')) + 1;
+      expect(lines('src/components/Round5.tsx').filter(([l]) => l === line)).toEqual([]);
     });
 
     it('row 6: an important scale on another class beats a hover one that isn\'t', () => {

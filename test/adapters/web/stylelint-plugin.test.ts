@@ -277,6 +277,8 @@ describe('the motion rules (unslop plan Task 3)', () => {
 
     it("row 15 (the confirm's 11): an interpolated selector gives no hover context", async () => {
       expect(await scssMotion('.a {\n  &:#{$s} {\n    scale: 1.05;\n  }\n}\n')).toEqual([]);
+      // rendered web/hover-scale: the interpolation may be `not(:hover)`
+      expect(await scssMotion('.a:hover {\n  &:#{$s} {\n    scale: 1.05;\n  }\n}\n')).toEqual([]);
       expect(await lessMotion('@sel: ~".btn";\n@{sel}:hover {\n  transform: scale(1.05);\n}\n')).toEqual([]);
     });
   });
