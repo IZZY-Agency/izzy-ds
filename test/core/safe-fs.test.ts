@@ -401,11 +401,11 @@ describe('writeFileSafe', () => {
 // Plan 3, Task 3, round 5 (the ruling on a kill between a folder's creation and its record): the apply makes each folder
 // level itself, and records the folder's device and inode before anything is written into it.
 describe('mkdirSafe', () => {
-  it('makes exactly one folder and returns its device and inode', async () => {
+  it('makes exactly one folder and returns its device, inode and birth time', async () => {
     const made = await mkdirSafe(root, 'a');
     const st = fs.lstatSync(path.join(root, 'a'), { bigint: true });
     expect(st.isDirectory()).toBe(true);
-    expect(made).toEqual({ dev: st.dev, ino: st.ino });
+    expect(made).toEqual({ dev: st.dev, ino: st.ino, birth: st.birthtimeNs });
     const inner = await mkdirSafe(root, 'a/b');
     expect(inner.ino).toBe(fs.lstatSync(path.join(root, 'a/b'), { bigint: true }).ino);
   });
@@ -447,33 +447,84 @@ describe('mkdirSafe', () => {
     expect(fs.readdirSync(outside)).toEqual([]);
   });
 
-  // Plan 3, Task 3, round 6: with `placing`, the folder is made under a temporary name beside it, handed to `placing` with
-  // its identity, and only then renamed into place, so it never stands at `rel` before the caller has recorded it.
-  it('with placing: the folder reaches its name only after placing has its identity', async () => {
+  // Plan 3, Task 3, rounds 6 and 7: with `place`, the folder is made under the caller's temp name beside it, handed to
+  // `placing` with its identity, and only then renamed into place, so it never stands at `rel` before the caller has
+  // recorded it.
+  const TEMP_A = '.izzy-tmp-0123456789abcdef';
+  it('with place: the folder reaches its name only after placing has its identity, from the temp name the caller gave', async () => {
     const seen: string[] = [];
-    const made = await mkdirSafe(root, 'a', async (id) => {
-      seen.push(...fs.readdirSync(root));
-      expect(fs.existsSync(path.join(root, 'a'))).toBe(false);
-      const tmpName = seen.find((n) => /^\.izzy-tmp-[0-9a-f]{16}$/.test(n))!;
-      expect(fs.lstatSync(path.join(root, tmpName), { bigint: true }).ino).toBe(id.ino);
+    const made = await mkdirSafe(root, 'a', {
+      temp: TEMP_A,
+      placing: async (id) => {
+        seen.push(...fs.readdirSync(root));
+        expect(fs.lstatSync(path.join(root, TEMP_A), { bigint: true }).ino).toBe(id.ino);
+      },
     });
-    expect(seen).toHaveLength(1);
+    expect(seen).toEqual([TEMP_A]);
     expect(fs.readdirSync(root)).toEqual(['a']);
-    expect(fs.lstatSync(path.join(root, 'a'), { bigint: true })).toMatchObject({ dev: made.dev, ino: made.ino });
+    expect(fs.lstatSync(path.join(root, 'a'), { bigint: true })).toMatchObject({ dev: made.dev, ino: made.ino, birthtimeNs: made.birth });
   });
 
-  it('with placing: a placing that throws leaves nothing, and an entry that appears at the name meanwhile is never replaced', async () => {
-    const err = await mkdirSafe(root, 'a', async () => {
-      throw new Error('test input: the record could not be saved');
+  it('with place: a placing that throws leaves nothing, an entry put at the name before the last lstat is never replaced, and a temp name must be one', async () => {
+    const err = await mkdirSafe(root, 'a', {
+      temp: TEMP_A,
+      placing: async () => {
+        throw new Error('test input: the record could not be saved');
+      },
     }).catch((e: unknown) => e);
     expect((err as Error).message).toBe('test input: the record could not be saved');
     expect(fs.readdirSync(root)).toEqual([]);
-    const appeared = await mkdirSafe(root, 'b', async () => {
-      fs.mkdirSync(path.join(root, 'b')); // test input: another folder put at the name before the rename
+    const appeared = await mkdirSafe(root, 'b', {
+      temp: TEMP_A,
+      placing: async () => {
+        fs.mkdirSync(path.join(root, 'b')); // test input: another folder put at the name before the last lstat
+      },
     }).catch((e: unknown) => e);
     expect((appeared as NodeJS.ErrnoException).code).toBe('EEXIST');
     expect(fs.readdirSync(root)).toEqual(['b']);
-    expect(fs.readdirSync(path.join(root, 'b'))).toEqual([]);
+    await expectUnsafe(mkdirSafe(root, 'c', { temp: '../c-temp', placing: async () => undefined }), 'c');
+  });
+
+  // Round 7, row 3 (the re-reviewer's repro A): Node has no rename that refuses to replace, so an entry made between the
+  // last lstat and the rename meets the rename. The documented limit: only an empty folder is replaced; a file, a link
+  // or a folder holding anything makes the rename fail, the team's entry stays, and no temp folder is left.
+  describe.skipIf(noSymlinks)('with place, an entry made between the last lstat and the rename (the documented limit)', () => {
+    const racing = async (plant: (dest: string) => void): Promise<{ code?: string; teamKept: boolean }> => {
+      let teamIno: bigint | null = null;
+      let outcome: { code?: string } = {};
+      await withRace(
+        {},
+        async () => {
+          outcome = await mkdirSafe(root, 'a', { temp: TEMP_A, placing: async () => undefined }).then(() => ({}), (e: NodeJS.ErrnoException) => ({ code: e.code }));
+        },
+        {
+          // mkdirSafe's last lstat of `a` (after placing) finds nothing (ENOENT): the entry appears right after it
+          lstat: (p) => {
+            if (path.basename(p) === 'a' && teamIno === null && fs.readdirSync(root).includes(TEMP_A)) {
+              plant(path.join(root, 'a'));
+              teamIno = fs.lstatSync(path.join(root, 'a'), { bigint: true }).ino;
+            }
+          },
+        },
+      );
+      expect(fs.readdirSync(root).filter((n) => n.startsWith('.izzy-tmp-'))).toEqual([]);
+      return { ...outcome, teamKept: fs.lstatSync(path.join(root, 'a'), { bigint: true }).ino === teamIno };
+    };
+    it('an empty folder is replaced (the limit)', async () => {
+      expect(await racing((d) => fs.mkdirSync(d))).toEqual({ teamKept: false });
+    });
+    it('a folder holding a file stays, and the rename fails', async () => {
+      expect(await racing((d) => { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'team.md'), 'x'); })).toMatchObject({ code: 'ENOTEMPTY', teamKept: true });
+    });
+    for (const [what, plant] of [
+      ['a file', (d: string) => fs.writeFileSync(d, 'x')],
+      ['a link to a folder', (d: string) => { fs.mkdirSync(path.join(root, 'teamdir')); fs.symlinkSync('teamdir', d); }],
+      ['a dangling link', (d: string) => fs.symlinkSync('nowhere', d)],
+    ] as const) {
+      it(`${what} stays, and the rename fails`, async () => {
+        expect(await racing(plant)).toMatchObject({ code: 'ENOTDIR', teamKept: true });
+      });
+    }
   });
 
   it.skipIf(noSymlinks)('refuses a parent swapped for an outside link while it makes the folder', async () => {

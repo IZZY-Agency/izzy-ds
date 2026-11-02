@@ -3,7 +3,7 @@ import { mkdir, rename, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { writeRepoFile } from '../support/repo.js';
@@ -140,8 +140,9 @@ describe('M-2: no debris after a rollback or a resume', () => {
     );
     await beginTransaction(f.root, plan, f.env);
     await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
-    await writeRepoFile(f.root, `docs/${TMP}`, 'x2\n');
-    await writeRepoFile(f.root, `deep/a/b/${TMP}`, 'half\n');
+    // a killed run's temp files: the apply's own, by the names it derives (round 7, row 4), and one in izzy-ds's own folder
+    await writeRepoFile(f.root, `docs/${tempNameFor(plan.digest, 'file', 'docs/x.md')}`, 'x2\n');
+    await writeRepoFile(f.root, `deep/a/b/${tempNameFor(plan.digest, 'file', 'deep/a/b/new.md')}`, 'half\n');
     await writeRepoFile(f.root, `.izzy-ds/${TMP}`, '{}\n');
     await rollbackPending(f.root, f.env);
     expect(existsSync(path.join(f.root, 'deep'))).toBe(false);
@@ -170,7 +171,7 @@ describe('M-2: no debris after a rollback or a resume', () => {
     );
     await beginTransaction(f.root, plan, f.env);
     await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
-    await writeRepoFile(f.root, `docs/${TMP}`, 'y\n');
+    await writeRepoFile(f.root, `docs/${tempNameFor(plan.digest, 'file', 'docs/y.md')}`, 'y\n');
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
     expect(readdirSync(path.join(f.root, 'docs')).sort()).toEqual(['x.md', 'y.md']);
   });

@@ -31,7 +31,7 @@ import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere } from './co
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, saveManifest, type KitManifest } from './manifest.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, isStatePath, stagingDir } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, fold, isStatePath, stagingDir } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
@@ -123,11 +123,18 @@ const transactionSchema = z.strictObject({
   // nothing back through a folder that resolves elsewhere since (round 2, I-1)
   // round 3, row 1: each path's folder as it was, never folded: its real repo path NFC-normalised ('.' for the root), and
   // its device and inode when it existed (null for a folder the apply creates)
-  real: z.record(z.string(), z.strictObject({ dir: z.string(), dev: z.string().nullable(), ino: z.string().nullable() })).optional(),
+  // round 7, row 1: and its birth time ('0' where the file system has none)
+  real: z.record(z.string(), z.strictObject({ dir: z.string(), dev: z.string().nullable(), ino: z.string().nullable(), birth: z.string().optional() })).optional(),
   // round 4, row 3: for a path whose folder the apply creates, the lstat identity of every segment of its folder path as
   // it was when the transaction began (dev, ino, and whether it was a link), plus each folder the apply makes, recorded
   // as it makes it, before anything is written into it (checkFolders). A restore checks every segment against this.
-  segments: z.record(z.string(), z.strictObject({ dev: z.string(), ino: z.string(), link: z.boolean() })).optional(),
+  // Round 7, row 1: with each folder's birth time ('0' where the file system has none: Linux reuses a removed folder's
+  // inode at once), and, for one the apply makes, whether it was renamed into its name yet (`placed`; false while it is
+  // under its temp name, true once every level of its path is in place).
+  segments: z.record(z.string(), z.strictObject({ dev: z.string(), ino: z.string(), link: z.boolean(), birth: z.string().optional(), placed: z.boolean().optional() })).optional(),
+  // round 7, row 1: for each path absent when it began, the digest of every file a step of the plan leaves there; a
+  // rollback deletes a file there only when it still holds one of them (the content guard)
+  written: z.record(z.string(), z.array(digestSchema)).optional(),
   kit: z.array(z.string()).optional(), // the plan's kit-owned creates: restored only while kitPathTrusted holds
   journal: digestSchema.nullable().optional(), // the journal's digest when it began; null: there was none (round 2, M-1)
 });
@@ -190,50 +197,86 @@ async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.P
   return record;
 }
 
-// How a folder on disk (`now`, its lstat identity) stands against the per-user record (round 6, rows 1 and 2):
+// Two identities name the same folder: the same device and inode and link-ness, and, when both sides know it, the same
+// birth time (round 7, row 1: Linux gives a folder made right after another is removed the removed one's inode).
+const known = (birth: string | undefined): birth is string => birth !== undefined && birth !== '0';
+const sameId = (was: SegmentId, now: SegmentId): boolean =>
+  was.dev === now.dev && was.ino === now.ino && was.link === now.link && (!known(was.birth) || !known(now.birth) || was.birth === now.birth);
+// Two repo paths a case-folding or normalising disk opens as one: the same number of segments, each pair equal after
+// `fold` (NFC, ignorables dropped, full case fold) (round 7, row 2).
+const foldsTo = (a: string, b: string): boolean => a.split('/').length === b.split('/').length && fold(a) === fold(b);
+
+// How a folder on disk (`now`, its lstat identity) stands against the per-user record (rounds 6 and 7):
 // - 'same': it is the folder recorded for `rel`, or, on a disk that opens one folder under several spellings (APFS and
-//   NTFS fold case, HFS+ normalises), the folder recorded under another spelling: the same device and inode, never a
-//   link. A folder is known by its identity; its spelling is only how the record stores it.
+//   NTFS fold case, HFS+ normalises), the folder recorded under another spelling of the same path (`foldsTo`) with the
+//   same identity, never a link (round 7, row 2: identity alone doesn't make two paths one).
 // - 'other': `rel`'s record names another folder (a swap, or a link put in its place).
+// - 'unplaced': `rel`'s record is of a folder the apply made but hadn't renamed into its name yet, and the folder there
+//   isn't proven to be that one by its birth time (round 7, row 1(c): a team folder can get its inode).
 // - 'unrecorded': nothing is recorded for it.
-function recordedMatch(record: PendingRecord, rel: string, now: SegmentId): 'same' | 'other' | 'unrecorded' {
+function recordedMatch(record: PendingRecord, rel: string, now: SegmentId): 'same' | 'other' | 'unplaced' | 'unrecorded' {
   const segments = record.segments ?? {};
   if (Object.hasOwn(segments, rel)) {
     const was = segments[rel]!;
-    return was.dev === now.dev && was.ino === now.ino && was.link === now.link ? 'same' : 'other';
+    if (was.placed === false) return sameId(was, now) && known(was.birth) && known(now.birth) ? 'same' : 'unplaced';
+    return sameId(was, now) ? 'same' : 'other';
   }
-  if (!now.link && Object.values(segments).some((was) => !was.link && was.dev === now.dev && was.ino === now.ino)) return 'same';
+  if (!now.link) {
+    for (const [other, was] of Object.entries(segments)) {
+      if (other !== rel && foldsTo(other, rel) && !was.link && was.placed !== false && sameId(was, now)) return 'same';
+    }
+  }
   return 'unrecorded';
 }
-const idOf = (st: { dev: bigint; ino: bigint; isSymbolicLink(): boolean }): SegmentId => ({ dev: String(st.dev), ino: String(st.ino), link: st.isSymbolicLink() });
+const idOf = (st: { dev: bigint; ino: bigint; birthtimeNs: bigint; isSymbolicLink(): boolean }): SegmentId => ({
+  dev: String(st.dev),
+  ino: String(st.ino),
+  link: st.isSymbolicLink(),
+  birth: String(st.birthtimeNs),
+});
 // A folder the plan needed that wasn't there when the apply began (`folders`).
 const madeByPlan = (record: PendingRecord, rel: string): boolean => record.folders?.includes(rel) === true;
 // Why a recorded folder that is now another one gets nothing (the restore's reason, round 4 row 3).
 const notTheOne = (record: PendingRecord, rel: string) => `its folder ${rel} isn't the one ${madeByPlan(record, rel) ? 'the apply created' : 'that was there when the apply began'}`;
+const notPlaced = (rel: string) => `its folder ${rel} isn't one izzy-ds placed there`;
 const UNRECORDED = "wasn't there when the apply began, and izzy-ds has no record of making it";
 
-// Saves the identity of the folder the apply has just made (under its temp name: mkdirSafe's placing) in the per-user record (written in full
-// and synced, then renamed into place: writeUserStateFile), before anything is written into it.
-async function recordFolder(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, rel: string, id: { dev: bigint; ino: bigint }): Promise<PendingRecord> {
-  const next: PendingRecord = { ...record, segments: { ...(record.segments ?? {}), [rel]: { dev: String(id.dev), ino: String(id.ino), link: false } } };
+/**
+ * The temp name the apply gives what it makes in a folder (round 7, row 4): `.izzy-tmp-` and 16 hex of
+ * sha256(<transaction> NUL <kind> NUL <path>), the same for a path in every run of the transaction, so the debris sweep
+ * removes exactly these names, recomputed from the record, never a pattern (a team's `.izzy-tmp-*` entry stays).
+ */
+export function tempNameFor(id: string, kind: 'file' | 'dir', rel: string): string {
+  return `.izzy-tmp-${sha256(`${id}\0${kind}\0${rel}`).slice('sha256:'.length, 'sha256:'.length + 16)}`;
+}
+
+// Saves, in the per-user record (written in full and synced, then renamed into place: writeUserStateFile), the identity of
+// each folder in `made`: one just made under its temp name (placed false, from mkdirSafe's placing), or every level now
+// renamed into place (placed true).
+async function recordFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, made: Record<string, SegmentId>): Promise<PendingRecord> {
+  const next: PendingRecord = { ...record, segments: { ...(record.segments ?? {}), ...made } };
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
   });
   return next;
 }
 
-// Checks each folder level `p` needs against the per-user record before a step writes or deletes `p` (round 6, row 1),
-// and, with `make`, makes each missing level, one at a time: mkdirSafe makes it under a temporary name, the record saves
-// its identity, and only then is it renamed into place (round 6, row 3: a folder never stands at its name unrecorded, so
-// a run stopped in between leaves only an empty temp folder, which the debris sweep removes by its name).
+// Checks each folder level `p` needs against the per-user record before a step writes (`make`) or deletes `p` (round 6,
+// row 1), and, for a write, makes each missing level the plan needed, one at a time: mkdirSafe makes it under its derived
+// temp name, the record saves its identity as not yet placed, and only then is it renamed into place; once every level
+// is in place, one more record write marks them placed (round 7, row 1(c)).
 // - A recorded folder (a begin-time segment, or one the apply made) that is now another folder, or a link put in its
-//   place, refuses the step: `its folder <rel> isn't the one …; izzy-ds writes nothing into it`. Nothing is written.
-// - A folder the plan needed that has no record (`madeByPlan`, 'unrecorded') isn't the apply's: since round 6 none of its
-//   own ever stands at its name unrecorded. Nothing is written into it, empty or not, or through it when it is a link.
+//   place, refuses the step: `its folder <rel> isn't the one …; izzy-ds writes nothing into it` (`deletes nothing in it`
+//   for a delete). One the apply made but hadn't placed, not proven by its birth time, refuses as one izzy-ds never placed.
+// - A folder that was there when the apply began and is gone now refuses the step: it is never made again (round 7, row 7).
+// - A folder the plan needed that has no record ('unrecorded') isn't the apply's: none of its own stands at its name
+//   unrecorded. Nothing is written into it, empty or not, or through it when it is a link.
 // - `p`'s own folder, when it was there when the apply began, must still be the one recorded then (`real`).
 async function checkFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, p: string, make: boolean): Promise<PendingRecord> {
   const realRoot = await resolveInside(root, '.');
   const segments = p.split('/').slice(0, -1);
+  const nothing = make ? 'izzy-ds writes nothing into it' : 'izzy-ds deletes nothing in it';
+  const placedNow: string[] = [];
   for (let i = 1; i <= segments.length; i++) {
     const rel = segments.slice(0, i).join('/');
     const abs = path.join(realRoot, ...segments.slice(0, i));
@@ -242,33 +285,45 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
       throw e;
     });
     if (st === null) {
+      if (!madeByPlan(record, rel)) throw new Error(`its folder ${rel} isn't the one that was there when the apply began (it's gone); ${nothing}`);
       if (!make) return record; // nothing below it to delete
-      await mkdirSafe(root, rel, async (made) => {
-        record = await recordFolder(root, record, env, rel, made);
+      await mkdirSafe(root, rel, {
+        temp: tempNameFor(record.id, 'dir', rel),
+        placing: async (made) => {
+          record = await recordFolders(root, record, env, { [rel]: { dev: String(made.dev), ino: String(made.ino), link: false, birth: String(made.birth), placed: false } });
+        },
       });
+      placedNow.push(rel);
       continue;
     }
     const match = recordedMatch(record, rel, idOf(st));
     if (match === 'same') continue;
-    if (match === 'other') throw new Error(`${notTheOne(record, rel)}; izzy-ds writes nothing into it`);
+    if (match === 'other') throw new Error(`${notTheOne(record, rel)}; ${nothing}`);
+    if (match === 'unplaced') throw new Error(`${notPlaced(rel)}; ${nothing}`);
     if (!madeByPlan(record, rel)) continue; // no record of it: a folder that was there when the apply began
-    if (st.isSymbolicLink()) throw new Error(`${rel} ${UNRECORDED}; it is a link, so izzy-ds writes nothing through it`);
-    if (!st.isDirectory() || (await readdir(abs)).length > 0) throw new Error(`${rel} ${UNRECORDED}; it holds files izzy-ds never wrote, so izzy-ds writes nothing into it`);
-    throw new Error(`${rel} ${UNRECORDED}, so izzy-ds writes nothing into it`);
+    if (st.isSymbolicLink()) throw new Error(`${rel} ${UNRECORDED}; it is a link, so ${make ? 'izzy-ds writes nothing through it' : 'izzy-ds deletes nothing through it'}`);
+    if (!st.isDirectory() || (await readdir(abs)).length > 0) throw new Error(`${rel} ${UNRECORDED}; it holds files izzy-ds never wrote, so ${nothing}`);
+    throw new Error(`${rel} ${UNRECORDED}, so ${nothing}`);
+  }
+  if (placedNow.length > 0) {
+    const segs = record.segments ?? {};
+    record = await recordFolders(root, record, env, Object.fromEntries(placedNow.map((rel) => [rel, { ...segs[rel]!, placed: true }])));
   }
   const began = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
   if (began !== undefined && began.dev !== null) {
     const place = await placeOf(root, p);
-    if (place.dir !== began.dir || place.dev !== began.dev || place.ino !== began.ino) {
-      throw new Error(`its folder ${segments.length === 0 ? '.' : segments.join('/')} isn't the one that was there when the apply began; izzy-ds writes nothing into it`);
+    const birthDiffers = known(began.birth) && known(place.birth) && began.birth !== place.birth;
+    if (place.dir !== began.dir || place.dev !== began.dev || place.ino !== began.ino || birthDiffers) {
+      throw new Error(`its folder ${segments.length === 0 ? '.' : segments.join('/')} isn't the one that was there when the apply began; ${nothing}`);
     }
   }
   return record;
 }
 
 // After a rollback's restores and debris sweep, each folder the plan needed that is still there and isn't provably the
-// apply's own: left, so it can be put back (round 6, row 3). A recorded folder that is now another one, and one with no
-// record (the debris sweep removes neither); a folder that is the apply's own and holds the team's files stays, silently.
+// apply's own: left, so it can be put back (round 6, row 3). A recorded folder that is now another one, one izzy-ds made
+// but never placed, and one with no record (the debris sweep removes none of them); a folder that is the apply's own and
+// holds the team's files stays, silently.
 async function foldersLeft(root: string, record: PendingRecord): Promise<string[]> {
   const realRoot = await resolveInside(root, '.');
   const left: string[] = [];
@@ -279,6 +334,7 @@ async function foldersLeft(root: string, record: PendingRecord): Promise<string[
     const match = recordedMatch(record, rel, idOf(st));
     if (match === 'same') continue;
     if (match === 'other') left.push(`${rel}: it isn't the folder the apply created, so izzy-ds left it as it is`);
+    else if (match === 'unplaced') left.push(`${rel}: izzy-ds never placed it there, so izzy-ds left it as it is`);
     else if (st.isSymbolicLink()) left.push(`${rel}: it ${UNRECORDED}; it is a link, so izzy-ds deleted nothing through it`);
     else if (!st.isDirectory() || (await readdir(abs)).length > 0) left.push(`${rel}: it ${UNRECORDED}; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it`);
     else left.push(`${rel}: it ${UNRECORDED}, so izzy-ds left it as it is`);
@@ -438,16 +494,23 @@ async function missingFolders(root: string, paths: readonly string[]): Promise<s
 // Where `p`'s folder is: its real repo path, NFC-normalised but never folded, and its device and inode when it exists
 // (round 3, row 1: a sameness check never folds, so `do`+ZWNJ+`cs`, or `Docs` on a case-sensitive volume, is another
 // folder). A folder that leads out of the repo throws UnsafePathError.
-async function placeOf(root: string, p: string): Promise<{ dir: string; dev: string | null; ino: string | null }> {
+async function placeOf(root: string, p: string): Promise<{ dir: string; dev: string | null; ino: string | null; birth: string }> {
   const slash = p.lastIndexOf('/');
   const realRoot = await resolveInside(root, '.');
   const abs = await resolveInside(root, slash === -1 ? '.' : p.slice(0, slash));
   const st = await lstat(abs, { bigint: true }).catch(() => null);
   const isDir = st?.isDirectory() === true;
-  return { dir: (abs === realRoot ? '.' : toRepoPath(realRoot, abs)).normalize('NFC'), dev: isDir ? String(st!.dev) : null, ino: isDir ? String(st!.ino) : null };
+  return {
+    dir: (abs === realRoot ? '.' : toRepoPath(realRoot, abs)).normalize('NFC'),
+    dev: isDir ? String(st!.dev) : null,
+    ino: isDir ? String(st!.ino) : null,
+    birth: isDir ? String(st!.birthtimeNs) : '0', // round 7, row 1
+  };
 }
 
-type SegmentId = { dev: string; ino: string; link: boolean };
+// A folder's lstat identity as the record keeps it: device, inode, link-ness, birth time ('0' where the file system has
+// none; round 7, row 1), and, for one the apply makes, whether it was renamed into its name yet.
+type SegmentId = { dev: string; ino: string; link: boolean; birth?: string; placed?: boolean };
 // The lstat identity of each existing folder on `p`'s spelled folder path (round 4, row 3), never following a link.
 async function segmentIds(root: string, p: string): Promise<Map<string, SegmentId>> {
   const realRoot = await resolveInside(root, '.');
@@ -457,39 +520,34 @@ async function segmentIds(root: string, p: string): Promise<Map<string, SegmentI
     const rel = segments.slice(0, i).join('/');
     const st = await lstat(path.join(realRoot, ...segments.slice(0, i)), { bigint: true }).catch(() => null);
     if (st === null) break;
-    out.set(rel, { dev: String(st.dev), ino: String(st.ino), link: st.isSymbolicLink() });
+    out.set(rel, idOf(st));
     if (st.isSymbolicLink()) break; // what lies beyond a link is the link's target's
   }
   return out;
 }
 
-// What writeFileSafe leaves when a run is killed between its temp file and the rename, and mkdirSafe's temp folder when
-// one is killed before it renames a folder into place (round 6).
-const TEMP_FILE = /^\.izzy-tmp-[0-9a-f]{16}$/;
-
-// Removes the debris a killed run leaves (review M-2): writeFileSafe's temp files and mkdirSafe's empty temp folders in
-// the folders on the plan's paths and in `.izzy-ds`, and, with `folders`, the empty folders the plan created that are
-// provably the apply's own (round 6, row 3). Best effort, and never through a symlink: a folder a link now leads
-// elsewhere is left alone.
+// Removes the debris a killed run leaves (review M-2): the apply's own temp files and temp folders, by the exact names
+// tempNameFor derives from the record (round 7, row 4: never a pattern, so a team's `.izzy-tmp-*` entry stays), and,
+// with `folders`, the empty folders the plan created that are provably the apply's own (round 6, row 3). Best effort,
+// and never through a symlink: a folder a link now leads elsewhere is left alone. writeFileSafe's temps under
+// `.izzy-ds` (the journal's, the manifest's, the staging copies') are sweepState's, in izzy-ds's own folder.
 async function removeDebris(root: string, record: PendingRecord, folders: boolean): Promise<void> {
   const realRoot = await resolveInside(root, '.');
   const created = folders ? (record.folders ?? []) : [];
-  const dirs = new Set(['.', '.izzy-ds', ...created]);
-  // every folder on the way to each path: a temp folder is made in the parent of the level it makes
+  const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.');
+  const within = (dir: string, name: string) => (dir === '.' ? name : `${dir}/${name}`);
   for (const p of Object.keys(record.backups)) {
-    const segments = p.split('/').slice(0, -1);
-    for (let i = 1; i <= segments.length; i++) dirs.add(segments.slice(0, i).join('/'));
-  }
-  for (const dir of dirs) {
+    const dir = parentOf(p);
     if (!(await realFolder(realRoot, dir))) continue;
-    for (const name of await readdir(path.join(realRoot, dir)).catch(() => [] as string[])) {
-      if (!TEMP_FILE.test(name)) continue;
-      const rel = dir === '.' ? name : `${dir}/${name}`;
-      const st = await lstat(path.join(realRoot, rel)).catch(() => null);
-      if (st?.isFile()) await removeFileSafe(root, rel).catch(() => undefined);
-      // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver), never one reached through a symlink
-      else if (st?.isDirectory()) await rmdir(path.join(realRoot, rel)).catch(() => undefined);
-    }
+    const temp = within(dir, tempNameFor(record.id, 'file', p));
+    if ((await lstat(path.join(realRoot, ...temp.split('/'))).catch(() => null))?.isFile()) await removeFileSafe(root, temp).catch(() => undefined);
+  }
+  for (const rel of record.folders ?? []) {
+    const dir = parentOf(rel);
+    if (!(await realFolder(realRoot, dir))) continue;
+    const temp = path.join(realRoot, ...within(dir, tempNameFor(record.id, 'dir', rel)).split('/'));
+    // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver), never one reached through a symlink
+    if ((await lstat(temp).catch(() => null))?.isDirectory()) await rmdir(temp).catch(() => undefined);
   }
   for (const dir of created) {
     if (!(await realFolder(realRoot, dir))) continue;
@@ -550,6 +608,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
           const match = recordedMatch(record, rel, now);
           if (match === 'same') continue;
           if (match === 'other') throw new PlanError('invalid', notTheOne(record, rel));
+          if (match === 'unplaced') throw new PlanError('invalid', notPlaced(rel));
           if (madeByPlan(record, rel)) return;
           if (now.link) throw new PlanError('invalid', `its folder ${rel} isn't the one that was there when the apply began`);
         }
@@ -557,9 +616,15 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new PlanError('invalid', 'a symlinked folder leads this kit file elsewhere');
       // the manifest is izzy-ds's own state file, under a `.izzy-ds` assertStagingReal found no link at
       if (p !== MANIFEST_PATH && isStatePath(real)) throw new PlanError('invalid', `it now resolves to ${real}, where izzy-ds restores nothing`);
-      if (digestOf(await readOrNull(root, p)) === digestOf(data)) return;
+      const current = await readOrNull(root, p);
+      if (digestOf(current) === digestOf(data)) return;
+      // the content guard (round 7, row 1(b), on any file system): a file at a path that was absent when the apply began
+      // is deleted only when it holds what a step of the plan wrote there; anything else is someone else's
+      if (data === null && current !== null && record.written !== undefined && Object.hasOwn(record.written, p) && !record.written[p]!.includes(digestOf(current)!)) {
+        throw new PlanError('invalid', "it isn't the file the apply wrote");
+      }
       if (data === null) await removeFileSafe(root, p);
-      else await writeFileSafe(root, p, data);
+      else await writeFileSafe(root, p, data, { temp: tempNameFor(record.id, 'file', p) });
       restored.push(p);
     } catch (e) {
       // every path the record has is accounted for: one that can't be put back is left, with the reason, and pending is
@@ -603,6 +668,10 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   return outcome;
 }
 
+// writeFileSafe's random temp names, swept by pattern only in `.izzy-ds`, izzy-ds's own folder (the journal's, the
+// manifest's and plan.json's writes); in the plan's folders the apply derives its temp names (tempNameFor).
+const STATE_TEMP = /^\.izzy-tmp-[0-9a-f]{16}$/;
+
 // `.izzy-ds`'s own debris (round 2, M-1): writeFileSafe's temp files in it, every staging folder except `keep`'s (the
 // pending transaction's, which no journal entry but `pending` references), and `.izzy-ds/staging` once it is empty.
 // Each staging folder goes through removeStagingDir (no symlink on its path); a name that isn't a plan digest stays.
@@ -610,7 +679,7 @@ async function sweepState(root: string, keep: string | null): Promise<void> {
   const realRoot = await resolveInside(root, '.');
   if (!(await realFolder(realRoot, '.izzy-ds'))) return;
   for (const name of await readdir(path.join(realRoot, '.izzy-ds')).catch(() => [] as string[])) {
-    if (TEMP_FILE.test(name) && (await lstat(path.join(realRoot, '.izzy-ds', name)).catch(() => null))?.isFile()) await removeFileSafe(root, `.izzy-ds/${name}`);
+    if (STATE_TEMP.test(name) && (await lstat(path.join(realRoot, '.izzy-ds', name)).catch(() => null))?.isFile()) await removeFileSafe(root, `.izzy-ds/${name}`);
   }
   if (!(await realFolder(realRoot, STAGING_ROOT))) return;
   for (const name of await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])) {
@@ -755,7 +824,7 @@ async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, reco
     return record;
   }
   record = await checkFolders(ctx.root, record, env, p, true);
-  await writeFileSafe(ctx.root, p, after);
+  await writeFileSafe(ctx.root, p, after, { temp: tempNameFor(record.id, 'file', p) });
   return record;
 }
 
@@ -788,7 +857,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
   await sweepState(root, null); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
-  const real: [string, { dir: string; dev: string | null; ino: string | null }][] = [];
+  const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
   for (const p of Object.keys(plan.base)) {
     const place = await placeOf(root, p);
@@ -797,11 +866,19 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   }
   const backups: [string, string | null][] = [];
   const base: [string, string | null][] = [];
+  const initial = new Map<string, Bytes | null>();
   for (const [p, want] of Object.entries(plan.base)) {
     const data = await readOrNull(root, p);
     if (digestOf(data) !== want) throw stale(p, 'changed after the plan was made');
     backups.push([p, data === null ? null : await writeCopy(root, plan.digest, p, data)]);
     base.push([p, want]);
+    initial.set(p, data);
+  }
+  // round 7, row 1(b): what the plan's steps leave at each path that is absent now, for the rollback's content guard
+  const written = new Map<string, Set<string>>();
+  for (const e of expectations(plan, initial)) {
+    if (e === null || e.after === null || plan.base[e.path] !== null) continue;
+    written.set(e.path, (written.get(e.path) ?? new Set()).add(sha256(e.after)));
   }
   const manifest = await readOrNull(root, MANIFEST_PATH);
   if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest);
@@ -817,6 +894,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     segments: Object.fromEntries(segments),
     kit: plan.steps.flatMap((st) => (st.kind === 'create' && st.owner === 'kit' ? [st.path] : [])),
     journal: journalBefore,
+    written: Object.fromEntries([...written].map(([p, digests]) => [p, [...digests].sort()])),
   };
   // the per-user record first: a journal `pending` without one could never be finished or rolled back
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
@@ -1044,6 +1122,9 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
+    // the record as it is on disk (round 7, row 5): a step that failed part way may have saved folders it made
+    const current = await ownRecord(root, env).catch(() => null);
+    if (current !== null && current.id === record.id) record = current;
     let outcome: Restored;
     try {
       outcome = await rollBack(root, record, journal, env); // the staged manifest too (review M-1)
