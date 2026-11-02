@@ -1,10 +1,10 @@
 // The child of scaling.slow.test.ts (PR #16 rounds 7 and 8, rows 0, 11 and 13): runs one input family at each given size,
 // with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them), and prints one JSON line:
-// { family, runs: [{ bytes, ms, out }], share }. `ms` is the minimum of five measures of one run (each measure repeats
-// the run for 30 ms; the sizes are measured in turn), after a warm-up run; `out` what the run gives (its count of
-// findings or sites, or `error: …` when a tool refuses the input, as a unit's error would); `share`, of the timed work at
-// the larger size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU
-// profile of three more runs. Every input is a test input built here.
+// { family, runs: [{ bytes, ms, out }], share }. `ms` is the minimum of five measures of one run, in this thread's CPU
+// time (each measure repeats the run for 30 ms of it; the sizes are measured in turn), after a warm-up run; `out` what
+// the run gives (its count of findings or sites, or `error: …` when a tool refuses the input, as a unit's error would);
+// `share`, of the timed work at the larger size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and
+// in it (`self`), from a CPU profile of three more runs. Every input is a test input built here.
 // Usage: node --max-old-space-size=256 scaling-child.mjs <family> <bytes,bytes,...>
 import { existsSync, readFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
@@ -231,15 +231,23 @@ async function prepare(kind, file, text) {
   }
 }
 
-// One measure: the run repeated until 30 ms have passed, as ms per run.
+// This thread's CPU time, in ms: the child's own work, never the time other processes held its core, which on a loaded
+// machine stretches a larger input's runs more than a smaller one's (PR #16 round 8, row 13: a 200 KB run took 3.3 times
+// its usual wall time where a 50 KB one took 1.5). Wall time where Node has no thread clock.
+const clock = typeof process.threadCpuUsage === 'function' ? () => {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+} : () => performance.now();
+
+// One measure: the run repeated until 30 ms of CPU time have passed, as ms per run.
 async function measure(run) {
   let runs = 0;
-  const start = performance.now();
+  const start = clock();
   do {
     await run();
     runs++;
-  } while (performance.now() - start < 30);
-  return (performance.now() - start) / runs;
+  } while (clock() - start < 30);
+  return (clock() - start) / runs;
 }
 
 // The share of a run's CPU samples with izzy-ds's own code on the stack (inclusive) and on top of it (self).

@@ -2,12 +2,13 @@
 // family (scaling-child.mjs: templates in every framework, stylesheets through the stylelint plugin's reading, Tailwind
 // class lists and @apply) runs at about 50 KB and 200 KB in a child with a 256 MB heap. A run is timed whole: the scan,
 // the split of Tailwind's compiled output and the judging, every part izzy-ds's own; only third-party parsing stays
-// outside the timer (the framework parsers, Tailwind's compile). Each family must:
+// outside the timer (the framework parsers, Tailwind's compile). Times are the child's thread CPU time, which other
+// processes on a loaded machine don't stretch. Each family must:
 // - exit normally, its run giving a count, or the error unit a tool's refusal gives (REFUSED);
 // - finish 200 KB in under 2 s;
 // - take under 8 times as long at 4 times the size (quadratic work takes 16), asserted only where 200 KB takes 20 ms or
 //   more, since below that a measure is mostly noise; each time is the minimum of five measures, the steadiest under
-//   load, and the two sizes are measured in turn, so a burst of load lands on both;
+//   load, and the two sizes are measured in turn;
 // - spend most of its timed work with izzy-ds's own code on the stack (a CPU profile's share).
 // Every input is a test input built in the child.
 import { spawnSync } from 'node:child_process';
