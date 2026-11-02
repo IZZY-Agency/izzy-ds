@@ -1,5 +1,5 @@
 // The copy tells adopted from unslop (heydamir/unslop): emoji and exclamation marks in UI copy. One pure function that
-// each platform runs on its own translation catalogs, where every UI string lives: the web adapter on its JSON catalogs
+// each platform runs on its own translation catalogs, where UI strings belong: the web adapter on its JSON catalogs
 // (src/adapters/web/source/copy.ts), iOS on its String Catalogs and Android on its strings.xml (Plans 5 and 6). The
 // rule names carry no platform prefix; each platform adds its own (`web/copy-emoji`, `ios/copy-emoji`, ...).
 

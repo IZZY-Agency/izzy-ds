@@ -26,6 +26,21 @@ const cited = (md: string, pattern: RegExp) => [...new Set([...md.matchAll(patte
 const KIT_CITE = /`(web\/[^`\s]+)`/g;
 const IMPECCABLE_CITE = /`impeccable:([^`\s]+)`/g;
 
+// PR #16 row 7: what impeccable 4.7.0's detector reads each cited rule in, checked 2026-11-01 with
+// `impeccable detect --json --no-config --no-design-system` on one probe per file type (CSS, SCSS, Less, the style
+// blocks of Vue, Svelte and Astro, inline styles and Tailwind classes in JSX, Vue and Svelte, HTML pages, JSON catalogs). A
+// citation carries its note right after the id, so the agent reviews the sign by hand everywhere else.
+const SCOPE_NOTES: Record<string, string> = {
+  'ai-color-palette': 'HTML pages and Tailwind gradient classes only',
+  'gradient-text': 'stylesheets, HTML pages and Tailwind classes only',
+  'dark-glow': 'HTML pages only',
+  'overused-font': 'stylesheets and HTML pages only',
+  'marketing-buzzword': 'HTML pages only',
+  'nested-cards': 'HTML pages only',
+  'codex-grid-background': 'stylesheets and HTML pages only',
+  'bounce-easing': 'stylesheets, HTML pages and inline styles',
+};
+
 function sourceText(dir: string): string {
   return readdirSync(path.join(repoRoot, dir), { withFileTypes: true })
     .map((e) => (e.isDirectory() ? sourceText(`${dir}/${e.name}`) : e.name.endsWith('.ts') ? read(`${dir}/${e.name}`) : ''))
@@ -69,6 +84,26 @@ describe('the unslop review checklist', () => {
     const found = new Set((JSON.parse(run.stdout) as { antipattern: string }[]).map((f) => f.antipattern));
     expect(ids.filter((id) => !found.has(id))).toEqual([]);
   }, 90_000);
+
+  it('gives each impeccable citation its scope note: the file types the detector reads it in', () => {
+    const md = read(CHECKLIST);
+    expect(cited(md, IMPECCABLE_CITE)).toEqual(Object.keys(SCOPE_NOTES).sort());
+    for (const m of md.matchAll(/`impeccable:([^`\s]+)`([^)]*)\)/g)) {
+      expect(m[2], `impeccable:${m[1]}`).toBe(`, ${SCOPE_NOTES[m[1]!]}`);
+    }
+    // and the agent is told what to do where a check doesn't read
+    expect(md).toContain('review the sign by hand everywhere else');
+  });
+
+  it("says what the copy and motion rules don't read", () => {
+    const md = read(CHECKLIST);
+    expect(md).not.toContain('Every UI string lives in a translation catalog');
+    expect(md).toMatch(/JSON catalogs only/);
+    expect(md).toMatch(/hard-coded strings and other catalog formats \(`\.po`\)/i);
+    expect(md).toMatch(/framer-motion/);
+    expect(md).toMatch(/GSAP/);
+    for (const id of ['web/tailwind-off-scale', 'web/tailwind-utility-value']) expect(cited(md, KIT_CITE), id).toContain(id);
+  });
 
   it('is credited in CREDITS.md and the README', () => {
     for (const file of ['CREDITS.md', 'README.md']) {

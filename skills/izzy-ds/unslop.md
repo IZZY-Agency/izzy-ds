@@ -20,16 +20,16 @@ Run this review after impeccable's `harden`, once `audit` (`audit.native` on iOS
 
 ## Checked by the kit
 
-`izzy-ds check` and impeccable's detector already catch these signs. Don't review them again: fix what they report. Some impeccable rules are advisories, which impeccable lists but `izzy-ds check` doesn't fail on. Fix those too. These checks read web code only, so on iOS and Android, review these signs as well.
+`izzy-ds check` and impeccable's detector already catch these signs. Don't review them again: fix what they report. Some impeccable rules are advisories, which impeccable lists but `izzy-ds check` doesn't fail on. Fix those too. Where a line names the files a check reads, review the sign by hand everywhere else: W2's rendered pass reads every page. These checks read web code only, so on iOS and Android, review these signs as well.
 
-- **Surfaces and colour:** colours outside the tokens (`web/registry-only`), purple and violet AI palettes (`impeccable:ai-color-palette`), gradient text (`impeccable:gradient-text`), coloured glows (`impeccable:dark-glow`).
-- **Type:** font sizes, weights, line heights and letter spacing outside the tokens (`web/registry-only`), an overused default typeface (`impeccable:overused-font`).
-- **Icons:** emoji used as icons or decoration in UI text (`web/copy-emoji`).
-- **Spacing:** values outside the spacing tokens (`web/registry-only`), Tailwind arbitrary values such as `mt-[13px]` (`web/tailwind-arbitrary-value`).
-- **Copy:** emoji (`web/copy-emoji`), exclamation marks, `!!` included (`web/copy-exclamation`), hype words (`impeccable:marketing-buzzword`).
-- **Components:** cards inside cards (`impeccable:nested-cards`), radii and shadows outside the tokens (`web/registry-only`).
-- **Landing pages:** a hype-word headline (`impeccable:marketing-buzzword`), a gradient on the headline (`impeccable:gradient-text`), grid lines drawn behind the hero (`impeccable:codex-grid-background`).
-- **Motion:** a transition of `all`, whether written, implied by a shorthand that names no property, or the `transition-all` class (`web/transition-all`); animated width, height, insets, margins or padding (`web/animated-layout-property`); a scale-up on hover (`web/hover-scale`); bouncy easing (`impeccable:bounce-easing`); durations and easings outside the tokens (`web/registry-only`); a looping animation on something that isn't live (`web/looping-animation`, rendered, W2).
+- **Surfaces and colour:** colours outside the tokens (`web/registry-only`; on Tailwind projects also `web/tailwind-off-scale` and `web/tailwind-utility-value`), purple and violet AI palettes (`impeccable:ai-color-palette`, HTML pages and Tailwind gradient classes only), gradient text (`impeccable:gradient-text`, stylesheets, HTML pages and Tailwind classes only), coloured glows (`impeccable:dark-glow`, HTML pages only).
+- **Type:** font sizes, weights, line heights and letter spacing outside the tokens (`web/registry-only`; on Tailwind projects also `web/tailwind-off-scale` and `web/tailwind-utility-value`), an overused default typeface (`impeccable:overused-font`, stylesheets and HTML pages only).
+- **Icons:** emoji used as icons or decoration in UI text (`web/copy-emoji`, in JSON catalogs only: review hard-coded strings and other catalog formats (`.po`) by hand until W2's pseudo-locale pass).
+- **Spacing:** values outside the spacing tokens (`web/registry-only`; on Tailwind projects also `web/tailwind-off-scale` and `web/tailwind-utility-value`), Tailwind arbitrary values such as `mt-[13px]` (`web/tailwind-arbitrary-value`).
+- **Copy:** emoji (`web/copy-emoji`) and exclamation marks, `!!` included (`web/copy-exclamation`), both in JSON catalogs only: review hard-coded strings and other catalog formats (`.po`) by hand until W2's pseudo-locale pass. Hype words (`impeccable:marketing-buzzword`, HTML pages only).
+- **Components:** cards inside cards (`impeccable:nested-cards`, HTML pages only), radii and shadows outside the tokens (`web/registry-only`; on Tailwind projects also `web/tailwind-off-scale` and `web/tailwind-utility-value`).
+- **Landing pages:** a hype-word headline (`impeccable:marketing-buzzword`, HTML pages only), a gradient on the headline (`impeccable:gradient-text`, stylesheets, HTML pages and Tailwind classes only), grid lines drawn behind the hero (`impeccable:codex-grid-background`, stylesheets and HTML pages only).
+- **Motion:** a transition of `all`, whether written, implied by a shorthand that names no property, or the `transition-all` class (`web/transition-all`); animated width, height, insets, margins or padding (`web/animated-layout-property`); a scale-up on hover (`web/hover-scale`). These three read CSS, SCSS and Less, inline styles and Tailwind classes: review motion that a JavaScript animation library drives (framer-motion's `whileHover` and `animate`, GSAP) by hand. Also bouncy easing (`impeccable:bounce-easing`, stylesheets, HTML pages and inline styles); durations and easings outside the tokens (`web/registry-only`); a looping animation on something that isn't live (`web/looping-animation`, rendered, W2).
 
 ## Review
 
@@ -70,7 +70,7 @@ The kit checks each value. Review how the values work together.
 
 ### Copy
 
-Every UI string lives in a translation catalog. Fix copy in the source locale's catalog, and flag the other locales for translation.
+Fix copy where it lives: in the source locale's catalog, flagging the other locales for translation, or in the component for a hard-coded string, which belongs in the catalog.
 
 - A greeting headline (`Hi Sam, good to see you`): a title that names the page or the period (`Orders`).
 - A change with no reference (`+8%`): say what it compares to (`+8% vs last week`).

@@ -1,6 +1,7 @@
-// The copy rules on the web catalogs (unslop; docs/plans/2026-11-01-unslop.md Task 2). Every UI string lives in a
-// translation catalog (the i18n checks fail hard-coded ones), so every string of every real-locale catalog in
-// `platforms.web.options.i18n.catalogs` goes through copyTells. Units, one per catalog that exists and is in scope:
+// The copy rules on the web catalogs (unslop; docs/plans/2026-11-01-unslop.md Task 2). UI strings belong in translation
+// catalogs (W2's pseudo-locale pass fails a hard-coded one); these rules read the JSON catalogs only: every string of
+// every real-locale catalog in `platforms.web.options.i18n.catalogs` goes through copyTells. Units, one per catalog that
+// exists and is in scope:
 // - web:source:copy:<catalog>: `fail` with one web/copy-emoji or web/copy-exclamation finding per string and kind,
 //   `pass`, or `error` when the catalog can't be read or isn't valid JSON.
 // The pseudo-locale catalog is never read: build generates it from the source catalog, and the pseudo-locale unit
