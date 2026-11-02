@@ -577,6 +577,10 @@ describe('round 7: one block, as written', () => {
   it('row 15: hoverIn counts the open :not()s in one pass, and variantKind reads a not- chain without recursing', () => {
     expect(best(() => hoverContext([`${':not('.repeat(20_000)}${':hover'.repeat(20_000)}${')'.repeat(20_000)}`]))).toBeLessThan(200);
     expect(best(() => hoverContext(['.a:hover', `${':not('.repeat(30_000)}${'&'.repeat(30_000)}${')'.repeat(30_000)}`]))).toBeLessThan(200);
+    // a :not() closed before the hover no longer counts
+    expect(hoverContext(['.a:not(.b):hover'])).toBe(true);
+    expect(hoverContext([':not(:not(.b)):hover'])).toBe(true);
+    expect(variantKind('[&:not(.x):hover]')).toBe('hover');
     expect(variantKind(`${'not-'.repeat(40_000)}md`)).toBe('condition');
     expect(variantKind(`${'not-'.repeat(40_000)}hover`)).toBe('other');
     expect(variantKind(`${'not-'.repeat(40_000)}[&.a]`)).toBe('other');
