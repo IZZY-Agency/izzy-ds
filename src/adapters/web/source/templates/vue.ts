@@ -1,7 +1,7 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleDeclarations, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, inStyleApplication, newScan, parseExpression, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleDeclarations, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, inStyleApplication, markDynamic, newScan, parseExpression, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
@@ -48,10 +48,25 @@ const ELEMENT = 1;
 const ATTRIBUTE = 6;
 const DIRECTIVE = 7;
 
-// Parses a directive expression and hands it over with the offset base of its first character.
-function expression(source: string, start: number, use: (n: Node, base: number) => void): void {
+// Parses a directive expression and hands it over with the offset base of its first character; `unread`, when it can't.
+function expression(source: string, start: number, use: (n: Node, base: number) => void, unread: () => void = () => {}): void {
   const n = parseExpression(source);
   if (n !== null) use(n, start - 1);
+  else unread();
+}
+
+// @vue/compiler-core ElementTypes: a plain element, as opposed to a component, a slot or a template
+const PLAIN_ELEMENT = 0;
+
+/**
+ * Whether an element's class and style attributes are its own (PR #16 round 4): a plain element, never a component
+ * (which decides where they go and what joins them); and no `v-bind="…"` object or dynamic `:[name]` binding, which may
+ * carry either. A root element's fallthrough class and style come from each parent that uses the component: the rendered
+ * stage judges them.
+ */
+function ownAttributes(node: VueNode): boolean {
+  if (node.tagType !== PLAIN_ELEMENT) return false;
+  return !(node.props ?? []).some((p: VueNode) => p.type === DIRECTIVE && p.name === 'bind' && (p.arg === undefined || p.arg === null || p.arg.isStatic !== true));
 }
 
 // A Vue template node: `type` is a @vue/compiler-core NodeTypes number.
@@ -60,12 +75,12 @@ type VueNode = Omit<Node, 'type'> & { type: number };
 function walk(node: VueNode, scan: Scan, st: State): void {
   let next = st;
   if (node.type === ELEMENT) {
-    if (node.tag !== 'template') next = { ...st, tags: [...st.tags, node.tag] };
-    // an element's class and :class are one group: the classes it applies together
-    scan.group = node.loc.start.offset;
-    // an element's static style and its :style bindings are one style application: the static one first, the bound
-    // ones overriding it (PR #16 round 3, row 15); stylelint judges the static one's values
-    inStyleApplication(scan, () => {
+    if (node.tag !== 'template') next = { ...st, tags: [...st.tags, node.tag], element: ownAttributes(node) };
+    const element = node.tag !== 'template' && next.element === true;
+    // an element's class and :class are one group: the classes it applies together; its static style and its :style
+    // bindings are one style application, the static one first (PR #16 rounds 3 and 4); stylelint judges the static
+    // one's values
+    inClassGroup(scan, node.loc.start.offset, () => inStyleApplication(scan, () => {
       for (const prop of node.props ?? []) {
         if (prop.type === ATTRIBUTE && prop.name === 'style' && prop.value) {
           const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
@@ -78,12 +93,11 @@ function walk(node: VueNode, scan: Scan, st: State): void {
           addClassString(scan, prop.value.content, prop.value.loc.start.offset + quoted, next);
         } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.exp?.type === 4 && prop.arg?.isStatic) {
           const arg = prop.arg.content;
-          if (arg === 'class') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next));
-          else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next));
+          if (arg === 'class') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next), () => markDynamic(scan));
+          else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next), () => { if (scan.app !== undefined) scan.app.unknown = true; });
         }
       }
-    });
-    delete scan.group;
+    }, element), element);
   }
   for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
 }

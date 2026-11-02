@@ -67,7 +67,8 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
 
 export function htmlSitesOf(file: string, text: string, html: ParsedHtml, sink: ClassSink = {}): StyleSite[] {
   const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, sink);
-  for (const c of html.classes) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }));
+  // an HTML element's class attribute is all its classes: one element's static class list (PR #16 round 4)
+  for (const c of html.classes) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }), true);
   return sitesOf(scan);
 }
 

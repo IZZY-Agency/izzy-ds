@@ -332,7 +332,7 @@ describe('re-review 3: a refusal in the compile child keeps its tool', () => {
 });
 
 // PR #14 Codex review, round 3 (pr14-codex-fixes-3.md), rows 3, 4 and 6.
-describe('PR #16 round 3, rows 3 and 4: a package variant is hover as Tailwind compiles it', () => {
+describe('PR #16 round 4: a package variant gives no source motion finding', () => {
   // test input: a CSS package that defines hocus with a hover branch and a focus branch
   const hocusKit = (r: string) => {
     write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
@@ -343,43 +343,16 @@ describe('PR #16 round 3, rows 3 and 4: a package variant is hover as Tailwind c
   const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
   const motionOf = (units: CheckUnitResult[]) => findingsOf(units).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.snippet]);
 
-  it('row 3: two identical declarations under it fail at their own lines', async () => {
+  // the variant is defined in a second place (a package): the rendered stage hovers the element (web/hover-scale)
+  it('neither a declaration under it, an @apply under it, a utility that uses it nor a class with it', async () => {
     const root = copyOf((r) => {
       hocusKit(r);
-      withEntry(r, '.c {\n  @variant hocus {\n    .a {\n      scale: 1.05;\n    }\n    .b {\n      scale: 1.05;\n    }\n  }\n}\n');
-    }, 'links');
-    const lines = read(root, 'src/app/globals.css').split('\n').flatMap((l, i) => (l === '      scale: 1.05;' ? [i + 1] : []));
-    expect(motionOf(await source(root))).toEqual(lines.map((line) => ['src/app/globals.css', line, 'scale: 1.05']));
-  }, 30_000);
-
-  it("row 4: an @apply under it fails at the @apply, and a utility's own use of it at the utility, whatever the scope", async () => {
-    const root = copyOf((r) => {
-      hocusKit(r);
-      withEntry(r, '.c {\n  @variant hocus {\n    @apply scale-105;\n  }\n}\n@utility lift {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n');
-      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="lift" />;\n');
-    }, 'links');
-    expect(motionOf(await source(root)).sort((a, b) => (a[1] as number) - (b[1] as number))).toEqual([
-      ['src/app/globals.css', lineOf(root, 'src/app/globals.css', '@apply scale-105;'), 'scale-105'],
-      ['src/app/globals.css', lineOf(root, 'src/app/globals.css', '    scale: 1.05;'), 'scale: 1.05'],
-    ]);
-    const scoped = await runSource(await ctxOf(root, { all: false, files: ['src/components/Btn.tsx'], components: [] }));
-    expect(motionOf(scoped)).toEqual([]);
-  }, 30_000);
-});
-
-describe("PR #16 round 2, row 2, with round 3's variant map: a package variant's hover branch, first or not", () => {
-  // Tailwind's source map maps only the last clone of a declaration a custom variant repeats in each branch; the
-  // variant map reads the variant as Tailwind compiles it, so the declaration is judged where it is written
-  it('fails a declaration under a package variant whose hover branch comes first, at the declaration', async () => {
-    const root = copyOf((r) => {
-      write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
-      write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
-      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n.card {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n`);
+      withEntry(r, '.c {\n  @variant hocus {\n    .a {\n      scale: 1.05;\n    }\n    @apply scale-105;\n  }\n}\n@utility lift {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n');
+      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="lift hocus:scale-105" />;\n');
     }, 'links');
     const units = await source(root);
     expect(errorOf(units)).toBeUndefined();
-    const line = lineOf(root, 'src/app/globals.css', 'scale: 1.05');
-    expect(findingsOf(units).filter((f) => f.rule === 'web/hover-scale').map((f) => [f.file, f.line, f.snippet])).toEqual([['src/app/globals.css', line, 'scale: 1.05']]);
+    expect(motionOf(units)).toEqual([]);
   }, 30_000);
 });
 
@@ -471,8 +444,7 @@ describe('round 4, row 3: a repo file is judged in any context', () => {
       write(r, 'src/components/Badge.tsx', '// test input\nexport const B = () => <p className="badge" />;\n');
     });
     const units = await source(root);
-    // and, PR #16 row 2, the motion rules: @keyframes moving padding (a layout property)
-    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 4], ['web/registry-only', 9], ['web/animated-layout-property', 9]]);
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 4], ['web/registry-only', 9]]);
     // Tailwind's own preflight (layer base, from the package) raises nothing
     expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
   }, 60_000);
@@ -484,7 +456,7 @@ describe('round 4, row 3: a repo file is judged in any context', () => {
       write(r, 'src/components/Wiggle.tsx', '// test input\nexport const W = () => <p className="animate-wiggle" />;\n');
     });
     const units = await source(root);
-    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 6], ['web/animated-layout-property', 6]]); // PR #16 row 2
+    expect(linesOf(units, 'web:source:tailwind:src/app/raw.txt')).toEqual([['web/registry-only', 6]]);
     // Tailwind's own keyframes (animate-spin, from the package) raise nothing
     expect(units.filter((u) => u.unit.includes('node_modules'))).toEqual([]);
   }, 60_000);

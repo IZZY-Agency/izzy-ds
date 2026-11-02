@@ -2,7 +2,9 @@
 // `all` (named, or implied by a shorthand that names no property), an animated layout property (transitioned, or moved
 // by a @keyframes block), and a scale-up on hover. One pure function, run on declarations wherever the registry rule
 // runs: the stylelint rules (source and compiled CSS), the template scanner's inline style sites, and the Tailwind
-// check's compiled classes (Task 4).
+// check's compiled classes (Task 4). The source stage reports a motion finding only when one place proves it (PR #16
+// round 4): one CSS block, one element's static class list or one element's static inline style; anything that needs a
+// second place (another block, a utility or variant definition, a run-time condition) is the rendered stage's.
 import valueParser from 'postcss-value-parser';
 import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
 
@@ -18,7 +20,6 @@ export interface MotionContext {
 }
 
 const SIDES = ['top', 'right', 'bottom', 'left', 'block', 'inline', 'block-start', 'block-end', 'inline-start', 'inline-end'];
-const NO_VARIANTS: ReadonlySet<string> = new Set();
 
 /** The properties whose animation re-runs layout on every frame: sizes, insets, margins and paddings. */
 export const LAYOUT_PROPERTIES: ReadonlySet<string> = new Set([
@@ -302,13 +303,12 @@ export interface MotionDeclNode {
 /**
  * The motion rules a stylesheet's declarations break, as the stylelint rules judge them: each block (the declarations
  * of one rule or at-rule) through checkMotionBlock, in the context of its enclosing rules and at-rules (enclosingOf), each
- * violation with the declaration it sits on and the one its message quotes. The Tailwind check judges a stylesheet it
- * loads, and Tailwind's own output, the same way.
+ * violation with the declaration it sits on and the one its message quotes. A block that also holds an `@apply` beside
+ * hand-written transition, scale or transform declarations is skipped (applyMixed). `variants: false` for a
+ * preprocessor's compiled CSS, where a `@variant` name may be one a variable made (`@variant #{$state}`): only the
+ * source's own `@variant hover` counts, judged there.
  */
-export function stylesheetMotion<D extends MotionDeclNode>(
-  decls: Iterable<D>,
-  hoverVariants: ReadonlySet<string> = NO_VARIANTS,
-): { decl: D; quoted: D; violation: MotionViolation }[] {
+export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>, variants = true): { decl: D; quoted: D; violation: MotionViolation }[] {
   const blocks = new Map<unknown, D[]>();
   for (const decl of decls) {
     const block = blocks.get(decl.parent);
@@ -316,14 +316,35 @@ export function stylesheetMotion<D extends MotionDeclNode>(
     else block.push(decl);
   }
   const out: { decl: D; quoted: D; violation: MotionViolation }[] = [];
-  for (const block of blocks.values()) {
+  for (const [parent, block] of blocks) {
+    if (applyMixed(parent as BlockNode)) continue;
     const { chain, keyframes } = enclosingOf(block[0] as { parent?: EnclosingNode });
     const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
-    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain, hoverVariants), keyframes })) {
+    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain, variants), keyframes })) {
       out.push({ decl: block[at]!, quoted: block[quoted]!, violation: { rule, message } });
     }
   }
   return out;
+}
+
+/** A postcss container as applyMixed reads it: its own children. */
+export interface BlockNode {
+  nodes?: readonly { type: string; prop?: string; name?: string }[];
+}
+// The properties an @apply beside them may set too, so that the block's motion depends on what the class gives (PR #16
+// round 4): transitions, and scale and transform.
+const isMotionKind = (property: string) => {
+  const name = propertyName(property);
+  return name.startsWith('transition') || SCALE_PROPERTIES.has(name) || name === 'transform';
+};
+/**
+ * Whether a block holds an `@apply` and hand-written transition, scale or transform declarations (PR #16 round 4): what
+ * it applies may complete or override them, which only the rendered stage sees, so the motion rules skip the block, its
+ * declarations and its `@apply` classes alike.
+ */
+export function applyMixed(block: BlockNode | undefined): boolean {
+  const nodes = block?.nodes ?? [];
+  return nodes.some((n) => n.type === 'atrule' && cssIdentName(n.name ?? '').toLowerCase() === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
 }
 
 /**
@@ -439,26 +460,27 @@ export function variantName(entry: string): string | null {
   const head = /^@variant(?![\w-])\s*/i.exec(entry.trimStart());
   return head === null ? null : cssIdentName(entry.trimStart().slice(head[0].length).trim());
 }
-// Tailwind's `@variant <name>`: hover exactly when Tailwind's own compile of it says so (PR #16 round 3). `hoverVariants`
-// is the run's variant map, the names whose probe emits a rule with :hover outside :not() (variantMap); no name is
-// read for what it looks like (`can-hover` may be a media query, `group-hover/not` names a group).
-function variantHover(atRule: string, hoverVariants: ReadonlySet<string>): boolean | null {
-  const name = variantName(atRule);
-  return name === null ? null : hoverVariants.has(name);
-}
+// Tailwind's built-in hover variants (PR #16 round 4): `hover`, `group-hover` and `peer-hover`, each with an optional
+// `/name` modifier (a group's name, never a negation: `group-hover/not` is hover). Only the name is read, so a project
+// that redefines a built-in variant (`@custom-variant hover (&:focus)`) is out of scope; every other variant, a custom
+// one (`pointer`), a package's (`hocus`) or a compound one (`group-pointer`), is defined in a second place, and gives no
+// hover context: the rendered stage hovers the element.
+const HOVER_VARIANT = /^(?:group-|peer-)?hover(?:\/[\w-]+)?$/;
+/** Whether a variant name, as written, is one of Tailwind's built-in hover variants. */
+export const isHoverVariant = (name: string): boolean => HOVER_VARIANT.test(name);
 
 /**
  * Whether a declaration under this chain of enclosing rules and at-rules (outermost first) applies on hover: a selector
  * in it, or the scoping root of an `@scope` prelude, holds a `:hover` that isn't negated, or Tailwind's `@variant` names
- * one of `hoverVariants`, the variants Tailwind compiles to :hover. Without them (no Tailwind) only a literal :hover
- * counts. Other at-rules (`@media (hover: hover)`) are conditions, never a hover state.
+ * a built-in hover variant (isHoverVariant), unless `variants` is false. Other at-rules (`@media (hover: hover)`) are
+ * conditions, never a hover state.
  */
-export function hoverContext(selectors: readonly string[], hoverVariants: ReadonlySet<string> = NO_VARIANTS): boolean {
+export function hoverContext(selectors: readonly string[], variants = true): boolean {
   return selectors.some((entry) => {
     const s = entry.trimStart();
     if (!s.startsWith('@')) return hasHover(s);
-    const variant = variantHover(s, hoverVariants);
-    if (variant !== null) return variant;
+    const variant = variantName(s);
+    if (variant !== null) return variants && isHoverVariant(variant);
     const start = scopeStart(s);
     return start !== null && hasHover(start);
   });

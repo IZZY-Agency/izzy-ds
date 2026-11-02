@@ -1,6 +1,6 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
-import { checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import { applyMixed, checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
 const HOVER: MotionContext = { hover: true, keyframes: false };
@@ -260,18 +260,35 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
   });
 });
 
-// PR #16 round 3: `@variant <name>` is hover exactly when the run's variant map says Tailwind compiles it to :hover; no
-// name is read for what it looks like, and without a map (no Tailwind) only a literal :hover counts.
+// PR #16 round 4: `@variant <name>` is hover for Tailwind's built-in hover variants, by name: a custom, package or
+// compound variant is defined in a second place, which only the rendered stage sees.
 describe('hoverContext: @variant', () => {
-  it('reads a variant as hover only when the variant map names it', () => {
-    const map = new Set(['hover', 'group-hover/not', 'pointer']);
-    for (const v of ['hover', 'group-hover/not', 'pointer']) expect(hoverContext(['.card', `@variant ${v}`], map), v).toBe(true);
-    for (const v of ['focus', 'can-hover', 'card-hover', 'group-hover', 'not-hover']) expect(hoverContext(['.card', `@variant ${v}`], map), v).toBe(false);
+  it('reads hover, group-hover and peer-hover as hover, with a /name modifier, never as negation', () => {
+    for (const v of ['hover', 'group-hover', 'peer-hover', 'group-hover/not', 'peer-hover/menu-1']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(true);
   });
 
-  it('reads no variant as hover without a map', () => {
-    for (const v of ['hover', 'group-hover', 'peer-hover/x']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+  it('reads every other variant as no hover', () => {
+    for (const v of ['focus', 'pointer', 'hocus', 'group-pointer', 'has-hover', 'not-hover', 'group-not-hover', 'can-hover', 'card-hover', 'any-hover', 'Hover']) {
+      expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+    }
     expect(hoverContext(['.card:hover'])).toBe(true);
+  });
+});
+
+describe('applyMixed', () => {
+  const block = (...nodes: { type: string; prop?: string; name?: string }[]) => ({ nodes });
+  it('is a block with an @apply and a hand-written transition, scale or transform declaration', () => {
+    for (const prop of ['transition', 'transition-duration', '-webkit-transition', 'scale', '--tw-scale-x', 'transform', 'Transform']) {
+      expect(applyMixed(block({ type: 'atrule', name: 'apply' }, { type: 'decl', prop })), prop).toBe(true);
+    }
+    expect(applyMixed(block({ type: 'decl', prop: 'transition' }, { type: 'atrule', name: '\\61pply' }))).toBe(true);
+  });
+
+  it('is not one without an @apply, or with other declarations only', () => {
+    expect(applyMixed(block({ type: 'decl', prop: 'transition' }))).toBe(false);
+    expect(applyMixed(block({ type: 'atrule', name: 'apply' }, { type: 'decl', prop: 'color' }, { type: 'decl', prop: 'translate' }))).toBe(false);
+    expect(applyMixed(block({ type: 'atrule', name: 'media' }, { type: 'decl', prop: 'transition' }))).toBe(false);
+    expect(applyMixed(undefined)).toBe(false);
   });
 });
 

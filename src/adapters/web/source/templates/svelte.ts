@@ -65,23 +65,62 @@ function styleDirective(node: Node, scan: Scan, st: State): void {
   }
 }
 
-// A static `style="…"` attribute (only text): it reaches the element before its style directives, which override it
-// (PR #16 round 3, row 15), so it joins the element's block for the motion rules; stylelint judges its values.
+// A Svelte element's `style="…"` attribute: it reaches the element before its style directives, which override it, so
+// it joins the element's style application as its static style (PR #16 rounds 3 and 4); stylelint judges its values.
+// In a mixed one (`transition: width 200ms; color: {c}`), each expression in a value stands for a run-time part; one
+// anywhere else may be any declaration, so the element's motion is the rendered stage's.
 function staticStyle(node: Node, scan: Scan, st: State): void {
   const parts = partsOf(node.value);
-  if (parts === null || parts.length === 0 || !parts.every((x) => x.type === 'Text')) return;
-  addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true });
+  if (parts === null || parts.length === 0) return;
+  if (parts.every((x) => x.type === 'Text')) {
+    addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true });
+    return;
+  }
+  // each expression as a run of one character the file never holds, as long as its source: offsets stay the file's
+  let hole = 0xe000;
+  while (scan.text.includes(String.fromCharCode(hole))) hole++;
+  const mark = String.fromCharCode(hole);
+  const start = parts[0]!.start;
+  const css = parts.map((x) => (x.type === 'Text' ? scan.text.slice(x.start, x.end) : mark.repeat(x.end - x.start))).join('');
+  let depth = 0;
+  let from = 0;
+  const declare = (to: number) => {
+    const piece = css.slice(from, to);
+    const colon = piece.indexOf(':');
+    if (colon < 0 || piece.slice(0, colon).includes(mark)) {
+      if (piece.includes(mark) && scan.app !== undefined) scan.app.unknown = true;
+      return;
+    }
+    const property = piece.slice(0, colon).trim().toLowerCase();
+    const raw = piece.slice(colon + 1).trim();
+    const value = raw.replace(/\s*!\s*important$/i, '').replace(new RegExp(`${mark}+`, 'g'), mark);
+    if (!isStyleProperty(property)) return;
+    const offset = start + from + (piece.length - piece.trimStart().length);
+    const resolved = value.includes(mark) ? { text: value, dynamic: false, hole: mark } : { text: value, dynamic: false };
+    addResolved(scan, property, [resolved], st, piece.trim(), offset, 0, { motionOnly: true, important: value !== raw.replace(new RegExp(`${mark}+`, 'g'), mark) });
+  };
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === '(') depth++;
+    else if (css[i] === ')') depth--;
+    else if (css[i] === ';' && depth === 0) { declare(i); from = i + 1; }
+  }
+  declare(css.length);
 }
+
+// A plain element or `<svelte:element>`, with no spread attribute (which may replace its class and style): its class
+// and style attributes are its own (PR #16 round 4). A component decides where they go and what joins them.
+const OWN_ELEMENTS = new Set(['RegularElement', 'SvelteElement']);
+const ownAttributes = (node: Node) => OWN_ELEMENTS.has(node.type) && !(node.attributes ?? []).some((a: Node) => a.type === 'SpreadAttribute');
 
 function walk(node: unknown, scan: Scan, st: State): void {
   if (Array.isArray(node)) { for (const n of node) walk(n, scan, st); return; }
   if (!isNode(node)) return;
   let next = st;
   if (ELEMENTS.has(node.type)) {
-    next = { ...st, tags: [...st.tags, String(node.name)] };
+    next = { ...st, tags: [...st.tags, String(node.name)], element: ownAttributes(node) };
     const inner = next;
-    // an element's class attribute and class: directives are one group: the classes it applies together
-    // and its style directives are one style application: they reach the element together (PR #16 round 2)
+    // an element's class attribute and class: directives are one group: the classes it applies together; its style
+    // attribute and style directives are one style application: they reach the element together (PR #16 round 2)
     inClassGroup(scan, node.start, () => inStyleApplication(scan, () => {
       for (const attr of node.attributes ?? []) if (attr.type === 'Attribute' && attr.name === 'style') staticStyle(attr, scan, inner);
       for (const attr of node.attributes ?? []) {
@@ -90,7 +129,7 @@ function walk(node: unknown, scan: Scan, st: State): void {
         else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
         else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
       }
-    }));
+    }, inner.element === true), inner.element === true);
   }
   for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
 }

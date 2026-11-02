@@ -591,16 +591,18 @@ describe('template-finding markers come from the framework parser only (PR #13 r
   }, 60_000);
 });
 
-describe("PR #16 round 3, row 15: an element's static style and its bound styles are one block", () => {
+describe("PR #16 rounds 3 and 4: a static style beside bound styles that touch motion is the rendered stage's", () => {
   const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
-  // Test inputs: a static transition reset by a bound duration, and the same without the reset
+  // Test inputs: a static transition beside a bound duration (Vue's and Svelte's merge decides it: the rendered stage's
+  // web/animated-layout-property), the same with !important (Codex r4 #11), and beside a bound style without motion
   const FILES: Record<string, string> = {
     'src/x/A.vue': '<template>\n  <p style="transition: width 200ms" :style="{ transitionDuration: \'0s\' }">test input</p>\n</template>\n',
     'src/x/B.svelte': '<p style="transition: width 200ms" style:transition-duration="0s">test input</p>\n',
     'src/x/C.vue': '<template>\n  <p style="transition: width 200ms" :style="{ color: \'red\' }">test input</p>\n</template>\n',
     'src/x/D.svelte': '<p style="transition: width 200ms" style:color="red">test input</p>\n',
+    'src/x/E.vue': '<template>\n  <p style="transition: width 200ms !important" :style="{ transitionDuration: \'0s\' }">test input</p>\n</template>\n',
   };
-  it('reports the static transition only when no bound style resets it, once', async () => {
+  it('reports the static transition only when no bound style touches motion, once', async () => {
     const root = copyOf((r) => {
       for (const [file, text] of Object.entries(FILES)) write(r, file, text);
     });

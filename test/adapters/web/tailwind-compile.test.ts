@@ -547,17 +547,6 @@ describe('motion rules on compiled Tailwind classes', () => {
     expect(found.map((f) => [f.rule, f.snippet])).toEqual([[OFF_SCALE, 'transition-size']]);
   }, 60_000);
 
-  it('judges a declaration an @utility writes in the context the class adds: hover:lift fails at the class', async () => {
-    const root = copyOf((r) => {
-      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n@utility lift {\n  scale: 1.05;\n}\n`);
-      write(r, 'src/components/Lift.tsx', '// test input\nexport const L = () => <p className="hover:lift" />;\n');
-    });
-    const found = findingsOf(await tailwind(root)).filter((f) => MOTION.has(f.rule));
-    expect(found.map((f) => [f.file, f.line, f.rule, f.message])).toEqual([
-      ['src/components/Lift.tsx', 2, 'web/hover-scale', `Tailwind class "hover:lift" (column 38) compiles to "scale: 1.05": ${HOVER('scale: 1.05')}`],
-    ]);
-  }, 60_000);
-
   it('leaves a motion finding the source pass reports where an @utility writes it to that line, not to each class', async () => {
     const root = copyOf((r) => {
       write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n@utility grow {\n  &:hover {\n    scale: 1.05;\n  }\n}\n`);
@@ -573,192 +562,160 @@ describe('motion rules on compiled Tailwind classes', () => {
     (await runSource(await ctxOf(root, scope))).flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.rule, f.snippet]);
   const entryLine = (root: string, text: string) => read(root, 'src/app/globals.css').split('\n').indexOf(text) + 1;
   const appendEntry = (r: string, text: string) => write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css')}\n/* test input */\n${text}`);
-
-  it('row 2: judges an imported stylesheet the run does not scan with the motion rules, at its own lines', async () => {
-    const root = copyOf((r) => {
-      write(r, 'src/app/raw.txt', '/* test input */\n.card {\n  transition-property: all;\n}\n.card:hover {\n  scale: 1.05;\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
-      write(r, 'src/components/Card.tsx', '// test input\nexport const C = () => <p className="card" />;\n');
-    });
-    expect(await motionIn(root)).toEqual([
-      ['src/app/raw.txt', 3, 'web/transition-all', 'transition-property: all'],
-      ['src/app/raw.txt', 6, 'web/hover-scale', 'scale: 1.05'],
-    ]);
-  }, 60_000);
-
-  it('row 3: a scale-up inside @variant hover, or a custom variant that compiles to :hover, fails exactly once', async () => {
-    const applied = copyOf((r) => write(r, 'src/styles/card.module.css', '/* test input */\n.card {\n  @variant hover {\n    @apply scale-105;\n  }\n}\n'));
-    expect(await motionIn(applied)).toEqual([['src/styles/card.module.css', 4, 'web/hover-scale', 'scale-105']]);
-    const direct = copyOf((r) => appendEntry(r, '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n'));
-    expect(await motionIn(direct)).toEqual([['src/app/globals.css', entryLine(direct, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
-    const custom = copyOf((r) => appendEntry(r, '@custom-variant pointer (&:hover);\n.card {\n  @variant pointer {\n    scale: 1.05;\n  }\n}\n'));
-    expect(await motionIn(custom)).toEqual([['src/app/globals.css', entryLine(custom, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
-  }, 60_000);
-
-  it('row 4: a finding the source pass reports on the same line never hides a class finding', async () => {
-    const root = copyOf((r) => {
-      appendEntry(r, '.old:hover { scale: 1.02 } @utility lift { scale: 1.05 }\n');
-      write(r, 'src/components/Lift.tsx', '// test input\nexport const L = () => <p className="hover:lift" />;\n');
-    });
-    const line = entryLine(root, '.old:hover { scale: 1.02 } @utility lift { scale: 1.05 }');
-    expect(await motionIn(root)).toEqual([
-      ['src/app/globals.css', line, 'web/hover-scale', 'scale: 1.02'],
-      ['src/components/Lift.tsx', 2, 'web/hover-scale', 'hover:lift'],
-    ]);
-  }, 60_000);
-
-  it("row 6: a finding's place never depends on the scope", async () => {
-    const root = copyOf((r) => {
-      appendEntry(r, '@utility grow {\n  &:hover {\n    scale: 1.05;\n  }\n}\n@utility fade {\n  transition: all 200ms;\n}\n@utility lift {\n  scale: 1.05;\n}\n');
-      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="grow fade hover:lift" />;\n');
-    });
-    const lift: unknown[] = ['src/components/Btn.tsx', 2, 'web/hover-scale', 'hover:lift'];
-    expect(await motionIn(root)).toEqual([
-      ['src/app/globals.css', entryLine(root, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05'],
-      ['src/app/globals.css', entryLine(root, '  transition: all 200ms;'), 'web/transition-all', 'transition: all 200ms'],
-      lift,
-    ]);
-    // the definitions are out of an edit scope that holds only Btn.tsx: reported nowhere, never at the class
-    expect(await motionIn(root, { all: false, files: ['src/components/Btn.tsx'], components: [] })).toEqual([lift]);
-  }, 60_000);
-
-  // PR #16 round 2: custom variants that compile to :hover, @apply expansions and compiled clones
-  const lineIn = (root: string, file: string, text: string) => read(root, file).split('\n').indexOf(text) + 1;
-  const POINTER = '@custom-variant pointer (&:hover);\n';
-
-  it('rows 1 and 9: an @apply under a custom variant that compiles to :hover fails at the @apply, in the entry and in a module', async () => {
-    const root = copyOf((r) => {
-      appendEntry(r, `${POINTER}.b {\n  @variant pointer {\n    @apply scale-105;\n  }\n}\n`);
-      write(r, 'src/styles/p.module.css', '/* test input */\n@reference "../app/globals.css";\n.c {\n  @variant pointer {\n    @apply scale-105;\n  }\n}\n');
-    });
-    expect(await motionIn(root)).toEqual([
-      ['src/app/globals.css', entryLine(root, '    @apply scale-105;'), 'web/hover-scale', 'scale-105'],
-      ['src/styles/p.module.css', 5, 'web/hover-scale', 'scale-105'],
-    ]);
-  }, 60_000);
-
-  it('row 1: an @apply in a stylesheet the run does not scan is judged in its compiled context, at the @apply', async () => {
-    const root = copyOf((r) => {
-      write(r, 'src/app/raw.txt', '/* test input */\n.card {\n  @variant hover {\n    @apply scale-105;\n  }\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
-    });
-    expect(await motionIn(root)).toEqual([['src/app/raw.txt', 4, 'web/hover-scale', 'scale-105']]);
-  }, 60_000);
-
-  it("row 2: a custom variant's branch order never decides whether its hover branch fails", async () => {
-    for (const branches of ['  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n', '  &:focus {\n    @slot;\n  }\n  &:hover {\n    @slot;\n  }\n']) {
-      const root = copyOf((r) => appendEntry(r, `@custom-variant hocus {\n${branches}}\n.card {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n`));
-      expect(await motionIn(root), branches).toEqual([['src/app/globals.css', entryLine(root, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
-    }
-  }, 60_000);
-
-  // only the compiled pass sees an @apply in a stylesheet the run doesn't scan; each branch's expansion maps to it
-  it('rows 1 and 2: an @apply under a custom variant whose hover branch comes first fails at the @apply, unscanned', async () => {
-    const root = copyOf((r) => {
-      write(r, 'src/app/raw.txt', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n.card {\n  @variant hocus {\n    @apply scale-105;\n  }\n}\n');
-      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
-    });
-    expect(await motionIn(root)).toEqual([['src/app/raw.txt', 12, 'web/hover-scale', 'scale-105']]);
-  }, 60_000);
-
-  it("row 3: a utility's own custom hover variant fails at its definition, whatever the scope; a consumer's hover: at the consumer", async () => {
-    const root = copyOf((r) => {
-      appendEntry(r, `${POINTER}@utility lift {\n  @variant pointer {\n    scale: 1.05;\n  }\n}\n@utility grow {\n  scale: 1.02;\n}\n`);
-      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="lift hover:grow" />;\n');
-    });
-    const grow: unknown[] = ['src/components/Btn.tsx', 2, 'web/hover-scale', 'hover:grow'];
-    expect(await motionIn(root)).toEqual([['src/app/globals.css', entryLine(root, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05'], grow]);
-    expect(await motionIn(root, { all: false, files: ['src/components/Btn.tsx'], components: [] })).toEqual([grow]);
-  }, 60_000);
-
-  it('row 9: a scanned stylesheet the entry does not load reads a custom hover variant as hover: a CSS module and a Vue style block', async () => {
-    const block = '.c {\n  @variant pointer {\n    scale: 1.05;\n  }\n}\n';
-    const root = copyOf((r) => {
-      appendEntry(r, POINTER);
-      write(r, 'src/styles/k.module.css', `/* test input */\n@reference "../app/globals.css";\n${block}`);
-      write(r, 'src/components/K.vue', `<template>\n  <p class="c">test input</p>\n</template>\n<style scoped>\n@reference "../app/globals.css";\n${block}</style>\n`);
-    });
-    expect(await motionIn(root)).toEqual([
-      ['src/components/K.vue', 8, 'web/hover-scale', 'scale: 1.05'],
-      ['src/styles/k.module.css', 5, 'web/hover-scale', 'scale: 1.05'],
-    ]);
-  }, 60_000);
-
-  it('rows 2 and 9: a custom variant is hover when Tailwind compiles any branch to :hover, through the variants it uses', async () => {
-    // test inputs: ptr uses pointer, defined after it; fine is a media query; hocus's hover branch is its second
-    const defs = [
-      '@custom-variant ptr {\n  @variant pointer {\n    @slot;\n  }\n}',
-      '@custom-variant pointer (&:hover);',
-      '@custom-variant hocus {\n  &:focus {\n    @slot;\n  }\n  &:hover {\n    @slot;\n  }\n}',
-      '@custom-variant fine (@media (pointer: fine));',
-      '@custom-variant open (&[open]);',
-    ].join('\n');
-    const names = ['ptr', 'pointer', 'hocus', 'fine', 'open'];
-    const root = copyOf((r) => {
-      appendEntry(r, `${defs}\n`);
-      write(r, 'src/styles/h.module.css', `/* test input */\n@reference "../app/globals.css";\n${names.map((v, i) => `.h${i} {\n  @variant ${v} {\n    scale: 1.05;\n  }\n}\n`).join('')}`);
-    });
-    const found = (await motionIn(root)).map(([, line]) => names[Math.floor(((line as number) - 3) / 5)]);
-    expect(found.sort()).toEqual(['hocus', 'pointer', 'ptr']);
-  }, 60_000);
-
-  it('row 10: a hand-written longhand that completes an @apply gives one finding, at the @apply', async () => {
-    const root = copyOf((r) => appendEntry(r, '.side {\n  @apply transition-[width];\n  transition-duration: 300ms;\n}\n'));
-    expect(await motionIn(root)).toEqual([['src/app/globals.css', entryLine(root, '  @apply transition-[width];'), 'web/animated-layout-property', 'transition-[width]']]);
-  }, 60_000);
-
-  // PR #16 round 3: hover-ness comes from Tailwind's own compile of each variant the sources use. Test inputs throughout.
   const importRaw = (r: string, text: string) => {
     write(r, 'src/app/raw.txt', `/* test input */\n${text}`);
     write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "./raw.txt";'));
   };
   const scale = (selector: string, variant: string) => `${selector} {\n  @variant ${variant} {\n    scale: 1.05;\n  }\n}\n`;
 
-  it('row 2: an @apply in a stylesheet the run does not scan is judged where it is written, by its span', async () => {
-    const split = copyOf((r) => importRaw(r, '.c {\n  @variant hover {\n    @apply\n      scale-105;\n  }\n}\n'));
-    expect(await motionIn(split)).toEqual([['src/app/raw.txt', 5, 'web/hover-scale', 'scale-105']]);
-    const two = copyOf((r) => importRaw(r, '.safe {\n  @apply scale-100;\n}\n.bad:hover {\n  @apply scale-105;\n}\n'));
-    expect(await motionIn(two)).toEqual([['src/app/raw.txt', 6, 'web/hover-scale', 'scale-105']]);
+  it('row 3: a scale-up inside @variant hover fails exactly once, written or applied', async () => {
+    const applied = copyOf((r) => write(r, 'src/styles/card.module.css', '/* test input */\n.card {\n  @variant hover {\n    @apply scale-105;\n  }\n}\n'));
+    expect(await motionIn(applied)).toEqual([['src/styles/card.module.css', 4, 'web/hover-scale', 'scale-105']]);
+    const direct = copyOf((r) => appendEntry(r, '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n'));
+    expect(await motionIn(direct)).toEqual([['src/app/globals.css', entryLine(direct, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
   }, 60_000);
 
-  it('row 5: an overridden custom variant is what Tailwind last defines', async () => {
-    const focusLast = copyOf((r) => appendEntry(r, `@custom-variant pointer (&:hover);\n@custom-variant pointer (&:focus);\n${scale('.c', 'pointer')}`));
-    expect(await motionIn(focusLast)).toEqual([]);
-    const hoverLast = copyOf((r) => appendEntry(r, `@custom-variant pointer (&:focus);\n@custom-variant pointer (&:hover);\n${scale('.c', 'pointer')}`));
-    expect(await motionIn(hoverLast)).toEqual([['src/app/globals.css', entryLine(hoverLast, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05']]);
+  it("row 6: a finding's place never depends on the scope, and a repo utility's consumer never gets one", async () => {
+    const root = copyOf((r) => {
+      appendEntry(r, '@utility grow {\n  &:hover {\n    scale: 1.05;\n  }\n}\n@utility fade {\n  transition: all 200ms;\n}\n@utility lift {\n  scale: 1.05;\n}\n');
+      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="grow fade hover:lift" />;\n');
+    });
+    expect(await motionIn(root)).toEqual([
+      ['src/app/globals.css', entryLine(root, '    scale: 1.05;'), 'web/hover-scale', 'scale: 1.05'],
+      ['src/app/globals.css', entryLine(root, '  transition: all 200ms;'), 'web/transition-all', 'transition: all 200ms'],
+    ]);
+    // the definitions are out of an edit scope that holds only Btn.tsx: reported nowhere, never at the class
+    expect(await motionIn(root, { all: false, files: ['src/components/Btn.tsx'], components: [] })).toEqual([]);
   }, 60_000);
 
-  it('rows 6, 7 and 13: compound, grouped and hover-named variants, as Tailwind compiles them, in a CSS module and a Vue <style>', async () => {
+  it('rows 6, 7 and 13: only the built-in hover variants are hover, a /name modifier included, in a CSS module and a Vue <style>', async () => {
     const variants = ['group-pointer', 'peer-pointer', 'has-pointer', 'group-hover/not', 'peer-hover/not', 'group-hover/not-selected', 'not-hover', 'group-not-hover', 'can-hover', 'card-hover', 'any-hover'];
     const css = variants.map((v, i) => scale(`.v${i}`, v)).join('');
     const root = copyOf((r) => {
-      appendEntry(r, `${POINTER}@custom-variant can-hover (@media (hover: hover));\n@custom-variant card-hover (&:focus-within);\n`);
+      appendEntry(r, '@custom-variant pointer (&:hover);\n@custom-variant can-hover (@media (hover: hover));\n@custom-variant card-hover (&:focus-within);\n');
       write(r, 'src/styles/v.module.css', `/* test input */\n@reference "../app/globals.css";\n${css}`);
       write(r, 'src/components/V.vue', `<template>\n  <p class="v0">test input</p>\n</template>\n<style scoped>\n@reference "../app/globals.css";\n${css}</style>\n`);
     });
-    const hover = ['group-pointer', 'peer-pointer', 'has-pointer', 'group-hover/not', 'peer-hover/not', 'group-hover/not-selected'];
+    const hover = ['group-hover/not', 'peer-hover/not', 'group-hover/not-selected'];
     const found = (await motionIn(root)).map(([file, line]) => [file, variants[Math.floor((((line as number) - (file === 'src/styles/v.module.css' ? 3 : 6)) / 5))]]);
     expect(found.sort()).toEqual([...hover.map((v) => ['src/components/V.vue', v]), ...hover.map((v) => ['src/styles/v.module.css', v])].sort());
   }, 60_000);
 
-  it('row 12: an @apply that completes a hand-written longhand the source pass reports gives no second finding', async () => {
-    const root = copyOf((r) => appendEntry(r, '.side {\n  transition-property: width;\n  @apply duration-300;\n}\n'));
-    expect(await motionIn(root)).toEqual([['src/app/globals.css', entryLine(root, '  transition-property: width;'), 'web/animated-layout-property', 'transition-property: width']]);
-  }, 60_000);
-
-  it('an @apply that completes a hand-written shorthand the source pass passes fails once, at the @apply', async () => {
-    const root = copyOf((r) => appendEntry(r, '.side {\n  transition: width;\n  @apply duration-300;\n}\n'));
-    expect(await motionIn(root)).toEqual([['src/app/globals.css', entryLine(root, '  @apply duration-300;'), 'web/animated-layout-property', 'duration-300']]);
-  }, 60_000);
-
-  it('row 14 (N13): a literal :hover and a custom hover variant in one CSS module give two findings', async () => {
+  it('row 14 (N13): a literal :hover in a CSS module fails; a custom variant beside it gives none', async () => {
     const root = copyOf((r) => {
-      appendEntry(r, POINTER);
+      appendEntry(r, '@custom-variant pointer (&:hover);\n');
       write(r, 'src/styles/n.module.css', `/* test input */\n@reference "../app/globals.css";\n.a:hover {\n  scale: 1.05;\n}\n${scale('.b', 'pointer')}`);
     });
+    expect(await motionIn(root)).toEqual([['src/styles/n.module.css', 4, 'web/hover-scale', 'scale: 1.05']]);
+  }, 60_000);
+
+  // PR #16 round 4: a source finding only where one place proves it. Each repro below gave a source finding on 4e97987
+  // and gives none now; the comment names the rendered rule (Plan 4 Task 12) that judges it instead. Test inputs.
+  describe('round 4: what needs a second place is the rendered stage\'s', () => {
+    it('a custom variant, an overridden one and a compound one: pointer, group-pointer, written and applied', async () => {
+      // rendered web/hover-scale: the element is hovered with the real pointer
+      const root = copyOf((r) => {
+        appendEntry(r, `@custom-variant pointer (&:hover);\n@custom-variant ptr (&:hover);\n@custom-variant ptr (&:focus);\n${scale('.a', 'pointer')}${scale('.b', 'ptr')}${scale('.c', 'group-pointer')}.d {\n  @variant pointer {\n    @apply scale-105;\n  }\n}\n`);
+        write(r, 'src/styles/p.module.css', `/* test input */\n@reference "../app/globals.css";\n${scale('.e', 'pointer')}.f {\n  @variant pointer {\n    @apply scale-105;\n  }\n}\n`);
+        write(r, 'src/components/P.vue', `<template>\n  <p class="e">test input</p>\n</template>\n<style scoped>\n@reference "../app/globals.css";\n${scale('.e', 'pointer')}</style>\n`);
+        write(r, 'src/components/P.tsx', '// test input\nexport const P = () => <p className="pointer:scale-105" />;\n');
+      });
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it('an SCSS @variant made by interpolation', async () => {
+      // rendered web/hover-scale
+      const root = copyOf((r) => write(r, 'src/styles/s.scss', '/* test input */\n$state: hover;\n.card {\n  @variant #{$state} {\n    scale: 1.05;\n  }\n}\n'));
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it('an @apply beside hand-written transition declarations, either way round', async () => {
+      // rendered web/animated-layout-property: the computed transition of the element
+      const longhand = copyOf((r) => appendEntry(r, '.side {\n  @apply transition-[width];\n  transition-duration: 300ms;\n}\n.wide {\n  transition-property: width;\n  @apply duration-300;\n}\n.all {\n  transition: width;\n  @apply duration-300;\n}\n'));
+      expect(await motionIn(longhand)).toEqual([]);
+    }, 60_000);
+
+    it('a utility that completes its own transition with @apply, used as a class', async () => {
+      // rendered web/animated-layout-property
+      const root = copyOf((r) => {
+        appendEntry(r, '@utility stretch {\n  transition: width;\n  @apply duration-300;\n}\n');
+        write(r, 'src/components/S.tsx', '// test input\nexport const S = () => <p className="stretch" />;\n');
+      });
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it('a repo utility that sets scale, under hover:', async () => {
+      // rendered web/hover-scale
+      const root = copyOf((r) => {
+        appendEntry(r, '@utility swell {\n  scale: 1.05;\n}\n');
+        write(r, 'src/components/Swell.tsx', '// test input\nexport const L = () => <p className="hover:swell" />;\n');
+      });
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it('a stylesheet the run does not scan, written or applied', async () => {
+      // rendered web/transition-all and web/hover-scale
+      const root = copyOf((r) => importRaw(r, '.card {\n  transition-property: all;\n}\n.card:hover {\n  scale: 1.05;\n}\n.c {\n  @variant hover {\n    @apply\n      scale-105;\n  }\n}\n'));
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it('transition-all with a zero duration: beside it, or under a condition', async () => {
+      // rendered web/transition-all, in each state the page is rendered in
+      const root = copyOf((r) => {
+        write(r, 'src/components/Zero.tsx', [
+          '// test input',
+          "import { cn } from './cn';",
+          'export const Z = ({ c }: { c: boolean }) => (',
+          '  <div>',
+          '    <p className="transition-all duration-0" />',
+          "    <p className={cn('transition-all', c && 'duration-0')} />",
+          '  </div>',
+          ');',
+          '',
+        ].join('\n'));
+      });
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+
+    it("a class list the scan can't read whole, and a component's classes", async () => {
+      // rendered web/transition-all: what reaches the element is the component's and the caller's merge
+      const root = copyOf((r) => {
+        write(r, 'src/components/Merge.tsx', [
+          '// test input',
+          "import { cn } from './cn';",
+          'export const M = ({ className }: { className: string }) => (',
+          '  <div>',
+          "    <p className={cn('transition-all', className)} />",
+          '    <p className={`transition-all ${className}`} />',
+          '    <Card className="transition-all hover:scale-105" />',
+          '    <p {...{ id: className }} className="transition-all" />',
+          '  </div>',
+          ');',
+          '',
+        ].join('\n'));
+      });
+      expect(await motionIn(root)).toEqual([]);
+    }, 60_000);
+  });
+
+  it('round 4: a class list judged whole: a zero duration on hover keeps the base transition, a slot it sets is read', async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/components/List.tsx', [
+        '// test input',
+        'export const L = () => (',
+        '  <div>',
+        '    <p className="transition-all hover:duration-0" />',
+        '    <p className="duration-0 hover:transition-all" />',
+        '    <p className="hover:scale-105 hover:scale-100" />',
+        '    <p className="hover:scale-105 hover:-translate-y-1" />',
+        '  </div>',
+        ');',
+        '',
+      ].join('\n'));
+    });
     expect(await motionIn(root)).toEqual([
-      ['src/styles/n.module.css', 4, 'web/hover-scale', 'scale: 1.05'],
-      ['src/styles/n.module.css', 8, 'web/hover-scale', 'scale: 1.05'],
+      ['src/components/List.tsx', 4, 'web/transition-all', 'transition-all'],
+      ['src/components/List.tsx', 7, 'web/hover-scale', 'hover:scale-105'],
     ]);
   }, 60_000);
 });

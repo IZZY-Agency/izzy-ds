@@ -159,10 +159,10 @@ describe('the motion rules (unslop plan Task 3)', () => {
   const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
   const scss = resolvePackage('postcss-scss');
   // The three rules, each enabled with `options` as its secondary option, or with none at all.
-  const lintMotion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown> } = {}) => {
+  const lintMotion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown>; file?: string } = {}) => {
     const res = await stylelint.lint({
       code: text,
-      codeFilename: opts.customSyntax === undefined ? 'm.css' : 'm.scss',
+      codeFilename: opts.file ?? (opts.customSyntax === undefined ? 'm.css' : 'm.scss'),
       config: {
         plugins: [pluginPath()],
         ...(opts.customSyntax === undefined ? {} : { customSyntax: opts.customSyntax }),
@@ -172,7 +172,7 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(res.results[0]!.invalidOptionWarnings).toEqual([]);
     return res.results[0]!.warnings;
   };
-  const motion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown> } = {}) =>
+  const motion = async (text: string, opts: { customSyntax?: string; options?: Record<string, unknown>; file?: string } = {}) =>
     (await lintMotion(text, opts)).map((w) => [w.rule, w.line] as const).sort((a, b) => a[1] - b[1]);
 
   it('runs with no registry option, and with the options the registry rules take, and warns about neither', async () => {
@@ -217,11 +217,36 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(await motion('.a {\n  transition: width;\n}\n.a {\n  transition-duration: 200ms;\n}\n')).toEqual([]); // two blocks: the cascade's
   });
 
-  it('PR #16 row 3, round 3: a declaration inside @variant <name> is under hover when the variant map names it', async () => {
-    // Test input
-    const css = '.card {\n  @variant hover {\n    scale: 1.05;\n  }\n}\n';
-    expect(await motion(css, { options: { hoverVariants: ['hover'] } })).toEqual([['izzy-ds/hover-scale', 3]]);
-    expect(await motion(css)).toEqual([]); // no map: no Tailwind, only a literal :hover counts
+  it("PR #16 rounds 3 and 4: a declaration inside @variant <name> is under hover for Tailwind's built-in hover variants only", async () => {
+    // Test inputs
+    const scaled = (variant: string) => `.card {\n  @variant ${variant} {\n    scale: 1.05;\n  }\n}\n`;
+    for (const v of ['hover', 'group-hover', 'peer-hover/menu', 'group-hover/not']) expect(await motion(scaled(v)), v).toEqual([['izzy-ds/hover-scale', 3]]);
+    // a custom, package or compound variant is defined in a second place: the rendered stage hovers the element
+    for (const v of ['pointer', 'hocus', 'group-pointer', 'not-hover', 'can-hover']) expect(await motion(scaled(v)), v).toEqual([]);
+    expect(await motion('$state: hover;\n.card {\n  @variant #{$state} {\n    scale: 1.05;\n  }\n}\n', { customSyntax: scss })).toEqual([]);
+    // a preprocessor's compiled CSS, where that one reads `@variant hover`: no variant name is read as hover there
+    expect(await motion(scaled('hover'), { options: { compiled: true } })).toEqual([]);
+    expect(await motion('.card:hover {\n  scale: 1.05;\n}\n', { options: { compiled: true } })).toEqual([['izzy-ds/hover-scale', 2]]);
+  });
+
+  it('PR #16 round 4: skips a block that holds an @apply beside hand-written transition, scale or transform declarations', async () => {
+    // Test inputs: what the @apply sets may complete or override them (the rendered stage's)
+    expect(await motion('.side {\n  transition-property: width;\n  @apply duration-300;\n}\n')).toEqual([]);
+    expect(await motion('.btn {\n  @apply px-4;\n  transition: all 200ms;\n}\n.btn:hover {\n  @apply shadow;\n  scale: 1.05;\n}\n')).toEqual([]);
+    // an @apply beside other declarations, or none at all: judged
+    expect(await motion('.btn {\n  @apply px-4;\n  color: red;\n}\n.btn:hover {\n  scale: 1.05;\n}\n')).toEqual([['izzy-ds/hover-scale', 6]]);
+  });
+
+  it("PR #16 round 4: under izzy-ds (templateStyles), a Vue or Svelte static style attribute is the template pass's", async () => {
+    // Test inputs
+    const html = resolvePackage('postcss-html');
+    const vue = '<template>\n  <p style="transition: width 200ms">x</p>\n</template>\n';
+    expect(await motion(vue, { customSyntax: html, file: 'm.vue' })).toEqual([['izzy-ds/animated-layout-property', 2]]);
+    expect(await motion(vue, { customSyntax: html, file: 'm.vue', options: { templateStyles: true } })).toEqual([]);
+    const svelte = '<p style="transition: width 200ms">x</p>\n';
+    expect(await motion(svelte, { customSyntax: html, file: 'm.svelte', options: { templateStyles: true } })).toEqual([]);
+    // an HTML file's is stylelint's either way
+    expect(await motion(svelte, { customSyntax: html, file: 'm.html', options: { templateStyles: true } })).toEqual([['izzy-ds/animated-layout-property', 1]]);
   });
 });
 

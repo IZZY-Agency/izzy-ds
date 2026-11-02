@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { enclosingOf, hoverContext, stylesheetMotion, type EnclosingNode, type MotionRule } from './motion-check.js';
+import { applyMixed, enclosingOf, hoverContext, type BlockNode, type EnclosingNode } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -34,40 +34,20 @@ export interface CompiledDecl {
   value: string;
   important: boolean;
   context: string; // its at-rules and selector, outermost first, for the message
-  chain: string[]; // the same at-rules and selectors, one entry each (the motion rules' hover context)
-  // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
-  written?: { file: string; line: number };
-  // written in a repo stylesheet, scanned or not (an `@utility` body, or an `@apply` in one), by the source map: the
-  // utility is the project's, judged where it is written; its class adds only what its own variants add (PR #16)
-  repo?: true;
-}
-/**
- * A motion finding in a repo stylesheet Tailwind loads (PR #16 rows 2, 3 and 6): `definition`, the source pass's verdict
- * on a stylesheet the run doesn't scan (as stylelint judges a scanned one); `compiled`, a violation Tailwind's build adds
- * to a declaration of any repo stylesheet (a custom `@variant` that compiles to `:hover`), at that declaration.
- */
-export interface StylesheetMotion {
-  kind: 'definition' | 'compiled';
-  rule: MotionRule;
-  message: string;
-  file: string; // repo-relative
-  line: number;
-  symbol: string; // its enclosing selectors and at-rules, as written
-  snippet: string; // the declaration as written
-  context?: string; // `compiled`: where Tailwind's build puts it
+  written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
 }
 export interface TailwindBuild {
   entry: string;
   version: string;
-  byClass: ReadonlyMap<string, readonly CompiledDecl[]>; // each candidate's own declarations; absent: it generates nothing
+  // each candidate's own declarations, in output order; absent: it generates nothing. Its keys come in the order Tailwind
+  // emits the candidates, the cascade of its single-class rules (the motion rules read it: tailwind-motion.ts)
+  byClass: ReadonlyMap<string, readonly CompiledDecl[]>;
   inline: readonly { site: ClassSite; decls: readonly CompiledDecl[] }[]; // what each `@source inline(…)` generates
   theme: ReadonlyMap<string, string>; // the build's `@layer theme` definitions (the locals a use resolves to)
   facts: StyleFacts; // the candidates' rules: what each custom property feeds, closed over their aliases
   resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
   offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
-  motion: StylesheetMotion[]; // the motion findings in the repo stylesheets the entry loads
-  variants: ReadonlyMap<string, boolean>; // each variant the sources use: whether Tailwind compiles it to :hover (variantMap)
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -357,7 +337,7 @@ function stripInline(abs: string, text: string, repoRoot: string, keep: string |
 const SKIPPED_LAYERS = new Set(['theme', 'base', 'properties']);
 const CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 
-function contextOf(node: ChildNode): { context: string; chain: string[]; skipped: boolean; theme: boolean } {
+function contextOf(node: ChildNode): { context: string; skipped: boolean; theme: boolean } {
   const parts: string[] = [];
   let skipped = false;
   let theme = false;
@@ -376,7 +356,7 @@ function contextOf(node: ChildNode): { context: string; chain: string[]; skipped
       parts.unshift((cur as postcss.Rule).selector);
     }
   }
-  return { context: parts.join(' » '), chain: parts, skipped, theme };
+  return { context: parts.join(' » '), skipped, theme };
 }
 
 /** The candidate a declaration belongs to: the longest candidate class in its nearest enclosing rule that has one. */
@@ -464,24 +444,15 @@ type Placed = { kind: 'covered' | 'other' | 'skip' } | { kind: 'unscanned'; decl
 
 // The repo file and line Tailwind wrote a node of its output from, by its source map: the nearest mapping on the node's
 // own generated line.
-function originOf(byLine: ReadonlyMap<number, SourceMap['mappings']>, node: ChildNode): { file: string; line: number; column: number } | null {
+function originOf(byLine: ReadonlyMap<number, SourceMap['mappings']>, node: ChildNode): { file: string; line: number } | null {
   const start = node.source?.start;
   if (start === undefined) return null;
   const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
   const url = near?.originalPosition?.source.url;
   if (url === null || url === undefined) return null;
   const abs = url.startsWith('file://') ? new URL(url).pathname : url;
-  return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line, column: near!.originalPosition!.column };
+  return { file: realOr(abs) ?? abs, line: near!.originalPosition!.line };
 }
-const linesOf = (map: SourceMap | null): Map<number, SourceMap['mappings']> => {
-  const byLine = new Map<number, SourceMap['mappings']>();
-  for (const m of map?.mappings ?? []) {
-    const list = byLine.get(m.generatedPosition.line);
-    if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
-    else list.push(m);
-  }
-  return byLine;
-};
 
 /**
  * Where each declaration of one build's output is written, from that build's source map. Trust is decided per
@@ -576,7 +547,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
   const other = new Map(baseline.other);
   const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
   postcss.parse(css, { map: false }).walkDecls((d) => {
-    const { context, chain, skipped, theme } = contextOf(d);
+    const { context, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
       if (name.startsWith('--')) out.theme.set(name, d.value);
@@ -604,7 +575,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
       out.orphans.push(context === '' ? `${d.prop}: ${d.value}` : context);
       return;
     }
-    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context, chain };
+    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context };
     out.nodes.set(decl, d);
     const list = out.byClass.get(owner);
     if (list === undefined) out.byClass.set(owner, [decl]);
@@ -617,182 +588,42 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
 
 type SourceMap = ReturnType<Awaited<ReturnType<Compile>>['buildSourceMap']>;
 
-/**
- * The repo stylesheets a build reads back, each parsed once (null: unreadable or not CSS to postcss), with the motion
- * rules the source pass reports on each declaration (stylesheetMotion, as the stylelint rules judge it).
- */
-class SourceSheets {
-  private readonly parsed = new Map<string, Root | null>();
-  private readonly verdicts = new Map<string, SheetVerdict>();
-  hoverVariants: ReadonlySet<string> = new Set(); // the variants Tailwind compiles to :hover (variantMap)
-  constructor(private readonly root: string) {}
-
-  async parse(file: string): Promise<Root | null> {
-    if (!this.parsed.has(file)) {
+async function markWritten(split: Split, map: SourceMap, root: string, runStylesheets: ReadonlySet<string>): Promise<void> {
+  const byLine = new Map<number, SourceMap['mappings']>();
+  for (const m of map.mappings) {
+    const list = byLine.get(m.generatedPosition.line);
+    if (list === undefined) byLine.set(m.generatedPosition.line, [m]);
+    else list.push(m);
+  }
+  const real = realOr(root) ?? root;
+  const parsed = new Map<string, Root | null>();
+  const declsAt = async (file: string, line: number): Promise<Declaration[]> => {
+    if (!parsed.has(file)) {
       try {
-        this.parsed.set(file, postcss.parse(await readTextSafe(this.root, file), { map: false }));
+        parsed.set(file, postcss.parse(await readTextSafe(root, file), { map: false }));
       } catch {
-        this.parsed.set(file, null);
+        parsed.set(file, null);
       }
     }
-    return this.parsed.get(file)!;
-  }
-
-  /** The declaration that starts where a source map position names (its line, and its 0-based column). */
-  async declAt(file: string, line: number, column: number): Promise<Declaration | null> {
-    let found: Declaration | null = null;
-    (await this.parse(file))?.walkDecls((d) => {
-      if (found === null && d.source?.start?.line === line && d.source.start.column === column + 1) found = d;
+    const out: Declaration[] = [];
+    parsed.get(file)?.walkDecls((d) => {
+      if (d.source?.start?.line === line) out.push(d);
     });
-    return found;
-  }
-
-  /**
-   * The `@apply` class a source map position names (Tailwind maps an expansion to the class it applies): the token that
-   * starts at that line and 0-based column, in an `@apply` whose classes may span several lines.
-   */
-  async applyAt(file: string, line: number, column: number): Promise<{ rule: AtRule; token: string } | null> {
-    let found: { rule: AtRule; token: string } | null = null;
-    (await this.parse(file))?.walkAtRules((a) => {
-      if (found !== null || cssIdentName(a.name).toLowerCase() !== 'apply') return;
-      const at = applyClassesOf(a).find((t) => t.line === line && t.column === column + 1);
-      if (at !== undefined) found = { rule: a, token: at.token };
-    });
-    return found;
-  }
-
-  /** The motion rules the source pass reports on each declaration, and in each block, of `file`, with the variant map. */
-  async motion(file: string): Promise<SheetVerdict> {
-    let verdict = this.verdicts.get(file);
-    if (verdict === undefined) {
-      const decls: Declaration[] = [];
-      (await this.parse(file))?.walkDecls((d) => void decls.push(d));
-      const findings = stylesheetMotion(decls, this.hoverVariants);
-      const blockRules = new Map<unknown, MotionRule[]>();
-      for (const { decl, violation } of findings) blockRules.set(decl.parent, [...(blockRules.get(decl.parent) ?? []), violation.rule]);
-      verdict = { blockRules, findings };
-      this.verdicts.set(file, verdict);
-    }
-    return verdict;
-  }
-}
-interface SheetVerdict {
-  blockRules: Map<unknown, MotionRule[]>; // by a declaration's parent: the rules the source pass reports in its block
-  findings: SheetFindings;
-}
-type SheetFindings = ReturnType<typeof stylesheetMotion<Declaration>>;
-
-/** A class token's variant prefixes, as written (`md:`, `group-hover/item:`, `[&:hover]:`), split at top-level colons. */
-export function variantPrefixes(token: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let from = 0;
-  for (let i = 0; i < token.length; i++) {
-    const c = token[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') depth--;
-    else if (c === ':' && depth === 0) {
-      out.push(token.slice(from, i));
-      from = i + 1;
-    }
-  }
-  return out.filter((v) => v !== '');
-}
-
-// At most this many variants are probed: names come from repo content, and each is one candidate in the probe build.
-const MAX_PROBES = 2000;
-
-/**
- * The variant map (PR #16 round 3): for each variant name, whether Tailwind compiles it to `:hover`. One fresh compile
- * of the entry builds a probe candidate per name, `<name>:[--izzy-probe-<n>:1]`, each with a property of its own so
- * its rules are told apart; a fresh compile, because a compiler's builds accumulate. A variant is hover when any rule
- * its probe emits stands under a selector holding :hover outside :not() (hoverContext on the compiled chain), so a
- * package's variant, an overridden one (Tailwind's last definition), a compound one (`group-pointer`) and a group
- * modifier (`group-hover/not`) come out as Tailwind builds them. A probe that emits nothing is not hover.
- */
-async function variantMap(compile: Compile, p: WebProject, entry: string, version: string, names: readonly string[]): Promise<Map<string, boolean>> {
-  const list = [...new Set(names.filter((n) => n !== ''))].sort().slice(0, MAX_PROBES);
-  if (list.length === 0) return new Map();
-  const probe = await compileOnce(compile, p, entry, null, () => {}, () => {});
-  const css = apiCall(entry, version, () => probe.build(list.map((name, n) => `${name}:[--izzy-probe-${n}:1]`)));
-  const hover = new Set<number>();
-  postcss.parse(css, { map: false }).walkDecls((d) => {
-    const n = /^--izzy-probe-(\d+)$/.exec(d.prop);
-    if (n !== null && hoverContext(enclosingOf(d as { parent?: EnclosingNode }).chain)) hover.add(Number(n[1]));
-  });
-  return new Map(list.map((name, n) => [name, hover.has(n)]));
-}
-
-/**
- * Each candidate declaration Tailwind writes from a repo stylesheet, by the build's source map: an `@utility` body's
- * declaration, or the expansion of an `@apply` in one. It is `repo` (the project's own utility, judged where it is
- * written), and `written` when it copies a declaration of a run stylesheet at the very position the map names (its
- * line and column), which stylelint judges there.
- */
-async function markWritten(split: Split, map: SourceMap, root: string, runStylesheets: ReadonlySet<string>, isRepo: (abs: string) => boolean, sheets: SourceSheets): Promise<void> {
-  const byLine = linesOf(map);
-  const real = realOr(root) ?? root;
-  for (const [decl, node] of split.nodes) {
-    const at = originOf(byLine, node);
-    if (at === null || !within(real, at.file) || !isRepo(at.file)) continue;
-    decl.repo = true;
-    const rel = posix(real, at.file);
-    if (runStylesheets.has(rel) && (await sheets.declAt(rel, at.line, at.column)) !== null) decl.written = { file: rel, line: at.line };
-  }
-}
-
-// A stylesheet node's enclosing selectors and at-rules, as a finding's symbol names them.
-const symbolOf = (node: ChildNode) => enclosingOf(node as { parent?: EnclosingNode }).chain.join(' » ') || '(root)';
-
-/**
- * The motion findings of the repo stylesheets a build loads (PR #16 rounds 1 to 3):
- * - each one the run doesn't scan gets the source pass's verdict, as stylelint gives a scanned one, with the variant
- *   map (its `@apply`s are class sites, judged where they are written);
- * - Tailwind's compiled output (`baseline`) adds one case no source pass sees: a hand-written declaration whose
- *   violation an `@apply` beside it completes (`transition: width; @apply duration-300`). It is reported at that
- *   `@apply`, matched by span (the token at the line and column the source map names), unless the source pass's
- *   verdict on the declaration's own block already holds the rule. A violation an `@apply` expansion gives its message
- *   is the class check's, and one between hand-written declarations is the source pass's.
- */
-async function stylesheetsMotion(
-  baseline: { css: string; map: SourceMap | null },
-  root: string,
-  loaded: readonly string[], // the repo stylesheets the loader returned, repo-relative
-  runStylesheets: ReadonlySet<string>,
-  isRepo: (abs: string) => boolean,
-  sheets: SourceSheets,
-): Promise<StylesheetMotion[]> {
-  const out: StylesheetMotion[] = [];
-  for (const file of loaded) {
-    if (runStylesheets.has(file)) continue;
-    for (const { decl, quoted, violation } of (await sheets.motion(file)).findings) {
-      out.push({ kind: 'definition', ...violation, file, line: decl.source?.start?.line ?? 1, symbol: symbolOf(decl), snippet: `${quoted.prop}: ${quoted.value}` });
-    }
-  }
-  const compiled: Declaration[] = [];
-  postcss.parse(baseline.css, { map: false }).walkDecls((d) => void compiled.push(d));
-  const byLine = linesOf(baseline.map);
-  const real = realOr(root) ?? root;
-  const sourceOf = (d: Declaration) => {
-    const at = originOf(byLine, d);
-    return at === null || !within(real, at.file) || !isRepo(at.file) ? null : { file: posix(real, at.file), line: at.line, column: at.column };
+    return out;
   };
-  const reported = new Set<string>();
-  for (const { decl, quoted, violation } of stylesheetMotion(compiled, sheets.hoverVariants)) {
-    const named = sourceOf(quoted);
-    const at = sourceOf(decl);
-    if (named === null || at === null) continue;
-    const written = await sheets.declAt(named.file, named.line, named.column);
-    const applied = await sheets.applyAt(at.file, at.line, at.column);
-    if (written === null || applied === null) continue; // not a hand-written declaration completed by an @apply
-    if (((await sheets.motion(named.file)).blockRules.get(written.parent) ?? []).includes(violation.rule)) continue;
-    const line = applied.rule.source?.start?.line ?? at.line;
-    const key = `${at.file}\u0000${line}\u0000${violation.rule}`;
-    if (reported.has(key)) continue;
-    reported.add(key);
-    out.push({ kind: 'compiled', ...violation, file: at.file, line, symbol: symbolOf(applied.rule), snippet: applied.token, context: symbolOf(decl) });
+  for (const [decl, node] of split.nodes) {
+    const start = node.source?.start;
+    if (start === undefined) continue;
+    const near = (byLine.get(start.line) ?? []).filter((m) => m.originalPosition !== null).sort((a, b) => Math.abs(a.generatedPosition.column - start.column) - Math.abs(b.generatedPosition.column - start.column))[0];
+    const url = near?.originalPosition?.source.url;
+    if (near === undefined || url === null || url === undefined) continue;
+    const abs = url.startsWith('file://') ? new URL(url).pathname : url;
+    const rel = within(real, realOr(abs) ?? abs) ? posix(real, realOr(abs) ?? abs) : null;
+    if (rel === null || !runStylesheets.has(rel)) continue;
+    const line = near.originalPosition!.line;
+    const same = (await declsAt(rel, line)).some((d) => propOf(d.prop) === decl.property && d.value.replace(/\s+/g, ' ').trim() === decl.value.replace(/\s+/g, ' ').trim());
+    if (same) decl.written = { file: rel, line };
   }
-  return out;
 }
 
 // ---- Tailwind's default scale (off-scale) ----
@@ -1010,7 +841,6 @@ export async function buildTailwind(
   kitOutputs: ReadonlySet<string> = new Set(), // the kit's own CSS output, from the config's generators (webOutputPaths)
   registryNames: ReadonlySet<string> = new Set(), // registry tokens' own custom properties (and their generated aliases)
   themeVars?: readonly string[], // the kit's Tailwind theme variables (themes.json): given, the default scale is checked too
-  variantNames: readonly string[] = [], // the `@variant` names of the run's own stylesheets (the parent reads them)
 ): Promise<TailwindBuild> {
   const { compile, version } = await loadTailwind(p, entry);
   const inlineSources: InlineSource[] = [];
@@ -1037,25 +867,12 @@ export async function buildTailwind(
     rule !== null && isRepoContent(rule.file) ? { file: posix(repo, rule.file), line: rule.line } : { file: entry, line: 1 };
   const placer = (map: SourceMap | null) => placerOf(map, classify, registryNames, unmapped);
   const baselineCss = apiCall(entry, version, () => compiler.build([]));
-  const baselineMap = apiCall(entry, version, () => compiler.buildSourceMap());
-  const baseline = baselineOf(baselineCss, placer(baselineMap));
+  const baseline = baselineOf(baselineCss, placer(apiCall(entry, version, () => compiler.buildSourceMap())));
   const css = apiCall(entry, version, () => compiler.build([...set]));
   const batchMap = apiCall(entry, version, () => compiler.buildSourceMap());
   const parts = split(css, baseline, set, placer(batchMap));
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
-  const sheets = new SourceSheets(p.root);
-  // the variant map (PR #16 round 3): each variant the candidates, the run's stylesheets and the ones the entry loads
-  // use, and whether Tailwind compiles it to :hover
-  const loadedVariants: string[] = [];
-  for (const file of new Set([entry, ...resolved])) {
-    (await sheets.parse(file))?.walkAtRules((a) => {
-      if (cssIdentName(a.name).toLowerCase() === 'variant') loadedVariants.push(cssIdentName(a.params.trim()));
-    });
-  }
-  const variants = await variantMap(compile, p, entry, version, [...variantNames, ...loadedVariants, ...[...set].flatMap(variantPrefixes)]);
-  sheets.hoverVariants = new Set([...variants].flatMap(([name, hover]) => (hover ? [name] : [])));
-  if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets, isRepoContent, sheets);
-  const motion = await stylesheetsMotion({ css: baselineCss, map: baselineMap }, p.root, resolved, runStylesheets, isRepoContent, sheets);
+  if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets);
   const unscanned = [...baseline.unscannedDecls, ...parts.unscanned];
 
   // what every generated declaration feeds, closed later over the run's aliases (PR #14 row 7): the baseline, every
@@ -1125,7 +942,7 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, motion, variants };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -1140,8 +957,6 @@ export interface BuildWire {
   resolved: string[];
   unscanned: UnscannedDecl[];
   offScale: [string, OffScale][];
-  motion: StylesheetMotion[];
-  variants: [string, boolean][];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -1159,8 +974,6 @@ export function toWire(b: TailwindBuild): BuildWire {
     resolved: [...b.resolved],
     unscanned: [...b.unscanned],
     offScale: [...b.offScale],
-    motion: [...b.motion],
-    variants: [...b.variants],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -1179,8 +992,6 @@ export function fromWire(w: BuildWire): TailwindBuild {
     resolved: w.resolved,
     unscanned: w.unscanned,
     offScale: new Map(w.offScale),
-    motion: w.motion,
-    variants: new Map(w.variants),
   };
 }
 
@@ -1196,18 +1007,30 @@ export class NoUtilitiesError extends Error {
 
 // ---- @apply classes ----
 
-/** Each class of each `@apply` in a parsed stylesheet or markup file, where it is written. */
+/**
+ * Each class of each `@apply` in a parsed stylesheet or markup file, where it is written. The `@apply` rules of one block
+ * are one static class list for the motion rules (PR #16 round 4), in the hover and keyframes context of the block; a
+ * block that also holds hand-written transition, scale or transform declarations gives them none (applyMixed).
+ */
 export function applySitesOf(file: string, parsed: Root | postcss.Document): ClassSite[] {
   const sites: ClassSite[] = [];
+  const parts = new Map<unknown, number>(); // each block's @apply rules so far
   parsed.walkAtRules((rule: AtRule) => {
     if (cssIdentName(rule.name).toLowerCase() !== 'apply') return;
     const start = rule.source?.start;
     if (start === undefined) return;
     const symbol = selectorChain(rule);
-    const enclosing = enclosingOf(rule as { parent?: EnclosingNode }); // where its classes' declarations stand
+    const block = rule.parent as (Container & BlockNode) | undefined;
+    const part = parts.get(block) ?? 0;
+    parts.set(block, part + 1);
+    const at = block?.source?.start ?? start;
+    const { chain, keyframes } = enclosingOf(rule as { parent?: EnclosingNode });
+    const motion = applyMixed(block)
+      ? {}
+      : { motion: { list: `b:${at.line}:${at.column}`, part, ...(hoverContext(chain) ? { hover: true as const } : {}), ...(keyframes ? { keyframes: true as const } : {}) } };
     for (const { token, line, column } of applyClassesOf(rule)) {
       if (!applyTokens(token).includes(token)) continue; // `!important`
-      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, enclosing });
+      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, ...motion });
     }
   });
   return sites;
@@ -1268,7 +1091,6 @@ export interface TailwindRequest {
   kitOutputs?: string[]; // the kit's own CSS output, repo-relative (webOutputPaths, aliases.css)
   registryNames?: string[]; // registry tokens' own custom properties: the only definitions exempt there
   themeVars?: string[]; // the kit's Tailwind theme variables: given, the default scale is checked too
-  variants?: string[]; // the `@variant` names of the run's own stylesheets: the variant map probes them too
 }
 export type TailwindReply =
   | { id: number; ok: true; build: BuildWire; heapUsed: number }
@@ -1281,7 +1103,7 @@ export type TailwindReply =
 export async function childTailwind(p: WebProject, req: TailwindRequest): Promise<TailwindReply> {
   try {
     if (req.mode === 'resolve') return { id: req.id, ok: true, resolved: await resolveTailwind(p, req.entry) };
-    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []), new Set(req.registryNames ?? []), req.themeVars, req.variants);
+    const build = await buildTailwind(p, req.entry, req.candidates, new Set(req.runStylesheets), new Set(req.kitOutputs ?? []), new Set(req.registryNames ?? []), req.themeVars);
     return { id: req.id, ok: true, build: toWire(build), heapUsed: process.memoryUsage().heapUsed };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -1340,7 +1162,7 @@ export function tailwindSession(p: WebProject, seconds: number) {
       candidates: readonly string[],
       runStylesheets: ReadonlySet<string>,
       // the kit's CSS output and token names; with its Tailwind theme variables, the default scale is checked too
-      kit: { outputs: ReadonlySet<string>; registryNames: ReadonlySet<string>; themeVars?: readonly string[]; variants?: readonly string[] } = { outputs: new Set(), registryNames: new Set() },
+      kit: { outputs: ReadonlySet<string>; registryNames: ReadonlySet<string>; themeVars?: readonly string[] } = { outputs: new Set(), registryNames: new Set() },
     ): Promise<TailwindBuild> {
       const reply = await runner.send(
         {
@@ -1350,7 +1172,6 @@ export function tailwindSession(p: WebProject, seconds: number) {
           kitOutputs: [...kit.outputs],
           registryNames: [...kit.registryNames],
           ...(kit.themeVars === undefined ? {} : { themeVars: [...kit.themeVars] }),
-          ...(kit.variants === undefined ? {} : { variants: [...kit.variants] }),
         },
         entry,
       );

@@ -6,7 +6,7 @@ import { groupsOf } from '../constrained.js';
 import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
-import type { Choice, StyleSite } from './index.js';
+import type { StyleSite } from './index.js';
 
 // An ESTree node as oxc-parser, the Astro compiler and Svelte produce it.
 export interface Node {
@@ -34,12 +34,10 @@ export interface Scan {
   classSites?: RawClassSite[]; // when set, every class token met, where it is written (Task 22)
   group?: number; // the offset of the class attribute, element or helper call being read: its tokens are siblings
   conditional?: number; // > 0 while a class is read under a condition (`?:`, `&&`/`||`, an object key, a cva/tv variant)
-  // PR #16 round 2, rows 4-6: while a style expression is read, its application (the declarations that reach one
-  // element), the place of the next declaration in it, and the choices the declarations being read are present under
-  app?: number;
-  order?: number;
-  guard?: readonly Choice[];
-  sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later application finds it again
+  groupDynamic?: boolean; // the group being read has a part the scan can't read (PR #16 round 4)
+  app?: StyleApplication; // the style application being read (PR #16 round 4)
+  unsure?: number; // > 0 while a style declaration is read under a condition, in a spread or in a shared object
+  sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later reading finds it again
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -48,6 +46,8 @@ export interface RawClassSite {
   symbol: string;
   group: number;
   conditional: boolean; // applied only under a condition of its group (PR #14 row 6)
+  element?: boolean; // its group is one element's class list, judged by the motion rules (PR #16 round 4)
+  dynamic?: boolean; // its group has a part the scan can't read: it may hold any class
 }
 /**
  * Where a scan sends what it meets besides style sites: every class token (`classes`, for token usage), every class
@@ -62,6 +62,9 @@ export interface ClassSink {
 export interface State {
   fn: string | null;
   tags: string[];
+  // PR #16 round 4: the element whose attributes are being read is an element whose class and style attributes are its
+  // own: not a component (it decides where they go and what joins them), with no spread attribute and no fallthrough
+  element?: boolean;
 }
 export const rootState = (): State => ({ fn: null, tags: [] });
 
@@ -91,17 +94,31 @@ export function underCondition(scan: Scan, read: () => void): void {
 
 /**
  * Reads one class attribute, element or helper call (`offset`): the tokens it meets are siblings, applied to one
- * element together. A group already open (a helper call inside a class attribute) stays the group.
+ * element together. A group already open (a helper call inside a class attribute) stays the group. `element`: the group
+ * is one element's class list (State.element), which the motion rules judge; each of its tokens is marked dynamic when
+ * the group has a part the scan can't read (markDynamic).
  */
-export function inClassGroup(scan: Scan, offset: number, read: () => void): void {
+export function inClassGroup(scan: Scan, offset: number, read: () => void, element = false): void {
   if (scan.group !== undefined) { read(); return; }
   scan.group = offset;
+  scan.groupDynamic = false;
+  const from = scan.classSites?.length ?? 0;
   try {
     read();
   } finally {
+    for (const site of scan.classSites?.slice(from) ?? []) {
+      if (site.group !== offset) continue;
+      if (element) site.element = true;
+      if (scan.groupDynamic) site.dynamic = true;
+    }
     delete scan.group;
+    delete scan.groupDynamic;
   }
 }
+/** The class group being read has a part the scan can't read (a name, a call, a template hole): it may hold any class. */
+export const markDynamic = (scan: Scan): void => {
+  if (scan.group !== undefined) scan.groupDynamic = true;
+};
 export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineStarts, offset);
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
 const symbolOf = (st: State) => st.fn ?? (st.tags.join('>') || '<root>');
@@ -119,70 +136,55 @@ function push(scan: Scan, key: string, offset: number, st: State, site: Omit<Sty
   return full;
 }
 
-// ---- style applications (PR #16 round 2, rows 4-6) ----
-
-// Application and choice ids, unique across scans: a file's sites may come from several scans (Vue's script and template).
-let nextApplication = 0;
-let nextChoice = 0;
-let nextOccurrence = 0;
+// ---- style applications (PR #16 round 4) ----
 
 /**
- * Reads `read` as one style application: the declarations it records reach one element, in the order recorded, a
- * spread's where it is spread and a shared object's at each use. Nested calls (a spread, a resolved name) stay in it.
+ * The inline style that reaches one element, as the motion rules read it: its transition declarations in the order the
+ * element receives them (`from`: its static style attribute, or a bound style or style directive). It is judged only
+ * when one place proves it: every transition declaration written as is (`sure`, never under a condition, in a spread or
+ * in a shared object), from one of those two, and nothing the scan can't read (`unknown`: a computed key, a name it
+ * can't resolve, a component's or a spread attribute's element). Anything else is the rendered stage's.
  */
-export function inStyleApplication(scan: Scan, read: () => void): void {
+export interface StyleApplication {
+  id: number;
+  entries: { site: StyleSite; sure: boolean; from: 'static' | 'bound' }[];
+  unknown: boolean;
+}
+// Application ids, unique across scans: a file's sites may come from several scans (Vue's script and template).
+let nextApplication = 0;
+
+/**
+ * Reads `read` as one style application, of an element whose style is its own when `element` (State.element). Nested
+ * calls (a spread, a resolved name) stay in it. Once read, a judged application's transition sites get their places.
+ */
+export function inStyleApplication(scan: Scan, read: () => void, element = true): void {
   if (scan.app !== undefined) {
     read();
     return;
   }
-  scan.app = nextApplication++;
-  scan.order = 0;
-  scan.guard = [];
+  const app: StyleApplication = { id: nextApplication++, entries: [], unknown: !element };
+  scan.app = app;
   try {
     read();
   } finally {
     delete scan.app;
-    delete scan.order;
-    delete scan.guard;
   }
+  if (app.unknown || !app.entries.every((e) => e.sure) || new Set(app.entries.map((e) => e.from)).size !== 1) return;
+  app.entries.forEach((e, order) => (e.site.motion = { app: app.id, order }));
 }
 
-// Reads `read` under one option of a new choice of `of` options: what it records applies only under that option.
-function underChoice(scan: Scan, id: number, option: number, of: number, read: () => void): void {
-  const outer = scan.guard;
-  scan.guard = [...(outer ?? []), { id, option, of }];
+// Reads `read` where what it records may be absent or replaced at run time: a condition, a spread, a shared object.
+function unsure(scan: Scan, read: () => void): void {
+  scan.unsure = (scan.unsure ?? 0) + 1;
   try {
     read();
   } finally {
-    scan.guard = outer;
+    scan.unsure -= 1;
   }
 }
 
-// The motion rules read a block's transitions; an inline style is never under :hover or in @keyframes.
+// The motion rules read an element's transitions; an inline style is never under :hover or in @keyframes.
 const isTransition = (name: string) => /^transition(?:-property|-duration)?$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
-
-// Each value a style property can take, with the choices it is taken under: one alternative of a `?:`, the right of a
-// `&&`, either side of a `||` or `??`. The same values, in the same order, as resolveValue gives.
-function valueChoices(scan: Scan, node: unknown, base: number, property: string, guard: readonly Choice[]): { r: Resolved; guard: readonly Choice[] }[] {
-  if (!isNode(node)) return [];
-  const n = unwrap(node);
-  if (n.type === 'ConditionalExpression') {
-    const id = nextChoice++;
-    return [
-      ...valueChoices(scan, n.consequent, base, property, [...guard, { id, option: 0, of: 2 }]),
-      ...valueChoices(scan, n.alternate, base, property, [...guard, { id, option: 1, of: 2 }]),
-    ];
-  }
-  if (n.type === 'LogicalExpression') {
-    const id = nextChoice++;
-    if (n.operator === '&&') return valueChoices(scan, n.right, base, property, [...guard, { id, option: 0, of: 2 }]);
-    return [
-      ...valueChoices(scan, n.left, base, property, [...guard, { id, option: 0, of: 2 }]),
-      ...valueChoices(scan, n.right, base, property, [...guard, { id, option: 1, of: 2 }]),
-    ];
-  }
-  return resolveValue(scan, n, base, property).map((r) => ({ r, guard }));
-}
 
 // ---- parsing ----
 
@@ -389,7 +391,10 @@ function templateParts(scan: Scan, n: Node, base: number): { text: string; start
 
 const calleeName = (scan: Scan, n: Node): string | null => (n.type === 'Identifier' ? scan.classFns.get(n.name) ?? null : null);
 
-/** Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. */
+/**
+ * Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. Any
+ * other part may hold any class, so its group is marked dynamic (PR #16 round 4): a template hole, a name, another call.
+ */
 export function addClassExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
@@ -398,6 +403,7 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       if (typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st);
       break;
     case 'TemplateLiteral':
+      if (n.expressions.length > 0) markDynamic(scan);
       for (const p of templateParts(scan, n, base)) addClassString(scan, p.text, p.start, st);
       break;
     case 'ConditionalExpression':
@@ -408,7 +414,9 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       break;
     case 'LogicalExpression':
       underCondition(scan, () => {
-        addClassExpr(scan, n.left, base, st);
+        // the left of `&&` gives a class only when it is falsy, so never one: it is read for its strings alone
+        if (n.operator === '&&') readOnly(scan, () => addClassExpr(scan, n.left, base, st));
+        else addClassExpr(scan, n.left, base, st);
         addClassExpr(scan, n.right, base, st);
       });
       break;
@@ -426,7 +434,7 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       // clsx's `{ class: condition }`: a key applies only when its value is truthy
       underCondition(scan, () => {
         for (const p of n.properties) {
-          if (p.type !== 'Property') continue;
+          if (p.type !== 'Property') { markDynamic(scan); continue; } // a spread: its keys are unknown
           if (p.computed) addClassExpr(scan, p.key, base, st);
           else if (p.key.type === 'Identifier') addClassString(scan, p.key.name, p.key.start + base, st);
           else addClassExpr(scan, p.key, base, st);
@@ -436,8 +444,22 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
     case 'CallExpression': addClassCall(scan, n, base, st); break;
     case 'TaggedTemplateExpression':
       if (calleeName(scan, n.tag) !== null) addClassExpr(scan, n.quasi, base, st);
+      else markDynamic(scan);
       break;
-    default: break;
+    case 'Identifier':
+      if (n.name !== 'undefined') markDynamic(scan);
+      break;
+    default: markDynamic(scan); break;
+  }
+}
+
+// Reads `read` without marking its group dynamic: an expression whose value never reaches the class list.
+function readOnly(scan: Scan, read: () => void): void {
+  const before = scan.groupDynamic;
+  try {
+    read();
+  } finally {
+    if (scan.group !== undefined) scan.groupDynamic = before;
   }
 }
 
@@ -462,7 +484,7 @@ function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): voi
 
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
   const name = calleeName(scan, n.callee);
-  if (name === null) return;
+  if (name === null) { markDynamic(scan); return; } // another function: whatever classes it returns
   // cva(base, config) and tv(config): the base (a string or array) and every string the config holds
   inClassGroup(scan, n.start + base, () => {
     for (const arg of n.arguments as Node[]) {
@@ -566,45 +588,32 @@ export function cssProperty(key: string): string {
  * property is given as written and recorded as the browser reads it (cssIdentName: `--a\62` is `--ab`), so the site
  * compares as its stylesheet twin does; every style site is recorded here, and decoded once.
  */
-export function addResolved(
-  scan: Scan,
-  property: string,
-  resolved: Resolved[],
-  st: State,
-  snippet: string,
-  offset: number,
-  tag: number,
-  more: StyleMore & { guards?: readonly (readonly Choice[])[] } = {},
-): void {
+export function addResolved(scan: Scan, property: string, resolved: Resolved[], st: State, snippet: string, offset: number, tag: number, more: StyleMore = {}): void {
   const name = cssIdentName(property);
   if (more.motionOnly === true && !isTransition(name)) return;
-  // one declaration, whatever value it takes (PR #16 round 3, row 11): its alternatives share its identity, and each
-  // reading of it in an application is one occurrence, present or absent, as one of its alternatives
-  const decl = `s:${offset}:${tag}`;
-  const occurrence = nextOccurrence++;
-  resolved.forEach((r, i) => {
-    const site = push(scan, `${decl}:${i}:${r.text}`, offset, st, {
-      kind: 'style', property: name, value: r.text, snippet, decl, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
+  const sites = resolved.map((r, i) =>
+    push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
+      kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
       ...(r.written === undefined ? {} : { written: r.written }), ...(more.important === true ? { important: true } : {}),
       ...(more.motionOnly === true ? { motionOnly: true } : {}),
-    });
-    // its place in the application being read, at each application: the motion rules judge them block by block
-    if (scan.app !== undefined && isTransition(name)) {
-      const place = { app: scan.app, order: scan.order!++, guard: more.guards?.[i] ?? scan.guard ?? [], occurrence, ...(more.key === undefined ? {} : { key: more.key }) };
-      site.motion = [...(site.motion ?? []), place];
-    }
-  });
+    }),
+  );
+  // a transition declaration of the element's style (PR #16 round 4): one value, written where the element reads it
+  if (scan.app !== undefined && isTransition(name) && sites.length > 0) {
+    const sure = (scan.unsure ?? 0) === 0 && more.sure !== false;
+    scan.app.entries.push({ site: sites[0]!, sure, from: more.motionOnly === true ? 'static' : 'bound' });
+  }
 }
 
 /**
- * How a style declaration was written: `important` (`!important`, Svelte's `|important`); `key`, the key of the object
- * that holds it (an object keeps one value per key, PR #16 round 3, row 8); `motionOnly`, a static style attribute that
- * joins its element's block for the motion rules only (stylelint judges its values, row 15).
+ * How a style declaration was written: `important` (`!important`, Svelte's `|important`); `motionOnly`, a Vue or Svelte
+ * static style attribute's, whose values stylelint judges; `sure: false`, a value that may be one of several at run time
+ * (`on ? a : b`).
  */
 export interface StyleMore {
   important?: boolean;
-  key?: string;
   motionOnly?: boolean;
+  sure?: boolean;
 }
 
 /**
@@ -619,11 +628,14 @@ export const isStyleProperty = (property: string) => {
 /** Records a constrained or custom property with each value `value` can take. */
 export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number, more: StyleMore = {}): void {
   if (!isStyleProperty(property)) return;
-  const choices = valueChoices(scan, value, base, property, scan.guard ?? []);
-  addResolved(scan, property, choices.map((c) => c.r), st, snippet, offset, isNode(value) ? value.start + base : 0, { ...more, guards: choices.map((c) => c.guard) });
+  const choice = isNode(value) && ['ConditionalExpression', 'LogicalExpression'].includes(unwrap(value).type);
+  addResolved(scan, property, resolveValue(scan, value, base, property), st, snippet, offset, isNode(value) ? value.start + base : 0, choice ? { ...more, sure: false } : more);
 }
 
+// A style the scan can't read (a computed key, a name it can't resolve, a whole template string): it may hold any
+// declaration, so its element's motion is the rendered stage's (PR #16 round 4).
 function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
+  if (scan.app !== undefined) scan.app.unknown = true;
   const text = scan.text.slice(n.start + base, n.end + base);
   push(scan, `d:${n.start + base}`, n.start + base, st, { kind: 'style', value: text, snippet: text, dynamic: true });
 }
@@ -675,40 +687,45 @@ function splitDeclarations(scan: Scan, css: string, start: number, st: State, mo
 }
 
 /**
- * `style={…}` / `:style="…"` expressions, each one style application (inStyleApplication): what a spread or a named
- * object holds is read where it is applied, and what applies only under a condition is recorded under that choice.
+ * `style={…}` / `:style="…"` expressions, each one style application (inStyleApplication) of an element whose style is
+ * its own when `st.element`: what a spread, a condition or a named object holds is read as unsure (PR #16 round 4).
  * Anything it cannot read statically is recorded as a dynamic site.
  */
 export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State): void {
-  inStyleApplication(scan, () => styleExpr(scan, node, base, st));
+  inStyleApplication(scan, () => styleExpr(scan, node, base, st), st.element === true);
 }
 function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
   switch (n.type) {
-    case 'ObjectExpression':
+    case 'ObjectExpression': {
+      const keys = new Set<string>();
       for (const p of n.properties) {
-        if (p.type === 'SpreadElement') { styleExpr(scan, p.argument, base, st); continue; }
+        if (p.type === 'SpreadElement') { unsure(scan, () => styleExpr(scan, p.argument, base, st)); continue; }
         if (p.type !== 'Property') continue;
         if (p.computed) { dynamicSite(scan, p, base, st); continue; }
         const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
         if (key === null) continue;
-        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base, { key });
+        // a key set twice keeps its first place with its last value, which the order of declarations doesn't show
+        if (keys.has(cssProperty(key)) && scan.app !== undefined) scan.app.unknown = true;
+        keys.add(cssProperty(key));
+        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
       }
       break;
+    }
     case 'ArrayExpression': for (const el of n.elements) styleExpr(scan, el, base, st); break;
-    case 'ConditionalExpression': {
-      const id = nextChoice++;
-      underChoice(scan, id, 0, 2, () => styleExpr(scan, n.consequent, base, st));
-      underChoice(scan, id, 1, 2, () => styleExpr(scan, n.alternate, base, st));
+    case 'ConditionalExpression':
+      unsure(scan, () => {
+        styleExpr(scan, n.consequent, base, st);
+        styleExpr(scan, n.alternate, base, st);
+      });
       break;
-    }
-    case 'LogicalExpression': {
-      const id = nextChoice++;
-      if (n.operator !== '&&') underChoice(scan, id, 0, 2, () => styleExpr(scan, n.left, base, st));
-      underChoice(scan, id, n.operator === '&&' ? 0 : 1, 2, () => styleExpr(scan, n.right, base, st));
+    case 'LogicalExpression':
+      unsure(scan, () => {
+        if (n.operator !== '&&') styleExpr(scan, n.left, base, st);
+        styleExpr(scan, n.right, base, st);
+      });
       break;
-    }
     case 'Literal':
       if (typeof n.value === 'string') addStyleDeclarations(scan, n.value, n.start + base + 1, st);
       else if (n.value !== null && typeof n.value !== 'boolean') dynamicSite(scan, n, base, st);
@@ -722,7 +739,7 @@ function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
       const obj = scan.objects.get(n.name);
       if (obj === undefined || scan.resolving.has(n.name)) { dynamicSite(scan, n, base, st); break; }
       scan.resolving.add(n.name);
-      styleExpr(scan, obj.node, obj.base, st);
+      unsure(scan, () => styleExpr(scan, obj.node, obj.base, st)); // a shared object: its declarations are another place's
       scan.resolving.delete(n.name);
       break;
     }
@@ -771,7 +788,7 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
       break;
     case 'JSXElement': {
       const tag = jsxName(node.openingElement?.name);
-      if (tag !== '') next = { ...st, tags: [...st.tags, tag] };
+      if (tag !== '') next = { ...st, tags: [...st.tags, tag], element: ownAttributes(tag, node.openingElement?.attributes) };
       break;
     }
     case 'JSXAttribute': jsxAttribute(node, scan, base, st); break;
@@ -780,6 +797,15 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
     default: break;
   }
   for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) walkJs(v, scan, base, next);
+}
+
+/**
+ * Whether a JSX or Astro element's class and style attributes are its own (PR #16 round 4): an intrinsic element (a
+ * lower-case name, `my-el` too), never a component (`Card`, `motion.div`), which decides where they go and what joins
+ * them; and no spread attribute, which may replace them.
+ */
+function ownAttributes(tag: string, attributes: unknown): boolean {
+  return /^[a-z][^.:]*$/.test(tag) && !(Array.isArray(attributes) && attributes.some((a: Node) => a?.type === 'JSXSpreadAttribute'));
 }
 
 function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {
@@ -794,6 +820,6 @@ function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {
     inClassGroup(scan, node.start + base, () => {
       if (value.type === 'JSXExpressionContainer') addClassExpr(scan, value.expression, base, st);
       else addClassExpr(scan, value, base, st);
-    });
+    }, st.element === true);
   }
 }

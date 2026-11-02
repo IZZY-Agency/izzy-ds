@@ -102,9 +102,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
   const { whole, scope: sourceScope } = await withResolvedStylesheets(ctx, { project, whole: scoped.whole, scope: scoped.scope, texts, parses }, tw.added);
   const files = narrow(whole, ctx.scope);
   const scope = tw.build === undefined ? sourceScope : { ...sourceScope, ...mergedFacts(tw.build, sourceScope) };
-  // the variants Tailwind compiles to :hover (PR #16 round 3): stylelint reads `@variant <name>` with them
-  const hoverVariants = tw.build === undefined ? [] : [...tw.build.variants].flatMap(([name, hover]) => (hover ? [name] : []));
-  const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts, hoverVariants);
+  const stylelint = await stylelintUnits(ctx, project, files, whole, scope, tailwind, texts);
   // the run's feeds with the compiled entries' facts merged in, so a template definition one compiled alias away is judged
   const templates = await templateUnits(project, sorted([...files.markup, ...files.scripts]), { ...scope, feeds: stylelint.feeds }, texts, parses);
   const reported = [...stylelint.units, ...templates].flatMap((u) => u.findings);
@@ -131,7 +129,6 @@ async function stylelintUnits(
   scope: RunScope,
   tailwind: Record<string, string>,
   texts: Map<string, string>,
-  hoverVariants: readonly string[],
 ): Promise<{ units: CheckUnitResult[]; feeds: RunScope['feeds'] }> {
   const units = unsupportedUnits(files.unsupported, 'stylelint');
   const lint = sorted([...files.css, ...files.markup]);
@@ -157,7 +154,6 @@ async function stylelintUnits(
       ...(ctx.options.preprocessor ? { preprocessor: ctx.options.preprocessor } : {}),
       ...(compileFiles ? { compileFiles } : {}),
       ...(factFiles ? { factFiles } : {}),
-      hoverVariants,
     });
   } catch (err) {
     return { units: [...units, errorUnit('web:source:stylelint', errorText(err))], feeds: scope.feeds };

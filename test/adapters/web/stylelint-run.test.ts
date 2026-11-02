@@ -573,7 +573,7 @@ describe('kitStylelintConfig', () => {
     root: '/abs/repo',
     variables: { $gap: ['13px'] },
     functions: ['twice'],
-    hoverVariants: ['pointer'], // the run's variant map (PR #16 round 3)
+    templateStyles: true, // an izzy-ds run: the template pass judges Vue and Svelte static style attributes (PR #16 round 4)
   };
 
   it('loads the two plugins and sets the strict-value, unit, hex, layout and izzy-ds rules', () => {
@@ -595,7 +595,7 @@ describe('kitStylelintConfig', () => {
     for (const r of Object.values(RULES)) {
       expect(rules[r]).toEqual([true, {
         registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['dist/**'], root: '/abs/repo',
-        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report', hoverVariants: ['pointer'],
+        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report', templateStyles: true,
       }]);
     }
   });
@@ -604,6 +604,7 @@ describe('kitStylelintConfig', () => {
     const motion = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
     const source = kitStylelintConfig(input).rules!;
     const compiled = compiledStylelintConfig({ izzyPlugin: '/abs/izzy.js', registry, tailwind: {}, feeds: {}, root: '/abs/repo', generated: [] }).rules!;
+    expect(compiled[RULES.hoverScale]).toEqual([true, expect.objectContaining({ compiled: true })]); // no @variant name read as hover (PR #16 round 4)
     for (const r of [RULES.use, ...motion]) {
       expect(source[r], r).toBeDefined();
       expect(compiled[r], r).toBeDefined();
