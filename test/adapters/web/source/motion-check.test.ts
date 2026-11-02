@@ -61,8 +61,12 @@ describe('checkMotion: transitions', () => {
     expect(checkMotion('transition', '200ms var(--ease)', PLAIN)).toEqual([]);
     expect(checkMotion('transition-property', 'var(--props)', PLAIN)).toEqual([]);
     for (const keyword of ['initial', 'inherit', 'unset', 'revert', 'revert-layer']) {
-      expect(checkMotion('transition', keyword, PLAIN), keyword).toEqual([]);
-      expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([]);
+      expect(checkMotion('transition', keyword, PLAIN), keyword).toEqual([]); // all for 0s, or unknown
+    }
+    for (const keyword of ['inherit', 'revert-layer']) expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([]);
+    // PR #16 round 2, row 7: initial, unset and revert are the initial `all`, as transition-property: all fails alone
+    for (const keyword of ['initial', 'unset', 'revert']) {
+      expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([{ rule: 'web/transition-all', message: explicit('transition-property', keyword) }]);
     }
   });
 
@@ -210,6 +214,39 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
     expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '0s, 200ms']), PLAIN)).toEqual([
       { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
     ]);
+  });
+
+  // PR #16 round 2, row 11 (R5c): one duration for two properties applies to both
+  it('repeats a single duration over every property of the list', () => {
+    expect(checkMotionBlock(block(['transition-property', 'opacity, width'], ['transition-duration', '200ms']), PLAIN)).toEqual([
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
+    ]);
+  });
+
+  // PR #16 round 2, row 7: transition-duration and transition-property aren't inherited, and no user-agent sheet sets
+  // them, so initial, unset and revert are their initial values (0s, all); inherit and revert-layer are unknown
+  it('reads initial, unset and revert durations as 0s, and inherit as an unknown non-zero one', () => {
+    for (const kw of ['initial', 'unset', 'revert']) expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', kw]), PLAIN), kw).toEqual([]);
+    for (const kw of ['inherit', 'revert-layer']) {
+      expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', kw]), PLAIN), kw).toEqual([
+        { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
+      ]);
+    }
+  });
+
+  it('reads transition-property: initial as all, and inherit as unknown', () => {
+    expect(checkMotionBlock(block(['transition-property', 'initial'], ['transition-duration', '200ms']), PLAIN)).toEqual([
+      { rule: 'web/transition-all', message: explicit('transition-property', 'initial'), at: 1, quoted: 0 },
+    ]);
+    expect(checkMotionBlock(block(['transition-property', 'inherit'], ['transition-duration', '200ms']), PLAIN)).toEqual([]);
+  });
+
+  it('maps a whole shorthand set to a CSS-wide keyword onto every longhand', () => {
+    expect(checkMotionBlock(block(['transition', 'initial']), PLAIN)).toEqual([]); // all, for 0s
+    expect(checkMotionBlock(block(['transition', 'unset'], ['transition-duration', '200ms']), PLAIN)).toEqual([
+      { rule: 'web/transition-all', message: explicit('transition', 'unset'), at: 1, quoted: 0 },
+    ]);
+    expect(checkMotionBlock(block(['transition', 'inherit'], ['transition-duration', '200ms']), PLAIN)).toEqual([]);
   });
 
   it('leaves a block that sets only a duration to the rendered stage: its property comes from the cascade', () => {

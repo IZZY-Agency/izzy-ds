@@ -121,12 +121,24 @@ function itemOf(item: valueParser.Node[], shorthand: boolean, hole: string | und
   return { property: { names }, duration };
 }
 
-// One entry of `transition-duration`: a time, or an unknown (non-zero unless known to be 0s); `initial` and `unset` are
-// the initial 0s.
+// A CSS-wide keyword (PR #16 round 2, row 7). transition-property and transition-duration aren't inherited, and no
+// user-agent sheet sets them, so `initial`, `unset` and `revert` give their initial values, `all` and 0s; `inherit` and
+// `revert-layer` give a value set elsewhere, unknown here (as a var() is).
+const INITIAL_KEYWORDS = new Set(['initial', 'unset', 'revert']);
+function keywordOf(item: readonly valueParser.Node[]): 'initial' | 'unknown' | null {
+  if (item.length !== 1 || item[0]!.type !== 'word') return null;
+  const name = wordName(item[0]!.value);
+  if (!CSS_WIDE.has(name)) return null;
+  return INITIAL_KEYWORDS.has(name) ? 'initial' : 'unknown';
+}
+
+// One entry of `transition-duration`: a time, or an unknown (non-zero unless known to be 0s); a CSS-wide keyword as
+// keywordOf reads it.
 function durationOf(item: valueParser.Node[], hole: string | undefined): Duration {
+  const keyword = keywordOf(item);
+  if (keyword !== null) return keyword === 'initial' ? 'zero' : 'animates';
   const [token] = item.map((node) => tokenOf(node, false, hole));
   if (token?.kind === 'time') return token.zero ? 'zero' : 'animates';
-  if (token?.kind === 'name' && (token.name === 'initial' || token.name === 'unset')) return 'zero';
   return 'animates';
 }
 
@@ -165,10 +177,17 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
     const name = propertyName(d.property);
     const value = withoutImportant(d.value);
     const list = items(value).filter((item) => item.length > 0);
-    if (name === 'transition') {
+    const keyword = list.length === 1 ? keywordOf(list[0]!) : null;
+    if (name === 'transition' && keyword !== null) {
+      // the whole shorthand set to a CSS-wide keyword: every longhand takes it
+      property = { items: [keyword === 'initial' ? { names: ['all'] } : null], from: i, shorthand: false };
+      duration = { items: [keyword === 'initial' ? 'zero' : 'animates'], from: i };
+    } else if (name === 'transition') {
       const read = list.map((item) => itemOf(item, true, d.hole));
       property = { items: read.map((r) => r.property), from: i, shorthand: true };
       duration = { items: read.length > 0 ? read.map((r) => r.duration) : ['zero'], from: i };
+    } else if (name === 'transition-property' && keyword !== null) {
+      property = { items: [keyword === 'initial' ? { names: ['all'] } : null], from: i, shorthand: false };
     } else if (name === 'transition-property') {
       property = { items: list.map((item) => itemOf(item, false, d.hole).property), from: i, shorthand: false };
     } else if (name === 'transition-duration') {
