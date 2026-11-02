@@ -363,8 +363,7 @@ describe('the motion rules, round 7', () => {
   });
 
   it('row 15: when the motion rules throw, the plugin says so once, on the root, and the other rules keep their findings', async () => {
-    const seam = Symbol.for('izzy-ds.motion-rules.fail');
-    (globalThis as Record<symbol, unknown>)[seam] = 'test input: a forced failure';
+    process.env.IZZY_DS_TEST_MOTION_FAILURE = 'test input: a forced failure'; // the seam: motion-check.ts's MOTION_FAILURE_ENV
     let found: stylelint.Warning[];
     try {
       found = await warnings('.a { transition: width 1s; color: #777; }\n', {
@@ -372,7 +371,7 @@ describe('the motion rules, round 7', () => {
         [RULES.use]: [true, { registry }],
       });
     } finally {
-      delete (globalThis as Record<symbol, unknown>)[seam];
+      delete process.env.IZZY_DS_TEST_MOTION_FAILURE;
     }
     const motion = found.filter((w) => MOTION.includes(w.rule));
     expect(motion.map((w) => [w.line, w.column])).toEqual([[1, 1]]);

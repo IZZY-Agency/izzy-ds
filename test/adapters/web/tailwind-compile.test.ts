@@ -1101,12 +1101,11 @@ describe('motion rules on compiled Tailwind classes', () => {
           write(r, 'src/components/Fail.tsx', "// test input\nexport const F = () => <p className=\"transition-all\" style={{ transition: 'width 1s', padding: '13px' }} />;\n");
           write(r, 'src/styles/fail.css', '/* test input */\n.a { transition: width 1s; color: #777; }\n');
         });
-        const seam = Symbol.for('izzy-ds.motion-rules.fail');
-        (globalThis as Record<symbol, unknown>)[seam] = 'test input: a forced failure';
+        process.env.IZZY_DS_TEST_MOTION_FAILURE = 'test input: a forced failure'; // the seam: motion-check.ts's MOTION_FAILURE_ENV
         try {
           failed = await runSource(await ctxOf(root));
         } finally {
-          delete (globalThis as Record<symbol, unknown>)[seam];
+          delete process.env.IZZY_DS_TEST_MOTION_FAILURE;
         }
       }, 120_000);
       const unit = (id: string) => failed.find((u) => u.unit === id)!;

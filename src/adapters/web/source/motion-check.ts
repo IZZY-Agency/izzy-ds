@@ -350,14 +350,14 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
 }
 
 /**
- * A test seam (PR #16 round 7, row 15): while `globalThis[MOTION_FAILURE_SEAM]` holds a message, every motion rule throws it
- * (each pass reads a block's transitions first), so each pass's report of a failure can be tested. The key is shared by
- * every copy of this module: the source and the built stylelint plugin.
+ * A test seam (PR #16 round 7, row 15): while the environment variable holds a message, every motion rule throws it (each
+ * pass reads a block's transitions first), so each pass's report of a failure can be tested. The process's environment,
+ * so that every copy of this module reads it: the source and the built stylelint plugin.
  */
-export const MOTION_FAILURE_SEAM = Symbol.for('izzy-ds.motion-rules.fail');
+export const MOTION_FAILURE_ENV = 'IZZY_DS_TEST_MOTION_FAILURE';
 function failWhenForced(): void {
-  const message = (globalThis as Record<symbol, unknown>)[MOTION_FAILURE_SEAM];
-  if (typeof message === 'string') throw new Error(message);
+  const message = process.env[MOTION_FAILURE_ENV];
+  if (message !== undefined && message !== '') throw new Error(message);
 }
 
 // A value as a message shows it: one line, each template hole as `…`.
