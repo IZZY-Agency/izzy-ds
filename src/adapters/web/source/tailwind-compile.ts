@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { enclosingOf, stylesheetMotion, type EnclosingNode, type MotionRule } from './motion-check.js';
+import { enclosingOf, hoverContext, stylesheetMotion, type EnclosingNode, type MotionRule } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -67,6 +67,7 @@ export interface TailwindBuild {
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
   offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
   motion: StylesheetMotion[]; // the motion findings in the repo stylesheets the entry loads
+  hoverVariants: string[]; // the project's custom variants that compile to :hover (customHoverVariants)
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -623,6 +624,7 @@ type SourceMap = ReturnType<Awaited<ReturnType<Compile>>['buildSourceMap']>;
 class SourceSheets {
   private readonly parsed = new Map<string, Root | null>();
   private readonly verdicts = new Map<string, { rules: Map<Declaration, MotionRule[]>; findings: SheetFindings }>();
+  hoverVariants: ReadonlySet<string> = new Set(); // the project's custom variants that compile to :hover (customHoverVariants)
   constructor(private readonly root: string) {}
 
   async parse(file: string): Promise<Root | null> {
@@ -646,13 +648,31 @@ class SourceSheets {
     return found.sort((a, b) => Math.abs(a.source!.start!.column - column) - Math.abs(b.source!.start!.column - column))[0] ?? null;
   }
 
-  /** The motion rules the source pass reports on each declaration of `file`, with the findings themselves. */
+  /**
+   * The `@apply` a source map position names (Tailwind maps an `@apply`'s expansion to the class it applies): the
+   * at-rule on that line, and the class whose place in it is that 0-based column, else the last one before it.
+   */
+  async applyAt(file: string, line: number, column: number): Promise<{ rule: AtRule; token: string } | null> {
+    let found: { rule: AtRule; token: string } | null = null;
+    (await this.parse(file))?.walkAtRules((a) => {
+      const start = a.source?.start;
+      if (found !== null || start?.line !== line || cssIdentName(a.name).toLowerCase() !== 'apply') return;
+      const head = start.column + 1 + a.name.length + (a.raws.afterName ?? ' ').length; // 1-based column of the params
+      const raw = (a.raws as { params?: { raw?: string } }).params?.raw ?? a.params;
+      const tokens = [...raw.matchAll(/\S+/g)].map((m) => ({ token: m[0], column: head + m.index - 1 })); // 0-based
+      const at = tokens.filter((t) => t.column <= column).at(-1) ?? tokens[0];
+      if (at !== undefined) found = { rule: a, token: at.token };
+    });
+    return found;
+  }
+
+  /** The motion rules the source pass reports on each declaration of `file`, custom hover variants read as hover. */
   async motion(file: string): Promise<{ rules: Map<Declaration, MotionRule[]>; findings: SheetFindings }> {
     let verdict = this.verdicts.get(file);
     if (verdict === undefined) {
       const decls: Declaration[] = [];
       (await this.parse(file))?.walkDecls((d) => void decls.push(d));
-      const findings = stylesheetMotion(decls);
+      const findings = stylesheetMotion(decls, this.hoverVariants);
       const rules = new Map<Declaration, MotionRule[]>();
       for (const { decl, violation } of findings) rules.set(decl, [...(rules.get(decl) ?? []), violation.rule]);
       verdict = { rules, findings };
@@ -662,6 +682,45 @@ class SourceSheets {
   }
 }
 type SheetFindings = ReturnType<typeof stylesheetMotion<Declaration>>;
+
+/**
+ * The project's custom variants that compile to `:hover` in at least one branch (PR #16 round 2, rows 2 and 9), from
+ * the `@custom-variant` rules of the stylesheets the entry loads: `@custom-variant pointer (&:hover);`, or a block whose
+ * `@slot`s sit under its branches (`&:hover { @slot; } &:focus { @slot; }` is hover, whatever the order). A branch is
+ * hover as hoverContext reads a chain, so one that uses another hover variant (`@variant hover`, `@variant pointer`)
+ * is hover too. Variants a JavaScript plugin adds aren't read.
+ */
+export function customHoverVariants(roots: readonly Root[]): string[] {
+  const branches = new Map<string, string[][]>();
+  for (const root of roots) {
+    root.walkAtRules((a) => {
+      if (cssIdentName(a.name).toLowerCase() !== 'custom-variant') return;
+      const params = a.params.trim();
+      const name = cssIdentName(/^[^\s(]+/.exec(params)?.[0] ?? '');
+      if (name === '') return;
+      const own: string[][] = [];
+      const body = params.slice(params.indexOf(name) + name.length).trim();
+      if (body.startsWith('(') && body.endsWith(')')) own.push([body.slice(1, -1).trim()]);
+      a.walkAtRules((slot) => {
+        if (cssIdentName(slot.name).toLowerCase() !== 'slot') return;
+        const chain = enclosingOf(slot as { parent?: EnclosingNode }).chain;
+        own.push(chain.slice(enclosingOf(a as { parent?: EnclosingNode }).chain.length + 1)); // below the @custom-variant
+      });
+      branches.set(name, [...(branches.get(name) ?? []), ...own]);
+    });
+  }
+  const hover = new Set<string>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, list] of branches) {
+      if (!hover.has(name) && list.some((chain) => hoverContext(chain, hover))) {
+        hover.add(name);
+        grew = true;
+      }
+    }
+  }
+  return [...hover].sort();
+}
 
 /**
  * Each candidate declaration copied as is from a repo stylesheet (an `@utility` body), by the build's source map: from a
@@ -683,14 +742,22 @@ async function markWritten(split: Split, map: SourceMap, root: string, runStyles
 }
 
 // A stylesheet node's enclosing selectors and at-rules, as a finding's symbol names them.
-const symbolOf = (decl: Declaration) => enclosingOf(decl as { parent?: EnclosingNode }).chain.join(' » ') || '(root)';
+const symbolOf = (node: ChildNode) => enclosingOf(node as { parent?: EnclosingNode }).chain.join(' » ') || '(root)';
+
+// Where a compiled declaration comes from, in a repo stylesheet: a declaration written there (`decl`), or the class of
+// an `@apply` there that Tailwind expanded into it (`apply`); null for Tailwind's own CSS or a package's.
+type Provenance = { kind: 'decl'; file: string; source: Declaration } | { kind: 'apply'; file: string; rule: AtRule; token: string };
 
 /**
- * The motion findings of the repo stylesheets a build loads (PR #16 rows 2, 3 and 6). Each one the run doesn't scan
- * gets the source pass's verdict, as stylelint gives a scanned one. And Tailwind's own output (`baseline`, the entry's
- * CSS as Tailwind compiles it) is judged in its compiled context: a violation there at a declaration copied as is from a
- * repo stylesheet, which the source pass doesn't report on that declaration (a custom `@variant` compiled to `:hover`),
- * is reported at that declaration.
+ * The motion findings of the repo stylesheets a build loads that the run doesn't scan (PR #16 rows 2, 3 and 6): the
+ * source pass's verdict, as stylelint gives a scanned one, custom hover variants read as hover. And Tailwind's own
+ * output (`baseline`, the entry's CSS as Tailwind compiles it), judged in its compiled context, at the declaration or
+ * `@apply` it comes from (round 2, rows 1, 2 and 10):
+ * - a violation the source pass already reports on that very declaration is left to it;
+ * - a declaration Tailwind clones into several rules (a custom variant's branches) is mapped only once in the source
+ *   map: an unmapped clone takes the provenance of the next mapped declaration with the same property and value;
+ * - a violation an `@apply` expansion gives its message (`quoted`) is the class check's in a stylesheet the run scans,
+ *   where it is reported at the `@apply` site; in one it doesn't scan, it is reported at that `@apply` here.
  */
 async function stylesheetsMotion(
   baseline: { css: string; map: SourceMap | null },
@@ -711,15 +778,46 @@ async function stylesheetsMotion(
   postcss.parse(baseline.css, { map: false }).walkDecls((d) => void compiled.push(d));
   const byLine = linesOf(baseline.map);
   const real = realOr(root) ?? root;
-  for (const { decl, quoted, violation } of stylesheetMotion(compiled)) {
-    const at = originOf(byLine, decl);
-    if (at === null || !within(real, at.file) || !isRepo(at.file)) continue;
+  // each compiled declaration's source map origin; an unmapped clone takes the next mapped one's of the same text
+  const origins = new Map<Declaration, ReturnType<typeof originOf>>();
+  const later = new Map<string, ReturnType<typeof originOf>>();
+  for (let i = compiled.length - 1; i >= 0; i--) {
+    const d = compiled[i]!;
+    const key = `${propOf(d.prop)}\u0000${d.value.replace(/\s+/g, ' ').trim()}`;
+    const own = originOf(byLine, d);
+    if (own !== null) later.set(key, own);
+    origins.set(d, own ?? later.get(key) ?? null);
+  }
+  const provenance = async (d: Declaration): Promise<Provenance | null> => {
+    const at = origins.get(d) ?? null;
+    if (at === null || !within(real, at.file) || !isRepo(at.file)) return null;
     const file = posix(real, at.file);
-    const source = await sheets.declAt(file, at.line, at.column, propOf(decl.prop), decl.value);
-    if (source === null || ((await sheets.motion(file)).rules.get(source) ?? []).includes(violation.rule)) continue;
-    out.push({
-      kind: 'compiled', ...violation, file, line: source.source?.start?.line ?? at.line, symbol: symbolOf(source), snippet: `${quoted.prop}: ${quoted.value}`, context: symbolOf(decl),
-    });
+    const source = await sheets.declAt(file, at.line, at.column, propOf(d.prop), d.value);
+    if (source !== null) return { kind: 'decl', file, source };
+    const applied = await sheets.applyAt(file, at.line, at.column);
+    return applied === null ? null : { kind: 'apply', file, ...applied };
+  };
+  const reported = new Set<string>();
+  const report = (m: StylesheetMotion) => {
+    const key = `${m.file}\u0000${m.line}\u0000${m.rule}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    out.push(m);
+  };
+  for (const { decl, quoted, violation } of stylesheetMotion(compiled)) {
+    const at = await provenance(decl);
+    const named = quoted === decl ? at : await provenance(quoted);
+    if (at === null || named === null) continue;
+    const context = symbolOf(decl);
+    if (named.kind === 'apply' || at.kind === 'apply') {
+      // an @apply expansion: the one the message quotes, else the one that completes the violation
+      const site = named.kind === 'apply' ? named : (at as Extract<Provenance, { kind: 'apply' }>);
+      if (named.kind === 'apply' && runStylesheets.has(site.file)) continue; // the class check reports it at the @apply
+      report({ kind: 'compiled', ...violation, file: site.file, line: site.rule.source?.start?.line ?? 1, symbol: symbolOf(site.rule), snippet: site.token, context });
+      continue;
+    }
+    if (((await sheets.motion(at.file)).rules.get(at.source) ?? []).includes(violation.rule)) continue;
+    report({ kind: 'compiled', ...violation, file: at.file, line: at.source.source?.start?.line ?? 1, symbol: symbolOf(at.source), snippet: `${quoted.prop}: ${quoted.value}`, context });
   }
   return out;
 }
@@ -972,6 +1070,10 @@ export async function buildTailwind(
   const parts = split(css, baseline, set, placer(batchMap));
   if (parts.orphans.length > 0) throw new TailwindCompileError(entry, `Tailwind generated "${parts.orphans[0]}" for no class izzy-ds found`);
   const sheets = new SourceSheets(p.root);
+  // the project's custom variants that compile to :hover, from the entry and every repo stylesheet it loads
+  const sheetRoots = await Promise.all([...new Set([entry, ...resolved])].map((f) => sheets.parse(f)));
+  const hoverVariants = customHoverVariants(sheetRoots.filter((r): r is Root => r !== null));
+  sheets.hoverVariants = new Set(hoverVariants);
   if (utilities) await markWritten(parts, batchMap, p.root, runStylesheets, isRepoContent, sheets);
   const motion = await stylesheetsMotion({ css: baselineCss, map: baselineMap }, p.root, resolved, runStylesheets, isRepoContent, sheets);
   const unscanned = [...baseline.unscannedDecls, ...parts.unscanned];
@@ -1043,7 +1145,7 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, motion };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, motion, hoverVariants };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -1059,6 +1161,7 @@ export interface BuildWire {
   unscanned: UnscannedDecl[];
   offScale: [string, OffScale][];
   motion: StylesheetMotion[];
+  hoverVariants: string[];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -1077,6 +1180,7 @@ export function toWire(b: TailwindBuild): BuildWire {
     unscanned: [...b.unscanned],
     offScale: [...b.offScale],
     motion: [...b.motion],
+    hoverVariants: [...b.hoverVariants],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -1096,6 +1200,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
     unscanned: w.unscanned,
     offScale: new Map(w.offScale),
     motion: w.motion,
+    hoverVariants: w.hoverVariants,
   };
 }
 

@@ -266,8 +266,14 @@ describe('hoverContext: @variant', () => {
     for (const v of ['hover', 'group-hover', 'peer-hover/x', 'group-hover/item', 'has-hover']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(true);
   });
 
+  // PR #16 round 2, row 9: the project's custom variants that compile to :hover
+  it('reads a custom variant named in hoverVariants as hover, and only then', () => {
+    expect(hoverContext(['.card', '@variant pointer'], new Set(['pointer']))).toBe(true);
+    expect(hoverContext(['.card', '@variant pointer'], new Set(['hocus']))).toBe(false);
+  });
+
   it('reads no other variant as hover, a negated one included', () => {
-    for (const v of ['focus', 'pointer', 'not-hover', 'hovered', 'md']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
+    for (const v of ['focus', 'pointer', 'not-hover', 'hovered', 'md', 'group-not-hover', 'peer-not-hover/x']) expect(hoverContext(['.card', `@variant ${v}`]), v).toBe(false);
   });
 });
 

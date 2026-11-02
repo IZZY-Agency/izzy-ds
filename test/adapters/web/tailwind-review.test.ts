@@ -328,6 +328,23 @@ describe('re-review 3: a refusal in the compile child keeps its tool', () => {
 });
 
 // PR #14 Codex review, round 3 (pr14-codex-fixes-3.md), rows 3, 4 and 6.
+describe("PR #16 round 2, row 2: a compiled clone keeps its declaration's identity", () => {
+  // Tailwind's source map maps only the last clone of a declaration a custom variant repeats in each branch. With the
+  // variant in a package (so izzy-ds can't read it as hover from the repo's own @custom-variant rules), the hover clone,
+  // first and unmapped, is judged in the compiled pass through the clone that is mapped.
+  it('fails a declaration under a package variant whose hover branch comes first, at the declaration', async () => {
+    const root = copyOf((r) => {
+      write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
+      write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
+      write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n.card {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n`);
+    }, 'own');
+    const units = await tailwind(root);
+    expect(errorOf(units)).toBeUndefined();
+    const line = lineOf(root, 'src/app/globals.css', 'scale: 1.05');
+    expect(findingsOf(units).filter((f) => f.rule === 'web/hover-scale').map((f) => [f.file, f.line, f.snippet])).toEqual([['src/app/globals.css', line, 'scale: 1.05']]);
+  }, 30_000);
+});
+
 describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
   it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
     const root = copyOf((r) => {

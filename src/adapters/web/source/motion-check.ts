@@ -18,6 +18,7 @@ export interface MotionContext {
 }
 
 const SIDES = ['top', 'right', 'bottom', 'left', 'block', 'inline', 'block-start', 'block-end', 'inline-start', 'inline-end'];
+const NO_VARIANTS: ReadonlySet<string> = new Set();
 
 /** The properties whose animation re-runs layout on every frame: sizes, insets, margins and paddings. */
 export const LAYOUT_PROPERTIES: ReadonlySet<string> = new Set([
@@ -296,7 +297,10 @@ export interface MotionDeclNode {
  * violation with the declaration it sits on and the one its message quotes. The Tailwind check judges a stylesheet it
  * loads, and Tailwind's own output, the same way.
  */
-export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): { decl: D; quoted: D; violation: MotionViolation }[] {
+export function stylesheetMotion<D extends MotionDeclNode>(
+  decls: Iterable<D>,
+  hoverVariants: ReadonlySet<string> = NO_VARIANTS,
+): { decl: D; quoted: D; violation: MotionViolation }[] {
   const blocks = new Map<unknown, D[]>();
   for (const decl of decls) {
     const block = blocks.get(decl.parent);
@@ -307,7 +311,7 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
   for (const block of blocks.values()) {
     const { chain, keyframes } = enclosingOf(block[0] as { parent?: EnclosingNode });
     const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
-    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain), keyframes })) {
+    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain, hoverVariants), keyframes })) {
       out.push({ decl: block[at]!, quoted: block[quoted]!, violation: { rule, message } });
     }
   }
@@ -423,25 +427,34 @@ export function enclosingOf(node: { parent?: EnclosingNode | undefined }): Enclo
 }
 
 // Tailwind's `@variant <name>` (PR #16 row 3): `hover`, or a variant of another element's hover (`group-hover`,
-// `peer-hover/<group>`, `has-hover`), never a negated one (`not-hover`).
+// `peer-hover/<group>`, `has-hover`), never a negated one (`not-hover`, `group-not-hover`).
 const HOVER_VARIANT = /^(?:[\w-]+-)?hover(?:\/[\w-]+)?$/;
-function variantHover(atRule: string): boolean | null {
-  const head = /^@variant(?![\w-])\s*/i.exec(atRule);
-  if (head === null) return null;
-  const name = cssIdentName(atRule.slice(head[0].length).trim()).toLowerCase();
-  return HOVER_VARIANT.test(name) && !name.startsWith('not-');
+/** The variant a `@variant <name>` chain entry names, as written (escapes decoded); null for another entry. */
+export function variantName(entry: string): string | null {
+  const head = /^@variant(?![\w-])\s*/i.exec(entry.trimStart());
+  return head === null ? null : cssIdentName(entry.trimStart().slice(head[0].length).trim());
+}
+// `hoverVariants` (PR #16 round 2, row 9): the project's custom variants that compile to :hover in one of their branches.
+function variantHover(atRule: string, hoverVariants: ReadonlySet<string>): boolean | null {
+  const name = variantName(atRule);
+  if (name === null) return null;
+  if (hoverVariants.has(name)) return true;
+  const lower = name.toLowerCase();
+  // a negated hover (`not-hover`, `group-not-hover`) is no hover state
+  return HOVER_VARIANT.test(lower) && !lower.split(/[-/]/).includes('not');
 }
 
 /**
  * Whether a declaration under this chain of enclosing rules and at-rules (outermost first) applies on hover: a selector
  * in it, or the scoping root of an `@scope` prelude, holds a `:hover` that isn't negated, or Tailwind's `@variant` names
- * a hover variant. Other at-rules (`@media (hover: hover)`, a custom `@variant`) are conditions, never a hover state.
+ * a hover variant, or one of `hoverVariants`, the project's custom variants that compile to :hover. Other at-rules
+ * (`@media (hover: hover)`, another custom `@variant`) are conditions, never a hover state.
  */
-export function hoverContext(selectors: readonly string[]): boolean {
+export function hoverContext(selectors: readonly string[], hoverVariants: ReadonlySet<string> = NO_VARIANTS): boolean {
   return selectors.some((entry) => {
     const s = entry.trimStart();
     if (!s.startsWith('@')) return hasHover(s);
-    const variant = variantHover(s);
+    const variant = variantHover(s, hoverVariants);
     if (variant !== null) return variant;
     const start = scopeStart(s);
     return start !== null && hasHover(start);
