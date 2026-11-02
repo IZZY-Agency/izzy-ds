@@ -1,21 +1,29 @@
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
 // call and right after it, and then recovered with `izzy-ds apply --rollback` or by applying again. A rollback is killed
 // the same way and run again. Afterwards the team's files are byte-identical to before (rolled back) or to a clean apply,
 // and nothing is left behind: no `.izzy-tmp-*` file, no staging folder, no lock or lock leftover, no pending record.
+// Round 11, row 3: a rollback that keeps what it can't safely undo, killed at any point, reports the same kept list on the
+// next run, and an apply after it writes nothing through a team link; an apply that finds a rollback stopped in its
+// clean-up refuses, naming only `izzy-ds apply --rollback`, and the sweep follows that way out.
 // IZZY_KILL_SWEEP=1 runs every point; by default every 9th, to keep the suite quick. Every repo and plan is a test input.
 // Skipped on Windows: a run stopped right after `open` keeps its file open, and Windows can't delete an open file.
+// Round 11, row 7: one test per scenario and recovery, each owning its fixtures and its stopped runs: afterEach stops a
+// sweep a timeout left running, takes the fs hooks out, closes the stopped run's handles and drops every fixture the test
+// made, so a timeout never breaks the next test. The limit isn't a performance budget: about 2 s per point, at least 30 min.
 const STRIDE = process.env.IZZY_KILL_SWEEP === '1' ? 1 : 9;
+const limit = (points: number) => Math.max(30 * 60_000, Math.ceil(points / STRIDE) * 2_000);
 const STEPS: ApplyStep[] = [
   { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' },
   { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' },
@@ -29,8 +37,35 @@ interface Scenario {
   plan: Plan;
   original: Record<string, string>;
 }
-async function scenario(): Promise<Scenario> {
+// What a test owns: its fixtures, dropped in afterEach whatever happened, and whether it was stopped.
+interface Own {
+  aborted: boolean;
+  fixtures: Set<Fixture>;
+}
+let own: Own = { aborted: false, fixtures: new Set() };
+beforeEach(() => {
+  own = { aborted: false, fixtures: new Set() };
+});
+afterEach(async () => {
+  own.aborted = true; // a sweep a timeout left running makes no new fixture and stops at its next point
+  await releaseStops();
+  for (const f of own.fixtures) await dropFixture(f);
+  own.fixtures.clear();
+});
+class Aborted extends Error {}
+async function fixture(mine: Own): Promise<Fixture> {
+  if (mine.aborted) throw new Aborted('the test is over');
   const f = await makeFixture();
+  mine.fixtures.add(f);
+  return f;
+}
+async function drop(mine: Own, f: Fixture): Promise<void> {
+  mine.fixtures.delete(f);
+  await dropFixture(f);
+}
+
+async function scenario(mine: Own): Promise<Scenario> {
+  const f = await fixture(mine);
   await writeRepoFile(f.root, 'AGENTS.md', '# Team\n');
   await writeRepoFile(f.root, 'docs/x.md', 'x\n');
   const plan = await planned(f, draft('init', STEPS, { packageManager: 'npm' }));
@@ -39,14 +74,24 @@ async function scenario(): Promise<Scenario> {
 const scopeOf = (f: Fixture) => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
 const noPlanFiles = (tree: Record<string, string>) =>
   Object.fromEntries(Object.entries(tree).filter(([p]) => p !== '.izzy-ds/plan.json' && p !== '.izzy-ds/plan.diff'));
+const recordOfRepo = (s: Scenario): unknown => {
+  const file = pendingRecordPath(s.f.env);
+  if (!existsSync(file)) return undefined;
+  return (JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, unknown> }).transactions[realpathSync(s.f.root)];
+};
 
-// What a recovered repo and the per-user folder may still hold: no debris of any kind.
-async function debris(s: Scenario): Promise<string[]> {
+// What a recovered repo and the per-user folder may still hold: no debris of any kind. `kept`: the staging folder a
+// rollback kept for the team (kept.txt and the versions from before the apply), which stays.
+async function debris(s: Scenario, kept: string | null = null): Promise<string[]> {
   const found: string[] = [];
   const tree = await readTree(s.f.root);
   // writeFileSafe's temp files and mkdirSafe's temp folders (round 6) alike: readTree lists folders too
   for (const p of Object.keys(tree)) if (path.basename(p).startsWith('.izzy-tmp-')) found.push(p);
-  if (existsSync(path.join(s.f.root, '.izzy-ds/staging'))) found.push('.izzy-ds/staging');
+  const staging = path.join(s.f.root, '.izzy-ds/staging');
+  if (existsSync(staging)) {
+    const names = readdirSync(staging);
+    if (kept === null || names.length !== 1 || `.izzy-ds/staging/${names[0]}` !== kept) found.push(`.izzy-ds/staging (${names.join(', ')})`);
+  }
   if ((await loadJournal(s.f.root)).pending !== null) found.push('journal pending');
   const state = userStateDir(s.f.env);
   for (const name of existsSync(state) ? readdirSync(state) : []) {
@@ -57,167 +102,258 @@ async function debris(s: Scenario): Promise<string[]> {
   return found;
 }
 
-async function applied(): Promise<Record<string, string>> {
-  const s = await scenario();
+async function applied(mine: Own): Promise<Record<string, string>> {
+  const s = await scenario(mine);
   try {
     await applyPlan(s.f.root, applyOpts(s.f, s.plan));
     return await readTree(s.f.root);
   } finally {
-    await dropFixture(s.f);
+    await drop(mine, s.f);
   }
 }
 
-describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
-  it('an apply killed at any point is rolled back, or applied again, with nothing left behind', async () => {
-    const reference = await applied();
-    const s0 = await scenario();
-    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan)));
-    await dropFixture(s0.f);
-    expect(ops).toBeGreaterThan(20);
-    const failures: string[] = [];
-    let points = 0;
-    for (let n = 1; n <= ops; n++) {
-      for (const after of [false, true]) {
-        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0) continue;
-        for (const recover of ['rollback', 'apply'] as const) {
-          const s = await scenario();
-          const undo = selfReadsAsDead();
-          const point = `${after ? 'after' : 'before'} call ${n}, then ${recover}`;
-          try {
-            const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => applyPlan(s.f.root, applyOpts(s.f, s.plan)));
-            if (!stopped) continue;
-            points += 1;
-            if (recover === 'rollback') {
-              await rollbackPending(s.f.root, s.f.env);
-              const done = (await loadJournal(s.f.root)).entries.some((e) => e.id === s.plan.digest);
-              const tree = await readTree(s.f.root);
-              if (done ? JSON.stringify(noPlanFiles(tree)) !== JSON.stringify(reference) : JSON.stringify(tree) !== JSON.stringify(s.original)) {
-                failures.push(`${point}: the tree is neither as before nor as applied`);
-              }
-            } else {
-              const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan));
-              // killed after its last call, the run had finished: nothing is left to apply
-              const finished = r.status === 'nothing-to-apply' && (await loadJournal(s.f.root)).entries.some((e) => e.id === s.plan.digest);
-              if (!['applied', 'already-applied'].includes(r.status) && !finished) failures.push(`${point}: ${r.status}`);
-              if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(reference)) failures.push(`${point}: the tree isn't the applied one`);
-            }
-            for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
-          } catch (e) {
-            failures.push(`${point}: ${(e as Error).message}`);
-          } finally {
-            undo();
-            await dropFixture(s.f);
-          }
-        }
-      }
-    }
-    expect(points).toBeGreaterThan(0);
-    if (STRIDE === 1) {
-      console.info(`kill sweep: ${ops} apply calls, ${points / 2} apply kill points, each recovered by rollback and by apply`);
-      expect(points / 2).toBe(2 * ops - rejected); // round 6, row 4: every point counted is one where the run stopped
-    }
-    expect(failures).toEqual([]);
-  }, 600_000);
+const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`;
+const messageOf = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 
-  it('an apply whose run step fails, killed at any point, its rollback included, never ends half applied', async () => {
-    // round 3, row 4: the run step fails, so the apply rolls back in-process. A kill inside that rollback is finished by the
-    // next --rollback (always as before the plan) or apply: by then the command succeeds, so an apply may legitimately
-    // apply the whole plan, but a rollback under way is finished instead, and nothing ever reports applied on a tree that
-    // is only half applied.
-    const failing = () => fakeRunner(() => 1).runner;
-    const reference = await applied();
-    const s0 = await scenario();
-    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan, { runner: failing() })));
-    await dropFixture(s0.f);
-    expect(ops).toBeGreaterThan(20);
-    const failures: string[] = [];
-    let points = 0;
-    for (let n = 1; n <= ops; n++) {
-      for (const after of [false, true]) {
-        if ((2 * n + (after ? 1 : 0)) % STRIDE !== 0) continue;
-        for (const recover of ['rollback', 'apply', 'apply still failing'] as const) {
-          const s = await scenario();
-          const undo = selfReadsAsDead();
-          const point = `${after ? 'after' : 'before'} call ${n} of the failing apply, then ${recover}`;
-          try {
-            const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })));
-            if (!stopped) continue;
-            points += 1;
-            if (recover === 'rollback') {
-              await rollbackPending(s.f.root, s.f.env);
-              if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
-            } else if (recover === 'apply still failing') {
-              // round 4, row 9: applied again while the command still fails, it ends as before the plan, pending cleared
-              const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })).catch((e: unknown) => e);
-              if (!(r instanceof Error)) failures.push(`${point}: reported ${(r as { status: string }).status}`);
-              if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
-            } else {
-              const rollingBack = ((await loadJournal(s.f.root)).pending as { rollingBack?: boolean } | null)?.rollingBack === true;
-              const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
-              const status = (r as { status?: string }).status;
-              const tree = JSON.stringify(await readTree(s.f.root));
-              if (status === 'applied' || status === 'already-applied') {
-                if (rollingBack) failures.push(`${point}: re-applied a plan whose rollback was under way`);
-                if (tree !== JSON.stringify(reference)) failures.push(`${point}: reported ${status} on a tree that isn't the applied one`);
-              } else if (tree !== JSON.stringify(s.original)) {
-                failures.push(`${point}: not applied, and the tree isn't as before the plan`);
-              }
-            }
-            for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
-          } catch (e) {
-            failures.push(`${point}: ${(e as Error).message}`);
-          } finally {
-            undo();
-            await dropFixture(s.f);
-          }
-        }
+// One sweep: a counting run, then every point (2 × calls − rejecting calls at STRIDE 1), each in a fresh scenario.
+// `start` makes the scenario, `kill` is the run stopped at the point, `recover` checks what follows it and returns the
+// failures. The self-check holds at STRIDE 1: every point counted is one where the run stopped.
+async function sweep<S extends Scenario>(
+  mine: Own,
+  name: string,
+  start: () => Promise<S>,
+  kill: (s: S) => Promise<unknown>,
+  recover: (s: S, point: string) => Promise<string[]>,
+  every = STRIDE,
+): Promise<{ ops: number; rejected: number; points: number; failures: string[] }> {
+  const s0 = await start();
+  const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => kill(s0));
+  await drop(mine, s0.f);
+  const failures: string[] = [];
+  let points = 0;
+  for (let n = 1; n <= ops; n++) {
+    for (const after of [false, true]) {
+      if ((2 * n + (after ? 1 : 0)) % every !== 0) continue;
+      if (mine.aborted) return { ops, rejected, points, failures };
+      const s = await start();
+      const undo = selfReadsAsDead();
+      const point = `${after ? 'after' : 'before'} call ${n} of ${name}`;
+      try {
+        const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => kill(s));
+        if (!stopped) continue;
+        points += 1; // round 6, row 4: only where the run stopped
+        failures.push(...(await recover(s, point)));
+      } catch (e) {
+        if (!(e instanceof Aborted)) failures.push(`${point}: ${(e as Error).message}`);
+      } finally {
+        undo();
+        await drop(mine, s.f);
       }
     }
-    if (STRIDE === 1) {
-      console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 3} kill points, each recovered by rollback, by apply, and by apply still failing`);
-      expect(points / 3).toBe(2 * ops - rejected);
-    }
-    expect(failures).toEqual([]);
-  }, 600_000);
+  }
+  if (STRIDE === 1) console.info(`kill sweep, ${name}: ${ops} calls, ${rejected} rejecting, ${points} kill points`);
+  return { ops, rejected, points, failures };
+}
+
+// Row 3's way out, followed: an apply that refuses because a stopped rollback's clean-up is unfinished names only
+// `izzy-ds apply --rollback`; that rollback then finishes.
+async function followUnfinished(s: Scenario, r: Error): Promise<void> {
+  if (r.message === unfinished(s.plan)) await rollbackPending(s.f.root, s.f.env);
+}
+
+// The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260 };
+
+describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
+  for (const recover of ['rollback', 'apply'] as const) {
+    it(`an apply killed at any point, then ${recover === 'rollback' ? '--rollback' : 'applied again'}: rolled back or applied, with nothing left behind`, async () => {
+      const mine = own;
+      const reference = await applied(mine);
+      const r = await sweep(
+        mine,
+        `the apply, then ${recover}`,
+        () => scenario(mine),
+        (s) => applyPlan(s.f.root, applyOpts(s.f, s.plan)),
+        async (s, point) => {
+          const failures: string[] = [];
+          if (recover === 'rollback') {
+            await rollbackPending(s.f.root, s.f.env);
+            const done = (await loadJournal(s.f.root)).entries.some((e) => e.id === s.plan.digest);
+            const tree = await readTree(s.f.root);
+            if (done ? JSON.stringify(noPlanFiles(tree)) !== JSON.stringify(reference) : JSON.stringify(tree) !== JSON.stringify(s.original)) {
+              failures.push(`${point}: the tree is neither as before nor as applied`);
+            }
+          } else {
+            const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan));
+            // killed after its last call, the run had finished: nothing is left to apply
+            const finished = r.status === 'nothing-to-apply' && (await loadJournal(s.f.root)).entries.some((e) => e.id === s.plan.digest);
+            if (!['applied', 'already-applied'].includes(r.status) && !finished) failures.push(`${point}: ${r.status}`);
+            if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(reference)) failures.push(`${point}: the tree isn't the applied one`);
+          }
+          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+      );
+      expect(r.ops).toBeGreaterThan(20);
+      expect(r.points).toBeGreaterThan(0);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected); // round 6, row 4
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.clean));
+  }
+
+  // Round 3, row 4: the run step fails, so the apply rolls back in-process. A kill inside that rollback is finished by the
+  // next --rollback (always as before the plan) or apply: by then the command succeeds, so an apply may legitimately apply
+  // the whole plan, but a rollback under way is finished instead, and nothing ever reports applied on a tree that is only
+  // half applied. Round 4, row 9: applied again while the command still fails, it ends as before the plan, pending cleared.
+  // Round 11, row 3: past the journal's clear, an apply refuses until --rollback has finished the clean-up; the sweep
+  // follows that way out and checks the tree and the leftovers after it.
+  for (const recover of ['rollback', 'apply', 'apply still failing'] as const) {
+    it(`an apply whose run step fails, killed at any point, its rollback included, then ${recover}: never ends half applied`, async () => {
+      const mine = own;
+      const failing = () => fakeRunner(() => 1).runner;
+      const reference = await applied(mine);
+      const r = await sweep(
+        mine,
+        `the failing apply, then ${recover}`,
+        () => scenario(mine),
+        (s) => applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })),
+        async (s, point) => {
+          const failures: string[] = [];
+          if (recover === 'rollback') {
+            await rollbackPending(s.f.root, s.f.env);
+            if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
+          } else if (recover === 'apply still failing') {
+            const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: failing() })).catch((e: unknown) => e);
+            if (!(r instanceof Error)) failures.push(`${point}: reported ${(r as { status: string }).status}`);
+            else await followUnfinished(s, r);
+            if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before the plan`);
+          } else {
+            const rollingBack = ((await loadJournal(s.f.root)).pending as { rollingBack?: boolean } | null)?.rollingBack === true;
+            const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
+            const status = (r as { status?: string }).status;
+            if (r instanceof Error) await followUnfinished(s, r);
+            const tree = JSON.stringify(await readTree(s.f.root));
+            if (status === 'applied' || status === 'already-applied') {
+              if (rollingBack) failures.push(`${point}: re-applied a plan whose rollback was under way`);
+              if (tree !== JSON.stringify(reference)) failures.push(`${point}: reported ${status} on a tree that isn't the applied one`);
+            } else if (tree !== JSON.stringify(s.original)) {
+              failures.push(`${point}: not applied, and the tree isn't as before the plan`);
+            }
+          }
+          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+      );
+      expect(r.ops).toBeGreaterThan(20);
+      expect(r.points).toBeGreaterThan(0);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.failing));
+  }
 
   it('a rollback killed at any point is finished by the next --rollback, with nothing left behind', async () => {
+    const mine = own;
     const begun = async () => {
-      const s = await scenario();
+      const s = await scenario(mine);
       await beginTransaction(s.f.root, s.plan, s.f.env);
       for (const i of [0, 1, 2, 3]) await applyStepAt(s.f.root, s.plan, i, applyOpts(s.f, s.plan));
       return s;
     };
-    const s0 = await begun();
-    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => rollbackPending(s0.f.root, s0.f.env));
-    await dropFixture(s0.f);
-    expect(ops).toBeGreaterThan(5);
-    const failures: string[] = [];
-    let points = 0;
-    for (let n = 1; n <= ops; n++) {
-      for (const after of [false, true]) {
-        if ((2 * n + (after ? 1 : 0)) % Math.max(1, Math.floor(STRIDE / 3)) !== 0) continue;
-        const s = await begun();
-        const undo = selfReadsAsDead();
-        const point = `${after ? 'after' : 'before'} call ${n} of the rollback`;
-        try {
-          const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => rollbackPending(s.f.root, s.f.env));
-          if (!stopped) continue;
-          points += 1; // round 6, row 4: only where the run stopped
-          await rollbackPending(s.f.root, s.f.env);
-          if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
-          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
-        } catch (e) {
-          failures.push(`${point}: ${(e as Error).message}`);
-        } finally {
-          undo();
-          await dropFixture(s.f);
-        }
-      }
-    }
-    if (STRIDE === 1) {
-      console.info(`kill sweep: ${ops} rollback calls, ${points} rollback kill points`);
-      expect(points).toBe(2 * ops - rejected);
-    }
-    expect(failures).toEqual([]);
-  }, 600_000);
+    const r = await sweep(
+      mine,
+      'the rollback',
+      begun,
+      (s) => rollbackPending(s.f.root, s.f.env),
+      async (s, point) => {
+        const failures: string[] = [];
+        await rollbackPending(s.f.root, s.f.env);
+        if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
+        for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+        return failures;
+      },
+      Math.max(1, Math.floor(STRIDE / 3)),
+    );
+    expect(r.ops).toBeGreaterThan(5);
+    if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+    expect(r.failures.join('\n')).toBe('');
+  }, limit(POINTS.rollback));
+
+  // Round 11, row 3 (M-1): a run stopped after four steps, then the team edits a created file (a conflict with no copy) and
+  // a begin-time file (a conflict with its copy), puts a link to its own folder where the apply made docs/lnk, and makes
+  // newdir, which the plan needed, with its own file in it. A --rollback keeps all four and lists them, and restores
+  // docs/y.md. Killed at any point, the next run reports the same list; after the record is dropped (the clean-up's last
+  // step) the rollback is over, and kept.txt holds the list. Nothing is ever written through the link.
+  const keptSteps: ApplyStep[] = [
+    { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' },
+    { kind: 'create', path: 'docs/lnk/c.md', contents: 'c\n', owner: 'project' },
+    { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' },
+    { kind: 'integrate', path: 'docs/y.md', before: 'y\n', after: 'y2\n', description: 'edit' },
+    { kind: 'create', path: 'newdir/b.md', contents: 'b\n', owner: 'project' },
+  ];
+  async function keptScenario(mine: Own): Promise<Scenario> {
+    const f = await fixture(mine);
+    await writeRepoFile(f.root, 'docs/x.md', 'x\n');
+    await writeRepoFile(f.root, 'docs/y.md', 'y\n');
+    const plan = await planned(f, draft('init', keptSteps));
+    const original = await readTree(f.root);
+    await beginTransaction(f.root, plan, f.env);
+    for (const i of [0, 1, 2, 3]) await applyStepAt(f.root, plan, i, applyOpts(f, plan));
+    const at = (rel: string) => path.join(f.root, rel);
+    writeFileSync(at('docs/new/a.md'), 'a\nthe team adds a line\n');
+    writeFileSync(at('docs/x.md'), 'x2\nthe team adds a line\n');
+    rmSync(at('docs/lnk'), { recursive: true });
+    mkdirSync(at('docs/lnk-real'));
+    symlinkSync('lnk-real', at('docs/lnk'));
+    mkdirSync(at('newdir'));
+    writeFileSync(at('newdir/team.md'), "the team's file\n");
+    return { f, plan, original };
+  }
+  for (const recover of ['rollback', 'apply'] as const) {
+    it(`a rollback that keeps what it can't safely undo, killed at any point, then ${recover === 'rollback' ? '--rollback' : 'apply'}: the same kept list, nothing through the link`, async () => {
+      const mine = own;
+      // the reference: the same rollback, never stopped
+      const ref = await keptScenario(mine);
+      const expected = messageOf(await rollbackPending(ref.f.root, ref.f.env).catch((e: unknown) => e));
+      const list = expected.replace(/^the rollback finished, but /, '');
+      const finalTree = await readTree(ref.f.root);
+      const kept = stagingDir(ref.plan.digest);
+      const note = readFileSync(path.join(ref.f.root, kept, '.izzy-ds/kept.txt'), 'utf8');
+      await drop(mine, ref.f);
+      expect(expected).toMatch(/^the rollback finished, but izzy-ds kept what it couldn't safely undo: /);
+      for (const p of ['docs/new/a.md: ', 'docs/x.md: ', 'docs/lnk: ', 'newdir: ']) expect(list).toContain(p);
+      const r = await sweep(
+        mine,
+        `the keeping rollback, then ${recover}`,
+        () => keptScenario(mine),
+        (s) => rollbackPending(s.f.root, s.f.env),
+        async (s, point) => {
+          const failures: string[] = [];
+          const over = recordOfRepo(s) === undefined; // the record dropped: the clean-up's last step was done
+          const said: string[] = [];
+          if (recover === 'apply') {
+            const r = await applyPlan(s.f.root, applyOpts(s.f, s.plan)).catch((e: unknown) => e);
+            if (!(r instanceof Error)) failures.push(`${point}: the apply reported ${messageOf(r)}`);
+            said.push(messageOf(r));
+          }
+          said.push(messageOf(await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e)));
+          if (over) {
+            if (said.some((m) => m.includes(list))) failures.push(`${point}: reported a list once the rollback was over`);
+            if (said[said.length - 1] !== 'finished []') failures.push(`${point}: --rollback said ${said[said.length - 1]}`);
+          } else if (!said.some((m) => m.endsWith(list))) {
+            failures.push(`${point}: no run reported the kept list (${said.join(' | ')})`);
+          }
+          if (existsSync(path.join(s.f.root, 'docs/lnk-real/c.md'))) failures.push(`${point}: written through the team's link`);
+          const tree = await readTree(s.f.root);
+          if (JSON.stringify(tree) !== JSON.stringify(finalTree)) failures.push(`${point}: the tree isn't the rolled-back one`);
+          if (readFileSync(path.join(s.f.root, kept, '.izzy-ds/kept.txt'), 'utf8') !== note) failures.push(`${point}: kept.txt isn't the full list`);
+          for (const d of await debris(s, kept)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+        Math.max(1, Math.floor(STRIDE / 3)),
+      );
+      expect(r.ops).toBeGreaterThan(5);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.kept));
+  }
 });

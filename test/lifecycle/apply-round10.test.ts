@@ -756,10 +756,18 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message, fix: () => rmSync(at('.izzy-ds/staging')) }, tampered(plan)], [], run);
   });
 
-  it('resumed, a staged copy is edited: restore the file by hand, then --rollback', async () => {
+  // Round 11, row 1 changes the first message: a resume needs every staged copy and names only --rollback; the rollback's
+  // own refusal (the file restored by hand) then finishes it.
+  it('resumed, a staged copy is edited: --rollback, then restore the file by hand and --rollback', async () => {
     const plan = await base();
     writeFileSync(at(backupPath(plan.digest, 'docs/x.md')), 'planted\n');
-    await follow([tampered(plan)], [], () => applyPlan(f.root, applyOpts(f, plan)));
+    const resume: Way = {
+      message:
+        `${backupPath(plan.digest, 'docs/x.md')} doesn't hold the copy izzy-ds made of docs/x.md before applying; izzy-ds resumes an apply only while it can still ` +
+        'undo it, so it changed nothing; run izzy-ds apply --rollback',
+      fix: () => undefined,
+    };
+    await follow([resume, tampered(plan)], [], () => applyPlan(f.root, applyOpts(f, plan)));
   });
 
   it('apply, finishing an interrupted rollback: it finishes in one run too, keeping what it cannot safely undo', async () => {

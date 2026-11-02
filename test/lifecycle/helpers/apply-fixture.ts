@@ -75,12 +75,20 @@ export const applyOpts = (f: Fixture, plan: Plan, over: Partial<ApplyOptions> = 
 const DISK_OPS = ['open', 'rename', 'unlink', 'mkdir', 'rm', 'rmdir', 'chmod'] as const;
 type DiskOp = (typeof DISK_OPS)[number];
 
+// The stopAt sessions whose hooks are installed: releaseStops ends them (Task 3, round 11, row 7).
+interface StopSession {
+  released: boolean;
+  release: () => Promise<void>;
+}
+const sessions = new Set<StopSession>();
+
 /**
  * Runs `run` and, at its `stopAt.n`-th disk-changing call inside `scope` (before the call, or right `after` it), stops
  * it forever: nothing after that point ever runs, and the disk stays as that point left it, as after a kill. With no
  * `stopAt` it only counts the calls, and how many of them reject (`rejected`): a stop right after a call that rejects
  * never happens (the stop comes once the call resolves), so a sweep stops at 2 × ops − rejected points (round 6, row 4).
- * `match` narrows which calls count.
+ * `match` narrows which calls count. Only the handles of `open` calls inside `scope` are the run's own, closed when it
+ * ends: a handle another test opened meanwhile is never touched (round 11, row 7).
  */
 export async function stopAt(
   scope: readonly string[],
@@ -92,7 +100,8 @@ export async function stopAt(
   const { syncBuiltinESMExports } = await import('node:module');
   const saved = new Map<DiskOp, (...a: unknown[]) => Promise<unknown>>();
   const state = { count: 0, done: false, rejected: 0 };
-  // every FileHandle a hooked `open` returned: the stopped run never closes its own, so `finally` does (round 3, row 10)
+  // every FileHandle a hooked `open` inside the scope returned: the stopped run never closes its own, so its end does
+  // (round 3, row 10)
   const handles: { fd: number; close(): Promise<void> }[] = [];
   const track = (result: unknown) => {
     if (result !== null && typeof result === 'object' && 'fd' in result && 'close' in result) handles.push(result as (typeof handles)[number]);
@@ -106,7 +115,8 @@ export async function stopAt(
     fsp[op] = async (...args: unknown[]) => {
       const strings = args.filter((a): a is string => typeof a === 'string');
       const inScope = strings.length > 0 && scope.some((s) => strings[0]!.startsWith(s));
-      if (state.done || !inScope || !match(op, strings)) return real(...args).then(track);
+      if (!inScope) return real(...args);
+      if (state.done || !match(op, strings)) return real(...args).then(track);
       state.count += 1;
       if (at === null || state.count !== at.n) {
         return real(...args).then(track, (e: unknown) => {
@@ -121,14 +131,31 @@ export async function stopAt(
     };
   }
   syncBuiltinESMExports();
+  // the hooks out and the run's handles closed, once: by its end, or by releaseStops after a test timed out
+  const session: StopSession = {
+    released: false,
+    release: async () => {
+      if (session.released) return;
+      session.released = true;
+      sessions.delete(session);
+      state.done = true; // a run still going calls through unhooked
+      for (const [op, real] of saved) fsp[op] = real;
+      syncBuiltinESMExports();
+      for (const h of handles) if (h.fd >= 0) await h.close().catch(() => undefined);
+    },
+  };
+  sessions.add(session);
   try {
     const outcome = await Promise.race([run().then(() => 'finished', () => 'finished'), stopped]);
     return { stopped: outcome === 'stopped', ops: state.count, rejected: state.rejected };
   } finally {
-    for (const [op, real] of saved) fsp[op] = real;
-    syncBuiltinESMExports();
-    for (const h of handles) if (h.fd >= 0) await h.close().catch(() => undefined);
+    await session.release();
   }
+}
+
+/** Ends every stopAt session still hooked (a test that timed out mid-run): its hooks out, its handles closed. */
+export async function releaseStops(): Promise<void> {
+  for (const session of [...sessions].reverse()) await session.release(); // the last hooked first: each restores what it found
 }
 
 /** Makes this process's own pid read as gone to `process.kill(pid, 0)`, as a killed run's is; returns the undo. */

@@ -1,8 +1,13 @@
+import { promises as fsp } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { lifecycleStub } from './helpers/adapter-stub.js';
+import { releaseStops, stopAt } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 import { testConfig } from '../support/fixtures.js';
+import { tempDir } from '../helpers/temp.js';
 
 // Test inputs throughout.
 describe('lifecycleStub', () => {
@@ -34,5 +39,44 @@ describe('readTree', () => {
     } finally {
       await removeRepo(root);
     }
+  });
+});
+
+// Task 3, round 11, row 7: a kill-sweep test that times out must not break the next one. stopAt closes only the stopped
+// run's own handles, and releaseStops ends a session a timed-out test left. Every folder and file is a test input.
+describe.skipIf(process.platform === 'win32')('stopAt and releaseStops', () => {
+  it("closes only the stopped run's handles: one opened outside its scope meanwhile stays open", async () => {
+    const inside = tempDir('izzy-ds-in-');
+    const outside = tempDir('izzy-ds-out-');
+    let other: FileHandle | undefined;
+    const r = await stopAt([inside], { n: 2, after: false }, async () => {
+      await fsp.open(path.join(inside, 'a'), 'w'); // call 1, the run's own
+      other = await fsp.open(path.join(outside, 'b'), 'w'); // outside the scope: another test's
+      await fsp.open(path.join(inside, 'c'), 'w'); // call 2: stopped here
+    });
+    expect(r.stopped).toBe(true);
+    expect(other!.fd).toBeGreaterThanOrEqual(0);
+    await other!.writeFile('still open'); // never EBADF
+    await other!.close();
+  });
+
+  it('releaseStops ends a session a timed-out test left: its hooks come out and its handles are closed', async () => {
+    const inside = tempDir('izzy-ds-in-');
+    const real = fsp.open;
+    let own: FileHandle | undefined;
+    let go!: () => void;
+    const held = new Promise<void>((r) => (go = r));
+    const running = stopAt([inside], { n: 99, after: false }, async () => {
+      own = await fsp.open(path.join(inside, 'a'), 'w');
+      await held; // still going when its test times out
+    });
+    while (own === undefined) await new Promise((r) => setTimeout(r, 1));
+    expect(fsp.open).not.toBe(real);
+    await releaseStops();
+    expect(fsp.open).toBe(real);
+    expect(own.fd).toBe(-1);
+    go();
+    expect((await running).stopped).toBe(false);
+    expect(fsp.open).toBe(real);
   });
 });

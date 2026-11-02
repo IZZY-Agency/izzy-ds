@@ -31,7 +31,7 @@ const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '
 // absent file, one that isn't a record, or one for another repo, vouches for nothing.
 async function recordedDigests(dir: string, realRoot: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   const file = planRecordPath(realRoot, env);
-  if ((await checkUserStateFile(file)) === 'absent') return [];
+  if ((await checkUserStateFile(file, undefined, undefined, env)) === 'absent') return [];
   let text: string;
   try {
     text = await readTextSafe(dir, path.basename(file));
