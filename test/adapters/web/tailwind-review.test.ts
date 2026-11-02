@@ -356,6 +356,22 @@ describe('PR #16 round 4: a package variant gives no source motion finding', () 
   }, 30_000);
 });
 
+describe("PR #16 round 5, row 9: the sibling check compares a declaration's conditions one by one, never by their text", () => {
+  // test input: a package whose two utilities sit under attribute selectors holding the display separator ` » `
+  it('reports the fallback a sibling under a different condition leaves unfilled', async () => {
+    const root = copyOf((r) => {
+      write(r, 'node_modules/sep-kit/package.json', JSON.stringify({ name: 'sep-kit', version: '1.0.0', style: 'index.css' }));
+      write(r, 'node_modules/sep-kit/index.css', '/* test input */\n@utility filler {\n  &[data-key="a » b » c » d"] {\n    --tw-ease: var(--fx-motion-easing-emphasized);\n  }\n}\n@utility consumer {\n  &[data-key="a » c » b » d"] {\n    transition-timing-function: var(--tw-ease, ease);\n  }\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "sep-kit";'));
+      write(r, 'src/components/Sep.tsx', '// test input\nexport const S = () => <i className="filler consumer" data-key="a » c » b » d" />;\n');
+    }, 'links');
+    const units = await source(root);
+    expect(errorOf(units)).toBeUndefined();
+    const found = findingsOf(units).filter((f) => f.file === 'src/components/Sep.tsx' && f.rule === 'web/tailwind-utility-value');
+    expect(found.map((f) => [f.snippet, f.message.includes('Raw fallback "ease"')])).toEqual([['consumer', true]]);
+  }, 30_000);
+});
+
 describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
   it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
     const root = copyOf((r) => {

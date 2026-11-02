@@ -1,4 +1,5 @@
 // Svelte components (Plan 4 Task 5): `svelte/compiler` parse in modern mode.
+import postcss from 'postcss';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
@@ -68,43 +69,67 @@ function styleDirective(node: Node, scan: Scan, st: State): void {
 // A Svelte element's `style="…"` attribute: it reaches the element before its style directives, which override it, so
 // it joins the element's style application as its static style (PR #16 rounds 3 and 4); stylelint judges its values.
 // In a mixed one (`transition: width 200ms; color: {c}`), each expression in a value stands for a run-time part; one
-// anywhere else may be any declaration, so the element's motion is the rendered stage's.
+// anywhere else may be any declaration, so the element's motion is the rendered stage's (mixedStyle).
 function staticStyle(node: Node, scan: Scan, st: State): void {
   const parts = partsOf(node.value);
   if (parts === null || parts.length === 0) return;
   if (parts.every((x) => x.type === 'Text')) {
-    addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true });
+    addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true, static: true });
     return;
   }
-  // each expression as a run of one character the file never holds, as long as its source: offsets stay the file's
-  let hole = 0xe000;
-  while (scan.text.includes(String.fromCharCode(hole))) hole++;
-  const mark = String.fromCharCode(hole);
-  const start = parts[0]!.start;
-  const css = parts.map((x) => (x.type === 'Text' ? scan.text.slice(x.start, x.end) : mark.repeat(x.end - x.start))).join('');
-  let depth = 0;
-  let from = 0;
-  const declare = (to: number) => {
-    const piece = css.slice(from, to);
-    const colon = piece.indexOf(':');
-    if (colon < 0 || piece.slice(0, colon).includes(mark)) {
-      if (piece.includes(mark) && scan.app !== undefined) scan.app.unknown = true;
-      return;
-    }
-    const property = piece.slice(0, colon).trim().toLowerCase();
-    const raw = piece.slice(colon + 1).trim();
-    const value = raw.replace(/\s*!\s*important$/i, '').replace(new RegExp(`${mark}+`, 'g'), mark);
-    if (!isStyleProperty(property)) return;
-    const offset = start + from + (piece.length - piece.trimStart().length);
-    const resolved = value.includes(mark) ? { text: value, dynamic: false, hole: mark } : { text: value, dynamic: false };
-    addResolved(scan, property, [resolved], st, piece.trim(), offset, 0, { motionOnly: true, important: value !== raw.replace(new RegExp(`${mark}+`, 'g'), mark) });
-  };
-  for (let i = 0; i < css.length; i++) {
-    if (css[i] === '(') depth++;
-    else if (css[i] === ')') depth--;
-    else if (css[i] === ';' && depth === 0) { declare(i); from = i + 1; }
+  mixedStyle(parts, scan, st);
+}
+
+/**
+ * The static part of a mixed `style` attribute, read with PostCSS (PR #16 round 5, rows 2, 4 and 24), so a comment or a
+ * commented `!important` reads as the browser reads it. Each expression becomes one placeholder, an identifier whose
+ * numeric suffix is longer than every suffix the file already holds after that prefix, so it is absent from the file and
+ * found in one pass over it. A declaration whose value holds it is a run-time hole; a snippet is the source
+ * as written, expressions included.
+ */
+function mixedStyle(parts: Part[], scan: Scan, st: State): void {
+  // `izzy-ds-hole-` and a run of 1s one longer than any digit run the file holds after that prefix
+  let longest = 0;
+  for (const m of scan.text.matchAll(/izzy-ds-hole-(\d*)/g)) longest = Math.max(longest, m[1]!.length);
+  const hole = `izzy-ds-hole-${'1'.repeat(longest + 1)}`;
+  // the CSS text, and for each of its pieces the file offset it starts at
+  let css = '';
+  const pieces: { at: number; from: number; length: number }[] = [];
+  for (const x of parts) {
+    pieces.push({ at: css.length, from: x.start, length: x.type === 'Text' ? x.end - x.start : hole.length });
+    css += x.type === 'Text' ? scan.text.slice(x.start, x.end) : hole;
   }
-  declare(css.length);
+  // the file offset of the character at a CSS offset: in a text piece its own; in a placeholder the expression's first,
+  // or with `last`, the one after the expression
+  const fileAt = (offset: number, last = false): number => {
+    let i = pieces.length - 1;
+    while (i > 0 && pieces[i]!.at > offset) i--;
+    const part = parts[i]!;
+    if (part.type !== 'Text') return last ? part.end : part.start;
+    return pieces[i]!.from + (offset - pieces[i]!.at) + (last ? 1 : 0);
+  };
+  let root: postcss.Root;
+  try {
+    root = postcss.parse(css, { map: false });
+  } catch {
+    if (scan.app !== undefined) scan.app.unknown = true; // not CSS postcss reads, an expression included
+    return;
+  }
+  for (const n of root.nodes) {
+    if (n.type === 'comment') continue;
+    if (n.type !== 'decl' || n.prop.includes(hole)) {
+      if (scan.app !== undefined) scan.app.unknown = true;
+      continue;
+    }
+    const property = n.prop.trim().toLowerCase();
+    if (!isStyleProperty(property) && !/^(?:-[a-z]+-)?(?:transition(?:-property|-duration)?|all)$/.test(property)) continue;
+    const from = n.source?.start?.offset ?? 0;
+    const to = n.source?.end?.offset ?? css.length;
+    const snippet = scan.text.slice(fileAt(from), fileAt(Math.max(from, to - 1), true)).trim().replace(/;$/, '');
+    const value = n.value;
+    const resolved = value.includes(hole) ? { text: value, dynamic: false, hole } : { text: value, dynamic: false };
+    addResolved(scan, property, [resolved], st, snippet, fileAt(from), 0, { motionOnly: true, static: true, ...(n.important ? { important: true } : {}) });
+  }
 }
 
 // A plain element or `<svelte:element>`, with no spread attribute (which may replace its class and style): its class

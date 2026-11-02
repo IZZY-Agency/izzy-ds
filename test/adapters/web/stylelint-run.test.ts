@@ -573,7 +573,6 @@ describe('kitStylelintConfig', () => {
     root: '/abs/repo',
     variables: { $gap: ['13px'] },
     functions: ['twice'],
-    templateStyles: true, // an izzy-ds run: the template pass judges Vue and Svelte static style attributes (PR #16 round 4)
   };
 
   it('loads the two plugins and sets the strict-value, unit, hex, layout and izzy-ds rules', () => {
@@ -595,19 +594,19 @@ describe('kitStylelintConfig', () => {
     for (const r of Object.values(RULES)) {
       expect(rules[r]).toEqual([true, {
         registry, tailwind: input.tailwind, feeds: { '--gap': ['space'] }, generated: ['dist/**'], root: '/abs/repo',
-        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report', templateStyles: true,
+        variables: { $gap: ['13px'] }, functions: ['twice'], unknownVariables: 'report',
       }]);
     }
   });
 
-  it('enables the motion rules wherever the registry rule is: the source config and the compiled config (unslop plan Task 3)', () => {
+  it('enables the motion rules wherever the registry rule is on source, never on compiled SCSS or Less (unslop plan Task 3; PR #16 round 5)', () => {
     const motion = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
     const source = kitStylelintConfig(input).rules!;
     const compiled = compiledStylelintConfig({ izzyPlugin: '/abs/izzy.js', registry, tailwind: {}, feeds: {}, root: '/abs/repo', generated: [] }).rules!;
-    expect(compiled[RULES.hoverScale]).toEqual([true, expect.objectContaining({ compiled: true })]); // no @variant name read as hover (PR #16 round 4)
-    for (const r of [RULES.use, ...motion]) {
+    expect(compiled[RULES.use]).toBeDefined();
+    for (const r of motion) {
       expect(source[r], r).toBeDefined();
-      expect(compiled[r], r).toBeDefined();
+      expect(compiled[r], r).toBeUndefined(); // a variable's value or a mixin's body is a second place
     }
     const none = kitStylelintConfig({ ...input, registry: null }).rules!;
     for (const r of [RULES.use, ...motion]) expect(none[r], r).toBeUndefined();

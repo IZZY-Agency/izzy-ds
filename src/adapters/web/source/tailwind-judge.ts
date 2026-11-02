@@ -25,6 +25,7 @@ import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
 import { classMotion, NO_UTILITIES, repoUtilities, variantsOf, type RepoUtilities } from './tailwind-motion.js';
+import { DEFAULT_BREAKPOINTS } from './motion-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -105,8 +106,7 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
 // condition the utility adds itself (`@utility x { @media … { --tw-ease: … } }`, `&:hover`) stays one.
 const SELECTOR_CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 function compiledConditions(decl: CompiledDecl, token: string): string[] {
-  if (decl.context === '') return [];
-  return decl.context.split(' » ').map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
+  return decl.chain.map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
 }
 // Whether a replacement applies wherever the consumer does: each of its conditions is one of the consumer's.
 function coveredBy(replacement: readonly string[], consumer: readonly string[]): boolean {
@@ -142,6 +142,17 @@ function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: 
   return ok;
 }
 
+// The breakpoints a class's `md:` may name (PR #16 round 5, row 8): Tailwind's defaults and the theme's own.
+const BREAKPOINTS = new WeakMap<TailwindBuild, ReadonlySet<string>>();
+function breakpointsOf(build: TailwindBuild): ReadonlySet<string> {
+  let names = BREAKPOINTS.get(build);
+  if (names === undefined) {
+    names = new Set([...DEFAULT_BREAKPOINTS, ...[...build.theme.keys()].flatMap((k) => (k.startsWith('--breakpoint-') ? [k.slice('--breakpoint-'.length)] : []))]);
+    BREAKPOINTS.set(build, names);
+  }
+  return names;
+}
+
 /**
  * Judges each class site's compiled declarations: the scope's index and feeds (the run's, merged with the build's) and
  * the file's locals, plus the build's theme definitions and the class's own custom properties. A Tailwind slot
@@ -160,7 +171,7 @@ export function judgeClasses(
     build.byClass.get(site.token) ?? build.inline.find((i) => i.site.group === site.group && i.site.token === site.token)?.decls ?? [];
   let ranks: Map<string, number> | undefined; // made once a list needs it
   const rank = (token: string) => (ranks ??= new Map([...build.byClass.keys()].map((t, i) => [t, i]))).get(token) ?? -1;
-  const motion = classMotion(sites, declsOf, rank, utilities);
+  const motion = classMotion(sites, declsOf, rank, utilities, breakpointsOf(build));
   // PR #14 row 6: a slot a sibling fills makes a fallback dead only when both always apply together: the same group,
   // the same variant stack, and neither under a condition (`on && 'x'`, an object key, a cva/tv variant)
   const conditionsOf = (site: ClassSite) => `${site.group}\u0000${variantsOf(site.token)}`;

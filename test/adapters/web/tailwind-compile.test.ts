@@ -721,6 +721,121 @@ describe('motion rules on compiled Tailwind classes', () => {
       ['src/components/List.tsx', 7, 'web/hover-scale', 'hover:scale-105'],
     ]);
   }, 60_000);
+
+  // PR #16 round 5 (Codex rows 1, 5-8, 18-20, 25; the confirm's 3-6 and 12). Test inputs throughout; each line of a
+  // component is one case, so a finding's line names its case.
+  describe('round 5: one class list, as written', () => {
+    const LINES = [
+      '// test input: one case per line (PR #16 round 5)',
+      "import { cn } from './cn';",
+      'export const R = ({ c }: { c: boolean }) => (',
+      '  <div>',
+      '    <p className="transition-all [--tw-duration:var(--tw-ease)] [--tw-ease:var(--tw-duration)]" />',
+      '    <p className="transition-all duration-300" />',
+      '    <button className="hover:scale-105 scale-100!" />',
+      '    <button className="hover:scale-105 !scale-100" />',
+      '    <button className="hover:scale-105 scale-100" />',
+      '    <button className="hover:scale-105! scale-100!" />',
+      '    <button className="transition-all [--tw-duration:0s]" />',
+      '    <button className="transition-all [--tw-duration:200ms]" />',
+      '    <button className="transition-all duration-300 [--tw-duration:0s]" />',
+      '    <button className="hover:not-hover:scale-105" />',
+      '    <button className="md:hover:scale-105" />',
+      '    <button className="dark:group-hover:scale-105" />',
+      '    <button className="focus:hover:scale-105" />',
+      '    <button className="pointer:hover:scale-105" />',
+      '    <button className="[&:hover]:scale-105" />',
+      '    <button className="[&:not(:hover)]:scale-105" />',
+      '    <button className="[&.active]:hover:scale-105" />',
+      '    <button className="transition-all transition-discrete" />',
+      '    <button className="transition-all transition-colors" />',
+      "    <p className={cn('duration-300', c && 'transition-[width]')} />",
+      '    <p className="transition-all duration-0 duration-300" />',
+      '    <div class="transition-all" className="duration-0" />',
+      '    <div class="transition-all" classList={{ "duration-0": c }} />',
+      "    <p className={'transition-all ' + 'duration-' + '0'} />",
+      '  </div>',
+      ');',
+      '',
+    ];
+    const at = (text: string) => LINES.indexOf(text) + 1;
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        appendEntry(r, '@custom-variant pointer (&:hover);\n');
+        write(r, 'src/components/Round5.tsx', LINES.join('\n'));
+        write(r, 'src/components/Round5.astro', '<i class="transition-all" class:list={["duration-0"]} />\n<i class="transition-all" class:list={["duration-300"]} />\n');
+        write(r, 'src/components/Round5.vue', '<template>\n  <div>\n    <i class="transition-all" :class="[\'duration-0\']" />\n    <i class="transition-all" :class />\n  </div>\n</template>\n');
+        write(r, 'src/components/Round5.svelte', '<i class="transition-all" class:duration-0={on}></i>\n');
+        write(r, 'src/pages/round5.html', '<p class="transition-all" class="duration-0">test input</p>\n');
+        write(r, 'src/styles/round5.module.css', '/* test input */\n@reference "../app/globals.css";\n.btn {\n  @apply transition-all;\n  @apply hover:duration-0;\n}\n');
+      });
+      found = (await motionIn(root)).filter(([file]) => String(file).includes('ound5'));
+    }, 120_000);
+    const lines = (file: string) => found.filter(([f]) => f === file).map(([, line, rule]) => [line, rule]);
+
+    it('row 1: a slot cycle is never filled in; a slot the list sets plainly is', () => {
+      expect(lines('src/components/Round5.tsx').filter(([line]) => (line as number) <= at('    <p className="transition-all duration-300" />'))).toEqual([
+        [at('    <p className="transition-all duration-300" />'), 'web/transition-all'],
+      ]);
+    });
+
+    it('row 6: an important scale on another class beats a hover one that isn\'t', () => {
+      const scale = lines('src/components/Round5.tsx').filter(([, rule]) => rule === 'web/hover-scale').map(([line]) => LINES[(line as number) - 1]!.trim());
+      expect(scale.filter((l) => l.includes('scale-100'))).toEqual(['<button className="hover:scale-105 scale-100" />', '<button className="hover:scale-105! scale-100!" />']);
+    });
+
+    it('row 7: every slot the list sets is read; one set twice is skipped', () => {
+      const transitions = lines('src/components/Round5.tsx').filter(([, rule]) => rule === 'web/transition-all').map(([line]) => LINES[(line as number) - 1]!.trim());
+      expect(transitions.filter((l) => l.includes('[--tw-duration:'))).toEqual(['<button className="transition-all [--tw-duration:200ms]" />']);
+    });
+
+    it('rows 8 and 18: hover needs a hover variant and only condition variants beside it; an arbitrary one is read literally', () => {
+      const scale = lines('src/components/Round5.tsx').filter(([, rule]) => rule === 'web/hover-scale').map(([line]) => LINES[(line as number) - 1]!.trim());
+      // rendered web/hover-scale judges the rest: a negating, focus, custom or :not(:hover) variant
+      expect(scale.filter((l) => !l.includes('scale-100'))).toEqual([
+        '<button className="md:hover:scale-105" />',
+        '<button className="dark:group-hover:scale-105" />',
+        '<button className="[&:hover]:scale-105" />',
+        '<button className="[&.active]:hover:scale-105" />',
+      ]);
+    });
+
+    it("row 19: transition-discrete is tailwind-merge's other family; two transition-property classes are skipped", () => {
+      const transitions = lines('src/components/Round5.tsx').map(([line, rule]) => [LINES[(line as number) - 1]!.trim(), rule]);
+      expect(transitions.filter(([l]) => String(l).includes('transition-discrete') || String(l).includes('transition-colors'))).toEqual([
+        ['<button className="transition-all transition-discrete" />', 'web/transition-all'],
+      ]);
+    });
+
+    it('row 20: the confirm\'s pinned skips (M10, M12, M22) give no source finding', () => {
+      // rendered web/animated-layout-property and web/transition-all read what the element computes
+      for (const text of ["    <p className={cn('duration-300', c && 'transition-[width]')} />", '    <p className="transition-all duration-0 duration-300" />']) {
+        expect(lines('src/components/Round5.tsx').filter(([line]) => line === at(text)), text).toEqual([]);
+      }
+      expect(lines('src/styles/round5.module.css')).toEqual([]);
+    });
+
+    it("rows 5, 17 and 25: all of an element's class attributes are one list; a joined string or a repeated attribute is skipped", () => {
+      // rendered web/transition-all
+      for (const text of ['    <div class="transition-all" className="duration-0" />', '    <div class="transition-all" classList={{ "duration-0": c }} />', "    <p className={'transition-all ' + 'duration-' + '0'} />"]) {
+        expect(lines('src/components/Round5.tsx').filter(([line]) => line === at(text)), text).toEqual([]);
+      }
+      expect(lines('src/components/Round5.astro')).toEqual([[2, 'web/transition-all']]);
+      expect(lines('src/components/Round5.vue')).toEqual([]);
+      expect(lines('src/components/Round5.svelte')).toEqual([]);
+      expect(lines('src/pages/round5.html')).toEqual([]);
+    });
+  });
+
+  it('row 1: sixteen self-referencing slot terms finish fast, with no finding', async () => {
+    const terms = Array.from({ length: 16 }, () => 'var(--tw-duration)').join('+');
+    const root = copyOf((r) => write(r, 'src/pages/slots.html', `<p class="transition-all duration-[calc(${terms})]">test input</p>\n`));
+    const start = performance.now();
+    const found = await motionIn(root);
+    expect(found.filter(([file]) => file === 'src/pages/slots.html')).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(15_000); // the whole source run; the motion rules alone are far under 1 s
+  }, 60_000);
 });
 
 describe("when the Tailwind check can't run", () => {

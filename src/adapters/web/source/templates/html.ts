@@ -1,7 +1,7 @@
 // Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes belong to stylelint.
 import { Parser } from 'htmlparser2';
 import { commentAt, type MarkerComment } from '../suppressions.js';
-import { addClassString, inClassGroup, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
+import { addClassString, inClassGroup, markDynamic, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 /**
@@ -9,7 +9,7 @@ import type { StyleBlock, StyleSite } from './index.js';
  * file, and the tag path down to its element), its `<style>` blocks and its comments.
  */
 export interface ParsedHtml {
-  classes: { value: string; start: number; tags: string[] }[];
+  classes: { value: string; start: number; tags: string[]; element: number }[]; // element: which element it is on
   styles: StyleBlock[];
   comments: MarkerComment[]; // HTML comments: tool markers and postcss directives
 }
@@ -28,16 +28,18 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
   const html: ParsedHtml = { classes: [], styles: [], comments: [] };
   const tags: string[] = [];
   let opening = '';
+  let element = 0;
   let style: string | null = null;
   let lang: string | null = null;
   const parser = new Parser({
     onopentagname(name) {
       opening = name;
+      element++;
     },
     // every class attribute, quoted or not, even a repeated one (Tailwind reads them all from the source)
     onattribute(name, value, quote) {
       if (name !== 'class' || quote === undefined) return;
-      html.classes.push({ value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening] });
+      html.classes.push({ value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening], element });
     },
     onopentag(name, attribs) {
       tags.push(name);
@@ -67,8 +69,16 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
 
 export function htmlSitesOf(file: string, text: string, html: ParsedHtml, sink: ClassSink = {}): StyleSite[] {
   const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, sink);
-  // an HTML element's class attribute is all its classes: one element's static class list (PR #16 round 4)
-  for (const c of html.classes) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }), true);
+  // an HTML element's class attributes are one element's static class list (PR #16 round 4); one written twice leaves
+  // the browser's choice to the rendered stage (PR #16 round 5, row 25)
+  const byElement = new Map<number, ParsedHtml['classes']>();
+  for (const c of html.classes) byElement.set(c.element, [...(byElement.get(c.element) ?? []), c]);
+  for (const list of byElement.values()) {
+    inClassGroup(scan, list[0]!.start, () => {
+      if (list.length > 1) markDynamic(scan);
+      for (const c of list) addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags });
+    }, true);
+  }
   return sitesOf(scan);
 }
 

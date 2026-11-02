@@ -296,7 +296,6 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     root: p.root,
     variables: Object.fromEntries([...opts.variables].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, [...v]])),
     functions: [...opts.functions].sort(),
-    templateStyles: true,
   });
   const ignorePath = path.join(packageRoot(), EMPTY_STYLELINTIGNORE);
   const tokenFiles = new Set(opts.tokenDefinitions ?? []);

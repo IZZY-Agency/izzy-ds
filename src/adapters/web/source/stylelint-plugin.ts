@@ -45,11 +45,6 @@ export interface PluginOptions {
   unknownVariables?: 'report' | 'skip'; // 'skip' in an editor, where `variables` holds only the open file's definitions
   generated?: string[]; // globs, relative to `root`: generated files are exempt
   root?: string; // the directory `generated` is relative to (the repo root); default process.cwd()
-  // true in an izzy-ds run (PR #16 round 4): the template pass owns the motion rules of a Vue or Svelte element's static
-  // style attribute, beside that element's bound styles; a standalone or editor config judges the attribute here
-  templateStyles?: boolean;
-  // a preprocessor's compiled CSS (PR #16 round 4): a `@variant` name there may be one a variable made, never hover
-  compiled?: boolean;
 }
 
 // An option set to undefined counts as absent.
@@ -65,8 +60,6 @@ const POSSIBLE_OPTIONS = {
   variables: [isObject],
   functions: [isString],
   unknownVariables: ['report', 'skip'],
-  templateStyles: [true, false],
-  compiled: [true, false],
 };
 
 const fileRegistries = new Map<string, { mtimeMs: number; registry: Registry }>();
@@ -266,11 +259,12 @@ const noRawPreprocessorVariable = defineRule(
 
 // ---- the motion rules (unslop plan Task 3) ----
 
-// A static style attribute in a Vue or Svelte template (PR #16 round 4): in an izzy-ds run the template pass judges it
-// with the element's bound styles (`:style`, `style:x`), which apply after it.
+// A style attribute in a Vue, Svelte or Astro template (PR #16 round 5, row 16): whether its motion is the element's
+// own depends on the element (a component, a spread attribute, a bound style), which only the template pass sees, so it
+// judges them, in every mode. An HTML file's style attribute is stylelint's.
 function templateStyle(decl: Declaration): boolean {
   const own = decl.root() as Root & { source?: { inline?: boolean; input?: { file?: string } } };
-  return own.source?.inline === true && /\.(?:vue|svelte)$/i.test(own.source.input?.file ?? '');
+  return own.source?.inline === true && /\.(?:vue|svelte|astro)$/i.test(own.source.input?.file ?? '');
 }
 
 // A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
@@ -292,9 +286,9 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       if (isGenerated(root, options.generated, options.root)) return;
       const decls: Declaration[] = [];
       root.walkDecls((decl) => {
-        if (options.templateStyles !== true || !templateStyle(decl)) decls.push(decl);
+        if (!templateStyle(decl)) decls.push(decl);
       });
-      for (const { decl, violation: v } of stylesheetMotion(decls, options.compiled !== true)) {
+      for (const { decl, violation: v } of stylesheetMotion(decls)) {
         if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
       }
     };

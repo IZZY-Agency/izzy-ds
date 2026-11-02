@@ -615,6 +615,28 @@ describe("PR #16 rounds 3 and 4: a static style beside bound styles that touch m
   }, 60_000);
 });
 
+describe("PR #16 round 5, row 16: a template's static style is judged once, by the pass that sees its element", () => {
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  // Test inputs: an Astro component's style and a spread element's (the rendered stage's web/animated-layout-property and
+  // web/transition-all), a plain Astro element's, and an HTML file's
+  const FILES: Record<string, string> = {
+    'src/x/A.astro': '---\nimport Card from "./Card.astro";\n---\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n<div style="transition: width 1s"></div>\n',
+    'src/x/B.html': '<p style="transition: width 1s">test input</p>\n',
+  };
+  it('reports the plain Astro element once, by the template pass, and the HTML one once, by stylelint', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(FILES)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(FILES), components: [] }));
+    const found = units.flatMap((u) => u.findings.map((f) => [u.unit, f])).filter(([, f]) => MOTION.has((f as { rule: string }).rule))
+      .map(([unit, f]) => [unit, (f as { line: number }).line, (f as { rule: string }).rule]);
+    expect(found.sort()).toEqual([
+      ['web:source:stylelint:src/x/B.html', 1, 'web/animated-layout-property'],
+      ['web:source:templates:src/x/A.astro', 6, 'web/animated-layout-property'],
+    ]);
+  }, 60_000);
+});
+
 describe('the motion rules through runSource (unslop plan Task 3)', () => {
   // Test inputs: one file for each place the motion rules read declarations.
   const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
@@ -628,7 +650,8 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       '',
     ].join('\n'),
     'src/media.css': '@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n',
-    // line 7 is judged only in the compiled CSS, where `$d ease` is `200ms ease`: proof that the compiled pass ran
+    // line 7: `$d ease` is a variable where the property may stand; PR #16 round 5 (row 15) reads SCSS as written only,
+    // so the compiled CSS, where it is `200ms ease`, is no longer judged for motion
     'src/hover.scss': '.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n$d: 200ms;\n.a { transition: $d ease; }\n',
     'src/inline.html': '<p style="transition: width 200ms">x</p>\n',
     'src/Motion.tsx': "export const Motion = () => <i style={{ transition: 'all 200ms' }} />;\n",
@@ -648,8 +671,8 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
       ['web/animated-layout-property', 4, 'left: 10px'],
     ]);
     expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
-    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)'], ['web/transition-all', 7, 'transition: 200ms ease']]);
-    expect(compiledOnly('web:source:stylelint:src/hover.scss')).toEqual([['web/transition-all', 7]]);
+    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
+    expect(compiledOnly('web:source:stylelint:src/hover.scss')).toEqual([]);
     expect(motion('web:source:stylelint:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
     expect(motion('web:source:templates:src/Motion.tsx')).toEqual([['web/transition-all', 1, "transition: 'all 200ms'"]]);
   }, 60_000);
@@ -669,16 +692,18 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
     'src/fn.css': '.a { transition: env(--t); }\n.b { transition: attr(data-t type(<time>)); }\n',
   };
 
-  it('review items 1 and 6: a function decides nothing at source, and the compiled pass judges the value it gives', async () => {
+  // PR #16 round 5, row 15: the compiled pass no longer runs the motion rules: a variable's value, a mixin's body and an
+  // interpolated selector are second places, which the rendered stage reads (web/transition-all, web/hover-scale)
+  it('review items 1 and 6: a function decides nothing at source, and nothing is judged through the compiled CSS', async () => {
     const root = copyOf((r) => {
       for (const [file, text] of Object.entries(UNREAD)) write(r, file, text);
     });
     const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(UNREAD), components: [] }));
     const motion = (id: string) =>
       unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.message.includes('(in the compiled CSS of ') ? 'compiled' : 'source']);
-    expect(motion('web:source:stylelint:src/fn.scss')).toEqual([['web/transition-all', 5, 'compiled']]);
-    // Less @{sel}:hover: the source pass reads no hover in an interpolated selector; the compiled pass reports it
-    expect(motion('web:source:stylelint:src/fn.less')).toEqual([['web/transition-all', 2, 'compiled'], ['web/hover-scale', 4, 'compiled']]);
+    expect(motion('web:source:stylelint:src/fn.scss')).toEqual([]);
+    // Less @{sel}:hover: the source pass reads no hover in an interpolated selector
+    expect(motion('web:source:stylelint:src/fn.less')).toEqual([]);
     expect(motion('web:source:stylelint:src/Fn.vue')).toEqual([]);
     expect(motion('web:source:stylelint:src/fn.css')).toEqual([]);
   }, 60_000);

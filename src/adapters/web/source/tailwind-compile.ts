@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { applyMixed, enclosingOf, hoverContext, type BlockNode, type EnclosingNode } from './motion-check.js';
+import { enclosingOf, hoverContext, mixedBlock, type BlockNode, type EnclosingNode } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -34,6 +34,9 @@ export interface CompiledDecl {
   value: string;
   important: boolean;
   context: string; // its at-rules and selector, outermost first, for the message
+  // the same at-rules and selectors, one entry each (PR #16 round 5, row 9): the sibling check compares conditions by
+  // them, never by splitting `context`, whose text a selector can hold (`[data-key="a » b"]`)
+  chain: string[];
   written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
 }
 export interface TailwindBuild {
@@ -337,7 +340,7 @@ function stripInline(abs: string, text: string, repoRoot: string, keep: string |
 const SKIPPED_LAYERS = new Set(['theme', 'base', 'properties']);
 const CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 
-function contextOf(node: ChildNode): { context: string; skipped: boolean; theme: boolean } {
+function contextOf(node: ChildNode): { context: string; chain: string[]; skipped: boolean; theme: boolean } {
   const parts: string[] = [];
   let skipped = false;
   let theme = false;
@@ -356,7 +359,7 @@ function contextOf(node: ChildNode): { context: string; skipped: boolean; theme:
       parts.unshift((cur as postcss.Rule).selector);
     }
   }
-  return { context: parts.join(' » '), skipped, theme };
+  return { context: parts.join(' » '), chain: parts, skipped, theme };
 }
 
 /** The candidate a declaration belongs to: the longest candidate class in its nearest enclosing rule that has one. */
@@ -547,7 +550,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
   const other = new Map(baseline.other);
   const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
   postcss.parse(css, { map: false }).walkDecls((d) => {
-    const { context, skipped, theme } = contextOf(d);
+    const { context, chain, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
       if (name.startsWith('--')) out.theme.set(name, d.value);
@@ -575,7 +578,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
       out.orphans.push(context === '' ? `${d.prop}: ${d.value}` : context);
       return;
     }
-    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context };
+    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context, chain };
     out.nodes.set(decl, d);
     const list = out.byClass.get(owner);
     if (list === undefined) out.byClass.set(owner, [decl]);
@@ -1010,7 +1013,8 @@ export class NoUtilitiesError extends Error {
 /**
  * Each class of each `@apply` in a parsed stylesheet or markup file, where it is written. The `@apply` rules of one block
  * are one static class list for the motion rules (PR #16 round 4), in the hover and keyframes context of the block; a
- * block that also holds hand-written transition, scale or transform declarations gives them none (applyMixed).
+ * block that something else completes (hand-written transition, scale or transform declarations, a mixin call) gives
+ * them none (mixedBlock).
  */
 export function applySitesOf(file: string, parsed: Root | postcss.Document): ClassSite[] {
   const sites: ClassSite[] = [];
@@ -1025,7 +1029,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     parts.set(block, part + 1);
     const at = block?.source?.start ?? start;
     const { chain, keyframes } = enclosingOf(rule as { parent?: EnclosingNode });
-    const motion = applyMixed(block)
+    const motion = mixedBlock(block)
       ? {}
       : { motion: { list: `b:${at.line}:${at.column}`, part, ...(hoverContext(chain) ? { hover: true as const } : {}), ...(keyframes ? { keyframes: true as const } : {}) } };
     for (const { token, line, column } of applyClassesOf(rule)) {

@@ -528,4 +528,62 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(await motion('A.svelte', '<i {...p} style:transition="width 200ms"></i>\n')).toEqual([]);
     });
   });
+
+  // PR #16 round 5. Test inputs throughout; each comment names the rendered rule that covers a skipped case.
+  describe('round 5: one element, as written', () => {
+    it('row 2: a mixed Svelte style beside a comment holding every UTF-16 code unit finishes fast, with one finding', async () => {
+      let every = '';
+      for (let c = 1; c <= 0xffff; c++) if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
+      const svelte = `<i style="transition: width 200ms; color: {c}"></i>\n<!-- ${every.replace(/-->/g, '')} -->\n`;
+      const start = performance.now();
+      const found = await motion('A.svelte', svelte);
+      expect(performance.now() - start).toBeLessThan(1000);
+      expect(at(found)).toEqual([['web/animated-layout-property', 1]]);
+    });
+
+    it("rows 4 and 24: a mixed Svelte style reads comments and a commented !important; a finding's snippet is the source", async () => {
+      // rendered web/animated-layout-property
+      expect(await motion('A.svelte', '<i style="transition: width 200ms; /* reset */ transition-duration: 0s; color: {c}"></i>\n')).toEqual([]);
+      const important = await motion('A.svelte', '<i style="transition: width 200ms !/**/important; transition-duration: 0s; color: {c}"></i>\n');
+      expect(important.map((f) => [f.rule, f.snippet])).toEqual([['web/animated-layout-property', 'transition: width 200ms !/**/important']]);
+      const hole = await motion('A.svelte', '<i style="color: {c}; transition: width {ms}ms"></i>\n');
+      expect(hole.map((f) => f.snippet)).toEqual(['transition: width {ms}ms']);
+    });
+
+    it('row 3: a Vue same-name :style or :class, or a v-bind object, beside a static style is a bound one', async () => {
+      // rendered web/animated-layout-property
+      expect(await motion('A.vue', '<template>\n  <i style="transition: width 200ms" :style />\n</template>\n')).toEqual([]);
+      expect(await motion('A.vue', '<template>\n  <i style="transition: width 200ms" v-bind:style />\n</template>\n')).toEqual([]);
+      expect(await motion('A.vue', '<template>\n  <i v-bind="obj" style="transition: width 200ms" />\n</template>\n')).toEqual([]);
+    });
+
+    it('rows 10 and 14: a longhand without a duration, and an all reset, in an inline style', async () => {
+      // rendered web/animated-layout-property and web/transition-all
+      expect(await motion('A.tsx', "export const A = () => <i style={{ transitionProperty: 'width' }} />;\n")).toEqual([]);
+      expect(await motion('A.tsx', "export const A = () => <i style={{ transition: 'width' }} />;\n")).toEqual([]);
+      expect(await motion('A.tsx', "export const A = () => <i style={{ transition: 'all 1s', all: 'initial' }} />;\n")).toEqual([]);
+      expect(at(await motion('A.tsx', "export const A = () => <i style={{ all: 'initial', transition: 'all 1s' }} />;\n")).map(([rule]) => rule)).toEqual(['web/transition-all']);
+      expect(await motion('A.vue', '<template>\n  <i style="transition: all 1s; all: unset" />\n</template>\n')).toEqual([]);
+    });
+
+    it("row 16: an Astro element's static style is the template pass's, with the element skips", async () => {
+      const astro = '---\nimport Card from "./Card.astro";\n---\n<div style="transition: width 1s"></div>\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n';
+      expect(at(await motion('A.astro', astro))).toEqual([['web/animated-layout-property', 4]]);
+    });
+
+    it('rows 25 and 26: a string JSX style is one static inline style; a repeated style attribute is skipped', async () => {
+      expect(at(await motion('A.tsx', 'export const A = () => <div style="transition: all 1s" />;\n')).map(([rule]) => rule)).toEqual(['web/transition-all']);
+      // a component decides where its style goes: rendered web/transition-all
+      expect(await motion('A.tsx', 'export const A = () => <Comp style="transition: all 1s" />;\n')).toEqual([]);
+      // the browser's choice between two style attributes: rendered web/animated-layout-property
+      expect(await motion('A.tsx', "export const A = () => <div style={{ transition: 'width 1s' }} style={{ transitionDuration: '0s' }} />;\n")).toEqual([]);
+    });
+
+    it("row 23: one element's style of 40,000 declarations is judged fast", async () => {
+      const decls = Array.from({ length: 40_000 }, (_, i) => `transition-duration: ${i}ms`).join('; ');
+      const start = performance.now();
+      await motion('A.tsx', `export const A = () => <div style={'transition-property: width; ${decls}'} />;\n`);
+      expect(performance.now() - start).toBeLessThan(2000);
+    });
+  });
 });

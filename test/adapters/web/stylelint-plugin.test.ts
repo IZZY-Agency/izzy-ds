@@ -183,7 +183,7 @@ describe('the motion rules (unslop plan Task 3)', () => {
 
   it("reports checkMotion's messages", async () => {
     // Test input
-    const [warning] = await lintMotion('.a { transition-property: width; }\n');
+    const [warning] = await lintMotion('.a { transition-property: width; transition-duration: 1s; }\n'); // PR #16 round 5, row 10: a duration beside it
     expect(warning!.text).toBe('animating "width" re-runs layout on every frame; animate transform or opacity instead (izzy-ds/animated-layout-property)');
   });
 
@@ -221,32 +221,64 @@ describe('the motion rules (unslop plan Task 3)', () => {
     // Test inputs
     const scaled = (variant: string) => `.card {\n  @variant ${variant} {\n    scale: 1.05;\n  }\n}\n`;
     for (const v of ['hover', 'group-hover', 'peer-hover/menu', 'group-hover/not']) expect(await motion(scaled(v)), v).toEqual([['izzy-ds/hover-scale', 3]]);
-    // a custom, package or compound variant is defined in a second place: the rendered stage hovers the element
+    // a custom, package or compound variant is defined in a second place: the rendered stage's web/hover-scale hovers
+    // the element
     for (const v of ['pointer', 'hocus', 'group-pointer', 'not-hover', 'can-hover']) expect(await motion(scaled(v)), v).toEqual([]);
+    // an interpolated variant name: rendered web/hover-scale
     expect(await motion('$state: hover;\n.card {\n  @variant #{$state} {\n    scale: 1.05;\n  }\n}\n', { customSyntax: scss })).toEqual([]);
-    // a preprocessor's compiled CSS, where that one reads `@variant hover`: no variant name is read as hover there
-    expect(await motion(scaled('hover'), { options: { compiled: true } })).toEqual([]);
-    expect(await motion('.card:hover {\n  scale: 1.05;\n}\n', { options: { compiled: true } })).toEqual([['izzy-ds/hover-scale', 2]]);
   });
 
   it('PR #16 round 4: skips a block that holds an @apply beside hand-written transition, scale or transform declarations', async () => {
-    // Test inputs: what the @apply sets may complete or override them (the rendered stage's)
+    // Test inputs: what the @apply sets may complete or override them (the rendered stage's web/animated-layout-property,
+    // web/transition-all and web/hover-scale)
     expect(await motion('.side {\n  transition-property: width;\n  @apply duration-300;\n}\n')).toEqual([]);
     expect(await motion('.btn {\n  @apply px-4;\n  transition: all 200ms;\n}\n.btn:hover {\n  @apply shadow;\n  scale: 1.05;\n}\n')).toEqual([]);
     // an @apply beside other declarations, or none at all: judged
     expect(await motion('.btn {\n  @apply px-4;\n  color: red;\n}\n.btn:hover {\n  scale: 1.05;\n}\n')).toEqual([['izzy-ds/hover-scale', 6]]);
   });
 
-  it("PR #16 round 4: under izzy-ds (templateStyles), a Vue or Svelte static style attribute is the template pass's", async () => {
-    // Test inputs
+  it("PR #16 rounds 4 and 5: a Vue, Svelte or Astro style attribute is the template pass's, in every mode; HTML's is stylelint's", async () => {
+    // Test inputs: whether the style is the element's own needs the element (a component, a spread, a bound style),
+    // which only the template pass sees (row 16)
     const html = resolvePackage('postcss-html');
-    const vue = '<template>\n  <p style="transition: width 200ms">x</p>\n</template>\n';
-    expect(await motion(vue, { customSyntax: html, file: 'm.vue' })).toEqual([['izzy-ds/animated-layout-property', 2]]);
-    expect(await motion(vue, { customSyntax: html, file: 'm.vue', options: { templateStyles: true } })).toEqual([]);
-    const svelte = '<p style="transition: width 200ms">x</p>\n';
-    expect(await motion(svelte, { customSyntax: html, file: 'm.svelte', options: { templateStyles: true } })).toEqual([]);
-    // an HTML file's is stylelint's either way
-    expect(await motion(svelte, { customSyntax: html, file: 'm.html', options: { templateStyles: true } })).toEqual([['izzy-ds/animated-layout-property', 1]]);
+    expect(await motion('<template>\n  <p style="transition: width 200ms">x</p>\n</template>\n', { customSyntax: html, file: 'm.vue' })).toEqual([]);
+    expect(await motion('<p style="transition: width 200ms">x</p>\n', { customSyntax: html, file: 'm.svelte' })).toEqual([]);
+    const astro = '---\nimport Card from "./Card.astro";\n---\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n<div style="transition: width 1s"></div>\n';
+    expect(await motion(astro, { customSyntax: html, file: 'm.astro' })).toEqual([]);
+    expect(await motion('<p style="transition: width 200ms">x</p>\n', { customSyntax: html, file: 'm.html' })).toEqual([['izzy-ds/animated-layout-property', 1]]);
+  });
+
+  // PR #16 round 5: SCSS and Less are judged as written, block by block; a variable's value, a mixin's body and an
+  // interpolated selector are second places (the compiled pass no longer runs the motion rules). Test inputs throughout.
+  describe('round 5: SCSS and Less as written', () => {
+    const scssMotion = (text: string) => motion(text, { customSyntax: scss, file: 'm.scss' });
+    const lessMotion = (text: string) => motion(text, { customSyntax: resolvePackage('postcss-less'), file: 'm.less' });
+
+    it("row 15 (the confirm's 1): a block with an @include, a Less mixin call or control flow is the rendered stage's", async () => {
+      // rendered web/animated-layout-property and web/transition-all read the computed transition
+      expect(await scssMotion('@mixin instant {\n  transition-duration: 0s;\n}\n.a {\n  transition: width 1s;\n  @include instant;\n}\n')).toEqual([]);
+      expect(await scssMotion('@mixin named($p) {\n  transition-property: $p;\n}\n.b {\n  transition: all 200ms;\n  @include named(opacity);\n}\n')).toEqual([]);
+      expect(await lessMotion('.instant() {\n  transition-duration: 0s;\n}\n.c {\n  transition: width 1s;\n  .instant();\n}\n')).toEqual([]);
+      expect(await lessMotion('.instant {\n  transition-duration: 0s;\n}\n.c {\n  transition: width 1s;\n  .instant;\n}\n')).toEqual([]);
+      expect(await lessMotion('@instant: {\n  transition-duration: 0s;\n};\n.c {\n  transition: width 1s;\n  @instant();\n}\n')).toEqual([]);
+      expect(await scssMotion('.a {\n  transition: width 1s;\n  @if $x {\n    transition-duration: 0s;\n  }\n}\n')).toEqual([]);
+      expect(await scssMotion('.a {\n  transition: width 1s;\n  transition: {\n    duration: 0s;\n  }\n}\n')).toEqual([]);
+    });
+
+    it('row 15: what a block holds as written still fails, a mixin definition and an @extend included', async () => {
+      expect(await scssMotion('.a {\n  transition: width 1s;\n}\n.b {\n  @include x;\n}\n')).toEqual([['izzy-ds/animated-layout-property', 2]]);
+      expect(await scssMotion('.a {\n  transition: all $speed;\n}\n')).toEqual([['izzy-ds/transition-all', 2]]);
+      expect(await scssMotion('.a {\n  transition: $p 1s;\n}\n')).toEqual([]);
+      expect(await scssMotion('.a:hover {\n  scale: 1.05;\n}\n')).toEqual([['izzy-ds/hover-scale', 2]]);
+      expect(await scssMotion('@mixin m {\n  transition: all 1s;\n}\n')).toEqual([['izzy-ds/transition-all', 2]]);
+      expect(await scssMotion('@mixin m($p) {\n  transition: $p 1s;\n}\n')).toEqual([]);
+      expect(await scssMotion('.a {\n  @extend .b;\n  transition: width 1s;\n}\n')).toEqual([['izzy-ds/animated-layout-property', 3]]);
+    });
+
+    it("row 15 (the confirm's 11): an interpolated selector gives no hover context", async () => {
+      expect(await scssMotion('.a {\n  &:#{$s} {\n    scale: 1.05;\n  }\n}\n')).toEqual([]);
+      expect(await lessMotion('@sel: ~".btn";\n@{sel}:hover {\n  transform: scale(1.05);\n}\n')).toEqual([]);
+    });
   });
 });
 

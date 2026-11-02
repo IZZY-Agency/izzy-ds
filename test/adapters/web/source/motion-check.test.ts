@@ -1,8 +1,10 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
-import { applyMixed, checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import { applyMixed, checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, preprocessorMixed, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
+// a declaration block, for checkMotionBlock: [property, value, important?]
+const block = (...decls: [string, string, boolean?][]) => decls.map(([property, value, important]) => ({ property, value, ...(important ? { important } : {}) }));
 const HOVER: MotionContext = { hover: true, keyframes: false };
 const KEYFRAMES: MotionContext = { hover: false, keyframes: true };
 
@@ -16,8 +18,9 @@ const hoverScale = (property: string, value: string) =>
 
 describe('checkMotion: transitions', () => {
   it('fails an explicit all, in the longhand and in the shorthand', () => {
-    expect(checkMotion('transition-property', 'opacity, all', PLAIN)).toEqual([
-      { rule: 'web/transition-all', message: explicit('transition-property', 'opacity, all') },
+    // PR #16 round 5, row 10: the longhand's duration is written in the same block
+    expect(checkMotionBlock(block(['transition-property', 'opacity, all'], ['transition-duration', '1s']), PLAIN)).toEqual([
+      { rule: 'web/transition-all', message: explicit('transition-property', 'opacity, all'), at: 1, quoted: 0 },
     ]);
     expect(checkMotion('transition', 'all 200ms ease', PLAIN)).toEqual([
       { rule: 'web/transition-all', message: explicit('transition', 'all 200ms ease') },
@@ -41,7 +44,11 @@ describe('checkMotion: transitions', () => {
   });
 
   it('fails a transitioned layout property; grid-template-rows is not one', () => {
-    expect(checkMotion('transition-property', 'width', PLAIN)).toEqual([{ rule: 'web/animated-layout-property', message: layout('width') }]);
+    // PR #16 round 5, row 10: a longhand alone leaves its duration to another place
+    expect(checkMotion('transition-property', 'width', PLAIN)).toEqual([]);
+    expect(checkMotionBlock(block(['transition-property', 'width'], ['transition-duration', '200ms']), PLAIN)).toEqual([
+      { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
+    ]);
     expect(checkMotion('transition', 'margin-inline-start 200ms', PLAIN)).toEqual([
       { rule: 'web/animated-layout-property', message: layout('margin-inline-start') },
     ]);
@@ -64,15 +71,19 @@ describe('checkMotion: transitions', () => {
       expect(checkMotion('transition', keyword, PLAIN), keyword).toEqual([]); // all for 0s, or unknown
     }
     for (const keyword of ['inherit', 'revert-layer']) expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([]);
-    // PR #16 round 2, row 7: initial, unset and revert are the initial `all`, as transition-property: all fails alone
+    // PR #16 round 2, row 7: initial, unset and revert are the initial `all`; PR #16 round 5, row 10: with a duration
+    // written beside it
     for (const keyword of ['initial', 'unset', 'revert']) {
-      expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([{ rule: 'web/transition-all', message: explicit('transition-property', keyword) }]);
+      expect(checkMotion('transition-property', keyword, PLAIN), keyword).toEqual([]);
+      expect(checkMotionBlock(block(['transition-property', keyword], ['transition-duration', '1s']), PLAIN), keyword).toEqual([
+        { rule: 'web/transition-all', message: explicit('transition-property', keyword), at: 1, quoted: 0 },
+      ]);
     }
   });
 
   it('reads escaped identifiers as the browser does', () => {
     expect(checkMotion('transition', 'w\\69 dth 200ms', PLAIN).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
-    expect(checkMotion('transition-property', '\\61 ll', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
+    expect(checkMotion('transition', '\\61 ll 1s', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
   });
 });
 
@@ -83,10 +94,13 @@ describe('checkMotion: review fixes (unslop plan Task 3 review)', () => {
     }
     expect(checkMotion('transition', 'opacity 200ms, map.get($t, fade)', PLAIN)).toEqual([]);
     expect(checkMotion('transition', 'map.get($t, fade), width 1s', PLAIN).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
-    // easing and math functions are never the name, so a transition with only those still names no property
+    // easing and math functions are never the name, so a transition with only those still names no property; PR #16
+    // round 5, row 11: a literal math duration is one the source can't tell, so the transition decides nothing, and one
+    // holding a var() is a run-time duration (the convention)
     for (const value of ['calc(200ms * 2) ease', 'min(1s, 2s) steps(2)', 'clamp(1s, 2s, 3s) cubic-bezier(0, 0, 1, 1)']) {
-      expect(checkMotion('transition', value, PLAIN).map((v) => v.rule), value).toEqual(['web/transition-all']);
+      expect(checkMotion('transition', value, PLAIN), value).toEqual([]);
     }
+    expect(checkMotion('transition', 'calc(var(--d) * 2) ease', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
   });
 
   it('item 2: a zero or omitted duration animates nothing, so it never fails', () => {
@@ -96,8 +110,9 @@ describe('checkMotion: review fixes (unslop plan Task 3 review)', () => {
     expect(checkMotion('transition', 'all 200ms 0s', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
     expect(checkMotion('transition', 'width 0s, height 1s', PLAIN)).toEqual([{ rule: 'web/animated-layout-property', message: layout('height') }]);
     expect(checkMotion('transition', 'ALL 1S', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']); // units compared lower-cased
-    // the longhand names properties only; their duration is another declaration's, so it is always judged
-    expect(checkMotion('transition-property', 'all', PLAIN).map((v) => v.rule)).toEqual(['web/transition-all']);
+    // PR #16 round 5, row 10: the longhand names properties only; with no duration in the block, its transition is
+    // another place's
+    expect(checkMotion('transition-property', 'all', PLAIN)).toEqual([]);
   });
 
   it('item 3: a trailing !important is not part of the value', () => {
@@ -184,7 +199,6 @@ describe('hoverContext', () => {
 
 // PR #16 row 5: a block's effective transition, the shorthand merged with the longhands after it, in source order.
 describe('checkMotionBlock: the effective transition of a declaration block', () => {
-  const block = (...decls: [string, string, boolean?][]) => decls.map(([property, value, important]) => ({ property, value, ...(important ? { important } : {}) }));
 
   it("fails a shorthand's layout property once a later transition-duration gives it a duration, on that declaration", () => {
     expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', 'var(--izzy-motion-duration-fast)']), PLAIN)).toEqual([
@@ -224,13 +238,11 @@ describe('checkMotionBlock: the effective transition of a declaration block', ()
   });
 
   // PR #16 round 2, row 7: transition-duration and transition-property aren't inherited, and no user-agent sheet sets
-  // them, so initial, unset and revert are their initial values (0s, all); inherit and revert-layer are unknown
-  it('reads initial, unset and revert durations as 0s, and inherit as an unknown non-zero one', () => {
-    for (const kw of ['initial', 'unset', 'revert']) expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', kw]), PLAIN), kw).toEqual([]);
-    for (const kw of ['inherit', 'revert-layer']) {
-      expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', kw]), PLAIN), kw).toEqual([
-        { rule: 'web/animated-layout-property', message: layout('width'), at: 1, quoted: 0 },
-      ]);
+  // them, so initial, unset and revert are their initial values (0s, all); inherit and revert-layer take another place's
+  // value, which PR #16 round 5 (row 10) no longer assumes non-zero
+  it("reads initial, unset and revert durations as 0s, and inherit as one the block can't tell", () => {
+    for (const kw of ['initial', 'unset', 'revert', 'inherit', 'revert-layer']) {
+      expect(checkMotionBlock(block(['transition', 'width'], ['transition-duration', kw]), PLAIN), kw).toEqual([]);
     }
   });
 
@@ -276,18 +288,18 @@ describe('hoverContext: @variant', () => {
 });
 
 describe('applyMixed', () => {
-  const block = (...nodes: { type: string; prop?: string; name?: string }[]) => ({ nodes });
+  const node = (...nodes: { type: string; prop?: string; name?: string }[]) => ({ nodes });
   it('is a block with an @apply and a hand-written transition, scale or transform declaration', () => {
     for (const prop of ['transition', 'transition-duration', '-webkit-transition', 'scale', '--tw-scale-x', 'transform', 'Transform']) {
-      expect(applyMixed(block({ type: 'atrule', name: 'apply' }, { type: 'decl', prop })), prop).toBe(true);
+      expect(applyMixed(node({ type: 'atrule', name: 'apply' }, { type: 'decl', prop })), prop).toBe(true);
     }
-    expect(applyMixed(block({ type: 'decl', prop: 'transition' }, { type: 'atrule', name: '\\61pply' }))).toBe(true);
+    expect(applyMixed(node({ type: 'decl', prop: 'transition' }, { type: 'atrule', name: '\\61pply' }))).toBe(true);
   });
 
   it('is not one without an @apply, or with other declarations only', () => {
-    expect(applyMixed(block({ type: 'decl', prop: 'transition' }))).toBe(false);
-    expect(applyMixed(block({ type: 'atrule', name: 'apply' }, { type: 'decl', prop: 'color' }, { type: 'decl', prop: 'translate' }))).toBe(false);
-    expect(applyMixed(block({ type: 'atrule', name: 'media' }, { type: 'decl', prop: 'transition' }))).toBe(false);
+    expect(applyMixed(node({ type: 'decl', prop: 'transition' }))).toBe(false);
+    expect(applyMixed(node({ type: 'atrule', name: 'apply' }, { type: 'decl', prop: 'color' }, { type: 'decl', prop: 'translate' }))).toBe(false);
+    expect(applyMixed(node({ type: 'atrule', name: 'media' }, { type: 'decl', prop: 'transition' }))).toBe(false);
     expect(applyMixed(undefined)).toBe(false);
   });
 });
@@ -323,5 +335,102 @@ describe('LAYOUT_PROPERTIES', () => {
       'margin', ...sides.map((s) => `margin-${s}`),
       'padding', ...sides.map((s) => `padding-${s}`),
     ].sort());
+  });
+});
+
+// PR #16 round 5: what one block proves (Codex rows 8 and 10-14, the confirm's 4 and its preprocessor ruling). Test
+// inputs throughout.
+describe('round 5: one block, as written', () => {
+  const rules = (...decls: [string, string, boolean?][]) => checkMotionBlock(block(...decls), PLAIN).map((v) => [v.rule, v.at]);
+  const hoverRules = (...decls: [string, string, boolean?][]) => checkMotionBlock(block(...decls), HOVER).map((v) => [v.rule, v.at]);
+
+  it('row 10: a shorthand without a duration is 0s; longhands without one leave it to another place', () => {
+    expect(rules(['transition-property', 'width'])).toEqual([]);
+    expect(rules(['transition', 'width'])).toEqual([]);
+    expect(rules(['transition', 'all'])).toEqual([]);
+    expect(rules(['transition-property', 'width'], ['transition-duration', '200ms'])).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 11: a literal math duration is unknown; one holding a var() or a preprocessor reference is run time', () => {
+    expect(rules(['transition', 'all calc(0s)'])).toEqual([]);
+    expect(rules(['transition', 'all min(1s, 2s)'])).toEqual([]);
+    expect(rules(['transition-property', 'width'], ['transition-duration', 'calc(100ms * 2)'])).toEqual([]);
+    expect(rules(['transition', 'all calc(var(--d) * 2)'])).toEqual([['web/transition-all', 0]]);
+    expect(rules(['transition', 'width calc($d * 2)'])).toEqual([['web/animated-layout-property', 0]]);
+    expect(rules(['transition', 'all 200ms'])).toEqual([['web/transition-all', 0]]);
+  });
+
+  it('row 12: each property is judged by its last occurrence, on its own or through all', () => {
+    expect(rules(['transition', 'width 1s, width 0s'])).toEqual([]);
+    expect(rules(['transition', 'width 0s, width 1s'])).toEqual([['web/animated-layout-property', 0]]);
+    expect(rules(['transition', 'all 1s, width 0s'])).toEqual([['web/transition-all', 0]]);
+    expect(rules(['transition', 'width 1s, all 0s'])).toEqual([]);
+    expect(rules(['transition', 'all 1s, all 0s'])).toEqual([]);
+    // a later item that decides nothing may be the last occurrence: unless it surely animates, it is skipped
+    expect(rules(['transition', 'width 1s, var(--t)'])).toEqual([]);
+    expect(rules(['transition-property', 'width, var(--p)'], ['transition-duration', '1s'])).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 13: scale and transform are merged per block, the winner judged where it is written', () => {
+    expect(hoverRules(['scale', '1.1'], ['scale', '1'])).toEqual([]);
+    expect(hoverRules(['transform', 'scale(1.1)'], ['transform', 'none'])).toEqual([]);
+    expect(hoverRules(['scale', '1'], ['scale', '1.1'])).toEqual([['web/hover-scale', 1]]);
+    expect(hoverRules(['scale', '1.1', true], ['scale', '1'])).toEqual([['web/hover-scale', 0]]);
+    expect(hoverRules(['scale', '1.1'], ['transform', 'none'])).toEqual([['web/hover-scale', 0]]); // two properties
+  });
+
+  it('row 14: all resets the transition, scale and transform at its place; inherit or a var() leaves them unknown', () => {
+    expect(rules(['transition', 'all 1s'], ['all', 'initial'])).toEqual([]);
+    expect(rules(['all', 'initial'], ['transition', 'all 1s'])).toEqual([['web/transition-all', 1]]);
+    expect(rules(['transition', 'all 1s'], ['all', 'inherit'])).toEqual([]);
+    expect(rules(['transition', 'width 1s'], ['all', 'var(--reset)'])).toEqual([]);
+    expect(hoverRules(['scale', '1.1'], ['all', 'unset'])).toEqual([]);
+    expect(hoverRules(['scale', '1.1'], ['all', 'inherit'])).toEqual([]);
+    expect(hoverRules(['all', 'revert'], ['scale', '1.1'])).toEqual([['web/hover-scale', 1]]);
+  });
+});
+
+describe('round 5, row 8: a hover context needs a hover entry, and nothing that can negate it', () => {
+  it('reads built-in hover variants beside condition variants, and a literal :hover beside media', () => {
+    expect(hoverContext(['.a:hover'])).toBe(true);
+    expect(hoverContext(['@variant md', '.a:hover'])).toBe(true);
+    expect(hoverContext(['.a', '@variant dark', '@variant group-hover'])).toBe(true);
+    expect(hoverContext(['@media (width >= 40rem)', '.a:hover'])).toBe(true);
+  });
+
+  it('reads :hover inside :not() anywhere in the chain, a negating or unknown variant, and interpolation as no hover', () => {
+    expect(hoverContext(['.a:hover', '@variant not-hover'])).toBe(false);
+    expect(hoverContext(['.a:hover', '&:not(:hover)'])).toBe(false);
+    expect(hoverContext(['.a:hover:not(:hover)'])).toBe(false);
+    expect(hoverContext(['.a:hover', '@variant focus'])).toBe(false);
+    expect(hoverContext(['.a:hover', '@variant pointer'])).toBe(false);
+    expect(hoverContext(['.a:hover', '&:#{$s}'])).toBe(false);
+    expect(hoverContext(['@{sel}:hover'])).toBe(false);
+  });
+
+  it('sorts variants: hover, a built-in condition, or anything else; an arbitrary variant read literally', () => {
+    for (const v of ['hover', 'group-hover', 'peer-hover/menu', '[&:hover]', '[&_.x:hover]']) expect(variantKind(v), v).toBe('hover');
+    for (const v of ['md', 'max-md', 'min-lg', 'min-[40rem]', 'max-[40rem]', '@sm', '@max-sm', '@min-[20rem]', 'dark', 'motion-safe', 'motion-reduce', 'ltr', 'rtl', 'print', 'portrait', 'landscape', 'contrast-more', 'contrast-less', 'forced-colors', '[&.active]', '[@supports(display:grid)]']) {
+      expect(variantKind(v), v).toBe('condition');
+    }
+    for (const v of ['not-hover', 'group-not-hover', 'focus', 'has-hover', 'pointer', 'hocus', 'group-pointer', 'tablet', '[&:not(:hover)]']) expect(variantKind(v), v).toBe('other');
+    expect(variantKind('tablet', new Set(['tablet']))).toBe('condition'); // a theme's own breakpoint
+  });
+});
+
+describe("round 5: preprocessorMixed (the confirm's 1 and 11)", () => {
+  const node = (...nodes: { type: string; name?: string; params?: string; selector?: string; mixin?: boolean; variable?: boolean; nodes?: unknown[] }[]) => ({ nodes });
+  it('is a block holding an @include, @content, control flow, a Less mixin or detached call, or a nested motion property', () => {
+    for (const name of ['include', 'content', 'if', 'else', 'each', 'for', 'while']) expect(preprocessorMixed(node({ type: 'atrule', name })), name).toBe(true);
+    expect(preprocessorMixed(node({ type: 'atrule', name: 'instant', params: '()', mixin: true }))).toBe(true);
+    expect(preprocessorMixed(node({ type: 'atrule', name: 'detached', params: '()' }))).toBe(true);
+    expect(preprocessorMixed(node({ type: 'rule', selector: 'transition:' }))).toBe(true);
+  });
+
+  it('is not one with @extend, @media, a Less variable ruleset or a nested selector', () => {
+    expect(preprocessorMixed(node({ type: 'atrule', name: 'extend', params: '.b' }))).toBe(false);
+    expect(preprocessorMixed(node({ type: 'atrule', name: 'media', params: '(width >= 1px)', nodes: [] }))).toBe(false);
+    expect(preprocessorMixed(node({ type: 'atrule', name: 'r', params: '', variable: true, nodes: [{}] }))).toBe(false);
+    expect(preprocessorMixed(node({ type: 'rule', selector: '&:hover' }))).toBe(false);
   });
 });

@@ -84,17 +84,27 @@ function walk(node: VueNode, scan: Scan, st: State): void {
       for (const prop of node.props ?? []) {
         if (prop.type === ATTRIBUTE && prop.name === 'style' && prop.value) {
           const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
-          addStyleDeclarations(scan, prop.value.content, prop.value.loc.start.offset + quoted, next, { motionOnly: true });
+          addStyleDeclarations(scan, prop.value.content, prop.value.loc.start.offset + quoted, next, { motionOnly: true, static: true });
         }
       }
       for (const prop of node.props ?? []) {
         if (prop.type === ATTRIBUTE && prop.name === 'class' && prop.value) {
           const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
           addClassString(scan, prop.value.content, prop.value.loc.start.offset + quoted, next);
-        } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.exp?.type === 4 && prop.arg?.isStatic) {
+        } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.arg?.isStatic) {
           const arg = prop.arg.content;
-          if (arg === 'class') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next), () => markDynamic(scan));
-          else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next), () => { if (scan.app !== undefined) scan.app.unknown = true; });
+          // a same-name shorthand (`:style`, `:class`) binds a name of that name: unknown (PR #16 round 5, row 3)
+          const unknownStyle = () => {
+            if (scan.app !== undefined) scan.app.unknown = true;
+          };
+          if (prop.exp?.type !== 4) {
+            if (arg === 'class') markDynamic(scan);
+            else if (arg === 'style') unknownStyle();
+          } else if (arg === 'class') {
+            expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next), () => markDynamic(scan));
+          } else if (arg === 'style') {
+            expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next), unknownStyle);
+          }
         }
       }
     }, element), element);

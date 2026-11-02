@@ -118,4 +118,18 @@ describe('class sites', () => {
     const svelte = '<p class="a {c}"></p>\n<Card class="b" />\n<p {...p} class="d"></p>\n<p class="e" class:f={c}></p>\n';
     expect(await motionOf('src/A.svelte', svelte)).toEqual([['a', 'dynamic'], ['b', null], ['d', null], ['e', 'static'], ['f', 'static']]);
   });
+
+  // PR #16 round 5, rows 3, 5, 17 and 25: one element's class attributes are one list
+  it('gives all of one element\'s class attributes one list, and marks a shorthand, a joined string or a repeat dynamic', async () => {
+    const listsOf = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion?.list ?? null, s.motion?.dynamic === true]);
+    const jsx = await listsOf('src/A.tsx', 'export const A = (p) => (\n  <div>\n    <i class="a" className="b" classList={{ c: p.c }} />\n    <i className={"d " + "e"} />\n  </div>\n);\n');
+    expect(new Set(jsx.slice(0, 3).map((s) => s[1])).size).toBe(1);
+    expect(jsx.slice(0, 3).map((s) => s[2])).toEqual([false, false, false]);
+    expect(jsx.slice(3).map((s) => s[2])).toEqual([true, true]);
+    const vue = await listsOf('src/A.vue', '<template>\n  <div>\n    <i class="a" :class />\n  </div>\n</template>\n');
+    expect(vue).toEqual([['a', expect.any(String), true]]);
+    const html = await listsOf('src/a.html', '<p class="a" class="b">x</p>\n');
+    expect(new Set(html.map((s) => s[1])).size).toBe(1);
+    expect(html.map((s) => s[2])).toEqual([true, true]);
+  });
 });

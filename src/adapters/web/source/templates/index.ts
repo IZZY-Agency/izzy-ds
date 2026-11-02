@@ -6,7 +6,7 @@ import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
 import { htmlSitesOf } from './html.js';
-import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type ClassSink, type Node, type RawClassSite, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, newScan, rootState, sitesOf, walkJs, type ClassSink, type GroupFlags, type Node, type RawClassSite, type ScriptLang } from './jsx.js';
 import { lineOf } from '../lines.js';
 import { extOf, parseTemplate, SCRIPT_LANG, type ParsedTemplate } from './parse.js';
 import { svelteScripts, svelteSitesOf, svelteStyleBlocks } from './svelte.js';
@@ -80,8 +80,9 @@ export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: s
   if (hit) return hit;
   const { file, text } = parsed;
   const classes: string[] = [];
+  const groups = new Map<number, GroupFlags>(); // each class group's motion flags (PR #16 rounds 4 and 5)
   const raw: RawClassSite[] = [];
-  const sink: ClassSink = { classes, sites: raw, helpers: parsed.helpers };
+  const sink: ClassSink = { classes, sites: raw, helpers: parsed.helpers, groups };
   let sites: StyleSite[];
   switch (parsed.kind) {
     case 'script': {
@@ -101,7 +102,8 @@ export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: s
     .sort((a, b) => a.offset - b.offset)
     .map((r): ClassSite => {
       const line = lineOf(parsed.starts, r.offset);
-      const motion = r.element === true ? { motion: { list: `t:${r.group}`, part: 0, ...(r.dynamic === true ? { dynamic: true as const } : {}) } } : {};
+      const flags = groups.get(r.group);
+      const motion = flags?.element === true ? { motion: { list: `t:${r.group}`, part: 0, ...(flags.dynamic === true ? { dynamic: true as const } : {}) } } : {};
       return { file, line, column: r.offset - parsed.starts[line - 1]! + 1, symbol: r.symbol, token: r.token, group: `t:${r.group}`, ...(r.conditional ? { conditional: true as const } : {}), ...motion };
     });
   const out = { sites, classes, classSites };
@@ -266,7 +268,9 @@ function motionFindings(sites: readonly StyleSite[]): Map<StyleSite, Finding[]> 
   const applications = new Map<number, StyleSite[]>();
   for (const site of sites) {
     if (site.motion === undefined) continue;
-    applications.set(site.motion.app, [...(applications.get(site.motion.app) ?? []), site]);
+    const block = applications.get(site.motion.app);
+    if (block === undefined) applications.set(site.motion.app, [site]);
+    else block.push(site);
   }
   const out = new Map<StyleSite, Finding[]>();
   for (const block of applications.values()) {
@@ -277,8 +281,10 @@ function motionFindings(sites: readonly StyleSite[]): Map<StyleSite, Finding[]> 
     });
     for (const v of checkTransitions(decls)) {
       const site = block[v.at]!;
-      if (out.get(site)?.some((f) => f.rule === v.rule)) continue;
-      out.set(site, [...(out.get(site) ?? []), { rule: v.rule, scope: 'web', stage: 'source', message: v.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet }]);
+      const found = out.get(site) ?? [];
+      if (found.some((f) => f.rule === v.rule)) continue;
+      found.push({ rule: v.rule, scope: 'web', stage: 'source', message: v.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet });
+      out.set(site, found);
     }
   }
   return out;

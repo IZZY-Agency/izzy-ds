@@ -44,8 +44,6 @@ export interface KitStylelintInput {
   // so a variable it doesn't define is unknown and not reported (only izzy-ds check reports undefined variables).
   variables: Record<string, string[]> | null;
   functions: string[]; // SCSS functions the run defines ([] in an editor: the open file's are added by the plugin)
-  // an izzy-ds run (PR #16 round 4): its template pass judges the motion of Vue and Svelte static style attributes
-  templateStyles?: boolean;
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
@@ -93,7 +91,6 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
     variables: input.variables ?? {},
     functions: input.functions,
     unknownVariables: input.variables === null ? 'skip' : 'report',
-    ...(input.templateStyles === true ? { templateStyles: true } : {}),
   };
   // every file kind gets a kit syntax, plain CSS too: stylelint's own parses never read a source map (cssSyntax)
   const overrides: NonNullable<StylelintConfig['overrides']> = [];
@@ -120,20 +117,18 @@ export function kitStylelintConfig(input: KitStylelintInput): StylelintConfig {
 /**
  * The config for the compiled CSS of an SCSS or Less entry: the registry, custom-property declaration, redeclaration
  * and `@apply` rules, with the run's feeds, so a definition the compiler generates (`@each … { --x-#{$k}: $v }`) is
- * judged against every use in the run; and the motion rules, which see a value a preprocessor variable or mixin only
- * spells out there (never a `@variant` name: `compiled`, PR #16 round 4). The layout-mapping, strict-value and
- * preprocessor-variable rules already ran on the source.
+ * judged against every use in the run. The layout-mapping, strict-value, preprocessor-variable and motion rules ran on
+ * the source: a variable's value, a mixin's body and an interpolated selector are second places, which the motion rules
+ * never read through (PR #16 round 5).
  */
 export function compiledStylelintConfig(
   input: Pick<KitStylelintInput, 'izzyPlugin' | 'tailwind' | 'root' | 'generated' | 'feeds'> & { registry: Registry },
 ): StylelintConfig {
-  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated, compiled: true };
+  const options = { registry: input.registry, tailwind: input.tailwind, feeds: input.feeds, root: input.root, generated: input.generated };
   return {
     customSyntax: cssSyntax, // never reads the map a compiled `/*# sourceMappingURL=… */` (kept by Less) names
     plugins: [input.izzyPlugin],
-    rules: Object.fromEntries(
-      [RULES.use, RULES.declaration, RULES.redeclare, RULES.apply, RULES.transitionAll, RULES.layoutProperty, RULES.hoverScale].map((r) => [r, [true, options]]),
-    ),
+    rules: Object.fromEntries([RULES.use, RULES.declaration, RULES.redeclare, RULES.apply].map((r) => [r, [true, options]])),
   };
 }
 
