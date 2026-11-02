@@ -755,7 +755,8 @@ describe('motion rules on compiled Tailwind classes', () => {
       '    <div class="transition-all" className="duration-0" />',
       '    <div class="transition-all" classList={{ "duration-0": c }} />',
       "    <p className={'transition-all ' + 'duration-' + '0'} />",
-      `    <p className="transition-all [--tw-duration:calc(${sixteen('b')})] [--tw-b:calc(${sixteen('c')})] [--tw-c:calc(${sixteen('d')})] [--tw-d:200ms]" />`,
+      `    <p className="transition-all [--tw-duration:calc(${sixteen('b')})] [--tw-b:calc(${sixteen('c')})] [--tw-c:calc(${sixteen('d')})] [--tw-d:var(--fx-d)]" />`,
+      '    <p className="transition-all transition-[width]" />',
       '  </div>',
       ');',
       '',
@@ -784,7 +785,8 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it('row 1: a slot filled in past 4,096 characters is skipped', () => {
       // slots that multiply a value at each step: rendered web/transition-all reads the computed duration
-      const line = LINES.findIndex((l) => l.includes('[--tw-d:200ms]')) + 1;
+      // filled in, the duration holds a var(): non-zero by the convention, so only the cap keeps it out
+      const line = LINES.findIndex((l) => l.includes('[--tw-d:var(--fx-d)]')) + 1;
       expect(lines('src/components/Round5.tsx').filter(([l]) => l === line)).toEqual([]);
     });
 
@@ -811,7 +813,7 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it("row 19: transition-discrete is tailwind-merge's other family; two transition-property classes are skipped", () => {
       const transitions = lines('src/components/Round5.tsx').map(([line, rule]) => [LINES[(line as number) - 1]!.trim(), rule]);
-      expect(transitions.filter(([l]) => String(l).includes('transition-discrete') || String(l).includes('transition-colors'))).toEqual([
+      expect(transitions.filter(([l]) => String(l).includes('transition-discrete') || String(l).includes('transition-colors') || String(l).includes('transition-[width]'))).toEqual([
         ['<button className="transition-all transition-discrete" />', 'web/transition-all'],
       ]);
     });
