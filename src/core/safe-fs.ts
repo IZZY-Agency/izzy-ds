@@ -15,7 +15,8 @@
 // root, refuses anything but a regular file (a FIFO would block the open), opens it no-follow and non-blocking, and
 // checks the descriptor is a regular file too.
 // `mkdirSafe` makes one folder level the same way: (1), (2), the leaf `lstat` (a symlink is refused), a non-recursive
-// `mkdir`, and the directory re-check (Plan 3 Task 3, round 5).
+// `mkdir`, and the directory re-check (Plan 3 Task 3, round 5); with `placing`, under a temp name, renamed into place once
+// the caller has its identity (round 6).
 //
 // Threat model. In scope: hostile or mistaken repo *content*, such as committed symlinks, crafted paths and config
 // values. Those are refused before any write or `mkdir`: `locate` resolves the deepest existing ancestor and checks
@@ -226,16 +227,48 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
  * checks for one level:
  * - the path and its parent resolve inside the root (`locate`);
  * - a link at `rel` is refused, never followed;
- * - an entry already there rejects with EEXIST, from mkdir itself (no `recursive`);
+ * - an entry already there rejects with EEXIST (from mkdir itself, without `placing`);
  * - a missing parent rejects with the raw ENOENT error;
  * - the parent is re-checked after the mkdir (`assertDirUnchanged`), so one swapped for a link meanwhile is refused.
+ *
+ * With `placing` (round 6), the folder is made under a temporary name beside it (`.izzy-tmp-<16 hex>`, as writeFileSafe
+ * names its temp files), handed to `placing` with its identity, and only then renamed into place, so it never stands at
+ * `rel` before the caller has recorded it: a run stopped before the rename leaves only an empty temp folder, izzy-ds's
+ * own by its name. An entry put at `rel` meanwhile is never replaced (EEXIST; a rename onto an empty folder would replace
+ * it). On any failure the temp folder is removed, best effort.
  */
-export async function mkdirSafe(root: string, rel: string): Promise<{ dev: bigint; ino: bigint }> {
+export async function mkdirSafe(
+  root: string,
+  rel: string,
+  placing?: (made: { dev: bigint; ino: bigint }) => Promise<void>,
+): Promise<{ dev: bigint; ino: bigint }> {
   const { dir, dest } = await locate(root, rel);
   if ((await lstatOrNull(dest))?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to make a folder through it`);
-  await fsp.mkdir(dest);
-  await assertDirUnchanged(dir, rel);
-  const st = await fsp.lstat(dest, { bigint: true });
+  const exists = () => Object.assign(new Error(`EEXIST: file already exists, mkdir '${dest}'`), { code: 'EEXIST', errno: -17, syscall: 'mkdir', path: dest });
+  if (placing === undefined) {
+    await fsp.mkdir(dest);
+    await assertDirUnchanged(dir, rel);
+    return identityOf(dest, rel);
+  }
+  if (await lstatOrNull(dest)) throw exists();
+  const tmp = path.join(dir, `.izzy-tmp-${randomBytes(8).toString('hex')}`);
+  await fsp.mkdir(tmp);
+  try {
+    await assertDirUnchanged(dir, rel);
+    const made = await identityOf(tmp, rel);
+    await placing(made);
+    await assertDirUnchanged(dir, rel);
+    if (await lstatOrNull(dest)) throw exists();
+    await fsp.rename(tmp, dest);
+    return made;
+  } catch (err) {
+    await fsp.rmdir(tmp).catch(() => undefined); // rmdir removes only an empty folder
+    throw err;
+  }
+}
+// The device and inode of the folder just made at `abs`, which must still be a folder.
+async function identityOf(abs: string, rel: string): Promise<{ dev: bigint; ino: bigint }> {
+  const st = await fsp.lstat(abs, { bigint: true });
   if (!st.isDirectory()) throw new UnsafePathError(rel, `${q(rel)} is no longer the folder just made`);
   return { dev: st.dev, ino: st.ino };
 }

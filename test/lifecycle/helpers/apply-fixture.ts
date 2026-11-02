@@ -78,18 +78,20 @@ type DiskOp = (typeof DISK_OPS)[number];
 /**
  * Runs `run` and, at its `stopAt.n`-th disk-changing call inside `scope` (before the call, or right `after` it), stops
  * it forever: nothing after that point ever runs, and the disk stays as that point left it, as after a kill. With no
- * `stopAt` it only counts the calls. `match` narrows which calls count.
+ * `stopAt` it only counts the calls, and how many of them reject (`rejected`): a stop right after a call that rejects
+ * never happens (the stop comes once the call resolves), so a sweep stops at 2 × ops − rejected points (round 6, row 4).
+ * `match` narrows which calls count.
  */
 export async function stopAt(
   scope: readonly string[],
   at: { n: number; after: boolean } | null,
   run: () => Promise<unknown>,
   match: (op: DiskOp, args: readonly string[]) => boolean = () => true,
-): Promise<{ stopped: boolean; ops: number }> {
+): Promise<{ stopped: boolean; ops: number; rejected: number }> {
   const fsp = (await import('node:fs')).promises as unknown as Record<DiskOp, (...a: unknown[]) => Promise<unknown>>;
   const { syncBuiltinESMExports } = await import('node:module');
   const saved = new Map<DiskOp, (...a: unknown[]) => Promise<unknown>>();
-  const state = { count: 0, done: false };
+  const state = { count: 0, done: false, rejected: 0 };
   // every FileHandle a hooked `open` returned: the stopped run never closes its own, so `finally` does (round 3, row 10)
   const handles: { fd: number; close(): Promise<void> }[] = [];
   const track = (result: unknown) => {
@@ -106,7 +108,12 @@ export async function stopAt(
       const inScope = strings.length > 0 && scope.some((s) => strings[0]!.startsWith(s));
       if (state.done || !inScope || !match(op, strings)) return real(...args).then(track);
       state.count += 1;
-      if (at === null || state.count !== at.n) return real(...args).then(track);
+      if (at === null || state.count !== at.n) {
+        return real(...args).then(track, (e: unknown) => {
+          state.rejected += 1;
+          throw e;
+        });
+      }
       state.done = true;
       if (at.after) track(await real(...args));
       signal();
@@ -116,7 +123,7 @@ export async function stopAt(
   syncBuiltinESMExports();
   try {
     const outcome = await Promise.race([run().then(() => 'finished', () => 'finished'), stopped]);
-    return { stopped: outcome === 'stopped', ops: state.count };
+    return { stopped: outcome === 'stopped', ops: state.count, rejected: state.rejected };
   } finally {
     for (const [op, real] of saved) fsp[op] = real;
     syncBuiltinESMExports();

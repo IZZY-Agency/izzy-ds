@@ -536,8 +536,11 @@ describe('applyPlan', () => {
       expect((err as Error).message).toContain('rule state');
       expect(existsSync(path.join(root, '.git/notes.md'))).toBe(false);
       // the created file's folder now leads elsewhere: the rollback deletes nothing through it and keeps pending, so
-      // --rollback finishes once the link is gone (round 2, I-1)
-      expect((err as Error).message).toContain('docs/notes.md: it now resolves to .git/notes.md');
+      // --rollback finishes once the link is gone (round 2, I-1). Round 6: the link is a folder izzy-ds has no record of
+      // making, named as such (a created folder is known by its recorded identity, not its spelled real path)
+      expect((err as Error).message).toContain(
+        "docs: it wasn't there when the apply began, and izzy-ds has no record of making it; it is a link, so izzy-ds deleted nothing through it",
+      );
       expect((await loadJournal(root)).pending).not.toBeNull();
     });
 

@@ -447,6 +447,35 @@ describe('mkdirSafe', () => {
     expect(fs.readdirSync(outside)).toEqual([]);
   });
 
+  // Plan 3, Task 3, round 6: with `placing`, the folder is made under a temporary name beside it, handed to `placing` with
+  // its identity, and only then renamed into place, so it never stands at `rel` before the caller has recorded it.
+  it('with placing: the folder reaches its name only after placing has its identity', async () => {
+    const seen: string[] = [];
+    const made = await mkdirSafe(root, 'a', async (id) => {
+      seen.push(...fs.readdirSync(root));
+      expect(fs.existsSync(path.join(root, 'a'))).toBe(false);
+      const tmpName = seen.find((n) => /^\.izzy-tmp-[0-9a-f]{16}$/.test(n))!;
+      expect(fs.lstatSync(path.join(root, tmpName), { bigint: true }).ino).toBe(id.ino);
+    });
+    expect(seen).toHaveLength(1);
+    expect(fs.readdirSync(root)).toEqual(['a']);
+    expect(fs.lstatSync(path.join(root, 'a'), { bigint: true })).toMatchObject({ dev: made.dev, ino: made.ino });
+  });
+
+  it('with placing: a placing that throws leaves nothing, and an entry that appears at the name meanwhile is never replaced', async () => {
+    const err = await mkdirSafe(root, 'a', async () => {
+      throw new Error('test input: the record could not be saved');
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toBe('test input: the record could not be saved');
+    expect(fs.readdirSync(root)).toEqual([]);
+    const appeared = await mkdirSafe(root, 'b', async () => {
+      fs.mkdirSync(path.join(root, 'b')); // test input: another folder put at the name before the rename
+    }).catch((e: unknown) => e);
+    expect((appeared as NodeJS.ErrnoException).code).toBe('EEXIST');
+    expect(fs.readdirSync(root)).toEqual(['b']);
+    expect(fs.readdirSync(path.join(root, 'b'))).toEqual([]);
+  });
+
   it.skipIf(noSymlinks)('refuses a parent swapped for an outside link while it makes the folder', async () => {
     const outside = path.join(tmp, 'outside');
     fs.mkdirSync(outside);

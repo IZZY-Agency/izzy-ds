@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, rename, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -33,7 +33,8 @@ const swapIn = () =>
   });
 const NEWDIR_LEFT =
   "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore newdir/new.md: " +
-  "its folder newdir isn't the one the apply created; fix that, then run izzy-ds apply --rollback";
+  "its folder newdir isn't the one the apply created; newdir: it isn't the folder the apply created, so izzy-ds left it as it is; " +
+  'fix that, then run izzy-ds apply --rollback';
 
 // Once the folders are back where the apply left them, --rollback finishes: the created file and folder go, the team's stay.
 async function putBackAndRollBack(): Promise<void> {
@@ -85,7 +86,7 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
       "the rollback is not finished: it restored nothing but couldn't restore docs/new/a.md: its folder docs isn't the one that was there when the apply began; " +
-        'fix that, then run izzy-ds apply --rollback',
+        "docs/new: it isn't the folder the apply created, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback",
     );
     expect(readFileSync(path.join(f.root, 'docs/new/a.md'), 'utf8')).toBe(TEAM);
     await rename(path.join(f.root, 'docs'), path.join(f.root, 'teamdocs'));
@@ -168,95 +169,117 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
   });
 });
 
-// The coordinator's ruling on round 5's open case: the apply makes each folder level with mkdirSafe and records it, per
-// user, before anything is written into it. A run killed between the mkdir and the record leaves an empty folder nothing
-// recorded and nothing was written into: a rollback never deletes into it, and lists it as left when it isn't empty.
-describe.skipIf(process.platform === 'win32')('a folder is recorded before anything is written into it', () => {
+// The ruling on round 5's open case, as round 6 makes it: the apply makes each folder level under a temporary name
+// (mkdirSafe's placing), records its identity per user, and only then renames it into place, before anything is written
+// into it. A run killed before the rename leaves only an empty temp folder, which the debris sweep removes by its name;
+// a folder at a planned name that izzy-ds has no record of making is never its own (round 6, row 3): nothing is written
+// into it, nothing in it is deleted, and a rollback lists it as left.
+describe.skipIf(process.platform === 'win32')('a folder is recorded before it stands at its name', () => {
   const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
-  const UNRECORDED =
-    "newdir: it wasn't there when the apply began, and izzy-ds has no record of making it; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it";
+  const NOT_RECORDED = "newdir: it wasn't there when the apply began, and izzy-ds has no record of making it";
+  const tempsIn = (dir: string) => readdirSync(dir).filter((n) => /^\.izzy-tmp-[0-9a-f]{16}$/.test(n));
   // Runs `plan`'s apply and stops it, as a kill would, at the first call `match` picks.
   async function killedAt(plan: Plan, match: (op: string, args: readonly string[]) => boolean, after: boolean): Promise<void> {
     const { stopped } = await stopAt(scope(), { n: 1, after }, () => applyPlan(f.root, applyOpts(f, plan)), match);
     expect(stopped).toBe(true);
-    expect(existsSync(path.join(f.root, 'newdir'))).toBe(true);
     expect(existsSync(path.join(f.root, 'newdir/new.md'))).toBe(false);
   }
-  const madeNewdir = (op: string, args: readonly string[]) => op === 'mkdir' && (args[0] ?? '').endsWith(`${path.sep}newdir`);
+  // the temp folder newdir is made under, in the root
+  const madeTemp = (op: string, args: readonly string[]) =>
+    op === 'mkdir' && path.dirname(args[0] ?? '') === realpathSync(f.root) && /^\.izzy-tmp-[0-9a-f]{16}$/.test(path.basename(args[0] ?? ''));
+  const placedNewdir = (op: string, args: readonly string[]) => op === 'rename' && (args[1] ?? '').endsWith(`${path.sep}newdir`);
   const openInNewdir = (op: string, args: readonly string[]) => op === 'open' && (args[0] ?? '').includes(`${path.sep}newdir${path.sep}.izzy-tmp-`);
-  const swapTeamIn = async () => {
-    await rename(path.join(f.root, 'newdir'), path.join(f.root, 'aside'));
-    await rename(path.join(f.root, 'teamdir'), path.join(f.root, 'newdir'));
-  };
   let undo: () => void;
   beforeEach(() => {
     undo = selfReadsAsDead(); // the stopped run never releases the apply lock: its owner reads as gone, as a killed one would
   });
   afterEach(() => undo());
 
-  it('killed between the mkdir and its record, a team folder swapped in: --rollback deletes nothing of the team\'s and lists the folder', async () => {
+  it("killed right after the temp folder is made: --rollback removes it, and a team folder put at newdir meanwhile is listed, never touched", async () => {
     await writeRepoFile(f.root, 'teamdir/new.md', TEAM);
     const plan = await planned(f, draft('init', [createNew]));
-    await killedAt(plan, madeNewdir, true);
-    await swapTeamIn();
+    await killedAt(plan, madeTemp, true);
+    expect(existsSync(path.join(f.root, 'newdir'))).toBe(false); // never at its name unrecorded
+    expect(tempsIn(f.root)).toHaveLength(1);
+    await rename(path.join(f.root, 'teamdir'), path.join(f.root, 'newdir'));
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toBe(`the rollback is not finished: it restored nothing but couldn't restore ${UNRECORDED}; fix that, then run izzy-ds apply --rollback`);
+    expect((err as Error).message).toBe(
+      `the rollback is not finished: it restored nothing but couldn't restore ${NOT_RECORDED}; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it; ` +
+        'fix that, then run izzy-ds apply --rollback',
+    );
     expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
-    expect((await loadJournal(f.root)).pending).not.toBeNull();
-    // the team's folder back where it was, the empty one izzy-ds made back in place: --rollback removes it and finishes
+    expect(tempsIn(f.root)).toEqual([]); // izzy-ds's own temp folder, by its name
     await rename(path.join(f.root, 'newdir'), path.join(f.root, 'teamdir'));
-    await rename(path.join(f.root, 'aside'), path.join(f.root, 'newdir'));
     expect(await rollbackPending(f.root, f.env)).toEqual([]);
-    expect(existsSync(path.join(f.root, 'newdir'))).toBe(false);
     expect(readFileSync(path.join(f.root, 'teamdir/new.md'), 'utf8')).toBe(TEAM);
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('killed after the record, before the file is written, a team folder swapped in: --rollback names it as not the one the apply made', async () => {
-    await writeRepoFile(f.root, 'teamdir/new.md', TEAM);
+  it('killed after the record, before the folder is renamed into place: --rollback leaves nothing behind', async () => {
     const plan = await planned(f, draft('init', [createNew]));
-    await killedAt(plan, openInNewdir, false);
-    await swapTeamIn();
-    const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore newdir/new.md: its folder newdir isn't the one the apply created; fix that, then run izzy-ds apply --rollback",
-    );
-    expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
-  });
-
-  it('a resume takes the empty folder the killed run made as its own, records it and applies', async () => {
-    const plan = await planned(f, draft('init', [createNew]));
-    await killedAt(plan, madeNewdir, true);
-    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
-    expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe('new\n');
-  });
-
-  it('the folder a resume takes as its own is recorded: a later failure rolls its file and the folder back', async () => {
-    const plan = await planned(f, draft('init', [createNew, failingRun], { packageManager: 'npm' }));
-    await killedAt(plan, madeNewdir, true);
-    const err = await applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ApplyError);
-    expect((err as Error).message).toBe('step 2 failed: npm install exited with code 1; the plan was rolled back (restored newdir/new.md)');
+    await killedAt(plan, placedNewdir, false);
+    expect(existsSync(path.join(f.root, 'newdir'))).toBe(false);
+    expect(await rollbackPending(f.root, f.env)).toEqual([]);
+    expect(tempsIn(f.root)).toEqual([]);
     expect(existsSync(path.join(f.root, 'newdir'))).toBe(false);
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('a resume writes nothing into that folder once something else is in it, and the rollback lists it', async () => {
+  it('killed after the folder is placed, before the file is written, a team folder swapped in: --rollback names it and lists it', async () => {
+    await writeRepoFile(f.root, 'teamdir/new.md', TEAM);
     const plan = await planned(f, draft('init', [createNew]));
-    await killedAt(plan, madeNewdir, true);
-    await writeRepoFile(f.root, 'newdir/team.md', TEAM);
-    const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
+    await killedAt(plan, openInNewdir, false);
+    await rename(path.join(f.root, 'newdir'), path.join(f.root, 'aside'));
+    await rename(path.join(f.root, 'teamdir'), path.join(f.root, 'newdir'));
+    const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
-      "step 1 failed: newdir wasn't there when the apply began, and izzy-ds has no record of making it; it holds files izzy-ds never wrote, so izzy-ds writes nothing into it; " +
-        `the rollback is not finished: it restored nothing but couldn't restore ${UNRECORDED}; fix that, then run izzy-ds apply --rollback`,
+      "the rollback is not finished: it restored nothing but couldn't restore newdir/new.md: its folder newdir isn't the one the apply created; " +
+        "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback",
     );
-    expect(existsSync(path.join(f.root, 'newdir/new.md'))).toBe(false);
-    expect(readFileSync(path.join(f.root, 'newdir/team.md'), 'utf8')).toBe(TEAM);
-    await rm(path.join(f.root, 'newdir/team.md'));
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
-    expect(existsSync(path.join(f.root, 'newdir'))).toBe(false);
+    expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
   });
+
+  it('a resume after a kill before the folder was placed makes it afresh and applies, leaving no temp folder', async () => {
+    const plan = await planned(f, draft('init', [createNew]));
+    await killedAt(plan, madeTemp, true);
+    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
+    expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe('new\n');
+    expect(tempsIn(f.root)).toEqual([]);
+  });
+
+  it('the folder a resume makes afresh is recorded: a later failure rolls its file and the folder back', async () => {
+    const plan = await planned(f, draft('init', [createNew, failingRun], { packageManager: 'npm' }));
+    await killedAt(plan, madeTemp, true);
+    const err = await applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApplyError);
+    expect((err as Error).message).toBe('step 2 failed: npm install exited with code 1; the plan was rolled back (restored newdir/new.md)');
+    expect(existsSync(path.join(f.root, 'newdir'))).toBe(false);
+    expect(tempsIn(f.root)).toEqual([]);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+  });
+
+  for (const [what, files] of [['holds files', { 'team.md': TEAM }], ['is empty', {}]] as const) {
+    it(`a resume writes nothing into a folder at newdir izzy-ds has no record of making, when it ${what}, and the rollback lists it`, async () => {
+      const plan = await planned(f, draft('init', [createNew]));
+      await killedAt(plan, madeTemp, true);
+      mkdirSync(path.join(f.root, 'newdir'));
+      for (const [name, text] of Object.entries(files)) await writeRepoFile(f.root, `newdir/${name}`, text);
+      const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApplyError);
+      const why = Object.keys(files).length > 0 ? 'holds files' : 'empty';
+      const refused = why === 'holds files' ? '; it holds files izzy-ds never wrote, so izzy-ds writes nothing into it' : ', so izzy-ds writes nothing into it';
+      const listed = why === 'holds files' ? '; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it' : ', so izzy-ds left it as it is';
+      expect((err as Error).message).toBe(
+        `step 1 failed: newdir wasn't there when the apply began, and izzy-ds has no record of making it${refused}; ` +
+          `the rollback is not finished: it restored nothing but couldn't restore ${NOT_RECORDED}${listed}; fix that, then run izzy-ds apply --rollback`,
+      );
+      expect(existsSync(path.join(f.root, 'newdir/new.md'))).toBe(false);
+      expect(readdirSync(path.join(f.root, 'newdir')).sort()).toEqual(Object.keys(files));
+      await rm(path.join(f.root, 'newdir'), { recursive: true });
+      expect(await rollbackPending(f.root, f.env)).toEqual([]);
+      expect(tempsIn(f.root)).toEqual([]);
+    });
+  }
 });

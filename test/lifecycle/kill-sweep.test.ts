@@ -7,7 +7,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { readTree } from './helpers/tree.js';
+import { readTreeAndFolders as readTree } from './helpers/tree.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
 // call and right after it, and then recovered with `izzy-ds apply --rollback` or by applying again. A rollback is killed
@@ -44,6 +44,7 @@ const noPlanFiles = (tree: Record<string, string>) =>
 async function debris(s: Scenario): Promise<string[]> {
   const found: string[] = [];
   const tree = await readTree(s.f.root);
+  // writeFileSafe's temp files and mkdirSafe's temp folders (round 6) alike: readTree lists folders too
   for (const p of Object.keys(tree)) if (path.basename(p).startsWith('.izzy-tmp-')) found.push(p);
   if (existsSync(path.join(s.f.root, '.izzy-ds/staging'))) found.push('.izzy-ds/staging');
   if ((await loadJournal(s.f.root)).pending !== null) found.push('journal pending');
@@ -70,7 +71,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   it('an apply killed at any point is rolled back, or applied again, with nothing left behind', async () => {
     const reference = await applied();
     const s0 = await scenario();
-    const { ops } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan)));
+    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan)));
     await dropFixture(s0.f);
     expect(ops).toBeGreaterThan(20);
     const failures: string[] = [];
@@ -111,7 +112,10 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
       }
     }
     expect(points).toBeGreaterThan(0);
-    if (STRIDE === 1) console.info(`kill sweep: ${ops} apply calls, ${points / 2} apply kill points, each recovered by rollback and by apply`);
+    if (STRIDE === 1) {
+      console.info(`kill sweep: ${ops} apply calls, ${points / 2} apply kill points, each recovered by rollback and by apply`);
+      expect(points / 2).toBe(2 * ops - rejected); // round 6, row 4: every point counted is one where the run stopped
+    }
     expect(failures).toEqual([]);
   }, 600_000);
 
@@ -123,7 +127,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     const failing = () => fakeRunner(() => 1).runner;
     const reference = await applied();
     const s0 = await scenario();
-    const { ops } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan, { runner: failing() })));
+    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => applyPlan(s0.f.root, applyOpts(s0.f, s0.plan, { runner: failing() })));
     await dropFixture(s0.f);
     expect(ops).toBeGreaterThan(20);
     const failures: string[] = [];
@@ -169,7 +173,10 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
         }
       }
     }
-    if (STRIDE === 1) console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 3} kill points, each recovered by rollback, by apply, and by apply still failing`);
+    if (STRIDE === 1) {
+      console.info(`kill sweep: ${ops} calls of a failing apply, ${points / 3} kill points, each recovered by rollback, by apply, and by apply still failing`);
+      expect(points / 3).toBe(2 * ops - rejected);
+    }
     expect(failures).toEqual([]);
   }, 600_000);
 
@@ -181,7 +188,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
       return s;
     };
     const s0 = await begun();
-    const { ops } = await stopAt(scopeOf(s0.f), null, () => rollbackPending(s0.f.root, s0.f.env));
+    const { ops, rejected } = await stopAt(scopeOf(s0.f), null, () => rollbackPending(s0.f.root, s0.f.env));
     await dropFixture(s0.f);
     expect(ops).toBeGreaterThan(5);
     const failures: string[] = [];
@@ -189,13 +196,13 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     for (let n = 1; n <= ops; n++) {
       for (const after of [false, true]) {
         if ((2 * n + (after ? 1 : 0)) % Math.max(1, Math.floor(STRIDE / 3)) !== 0) continue;
-        points += 1;
         const s = await begun();
         const undo = selfReadsAsDead();
         const point = `${after ? 'after' : 'before'} call ${n} of the rollback`;
         try {
           const { stopped } = await stopAt(scopeOf(s.f), { n, after }, () => rollbackPending(s.f.root, s.f.env));
           if (!stopped) continue;
+          points += 1; // round 6, row 4: only where the run stopped
           await rollbackPending(s.f.root, s.f.env);
           if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
           for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
@@ -207,7 +214,10 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
         }
       }
     }
-    if (STRIDE === 1) console.info(`kill sweep: ${ops} rollback calls, ${points} rollback kill points`);
+    if (STRIDE === 1) {
+      console.info(`kill sweep: ${ops} rollback calls, ${points} rollback kill points`);
+      expect(points).toBe(2 * ops - rejected);
+    }
     expect(failures).toEqual([]);
   }, 600_000);
 });

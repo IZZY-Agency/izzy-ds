@@ -126,7 +126,7 @@ const transactionSchema = z.strictObject({
   real: z.record(z.string(), z.strictObject({ dir: z.string(), dev: z.string().nullable(), ino: z.string().nullable() })).optional(),
   // round 4, row 3: for a path whose folder the apply creates, the lstat identity of every segment of its folder path as
   // it was when the transaction began (dev, ino, and whether it was a link), plus each folder the apply makes, recorded
-  // as it makes it, before anything is written into it (makeFolders). A restore checks every segment against this.
+  // as it makes it, before anything is written into it (checkFolders). A restore checks every segment against this.
   segments: z.record(z.string(), z.strictObject({ dev: z.string(), ino: z.string(), link: z.boolean() })).optional(),
   kit: z.array(z.string()).optional(), // the plan's kit-owned creates: restored only while kitPathTrusted holds
   journal: digestSchema.nullable().optional(), // the journal's digest when it began; null: there was none (round 2, M-1)
@@ -190,14 +190,29 @@ async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.P
   return record;
 }
 
-// A folder the plan needed that wasn't there when the apply began, with no identity recorded: one a run stopped between
-// its mkdir and its record left, or one something else made since. izzy-ds wrote nothing into it, so it can't prove
-// the folder is its own (the coordinator's ruling on round 5's open case).
-const unrecordedFolder = (record: PendingRecord, rel: string): boolean =>
-  record.folders?.includes(rel) === true && !(record.segments !== undefined && Object.hasOwn(record.segments, rel));
+// How a folder on disk (`now`, its lstat identity) stands against the per-user record (round 6, rows 1 and 2):
+// - 'same': it is the folder recorded for `rel`, or, on a disk that opens one folder under several spellings (APFS and
+//   NTFS fold case, HFS+ normalises), the folder recorded under another spelling: the same device and inode, never a
+//   link. A folder is known by its identity; its spelling is only how the record stores it.
+// - 'other': `rel`'s record names another folder (a swap, or a link put in its place).
+// - 'unrecorded': nothing is recorded for it.
+function recordedMatch(record: PendingRecord, rel: string, now: SegmentId): 'same' | 'other' | 'unrecorded' {
+  const segments = record.segments ?? {};
+  if (Object.hasOwn(segments, rel)) {
+    const was = segments[rel]!;
+    return was.dev === now.dev && was.ino === now.ino && was.link === now.link ? 'same' : 'other';
+  }
+  if (!now.link && Object.values(segments).some((was) => !was.link && was.dev === now.dev && was.ino === now.ino)) return 'same';
+  return 'unrecorded';
+}
+const idOf = (st: { dev: bigint; ino: bigint; isSymbolicLink(): boolean }): SegmentId => ({ dev: String(st.dev), ino: String(st.ino), link: st.isSymbolicLink() });
+// A folder the plan needed that wasn't there when the apply began (`folders`).
+const madeByPlan = (record: PendingRecord, rel: string): boolean => record.folders?.includes(rel) === true;
+// Why a recorded folder that is now another one gets nothing (the restore's reason, round 4 row 3).
+const notTheOne = (record: PendingRecord, rel: string) => `its folder ${rel} isn't the one ${madeByPlan(record, rel) ? 'the apply created' : 'that was there when the apply began'}`;
 const UNRECORDED = "wasn't there when the apply began, and izzy-ds has no record of making it";
 
-// Saves the identity of the folder the apply has just made, or taken as its own, in the per-user record (written in full
+// Saves the identity of the folder the apply has just made (under its temp name: mkdirSafe's placing) in the per-user record (written in full
 // and synced, then renamed into place: writeUserStateFile), before anything is written into it.
 async function recordFolder(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, rel: string, id: { dev: bigint; ino: bigint }): Promise<PendingRecord> {
   const next: PendingRecord = { ...record, segments: { ...(record.segments ?? {}), [rel]: { dev: String(id.dev), ino: String(id.ino), link: false } } };
@@ -207,11 +222,16 @@ async function recordFolder(root: string, record: PendingRecord, env: NodeJS.Pro
   return next;
 }
 
-// Makes each missing folder level `p` needs, one at a time with mkdirSafe, recording each before the next level or the
-// file goes in (the coordinator's ruling on round 5's open case: a restore always knows a folder it deletes into is its
-// own). A folder `unrecordedFolder` names is taken as the apply's own only while it is empty, the state a run stopped
-// between its mkdir and its record leaves; one that holds anything, or is a link, gets nothing written into it.
-async function makeFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, p: string): Promise<PendingRecord> {
+// Checks each folder level `p` needs against the per-user record before a step writes or deletes `p` (round 6, row 1),
+// and, with `make`, makes each missing level, one at a time: mkdirSafe makes it under a temporary name, the record saves
+// its identity, and only then is it renamed into place (round 6, row 3: a folder never stands at its name unrecorded, so
+// a run stopped in between leaves only an empty temp folder, which the debris sweep removes by its name).
+// - A recorded folder (a begin-time segment, or one the apply made) that is now another folder, or a link put in its
+//   place, refuses the step: `its folder <rel> isn't the one …; izzy-ds writes nothing into it`. Nothing is written.
+// - A folder the plan needed that has no record (`madeByPlan`, 'unrecorded') isn't the apply's: since round 6 none of its
+//   own ever stands at its name unrecorded. Nothing is written into it, empty or not, or through it when it is a link.
+// - `p`'s own folder, when it was there when the apply began, must still be the one recorded then (`real`).
+async function checkFolders(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, p: string, make: boolean): Promise<PendingRecord> {
   const realRoot = await resolveInside(root, '.');
   const segments = p.split('/').slice(0, -1);
   for (let i = 1; i <= segments.length; i++) {
@@ -222,29 +242,46 @@ async function makeFolders(root: string, record: PendingRecord, env: NodeJS.Proc
       throw e;
     });
     if (st === null) {
-      record = await recordFolder(root, record, env, rel, await mkdirSafe(root, rel));
+      if (!make) return record; // nothing below it to delete
+      await mkdirSafe(root, rel, async (made) => {
+        record = await recordFolder(root, record, env, rel, made);
+      });
       continue;
     }
-    if (!unrecordedFolder(record, rel)) continue; // a folder that was there when the apply began, or one it recorded
+    const match = recordedMatch(record, rel, idOf(st));
+    if (match === 'same') continue;
+    if (match === 'other') throw new Error(`${notTheOne(record, rel)}; izzy-ds writes nothing into it`);
+    if (!madeByPlan(record, rel)) continue; // no record of it: a folder that was there when the apply began
     if (st.isSymbolicLink()) throw new Error(`${rel} ${UNRECORDED}; it is a link, so izzy-ds writes nothing through it`);
     if (!st.isDirectory() || (await readdir(abs)).length > 0) throw new Error(`${rel} ${UNRECORDED}; it holds files izzy-ds never wrote, so izzy-ds writes nothing into it`);
-    record = await recordFolder(root, record, env, rel, st);
+    throw new Error(`${rel} ${UNRECORDED}, so izzy-ds writes nothing into it`);
+  }
+  const began = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
+  if (began !== undefined && began.dev !== null) {
+    const place = await placeOf(root, p);
+    if (place.dir !== began.dir || place.dev !== began.dev || place.ino !== began.ino) {
+      throw new Error(`its folder ${segments.length === 0 ? '.' : segments.join('/')} isn't the one that was there when the apply began; izzy-ds writes nothing into it`);
+    }
   }
   return record;
 }
 
-// After a rollback's restores and debris sweep, each folder `unrecordedFolder` names that is still there: left, since
-// izzy-ds can't prove it is its own (an empty one is gone by then: rmdir removes only an empty folder).
-async function unrecordedLeft(root: string, record: PendingRecord): Promise<string[]> {
+// After a rollback's restores and debris sweep, each folder the plan needed that is still there and isn't provably the
+// apply's own: left, so it can be put back (round 6, row 3). A recorded folder that is now another one, and one with no
+// record (the debris sweep removes neither); a folder that is the apply's own and holds the team's files stays, silently.
+async function foldersLeft(root: string, record: PendingRecord): Promise<string[]> {
   const realRoot = await resolveInside(root, '.');
   const left: string[] = [];
   for (const rel of record.folders ?? []) {
-    if (!unrecordedFolder(record, rel)) continue;
     const abs = path.join(realRoot, ...rel.split('/'));
-    const st = await lstat(abs).catch(() => null);
+    const st = await lstat(abs, { bigint: true }).catch(() => null);
     if (st === null) continue;
-    if (st.isSymbolicLink()) left.push(`${rel}: it ${UNRECORDED}; it is a link, so izzy-ds deleted nothing through it`);
+    const match = recordedMatch(record, rel, idOf(st));
+    if (match === 'same') continue;
+    if (match === 'other') left.push(`${rel}: it isn't the folder the apply created, so izzy-ds left it as it is`);
+    else if (st.isSymbolicLink()) left.push(`${rel}: it ${UNRECORDED}; it is a link, so izzy-ds deleted nothing through it`);
     else if (!st.isDirectory() || (await readdir(abs)).length > 0) left.push(`${rel}: it ${UNRECORDED}; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it`);
+    else left.push(`${rel}: it ${UNRECORDED}, so izzy-ds left it as it is`);
   }
   return left;
 }
@@ -426,27 +463,40 @@ async function segmentIds(root: string, p: string): Promise<Map<string, SegmentI
   return out;
 }
 
-// What writeFileSafe leaves when a run is killed between its temp file and the rename.
+// What writeFileSafe leaves when a run is killed between its temp file and the rename, and mkdirSafe's temp folder when
+// one is killed before it renames a folder into place (round 6).
 const TEMP_FILE = /^\.izzy-tmp-[0-9a-f]{16}$/;
 
-// Removes the debris a killed run leaves (review M-2): writeFileSafe's temp files in the folders of the plan's paths and
-// in `.izzy-ds`, and, with `folders`, the empty folders the plan created. Best effort, and never through a symlink: a
-// folder a link now leads elsewhere is left alone.
+// Removes the debris a killed run leaves (review M-2): writeFileSafe's temp files and mkdirSafe's empty temp folders in
+// the folders on the plan's paths and in `.izzy-ds`, and, with `folders`, the empty folders the plan created that are
+// provably the apply's own (round 6, row 3). Best effort, and never through a symlink: a folder a link now leads
+// elsewhere is left alone.
 async function removeDebris(root: string, record: PendingRecord, folders: boolean): Promise<void> {
   const realRoot = await resolveInside(root, '.');
   const created = folders ? (record.folders ?? []) : [];
   const dirs = new Set(['.', '.izzy-ds', ...created]);
-  for (const p of Object.keys(record.backups)) dirs.add(p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.');
+  // every folder on the way to each path: a temp folder is made in the parent of the level it makes
+  for (const p of Object.keys(record.backups)) {
+    const segments = p.split('/').slice(0, -1);
+    for (let i = 1; i <= segments.length; i++) dirs.add(segments.slice(0, i).join('/'));
+  }
   for (const dir of dirs) {
     if (!(await realFolder(realRoot, dir))) continue;
     for (const name of await readdir(path.join(realRoot, dir)).catch(() => [] as string[])) {
       if (!TEMP_FILE.test(name)) continue;
       const rel = dir === '.' ? name : `${dir}/${name}`;
-      if ((await lstat(path.join(realRoot, rel)).catch(() => null))?.isFile()) await removeFileSafe(root, rel).catch(() => undefined);
+      const st = await lstat(path.join(realRoot, rel)).catch(() => null);
+      if (st?.isFile()) await removeFileSafe(root, rel).catch(() => undefined);
+      // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver), never one reached through a symlink
+      else if (st?.isDirectory()) await rmdir(path.join(realRoot, rel)).catch(() => undefined);
     }
   }
   for (const dir of created) {
     if (!(await realFolder(realRoot, dir))) continue;
+    // only the folder the apply made, by its recorded identity (round 6, row 3): a folder put in its place, or one with no
+    // record, stays, and foldersLeft lists it
+    const st = await lstat(path.join(realRoot, ...dir.split('/')), { bigint: true }).catch(() => null);
+    if (st === null || recordedMatch(record, dir, idOf(st)) !== 'same') continue;
     // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver): one something else was written to stays
     await rmdir(path.join(realRoot, dir)).catch(() => undefined);
   }
@@ -488,18 +538,20 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       const place = await placeOf(root, p);
       const real = place.dir === '.' ? p.slice(p.lastIndexOf('/') + 1) : `${place.dir}/${p.slice(p.lastIndexOf('/') + 1)}`;
       const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
-      const moved = recorded !== undefined && (place.dir !== recorded.dir || (recorded.dev !== null && (place.dev !== recorded.dev || place.ino !== recorded.ino)));
+      // a folder the apply created is compared by its identity below, not by its spelling (round 6, row 2)
+      const moved = recorded !== undefined && recorded.dev !== null && (place.dir !== recorded.dir || place.dev !== recorded.dev || place.ino !== recorded.ino);
       if (moved) throw new PlanError('invalid', `it now resolves to ${real}, not to the folder it was in when the apply began`);
       if (recorded !== undefined && recorded.dev === null) {
-        // the folder didn't exist when the apply began (round 4, row 3): every segment must still be the one recorded,
-        // and a folder the apply created is never a link (an NFD-named sibling's link keeps the NFC-normalised path).
-        // Nothing is deleted into a folder the apply has no record of making: unrecordedLeft lists it while it holds anything
+        // the folder didn't exist when the apply began (round 4, row 3): every segment must still be the one recorded, by
+        // its identity whatever its spelling (round 6, row 2), and a folder the apply created is never a link (an
+        // NFD-named sibling's link keeps the NFC-normalised path). Nothing is deleted into a folder the apply has no record
+        // of making: foldersLeft lists it
         for (const [rel, now] of await segmentIds(root, p)) {
-          if (unrecordedFolder(record, rel)) return;
-          const was = record.segments !== undefined && Object.hasOwn(record.segments, rel) ? record.segments[rel] : undefined;
-          const same = was === undefined ? !now.link : was.dev === now.dev && was.ino === now.ino && was.link === now.link;
-          const created = record.folders?.includes(rel) === true;
-          if (!same) throw new PlanError('invalid', `its folder ${rel} isn't the one ${created ? 'the apply created' : 'that was there when the apply began'}`);
+          const match = recordedMatch(record, rel, now);
+          if (match === 'same') continue;
+          if (match === 'other') throw new PlanError('invalid', notTheOne(record, rel));
+          if (madeByPlan(record, rel)) return;
+          if (now.link) throw new PlanError('invalid', `its folder ${rel} isn't the one that was there when the apply began`);
         }
       }
       if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new PlanError('invalid', 'a symlinked folder leads this kit file elsewhere');
@@ -534,7 +586,7 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   }
   const outcome = await restore(root, record, copies, manifest);
   await removeDebris(root, record, true);
-  outcome.left.push(...(await unrecordedLeft(root, record)));
+  outcome.left.push(...(await foldersLeft(root, record)));
   if (outcome.left.length > 0) return outcome;
   // a journal this transaction created goes with it (round 2, M-1); one that was there keeps its entries. If that save
   // fails, `pending` stays on disk marked rolling back, and --rollback finishes it (round 4, row 5)
@@ -692,16 +744,17 @@ async function runStep(ctx: Context, step: RunStep): Promise<void> {
 
 // Writes (or, for null, removes) a file step's result. Right before it, the step's ownership is checked again with
 // its folder resolved as it is now (the Note for Task 3: writeFileSafe only checks the folder didn't change since its
-// own lookup, not what class it is in). A write first makes, and records, each folder it needs (makeFolders); the
-// record as it is after that.
+// own lookup, not what class it is in). Each folder it needs is checked against the record first, and, for a write, made
+// and recorded when missing (checkFolders); the record as it is after that.
 async function writeStep(ctx: Context, step: FileStep, after: Bytes | null, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   const p = stepPath(step)!;
   if (after === null) {
+    record = await checkFolders(ctx.root, record, env, p, false);
     await removeFileSafe(ctx.root, p);
     return record;
   }
-  record = await makeFolders(ctx.root, record, env, p);
+  record = await checkFolders(ctx.root, record, env, p, true);
   await writeFileSafe(ctx.root, p, after);
   return record;
 }

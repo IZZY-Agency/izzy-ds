@@ -10,7 +10,7 @@ import { constants } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import spawn from 'cross-spawn';
-import { GitError, committedPath, inNodeModulesFolder, trackedNodeModulesSync, trackedPath, untrackCommand, type TrackedEntry } from '../../check/git.js';
+import { GitError, committedPath, trackedNodeModulesSync, untrackWayOut, type TrackedEntry } from '../../check/git.js';
 import type { Compat } from '../../core/compat.js';
 import { packageRoot } from '../../core/package-root.js';
 import { isRepoPath } from '../../core/safe-fs.js';
@@ -210,37 +210,29 @@ export function childEnv(env: NodeJS.ProcessEnv, dirs: readonly string[], platfo
 const RUN_TRUST =
   "every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it)";
 
-// What the listing found: its first `entry` (top-relative; an enclosing work tree's has `enclosing`) in the root's
-// outermost work tree at `top`, how many folders are committed (committedPath), and the entry's way out (untrackCommand).
+// What the listing found: its first `entry` in the root's outermost work tree at `top`, and how many folders are
+// committed (committedPath).
 interface Committed {
   top: string;
   entry: TrackedEntry;
   count: number;
-  untrack: string;
 }
 
-// The refusal for `found`, in main's two steps (round 5, row 5): untrack the folder, then delete it and reinstall, since
-// the committed bytes stay on disk, untracked, after `git rm --cached` (design §7.2). `here` is the izzy-ds root's real
-// path. Paths are top-relative when the root is the top, else absolute, and the untrack command names the folder to run
-// it in, `(in <top>)`, unless it runs anywhere (an enclosing work tree's absolute `git -C`).
-function committedRefusal({ top, entry, count, untrack }: Committed, here: string, cmd: string): PlanError {
-  const atTop = here === top;
-  const shown = (rel: string) => (atTop ? rel : path.join(top, ...rel.split('/')));
-  const tracked = entry.enclosing !== undefined ? trackedPath(top, entry) : shown(entry.path);
-  const folder = entry.enclosing !== undefined ? committedPath(entry) : shown(committedPath(entry));
-  const where = atTop || entry.enclosing !== undefined ? '' : ` (in ${top})`;
-  const untrackIt = `untrack it with ${untrack}${where}`;
-  const wayOut = entry.unlisted && !inNodeModulesFolder(entry.path) ? untrackIt : `${untrackIt}, then delete ${folder} and reinstall your dependencies`;
+// The refusal for `found`. Its way out is check/git.ts untrackWayOut, the one composition every refusal uses (round 6,
+// row 5): untrack the folder, naming where to run the command when the izzy-ds root (`here`, its real path) isn't the
+// top, then delete it and reinstall; the paths absolute when the root isn't the top.
+function committedRefusal({ top, entry, count }: Committed, here: string, cmd: string): PlanError {
+  const way = untrackWayOut(top, here, entry);
   if (entry.unlisted) {
     return new PlanError(
       'run',
-      `${tracked} is a submodule or embedded repository git can't list (its folder holds no repository of its own), so izzy-ds can't tell ` +
-        `what it commits under node_modules, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, check ${tracked} out, or ${wayOut}`,
+      `${way.path} is a submodule or embedded repository git can't list (its folder holds no repository of its own), so izzy-ds can't tell ` +
+        `what it commits under node_modules, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, check ${way.path} out, or ${way.text}`,
     );
   }
   const others = count - 1;
   const more = others === 0 ? '' : `, as ${others} other folder${others === 1 ? ' is' : 's are'}`;
-  return new PlanError('run', `${tracked} is committed under node_modules${more}, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, or ${wayOut}`);
+  return new PlanError('run', `${way.path} is committed under node_modules${more}, and ${RUN_TRUST}; izzy-ds won't run ${cmd}; run the step yourself, or ${way.text}`);
 }
 
 /**
@@ -266,7 +258,7 @@ export async function assertNoCommittedNodeModules(root: string, argv: readonly 
     const listed = trackedNodeModulesSync(root);
     const entry = listed?.entries[0];
     if (listed !== null && entry !== undefined) {
-      found = { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size, untrack: untrackCommand(listed.top, entry) };
+      found = { top: listed.top, entry, count: new Set(listed.entries.map(committedPath)).size };
     }
   } catch (err) {
     if (err instanceof GitError) throw new PlanError('run', `izzy-ds can't check for files committed under node_modules (${err.message}); it won't run ${cmd}`);
