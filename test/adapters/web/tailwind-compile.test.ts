@@ -17,7 +17,8 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
-import { blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import { blankResets, buildTailwind, customHoverVariants } from '../../../src/adapters/web/source/tailwind-compile.js';
+import postcss from 'postcss';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
 import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -683,6 +684,18 @@ describe('motion rules on compiled Tailwind classes', () => {
       ['src/styles/k.module.css', 5, 'web/hover-scale', 'scale: 1.05'],
     ]);
   }, 60_000);
+
+  it('rows 2 and 9: reads a custom variant as hover when any branch is, through the variants it uses, in any order', () => {
+    // test inputs: ptr uses pointer, defined after it; fine is a media query; hocus's hover branch is its second
+    const css = [
+      '@custom-variant ptr {\n  @variant pointer {\n    @slot;\n  }\n}',
+      '@custom-variant pointer (&:hover);',
+      '@custom-variant hocus {\n  &:focus {\n    @slot;\n  }\n  &:hover {\n    @slot;\n  }\n}',
+      '@custom-variant fine (@media (pointer: fine));',
+      '@custom-variant open (&[open]);',
+    ].join('\n');
+    expect(customHoverVariants([postcss.parse(css)])).toEqual(['hocus', 'pointer', 'ptr']);
+  });
 
   it('row 10: a hand-written longhand that completes an @apply gives one finding, at the @apply', async () => {
     const root = copyOf((r) => appendEntry(r, '.side {\n  @apply transition-[width];\n  transition-duration: 300ms;\n}\n'));
