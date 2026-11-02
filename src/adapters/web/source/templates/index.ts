@@ -28,7 +28,22 @@ export interface StyleSite {
   // A template value whose `value` isn't the template itself (`1<unit>`, or a dynamic site): its static text with `hole`
   // standing for each run-time part, which the motion rules read.
   written?: { text: string; hole: string };
-  block?: number; // the style object or declaration string it belongs to: the motion rules judge them as one block
+  important?: true; // written with !important (a style string's declaration): its priority, for the motion rules
+  // each style application it is part of (PR #16 round 2, rows 4-6): the motion rules judge the declarations that
+  // reach one element, in the order they apply, in every combination of the choices they are present under
+  motion?: MotionPlace[];
+}
+/** A choice a declaration is present under: option `option` of the `of` options of choice `id` (`?:`, `&&`, `||`). */
+export interface Choice {
+  id: number;
+  option: number;
+  of: number;
+}
+/** A style site's place in one style application: its order in it, and the choices it is present under. */
+export interface MotionPlace {
+  app: number;
+  order: number;
+  guard: readonly Choice[];
 }
 /**
  * A class token where it is written (Task 22): the token's start (column 1-based from the line start, in the parser's
@@ -231,33 +246,67 @@ export function checkSites(
 }
 
 // What the motion rules read of an inline style site: its value, or for a template its static text with each run-time
-// part a hole; null for a site with no static text.
-const motionRead = (site: StyleSite) => site.written ?? (site.dynamic === true ? null : { text: site.value, hole: site.hole });
-const transitionName = (property: string) => property.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, '');
+// part a hole. A site with no static text is a value known only at run time, read as a var() is: an unknown name, or an
+// unknown and possibly non-zero duration.
+const RUN_TIME = { text: 'var(--run-time)' };
+const motionRead = (site: StyleSite): { text: string; hole?: string | undefined } =>
+  site.written ?? (site.dynamic === true ? RUN_TIME : { text: site.value, hole: site.hole });
+const isTransition = (property: string) => /^transition(?:-property|-duration)?$/.test(property.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
+
+// Above this many conditional motion declarations in one application, every combination is too many to judge: the
+// application is judged with all of them present, and with each one absent (PR #16 round 2's bound).
+const MAX_CHOICES = 8;
+
+interface Entry {
+  site: StyleSite;
+  order: number;
+  guard: readonly Choice[];
+}
+
+// Each combination of the choices the entries are present under: one option per choice, as a map from choice id.
+function combinations(entries: readonly Entry[]): ((e: Entry) => boolean)[] {
+  const conditional = entries.filter((e) => e.guard.length > 0);
+  if (conditional.length > MAX_CHOICES) {
+    return [() => true, ...conditional.map((absent) => (e: Entry) => e !== absent)];
+  }
+  const arity = new Map<number, number>();
+  for (const e of conditional) for (const c of e.guard) arity.set(c.id, c.of);
+  let picks: Map<number, number>[] = [new Map()];
+  for (const [id, of] of arity) picks = picks.flatMap((pick) => Array.from({ length: of }, (_, option) => new Map([...pick, [id, option]])));
+  return picks.map((pick) => (e: Entry) => e.guard.every((c) => pick.get(c.id) === c.option));
+}
 
 /**
- * The motion findings of each inline style site, reported where its registry findings are. A style object's or
- * declaration string's sites are one block (PR #16 row 5: its effective transition, on the site that completes it),
- * unless one of its transition properties takes several values (`a ? 'width 1s' : 'none'`): then each site alone.
+ * The motion findings of each inline style site, reported where its registry findings are (PR #16 round 2, rows 4-6).
+ * The transitions that reach one element are one block, in the order the element receives them (a spread's where it
+ * is spread, a shared object's at each use). A declaration present only under a condition (`&&`, `||`, `?:`, one value
+ * of several) is a choice, and every combination of the choices is judged: a violation in any of them fails, on the
+ * declaration that completes it. A shared object's findings are deduped by rule and declaration site, once every
+ * application is judged. A transition site read outside any application (a Svelte style directive) is its own block.
  */
 function motionFindings(sites: readonly StyleSite[]): Map<StyleSite, Finding[]> {
-  const groups = new Map<unknown, StyleSite[]>();
+  const applications = new Map<unknown, Entry[]>();
   for (const site of sites) {
-    if (site.kind !== 'style' || (site.property ?? '') === '' || motionRead(site) === null) continue;
-    const key = site.block ?? site;
-    groups.set(key, [...(groups.get(key) ?? []), site]);
+    if (site.kind !== 'style' || !isTransition(site.property ?? '')) continue;
+    const places = site.motion ?? [{ app: site, order: 0, guard: [] }];
+    for (const { app, order, guard } of places) applications.set(app, [...(applications.get(app) ?? []), { site, order, guard }]);
   }
   const out = new Map<StyleSite, Finding[]>();
-  for (const group of groups.values()) {
-    const names = group.map((s) => transitionName(s.property!)).filter((n) => n.startsWith('transition'));
-    const blocks = new Set(names).size < names.length ? group.map((s) => [s]) : [group];
-    for (const block of blocks) {
-      const decls: MotionDecl[] = block.map((s) => {
-        const read = motionRead(s)!;
-        return { property: s.property!, value: read.text, ...(read.hole === undefined ? {} : { hole: read.hole }) };
+  const reported = new Map<StyleSite, Set<string>>();
+  for (const entries of applications.values()) {
+    entries.sort((a, b) => a.order - b.order);
+    for (const present of combinations(entries)) {
+      const block = entries.filter(present);
+      const decls: MotionDecl[] = block.map(({ site }) => {
+        const read = motionRead(site);
+        return { property: site.property!, value: read.text, ...(read.hole === undefined ? {} : { hole: read.hole }), ...(site.important ? { important: true } : {}) };
       });
       for (const v of checkMotionBlock(decls, INLINE)) {
-        const site = block[v.at]!;
+        const site = block[v.at]!.site;
+        const rules = reported.get(site) ?? new Set<string>();
+        if (rules.has(v.rule)) continue;
+        rules.add(v.rule);
+        reported.set(site, rules);
         out.set(site, [...(out.get(site) ?? []), { rule: v.rule, scope: 'web', stage: 'source', message: v.message, file: site.file, line: site.line, symbol: site.symbol, snippet: site.snippet }]);
       }
     }

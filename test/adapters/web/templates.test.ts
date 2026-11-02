@@ -431,4 +431,66 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     expect((await motion('A.tsx', css)).map((f) => f.rule)).toEqual(['web/animated-layout-property']);
     expect(await motion('A.tsx', "export const A = () => <i style={{ transition: 'width' }} />;\n")).toEqual([]);
   });
+
+  // PR #16 round 2, rows 4-6, 8 and 11: a block is what reaches one element, in the order it applies; a conditional
+  // declaration is present or absent, and every combination is judged
+  const at = (found: { rule: string; line?: number }[]) => found.map((f) => [f.rule, f.line]);
+
+  it('row 4: a conditional spread never hides an unconditional animation, and two conditions can complete one', async () => {
+    // Test inputs
+    const spread = "export const A = ({ disabled }) => (\n  <i style={{ transition: 'width 200ms', ...(disabled && { transitionDuration: '0s' }) }} />\n);\n";
+    expect(at(await motion('A.tsx', spread))).toEqual([['web/animated-layout-property', 2]]);
+    const together = "export const A = ({ a, b }) => (\n  <i style={{\n    ...(a && { transition: 'width' }),\n    ...(b && { transitionDuration: '200ms' }),\n  }} />\n);\n";
+    expect(at(await motion('A.tsx', together))).toEqual([['web/animated-layout-property', 4]]);
+    const zero = "export const A = ({ on }) => <i style={{ transition: 'width 0s', ...(on && { transitionDuration: '0s' }) }} />;\n";
+    expect(await motion('A.tsx', zero)).toEqual([]);
+  });
+
+  it("row 5: each application of a shared style object is judged, and its finding sits on the object's declaration once", async () => {
+    // Test inputs
+    const reused = [
+      "const trans = { transition: 'width 200ms' };",
+      "export const A = () => <i style={{ ...trans, transitionDuration: '0s' }} />;",
+      'export const B = () => <b style={trans} />;',
+      '',
+    ].join('\n');
+    expect(at(await motion('A.tsx', reused))).toEqual([['web/animated-layout-property', 1]]);
+    const twice = ["const trans = { transition: 'width 200ms' };", 'export const A = () => <i style={trans} />;', 'export const B = () => <b style={trans} />;', ''].join('\n');
+    expect(at(await motion('A.tsx', twice))).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 6: a spread applies where it is spread, not where it is defined', async () => {
+    // Test inputs
+    const later = ["const trans = { transition: 'width 200ms' };", "export const A = () => <i style={{ transitionDuration: '0s', ...trans }} />;", ''].join('\n');
+    expect(at(await motion('A.tsx', later))).toEqual([['web/animated-layout-property', 1]]);
+    const earlier = ["const trans = { transition: 'width 200ms' };", "export const A = () => <i style={{ ...trans, transitionDuration: '0s' }} />;", ''].join('\n');
+    expect(await motion('A.tsx', earlier)).toEqual([]);
+  });
+
+  it('row 8: a style string keeps !important, which beats a later normal declaration', async () => {
+    // Test inputs
+    const vue = (css: string) => `<template>\n  <i :style="'${css}'" />\n</template>\n`;
+    expect(await motion('A.vue', vue('transition: width !important; transition-duration: 200ms'))).toEqual([]);
+    expect(at(await motion('A.vue', vue('transition: width; transition-duration: 200ms')))).toEqual([['web/animated-layout-property', 2]]);
+  });
+
+  it('reads a duration known only at run time as a var() is: unknown, and possibly non-zero', async () => {
+    // Test inputs
+    expect(at(await motion('A.tsx', "export const A = ({ dur }) => <i style={{ transition: 'width', transitionDuration: dur }} />;\n"))).toEqual([
+      ['web/animated-layout-property', 1],
+    ]);
+    expect(await motion('A.tsx', "export const A = ({ t }) => <i style={{ transition: t, transitionDuration: '200ms' }} />;\n")).toEqual([]);
+  });
+
+  it("a Svelte element's style directives reach it together: one block", async () => {
+    // Test input
+    const svelte = '<i style:transition="width" style:transition-duration="200ms"></i>\n';
+    expect(at(await motion('A.svelte', svelte))).toEqual([['web/animated-layout-property', 1]]);
+  });
+
+  it('row 11 (R5g): one value of several is a choice: a ternary that can animate width fails once', async () => {
+    // Test input
+    const ternary = "export const A = ({ on }) => <i style={{ transition: on ? 'width 1s' : 'none' }} />;\n";
+    expect(at(await motion('A.tsx', ternary))).toEqual([['web/animated-layout-property', 1]]);
+  });
 });

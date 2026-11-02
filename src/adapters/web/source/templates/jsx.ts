@@ -5,7 +5,7 @@ import { groupsOf } from '../constrained.js';
 import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
-import type { StyleSite } from './index.js';
+import type { Choice, StyleSite } from './index.js';
 
 // An ESTree node as oxc-parser, the Astro compiler and Svelte produce it.
 export interface Node {
@@ -33,7 +33,12 @@ export interface Scan {
   classSites?: RawClassSite[]; // when set, every class token met, where it is written (Task 22)
   group?: number; // the offset of the class attribute, element or helper call being read: its tokens are siblings
   conditional?: number; // > 0 while a class is read under a condition (`?:`, `&&`/`||`, an object key, a cva/tv variant)
-  block?: number; // the offset of the style object or declaration string being read: its declarations are one block
+  // PR #16 round 2, rows 4-6: while a style expression is read, its application (the declarations that reach one
+  // element), the place of the next declaration in it, and the choices the declarations being read are present under
+  app?: number;
+  order?: number;
+  guard?: readonly Choice[];
+  sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later application finds it again
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -100,12 +105,81 @@ export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineSt
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
 const symbolOf = (st: State) => st.fn ?? (st.tags.join('>') || '<root>');
 
-function push(scan: Scan, key: string, offset: number, st: State, site: Omit<StyleSite, 'file' | 'line' | 'symbol'>): void {
-  if (scan.seen.has(key)) return;
+// Records a style site once per key, and returns it, the one recorded first when the key is seen again.
+function push(scan: Scan, key: string, offset: number, st: State, site: Omit<StyleSite, 'file' | 'line' | 'symbol'>): StyleSite {
+  scan.sitesByKey ??= new Map();
+  const seen = scan.sitesByKey.get(key);
+  if (seen !== undefined) return seen;
   scan.seen.add(key);
-  const full: StyleSite = { file: scan.file, line: lineAt(scan, offset), symbol: symbolOf(st), ...site, ...(scan.block === undefined ? {} : { block: scan.block }) };
+  const full: StyleSite = { file: scan.file, line: lineAt(scan, offset), symbol: symbolOf(st), ...site };
   if (full.dynamic !== true) delete full.dynamic;
   scan.found.push({ offset, site: full });
+  scan.sitesByKey.set(key, full);
+  return full;
+}
+
+// ---- style applications (PR #16 round 2, rows 4-6) ----
+
+// Application and choice ids, unique across scans: a file's sites may come from several scans (Vue's script and template).
+let nextApplication = 0;
+let nextChoice = 0;
+
+/**
+ * Reads `read` as one style application: the declarations it records reach one element, in the order recorded, a
+ * spread's where it is spread and a shared object's at each use. Nested calls (a spread, a resolved name) stay in it.
+ */
+export function inStyleApplication(scan: Scan, read: () => void): void {
+  if (scan.app !== undefined) {
+    read();
+    return;
+  }
+  scan.app = nextApplication++;
+  scan.order = 0;
+  scan.guard = [];
+  try {
+    read();
+  } finally {
+    delete scan.app;
+    delete scan.order;
+    delete scan.guard;
+  }
+}
+
+// Reads `read` under one option of a new choice of `of` options: what it records applies only under that option.
+function underChoice(scan: Scan, id: number, option: number, of: number, read: () => void): void {
+  const outer = scan.guard;
+  scan.guard = [...(outer ?? []), { id, option, of }];
+  try {
+    read();
+  } finally {
+    scan.guard = outer;
+  }
+}
+
+// The motion rules read a block's transitions; an inline style is never under :hover or in @keyframes.
+const isTransition = (name: string) => /^transition(?:-property|-duration)?$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
+
+// Each value a style property can take, with the choices it is taken under: one alternative of a `?:`, the right of a
+// `&&`, either side of a `||` or `??`. The same values, in the same order, as resolveValue gives.
+function valueChoices(scan: Scan, node: unknown, base: number, property: string, guard: readonly Choice[]): { r: Resolved; guard: readonly Choice[] }[] {
+  if (!isNode(node)) return [];
+  const n = unwrap(node);
+  if (n.type === 'ConditionalExpression') {
+    const id = nextChoice++;
+    return [
+      ...valueChoices(scan, n.consequent, base, property, [...guard, { id, option: 0, of: 2 }]),
+      ...valueChoices(scan, n.alternate, base, property, [...guard, { id, option: 1, of: 2 }]),
+    ];
+  }
+  if (n.type === 'LogicalExpression') {
+    const id = nextChoice++;
+    if (n.operator === '&&') return valueChoices(scan, n.right, base, property, [...guard, { id, option: 0, of: 2 }]);
+    return [
+      ...valueChoices(scan, n.left, base, property, [...guard, { id, option: 0, of: 2 }]),
+      ...valueChoices(scan, n.right, base, property, [...guard, { id, option: 1, of: 2 }]),
+    ];
+  }
+  return resolveValue(scan, n, base, property).map((r) => ({ r, guard }));
 }
 
 // ---- parsing ----
@@ -490,13 +564,26 @@ export function cssProperty(key: string): string {
  * property is given as written and recorded as the browser reads it (cssIdentName: `--a\62` is `--ab`), so the site
  * compares as its stylesheet twin does; every style site is recorded here, and decoded once.
  */
-export function addResolved(scan: Scan, property: string, resolved: Resolved[], st: State, snippet: string, offset: number, tag: number): void {
+export function addResolved(
+  scan: Scan,
+  property: string,
+  resolved: Resolved[],
+  st: State,
+  snippet: string,
+  offset: number,
+  tag: number,
+  more: { guards?: readonly (readonly Choice[])[]; important?: boolean } = {},
+): void {
   const name = cssIdentName(property);
   resolved.forEach((r, i) => {
-    push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
+    const site = push(scan, `s:${offset}:${tag}:${i}:${r.text}`, offset, st, {
       kind: 'style', property: name, value: r.text, snippet, ...(r.dynamic ? { dynamic: true } : {}), ...(r.hole === undefined ? {} : { hole: r.hole }),
-      ...(r.written === undefined ? {} : { written: r.written }),
+      ...(r.written === undefined ? {} : { written: r.written }), ...(more.important === true ? { important: true } : {}),
     });
+    // its place in the application being read, at each application: the motion rules judge them block by block
+    if (scan.app !== undefined && isTransition(name)) {
+      site.motion = [...(site.motion ?? []), { app: scan.app, order: scan.order!++, guard: more.guards?.[i] ?? scan.guard ?? [] }];
+    }
   });
 }
 
@@ -512,7 +599,8 @@ export const isStyleProperty = (property: string) => {
 /** Records a constrained or custom property with each value `value` can take. */
 export function addStyleValue(scan: Scan, property: string, value: unknown, base: number, st: State, snippet: string, offset: number): void {
   if (!isStyleProperty(property)) return;
-  addResolved(scan, property, resolveValue(scan, value, base, property), st, snippet, offset, isNode(value) ? value.start + base : 0);
+  const choices = valueChoices(scan, value, base, property, scan.guard ?? []);
+  addResolved(scan, property, choices.map((c) => c.r), st, snippet, offset, isNode(value) ? value.start + base : 0, { guards: choices.map((c) => c.guard) });
 }
 
 function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
@@ -522,15 +610,6 @@ function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
 
 // `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0].
 function addStyleDeclarations(scan: Scan, css: string, start: number, st: State): void {
-  const outer = scan.block;
-  scan.block ??= start; // one block, also when spread into a style object
-  try {
-    declarations(scan, css, start, st);
-  } finally {
-    scan.block = outer;
-  }
-}
-function declarations(scan: Scan, css: string, start: number, st: State): void {
   let depth = 0;
   let from = 0;
   const declare = (to: number) => {
@@ -539,10 +618,12 @@ function declarations(scan: Scan, css: string, start: number, st: State): void {
     if (colon < 0) return;
     const name = decl.slice(0, colon).trim();
     const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
-    const value = decl.slice(colon + 1).trim().replace(/\s*!important$/i, '');
+    const raw = decl.slice(colon + 1).trim();
+    const value = raw.replace(/\s*!\s*important$/i, '');
     if (!isStyleProperty(property)) return;
     const offset = start + from + (decl.length - decl.trimStart().length);
-    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0);
+    // its priority stays with it (PR #16 round 2, row 8): an important declaration beats a later normal one
+    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0, { important: value !== raw });
   };
   for (let i = 0; i < css.length; i++) {
     if (css[i] === '(') depth++;
@@ -552,35 +633,41 @@ function declarations(scan: Scan, css: string, start: number, st: State): void {
   declare(css.length);
 }
 
-/** `style={…}` / `:style="…"` expressions. Anything it cannot read statically is recorded as a dynamic site. */
+/**
+ * `style={…}` / `:style="…"` expressions, each one style application (inStyleApplication): what a spread or a named
+ * object holds is read where it is applied, and what applies only under a condition is recorded under that choice.
+ * Anything it cannot read statically is recorded as a dynamic site.
+ */
 export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State): void {
+  inStyleApplication(scan, () => styleExpr(scan, node, base, st));
+}
+function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
   switch (n.type) {
-    case 'ObjectExpression': {
-      // one block (PR #16 row 5): an object's properties and what it spreads into itself
-      const outer = scan.block;
-      scan.block ??= n.start + base;
-      try {
-        for (const p of n.properties) {
-          if (p.type === 'SpreadElement') { addStyleExpr(scan, p.argument, base, st); continue; }
-          if (p.type !== 'Property') continue;
-          if (p.computed) { dynamicSite(scan, p, base, st); continue; }
-          const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
-          if (key === null) continue;
-          addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
-        }
-      } finally {
-        scan.block = outer;
+    case 'ObjectExpression':
+      for (const p of n.properties) {
+        if (p.type === 'SpreadElement') { styleExpr(scan, p.argument, base, st); continue; }
+        if (p.type !== 'Property') continue;
+        if (p.computed) { dynamicSite(scan, p, base, st); continue; }
+        const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
+        if (key === null) continue;
+        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
       }
       break;
-    }
-    case 'ArrayExpression': for (const el of n.elements) addStyleExpr(scan, el, base, st); break;
-    case 'ConditionalExpression': addStyleExpr(scan, n.consequent, base, st); addStyleExpr(scan, n.alternate, base, st); break;
-    case 'LogicalExpression':
-      if (n.operator !== '&&') addStyleExpr(scan, n.left, base, st);
-      addStyleExpr(scan, n.right, base, st);
+    case 'ArrayExpression': for (const el of n.elements) styleExpr(scan, el, base, st); break;
+    case 'ConditionalExpression': {
+      const id = nextChoice++;
+      underChoice(scan, id, 0, 2, () => styleExpr(scan, n.consequent, base, st));
+      underChoice(scan, id, 1, 2, () => styleExpr(scan, n.alternate, base, st));
       break;
+    }
+    case 'LogicalExpression': {
+      const id = nextChoice++;
+      if (n.operator !== '&&') underChoice(scan, id, 0, 2, () => styleExpr(scan, n.left, base, st));
+      underChoice(scan, id, n.operator === '&&' ? 0 : 1, 2, () => styleExpr(scan, n.right, base, st));
+      break;
+    }
     case 'Literal':
       if (typeof n.value === 'string') addStyleDeclarations(scan, n.value, n.start + base + 1, st);
       else if (n.value !== null && typeof n.value !== 'boolean') dynamicSite(scan, n, base, st);
@@ -594,7 +681,7 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
       const obj = scan.objects.get(n.name);
       if (obj === undefined || scan.resolving.has(n.name)) { dynamicSite(scan, n, base, st); break; }
       scan.resolving.add(n.name);
-      addStyleExpr(scan, obj.node, obj.base, st);
+      styleExpr(scan, obj.node, obj.base, st);
       scan.resolving.delete(n.name);
       break;
     }

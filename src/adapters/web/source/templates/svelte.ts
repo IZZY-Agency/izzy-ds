@@ -3,7 +3,7 @@ import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, inClassGroup, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  addClassExpr, addClassString, addResolved, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isNode, isStyleProperty, patternNames, newScan, resolveParts,
   rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
@@ -71,14 +71,15 @@ function walk(node: unknown, scan: Scan, st: State): void {
     next = { ...st, tags: [...st.tags, String(node.name)] };
     const inner = next;
     // an element's class attribute and class: directives are one group: the classes it applies together
-    inClassGroup(scan, node.start, () => {
+    // and its style directives are one style application: they reach the element together (PR #16 round 2)
+    inClassGroup(scan, node.start, () => inStyleApplication(scan, () => {
       for (const attr of node.attributes ?? []) {
         if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
         else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);
         else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
         else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
       }
-    });
+    }));
   }
   for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
 }
