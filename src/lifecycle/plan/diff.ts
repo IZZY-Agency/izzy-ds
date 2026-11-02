@@ -64,7 +64,8 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
         break;
       }
       case 'run':
-        out.push(`$ ${s.command.join(' ')}`, `# ${s.description}`, '');
+        // round 9, row 4: what changes while it runs can't be told from what it changes
+        out.push(`$ ${s.command.join(' ')}`, `# ${s.description}`, "# don't edit files while it runs: izzy-ds counts every change made meanwhile as the command's", '');
         break;
       case 'managed-block': {
         const before = await current(s.path);

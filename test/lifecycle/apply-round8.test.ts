@@ -234,7 +234,7 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
   });
 
-  it("the team's folder takes the temp folder's inode on a file system with no birth time: its file at the planned path is kept, listed", async () => {
+  it("the team's folder takes the temp folder's inode on a file system with no birth time: its file at the planned path is kept, the folder listed", async () => {
     // test input: the record of a file system with no birth time (birth '0') whose next folder got the removed one's
     // inode, as ext4 does; written into the per-user record, so this runs on any file system
     const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
@@ -252,8 +252,9 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     writeFileSync(file, JSON.stringify(all));
     const err = await rollbackPending(f.root, f.env).then((r) => r, (e: Error) => e);
     expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: its folder newdir isn't one izzy-ds placed there; " +
-        'newdir: izzy-ds never placed it there, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback',
+      // round 9, row 2: the team's a.md is decided first, as the team's; the folder is listed, with the way out
+      "the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; " +
+        'move newdir away, then run izzy-ds apply --rollback',
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
   });
@@ -264,7 +265,7 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     writeFileSync(at('newdir/team.md'), TEAM);
     const err = await rollbackPending(f.root, f.env).then((r) => r, (e: Error) => e);
     if (noBirth) {
-      expect((err as Error).message).toBe("the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback");
+      expect((err as Error).message).toBe("the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback");
     } else expect(err).toEqual([]); // proven by its birth time: the apply's own, holding the team's file, kept silently
     expect(readFileSync(at('newdir/team.md'), 'utf8')).toBe(TEAM);
   });

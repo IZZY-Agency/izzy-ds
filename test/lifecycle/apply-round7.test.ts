@@ -48,8 +48,9 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
     const err = await finished();
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: its folder newdir isn't one izzy-ds placed there; " +
-        'newdir: izzy-ds never placed it there, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback',
+      // the team's a.md is decided first, as the team's (round 9, row 2): only its folder is listed, with the way out
+      "the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; " +
+        'move newdir away, then run izzy-ds apply --rollback',
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
     await rename(at('newdir'), at('teamdir'));
@@ -62,18 +63,22 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
     const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
     await killedAt(plan, openInNewdir);
     const placed = fs.lstatSync(at('newdir')).ino;
+    await new Promise((r) => setTimeout(r, 20)); // a team is never as quick as a coarse file-system clock tick
     fs.rmdirSync(at('newdir'));
     mkdirSync(at('newdir'));
     writeFileSync(at('newdir/a.md'), TEAM);
+    const team = fs.lstatSync(at('newdir'), { bigint: true });
     const err = await finished();
     expect(err).toBeInstanceOf(ApplyError);
-    // Linux gives the team's folder the placed one's inode, and a placed folder is known by dev and ino alone (round 8,
-    // row 1): there the content guard keeps the team's file. Where the inode differs (APFS), the folder itself is refused.
+    // The team's a.md is decided first, as the team's: a conflict (round 9, rows 2 and 5). Where the team's folder is told
+    // apart (another inode, or Linux's reused one with a later birth time, round 9, row 1), the folder is listed with its
+    // way out; with the inode reused and no birth time, it can't be (the documented limit), and the rollback finishes.
     expect((err as Error).message).toBe(
-      fs.lstatSync(at('newdir')).ino === placed
-        ? "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: it isn't the file the apply wrote; fix that, then run izzy-ds apply --rollback"
-        : "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: its folder newdir isn't the one the apply created; " +
-            "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback",
+      Number(team.ino) === placed && team.birthtimeNs === 0n
+        ? 'the rollback finished, but izzy-ds kept files that changed since the apply stopped: newdir/a.md: changed since the apply stopped; ' +
+            'izzy-ds kept your version (the apply had created it).'
+        : "the rollback is not finished: it restored nothing but couldn't restore newdir: it isn't the folder the apply created, so izzy-ds left it as it is; " +
+            'move newdir away, then run izzy-ds apply --rollback',
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
     await rename(at('newdir'), at('teamdir'));
@@ -87,13 +92,13 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
     writeFileSync(at('newdir/a.md'), TEAM); // the team writes its own a.md into the folder the apply made
     const err = await finished();
     expect(err).toBeInstanceOf(ApplyError);
+    // after a stop it is a conflict, kept and listed, and the rollback finishes the rest (round 9, row 5)
     expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: it isn't the file the apply wrote; fix that, then run izzy-ds apply --rollback",
+      'the rollback finished, but izzy-ds kept files that changed since the apply stopped: newdir/a.md: changed since the apply stopped; ' +
+        'izzy-ds kept your version (the apply had created it).',
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
-    await rename(at('newdir/a.md'), at('a-team.md'));
-    expect(await finished()).toEqual([]);
-    expect(existsSync(at('newdir'))).toBe(false);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('C: killed after the record, before the rename; a resume refuses the folder the team made there, which izzy-ds never placed', async () => {
@@ -104,8 +109,7 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
       "step 1 failed: its folder newdir isn't one izzy-ds placed there; izzy-ds writes nothing into it; the rollback is not finished: it restored nothing but " +
-        "couldn't restore newdir/a.md: its folder newdir isn't one izzy-ds placed there; newdir: izzy-ds never placed it there, so izzy-ds left it as it is; " +
-        'fix that, then run izzy-ds apply --rollback',
+        "couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback",
     );
     expect(readdirSync(at('newdir'))).toEqual(['team.md']);
     await rename(at('newdir'), at('teamdir'));

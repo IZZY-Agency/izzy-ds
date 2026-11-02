@@ -65,7 +65,8 @@ describe.skipIf(process.platform === 'win32')('row 1: a step never writes into a
       await swap('docs', 'docs-aside', 'teamdocs', as);
       const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ApplyError);
-      expect((err as Error).message.startsWith(`step 1 failed: ${REFUSED_BEGUN('docs')}; the rollback is not finished: `)).toBe(true);
+      // round 9, row 2: no step wrote anything, so the rollback has nothing to undo through the swapped docs, and finishes
+      expect((err as Error).message).toBe(`step 1 failed: ${REFUSED_BEGUN('docs')}; the plan was rolled back (nothing needed restoring)`);
       expect(readdirSync(at(as === 'folder' ? 'docs' : 'teamdocs'))).toEqual(['team.md']);
       await putBack('docs', 'docs-aside', 'teamdocs', as);
       expect(await rollbackPending(f.root, f.env)).toEqual([]);
@@ -124,9 +125,9 @@ describe.skipIf(process.platform === 'win32')('row 3: the debris sweep never rem
     const err = await applyPlan(f.root, applyOpts(f, plan, { runner: swapping.runner })).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
+      // round 9, row 2: the team's empty folder holds no new.md, so there is nothing to undo there; the folder is listed
       "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore " +
-        "newdir/new.md: its folder newdir isn't the one the apply created; newdir: it isn't the folder the apply created, so izzy-ds left it as it is; " +
-        'fix that, then run izzy-ds apply --rollback',
+        "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback",
     );
     expect(existsSync(at('newdir'))).toBe(true); // the team's empty folder
     expect(readdirSync(at('newdir'))).toEqual([]);
