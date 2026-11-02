@@ -133,6 +133,8 @@ const FAMILIES = {
   'css: long whitespace runs': ['css', 'a.css', (k) => `.a { transition: width${' '.repeat(k)}1s${' '.repeat(k)}!x; color: red${' '.repeat(k)}!${' '.repeat(k)}important; }\n`],
   'css: long selectors': ['css', 'a.css', (k) => `.a${':is(.b)'.repeat(k)}:hover { scale: 1.05 }\n${':not('.repeat(k)}${':hover'.repeat(k)}${')'.repeat(k)} { scale: 1.05 }\n`],
   'css: quoted selectors': ['css', 'a.css', (k) => range(k, (i) => `.a[data-x='(:hover${i}']:hover { scale: 1.05 }\n`)],
+  // one long valid selector of unquoted attribute selectors, and one a browser drops (its last value is no identifier)
+  'css: long attribute selectors': ['css', 'a.css', (k) => `.a${range(k, (i) => `[data-x${i}|=v${i}]`)}:hover { scale: 1.05 }\n.b${range(k, (i) => `[ns|x${i}=v${i} i]`)}[data-y=1]:hover { scale: 1.05 }\n`],
   'css: variant chains': ['css', 'a.css', (k) => `.a:hover {\n  @variant ${'not-'.repeat(k)}md {\n    scale: 1.05;\n  }\n}\n.b { transition: width 1s; }\n`],
   'scss: deep nesting': ['css', 'a.scss', (k) => `.a {\n${'&:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n}\n`],
   'scss: many blocks with @at-root and interpolation': ['css', 'a.scss', (k) => range(k, (i) => `.a${i}:hover { @at-root .b { scale: 1.05 } &:#{$s} { scale: 1.05 } transition: all 1s; }\n`)],

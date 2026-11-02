@@ -6,7 +6,7 @@
 // round 4): one CSS block, one element's static class list or one element's static inline style; anything that needs a
 // second place (another block, a utility or variant definition, a run-time condition) is the rendered stage's.
 import valueParser from 'postcss-value-parser';
-import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
+import { cssAtRule, cssIdentAt, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
 
 export type MotionRule = 'web/transition-all' | 'web/animated-layout-property' | 'web/hover-scale';
 export interface MotionViolation {
@@ -589,6 +589,109 @@ const skipsAt = (selector: string, i: number) => {
   return c === '"' || c === "'" || c === '[' || (c === '/' && selector[i + 1] === '*');
 };
 
+const SELECTOR_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
+const SELECTOR_NEWLINE = new Set(['\n', '\r', '\f']);
+// Where the string opening at `i` closes (its closing quote), or -1 when it doesn't: unclosed, or a bad string (an
+// unescaped newline).
+function closedStringEnd(selector: string, i: number): number {
+  const quote = selector[i];
+  for (let at = i + 1; at < selector.length; at++) {
+    const c = selector[at]!;
+    if (c === quote) return at;
+    if (SELECTOR_NEWLINE.has(c)) return -1;
+    if (c === '\\') at++;
+  }
+  return -1;
+}
+// Where the attribute selector opening at `i` closes (its `]`), or -1 when it isn't one (Selectors 4 §6.1): `[name]` or
+// `[name op value]`, an optional namespace (`ns|`, `*|`, `|`) before the name, `op` one of `= ~= |= ^= $= *=`, `value` an
+// identifier or a closed string, then an optional `i` or `s` flag; whitespace around each part.
+function attributeEnd(selector: string, i: number): number {
+  let at = i + 1;
+  const skip = () => {
+    while (at < selector.length && SELECTOR_WHITESPACE.has(selector[at]!)) at++;
+  };
+  skip();
+  if (selector[at] === '*' && selector[at + 1] === '|' && selector[at + 2] !== '=') at += 2;
+  else if (selector[at] === '|' && selector[at + 1] !== '=') at += 1;
+  else {
+    const prefix = cssIdentAt(selector, at);
+    if (prefix > at && selector[prefix] === '|' && selector[prefix + 1] !== '=') at = prefix + 1;
+  }
+  const name = cssIdentAt(selector, at);
+  if (name === at) return -1;
+  at = name;
+  skip();
+  if (selector[at] === ']') return at;
+  if (selector[at] === '=') at++;
+  else if ('~|^$*'.includes(selector[at] ?? '=') && selector[at + 1] === '=') at += 2;
+  else return -1;
+  skip();
+  if (selector[at] === '"' || selector[at] === "'") {
+    const end = closedStringEnd(selector, at);
+    if (end === -1) return -1;
+    at = end + 1;
+  } else {
+    const end = cssIdentAt(selector, at);
+    if (end === at) return -1;
+    at = end;
+  }
+  skip();
+  if (/^[iIsS]$/.test(selector[at] ?? '')) {
+    at++;
+    skip();
+  }
+  return selector[at] === ']' ? at : -1;
+}
+
+/**
+ * Whether a selector is valid CSS as the row-7 scanner reads it (PR #16 round 8 follow-up). A browser drops a rule whose
+ * selector isn't, so nothing in it applies, and no motion rule judges it: not an arbitrary variant's, nor a stylesheet
+ * block's (with its nested blocks). One pass, linear. Invalid is anything the scanner would otherwise have to repair or
+ * can't read, so an unsure reading skips:
+ * - an unclosed or bad string, an unclosed comment, an escape at the end or of a newline, a string outside parentheses;
+ * - an attribute selector that isn't one (attributeEnd): an unquoted value that isn't an identifier (`[data-x=a:after]`,
+ *   `[data-x=1]`), a missing `]`;
+ * - a `:` or `::` with no identifier after it;
+ * - a `)` that closes nothing, a `(` never closed, or a `]`, `{`, `}` or `;` outside a string or attribute selector.
+ */
+export function validSelector(selector: string): boolean {
+  let depth = 0; // open parentheses
+  for (let i = 0; i < selector.length; i++) {
+    const c = selector[i]!;
+    if (c === '\\') {
+      if (i + 1 >= selector.length || SELECTOR_NEWLINE.has(selector[i + 1]!)) return false;
+      i++; // the escaped character; a hex escape's other digits are name characters
+    } else if (c === '/' && selector[i + 1] === '*') {
+      const end = selector.indexOf('*/', i + 2);
+      if (end === -1) return false;
+      i = end + 1;
+    } else if (c === '"' || c === "'") {
+      if (depth === 0) return false;
+      const end = closedStringEnd(selector, i);
+      if (end === -1) return false;
+      i = end;
+    } else if (c === '[') {
+      const end = attributeEnd(selector, i);
+      if (end === -1) return false;
+      i = end;
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')') {
+      if (depth === 0) return false;
+      depth--;
+    } else if (c === ':') {
+      const from = selector[i + 1] === ':' ? i + 2 : i + 1;
+      const end = cssIdentAt(selector, from);
+      if (end === from) return false;
+      i = end - 1;
+    } else if (c === ']' || c === '{' || c === '}' || c === ';') {
+      return false;
+    }
+  }
+  return depth === 0;
+}
+
 function hoverIn(selector: string): { plain: boolean; negated: boolean } {
   const found = { plain: false, negated: false };
   const parens: boolean[] = []; // for each open parenthesis, whether it opens a :not(
@@ -670,6 +773,7 @@ export interface EnclosingNode {
  * - a variant or a `@variant` is neither a hover variant nor an allowed condition (variantKind);
  * - something may negate a hover: `:hover` or `&` inside `:not(…)`, an interpolated selector, a negated arbitrary
  *   variant, so a stack like `hover:[&:not(:hover)]` that can never match is skipped too;
+ * - a selector isn't valid CSS (validSelector), so a browser drops the block (PR #16 round 8 follow-up);
  * - the block sits in `@starting-style` or under `@at-root (with|without: …)`.
  * A judged guard says where it stands: `hovered`, an entry or variant holds a hover (`web/hover-scale` reads it);
  * `keyframes`, inside `@keyframes`.
@@ -703,6 +807,9 @@ type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string
 
 function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
+  // a selector a browser drops, with the block and its nested ones: no hover context, and no rule judges them (PR #16
+  // round 8 follow-up)
+  if (!validSelector(selector)) return { hovered: flags.hovered, negated: true };
   const found = hoverIn(selector);
   return { hovered: flags.hovered || found.plain, negated: flags.negated || found.negated };
 }
@@ -841,8 +948,8 @@ const CONDITION_AT_RULE = /^@(?:media|supports|container)(?![\w-])/i;
  *   `not-<v>` of one, however many `not-`s, read in one pass), an arbitrary `[@media…]`, `[@supports…]` or
  *   `[@container…]`, or an arbitrary compound on `&` with no hover (`[&.active]`);
  * - `other`: anything else (`not-hover`, `focus`, `has-*`, a child or pseudo-element variant, a custom or package one,
- *   an arbitrary selector with a combinator, another arbitrary at-rule): the source can't prove the state it gives, so
- *   no motion rule judges it.
+ *   an arbitrary selector with a combinator or that isn't valid CSS (validSelector), another arbitrary at-rule): the
+ *   source can't prove the state it gives, so no motion rule judges it.
  */
 export function variantKind(name: string, breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS): 'hover' | 'negated' | 'condition' | 'other' {
   let at = 0;
@@ -860,7 +967,8 @@ function plainKind(name: string, breakpoints: ReadonlySet<string>): 'hover' | 'n
   if (name.startsWith('[') && name.endsWith(']')) {
     const inner = name.slice(1, -1).replace(/_/g, ' ').trim();
     if (inner.startsWith('@')) return CONDITION_AT_RULE.test(inner) ? 'condition' : 'other';
-    if (!onSelf(inner)) return 'other';
+    // a selector that isn't valid CSS: the browser drops the rule, so it gives no state (PR #16 round 8 follow-up)
+    if (!validSelector(inner) || !onSelf(inner)) return 'other';
     const found = hoverIn(inner);
     if (found.negated) return 'negated';
     return found.plain ? 'hover' : 'condition';

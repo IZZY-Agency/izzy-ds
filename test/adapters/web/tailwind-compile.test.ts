@@ -1175,6 +1175,9 @@ describe('motion rules on compiled Tailwind classes', () => {
     });
 
     const CLASSES = [
+      '[&[data-x=a:after]]:hover:scale-105',
+      "[&[data-x='a:after']]:hover:scale-105",
+      '[&[data-x=a]]:hover:scale-105',
       "[&[data-x=':before']]:hover:scale-105",
       "hover:[&[data-x='(']_>_span]:scale-105",
       "[&[data-x='\\:hover']]:scale-105",
@@ -1207,6 +1210,13 @@ describe('motion rules on compiled Tailwind classes', () => {
       // rendered web/hover-scale: a child combinator styles another box
       expect(tsx("hover:[&[data-x='(']_>_span]:scale-105")).toEqual([]);
       expect(tsx("[&[data-x='\\:hover']]:scale-105")).toEqual([]);
+    });
+
+    it("follow-up: an arbitrary variant whose selector isn't valid CSS is never judged; a valid one is", () => {
+      // the browser drops the rule: `a:after` is no identifier, so the unquoted attribute value is invalid
+      expect(tsx('[&[data-x=a:after]]:hover:scale-105')).toEqual([]);
+      expect(tsx("[&[data-x='a:after']]:hover:scale-105")).toEqual(['web/hover-scale']);
+      expect(tsx('[&[data-x=a]]:hover:scale-105')).toEqual(['web/hover-scale']);
     });
 
     it('row 8: two hover stacks, or an arbitrary selector variant, leave only the unconditional bucket judged', () => {

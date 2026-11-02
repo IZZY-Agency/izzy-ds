@@ -68,6 +68,18 @@ export function cssIdentEnd(text: string, from: number): number {
   return i;
 }
 
+/**
+ * Where the identifier starting at `from` ends in `text`, or `from` when none starts there (CSS Syntax 3 §4.3.9): it
+ * starts with a name-start code point (a letter, `_`, anything past ASCII) or an escape, either one after a `-`, or with
+ * `--`. So `a`, `-a`, `--` and `\31 a` start one; `1a`, `-1` and `-` don't.
+ */
+export function cssIdentAt(text: string, from: number): number {
+  const nameStart = (at: number) => at < text.length && (/[A-Za-z_]/.test(text[at]!) || text.charCodeAt(at) >= 0x80);
+  const escape = (at: number) => text[at] === '\\' && at + 1 < text.length && !NEWLINE.has(text[at + 1]!);
+  const starts = text[from] === '-' ? nameStart(from + 1) || text[from + 1] === '-' || escape(from + 1) : nameStart(from) || escape(from);
+  return starts ? cssIdentEnd(text, from) : from;
+}
+
 // A name code point (CSS Syntax 3 §4.2): a letter, a digit, `-`, `_`, or anything past ASCII.
 const isNameChar = (c: string) => /[\w-]/.test(c) || c.charCodeAt(0) >= 0x80;
 // A code point as a six-digit escape: no whitespace ends it, and cssIdentName reads it back.

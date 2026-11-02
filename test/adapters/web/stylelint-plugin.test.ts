@@ -401,6 +401,16 @@ describe('the motion rules, round 8', () => {
     expect(await lint('@keyframes demo { to { width: 10px !important } }\n')).toEqual([]);
     expect(await lint('@keyframes demo { to { width: 10px } }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
   });
+
+  it("follow-up: a block whose selector isn't valid CSS is never judged, as the browser drops it", async () => {
+    const all = async (code: string) =>
+      (await stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules: { 'izzy-ds/transition-all': true, 'izzy-ds/hover-scale': true } } })).results[0]!.warnings.map((w) => [w.rule, w.line]);
+    expect(await all('.a[data-x=a:after]:hover { scale: 1.05 }\n.b[data-x=a:after] { transition: all 1s }\n')).toEqual([]);
+    expect((await all(".a[data-x='a:after']:hover { scale: 1.05 }\n.b[data-x='a:after'] { transition: all 1s }\n")).sort()).toEqual([
+      ['izzy-ds/hover-scale', 1],
+      ['izzy-ds/transition-all', 2],
+    ]);
+  });
 });
 
 describe('PR #13: definitions, registrations and @apply', () => {

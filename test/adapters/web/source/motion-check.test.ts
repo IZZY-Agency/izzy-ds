@@ -1,7 +1,7 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
 import postcss from 'postcss';
-import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, guardOfVariants, hoverContext, LAYOUT_PROPERTIES, OPEN_GUARD, preprocessorMixed, splitImportant, stylesheetMotion, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, guardOfVariants, hoverContext, LAYOUT_PROPERTIES, OPEN_GUARD, preprocessorMixed, splitImportant, stylesheetMotion, validSelector, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
 // a declaration block, for checkMotionBlock: [property, value, important?]
@@ -628,5 +628,45 @@ describe('round 8: one block, as written', () => {
     // block-end is right in vertical-lr
     expect(rules('margin-right 1s, margin-block-end 0s')).toEqual([]);
     expect(rules('margin-right 1s, margin-bottom 0s')).toEqual(['web/animated-layout-property']);
+  });
+});
+
+// PR #16 round 8 follow-up: a selector that isn't valid CSS, which a browser drops with its rule. Test inputs throughout.
+describe('round 8 follow-up: a selector that is not valid CSS is never judged', () => {
+  it('validSelector reads attribute selectors, strings, comments, escapes, pseudo names and brackets', () => {
+    // an unquoted attribute value must be an identifier
+    for (const selector of ['&[data-x=a:after]', '&[data-x=1a]', '&[data-x=-1]', '&[data-x=]', '&[=a]', '&[data-x=a ix]', '&[data-x==a]']) expect(validSelector(selector), selector).toBe(false);
+    for (const selector of ["&[data-x='a:after']", '&[data-x=a]', '&[data-x]', '&[ data-x = a i ]', '&[data-x~=a]', '&[data-x|=a]', '&[*|x]', '&[|x]', '&[ns|x|=a]', '&[data-x="a]b"]', '&[data-x=--a]', '&[data-x=\\31 a]']) expect(validSelector(selector), selector).toBe(true);
+    // unbalanced brackets and parentheses, unclosed strings and comments, an escape at the end
+    for (const selector of ['&[data-x', '&:is(.a', '&:hover)', '&]', ".a[data-x='a]", '.a /* c', '.a\\', '.a { b', '.m(@a; @b)']) expect(validSelector(selector), selector).toBe(false);
+    // a pseudo-class or pseudo-element needs a name; a string only inside parentheses
+    for (const selector of ['&:', '&::', '&: hover', "&'a'"]) expect(validSelector(selector), selector).toBe(false);
+    for (const selector of ["&:is('a,b')", '&:nth-child(2n+1)', '.hover\\:scale-105:hover', '::v-deep .a', '&-x:hover', '.a /* c */ .b']) expect(validSelector(selector), selector).toBe(true);
+  });
+
+  it('an arbitrary variant whose selector is not valid CSS gives no state, so no motion rule judges its class', () => {
+    expect(variantKind('[&[data-x=a:after]]')).toBe('other');
+    expect(variantKind('[&[data-x=a:after]:hover]')).toBe('other');
+    expect(variantKind("[&[data-x='a:after']:hover]")).toBe('hover');
+    expect(variantKind('[&[data-x=a]:hover]')).toBe('hover');
+    expect(variantKind('[&:is(.a]')).toBe('other');
+    expect(guardOfVariants(OPEN_GUARD, ['[&[data-x=a:after]]', 'hover']).judged).toBe(false);
+  });
+
+  it("a block whose selector is not valid CSS gives no hover context, and neither it nor a block nested in it is judged", () => {
+    expect(hoverContext(['.a[data-x=a:after]:hover'])).toBe(false);
+    expect(guardOfChain(['.a[data-x=a:after]:hover']).judged).toBe(false);
+    expect(guardOfChain(['.a[data-x=a:after]', '&:hover']).judged).toBe(false);
+    expect(hoverContext([".a[data-x='a:after']:hover"])).toBe(true);
+    expect(hoverContext(['.a[data-x=a]:hover'])).toBe(true);
+    const rules = (css: string) => {
+      const decls: postcss.Declaration[] = [];
+      postcss.parse(css).walkDecls((d) => void decls.push(d));
+      return stylesheetMotion(decls).map((f) => f.violation.rule);
+    };
+    expect(rules('.a[data-x=a:after]:hover { scale: 1.05 }')).toEqual([]);
+    expect(rules('.a[data-x=a:after] { transition: all 1s }')).toEqual([]);
+    expect(rules(".a[data-x='a:after']:hover { scale: 1.05 }")).toEqual(['web/hover-scale']);
+    expect(rules(".a[data-x='a:after'] { transition: all 1s }")).toEqual(['web/transition-all']);
   });
 });

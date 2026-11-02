@@ -846,7 +846,7 @@ At source, a motion rule fails only what one place proves: one stylesheet block,
 - a class or style under a condition (`cn('transition-all', off && 'duration-0')`) or from a spread;
 - a shared style object, a component's `className` or style, a custom or package variant (`@custom-variant pointer`);
 - a repo `@utility` used as a class, an `@apply` beside hand-written transition, scale, transform or `all` declarations, and a repeated `class` or `style` attribute;
-- any block child that may add to the block (an `@include`, a Less mixin call, SCSS control flow, a nested `@import`, a nested or interpolated property), an interpolated selector, compiled SCSS and Less, and a stylesheet the check doesn't scan.
+- any block child that may add to the block (an `@include`, a Less mixin call, SCSS control flow, a nested `@import`, a nested or interpolated property), an interpolated selector, a selector that isn't valid CSS (a block's or an arbitrary variant's, such as `[data-x=a:after]`, whose rule a browser drops), compiled SCSS and Less, and a stylesheet the check doesn't scan.
 
 ```text
 FAIL     web/transition-all  src/components/Btn.tsx:2  Tailwind class "transition-all" (column 45) compiles to "transition-property: all": "transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)  [88232d08ad66]
