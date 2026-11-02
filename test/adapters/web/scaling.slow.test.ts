@@ -2,13 +2,13 @@
 // family (scaling-child.mjs: templates in every framework, stylesheets through the stylelint plugin's reading, Tailwind
 // class lists and @apply) runs at about 50 KB and 200 KB in a child with a 256 MB heap. A run is timed whole: the scan,
 // the split of Tailwind's compiled output and the judging, every part izzy-ds's own; only third-party parsing stays
-// outside the timer (the framework parsers, Tailwind's compile). Times are the child's thread CPU time, which other
-// processes on a loaded machine don't stretch. Each family must:
+// outside the timer (the framework parsers, Tailwind's compile). Each family must:
 // - exit normally, its run giving a count, or the error unit a tool's refusal gives (REFUSED);
-// - finish 200 KB in under 2 s;
-// - take under 8 times as long at 4 times the size (quadratic work takes 16), asserted only where 200 KB takes 20 ms or
-//   more, since below that a measure is mostly noise; each time is the minimum of five measures, the steadiest under
-//   load, and the two sizes are measured in turn;
+// - finish 200 KB in under 2 s of wall time, what a user waits;
+// - take under 8 times as long at 4 times the size (quadratic work takes 16), in the child's thread CPU time, which other
+//   processes on a loaded machine don't stretch; asserted only where 200 KB takes 20 ms or more, since below that a
+//   measure is mostly noise. Each time is the minimum of five measures, the steadiest under load, the sizes measured in
+//   turn;
 // - spend most of its timed work with izzy-ds's own code on the stack (a CPU profile's share).
 // Every input is a test input built in the child.
 import { spawnSync } from 'node:child_process';
@@ -59,12 +59,12 @@ describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 2
     const child = spawnSync(process.execPath, ['--max-old-space-size=256', CHILD, family, SIZES.join(',')], { encoding: 'utf8', timeout: 150_000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 });
     expect(child.signal, family).toBeNull();
     expect(child.status, `${family}: ${child.stderr.slice(0, 600)}`).toBe(0);
-    type Run = { bytes: number; ms: number; out: number | string };
+    type Run = { bytes: number; ms: number; wall: number; out: number | string };
     const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number } };
     const [small, large] = runs as [Run, Run];
     const ratio = large.ms / small.ms;
     console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} |`);
-    expect(large.ms, family).toBeLessThan(2000);
+    expect(large.wall, family).toBeLessThan(2000);
     if (large.ms >= 20) expect(ratio, family).toBeLessThan(8);
     // a family runs the motion code on the input, unless a tool refuses it at its own limit
     const refused = REFUSED[family];

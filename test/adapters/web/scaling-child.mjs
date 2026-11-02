@@ -1,10 +1,11 @@
 // The child of scaling.slow.test.ts (PR #16 rounds 7 and 8, rows 0, 11 and 13): runs one input family at each given size,
 // with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them), and prints one JSON line:
-// { family, runs: [{ bytes, ms, out }], share }. `ms` is the minimum of five measures of one run, in this thread's CPU
-// time (each measure repeats the run for 30 ms of it; the sizes are measured in turn), after a warm-up run; `out` what
-// the run gives (its count of findings or sites, or `error: …` when a tool refuses the input, as a unit's error would);
-// `share`, of the timed work at the larger size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and
-// in it (`self`), from a CPU profile of three more runs. Every input is a test input built here.
+// { family, runs: [{ bytes, ms, wall, out }], share }. `ms` is the minimum of five measures of one run, in this thread's
+// CPU time (each measure repeats the run for 30 ms of it; the sizes are measured in turn), after a warm-up run, and
+// `wall` the same measures' minimum in wall time, what a user waits; `out` what the run gives (its count of findings or
+// sites, or `error: …` when a tool refuses the input, as a unit's error would); `share`, of the timed work at the larger
+// size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU profile of three
+// more runs. Every input is a test input built here.
 // Usage: node --max-old-space-size=256 scaling-child.mjs <family> <bytes,bytes,...>
 import { existsSync, readFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
@@ -239,15 +240,16 @@ const clock = typeof process.threadCpuUsage === 'function' ? () => {
   return (user + system) / 1000;
 } : () => performance.now();
 
-// One measure: the run repeated until 30 ms of CPU time have passed, as ms per run.
+// One measure: the run repeated until 30 ms of CPU time have passed, as CPU and wall ms per run.
 async function measure(run) {
   let runs = 0;
   const start = clock();
+  const wallStart = performance.now();
   do {
     await run();
     runs++;
   } while (clock() - start < 30);
-  return (clock() - start) / runs;
+  return { cpu: (clock() - start) / runs, wall: (performance.now() - wallStart) / runs };
 }
 
 // The share of a run's CPU samples with izzy-ds's own code on the stack (inclusive) and on top of it (self).
@@ -326,6 +328,8 @@ for (const target of targets) {
 }
 // The sizes' measures interleave, so a burst of machine load lands on each size alike, never on one size's five alone.
 for (let k = 0; k < 5; k++) for (const size of sized) size.measures.push(await measure(size.run));
-for (const { bytes, out, measures } of sized) runs.push({ bytes, ms: Math.min(...measures), out });
+for (const { bytes, out, measures } of sized) {
+  runs.push({ bytes, ms: Math.min(...measures.map((m) => m.cpu)), wall: Math.min(...measures.map((m) => m.wall)), out });
+}
 share = await shareOf(sized[sized.length - 1].run);
 console.log(JSON.stringify({ family, runs, share }));
