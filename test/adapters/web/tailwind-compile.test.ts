@@ -846,6 +846,134 @@ describe('motion rules on compiled Tailwind classes', () => {
     expect(found.filter(([file]) => file === 'src/pages/slots.html')).toEqual([]);
     expect(performance.now() - start).toBeLessThan(15_000); // the whole source run; the motion rules alone are far under 1 s
   }, 60_000);
+
+  // PR #16 round 6 (Codex rows 2, 3, 6 and 7; the confirm's 9, 10, 12, 14 and 19). Test inputs throughout; each line of a
+  // component is one case. Each case that gives nothing names the rendered rule that reads it instead.
+  describe('round 6: one class list, as written', () => {
+    const chain = (n: number, end: string) => ['transition-all', '[--tw-duration:var(--tw-x0)]', ...Array.from({ length: n }, (_, i) => `[--tw-x${i}:${i === n - 1 ? end : `var(--tw-x${i + 1})`}]`)].join(' ');
+    const LINES = [
+      '// test input: one case per line (PR #16 round 6)',
+      'export const R = () => (',
+      '  <div>',
+      `    <p className="${chain(2000, '1s')}" />`,
+      `    <p className="${chain(3, '1s')}" />`,
+      `    <p className="${chain(3, '0s')}" />`,
+      '    <button className="transition-all hover:scale-105 [all:initial]!" />',
+      '    <button className="transition-all [all:initial]" />',
+      '    <button className="transition-all duration-300 [all:initial]" />',
+      '    <button className="hover:scale-105 hover:[all:unset]" />',
+      '    <i className="pointer:transition-all" />',
+      '    <i className="focus:transition-all" />',
+      '    <i className="md:transition-all" />',
+      '    <i className="hover:transition-all" />',
+      '    <i className="transition-all focus:duration-0" />',
+      '    <button className="transition-all duration-300 bg-linear-to-r from-action-primary to-surface-default" />',
+      '    <button className="transition-all duration-300 drop-shadow-md drop-shadow-black" />',
+      '    <p className="transition-all duration-0 *:[transition-duration:300ms]" />',
+      '    <p className="transition-all duration-0 before:[transition-duration:300ms]" />',
+      '    <p className="transition-all duration-0 [&>li]:[transition-duration:300ms]" />',
+      '    <button className="hover:scale-105 [&:hover]:scale-100" />',
+      '    <button className="hover:scale-105 group-hover:scale-100" />',
+      '    <button className="hover:scale-105 focus:scale-100" />',
+      '    <button className="pointer-fine:hover:scale-105" />',
+      '    <button className="not-md:hover:scale-105" />',
+      '    <button className="not-hover:scale-105" />',
+      '    <button className="wide:hover:scale-105" />',
+      '    <button className="hover:-scale-105" />',
+      '    <button className="hover:-scale-95" />',
+      '  </div>',
+      ');',
+      '',
+    ];
+    const at = (text: string) => LINES.findIndex((l) => l.includes(text)) + 1;
+    let found: unknown[][];
+    let units: CheckUnitResult[];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        appendEntry(r, '@custom-variant pointer (&:hover);\n@theme {\n  --breakpoint-wide: 90rem;\n}\n');
+        write(r, 'src/components/Round6.tsx', LINES.join('\n'));
+        write(r, 'src/components/Round6.svelte', '<i class="transition-all duration-{0}"></i>\n<i class="transition-all {x}"></i>\n');
+        write(r, 'src/styles/round6.module.css', [
+          '/* test input */',
+          '@reference "../app/globals.css";',
+          '.a { @apply transition-all; all: initial; }',
+          '.b:hover { @apply scale-105; all: initial; }',
+          '.c:not(:hover) { @apply hover:scale-105; }',
+          '.d { @variant not-hover { @apply hover:scale-105; } }',
+          '.e { @variant focus { @apply hover:scale-105; } }',
+          '.f { @apply hover:scale-105; }',
+          '',
+        ].join('\n'));
+      });
+      units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('ound6')).map((f) => [f.file, f.line, f.rule, f.snippet]);
+    }, 120_000);
+    const on = (file: string, line: number) => found.filter(([f, l]) => f === file && l === line).map(([, , rule]) => rule);
+    const tsx = (text: string) => on('src/components/Round6.tsx', at(text));
+
+    it('row 2: a 2,000-slot chain never throws and gives nothing; a 3-slot one is read', () => {
+      expect(units.find((u) => u.unit === 'web:source:tailwind:src/components/Round6.tsx')?.outcome).toBe('fail');
+      expect(tsx('[--tw-x1999:1s]')).toEqual([]);
+      expect(tsx('[--tw-x2:1s]')).toEqual(['web/transition-all']);
+      expect(tsx('[--tw-x2:0s]')).toEqual([]);
+    });
+
+    it('row 3: a class setting all takes part at its place and priority', () => {
+      // rendered web/transition-all and web/hover-scale
+      expect(tsx('transition-all hover:scale-105 [all:initial]!')).toEqual([]);
+      expect(tsx('"transition-all [all:initial]"')).toEqual([]);
+      expect(tsx('transition-all duration-300 [all:initial]')).toEqual([]);
+      expect(tsx('hover:scale-105 hover:[all:unset]')).toEqual([]);
+      expect(on('src/styles/round6.module.css', 3)).toEqual([]);
+      expect(on('src/styles/round6.module.css', 4)).toEqual([]);
+    });
+
+    it('row 6: an expression in a class attribute makes it dynamic', () => {
+      // rendered web/transition-all
+      expect(found.filter(([f]) => f === 'src/components/Round6.svelte')).toEqual([]);
+    });
+
+    it('row 7: transitions use the variant guard; the unconditional bucket is still judged', () => {
+      // a custom or focus state: rendered web/transition-all
+      expect(tsx('pointer:transition-all')).toEqual([]);
+      expect(tsx('focus:transition-all')).toEqual([]);
+      expect(tsx('md:transition-all')).toEqual(['web/transition-all']);
+      expect(tsx('"hover:transition-all"')).toEqual(['web/transition-all']);
+      expect(tsx('transition-all focus:duration-0')).toEqual(['web/transition-all']);
+    });
+
+    it("row 9 (the confirm's 1): only the slots a transition reads decide it", () => {
+      expect(tsx('bg-linear-to-r from-action-primary')).toEqual(['web/transition-all']);
+      expect(tsx('drop-shadow-md drop-shadow-black')).toEqual(['web/transition-all']);
+    });
+
+    it("row 10 (the confirm's 2): an @apply class's variants and its block's chain go through one guard", () => {
+      // rendered web/hover-scale
+      for (const line of [5, 6, 7]) expect(on('src/styles/round6.module.css', line), String(line)).toEqual([]);
+      expect(on('src/styles/round6.module.css', 8)).toEqual(['web/hover-scale']);
+    });
+
+    it("row 12 (the confirm's 4): a child or pseudo-element variant styles another box; a hover one in any spelling stops a hover scale", () => {
+      // rendered web/transition-all and web/hover-scale
+      for (const text of ['*:[transition-duration:300ms]', 'before:[transition-duration:300ms]', '[&>li]:[transition-duration:300ms]', '[&:hover]:scale-100', 'group-hover:scale-100']) {
+        expect(tsx(text), text).toEqual([]);
+      }
+      expect(tsx('hover:scale-105 focus:scale-100')).toEqual(['web/hover-scale']);
+    });
+
+    it("row 14 (the confirm's 6): more condition variants; a theme's breakpoint isn't readable, so it gives none", () => {
+      expect(tsx('pointer-fine:hover:scale-105')).toEqual(['web/hover-scale']);
+      expect(tsx('not-md:hover:scale-105')).toEqual(['web/hover-scale']);
+      expect(tsx('not-hover:scale-105')).toEqual([]);
+      // Tailwind 4.3.3's compile() gives no theme, and emits no --breakpoint-*: rendered web/hover-scale
+      expect(tsx('wide:hover:scale-105')).toEqual([]);
+    });
+
+    it('row 19: a mirrored scale-up is one', () => {
+      expect(tsx('hover:-scale-105')).toEqual(['web/hover-scale']);
+      expect(tsx('hover:-scale-95')).toEqual([]);
+    });
+  });
 });
 
 describe("when the Tailwind check can't run", () => {

@@ -6,6 +6,7 @@ import { groupsOf } from '../constrained.js';
 import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
+import { splitImportant } from '../motion-check.js';
 import type { StyleSite } from './index.js';
 
 // An ESTree node as oxc-parser, the Astro compiler and Svelte produce it.
@@ -193,7 +194,7 @@ function unsure(scan: Scan, read: () => void): void {
 
 // The motion rules read an element's transitions, and an `all` that resets them (PR #16 round 5, row 14); an inline style
 // is never under :hover or in @keyframes.
-const isMotionStyle = (name: string) => /^(?:transition(?:-property|-duration)?|all)$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
+export const isMotionStyle = (name: string): boolean => /^(?:transition(?:-property|-duration)?|all)$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
 
 // ---- parsing ----
 
@@ -369,11 +370,14 @@ export function collectClassFns(root: unknown, extra: readonly string[] = []): M
 const CLASS_ATTRS = new Set(['className', 'class', 'class:list', 'classList']);
 
 /** Records each Tailwind arbitrary value in `value`, which starts at `start` in the file (and every token in `scan.classes`). */
-export function addClassString(scan: Scan, value: string, start: number, st: State): void {
+export function addClassString(scan: Scan, value: string, start: number, st: State, touches: { start?: boolean; end?: boolean } = {}): void {
   for (const m of value.matchAll(/\S+/g)) {
     const token = m[0];
     const at = start + m.index;
     scan.classes?.push(token);
+    // a token that touches a run-time part (`duration-{0}`, `` `duration-${x}` ``, `'duration-' + '0'`) is part of a
+    // class the source can't read: no class site (PR #16 round 6, row 6)
+    if ((touches.start === true && m.index === 0) || (touches.end === true && m.index + token.length === value.length)) continue;
     if (scan.classSites !== undefined && !scan.seen.has(`t:${at}`)) {
       scan.seen.add(`t:${at}`);
       scan.classSites.push({ token, offset: at, symbol: symbolOf(st), group: scan.group ?? start, conditional: (scan.conditional ?? 0) > 0 });
@@ -411,10 +415,12 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
     case 'Literal':
       if (typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st);
       break;
-    case 'TemplateLiteral':
+    case 'TemplateLiteral': {
       if (n.expressions.length > 0) markDynamic(scan);
-      for (const p of templateParts(scan, n, base)) addClassString(scan, p.text, p.start, st);
+      const parts = templateParts(scan, n, base);
+      parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0, end: i < parts.length - 1 }));
       break;
+    }
     case 'ConditionalExpression':
       underCondition(scan, () => {
         addClassExpr(scan, n.consequent, base, st);
@@ -430,10 +436,11 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       });
       break;
     case 'BinaryExpression':
-      // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25)
+      // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25), and a token at a
+      // join is no class (round 6, row 6)
       markDynamic(scan);
-      addClassExpr(scan, n.left, base, st);
-      addClassExpr(scan, n.right, base, st);
+      joined(scan, n.left, base, st, { end: true });
+      joined(scan, n.right, base, st, { start: true });
       break;
     case 'ArrayExpression':
       for (const el of n.elements) addClassExpr(scan, el, base, st);
@@ -462,6 +469,13 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
       break;
     default: markDynamic(scan); break;
   }
+}
+
+// One side of a joined string: a string literal's token at the join is no class; anything else is read as usual.
+function joined(scan: Scan, node: unknown, base: number, st: State, touches: { start?: boolean; end?: boolean }): void {
+  const n = isNode(node) ? unwrap(node) : null;
+  if (n?.type === 'Literal' && typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st, touches);
+  else addClassExpr(scan, node, base, st);
 }
 
 // Reads `read` without marking its group dynamic: an expression whose value never reaches the class list.
@@ -690,7 +704,7 @@ function splitDeclarations(scan: Scan, css: string, start: number, st: State, mo
     const name = decl.slice(0, colon).trim();
     const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
     const raw = decl.slice(colon + 1).trim();
-    const value = raw.replace(/\s*!\s*important$/i, '');
+    const value = splitImportant(raw).value;
     const only = !isStyleProperty(property);
     if (only && !isMotionStyle(cssIdentName(property))) return;
     const offset = start + from + (decl.length - decl.trimStart().length);
@@ -807,7 +821,12 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
       break;
     case 'JSXElement': {
       const tag = jsxName(node.openingElement?.name);
-      if (tag !== '') next = { ...st, tags: [...st.tags, tag], element: ownAttributes(tag, node.openingElement?.attributes), classGroup: (node.openingElement?.start ?? node.start) + base };
+      if (tag !== '') {
+        const attributes = node.openingElement?.attributes;
+        // one class list for all the element's class attributes, unless one is repeated: a repeated attribute is a group of
+        // its own, never a sibling of the one the element keeps (PR #16 round 6, row 5)
+        next = { ...st, tags: [...st.tags, tag], element: ownAttributes(tag, attributes), classGroup: repeated(attributes) ? undefined : (node.openingElement?.start ?? node.start) + base };
+      }
       break;
     }
     case 'JSXAttribute': jsxAttribute(node, scan, base, st); break;
@@ -826,8 +845,13 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
 function ownAttributes(tag: string, attributes: unknown): boolean {
   if (!/^[a-z][^.:]*$/.test(tag) || !Array.isArray(attributes)) return /^[a-z][^.:]*$/.test(tag);
   if (attributes.some((a: Node) => a?.type === 'JSXSpreadAttribute')) return false;
+  return !repeated(attributes);
+}
+// Whether an element writes a class or style attribute twice.
+function repeated(attributes: unknown): boolean {
+  if (!Array.isArray(attributes)) return false;
   const names = attributes.map((a: Node) => jsxName(a?.name)).filter((name) => name === 'style' || CLASS_ATTRS.has(name));
-  return new Set(names).size === names.length;
+  return new Set(names).size !== names.length;
 }
 
 function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {

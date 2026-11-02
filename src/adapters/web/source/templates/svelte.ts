@@ -1,10 +1,11 @@
 // Svelte components (Plan 4 Task 5): `svelte/compiler` parse in modern mode.
 import postcss from 'postcss';
+import valueParser from 'postcss-value-parser';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
 import {
-  addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isNode, isStyleProperty, patternNames, newScan, resolveParts,
+  addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isMotionStyle, isNode, isStyleProperty, markDynamic, patternNames, newScan, resolveParts,
   rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
@@ -39,21 +40,29 @@ const ELEMENTS = new Set([
 type Part = { type: string; start: number; end: number; data?: string; expression?: Node };
 const partsOf = (value: unknown): Part[] | null => (Array.isArray(value) ? (value as Part[]) : isNode(value) ? [value as Part] : null);
 
+// A class attribute: its text parts' classes and its expressions'. An expression makes the list dynamic, and a token that
+// touches one with no space between them is no class (PR #16 round 6, row 6: `duration-{0}`).
 function classAttribute(node: Node, scan: Scan, st: State): void {
-  for (const part of partsOf(node.value) ?? []) {
-    if (part.type === 'Text') addClassString(scan, part.data ?? '', part.start, st);
-    else if (part.type === 'ExpressionTag') addClassExpr(scan, part.expression, 0, st);
-  }
+  const parts = partsOf(node.value) ?? [];
+  parts.forEach((part, i) => {
+    if (part.type === 'Text') addClassString(scan, part.data ?? '', part.start, st, { start: parts[i - 1]?.type === 'ExpressionTag', end: parts[i + 1]?.type === 'ExpressionTag' });
+    else if (part.type === 'ExpressionTag') {
+      markDynamic(scan);
+      addClassExpr(scan, part.expression, 0, st);
+    }
+  });
 }
 
 // A style directive (`style:padding={…}`, `style:--gap="…"`) or a component's custom-property prop (`<Comp --gap="…">`).
 function styleDirective(node: Node, scan: Scan, st: State): void {
   const property = String(node.name);
-  if (!isStyleProperty(property)) return;
+  // `style:all` resets the element's transitions, for the motion rules only (PR #16 round 6, row 3)
+  const only = !isStyleProperty(property);
+  if (only && !isMotionStyle(property)) return;
   const snippet = scan.text.slice(node.start, node.end);
   const parts = partsOf(node.value);
   // `style:x|important` keeps its priority on every branch (PR #16 round 3, row 9)
-  const more = Array.isArray(node.modifiers) && node.modifiers.includes('important') ? { important: true } : {};
+  const more = { ...(Array.isArray(node.modifiers) && node.modifiers.includes('important') ? { important: true } : {}), ...(only ? { motionOnly: true } : {}) };
   if (parts === null) {
     // `style:color` shorthand reads a variable of that name
     addResolved(scan, property, [{ text: property, dynamic: true }], st, snippet, node.start, 0, more);
@@ -80,54 +89,88 @@ function staticStyle(node: Node, scan: Scan, st: State): void {
   mixedStyle(parts, scan, st);
 }
 
+// A run-time part in a value as the motion rules read it: a var(), unknown, which a message shows as `…`.
+const RUN_TIME = 'var(--izzy-run-time)';
+
+// The raw offset in a text part of the character at a decoded offset (an entity is several raw characters).
+function rawIndex(raw: string, decoded: string, k: number): number {
+  if (raw === decoded) return k;
+  let i = 0;
+  let j = 0;
+  while (j < k && i < raw.length) {
+    const semi = raw[i] === '&' ? raw.indexOf(';', i) : -1;
+    if (semi !== -1 && semi - i <= 32 && raw[i] !== decoded[j]) {
+      // an entity: it decodes to one code unit, or two, whichever lets the raw text after it line up again
+      const two = j + 2 <= decoded.length && raw[semi + 1] === decoded[j + 2];
+      j += two && raw[semi + 1] !== decoded[j + 1] ? 2 : 1;
+      i = semi + 1;
+    } else {
+      i++;
+      j++;
+    }
+  }
+  return i;
+}
+
 /**
- * The static part of a mixed `style` attribute, read with PostCSS (PR #16 round 5, rows 2, 4 and 24), so a comment or a
- * commented `!important` reads as the browser reads it. Each expression becomes one placeholder, an identifier whose
- * numeric suffix is longer than every suffix the file already holds after that prefix, so it is absent from the file and
- * found in one pass over it. A declaration whose value holds it is a run-time hole; a snippet is the source
- * as written, expressions included.
+ * The static part of a mixed `style` attribute (PR #16 rounds 5 and 6, rows 1, 2, 4, 8 and 24), from Svelte's own parts:
+ * each text part's decoded `data`, and a one-character filler for each expression, whose place in the built text is
+ * kept. Read with PostCSS, so a comment or a commented `!important` reads as the browser reads it. A declaration whose
+ * name a filler reaches may be any declaration, so the element's motion is the rendered stage's; a value token a filler
+ * reaches is a run-time part (a var(): non-zero in the duration slot, the convention). Nothing searches the file, and
+ * the built text is the decoded text plus one character per expression. A snippet is the source as written.
  */
 function mixedStyle(parts: Part[], scan: Scan, st: State): void {
-  // `izzy-ds-hole-` and a run of 1s one longer than any digit run the file holds after that prefix
-  let longest = 0;
-  for (const m of scan.text.matchAll(/izzy-ds-hole-(\d*)/g)) longest = Math.max(longest, m[1]!.length);
-  const hole = `izzy-ds-hole-${'1'.repeat(longest + 1)}`;
-  // the CSS text, and for each of its pieces the file offset it starts at
   let css = '';
-  const pieces: { at: number; from: number; length: number }[] = [];
-  for (const x of parts) {
-    pieces.push({ at: css.length, from: x.start, length: x.type === 'Text' ? x.end - x.start : hole.length });
-    css += x.type === 'Text' ? scan.text.slice(x.start, x.end) : hole;
+  const pieces: { at: number; part: Part }[] = [];
+  const fillers: [number, number][] = [];
+  for (const part of parts) {
+    pieces.push({ at: css.length, part });
+    if (part.type === 'Text') css += part.data ?? '';
+    else {
+      fillers.push([css.length, css.length + 1]);
+      css += 'x';
+    }
   }
-  // the file offset of the character at a CSS offset: in a text piece its own; in a placeholder the expression's first,
-  // or with `last`, the one after the expression
-  const fileAt = (offset: number, last = false): number => {
+  const filled = (from: number, to: number) => fillers.some(([a, b]) => a < to && b > from);
+  // the file offset of the character at a built offset: its own in a text part; in a filler, the expression's start, or
+  // with `after`, its end
+  const fileAt = (offset: number, after = false): number => {
     let i = pieces.length - 1;
     while (i > 0 && pieces[i]!.at > offset) i--;
-    const part = parts[i]!;
-    if (part.type !== 'Text') return last ? part.end : part.start;
-    return pieces[i]!.from + (offset - pieces[i]!.at) + (last ? 1 : 0);
+    const { at, part } = pieces[i]!;
+    if (part.type !== 'Text') return after ? part.end : part.start;
+    const raw = scan.text.slice(part.start, part.end);
+    return part.start + rawIndex(raw, part.data ?? raw, offset - at) + (after ? 1 : 0);
   };
   let root: postcss.Root;
   try {
     root = postcss.parse(css, { map: false });
   } catch {
-    if (scan.app !== undefined) scan.app.unknown = true; // not CSS postcss reads, an expression included
+    if (scan.app !== undefined) scan.app.unknown = true; // not CSS postcss reads
     return;
   }
   for (const n of root.nodes) {
     if (n.type === 'comment') continue;
-    if (n.type !== 'decl' || n.prop.includes(hole)) {
+    const from = n.source?.start?.offset ?? 0;
+    if (n.type !== 'decl' || filled(from, from + n.prop.length)) {
       if (scan.app !== undefined) scan.app.unknown = true;
       continue;
     }
     const property = n.prop.trim().toLowerCase();
-    if (!isStyleProperty(property) && !/^(?:-[a-z]+-)?(?:transition(?:-property|-duration)?|all)$/.test(property)) continue;
-    const from = n.source?.start?.offset ?? 0;
+    if (!isStyleProperty(property) && !isMotionStyle(property)) continue;
+    const valueStart = from + n.prop.length + (n.raws.between ?? ':').length;
+    const raw = (n.raws as { value?: { raw?: string } }).value?.raw ?? n.value;
+    let value = n.value;
+    let hole: string | undefined;
+    if (filled(valueStart, valueStart + raw.length)) {
+      // each top-level token a filler reaches stands for a run-time part
+      value = valueParser(raw).nodes.map((t) => (filled(valueStart + t.sourceIndex, valueStart + t.sourceEndIndex) ? RUN_TIME : raw.slice(t.sourceIndex, t.sourceEndIndex))).join('');
+      hole = RUN_TIME;
+    }
     const to = n.source?.end?.offset ?? css.length;
     const snippet = scan.text.slice(fileAt(from), fileAt(Math.max(from, to - 1), true)).trim().replace(/;$/, '');
-    const value = n.value;
-    const resolved = value.includes(hole) ? { text: value, dynamic: false, hole } : { text: value, dynamic: false };
+    const resolved = hole === undefined ? { text: value, dynamic: false } : { text: value, dynamic: false, hole };
     addResolved(scan, property, [resolved], st, snippet, fileAt(from), 0, { motionOnly: true, static: true, ...(n.important ? { important: true } : {}) });
   }
 }

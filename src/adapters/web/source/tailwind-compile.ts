@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { enclosingOf, hoverContext, mixedBlock, type BlockNode, type EnclosingNode } from './motion-check.js';
+import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -1028,10 +1028,9 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     const part = parts.get(block) ?? 0;
     parts.set(block, part + 1);
     const at = block?.source?.start ?? start;
-    const { chain, keyframes } = enclosingOf(rule as { parent?: EnclosingNode });
-    const motion = mixedBlock(block)
-      ? {}
-      : { motion: { list: `b:${at.line}:${at.column}`, part, ...(hoverContext(chain) ? { hover: true as const } : {}), ...(keyframes ? { keyframes: true as const } : {}) } };
+    // the block's guard (PR #16 round 6, row 10): its classes' variants join it in tailwind-motion, through one guard
+    const guard = guardOfNode(block as EnclosingNode | undefined);
+    const motion = mixedBlock(block) ? {} : { motion: { list: `b:${at.line}:${at.column}`, part, guard } };
     for (const { token, line, column } of applyClassesOf(rule)) {
       if (!applyTokens(token).includes(token)) continue; // `!important`
       sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, ...motion });

@@ -237,7 +237,7 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(await motion('.btn {\n  @apply px-4;\n  color: red;\n}\n.btn:hover {\n  scale: 1.05;\n}\n')).toEqual([['izzy-ds/hover-scale', 6]]);
   });
 
-  it("PR #16 rounds 4 and 5: a Vue, Svelte or Astro style attribute is the template pass's, in every mode; HTML's is stylelint's", async () => {
+  it("PR #16 rounds 4 to 6: a markup file's style attribute is the template pass's, in every mode", async () => {
     // Test inputs: whether the style is the element's own needs the element (a component, a spread, a bound style),
     // which only the template pass sees (row 16)
     const html = resolvePackage('postcss-html');
@@ -245,7 +245,8 @@ describe('the motion rules (unslop plan Task 3)', () => {
     expect(await motion('<p style="transition: width 200ms">x</p>\n', { customSyntax: html, file: 'm.svelte' })).toEqual([]);
     const astro = '---\nimport Card from "./Card.astro";\n---\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n<div style="transition: width 1s"></div>\n';
     expect(await motion(astro, { customSyntax: html, file: 'm.astro' })).toEqual([]);
-    expect(await motion('<p style="transition: width 200ms">x</p>\n', { customSyntax: html, file: 'm.html' })).toEqual([['izzy-ds/animated-layout-property', 1]]);
+    // PR #16 round 6, row 13: an HTML element's style attribute too (a repeated one is the browser's choice)
+    expect(await motion('<p style="transition: width 200ms">x</p>\n', { customSyntax: html, file: 'm.html' })).toEqual([]);
   });
 
   // PR #16 round 5: SCSS and Less are judged as written, block by block; a variable's value, a mixin's body and an
@@ -281,6 +282,64 @@ describe('the motion rules (unslop plan Task 3)', () => {
       expect(await scssMotion('.a:hover {\n  &:#{$s} {\n    scale: 1.05;\n  }\n}\n')).toEqual([]);
       expect(await lessMotion('@sel: ~".btn";\n@{sel}:hover {\n  transform: scale(1.05);\n}\n')).toEqual([]);
     });
+  });
+});
+
+// PR #16 round 6 (Codex rows 3 and 4; the confirm's 3, 7, 15, 17 and 18). Test inputs throughout; each skipped case
+// names the rendered rule that reads it instead.
+describe('the motion rules, round 6', () => {
+  const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+  const lint = async (code: string, file = 'a.css', syntax?: string) => {
+    const res = await stylelint.lint({ code, codeFilename: file, config: { plugins: [pluginPath()], ...(syntax === undefined ? {} : { customSyntax: resolvePackage(syntax) }), rules: Object.fromEntries(MOTION.map((r) => [r, true])) } });
+    return res.results[0]!.warnings.map((w) => [w.rule, w.line]);
+  };
+
+  it('row 3: an all beside an @apply makes the block another place\'s (rendered web/transition-all, web/hover-scale)', async () => {
+    expect(await lint('.a {\n  @apply transition-all;\n  all: initial;\n}\n.b:hover {\n  @apply scale-105;\n  all: initial;\n}\n')).toEqual([]);
+  });
+
+  it('row 4: a later shorthand in a transition list overrides its longhands', async () => {
+    expect(await lint('.a { transition: margin-left 1s, margin 0s }\n')).toEqual([]);
+    expect(await lint('.a { transition: margin 1s, margin-left 0s }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
+  });
+
+  it("row 11 (the confirm's 3): a nested property, an interpolated name or a nested @import is another place's", async () => {
+    // rendered web/animated-layout-property, web/transition-all and web/hover-scale
+    expect(await lint('.a { transition: width 1s { duration: 0s; } }\n', 'a.scss', 'postcss-scss')).toEqual([]);
+    expect(await lint('.b { transition: all 1s { property: opacity; } }\n', 'a.scss', 'postcss-scss')).toEqual([]);
+    expect(await lint('$k: duration;\n.c { transition: width 1s; transition-#{$k}: 0s; }\n', 'a.scss', 'postcss-scss')).toEqual([]);
+    expect(await lint('$j: scale;\n.d:hover { scale: 1.1; #{$j}: 1; }\n', 'a.scss', 'postcss-scss')).toEqual([]);
+    expect(await lint('@k: duration;\n.c { transition: width 1s; transition-@{k}: 0s; }\n', 'a.less', 'postcss-less')).toEqual([]);
+    expect(await lint('.h { transition: width 1s; @import (multiple) "part.less"; }\n', 'a.less', 'postcss-less')).toEqual([]);
+    // a condition block beside it adds nothing to it
+    expect(await lint('.a { @media (width > 1px) { color: red } transition: width 1s }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
+  });
+
+  it("row 15 (the confirm's 7): a 160 KB value costs each rule under 200 ms; 8,000 nested blocks under 2 s", async () => {
+    // each rule's own cost: the lint with it, less the lint with none (stylelint's parse), so a loaded machine's share
+    // of both cancels out
+    const timed = async (code: string, rules: string[]) => {
+      const start = performance.now();
+      await stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules: Object.fromEntries(rules.map((r) => [r, true])) } });
+      return performance.now() - start;
+    };
+    for (const code of [`.a { color: red${' '.repeat(160_000)}blue; }\n`, `.a { color: red${' '.repeat(80_000)}!${' '.repeat(80_000)}x; }\n`]) {
+      for (const rule of MOTION) expect((await timed(code, [rule])) - (await timed(code, [])), rule).toBeLessThan(200);
+    }
+    const nested = '.a:hover { transition: all 1s; '.repeat(8000) + '}'.repeat(8000);
+    expect((await timed(nested, MOTION)) - (await timed(nested, []))).toBeLessThan(2000);
+    expect((await lint(nested)).length).toBe(8000);
+  }, 60_000);
+
+  it("row 17: `&` inside :not() negates the parent's hover; @at-root's own selector decides it", async () => {
+    // rendered web/hover-scale
+    expect(await lint('.btn:hover { :not(&) { scale: 1.05 } }\n')).toEqual([]);
+    expect(await lint('.btn:hover { &:not(&) { scale: 1.05 } }\n')).toEqual([]);
+    expect(await lint('.a {\n  @at-root .b:hover {\n    scale: 1.05;\n  }\n}\n', 'a.scss', 'postcss-scss')).toEqual([['izzy-ds/hover-scale', 3]]);
+  });
+
+  it('row 18: a starting style under :hover is no hovered state', async () => {
+    expect(await lint('.a:hover { @starting-style { scale: 1.05 } }\n')).toEqual([]);
   });
 });
 

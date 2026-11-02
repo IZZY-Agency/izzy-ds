@@ -377,6 +377,28 @@ describe("PR #16 round 5, row 9: the sibling check compares a declaration's cond
   }, 30_000);
 });
 
+describe('PR #16 round 6, row 5: a repeated class attribute never shares a sibling group', () => {
+  // test input: a package whose filler fills the slot its consumer reads; HTML keeps only the first class attribute
+  it('reports the fallback for the consumer alone, and for one whose filler sits in a repeated attribute: 1, 0 and 1', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      write(r, 'node_modules/dup-kit/package.json', JSON.stringify({ name: 'dup-kit', version: '1.0.0', style: 'index.css' }));
+      write(r, 'node_modules/dup-kit/index.css', '/* test input */\n@utility consumer {\n  transition-timing-function: var(--tw-ease, ease);\n}\n@utility filler {\n  --tw-ease: var(--fx-motion-easing-emphasized);\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "dup-kit";'));
+      write(r, 'src/pages/one.html', '<i class="consumer">test input</i>\n');
+      write(r, 'src/pages/both.html', '<i class="consumer filler">test input</i>\n');
+      write(r, 'src/pages/repeated.html', '<i class="consumer" class="filler">test input</i>\n');
+    }, 'links');
+    await runBuild(root, await loadConfig(root));
+    const units = await source(root);
+    expect(errorOf(units)).toBeUndefined();
+    const count = (file: string) => findingsOf(units).filter((f) => f.file === file && f.rule === 'web/tailwind-utility-value').length;
+    expect([count('src/pages/one.html'), count('src/pages/both.html'), count('src/pages/repeated.html')]).toEqual([1, 0, 1]);
+  }, 30_000);
+});
+
 describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
   it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
     const root = copyOf((r) => {

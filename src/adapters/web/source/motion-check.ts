@@ -29,6 +29,38 @@ export const LAYOUT_PROPERTIES: ReadonlySet<string> = new Set([
   ...['margin', 'padding'].flatMap((p) => [p, ...SIDES.map((s) => `${p}-${s}`)]),
 ]);
 
+// The longhands each layout shorthand sets (CSS Box Model, Logical Properties, Positioned Layout): a later shorthand in a
+// transition list is an occurrence of each (PR #16 round 6, row 4).
+const PHYSICAL = ['top', 'right', 'bottom', 'left'];
+const LOGICAL = ['block-start', 'block-end', 'inline-start', 'inline-end'];
+const SHORTHANDS = new Map<string, string[]>([
+  ...['margin', 'padding'].flatMap((p): [string, string[]][] => [
+    [p, PHYSICAL.map((s) => `${p}-${s}`)],
+    [`${p}-block`, [`${p}-block-start`, `${p}-block-end`]],
+    [`${p}-inline`, [`${p}-inline-start`, `${p}-inline-end`]],
+  ]),
+  ['inset', PHYSICAL],
+  ['inset-block', ['inset-block-start', 'inset-block-end']],
+  ['inset-inline', ['inset-inline-start', 'inset-inline-end']],
+]);
+const longhandsOf = (name: string): readonly string[] => SHORTHANDS.get(name) ?? [name];
+// The physical or logical counterparts of a layout longhand: which of them is the same box edge or size depends on the
+// writing mode, which no block decides (`margin-left` and `margin-inline-start`).
+function counterpartsOf(longhand: string): readonly string[] {
+  for (const box of ['margin', 'padding']) {
+    if (PHYSICAL.some((s) => longhand === `${box}-${s}`)) return LOGICAL.map((s) => `${box}-${s}`);
+    if (LOGICAL.some((s) => longhand === `${box}-${s}`)) return PHYSICAL.map((s) => `${box}-${s}`);
+  }
+  if (PHYSICAL.includes(longhand)) return LOGICAL.map((s) => `inset-${s}`);
+  if (LOGICAL.some((s) => longhand === `inset-${s}`)) return PHYSICAL;
+  const size = /^(min-|max-)?(width|height|inline-size|block-size)$/.exec(longhand);
+  if (size !== null) {
+    const pre = size[1] ?? '';
+    return ['width', 'height'].includes(size[2]!) ? [`${pre}inline-size`, `${pre}block-size`] : [`${pre}width`, `${pre}height`];
+  }
+  return [];
+}
+
 // In a single transition, the words and functions that are never its property name.
 const EASING_WORDS = new Set(['ease', 'linear', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end']);
 const BEHAVIOUR_WORDS = new Set(['normal', 'allow-discrete']);
@@ -43,8 +75,24 @@ const SCALE_PROPERTIES = new Set(['scale', '--tw-scale-x', '--tw-scale-y', '--tw
 const SCALE_FUNCTIONS = new Set(['scale', 'scalex', 'scaley', 'scalez', 'scale3d']);
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
-// A trailing `!important` is the declaration's priority, never part of its value (a Vue or JSX style object keeps it).
-const withoutImportant = (value: string) => value.replace(/\s*!\s*important\s*$/i, '');
+const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
+/**
+ * A trailing `!important` is the declaration's priority, never part of its value (a Vue or JSX style object keeps it).
+ * Read by one scan from the end (PR #16 round 5, row 15): `/\s*!\s*important\s*$/` backtracks over every whitespace
+ * run, quadratic on a long one.
+ */
+export function splitImportant(value: string): { value: string; important: boolean } {
+  let end = value.length;
+  while (end > 0 && isSpace(value[end - 1])) end--;
+  if (end < 9 || value.slice(end - 9, end).toLowerCase() !== 'important') return { value, important: false };
+  let at = end - 9;
+  while (at > 0 && isSpace(value[at - 1])) at--;
+  if (at === 0 || value[at - 1] !== '!') return { value, important: false };
+  at--;
+  while (at > 0 && isSpace(value[at - 1])) at--;
+  return { value: value.slice(0, at), important: true };
+}
+const withoutImportant = (value: string) => splitImportant(value).value;
 // A preprocessor reference or escape (`$x`, `@x`, `#{…}`, `@{…}`, Less `~"…"`): its value is the compiler's to give.
 const PREPROCESSOR = /^[$@~]|#\{|@\{/;
 
@@ -54,10 +102,15 @@ function propertyName(property: string): string {
   return name.startsWith('--') ? name : name.toLowerCase().replace(VENDOR_PREFIX, '');
 }
 
+// Each top-level node's source text, read by slicing, never by stringify, which recurses over the nesting depth.
+const nodeTexts = new WeakMap<valueParser.Node, string>();
+const textOf = (node: valueParser.Node) => nodeTexts.get(node) ?? node.value;
 // A value's top-level comma-separated items, each its words, functions and strings; escapes decoded where read.
 function items(value: string): valueParser.Node[][] {
   const out: valueParser.Node[][] = [[]];
-  for (const node of valueParser(cssValueText(value).text).nodes) {
+  const text = cssValueText(value).text;
+  for (const node of valueParser(text).nodes) {
+    nodeTexts.set(node, text.slice(node.sourceIndex, node.sourceEndIndex));
     if (node.type === 'div' && node.value === ',') out.push([]);
     else if (node.type === 'word' || node.type === 'function' || node.type === 'string') out[out.length - 1]!.push(node);
   }
@@ -88,13 +141,13 @@ const runTime = (text: string, hole: string | undefined) =>
   (hole !== undefined && text.includes(hole)) || /(?:^|[^\w-])var\(/i.test(cssValueText(text).text) || /[$@][\w{-]|#\{/.test(text);
 
 function tokenOf(node: valueParser.Node, shorthand: boolean, hole: string | undefined): Token {
-  if (hole !== undefined && valueParser.stringify(node).includes(hole)) return { kind: 'unknown' };
+  if (hole !== undefined && textOf(node).includes(hole)) return { kind: 'unknown' };
   if (node.type === 'string') return { kind: 'unknown' };
   if (node.type === 'function') {
     const fn = fnName(node);
     if (fn === 'var') return { kind: 'unknown' };
     if (EASING_FUNCTIONS.has(fn)) return { kind: 'none' };
-    if (MATH_FUNCTIONS.has(fn)) return runTime(valueParser.stringify(node), hole) ? { kind: 'time', zero: false } : { kind: 'math' };
+    if (MATH_FUNCTIONS.has(fn)) return runTime(textOf(node), hole) ? { kind: 'time', zero: false } : { kind: 'math' };
     return { kind: 'opaque' };
   }
   if (PREPROCESSOR.test(node.value)) return { kind: 'unknown' };
@@ -171,8 +224,6 @@ export interface BlockViolation extends MotionViolation {
   quoted: number;
 }
 
-const IMPORTANT = /\s*!\s*important\s*$/i;
-
 /**
  * The `all` shorthand at its place in a block (PR #16 round 5, row 14): it sets every longhand of `transition`, and
  * `scale` and `transform`. `initial`, `unset` and `revert` give their initial values (no transition, no scale);
@@ -186,7 +237,7 @@ function allReset(value: string, hole: string | undefined): 'initial' | 'unknown
 
 // A block's declarations in the order the cascade applies them: the normal ones in source order, then the important ones.
 const cascadeOrder = (decls: readonly MotionDecl[]) => {
-  const order = decls.map((d, i) => ({ d, i, important: d.important === true || IMPORTANT.test(d.value) }));
+  const order = decls.map((d, i) => ({ d, i, important: d.important === true || splitImportant(d.value).important }));
   return [...order.filter((o) => !o.important), ...order.filter((o) => o.important)];
 };
 
@@ -243,13 +294,23 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   const lastAll = entries.map((e) => isAll(e.item)).lastIndexOf(true);
   let all: 'explicit' | 'implicit' | null = null;
   if (animates(lastAll)) all = entries[lastAll]!.item!.names.includes('all') ? 'explicit' : 'implicit';
+  // each named layout property, by the entries that decide its longhands: the last one covering each (naming it, a
+  // shorthand holding it, or `all`); one decided by a later shorthand or `all` isn't this name's, and one a later
+  // entry may override through a physical or logical counterpart is skipped (PR #16 round 6, row 4)
+  const covers = (item: PropertyItem, longhand: string) => item !== null && (isAll(item) || item.names.some((n) => longhandsOf(n).includes(longhand)));
   const layout: string[] = [];
-  for (const name of new Set(entries.flatMap((e) => e.item?.names ?? []))) {
-    if (!LAYOUT_PROPERTIES.has(name)) continue;
-    const last = entries.map((e) => e.item !== null && (e.item.names.includes(name) || isAll(e.item))).lastIndexOf(true);
-    // through `all`, the property isn't named: web/transition-all reports it
-    if (!isAll(entries[last]!.item) && animates(last)) layout.push(name);
-  }
+  entries.forEach((entry, i) => {
+    for (const name of entry.item?.names ?? []) {
+      if (!LAYOUT_PROPERTIES.has(name) || layout.includes(name)) continue;
+      const decided = longhandsOf(name).some((longhand) => {
+        const last = entries.map((e) => covers(e.item, longhand)).lastIndexOf(true);
+        if (last !== i || !animates(last)) return false;
+        const counterparts = counterpartsOf(longhand);
+        return !entries.slice(last + 1).some((e) => e.item !== null && e.item.names.some((n) => longhandsOf(n).some((l) => counterparts.includes(l))));
+      });
+      if (decided) layout.push(name);
+    }
+  });
   const source = decls[from]!;
   const shown = `${source.property}: ${shownValue(withoutImportant(source.value), source.hole)}`;
   const out: BlockViolation[] = [];
@@ -270,8 +331,17 @@ const layoutViolation = (name: string): MotionViolation => ({
   message: `animating "${name}" re-runs layout on every frame; animate transform or opacity instead`,
 });
 
-// A scale factor: a number, or a percentage divided by 100; null for anything else (a var(), a calc(), a length, `none`).
+// A scale factor: a number, or a percentage divided by 100; Tailwind's negative form `calc(<n>% * -1)` (`-scale-105`) as
+// `-<n>%` (PR #16 round 6, row 19); null for anything else (a var(), any other calc(), a length, `none`).
 function factorOf(node: valueParser.Node): number | null {
+  if (node.type === 'function' && fnName(node) === 'calc') {
+    const parts = node.nodes.filter((n) => n.type !== 'space');
+    if (parts.length === 3 && parts[1]!.type === 'word' && parts[1]!.value === '*' && parts[2]!.type === 'word' && parts[2]!.value === '-1') {
+      const inner = factorOf(parts[0]!.type === 'word' ? parts[0]! : { type: 'space', value: '' } as valueParser.Node);
+      return inner === null ? null : -inner;
+    }
+    return null;
+  }
   if (node.type !== 'word') return null;
   const unit = valueParser.unit(node.value);
   if (unit === false) return null;
@@ -366,9 +436,9 @@ export interface MotionDeclNode {
 
 /**
  * The motion rules a stylesheet's declarations break, as the stylelint rules judge them: each block (the declarations
- * of one rule or at-rule) through checkMotionBlock, in the context of its enclosing rules and at-rules (enclosingOf), each
- * violation with the declaration it sits on and the one its message quotes. A block that something else completes is
- * skipped (mixedBlock).
+ * of one rule or at-rule) through checkMotionBlock, under the guard of everything that encloses it (guardOfNode), each
+ * violation with the declaration it sits on and the one its message quotes. A block another place may complete is
+ * skipped (mixedBlock), and so is one the guard doesn't judge.
  */
 export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): { decl: D; quoted: D; violation: MotionViolation }[] {
   const blocks = new Map<unknown, D[]>();
@@ -380,9 +450,10 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
   const out: { decl: D; quoted: D; violation: MotionViolation }[] = [];
   for (const [parent, block] of blocks) {
     if (mixedBlock(parent as BlockNode)) continue;
-    const { chain, keyframes } = enclosingOf(block[0] as { parent?: EnclosingNode });
+    const guard = guardOfNode(parent as EnclosingNode);
+    if (!guard.judged) continue;
     const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
-    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: hoverContext(chain), keyframes })) {
+    for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: isHovered(guard), keyframes: guard.keyframes })) {
       out.push({ decl: block[at]!, quoted: block[quoted]!, violation: { rule, message } });
     }
   }
@@ -391,42 +462,45 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
 
 /** A postcss container as mixedBlock reads it: its own children. */
 export interface BlockNode {
-  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; selector?: string; mixin?: boolean; variable?: boolean; nodes?: unknown[] }[];
+  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; selector?: string; variable?: boolean; isNested?: boolean }[];
 }
 // The properties an @apply beside them may set too, so that the block's motion depends on what the class gives (PR #16
-// round 4): transitions, and scale and transform.
+// rounds 4 and 6): transitions, scale and transform, and `all`, which resets them.
 const isMotionKind = (property: string) => {
   const name = propertyName(property);
-  return name.startsWith('transition') || SCALE_PROPERTIES.has(name) || name === 'transform';
+  return name.startsWith('transition') || SCALE_PROPERTIES.has(name) || name === 'transform' || name === 'all';
 };
 /**
- * Whether a block holds an `@apply` and hand-written transition, scale or transform declarations (PR #16 round 4): what
- * it applies may complete or override them, which only the rendered stage sees, so the motion rules skip the block, its
- * declarations and its `@apply` classes alike.
+ * Whether a block holds an `@apply` and hand-written transition, scale, transform or `all` declarations (PR #16 rounds 4
+ * and 6): what it applies may complete or override them, which only the rendered stage sees, so the motion rules skip
+ * the block, its declarations and its `@apply` classes alike.
  */
 export function applyMixed(block: BlockNode | undefined): boolean {
   const nodes = block?.nodes ?? [];
   return nodes.some((n) => n.type === 'atrule' && cssIdentName(n.name ?? '').toLowerCase() === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
 }
 
-// SCSS at-rules that add declarations from another place (`@include`, `@content`) or under a condition (control flow).
-const PREPROCESSOR_AT_RULES = new Set(['include', 'content', 'if', 'else', 'each', 'for', 'while']);
-// An SCSS nested property of a motion property: `transition: { duration: 0s }` (postcss-scss reads it as a rule).
-const NESTED_MOTION = /^\s*(?:-[a-z]+-)?(?:transition|transform|scale|all)\s*:/i;
+// The at-rules that can't add a declaration to the block holding them (PR #16 round 6, row 11): conditions and layers
+// that hold blocks of their own, Tailwind's `@variant` and `@apply` (applyMixed judges the latter), and SCSS's
+// `@extend` (it adds this selector to another block), `@at-root` (its block is another) and diagnostics.
+const BLOCK_AT_RULES = new Set(['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'variant', 'apply', 'extend', 'at-root', 'debug', 'warn', 'error']);
+// An SCSS nested property (`transition: { duration: 0s }`, which postcss-scss reads as a rule), or a selector so written.
+const NESTED_PROPERTY = /^\s*[-\w]+\s*:\s*$/;
 /**
- * Whether a block holds a preprocessor construct that adds declarations to it from another place or under a condition
- * (PR #16 round 5, row 15): an SCSS `@include`, `@content` or control flow (`@if`, `@else`, `@each`, `@for`,
- * `@while`); a Less mixin call (`.m();`, `.m;`, `#ns > .m();`) or detached ruleset call (`@detached();`); or an SCSS
- * nested motion property. `@extend` adds this selector to another block, which leaves this one as written.
+ * Whether a block holds anything that may add declarations to it from another place or under a condition (PR #16 rounds
+ * 5 and 6, rows 15 and 11), by an allow-list: every child must be a declaration with a plain name, a comment, a nested
+ * style rule, a Less variable, or one of BLOCK_AT_RULES. Anything else (an SCSS `@include`, `@content` or control flow, a
+ * Less mixin or detached-ruleset call, a nested `@import`, a nested property in either form, an interpolated property
+ * name) leaves the block to the rendered stage.
  */
 export function preprocessorMixed(block: BlockNode | undefined): boolean {
   return (block?.nodes ?? []).some((n) => {
-    if (n.type === 'rule') return NESTED_MOTION.test(n.selector ?? '');
-    if (n.type !== 'atrule') return false;
-    if (n.mixin === true) return true; // postcss-less: a mixin call
-    if (PREPROCESSOR_AT_RULES.has(cssIdentName(n.name ?? '').toLowerCase())) return true;
-    // a Less detached ruleset call: `@name();`, with no block of its own and no variable definition
-    return n.variable !== true && (n.params ?? '').trimStart().startsWith('(') && (n.nodes ?? []).length === 0 && !/^(?:media|supports|container|scope|layer|import)$/i.test(n.name ?? '');
+    if (n.type === 'comment') return false;
+    if (n.type === 'decl') return n.isNested === true || /#\{|@\{/.test(n.prop ?? '');
+    if (n.type === 'rule') return NESTED_PROPERTY.test(n.selector ?? '');
+    if (n.type !== 'atrule') return true;
+    if (n.variable === true) return false; // a Less variable or detached ruleset definition, never applied here
+    return !BLOCK_AT_RULES.has(cssIdentName(n.name ?? '').toLowerCase());
   });
 }
 /** Whether a block's motion depends on what another place adds to it (applyMixed, preprocessorMixed): it is skipped. */
@@ -442,7 +516,7 @@ export function checkMotion(property: string, value: string, context: MotionCont
 }
 
 // The `:hover` pseudo-classes a selector holds: `plain`, one inside an even number of `:not(…)`s, none included
-// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number. Escapes, strings, attribute selectors and
+// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. Escapes, strings, attribute selectors and
 // comments are skipped, so `.x\:hover` and `[data-x=":hover"]` hold none.
 function hoverIn(selector: string): { plain: boolean; negated: boolean } {
   const found = { plain: false, negated: false };
@@ -466,6 +540,9 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
       parens.push(false);
     } else if (c === ')') {
       parens.pop();
+    } else if (c === '&') {
+      // the parent selector inside :not() negates the parent's hover (PR #16 round 6, row 17)
+      if (parens.filter(Boolean).length % 2 === 1) found.negated = true;
     } else if (c === ':') {
       if (selector[i + 1] === ':') {
         i++; // a pseudo-element
@@ -509,7 +586,7 @@ function scopeStart(atRule: string): string | null {
   return null;
 }
 
-/** The postcss node fields an enclosing chain reads. */
+/** The postcss node fields the motion guard reads of a block's ancestors. */
 export interface EnclosingNode {
   type: string;
   parent?: EnclosingNode | undefined;
@@ -518,100 +595,183 @@ export interface EnclosingNode {
   params?: string;
   raws?: { afterName?: string };
 }
-// What encloses a node: its rules' selectors and at-rules (`@media …`), outermost first; whether one is a keyframes
-// block.
-export interface Enclosing {
-  chain: string[];
-  keyframes: boolean;
-}
 
 /**
- * A node's enclosing rules and at-rules, outermost first, for hoverContext; and whether one of those at-rules is a
- * keyframes block (`@keyframes`, `@-webkit-keyframes`, escapes decoded). Read for a declaration (the stylelint rules) and
- * for an `@apply` (the Tailwind check: the classes it applies stand where it does).
+ * Where a block or class stands for the motion rules (PR #16 rounds 4 to 6), read through one guard from its enclosing
+ * rules and at-rules and, for a class, its variants:
+ * - `judged`: false when a variant or a `@variant` is neither a hover variant nor an allowed condition (variantKind), or
+ *   the block sits in `@starting-style` or under `@at-root (with|without: …)`: no motion rule judges it;
+ * - `hovered`: an entry or variant holds a hover; `negated`: one may negate it (`:hover` or `&` inside `:not(…)`, an
+ *   interpolated selector, a negated arbitrary variant), so no `web/hover-scale`;
+ * - `keyframes`: inside `@keyframes`.
  */
-export function enclosingOf(node: { parent?: EnclosingNode | undefined }): Enclosing {
-  const chain: string[] = [];
-  let keyframes = false;
-  for (let n = node.parent; n !== undefined; n = n.parent) {
-    if (n.type === 'rule') chain.unshift(n.selector ?? '');
-    else if (n.type === 'atrule') {
-      const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
-      keyframes ||= name.toLowerCase().endsWith('keyframes');
-      chain.unshift(`@${name} ${params}`);
-    }
-  }
-  return { chain, keyframes };
+export interface MotionGuard {
+  judged: boolean;
+  hovered: boolean;
+  negated: boolean;
+  keyframes: boolean;
+}
+export const OPEN_GUARD: MotionGuard = { judged: true, hovered: false, negated: false, keyframes: false };
+/** Whether a guard gives a hover context: judged, hovered and never negated. */
+export const isHovered = (g: MotionGuard): boolean => g.judged && g.hovered && !g.negated;
+
+// The guard with the selector's own flags apart: `@at-root <selector>` replaces the enclosing selectors, keeping the
+// enclosing at-rules.
+interface GuardState {
+  judged: boolean;
+  keyframes: boolean;
+  at: { hovered: boolean; negated: boolean };
+  sel: { hovered: boolean; negated: boolean };
+}
+const OPEN_STATE: GuardState = { judged: true, keyframes: false, at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
+const guardOfState = (g: GuardState): MotionGuard => ({ judged: g.judged, keyframes: g.keyframes, hovered: g.at.hovered || g.sel.hovered, negated: g.at.negated || g.sel.negated });
+
+type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
+
+function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string): { hovered: boolean; negated: boolean } {
+  if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
+  const found = hoverIn(selector);
+  return { hovered: flags.hovered || found.plain, negated: flags.negated || found.negated };
 }
 
-// The variant a `@variant <name>` chain entry names, as written (escapes decoded); null for another entry.
-function variantName(entry: string): string | null {
-  const head = /^@variant(?![\w-])\s*/i.exec(entry.trimStart());
-  return head === null ? null : cssIdentName(entry.trimStart().slice(head[0].length).trim());
+function step(state: GuardState, entry: Entry): GuardState {
+  if (entry.kind === 'rule') return { ...state, sel: withSelector(state.sel, entry.selector) };
+  const name = entry.name.toLowerCase();
+  const params = entry.params.trim();
+  if (name === 'variant') {
+    const kind = variantKind(cssIdentName(params));
+    if (kind === 'other') return { ...state, judged: false };
+    return { ...state, at: { hovered: state.at.hovered || kind === 'hover', negated: state.at.negated || kind === 'negated' } };
+  }
+  if (name === 'scope') {
+    const start = scopeStart(`@scope ${params}`);
+    if (start === null) return state;
+    const found = withSelector({ hovered: false, negated: false }, start);
+    return { ...state, at: { hovered: state.at.hovered || found.hovered, negated: state.at.negated || found.negated } };
+  }
+  if (name === 'at-root') {
+    if (params.startsWith('(')) return { ...state, judged: false }; // `(with: …)`, `(without: …)`: the at-rules it keeps decide
+    const sel = { hovered: false, negated: false };
+    return { ...state, sel: params === '' ? sel : withSelector(sel, params) };
+  }
+  if (name === 'starting-style') return { ...state, judged: false }; // a transition's starting values, not a state
+  if (name.endsWith('keyframes')) return { ...state, keyframes: true };
+  return state; // a condition: @media, @supports, @container, @layer, a preprocessor's
 }
+
+const guards = new WeakMap<object, GuardState>();
+/**
+ * The guard of everything a node holds: its enclosing rules and at-rules and its own, each node's read once and kept
+ * (PR #16 round 6, row 15), with no recursion over the nesting depth.
+ */
+export function guardOfNode(node: EnclosingNode | undefined): MotionGuard {
+  return guardOfState(stateOfNode(node));
+}
+function stateOfNode(node: EnclosingNode | undefined): GuardState {
+  const path: EnclosingNode[] = [];
+  let state = OPEN_STATE;
+  for (let n = node; n !== undefined; n = n.parent) {
+    const known = guards.get(n);
+    if (known !== undefined) {
+      state = known;
+      break;
+    }
+    path.push(n);
+  }
+  for (const n of path.reverse()) {
+    if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
+    else if (n.type === 'atrule') {
+      const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
+      state = step(state, { kind: 'atrule', name, params });
+    }
+    guards.set(n, state);
+  }
+  return state;
+}
+
+/** The guard of a chain of enclosing rules and at-rules as text, outermost first (`@media …` for an at-rule). */
+export function guardOfChain(chain: readonly string[]): MotionGuard {
+  let state = OPEN_STATE;
+  for (const entry of chain) {
+    const s = entry.trimStart();
+    const at = /^@([\w-]+)\s*/.exec(s);
+    state = step(state, at === null ? { kind: 'rule', selector: s } : { kind: 'atrule', name: at[1]!, params: s.slice(at[0].length) });
+  }
+  return guardOfState(state);
+}
+
+/** A class's guard: its variants, one by one, on top of where it stands (an `@apply`'s block; nothing for a template). */
+export function guardOfVariants(base: MotionGuard, variants: readonly string[], breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS): MotionGuard {
+  let guard = base;
+  for (const v of variants) {
+    const kind = variantKind(v, breakpoints);
+    if (kind === 'other') return { ...guard, judged: false };
+    if (kind === 'hover') guard = { ...guard, hovered: true };
+    if (kind === 'negated') guard = { ...guard, negated: true };
+  }
+  return guard;
+}
+
 // Tailwind's built-in hover variants (PR #16 round 4): `hover`, `group-hover` and `peer-hover`, each with an optional
 // `/name` modifier (a group's name, never a negation: `group-hover/not` is hover). Read by name: a project that
 // redefines a built-in variant (`@custom-variant hover (&:focus)`) is out of scope.
 const HOVER_VARIANT = /^(?:group-|peer-)?hover(?:\/[\w-]+)?$/;
 // Tailwind 4.3.3's built-in variants that only add a media, container, colour-scheme or direction condition (PR #16
-// round 5, row 8; each compiled and read, as the unslop plan records): the breakpoints with their `min-`/`max-` forms,
-// the `@` container variants, and these.
-const CONDITION_VARIANTS = new Set(['dark', 'motion-safe', 'motion-reduce', 'ltr', 'rtl', 'print', 'portrait', 'landscape', 'contrast-more', 'contrast-less', 'forced-colors']);
-/** Tailwind's default breakpoints; a class check adds the theme's own (`--breakpoint-*`). */
+// rounds 5 and 6; each compiled and read, as the unslop plan records): the default breakpoints with their `min-`/`max-`
+// forms, the `@` container variants, `supports-*`, `not-<v>` of one of these, and these.
+const CONDITION_VARIANTS = new Set([
+  'dark', 'motion-safe', 'motion-reduce', 'ltr', 'rtl', 'print', 'portrait', 'landscape', 'contrast-more', 'contrast-less', 'forced-colors',
+  'pointer-fine', 'pointer-coarse', 'pointer-none', 'any-pointer-fine', 'any-pointer-coarse', 'any-pointer-none', 'noscript', 'inverted-colors',
+]);
+/**
+ * Tailwind's default breakpoints. A theme's own (`--breakpoint-wide`) can't be read: Tailwind 4.3.3's `compile()` exposes
+ * no theme, and emits no `--breakpoint-*` variable, so only a second compile would give them (PR #16 round 6, row 14).
+ */
 export const DEFAULT_BREAKPOINTS: ReadonlySet<string> = new Set(['sm', 'md', 'lg', 'xl', '2xl']);
 
+// Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 round 6, row 12): it starts with `&`, and
+// holds no combinator and no pseudo-element outside parentheses, so it styles this element under a condition.
+function onSelf(selector: string): boolean {
+  if (!selector.startsWith('&') || selector.includes('::')) return false;
+  let depth = 0;
+  for (let i = 0; i < selector.length; i++) {
+    const c = selector[i]!;
+    if (c === '\\') i++;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (depth === 0 && (c === ' ' || c === '>' || c === '+' || c === '~' || c === ',')) return false;
+  }
+  return true;
+}
+
 /**
- * What a variant, as written, does to a hover context (PR #16 round 5, rows 8 and 18):
- * - `hover`: a built-in hover variant, or an arbitrary one whose selector holds `:hover` outside `:not(…)`;
- * - `condition`: a built-in variant that only adds a media, container, colour-scheme or direction condition, or an
- *   arbitrary one that holds no `:hover` (`[&.active]`, `[@supports(…)]`);
- * - `other`: anything else, which may negate or contradict hover (`not-hover`, `focus`, `has-*`, a custom or package
- *   variant, an arbitrary one with `:hover` inside `:not(…)`): no hover context.
+ * What a variant, as written, does to the motion rules (PR #16 rounds 5 and 6, rows 7, 8, 12, 14 and 18):
+ * - `hover`: a built-in hover variant, or an arbitrary one on `&` whose selector holds `:hover` outside `:not(…)`;
+ * - `negated`: an arbitrary one on `&` with `:hover` or `&` inside `:not(…)`;
+ * - `condition`: a built-in variant that only adds a media, container, colour-scheme or direction condition, an
+ *   arbitrary at-rule (`[@supports(…)]`), or an arbitrary compound on `&` with no hover (`[&.active]`);
+ * - `other`: anything else (`not-hover`, `focus`, `has-*`, a child or pseudo-element variant, a custom or package one,
+ *   an arbitrary selector with a combinator): the source can't prove the state it gives, so no motion rule judges it.
  */
-export function variantKind(name: string, breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS): 'hover' | 'condition' | 'other' {
+export function variantKind(name: string, breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS): 'hover' | 'negated' | 'condition' | 'other' {
   if (HOVER_VARIANT.test(name)) return 'hover';
-  if (CONDITION_VARIANTS.has(name) || name.startsWith('@')) return 'condition';
+  if (CONDITION_VARIANTS.has(name) || name.startsWith('@') || /^supports-./.test(name)) return 'condition';
+  if (name.startsWith('not-')) {
+    const inner = name.slice(4);
+    return !HOVER_VARIANT.test(inner) && !inner.startsWith('[') && variantKind(inner, breakpoints) === 'condition' ? 'condition' : 'other';
+  }
   const point = /^(?:min-|max-)?(.+)$/.exec(name)![1]!;
   if (breakpoints.has(point) || /^(?:min|max)-\[[^\]]+\]$/.test(name)) return 'condition';
   if (name.startsWith('[') && name.endsWith(']')) {
-    const inner = name.slice(1, -1).replace(/_/g, ' ');
+    const inner = name.slice(1, -1).replace(/_/g, ' ').trim();
     if (inner.startsWith('@')) return 'condition';
+    if (!onSelf(inner)) return 'other';
     const found = hoverIn(inner);
-    if (found.negated) return 'other';
+    if (found.negated) return 'negated';
     return found.plain ? 'hover' : 'condition';
   }
   return 'other';
 }
 
-/**
- * Whether a declaration under this chain of enclosing rules and at-rules (outermost first) applies on hover (PR #16
- * rounds 4 and 5): one entry is a hover one, a selector (or an `@scope` prelude's scoping root) holding `:hover` outside
- * `:not(…)`, or `@variant` naming a built-in hover variant; and no entry can negate or contradict it: no selector holds
- * `:hover` inside `:not(…)` or a preprocessor's interpolation (`#{…}`, `@{…}`), and every other `@variant` is a
- * condition (variantKind). Other at-rules (`@media (hover: hover)`) are conditions, never a hover state.
- */
-export function hoverContext(selectors: readonly string[]): boolean {
-  let hover = false;
-  for (const entry of selectors) {
-    const s = entry.trimStart();
-    let found: { plain: boolean; negated: boolean } | null = null;
-    if (s.startsWith('@')) {
-      const variant = variantName(s);
-      if (variant !== null) {
-        const kind = variantKind(variant);
-        if (kind === 'other') return false;
-        hover ||= kind === 'hover';
-        continue;
-      }
-      const start = scopeStart(s);
-      if (start === null) continue;
-      found = hoverIn(start);
-    } else {
-      if (/#\{|@\{/.test(s)) return false;
-      found = hoverIn(s);
-    }
-    if (found.negated) return false;
-    hover ||= found.plain;
-  }
-  return hover;
-}
+/** Whether a chain of enclosing rules and at-rules, as text, gives a hover context (guardOfChain, isHovered). */
+export const hoverContext = (chain: readonly string[]): boolean => isHovered(guardOfChain(chain));

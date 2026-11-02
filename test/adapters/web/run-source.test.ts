@@ -623,7 +623,7 @@ describe("PR #16 round 5, row 16: a template's static style is judged once, by t
     'src/x/A.astro': '---\nimport Card from "./Card.astro";\n---\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n<div style="transition: width 1s"></div>\n',
     'src/x/B.html': '<p style="transition: width 1s">test input</p>\n',
   };
-  it('reports the plain Astro element once, by the template pass, and the HTML one once, by stylelint', async () => {
+  it('reports the plain Astro element once, and the HTML one once, both by the template pass', async () => {
     const root = copyOf((r) => {
       for (const [file, text] of Object.entries(FILES)) write(r, file, text);
     });
@@ -631,8 +631,8 @@ describe("PR #16 round 5, row 16: a template's static style is judged once, by t
     const found = units.flatMap((u) => u.findings.map((f) => [u.unit, f])).filter(([, f]) => MOTION.has((f as { rule: string }).rule))
       .map(([unit, f]) => [unit, (f as { line: number }).line, (f as { rule: string }).rule]);
     expect(found.sort()).toEqual([
-      ['web:source:stylelint:src/x/B.html', 1, 'web/animated-layout-property'],
       ['web:source:templates:src/x/A.astro', 6, 'web/animated-layout-property'],
+      ['web:source:templates:src/x/B.html', 1, 'web/animated-layout-property'], // PR #16 round 6, row 13: the template pass's
     ]);
   }, 60_000);
 });
@@ -673,7 +673,9 @@ describe('the motion rules through runSource (unslop plan Task 3)', () => {
     expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
     expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
     expect(compiledOnly('web:source:stylelint:src/hover.scss')).toEqual([]);
-    expect(motion('web:source:stylelint:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
+    // PR #16 round 6, row 13: an HTML style attribute's motion is the template pass's, which sees the element
+    expect(motion('web:source:stylelint:src/inline.html')).toEqual([]);
+    expect(motion('web:source:templates:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
     expect(motion('web:source:templates:src/Motion.tsx')).toEqual([['web/transition-all', 1, "transition: 'all 200ms'"]]);
   }, 60_000);
 

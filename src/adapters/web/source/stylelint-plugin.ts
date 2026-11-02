@@ -259,12 +259,11 @@ const noRawPreprocessorVariable = defineRule(
 
 // ---- the motion rules (unslop plan Task 3) ----
 
-// A style attribute in a Vue, Svelte or Astro template (PR #16 round 5, row 16): whether its motion is the element's
-// own depends on the element (a component, a spread attribute, a bound style), which only the template pass sees, so it
-// judges them, in every mode. An HTML file's style attribute is stylelint's.
+// A style attribute in a markup file (PR #16 rounds 5 and 6, rows 16 and 13): whether its motion is the element's own
+// depends on the element (a component, a spread attribute, a bound style, a repeated style attribute), which only the
+// template pass sees, so it judges them, in every mode. stylelint keeps judging their values.
 function templateStyle(decl: Declaration): boolean {
-  const own = decl.root() as Root & { source?: { inline?: boolean; input?: { file?: string } } };
-  return own.source?.inline === true && /\.(?:vue|svelte|astro)$/i.test(own.source.input?.file ?? '');
+  return (decl.root() as Root & { source?: { inline?: boolean } }).source?.inline === true;
 }
 
 // A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
@@ -288,7 +287,14 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       root.walkDecls((decl) => {
         if (!templateStyle(decl)) decls.push(decl);
       });
-      for (const { decl, violation: v } of stylesheetMotion(decls)) {
+      // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the file's other rules
+      let found: ReturnType<typeof stylesheetMotion<Declaration>> = [];
+      try {
+        found = stylesheetMotion(decls);
+      } catch {
+        return;
+      }
+      for (const { decl, violation: v } of found) {
         if (v.rule === motionRule) report({ result, ruleName, message: messages.rejected(v.message), node: decl });
       }
     };

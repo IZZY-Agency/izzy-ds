@@ -1,7 +1,8 @@
-// Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes belong to stylelint.
+// Plain HTML (Plan 4 Task 5): class attributes through htmlparser2. Static style attributes' values belong to stylelint;
+// their motion to this scanner, which sees the element (PR #16 round 6, row 13).
 import { Parser } from 'htmlparser2';
 import { commentAt, type MarkerComment } from '../suppressions.js';
-import { addClassString, inClassGroup, markDynamic, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
+import { addClassString, addStyleDeclarations, inClassGroup, inStyleApplication, markDynamic, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 /**
@@ -10,6 +11,7 @@ import type { StyleBlock, StyleSite } from './index.js';
  */
 export interface ParsedHtml {
   classes: { value: string; start: number; tags: string[]; element: number }[]; // element: which element it is on
+  styleAttributes: { value: string; start: number; tags: string[]; element: number }[]; // each `style` attribute, decoded
   styles: StyleBlock[];
   comments: MarkerComment[]; // HTML comments: tool markers and postcss directives
 }
@@ -25,7 +27,7 @@ function valueStart(text: string, from: number, to: number, quote: string | null
 }
 
 export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
-  const html: ParsedHtml = { classes: [], styles: [], comments: [] };
+  const html: ParsedHtml = { classes: [], styleAttributes: [], styles: [], comments: [] };
   const tags: string[] = [];
   let opening = '';
   let element = 0;
@@ -38,8 +40,9 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
     },
     // every class attribute, quoted or not, even a repeated one (Tailwind reads them all from the source)
     onattribute(name, value, quote) {
-      if (name !== 'class' || quote === undefined) return;
-      html.classes.push({ value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening], element });
+      if ((name !== 'class' && name !== 'style') || quote === undefined) return;
+      const at = { value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening], element };
+      (name === 'class' ? html.classes : html.styleAttributes).push(at);
     },
     onopentag(name, attribs) {
       tags.push(name);
@@ -69,15 +72,32 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
 
 export function htmlSitesOf(file: string, text: string, html: ParsedHtml, sink: ClassSink = {}): StyleSite[] {
   const scan = newScan(file, text, { consts: new Map(), objects: new Map() }, '', undefined, sink);
-  // an HTML element's class attributes are one element's static class list (PR #16 round 4); one written twice leaves
-  // the browser's choice to the rendered stage (PR #16 round 5, row 25)
+  // An HTML element's class attribute is its static class list (PR #16 round 4). The browser keeps only the first of a
+  // repeated attribute (PR #16 round 6, rows 5 and 13): a later one is a group of its own for the value checks, never
+  // the element's, and the element's motion is left to the rendered stage.
   const byElement = new Map<number, ParsedHtml['classes']>();
-  for (const c of html.classes) byElement.set(c.element, [...(byElement.get(c.element) ?? []), c]);
-  for (const list of byElement.values()) {
-    inClassGroup(scan, list[0]!.start, () => {
-      if (list.length > 1) markDynamic(scan);
-      for (const c of list) addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags });
+  for (const c of html.classes) {
+    const list = byElement.get(c.element);
+    if (list === undefined) byElement.set(c.element, [c]);
+    else list.push(c);
+  }
+  for (const [first, ...repeats] of byElement.values()) {
+    inClassGroup(scan, first!.start, () => {
+      if (repeats.length > 0) markDynamic(scan);
+      addClassString(scan, first!.value, first!.start, { ...rootState(), tags: first!.tags });
     }, true);
+    for (const c of repeats) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }));
+  }
+  // each element's style attribute, for the motion rules only (stylelint judges its values): one element's static
+  // inline style, unless it is repeated
+  const styled = new Map<number, ParsedHtml['styleAttributes']>();
+  for (const a of html.styleAttributes) {
+    const list = styled.get(a.element);
+    if (list === undefined) styled.set(a.element, [a]);
+    else list.push(a);
+  }
+  for (const [first, ...repeats] of styled.values()) {
+    inStyleApplication(scan, () => addStyleDeclarations(scan, first!.value, first!.start, { ...rootState(), tags: first!.tags }, { motionOnly: true, static: true }), repeats.length === 0);
   }
   return sitesOf(scan);
 }

@@ -25,7 +25,6 @@ import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
 import { classMotion, NO_UTILITIES, repoUtilities, variantsOf, type RepoUtilities } from './tailwind-motion.js';
-import { DEFAULT_BREAKPOINTS } from './motion-check.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -142,17 +141,6 @@ function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: 
   return ok;
 }
 
-// The breakpoints a class's `md:` may name (PR #16 round 5, row 8): Tailwind's defaults and the theme's own.
-const BREAKPOINTS = new WeakMap<TailwindBuild, ReadonlySet<string>>();
-function breakpointsOf(build: TailwindBuild): ReadonlySet<string> {
-  let names = BREAKPOINTS.get(build);
-  if (names === undefined) {
-    names = new Set([...DEFAULT_BREAKPOINTS, ...[...build.theme.keys()].flatMap((k) => (k.startsWith('--breakpoint-') ? [k.slice('--breakpoint-'.length)] : []))]);
-    BREAKPOINTS.set(build, names);
-  }
-  return names;
-}
-
 /**
  * Judges each class site's compiled declarations: the scope's index and feeds (the run's, merged with the build's) and
  * the file's locals, plus the build's theme definitions and the class's own custom properties. A Tailwind slot
@@ -166,12 +154,19 @@ export function judgeClasses(
   locals: ValueScope['locals'] = new Map(),
   reported: readonly Finding[] = [],
   utilities: RepoUtilities = NO_UTILITIES,
+  onMotionError: (message: string) => void = () => {},
 ): Finding[] {
   const declsOf = (site: ClassSite): readonly CompiledDecl[] =>
     build.byClass.get(site.token) ?? build.inline.find((i) => i.site.group === site.group && i.site.token === site.token)?.decls ?? [];
   let ranks: Map<string, number> | undefined; // made once a list needs it
   const rank = (token: string) => (ranks ??= new Map([...build.byClass.keys()].map((t, i) => [t, i]))).get(token) ?? -1;
-  const motion = classMotion(sites, declsOf, rank, utilities, breakpointsOf(build));
+  // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the run or the value rules
+  let motion = new Map<ClassSite, Finding[]>();
+  try {
+    motion = classMotion(sites, declsOf, rank, utilities);
+  } catch (err) {
+    onMotionError(errorText(err));
+  }
   // PR #14 row 6: a slot a sibling fills makes a fallback dead only when both always apply together: the same group,
   // the same variant stack, and neither under a condition (`on && 'x'`, an object key, a cva/tv variant)
   const conditionsOf = (site: ClassSite) => `${site.group}\u0000${variantsOf(site.token)}`;
@@ -466,20 +461,22 @@ export async function tailwindUnitsOf(
       continue;
     }
     let locals = new Map<string, string[]>();
+    let motionError: string | undefined;
     try {
       if (MARKUP_EXT.has(extOf(file))) locals = await markupLocals((await summaryOf(parses, file, texts.get(file) ?? (await readTextSafe(ctx.root, file)), project)).styleBlocks, project);
     } catch {
       // as the template unit: no locals
     }
     const findings = [
-      ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported, prepared.utilities),
+      ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported, prepared.utilities, (message) => (motionError = message)),
       ...list.flatMap((site) => {
         const off = build.offScale.get(site.token);
         return off === undefined ? [] : [offScaleFinding(site, off, prepared.kit ?? { value: () => undefined, name: () => undefined })];
       }),
     ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
-    units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
+    const done = unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated);
+    units.push(motionError === undefined ? done : { ...done, detail: `the motion rules couldn't judge this file's classes: ${motionError}` });
   }
   // round 3 row 3: a loaded repo stylesheet the run doesn't scan (not CSS by name, a generated glob the kit didn't
   // write) is judged here, at its own lines

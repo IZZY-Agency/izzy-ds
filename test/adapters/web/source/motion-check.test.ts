@@ -1,6 +1,6 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
-import { applyMixed, checkMotion, checkMotionBlock, hoverContext, LAYOUT_PROPERTIES, preprocessorMixed, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, hoverContext, LAYOUT_PROPERTIES, preprocessorMixed, splitImportant, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
 // a declaration block, for checkMotionBlock: [property, value, important?]
@@ -409,11 +409,15 @@ describe('round 5, row 8: a hover context needs a hover entry, and nothing that 
   });
 
   it('sorts variants: hover, a built-in condition, or anything else; an arbitrary variant read literally', () => {
-    for (const v of ['hover', 'group-hover', 'peer-hover/menu', '[&:hover]', '[&_.x:hover]']) expect(variantKind(v), v).toBe('hover');
+    for (const v of ['hover', 'group-hover', 'peer-hover/menu', '[&:hover]', '[&.x:hover]']) expect(variantKind(v), v).toBe('hover');
+    // PR #16 round 6, row 12: an arbitrary selector with a combinator styles another box
+    expect(variantKind('[&_.x:hover]')).toBe('other');
     for (const v of ['md', 'max-md', 'min-lg', 'min-[40rem]', 'max-[40rem]', '@sm', '@max-sm', '@min-[20rem]', 'dark', 'motion-safe', 'motion-reduce', 'ltr', 'rtl', 'print', 'portrait', 'landscape', 'contrast-more', 'contrast-less', 'forced-colors', '[&.active]', '[@supports(display:grid)]']) {
       expect(variantKind(v), v).toBe('condition');
     }
-    for (const v of ['not-hover', 'group-not-hover', 'focus', 'has-hover', 'pointer', 'hocus', 'group-pointer', 'tablet', '[&:not(:hover)]']) expect(variantKind(v), v).toBe('other');
+    for (const v of ['not-hover', 'group-not-hover', 'focus', 'has-hover', 'pointer', 'hocus', 'group-pointer', 'tablet']) expect(variantKind(v), v).toBe('other');
+    // PR #16 round 6, row 12: a compound on `&` with :hover inside :not() is a reachable state that negates hover
+    expect(variantKind('[&:not(:hover)]')).toBe('negated');
     expect(variantKind('tablet', new Set(['tablet']))).toBe('condition'); // a theme's own breakpoint
   });
 });
@@ -432,5 +436,80 @@ describe("round 5: preprocessorMixed (the confirm's 1 and 11)", () => {
     expect(preprocessorMixed(node({ type: 'atrule', name: 'media', params: '(width >= 1px)', nodes: [] }))).toBe(false);
     expect(preprocessorMixed(node({ type: 'atrule', name: 'r', params: '', variable: true, nodes: [{}] }))).toBe(false);
     expect(preprocessorMixed(node({ type: 'rule', selector: '&:hover' }))).toBe(false);
+  });
+});
+
+// PR #16 round 6 (Codex rows 3 and 4; the confirm's 11, 12, 14, 15, 17, 18 and 19). Test inputs throughout.
+describe('round 6: one block, as written', () => {
+  const rules = (...decls: [string, string, boolean?][]) => checkMotionBlock(block(...decls), PLAIN).map((v) => [v.rule, v.at]);
+
+  it('row 4: a later shorthand is an occurrence of each longhand; a logical or physical counterpart skips', () => {
+    expect(rules(['transition', 'margin-left 1s, margin 0s'])).toEqual([]);
+    expect(rules(['transition', 'margin 1s, margin-left 0s'])).toEqual([['web/animated-layout-property', 0]]);
+    expect(rules(['transition', 'margin-left 1s, margin-inline-start 0s'])).toEqual([]);
+    expect(rules(['transition', 'margin-left 1s, margin-inline 0s'])).toEqual([]);
+    expect(rules(['transition', 'margin-left 1s, padding 0s'])).toEqual([['web/animated-layout-property', 0]]);
+    expect(rules(['transition', 'width 1s, inline-size 0s'])).toEqual([]);
+    expect(rules(['transition', 'top 1s, inset 0s'])).toEqual([]);
+  });
+
+  it('row 3: an all reset is a motion declaration beside an @apply', () => {
+    expect(applyMixed({ nodes: [{ type: 'atrule', name: 'apply' }, { type: 'decl', prop: 'all' }] })).toBe(true);
+  });
+
+  it('row 19: Tailwind\'s calc(<n>% * -1) is a mirrored factor: a scale-up above 1, else none', () => {
+    expect(checkMotion('--tw-scale-x', 'calc(105% * -1)', HOVER).map((v) => v.rule)).toEqual(['web/hover-scale']);
+    expect(checkMotion('--tw-scale-x', 'calc(95% * -1)', HOVER)).toEqual([]);
+    expect(checkMotion('--tw-scale-x', 'calc(105% * -2)', HOVER)).toEqual([]); // any other math stays unknown
+  });
+
+  it('row 15: a trailing !important is read by one scan, however long the value', () => {
+    expect(splitImportant('width 1s ! IMPORTANT ')).toEqual({ value: 'width 1s', important: true });
+    expect(splitImportant('width 1s !impor')).toEqual({ value: 'width 1s !impor', important: false });
+    const long = `red${' '.repeat(160_000)}!${' '.repeat(160_000)}x`;
+    const start = performance.now();
+    expect(splitImportant(long).important).toBe(false);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+});
+
+describe('round 6: the guard', () => {
+  it("row 17: `&` inside :not() negates the parent's hover; @at-root replaces the selectors, keeping the at-rules", () => {
+    expect(hoverContext(['.btn:hover', ':not(&)'])).toBe(false);
+    expect(hoverContext(['.btn:hover', '&:not(&)'])).toBe(false);
+    expect(hoverContext(['.a', '@at-root .b:hover'])).toBe(true);
+    expect(hoverContext(['.a:hover', '@at-root .b'])).toBe(false);
+    expect(hoverContext(['@media (width > 1px)', '.a:not(:hover)', '@at-root .b:hover'])).toBe(true);
+    expect(guardOfChain(['.a:hover', '@at-root (without: media)']).judged).toBe(false);
+  });
+
+  it('row 18: declarations inside @starting-style are never judged', () => {
+    expect(guardOfChain(['.a:hover', '@starting-style']).judged).toBe(false);
+  });
+
+  it("row 14: pure media variants, supports-* and not-<condition> are conditions; not-hover isn't", () => {
+    for (const v of ['pointer-fine', 'pointer-coarse', 'pointer-none', 'any-pointer-fine', 'any-pointer-coarse', 'any-pointer-none', 'noscript', 'inverted-colors', 'supports-grid', 'supports-[display:grid]', 'not-md', 'not-dark', 'not-pointer-fine']) {
+      expect(variantKind(v), v).toBe('condition');
+    }
+    for (const v of ['not-hover', 'not-group-hover', 'not-focus', 'not-[&:hover]', 'wide']) expect(variantKind(v), v).toBe('other');
+  });
+
+  it('row 12: an arbitrary variant is a condition only as an at-rule or a compound on `&`; child and pseudo-element variants are other', () => {
+    for (const v of ['[@media(hover:hover)]', '[@supports(display:grid)]', '[@container_(width>1px)]', '[&.active]', '[&[data-x]]']) expect(variantKind(v), v).toBe('condition');
+    for (const v of ['[&>li]', '[&_*]', '[.dark_&]', '[&::before]', '[&+&]', '*', '**', 'before', 'after', 'placeholder', 'file', 'marker', 'selection', 'first-letter', 'first-line', 'backdrop']) {
+      expect(variantKind(v), v).toBe('other');
+    }
+  });
+
+  it("row 11: a block's children must each be one that can't add to it", () => {
+    const node = (...nodes: { type: string; name?: string; prop?: string; selector?: string; isNested?: boolean; variable?: boolean }[]) => ({ nodes });
+    for (const name of ['media', 'supports', 'container', 'layer', 'scope', 'starting-style', 'variant', 'extend', 'at-root', 'debug', 'warn', 'error']) {
+      expect(preprocessorMixed(node({ type: 'atrule', name })), name).toBe(false);
+    }
+    for (const name of ['import', 'include', 'custom', 'font-face']) expect(preprocessorMixed(node({ type: 'atrule', name })), name).toBe(true);
+    expect(preprocessorMixed(node({ type: 'decl', prop: 'transition', isNested: true }))).toBe(true);
+    expect(preprocessorMixed(node({ type: 'decl', prop: 'transition-#{$k}' }))).toBe(true);
+    expect(preprocessorMixed(node({ type: 'decl', prop: 'transition-@{k}' }))).toBe(true);
+    expect(preprocessorMixed(node({ type: 'decl', prop: '$speed' }), )).toBe(false);
   });
 });

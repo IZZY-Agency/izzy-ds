@@ -6,7 +6,7 @@
 // rendered stage measures it.
 import valueParser from 'postcss-value-parser';
 import type { Finding } from '../../../core/types.js';
-import { checkMotion, checkTransitions, DEFAULT_BREAKPOINTS, variantKind, type MotionDecl, type MotionRule } from './motion-check.js';
+import { checkMotion, checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
 import type { CompiledDecl } from './tailwind-compile.js';
 import type { ClassSite } from './templates/index.js';
 
@@ -67,68 +67,90 @@ interface Read {
   decls: readonly CompiledDecl[];
   variants: string[]; // its variants, one entry each (`md`, `hover`), sorted: the conditions it applies under
   utility: string; // without its variants and `!`
+  guard: MotionGuard; // its variants on where its list stands (guardOfVariants)
 }
 
 const plain = (property: string) => property.replace(/^-(webkit|moz|ms|o)-/, '');
-const isTransition = (property: string) => plain(property).startsWith('transition');
-const touchesScale = (property: string) => property === 'scale' || property.startsWith('--tw-scale-') || plain(property) === 'transform';
-const sameVariants = (a: Read, b: Read) => a.variants.join(':') === b.variants.join(':');
+// `all` resets every transition longhand, `scale` and `transform` at its place (PR #16 round 6, row 3)
+const isTransition = (property: string) => plain(property).startsWith('transition') || property === 'all';
+const touchesScale = (property: string) => property === 'scale' || property.startsWith('--tw-scale-') || plain(property) === 'transform' || property === 'all';
 const within = (inner: readonly string[], outer: readonly string[]) => inner.every((v) => outer.includes(v));
-// The class group tailwind-merge (3.5.0's default config) keeps one of, so a merging `cn` decides between two in one
-// list (PR #16 round 5, row 19): `transition`, `transition-all` … `transition-none` and `transition-[…]` are one,
-// `transition-normal` and `transition-discrete` another; `duration-*`, `delay-*` and `ease-*` one each.
+// The class group tailwind-merge keeps one of, so a merging `cn` decides between two in one list (PR #16 round 5, row
+// 19; its default config read at 3.5.0, from an install outside this repo: tailwind-merge isn't a dependency of
+// izzy-ds): `transition`, `transition-all` … `transition-none` and `transition-[…]` are one, `transition-normal` and
+// `transition-discrete` another; `duration-*`, `delay-*` and `ease-*` one each.
 function familyOf(utility: string): string {
   const m = /^-?(transition|duration|delay|ease)(?:-(.*))?$/.exec(utility);
   if (m !== null) return m[1] === 'transition' && (m[2] === 'normal' || m[2] === 'discrete') ? 'transition-behavior' : m[1]!;
   return /^\[([\w-]+):/.exec(utility)?.[1] ?? utility;
 }
 
-// Above this length a value with the list's slots filled in is skipped (PR #16 round 5, row 1): slots that refer to
-// slots can multiply a value at each step, and a list is repo content.
+// The slot substitutions one value may take, and the longest a filled value may grow (PR #16 rounds 5 and 6, rows 1
+// and 2): slots that refer to slots, a cycle included, can multiply a value at each step, and a list is repo content.
+// Above either, the bucket is skipped: the rendered stage reads the computed duration.
+const MAX_HOPS = 32;
 const MAX_FILLED = 4096;
+// The extent of each `var(` call at its place in a value, by bracket counting (no recursion): [start, end).
+function varCalls(value: string): { start: number; end: number; name: string }[] {
+  const out: { start: number; end: number; name: string }[] = [];
+  const re = /var\(\s*(--[\w-]+)/gi;
+  for (let m = re.exec(value); m !== null; m = re.exec(value)) {
+    let depth = 0;
+    let end = -1;
+    for (let i = m.index + 3; i < value.length; i++) {
+      if (value[i] === '(') depth++;
+      else if (value[i] === ')' && --depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+    if (end === -1) break;
+    out.push({ start: m.index, end, name: m[1]! });
+    re.lastIndex = end;
+  }
+  return out;
+}
 /**
  * A transition value with the Tailwind slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is
- * the `--tw-duration` its `duration-0` sets), each slot expanded once. A slot the list doesn't set, as any other var(),
- * stays: in the duration slot it counts as non-zero, the one convention of the motion rules (PR #16 round 4). null when
- * the source can't prove the value (PR #16 round 5, row 1): a slot that refers to itself, directly or through other
- * slots, is invalid at computed-value time; and a value above MAX_FILLED is skipped.
+ * the `--tw-duration` its `duration-0` sets), iteratively, at most MAX_HOPS substitutions in all, never longer than
+ * MAX_FILLED. A slot the list doesn't set, as any other var(), stays: in the duration slot it counts as non-zero, the one
+ * convention of the motion rules. `read` collects every slot the value reaches. null when the source can't prove the
+ * value: a cycle, or a chain past either bound.
  */
-function withSlots(value: string, slots: ReadonlyMap<string, string>, filled = new Map<string, string | null>(), seen: ReadonlySet<string> = new Set()): string | null {
-  if (!value.includes('--tw-')) return value;
-  const parsed = valueParser(value);
-  let failed = false;
-  parsed.walk((n) => {
-    if (failed || n.type !== 'function' || n.value.toLowerCase() !== 'var') return;
-    const name = n.nodes[0]?.type === 'word' ? n.nodes[0].value : '';
-    const own = slots.get(name);
-    if (own === undefined) return false;
-    if (seen.has(name)) {
-      failed = true;
-      return false;
+function withSlots(value: string, slots: ReadonlyMap<string, string>, read: Set<string>): string | null {
+  let out = value;
+  let hops = 0;
+  for (;;) {
+    const calls = varCalls(out).filter((c) => slots.has(c.name));
+    if (calls.length === 0) return out;
+    hops += calls.length;
+    if (hops > MAX_HOPS) return null;
+    let next = '';
+    let from = 0;
+    for (const c of calls) {
+      read.add(c.name);
+      next += out.slice(from, c.start) + slots.get(c.name)!;
+      from = c.end;
     }
-    if (!filled.has(name)) filled.set(name, withSlots(own, slots, filled, new Set([...seen, name])));
-    const sub = filled.get(name);
-    if (sub === null || sub === undefined) failed = true;
-    else Object.assign(n, { type: 'word', value: sub });
-    return false;
-  });
-  if (failed) return null;
-  const out = parsed.toString();
-  return out.length > MAX_FILLED ? null : out;
+    out = next + out.slice(from);
+    if (out.length > MAX_FILLED) return null;
+  }
 }
 
 /**
  * The motion findings of one file's class sites, by site, at most one per site and rule. Each list (a site's `motion`)
- * is judged on its own:
- * - transitions: its classes that set a transition, merged in Tailwind's order (an `@apply` block's rules in source
- *   order first), once for each set of variants they use, with the classes whose variants are part of it and the slots
- *   every such class sets. Skipped when a part of the list can't be read, one of them is conditional or a repo utility,
- *   two share a family or set one slot, a slot can't be filled in, or they span an `@apply` block's rules with a
- *   variant among them. A violation sits on the class that names the property.
- * - hover scale: a class that scales up under a hover variant (or in an `@apply` block on hover), with every other
- *   variant a condition (variantKind), when no other class of the list touches scale or transform under the same
- *   variants or with `!important` (unless it is important too), it is unconditional and no repo utility, and every part
- *   of the list can be read.
+ * is judged on its own, each class under one guard (guardOfVariants): its variants on top of where its list stands (an
+ * `@apply` block's guard). A class whose guard isn't judged (a custom, `focus` or child variant) gives nothing.
+ * - transitions: its classes that set a transition or `all`, merged in Tailwind's order (an `@apply` block's rules in
+ *   source order first), once for each judged set of variants they use, with the classes whose variants are part of it
+ *   and the slots those set. Skipped when a part of the list can't be read, one of them is conditional or a repo
+ *   utility, two share a family, a slot the values read is set by two classes or by a conditional one, a slot can't be
+ *   filled in, or they span an `@apply` block's rules with a variant among them. A violation sits on the class that
+ *   names the property.
+ * - hover scale: a class whose guard gives hover, merged with every class of its bucket in Tailwind's order, as a
+ *   block's scale is (row 13): no other class touching scale, transform or `all` may be in a hover context itself, or be
+ *   important where the class isn't (PR #16 round 6, row 12); it is unconditional and no repo utility, and every part of
+ *   the list can be read.
  * - an `@apply` block in `@keyframes`: a class that sets a layout property.
  */
 export function classMotion(
@@ -136,14 +158,14 @@ export function classMotion(
   declsOf: (site: ClassSite) => readonly CompiledDecl[],
   rank: (token: string) => number, // where Tailwind emits a candidate: the build's order
   utilities: RepoUtilities,
-  breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS,
 ): Map<ClassSite, Finding[]> {
   const lists = new Map<string, Read[]>();
   for (const site of sites) {
     if (site.motion === undefined) continue;
     const decls = declsOf(site);
     if (decls.length === 0) continue; // an off-scale class builds nothing here
-    const read: Read = { site, decls, variants: variantList(site.token).sort(), utility: site.token.slice(variantsOf(site.token).length).replace(/^!|!$/g, '') };
+    const variants = variantList(site.token);
+    const read: Read = { site, decls, variants: [...variants].sort(), utility: site.token.slice(variantsOf(site.token).length).replace(/^!|!$/g, ''), guard: guardOfVariants(site.motion.guard ?? OPEN_GUARD, variants) };
     const list = lists.get(site.motion.list);
     if (list === undefined) lists.set(site.motion.list, [read]);
     else list.push(read);
@@ -169,21 +191,18 @@ export function classMotion(
     const dynamic = list.some((r) => r.site.motion!.dynamic === true);
     transitions(list, dynamic, rank, utilities, add);
     for (const r of list) {
-      const { hover: applyHover, keyframes } = r.site.motion!;
-      const kinds = r.variants.map((v) => variantKind(v, breakpoints));
-      const hover = (applyHover === true || kinds.includes('hover')) && !kinds.includes('other');
-      if ((!hover && keyframes !== true) || isRepoUtility(utilities, r.utility)) continue;
+      if (!r.guard.judged || isRepoUtility(utilities, r.utility)) continue;
+      const hover = isHovered(r.guard);
+      if (!hover && !r.guard.keyframes) continue;
       const important = r.decls.some((d) => touchesScale(d.property) && d.important);
       const scaleSure =
         !dynamic &&
         r.site.conditional !== true &&
-        !list.some((o) => o !== r && o.decls.some((d) => touchesScale(d.property) && (sameVariants(o, r) || (d.important && !important))));
-      for (const decl of r.decls) {
-        if (isTransition(decl.property)) continue; // judged with the list's other transitions
-        for (const v of checkMotion(decl.property, decl.value, { hover, keyframes: keyframes === true })) {
-          if (v.rule !== 'web/hover-scale' || scaleSure) add(r, v.rule, decl, v.message);
-        }
-      }
+        !list.some((o) => o !== r && o.decls.some((d) => touchesScale(d.property)) && (isHovered(o.guard) || (o.decls.some((d) => touchesScale(d.property) && d.important) && !important)));
+      // the class's own declarations as one block, scale and transform merged, `all` included (PR #16 round 6, row 3)
+      const own = r.decls.filter((d) => !isTransition(d.property) || d.property === 'all');
+      const block = checkMotionBlock(own.map((d) => ({ property: d.property, value: d.value, ...(d.important ? { important: true } : {}) })), { hover, keyframes: r.guard.keyframes });
+      for (const v of block) if (v.rule !== 'web/hover-scale' || scaleSure) add(r, v.rule, own[v.at]!, v.message);
     }
   }
   return out;
@@ -196,7 +215,9 @@ function transitions(
   utilities: RepoUtilities,
   add: (r: Read, rule: MotionRule, decl: CompiledDecl, message: string) => void,
 ): void {
-  const moving = list.filter((r) => r.decls.some((d) => isTransition(d.property)));
+  // a class no guard judges takes no part (PR #16 round 6, row 7): the unconditional bucket still does
+  const judged = list.filter((r) => r.guard.judged);
+  const moving = judged.filter((r) => r.decls.some((d) => isTransition(d.property)));
   if (moving.length === 0 || dynamic) return;
   if (moving.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility))) return;
   const families = moving.map((r) => `${r.variants.join(':')}\u0000${familyOf(r.utility)}`);
@@ -204,27 +225,29 @@ function transitions(
   if (new Set(moving.map((r) => r.site.motion!.part)).size > 1 && moving.some((r) => r.variants.length > 0)) return;
   const buckets = new Map(moving.map((r) => [r.variants.join(':'), r.variants]));
   for (const variants of buckets.values()) {
-    const applies = list.filter((r) => within(r.variants, variants));
-    // the slots of every class that applies here (PR #16 round 5, row 7): one set by two is theirs to decide
+    const applies = judged.filter((r) => within(r.variants, variants));
+    // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value
     const setters = new Map<string, Read[]>();
-    for (const r of applies) {
+    const slots = new Map<string, string>();
+    for (const r of [...applies].sort((a, b) => a.site.motion!.part - b.site.motion!.part || rank(a.site.token) - rank(b.site.token))) {
       for (const d of r.decls) {
         if (!d.property.startsWith('--tw-')) continue;
+        slots.set(d.property, d.value);
         const by = setters.get(d.property);
         if (by === undefined) setters.set(d.property, [r]);
         else if (!by.includes(r)) by.push(r);
       }
     }
-    if ([...setters.values()].some((by) => by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)))) continue;
-    const slots = new Map<string, string>();
-    for (const r of applies) for (const d of r.decls) if (d.property.startsWith('--tw-')) slots.set(d.property, d.value);
     const block = moving
       .filter((r) => within(r.variants, variants))
       .flatMap((r) => r.decls.map((d, at) => ({ r, d, at })))
       .sort((a, b) => a.r.site.motion!.part - b.r.site.motion!.part || rank(a.r.site.token) - rank(b.r.site.token) || a.at - b.at);
     const read = block.filter(({ d }) => isTransition(d.property));
-    const values = read.map(({ d }) => withSlots(d.value, slots));
+    const reached = new Set<string>();
+    const values = read.map(({ d }) => withSlots(d.value, slots, reached));
     if (values.some((v) => v === null)) continue;
+    // only the slots the transition reads decide it (PR #16 round 6, row 9): one set by two classes is theirs to decide
+    if ([...reached].some((slot) => { const by = setters.get(slot) ?? []; return by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)); })) continue;
     const decls: MotionDecl[] = read.map(({ d }, i) => ({ property: d.property, value: values[i]!, ...(d.important ? { important: true } : {}) }));
     for (const v of checkTransitions(decls)) {
       const { r, d } = read[v.quoted]!;

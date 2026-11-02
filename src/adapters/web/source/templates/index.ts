@@ -1,7 +1,7 @@
 // Template and JSX scanner (Plan 4 Task 5): inline style values and Tailwind arbitrary values in markup and scripts.
 import type { Finding } from '../../../../core/types.js';
 import type { WebProject } from '../../project.js';
-import { checkTransitions, type MotionDecl } from '../motion-check.js';
+import { checkTransitions, type MotionDecl, type MotionGuard } from '../motion-check.js';
 import { classLabel } from '../stylelint-rules.js';
 import { checkDeclaration, type ValueScope, type Violation } from '../value-check.js';
 import { astroScriptsOf, astroSitesOf, astroStyleBlocksOf } from './astro.js';
@@ -59,8 +59,7 @@ export interface MotionList {
   list: string;
   part: number;
   dynamic?: true; // the list has a part the scan can't read (a name, a call, a template hole): it may hold any class
-  hover?: true; // an @apply block's own hover context (hoverContext of its enclosing rules)
-  keyframes?: true; // an @apply block inside @keyframes
+  guard?: MotionGuard; // an @apply block's guard (guardOfNode): its classes' variants join it (PR #16 round 6, row 10)
 }
 export interface ScriptBlock {
   code: string;
@@ -216,7 +215,13 @@ export function checkSites(
     own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
   }
   const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
-  const motion = motionFindings(sites);
+  // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the file's value checks
+  let motion = new Map<StyleSite, Finding[]>();
+  try {
+    motion = motionFindings(sites);
+  } catch {
+    // no motion findings for this file
+  }
   const findings: Finding[] = [];
   for (const site of sites) {
     if (site.motionOnly === true) {

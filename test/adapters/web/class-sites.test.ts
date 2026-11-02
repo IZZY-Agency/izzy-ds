@@ -125,11 +125,20 @@ describe('class sites', () => {
     const jsx = await listsOf('src/A.tsx', 'export const A = (p) => (\n  <div>\n    <i class="a" className="b" classList={{ c: p.c }} />\n    <i className={"d " + "e"} />\n  </div>\n);\n');
     expect(new Set(jsx.slice(0, 3).map((s) => s[1])).size).toBe(1);
     expect(jsx.slice(0, 3).map((s) => s[2])).toEqual([false, false, false]);
-    expect(jsx.slice(3).map((s) => s[2])).toEqual([true, true]);
+    // PR #16 round 6, row 6: `e`, at the join, is no class site
+    expect(jsx.slice(3).map((s) => [s[0], s[2]])).toEqual([['d', true]]);
     const vue = await listsOf('src/A.vue', '<template>\n  <div>\n    <i class="a" :class />\n  </div>\n</template>\n');
     expect(vue).toEqual([['a', expect.any(String), true]]);
+    // PR #16 round 6, row 5: the browser keeps the first; a repeat is a group of its own, never the element's list
     const html = await listsOf('src/a.html', '<p class="a" class="b">x</p>\n');
-    expect(new Set(html.map((s) => s[1])).size).toBe(1);
-    expect(html.map((s) => s[2])).toEqual([true, true]);
+    expect(html).toEqual([['a', expect.any(String), true], ['b', null, false]]);
+  });
+
+  // PR #16 round 6, row 6: a token that touches a run-time part is no class
+  it('records no class site for a token that touches an expression, and marks the list dynamic', async () => {
+    const svelte = await sitesOf('src/A.svelte', '<i class="transition-all duration-{0}"></i>\n<i class="transition-all {x}"></i>\n');
+    expect(svelte.map((s) => [s.token, s.motion?.dynamic === true])).toEqual([['transition-all', true], ['transition-all', true]]);
+    const tsx = await sitesOf('src/A.tsx', 'export const A = ({ x }) => <i className={`transition-all duration-${x}`} />;\n');
+    expect(tsx.map((s) => [s.token, s.motion?.dynamic === true])).toEqual([['transition-all', true]]);
   });
 });
