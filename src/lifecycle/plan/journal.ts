@@ -117,7 +117,10 @@ export async function loadJournal(root: string): Promise<Journal> {
   return validate(json);
 }
 
-/** Writes the journal as prettyJson, after the same validation loadJournal applies. */
-export async function saveJournal(root: string, j: Journal): Promise<void> {
-  await writeFileSafe(root, JOURNAL_PATH, prettyJson(validate(j)));
+/**
+ * Writes the journal as prettyJson, after the same validation loadJournal applies; `temp` is the temp name the apply
+ * derives for it (round 8, row 6: swept by that name, never a pattern).
+ */
+export async function saveJournal(root: string, j: Journal, temp?: string): Promise<void> {
+  await writeFileSafe(root, JOURNAL_PATH, prettyJson(validate(j)), temp === undefined ? {} : { temp });
 }

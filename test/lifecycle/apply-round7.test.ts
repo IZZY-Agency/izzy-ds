@@ -61,14 +61,19 @@ describe.skipIf(process.platform === 'win32')("row 1: a team folder made where t
   it("H3: killed after newdir is placed, before a.md is written; the team remakes newdir with its own a.md; --rollback keeps it", async () => {
     const plan = await planned(f, draft('init', [create('newdir/a.md', 'a\n')]));
     await killedAt(plan, openInNewdir);
+    const placed = fs.lstatSync(at('newdir')).ino;
     fs.rmdirSync(at('newdir'));
     mkdirSync(at('newdir'));
     writeFileSync(at('newdir/a.md'), TEAM);
     const err = await finished();
     expect(err).toBeInstanceOf(ApplyError);
+    // Linux gives the team's folder the placed one's inode, and a placed folder is known by dev and ino alone (round 8,
+    // row 1): there the content guard keeps the team's file. Where the inode differs (APFS), the folder itself is refused.
     expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: its folder newdir isn't the one the apply created; " +
-        "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback",
+      fs.lstatSync(at('newdir')).ino === placed
+        ? "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: it isn't the file the apply wrote; fix that, then run izzy-ds apply --rollback"
+        : "the rollback is not finished: it restored nothing but couldn't restore newdir/a.md: its folder newdir isn't the one the apply created; " +
+            "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; fix that, then run izzy-ds apply --rollback",
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
     await rename(at('newdir'), at('teamdir'));

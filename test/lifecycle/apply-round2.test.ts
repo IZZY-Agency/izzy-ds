@@ -4,8 +4,9 @@ import { mkdir, rename, rm, symlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ApplyError, applyPlan, rollbackPending } from '../../src/lifecycle/plan/apply.js';
-import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { ApplyError, applyPlan, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { MANIFEST_PATH } from '../../src/lifecycle/plan/manifest.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep } from '../../src/lifecycle/plan/types.js';
@@ -125,15 +126,18 @@ describe('M-1: no debris after a rollback, a resume or an apply already done', (
   });
 
   it('a rollback with nothing pending, and a new transaction, sweep temp files and staging no journal references', async () => {
-    const other = stagingDir('sha256:' + 'f'.repeat(64)); // test input: a copy of a transaction long gone
+    const gone = 'sha256:' + 'f'.repeat(64); // test input: a transaction long gone
+    const other = stagingDir(gone);
+    // its temp files, by the exact names the apply derives (round 8, row 6: never a pattern)
+    const temps = [JOURNAL_PATH, MANIFEST_PATH].map((p) => `.izzy-ds/${tempNameFor(gone, 'file', p)}`);
     const plantDebris = async () => {
       await writeRepoFile(f.root, `${other}/docs/a.md`, 'old copy\n');
-      await writeRepoFile(f.root, '.izzy-ds/.izzy-tmp-0123456789abcdef', '{}\n');
+      for (const t of temps) await writeRepoFile(f.root, t, '{}\n');
     };
     await plantDebris();
     expect(await rollbackPending(f.root, f.env)).toEqual([]);
     expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
-    expect(existsSync(path.join(f.root, '.izzy-ds/.izzy-tmp-0123456789abcdef'))).toBe(false);
+    for (const t of temps) expect(existsSync(path.join(f.root, t))).toBe(false);
     await plantDebris();
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/b.md', contents: 'b\n', owner: 'project' }]));
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');

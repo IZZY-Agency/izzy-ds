@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
-import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
@@ -126,9 +126,6 @@ describe('M-1: the manifest is staged with the files and restored by a rollback'
 });
 
 describe('M-2: no debris after a rollback or a resume', () => {
-  // what writeFileSafe leaves when a run is killed between its temp file and the rename
-  const TMP = '.izzy-tmp-0123456789abcdef';
-
   it("a rollback removes temp files and the empty folders the plan created", async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(
@@ -143,12 +140,14 @@ describe('M-2: no debris after a rollback or a resume', () => {
     // a killed run's temp files: the apply's own, by the names it derives (round 7, row 4), and one in izzy-ds's own folder
     await writeRepoFile(f.root, `docs/${tempNameFor(plan.digest, 'file', 'docs/x.md')}`, 'x2\n');
     await writeRepoFile(f.root, `deep/a/b/${tempNameFor(plan.digest, 'file', 'deep/a/b/new.md')}`, 'half\n');
-    await writeRepoFile(f.root, `.izzy-ds/${TMP}`, '{}\n');
+    // izzy-ds's own: the journal's and the manifest's, by the names the apply derives too (round 8, row 6)
+    const own = [JOURNAL_PATH, MANIFEST_PATH].map((p) => tempNameFor(plan.digest, 'file', p));
+    for (const t of own) await writeRepoFile(f.root, `.izzy-ds/${t}`, '{}\n');
     await rollbackPending(f.root, f.env);
     expect(existsSync(path.join(f.root, 'deep'))).toBe(false);
     expect(readdirSync(path.join(f.root, 'docs'))).toEqual(['x.md']);
     expect(read('docs/x.md')).toBe('x\n');
-    expect(existsSync(path.join(f.root, '.izzy-ds', TMP))).toBe(false);
+    for (const t of own) expect(existsSync(path.join(f.root, '.izzy-ds', t))).toBe(false);
   });
 
   it('keeps a folder the plan created once something else is in it', async () => {

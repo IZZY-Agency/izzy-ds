@@ -3,7 +3,7 @@ import { isRepoPath, readTextSafe, sha256, writeFileSafe } from '../../core/safe
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { renderPlanDiff } from './diff.js';
-import { isKitAuthoredPath, isProjectEditPath } from './paths.js';
+import { isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
@@ -115,9 +115,11 @@ export function planShapeProblem(json: unknown, shape: typeof planSchema | typeo
   return `${issue.path.join('.') || '(root)'}: ${issue.message}`;
 }
 
+// Each under the temp name derived from the plan (round 8, row 6): a run stopped part way leaves one the next writePlan
+// of that plan replaces, and an apply of it sweeps by that name.
 export async function writePlan(root: string, plan: Plan): Promise<void> {
-  await writeFileSafe(root, PLAN_PATH, prettyJson(plan));
-  await writeFileSafe(root, PLAN_DIFF_PATH, await renderPlanDiff(root, plan));
+  await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
+  await writeFileSafe(root, PLAN_DIFF_PATH, await renderPlanDiff(root, plan), { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
 }
 
 export async function readPlan(root: string): Promise<Plan> {

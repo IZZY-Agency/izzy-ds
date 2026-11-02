@@ -1,13 +1,23 @@
 // izzy-ds's own fixed paths, the state class and staging paths. A leaf module: the journal and manifest loaders refuse
 // state paths with it, and ownership.ts (which imports both loaders) classifies with it.
 import path from 'node:path';
-import { UnsafePathError, isRepoPath } from '../../core/safe-fs.js';
+import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
 export const STAGING_ROOT = '.izzy-ds/staging';
 export const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * The temp name izzy-ds gives what it writes or makes for transaction (plan digest) `id` at `rel` (Task 3, rounds 7 and
+ * 8): `.izzy-tmp-` and 16 hex of sha256(<id> NUL <kind> NUL <rel>), the same in every run, so a sweep removes exactly
+ * these names, recomputed, never a pattern (a team's `.izzy-tmp-*` entry stays). The apply's files and folders in the
+ * plan's folders, and the journal, the manifest, plan.json and plan.diff in `.izzy-ds`, are written under it.
+ */
+export function tempNameFor(id: string, kind: 'file' | 'dir', rel: string): string {
+  return `.izzy-tmp-${sha256(`${id}\0${kind}\0${rel}`).slice('sha256:'.length, 'sha256:'.length + 16)}`;
+}
 
 /**
  * `.izzy-ds/staging/<hex>`: an apply's backup directory for the plan digest `planId` (`sha256:<hex>`). Only the hex

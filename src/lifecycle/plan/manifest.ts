@@ -65,6 +65,12 @@ export async function loadManifest(root: string): Promise<KitManifest> {
     if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
     throw e;
   }
+  return parseManifest(text);
+}
+
+/** The manifest `text` holds, as loadManifest reads it (null: none); anything malformed is PlanError('invalid'). */
+export function parseManifest(text: string | null): KitManifest {
+  if (text === null) return { version: 1, kit: '', files: {}, blocks: {} };
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -74,7 +80,12 @@ export async function loadManifest(root: string): Promise<KitManifest> {
   return validate(json);
 }
 
-/** Writes the manifest as prettyJson, after the same validation loadManifest applies. */
-export async function saveManifest(root: string, m: KitManifest): Promise<void> {
-  await writeFileSafe(root, MANIFEST_PATH, prettyJson(validate(m)));
+/** The bytes saveManifest writes for `m`, after the same validation loadManifest applies. */
+export function manifestText(m: KitManifest): string {
+  return prettyJson(validate(m));
+}
+
+/** Writes the manifest; `temp` is the temp name the apply derives for it (round 8, row 6: swept by that name, never a pattern). */
+export async function saveManifest(root: string, m: KitManifest, temp?: string): Promise<void> {
+  await writeFileSafe(root, MANIFEST_PATH, manifestText(m), temp === undefined ? {} : { temp });
 }
