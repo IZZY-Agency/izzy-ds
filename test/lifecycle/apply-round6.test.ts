@@ -127,7 +127,7 @@ describe.skipIf(process.platform === 'win32')('row 3: the debris sweep never rem
     expect((err as Error).message).toBe(
       // round 9, row 2: the team's empty folder holds no new.md, so there is nothing to undo there; the folder is listed
       "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore " +
-        "newdir: it isn't the folder the apply created, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback",
+        "newdir: it isn't the folder the apply created; izzy-ds left it as it is; run izzy-ds apply --rollback",
     );
     expect(existsSync(at('newdir'))).toBe(true); // the team's empty folder
     expect(readdirSync(at('newdir'))).toEqual([]);

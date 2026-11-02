@@ -1,5 +1,4 @@
 import fs, { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { rename } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
@@ -59,12 +58,14 @@ describe.skipIf(process.platform === 'win32')('row 1: a placed folder whose birt
     }
     expect((r as Error).message).toBe(
       "step 1 failed: its folder newdir isn't the one the apply created; izzy-ds writes nothing into it; the rollback is not finished: it restored nothing " +
-        "but couldn't restore newdir: it isn't the folder the apply created, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback",
+        "but couldn't restore newdir: it isn't the folder the apply created; izzy-ds left it as it is; run izzy-ds apply --rollback",
     );
     expect(readdirSync(at('newdir'))).toEqual(['team.md']);
-    await rename(at('newdir'), at('teamdir')); // the way out it names
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
-    expect(readFileSync(at('teamdir/team.md'), 'utf8')).toBe(TEAM);
+    // the way out it names (round 10, row 1): the team's folder is kept and listed, and the rollback finishes
+    expect(((await outcome(rollbackPending(f.root, f.env))) as Error).message).toBe(
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir: it isn't the folder the apply created; izzy-ds left it as it is.",
+    );
+    expect(readdirSync(at('newdir'))).toEqual(['team.md']);
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 });
@@ -94,31 +95,28 @@ describe.skipIf(process.platform === 'win32')('row 2: after a stop, the rollback
     expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
-  it('a file that really needs reverting through a swapped docs refuses, naming the way out, and that way out works', async () => {
+  // Changed in round 10 (row 1): this case used to refuse, naming `move docs away`. After a stop the rollback now finishes
+  // in one run, keeping docs/x.md as it is and listing it with its copy from before the apply.
+  it('a file that really needs reverting through a swapped docs is kept and listed with its copy, and the rollback finishes', async () => {
     const plan = await begun([editX]);
     const was = lstatSync(at('docs')).ino;
     remake('docs', { 'x.md': 'x2\n' }); // the apply's result, in a folder that isn't the one the apply wrote into
     if (lstatSync(at('docs')).ino === was) {
-      // Linux gave the new docs the old inode: a begin-time folder is known by dev and ino alone, so it is reverted
+      // Linux gave the new docs the old inode: a begin-time folder is known by dev and ino alone, so it is reverted (the
+      // documented limit, round 10, row 2)
       expect(await rollbackPending(f.root, f.env)).toEqual(['docs/x.md']);
       return;
     }
     const err = await outcome(rollbackPending(f.root, f.env));
     expect(err).toBeInstanceOf(ApplyError);
+    const copy = backupPath(plan.digest, 'docs/x.md');
     expect((err as Error).message).toBe(
-      "the rollback is not finished: it restored nothing but couldn't restore docs/x.md: its folder docs isn't the one that was there when the apply began; " +
-        'move docs away, then run izzy-ds apply --rollback',
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/x.md: its folder docs isn't the one that was there when the apply began; " +
+        `izzy-ds left it as it is. The version from before the apply is ${copy}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
     );
     expect(readFileSync(at('docs/x.md'), 'utf8')).toBe('x2\n');
-    await rename(at('docs'), at('docs-team')); // the way out it names
-    const copy = backupPath(plan.digest, 'docs/x.md');
-    expect(((await outcome(rollbackPending(f.root, f.env))) as Error).message).toBe(
-      'the rollback finished, but izzy-ds kept files that changed since the apply stopped: docs/x.md: changed since the apply stopped; izzy-ds kept your version. ' +
-        `The version from before the apply is ${copy}. Delete ${stagingDir(plan.digest)} once you no longer need it.`,
-    );
     expect((await loadJournal(f.root)).pending).toBeNull();
     expect(readFileSync(at(copy), 'utf8')).toBe('x\n');
-    expect(readFileSync(at('docs-team/x.md'), 'utf8')).toBe('x2\n');
   });
 });
 

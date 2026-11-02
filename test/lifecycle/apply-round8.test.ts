@@ -252,11 +252,13 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     writeFileSync(file, JSON.stringify(all));
     const err = await rollbackPending(f.root, f.env).then((r) => r, (e: Error) => e);
     expect((err as Error).message).toBe(
-      // round 9, row 2: the team's a.md is decided first, as the team's; the folder is listed, with the way out
-      "the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; " +
-        'move newdir away, then run izzy-ds apply --rollback',
+      // round 9, row 2: the team's a.md is decided first, as the team's; round 10, row 1: it and the folder are kept and
+      // listed, and the rollback finishes
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir/a.md: changed since the apply stopped; izzy-ds kept your version " +
+        '(the apply had created it). newdir: izzy-ds never placed it there; izzy-ds left it as it is.',
     );
     expect(readFileSync(at('newdir/a.md'), 'utf8')).toBe(TEAM);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('a stop right after the rename, then a team file in the folder: the folder and the file stay, listed, on any file system', async () => {
@@ -265,7 +267,7 @@ describe.skipIf(process.platform === 'win32')('row 3: on a file system with no b
     writeFileSync(at('newdir/team.md'), TEAM);
     const err = await rollbackPending(f.root, f.env).then((r) => r, (e: Error) => e);
     if (noBirth) {
-      expect((err as Error).message).toBe("the rollback is not finished: it restored nothing but couldn't restore newdir: izzy-ds never placed it there, so izzy-ds left it as it is; move newdir away, then run izzy-ds apply --rollback");
+      expect((err as Error).message).toBe("the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir: izzy-ds never placed it there; izzy-ds left it as it is.");
     } else expect(err).toEqual([]); // proven by its birth time: the apply's own, holding the team's file, kept silently
     expect(readFileSync(at('newdir/team.md'), 'utf8')).toBe(TEAM);
   });

@@ -5,6 +5,13 @@
 // recorded done in the journal's `pending`, a failure restores the copies, and a run killed half-way is resumed (or
 // rolled back) by the next `izzy-ds apply` (or `--rollback`).
 //
+// After a stop, `izzy-ds apply --rollback` always finishes in one run (round 10, row 1): what it can't safely undo is kept,
+// listed with its reason and its copy from before the apply, and never touched. The five known limits, the only
+// exceptions to "the apply never touches team content": identical bytes (the content guard, at `decide` in restore); an
+// empty folder made in mkdirSafe's rename instant (safe-fs); a placed folder's inode reused with no birth time
+// (samePlaced); edits made while a run step runs (the run step in applyLocked); and a re-made begin-time folder whose
+// inode is reused (sameId).
+//
 // A transaction found only in repo content is never trusted (Task 2, fix-round ruling C1): beginTransaction also
 // records it per user, outside every repo (pendingRecordPath, keyed by the repo's real path), with the digest of every
 // copy, and only a journal `pending` that matches that record is resumed or rolled back.
@@ -31,7 +38,7 @@ import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHe
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type KitManifest } from './manifest.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fileInTheWay, fold, isStatePath, stagingDir, tempNameFor } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isStatePath, stagingDir, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
@@ -185,7 +192,7 @@ const notStartedHere = (id: string) =>
     'pending',
     `${JOURNAL_PATH} records an apply in progress (${id}) that wasn't started on this machine; izzy-ds resumes or rolls back only ` +
       `its own transactions, so nothing was changed. Finish or undo it where it started, or check the files its "pending" ` +
-      `lists and remove "pending" from ${JOURNAL_PATH} by hand`,
+      `lists and set "pending" to null in ${JOURNAL_PATH} by hand`,
   );
 
 // The per-user record of the journal's pending transaction, or PlanError('pending') when this machine never started it.
@@ -203,6 +210,11 @@ async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.P
 // row 1): APFS moves it back with an older mtime (touch, rsync -a, cp -p, tar -x) and overlayfs changes it on copy-up, so
 // on a folder that was there when the apply began, or one the apply has placed, it would refuse the team's own folder.
 // It only proves a folder the apply made but hadn't marked placed (recordedMatch), and the content guard keeps the files.
+// Known limit (round 10, row 2): a folder that was there when the apply began, removed and made again at the same path,
+// can take its old inode on a file system that reuses inodes (Linux), and is then taken for the original: a resume puts
+// the planned files in it, and a rollback restores a deleted kit file there. No team file is changed or removed. A later
+// birth time can't tell it apart, as it does for a placed folder: overlayfs copies a lower-layer folder up, with a new
+// birth time, as soon as a plain apply makes a folder in it.
 const known = (birth: string | undefined): birth is string => birth !== undefined && birth !== '0';
 const sameId = (was: SegmentId, now: SegmentId): boolean => was.dev === now.dev && was.ino === now.ino && was.link === now.link;
 // A folder the apply placed (round 9, row 1): its identity, and a birth time no later than the recorded one. Linux gives a
@@ -283,7 +295,8 @@ async function recordFolders(root: string, record: PendingRecord, env: NodeJS.Pr
 //   for a delete). One the apply made but hadn't marked placed that is another folder refuses as one izzy-ds never placed.
 // - One the apply made but hadn't marked placed, proven by its birth time, or, with no birth time, still empty, is the
 //   apply's: a resume marks it placed (round 8, rows 3 and 4).
-// - A folder that was there when the apply began and is gone now refuses the step: it is never made again (round 7, row 7).
+// - A folder that was there when the apply began and is gone now refuses the step (`its folder <rel> is gone`): it is never
+//   made again (round 7, row 7).
 // - A folder the plan needed that has no record ('unrecorded') isn't the apply's: none of its own stands at its name
 //   unrecorded. Nothing is written into it, empty or not, or through it when it is a link.
 // - `p`'s own folder, when it was there when the apply began, must still be the one recorded then (`real`: dev, ino and
@@ -303,7 +316,7 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
       throw e;
     });
     if (st === null) {
-      if (!madeByPlan(record, rel)) throw new Error(`its folder ${rel} isn't the one that was there when the apply began (it's gone); ${nothing}`);
+      if (!madeByPlan(record, rel)) throw new Error(`its folder ${rel} is gone; ${nothing}`);
       if (!make) return record; // nothing below it to delete
       await mkdirSafe(root, rel, {
         temp: tempNameFor(record.id, 'dir', rel),
@@ -345,29 +358,27 @@ async function checkFolders(root: string, record: PendingRecord, env: NodeJS.Pro
 }
 
 // After a rollback's restores and debris sweep, each folder the plan needed that is still there and isn't provably the
-// apply's own: left, so it can be put back (round 6, row 3). A recorded folder that is now another one, one izzy-ds made
-// but never placed, and one with no record (the debris sweep removes none of them); a folder that is the apply's own and
-// holds the team's files stays, silently.
-// Each is the team's to keep: moving it away is the way out, and with it gone the rollback finishes (round 9, row 2).
-async function foldersLeft(root: string, record: PendingRecord): Promise<{ left: string[]; ways: string[] }> {
+// apply's own, with the reason: a recorded folder that is now another one, one izzy-ds made but never placed, and one
+// with no record (the debris sweep removes none of them). Each is the team's: it stays as it is, and is listed (round 6,
+// row 3); after a stop it is kept, and the rollback finishes (round 10, row 1). A folder that is the apply's own and holds
+// the team's files stays, silently.
+async function foldersLeft(root: string, record: PendingRecord): Promise<{ path: string; why: string }[]> {
   const realRoot = await resolveInside(root, '.');
-  const left: string[] = [];
-  const ways: string[] = [];
+  const out: { path: string; why: string }[] = [];
   for (const rel of record.folders ?? []) {
     const abs = path.join(realRoot, ...rel.split('/'));
     const st = await lstat(abs, { bigint: true }).catch(() => null);
     if (st === null) continue;
     const match = recordedMatch(record, rel, idOf(st));
     if (match === 'same' || match === 'proven') continue;
-    if (match === 'other') left.push(`${rel}: it isn't the folder the apply created, so izzy-ds left it as it is`);
+    if (match === 'other') out.push({ path: rel, why: "it isn't the folder the apply created" });
     // 'unproven' still there after the debris sweep holds something (an empty one is removed): izzy-ds can't tell it is its own
-    else if (match === 'unplaced' || match === 'unproven') left.push(`${rel}: izzy-ds never placed it there, so izzy-ds left it as it is`);
-    else if (st.isSymbolicLink()) left.push(`${rel}: it ${UNRECORDED}; it is a link, so izzy-ds deleted nothing through it`);
-    else if (!st.isDirectory() || (await readdir(abs)).length > 0) left.push(`${rel}: it ${UNRECORDED}; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it`);
-    else left.push(`${rel}: it ${UNRECORDED}, so izzy-ds left it as it is`);
-    ways.push(rel);
+    else if (match === 'unplaced' || match === 'unproven') out.push({ path: rel, why: 'izzy-ds never placed it there' });
+    else if (st.isSymbolicLink()) out.push({ path: rel, why: `it ${UNRECORDED}; it is a link` });
+    else if (!st.isDirectory() || (await readdir(abs)).length > 0) out.push({ path: rel, why: `it ${UNRECORDED}; it holds files izzy-ds never wrote` });
+    else out.push({ path: rel, why: `it ${UNRECORDED}` });
   }
-  return { left, ways };
+  return out;
 }
 
 // This repo's per-user transaction record, whatever the journal says, or null.
@@ -422,7 +433,8 @@ async function assertStagingReal(root: string, id: string): Promise<void> {
       throw e;
     }
     if (st.isSymbolicLink()) throw new PlanError('invalid', `${rel} is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run`);
-    if (!st.isDirectory()) throw fileInTheWay(rel);
+    // round 10: a way out that works after a stop too (the copies it held are gone; each file is then restored by hand)
+    if (!st.isDirectory()) throw new PlanError('invalid', `${rel} is not a folder; izzy-ds keeps its staging copies only in a real folder: remove it, then re-run`);
   }
 }
 
@@ -453,27 +465,30 @@ async function writeCopy(root: string, id: string, p: string, data: Bytes): Prom
 }
 
 // The staged copies of a pending transaction, each checked against the digest recorded per user: a copy edited in the
-// repo since (or gone) restores nothing, and nothing is changed (PlanError('tampered')).
+// repo since (or gone) restores nothing, and nothing is changed (PlanError('tampered')). Its way out (round 10): the file
+// put back by hand as it was before the apply holds those very bytes, so it stands for its copy, and the rollback (or the
+// resume) goes on.
+const restoreByHand = (copy: string, p: string) =>
+  new PlanError('tampered', `${copy} doesn't hold the copy izzy-ds made of ${p} before applying; restore ${p} by hand to its version from before the apply, then run izzy-ds apply --rollback`);
+// `p`'s bytes now, when they have `digest` (its version from before the apply), else null.
+async function heldAsBefore(root: string, p: string, digest: string): Promise<Bytes | null> {
+  const now = await readOrNull(root, p).catch(() => null);
+  return now !== null && sha256(now) === digest ? now : null;
+}
 async function stagedCopies(root: string, record: PendingRecord): Promise<Map<string, Bytes | null>> {
   await assertStagingReal(root, record.id);
   const copies = new Map<string, Bytes | null>();
   for (const [p, copy] of Object.entries(record.backups)) {
     const expected = Object.hasOwn(record.base, p) ? record.base[p] : undefined;
-    const tampered = () => new PlanError('tampered', `${copy ?? p} doesn't hold the copy izzy-ds made of ${p} before applying; restore ${p} by hand`);
     if (copy === null) {
-      if (expected !== null) throw tampered();
+      if (expected !== null) throw restoreByHand(p, p);
       copies.set(p, null);
       continue;
     }
     await assertRegularStateFile(root, copy); // a copy that is a link is never read through (round 4, row 1)
-    let data: Bytes;
-    try {
-      data = await readBytesSafe(root, copy);
-    } catch (e) {
-      if (isMissing(e)) throw tampered();
-      throw e;
-    }
-    if (sha256(data) !== expected) throw tampered();
+    let data = await readOrNull(root, copy);
+    if (data === null || sha256(data) !== expected) data = expected === undefined || expected === null ? null : await heldAsBefore(root, p, expected);
+    if (data === null) throw restoreByHand(copy, p);
     copies.set(p, data);
   }
   return copies;
@@ -598,76 +613,67 @@ async function stagedManifest(root: string, record: PendingRecord): Promise<Byte
   if (record.manifest === undefined || record.manifest === null) return record.manifest;
   await assertRegularStateFile(root, manifestCopy(record.id));
   const data = await readOrNull(root, manifestCopy(record.id));
-  if (data === null || sha256(data) !== record.manifest) {
-    throw new PlanError('tampered', `${manifestCopy(record.id)} doesn't hold the copy izzy-ds made of ${MANIFEST_PATH} before applying; restore it by hand`);
-  }
-  return data;
+  if (data !== null && sha256(data) === record.manifest) return data;
+  // the way out it names (round 10): the manifest put back by hand stands for its copy
+  const held = await heldAsBefore(root, MANIFEST_PATH, record.manifest);
+  if (held === null) throw restoreByHand(manifestCopy(record.id), MANIFEST_PATH);
+  return held;
 }
 
 interface Restored {
   restored: string[];
-  left: string[]; // `<path>: <why>`, naming the link when one is in the way
-  // per `left` entry, the folder whose moving away is its way out (round 9, row 2), or null when it has none to name
-  ways: (string | null)[];
-  // after a stop (round 8, row 2): a file the team changed since, kept as it is, and its copy from before the apply (null:
-  // the apply had created it, round 9, row 5)
-  conflicts: { path: string; copy: string | null }[];
+  // in the process that applied (it saw every write): `<path>: <why>` for each path or folder it couldn't put back;
+  // `izzy-ds apply --rollback` finishes them (round 10, row 1)
+  left: string[];
+  // after a stop: what the rollback left as it is and listed, and finished without (rounds 8 to 10)
+  kept: Kept[];
 }
-// A restore refused because a write or delete would go through a folder that isn't the recorded one: moving `folder` away
-// is the way out (round 9, row 2), and then there is nothing left to write through it.
-class InTheWay extends PlanError {
-  constructor(message: string, readonly folder: string | null) {
-    super('invalid', message);
-  }
-}
-// The first folder on `p`'s path that is a symlink, or null (the one to move away when a link leads `p` elsewhere).
-async function firstLink(root: string, p: string): Promise<string | null> {
-  const realRoot = await resolveInside(root, '.');
-  const segments = p.split('/').slice(0, -1);
-  for (let i = 1; i <= segments.length; i++) {
-    const st = await lstat(path.join(realRoot, ...segments.slice(0, i))).catch(() => null);
-    if (st === null) return null;
-    if (st.isSymbolicLink()) return segments.slice(0, i).join('/');
-  }
-  return null;
+// A path or folder a rollback after a stop left as it is: one the team changed since (`why` null, a conflict: round 8, row
+// 2), or one it couldn't safely undo, with the reason (round 10, row 1). `copy`: its version from before the apply, kept
+// in staging, or null (the apply had created it, round 9, row 5, or it is a folder).
+interface Kept {
+  path: string;
+  why: string | null;
+  copy: string | null;
 }
 // Every state the apply itself left `p` in (`results`), or undefined for a record from before round 8.
 const resultsOf = (record: PendingRecord, p: string): (string | null)[] | undefined =>
   record.results !== undefined && Object.hasOwn(record.results, p) ? record.results[p] : undefined;
 
 // Puts every touched path back as its copy holds it (a null copy: the path didn't exist, so it is removed), then the
-// manifest. Every copy is checked before anything is written. Only paths that differ are written, each on its own: one
-// that can't be restored (its folder now leads out of the repo, or into `.git`, `node_modules` or izzy-ds's state) is
-// listed in `left` and the rest go on (review I-3). Every path the record has is accounted for, a created file whose
-// folder now leads out of the repo included: it is left with the reason, never skipped (round 3, row 6).
-// Each path's outcome is decided first, from its bytes (round 9, row 2), and only a write or a delete checks the folders
-// it goes through:
+// manifest. Every copy is checked before anything is written. Only paths that differ are written, each on its own, and
+// every path the record has is accounted for (review I-3; round 3, row 6). Each path's outcome is decided first, from its
+// bytes (round 9, row 2), and only a write or a delete checks the folders it goes through:
 // - nothing to do: it holds its bytes from before the apply, or the file the apply created is gone;
 // - after a stop (`afterStop`: `--rollback`, or an apply finishing an interrupted rollback), a conflict when it holds no
 //   state the apply itself left it in (`results`): the team changed it since, so it is kept as it is, listed with its
 //   copy from before the apply, or as one the apply had created (round 8, row 2; round 9, row 5; design §9.6);
-// - otherwise it is reverted or deleted, refused (`InTheWay`, naming the folder to move away) when that would go through
-//   a folder that isn't the recorded one. A rollback in the process that applied saw every write, and reverts as before.
+// - otherwise it is reverted or deleted, unless that would go through a folder that isn't the recorded one (one that is
+//   gone, swapped, made again, a link, or resolves elsewhere, out of the repo or into `.git`, `node_modules` or izzy-ds's
+//   state), or the path itself is now a folder or a link. Then nothing is written or removed there. After a stop the path
+//   is kept, listed with the reason and its copy from before the apply, and the rollback finishes the rest (round 10,
+//   row 1). A rollback in the process that applied saw every write: it lists the path in `left`, and
+//   `izzy-ds apply --rollback` then finishes it.
 async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<string, Bytes | null>, manifest: Bytes | null | undefined, afterStop: boolean): Promise<Restored> {
   const restored: string[] = [];
   const left: string[] = [];
-  const ways: (string | null)[] = [];
-  const conflicts: Restored['conflicts'] = [];
-  const copyOf = (p: string) => (p === MANIFEST_PATH ? manifestCopy(record.id) : (record.backups[p] ?? backupPath(record.id, p)));
+  const kept: Kept[] = [];
+  const copyOf = (p: string, data: Bytes | null) => (data === null ? null : p === MANIFEST_PATH ? manifestCopy(record.id) : (record.backups[p] ?? backupPath(record.id, p)));
+  const realRoot = await resolveInside(root, '.');
   // 'done' when nothing is to be written; throws the content guard's refusal in the process that applied
   const decide = (p: string, data: Bytes | null, current: Bytes | null): 'done' | 'act' => {
     if (digestOf(current) === digestOf(data)) return 'done';
     const results = resultsOf(record, p);
     if (results === undefined || results.includes(digestOf(current))) return 'act';
     if (afterStop) {
-      conflicts.push({ path: p, copy: data === null ? null : copyOf(p) });
+      kept.push({ path: p, why: null, copy: copyOf(p, data) });
       return 'done';
     }
     // The content guard (round 7, row 1(b), on any file system): a file at a path that was absent when the apply began
     // is deleted only when it holds what a step of the plan wrote there; anything else is someone else's. Its known
     // limit (round 8, row 5): a team file holding exactly the bytes the apply wrote, at a path the apply created, can't be
-    // told apart from the apply's own, and is deleted as the apply's. Its sibling, the placed-folder limit with no birth
-    // time (round 9, row 1), is at samePlaced.
+    // told apart from the apply's own, and is deleted as the apply's. Its siblings, the placed-folder limit with no birth
+    // time (round 9, row 1) and the re-made begin-time folder limit (round 10, row 2), are at samePlaced and sameId.
     if (data === null) throw new PlanError('invalid', "it isn't the file the apply wrote");
     return 'act';
   };
@@ -686,15 +692,12 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       const place = await placeOf(root, p);
       const real = place.dir === '.' ? p.slice(p.lastIndexOf('/') + 1) : `${place.dir}/${p.slice(p.lastIndexOf('/') + 1)}`;
       const recorded = record.real !== undefined && Object.hasOwn(record.real, p) ? record.real[p] : undefined;
-      const parent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : null;
       // a folder the apply created is compared by its identity below, not by its spelling (round 6, row 2)
       if (recorded !== undefined && recorded.dev !== null) {
-        if (place.dir !== recorded.dir) {
-          throw new InTheWay(`it now resolves to ${real}, not to the folder it was in when the apply began`, (await firstLink(root, p)) ?? parent);
-        }
-        if (place.dev !== recorded.dev || place.ino !== recorded.ino) {
-          throw new InTheWay(`its folder ${recorded.dir} isn't the one that was there when the apply began`, recorded.dir === '.' ? null : recorded.dir);
-        }
+        if (place.dir !== recorded.dir) throw new Error(`it now resolves to ${real}, not to the folder it was in when the apply began`);
+        // nothing is made again (round 10, row 1): a folder that is gone can't be the one recorded
+        if (place.dev === null && (await lstat(await resolveInside(root, p.slice(0, p.lastIndexOf('/')))).catch(() => null)) === null) throw new Error(`its folder ${recorded.dir} is gone`);
+        if (place.dev !== recorded.dev || place.ino !== recorded.ino) throw new Error(`its folder ${recorded.dir} isn't the one that was there when the apply began`);
       }
       if (recorded !== undefined && recorded.dev === null) {
         // the folder didn't exist when the apply began (round 4, row 3): every segment must still be the one recorded, by
@@ -704,41 +707,45 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
         for (const [rel, now] of await segmentIds(root, p)) {
           const match = recordedMatch(record, rel, now);
           if (match === 'same' || match === 'proven') continue;
-          if (match === 'other') throw new InTheWay(notTheOne(record, rel), rel);
-          if (match === 'unplaced') throw new InTheWay(notPlaced(rel), rel);
+          if (match === 'other') throw new Error(notTheOne(record, rel));
+          if (match === 'unplaced') throw new Error(notPlaced(rel));
           // 'unproven' (no birth time, round 8, row 3): the apply writes nothing into a folder before it marks it placed,
           // so a file at `p` in it isn't the apply's; with none, there is nothing to undo, and an empty folder goes
-          if (match === 'unproven' && (await lstat(path.join(await resolveInside(root, '.'), ...p.split('/'))).catch(() => null)) !== null) {
-            throw new InTheWay(notPlaced(rel), rel);
-          }
+          if (match === 'unproven' && (await lstat(path.join(realRoot, ...p.split('/'))).catch(() => null)) !== null) throw new Error(notPlaced(rel));
           if (madeByPlan(record, rel)) return; // 'unrecorded' or 'unproven': nothing is deleted into it
-          if (now.link) throw new InTheWay(`its folder ${rel} isn't the one that was there when the apply began`, rel);
+          if (now.link) throw new Error(`its folder ${rel} isn't the one that was there when the apply began`);
         }
       }
-      if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new InTheWay('a symlinked folder leads this kit file elsewhere', await firstLink(root, p));
+      if (record.kit?.includes(p) && !(await kitPathTrusted(root, p))) throw new Error('a symlinked folder leads this kit file elsewhere');
       // the manifest is izzy-ds's own state file, under a `.izzy-ds` assertStagingReal found no link at
-      if (p !== MANIFEST_PATH && isStatePath(real)) throw new InTheWay(`it now resolves to ${real}, where izzy-ds restores nothing`, await firstLink(root, p));
+      if (p !== MANIFEST_PATH && isStatePath(real)) throw new Error(`it now resolves to ${real}, where izzy-ds restores nothing`);
+      // the path itself (round 10, row 1): a folder or a link the team put there gets nothing written or removed through it
+      const leaf = await lstat(path.join(realRoot, ...p.split('/'))).catch(() => null);
+      if (leaf?.isSymbolicLink()) throw new Error('it is now a link');
+      if (leaf?.isDirectory()) throw new Error('it is now a folder');
       const current = early !== null ? early.bytes : await readOrNull(root, p);
       if (early === null && decide(p, data, current) === 'done') return;
       if (data === null) await removeFileSafe(root, p);
       else await writeFileSafe(root, p, data, { temp: tempNameFor(record.id, 'file', p) });
       restored.push(p);
     } catch (e) {
-      // every path the record has is accounted for: one that can't be put back is left, with the reason, and pending is
-      // kept (round 3, row 6), a created file whose folder now leads out of the repo included
-      left.push(`${p}: ${messageOf(e)}${await linkNote(root, p).catch(() => '')}`);
-      ways.push(e instanceof InTheWay ? e.folder : null);
+      // every path the record has is accounted for: one that can't be put back is kept after a stop (round 10, row 1), or
+      // left in the process that applied, with the reason, a created file whose folder now leads out of the repo included
+      const why = `${messageOf(e)}${await linkNote(root, p).catch(() => '')}`;
+      if (afterStop) kept.push({ path: p, why, copy: copyOf(p, data) });
+      else left.push(`${p}: ${why}`);
     }
   };
   for (const [p, data] of copies) await put(p, data);
   if (manifest !== undefined) await put(MANIFEST_PATH, manifest);
-  return { restored, left, ways, conflicts };
+  return { restored, left, kept };
 }
 
 // Restores the copies and removes the debris; then, when nothing was left, clears `pending` and the per-user record and
-// deletes staging. A path left keeps all three, so `izzy-ds apply --rollback` can finish once it is fixed. With conflicts
-// (after a stop: files the team changed since, kept), it finishes too, but the staging folder stays, marked kept
-// (`keptMarker`), until the team deletes it: it holds each conflict's version from before the apply (round 8, row 2).
+// deletes staging. In the process that applied, a path or folder left keeps all three, and `izzy-ds apply --rollback`
+// finishes it. After a stop nothing is left: what the rollback can't safely undo, or the team changed since, is kept and
+// listed, and it finishes (round 10, row 1). The staging folder then stays, marked kept (`keptMarker`), until the team
+// deletes it, whenever a kept path has a version from before the apply in it (round 8, row 2).
 async function rollBack(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv, afterStop: boolean): Promise<Restored> {
   // durably marked first (round 3, row 4): a run killed during the restores leaves a journal a later apply or --rollback
   // finishes rolling back, never one it resumes as if the restored steps were still done
@@ -751,17 +758,18 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   }
   const outcome = await restore(root, record, copies, manifest, afterStop);
   await removeDebris(root, record, true);
-  const folders = await foldersLeft(root, record);
-  outcome.left.push(...folders.left);
-  outcome.ways.push(...folders.ways);
+  for (const { path: rel, why } of await foldersLeft(root, record)) {
+    if (afterStop) outcome.kept.push({ path: rel, why, copy: null });
+    else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
+  }
   if (outcome.left.length > 0) return outcome;
   // a journal this transaction created goes with it (round 2, M-1); one that was there keeps its entries. If that save
   // fails, `pending` stays on disk marked rolling back, and --rollback finishes it (round 4, row 5)
-  // the staging folder is kept only for a conflict with a version from before the apply (round 9, row 5: a file the apply
-  // created has none)
-  if (outcome.conflicts.some((c) => c.copy !== null)) {
-    const kept = outcome.conflicts.flatMap((c) => (c.copy === null ? [] : [`- ${c.path}: the version from before the apply is ${c.copy}`])).join('\n');
-    const note = `izzy-ds kept these files, which changed after the apply stopped, as they are; delete ${stagingDir(record.id)} once you no longer need the versions from before the apply\n${kept}\n`;
+  // the staging folder is kept only for a kept path with a version from before the apply (round 9, row 5: a file the
+  // apply created has none)
+  if (outcome.kept.some((k) => k.copy !== null)) {
+    const lines = outcome.kept.flatMap((k) => (k.copy === null ? [] : [`- ${k.path}: the version from before the apply is ${k.copy}`])).join('\n');
+    const note = `izzy-ds left these files as they are when it rolled back an apply that had stopped; delete ${stagingDir(record.id)} once you no longer need the versions from before the apply\n${lines}\n`;
     await writeFileSafe(root, keptMarker(record.id), note, { temp: tempNameFor(record.id, 'file', keptMarker(record.id)) });
   }
   try {
@@ -777,31 +785,32 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   return outcome;
 }
 
-// The marker that keeps a staging folder holding conflicts' versions from before the apply (round 8, row 2): a state path
+// The marker that keeps a staging folder holding kept paths' versions from before the apply (rounds 8 and 10): a state path
 // under it, so it can never be a backup key, read as a note by the team and by sweepState.
 const keptMarker = (id: string) => backupPath(id, '.izzy-ds/kept.txt');
 async function isKept(root: string, id: string): Promise<boolean> {
   const realRoot = await resolveInside(root, '.');
   return (await lstat(path.join(realRoot, ...keptMarker(id).split('/'))).catch(() => null))?.isFile() === true;
 }
-// The rollback's report of conflicts, after it finished everything else (round 8, row 2).
-const keptList = (id: string, conflicts: Restored['conflicts']) =>
-  `izzy-ds kept files that changed since the apply stopped: ` +
-  conflicts
-    .map((c) =>
-      c.copy === null
-        ? `${c.path}: changed since the apply stopped; izzy-ds kept your version (the apply had created it)`
-        : `${c.path}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${c.copy}`,
-    )
-    .join('. ') +
-  (conflicts.some((c) => c.copy !== null) ? `. Delete ${stagingDir(id)} once you no longer need it.` : '.');
-const conflictMessage = (id: string, conflicts: Restored['conflicts']) => `the rollback finished, but ${keptList(id, conflicts)}`;
+// The rollback's report of what it kept, after it finished everything else (round 8, row 2; round 10, row 1).
+const keptLine = (k: Kept): string => {
+  if (k.why === null) {
+    return k.copy === null
+      ? `${k.path}: changed since the apply stopped; izzy-ds kept your version (the apply had created it)`
+      : `${k.path}: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is ${k.copy}`;
+  }
+  return `${k.path}: ${k.why}; izzy-ds left it as it is${k.copy === null ? '' : `. The version from before the apply is ${k.copy}`}`;
+};
+const keptList = (id: string, kept: readonly Kept[]) =>
+  `${kept.every((k) => k.why === null) ? 'izzy-ds kept files that changed since the apply stopped' : "izzy-ds kept what it couldn't safely undo"}: ` +
+  kept.map(keptLine).join('. ') +
+  (kept.some((k) => k.copy !== null) ? `. Delete ${stagingDir(id)} once you no longer need it.` : '.');
 
 // `.izzy-ds`'s own debris (round 2, M-1): the temp files of the journal, the manifest, plan.json and plan.diff for the
 // transactions (plan digests) in `ids`, for every plan recorded for this user (plansMadeHere, at most 20: a planning run
 // records its digest before writePlan, round 8b) and for every staging folder it removes, by the exact names tempNameFor
 // derives (round 8, row 6: no pattern, so a team's `.izzy-tmp-*` entry stays), every staging folder except `keep`'s (the pending transaction's, which no journal entry but
-// `pending` references) and those marked kept (a rollback's conflicts, round 8, row 2), and `.izzy-ds/staging` once it is
+// `pending` references) and those marked kept (a rollback after a stop kept paths, rounds 8 and 10), and `.izzy-ds/staging` once it is
 // empty. Each staging folder goes through removeStagingDir (no symlink on its path); a name that isn't a plan digest stays.
 async function sweepState(root: string, keep: string | null, ids: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
   const realRoot = await resolveInside(root, '.');
@@ -839,16 +848,10 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
   await removeFileSafe(root, PLAN_PATH);
 }
 
-// The way out a left list names (round 9, row 2): the folders to move away, outermost only (moving one moves what is in
-// it), and "fix that" for a reason that has none to name.
-function leftMessage(outcome: Restored): string {
-  const named = [...new Set(outcome.ways.filter((w): w is string => w !== null))].sort();
-  const moves = named.filter((w) => !named.some((o) => o !== w && w.startsWith(`${o}/`)));
-  const unnamed = outcome.ways.length < outcome.left.length || outcome.ways.some((w) => w === null);
-  const list = moves.length <= 1 ? moves.join('') : `${moves.slice(0, -1).join(', ')} and ${moves[moves.length - 1]}`;
-  const how = moves.length === 0 ? 'fix that' : `move ${list} away${unnamed ? ' and fix the rest' : ''}`;
-  return `${outcome.restored.length === 0 ? 'it restored nothing' : `it restored ${outcome.restored.join(', ')}`} but couldn't restore ${outcome.left.join('; ')}; ${how}, then run izzy-ds apply --rollback`;
-}
+// The in-process rollback's report of what it couldn't put back. Its way out is `izzy-ds apply --rollback`, which after a
+// stop always finishes, keeping and listing what it can't safely undo (round 10, row 1).
+const leftMessage = (outcome: Restored): string =>
+  `${outcome.restored.length === 0 ? 'it restored nothing' : `it restored ${outcome.restored.join(', ')}`} but couldn't restore ${outcome.left.join('; ')}; run izzy-ds apply --rollback`;
 
 // ---- steps ----------------------------------------------------------------------------------------------------------
 
@@ -936,9 +939,16 @@ async function baseOnDisk(root: string, plan: Plan): Promise<Map<string, Bytes |
 
 // When resuming: every touched path holds what it held at plan time or what one of the plan's steps on it leaves
 // (a path two steps touch may hold the first one's result).
+// A path that can't be read as a file now (a folder or a link out of the repo put there) is refused the same way (round 10,
+// row 1): `izzy-ds apply --rollback` keeps it as it is, and finishes.
 async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[]): Promise<void> {
   for (const [p, want] of Object.entries(plan.base)) {
-    const now = digestOf(await readOrNull(root, p));
+    let now: string | null;
+    try {
+      now = digestOf(await readOrNull(root, p));
+    } catch (e) {
+      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run izzy-ds apply --rollback, then plan again`);
+    }
     if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
     throw new PlanError('stale', `${p} changed while the apply was interrupted; run izzy-ds apply --rollback, then plan again`);
   }
@@ -1118,7 +1128,10 @@ export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = pro
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1: never read state, or drop the record, through a link
-  const journal = await loadJournal(root);
+  // a journal that doesn't parse names its way out (round 10, row 1): the journal as it was, then this rollback again
+  const journal = await loadJournal(root).catch((e: unknown) => {
+    throw e instanceof PlanError && e.code === 'invalid' ? new PlanError('invalid', `${e.message}; restore it, then run izzy-ds apply --rollback`) : e;
+  });
   if (journal.pending === null) {
     // No journal `pending`. A per-user record of this repo's is either an applied plan's (the journal lists it), or a
     // transaction whose `pending` never reached the journal or was lost since: the record is written only once every
@@ -1138,10 +1151,9 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
   return finishedAfterStop(journal.pending.id, await rollBack(root, await recordOf(root, journal.pending, env), journal, env, true));
 }
 
-// A rollback after a stop: not finished while anything is left; finished with conflicts reported (round 8, row 2).
+// A rollback after a stop always finishes (round 10, row 1); what it kept is reported (round 8, row 2).
 function finishedAfterStop(id: string, outcome: Restored): string[] {
-  if (outcome.left.length > 0) throw new ApplyError(`the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: null, restored: outcome.restored, ran: [] });
-  if (outcome.conflicts.length > 0) throw new ApplyError(conflictMessage(id, outcome.conflicts), { stepIndex: null, restored: outcome.restored, ran: [] });
+  if (outcome.kept.length > 0) throw new ApplyError(`the rollback finished, but ${keptList(id, outcome.kept)}`, { stepIndex: null, restored: outcome.restored, ran: [] });
   return outcome.restored;
 }
 
@@ -1236,10 +1248,10 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // round 3, row 4: a rollback under way is finished, never resumed as an apply
     if (journal.pending.rollingBack === true) {
-      const outcome = await rollBack(root, record, journal, env, true); // after a stop: the team may have changed files since
-      if (outcome.left.length > 0) throw new ApplyError(`the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: null, restored: outcome.restored, ran: [] });
+      // after a stop: the team may have changed files since; it always finishes, keeping what it can't safely undo
+      const outcome = await rollBack(root, record, journal, env, true);
       const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
-      const kept = outcome.conflicts.length === 0 ? '' : `. ${keptList(record.id, outcome.conflicts)}`;
+      const kept = outcome.kept.length === 0 ? '' : `. ${keptList(record.id, outcome.kept)}`;
       throw new ApplyError(
         `the last apply of this plan failed and its rollback was interrupted; izzy-ds finished the rollback (${what}). Nothing was applied: fix what made it fail, then apply again${kept}`,
         { stepIndex: null, restored: outcome.restored, ran: [] },

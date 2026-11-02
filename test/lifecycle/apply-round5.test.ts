@@ -33,8 +33,8 @@ const swapIn = () =>
   });
 const NEWDIR_LEFT =
   "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore newdir/new.md: " +
-  "its folder newdir isn't the one the apply created; newdir: it isn't the folder the apply created, so izzy-ds left it as it is; " +
-  'move newdir away, then run izzy-ds apply --rollback'; // round 9, row 2: the way out named
+  "its folder newdir isn't the one the apply created; newdir: it isn't the folder the apply created; izzy-ds left it as it is; " +
+  'run izzy-ds apply --rollback'; // round 10, row 1: the way out, which always finishes after a stop
 
 // Once the folders are back where the apply left them, --rollback finishes: the created file and folder go, the team's stay.
 async function putBackAndRollBack(): Promise<void> {
@@ -85,16 +85,15 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
-      // round 9, row 2: the team's docs/new/a.md is decided first, as the team's; only the folder is listed, with the way out
-      "the rollback is not finished: it restored nothing but couldn't restore docs/new: it isn't the folder the apply created, so izzy-ds left it as it is; " +
-        'move docs/new away, then run izzy-ds apply --rollback',
+      // round 9, row 2: the team's docs/new/a.md is decided first, as the team's; round 10, row 1: it and the folder are
+      // kept and listed, and the rollback finishes
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/new/a.md: changed since the apply stopped; izzy-ds kept your version " +
+        "(the apply had created it). docs/new: it isn't the folder the apply created; izzy-ds left it as it is.",
     );
     expect(readFileSync(path.join(f.root, 'docs/new/a.md'), 'utf8')).toBe(TEAM);
-    await rename(path.join(f.root, 'docs'), path.join(f.root, 'teamdocs'));
-    await rename(path.join(f.root, 'docs-aside'), path.join(f.root, 'docs'));
-    expect(await rollbackPending(f.root, f.env)).toEqual(['docs/new/a.md']);
-    expect(existsSync(path.join(f.root, 'docs/new'))).toBe(false);
-    expect(readFileSync(path.join(f.root, 'teamdocs/new/a.md'), 'utf8')).toBe(TEAM);
+    expect((await loadJournal(f.root)).pending).toBeNull();
+    // the apply's own file went with the folder the team moved away, where no journaled path leads: it is left as it is
+    expect(readFileSync(path.join(f.root, 'docs-aside/new/a.md'), 'utf8')).toBe('a\n');
   });
 
   describe('X6: a state file that is not a regular file, or is a link, is refused by both recoveries before it is read', () => {
@@ -206,8 +205,8 @@ describe.skipIf(process.platform === 'win32')('a folder is recorded before it st
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
-      `the rollback is not finished: it restored nothing but couldn't restore ${NOT_RECORDED}; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it; ` +
-        'move newdir away, then run izzy-ds apply --rollback',
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir/new.md: changed since the apply stopped; izzy-ds kept your version " +
+        `(the apply had created it). ${NOT_RECORDED}; it holds files izzy-ds never wrote; izzy-ds left it as it is.`,
     );
     expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
     expect(tempsIn(f.root)).toEqual([]); // izzy-ds's own temp folder, by its name
@@ -236,11 +235,12 @@ describe.skipIf(process.platform === 'win32')('a folder is recorded before it st
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     expect((err as Error).message).toBe(
-      // round 9, row 2: newdir/new.md was never written, so there is nothing to undo there; the folder is listed
-      "the rollback is not finished: it restored nothing but couldn't restore newdir: it isn't the folder the apply created, so izzy-ds left it as it is; " +
-        'move newdir away, then run izzy-ds apply --rollback',
+      // round 10, row 1: the team's newdir/new.md and the folder are kept and listed, and the rollback finishes
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: newdir/new.md: changed since the apply stopped; izzy-ds kept your version " +
+        "(the apply had created it). newdir: it isn't the folder the apply created; izzy-ds left it as it is.",
     );
     expect(readFileSync(path.join(f.root, 'newdir/new.md'), 'utf8')).toBe(TEAM);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 
   it('a resume after a kill before the folder was placed makes it afresh and applies, leaving no temp folder', async () => {
@@ -272,15 +272,18 @@ describe.skipIf(process.platform === 'win32')('a folder is recorded before it st
       expect(err).toBeInstanceOf(ApplyError);
       const why = Object.keys(files).length > 0 ? 'holds files' : 'empty';
       const refused = why === 'holds files' ? '; it holds files izzy-ds never wrote, so izzy-ds writes nothing into it' : ', so izzy-ds writes nothing into it';
-      const listed = why === 'holds files' ? '; it holds files izzy-ds never wrote, so izzy-ds deleted nothing in it' : ', so izzy-ds left it as it is';
+      const listed = `${NOT_RECORDED}${why === 'holds files' ? '; it holds files izzy-ds never wrote' : ''}; izzy-ds left it as it is`;
       expect((err as Error).message).toBe(
         `step 1 failed: newdir wasn't there when the apply began, and izzy-ds has no record of making it${refused}; ` +
-          `the rollback is not finished: it restored nothing but couldn't restore ${NOT_RECORDED}${listed}; move newdir away, then run izzy-ds apply --rollback`,
+          `the rollback is not finished: it restored nothing but couldn't restore ${listed}; run izzy-ds apply --rollback`,
       );
       expect(existsSync(path.join(f.root, 'newdir/new.md'))).toBe(false);
       expect(readdirSync(path.join(f.root, 'newdir')).sort()).toEqual(Object.keys(files));
-      await rm(path.join(f.root, 'newdir'), { recursive: true });
-      expect(await rollbackPending(f.root, f.env)).toEqual([]);
+      // the way out it names (round 10, row 1): the folder is kept and listed, and the rollback finishes
+      const kept = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
+      expect((kept as Error).message).toBe(`the rollback finished, but izzy-ds kept what it couldn't safely undo: ${listed}.`);
+      expect(readdirSync(path.join(f.root, 'newdir')).sort()).toEqual(Object.keys(files));
+      expect((await loadJournal(f.root)).pending).toBeNull();
       expect(tempsIn(f.root)).toEqual([]);
     });
   }
