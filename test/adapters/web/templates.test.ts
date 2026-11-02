@@ -760,4 +760,116 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(await motion('A.tsx', `export const A = () => <p style={"font-family: 'a;transition: all 1s'; x: 'oops"} />;\n`)).toEqual([]);
     });
   });
+  // PR #16 round 8 (Codex rows 1, 4, 5 and 6; the confirm's 2 and its mutant X4). Test inputs throughout.
+  describe('round 8: one element, as written', () => {
+    // runs `body` in a child with a 256 MB heap, as round 7's tests do; its last line of output is JSON
+    const inChild = (body: string) => {
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const outcome = async (file, text) => {
+          try { return { sites: (await t.extractSites(file, text, project)).length }; } catch (err) { return { error: err.message }; }
+        };
+        ${body}
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+      expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+      return JSON.parse(child.stdout.trim().split('\n').pop()!) as Record<string, { sites?: number; error?: string }>;
+    };
+    const REFUSED = /nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/;
+
+    it('rows 1 and 12: an Astro file nested past the limit as its compiler nests it is an error, never a crash', () => {
+      const out = inChild(`
+        const deep = (tag, n) => ('<' + tag + '>').repeat(n) + ('</' + tag + '>').repeat(n);
+        const fm = '---\\ninterface Row { id: number }\\n' + Array.from({ length: 2001 }, (_, i) => 'const r' + i + ': Array<Row> = [];\\n').join('') + '---\\n';
+        console.log(JSON.stringify({
+          p: await outcome('A.astro', deep('p', 6000)),
+          li: await outcome('A.astro', deep('li', 6000)),
+          option: await outcome('A.astro', deep('option', 6000)),
+          td: await outcome('A.astro', deep('td', 6000)),
+          inExpression: await outcome('A.astro', '<div>{' + deep('p', 6000) + '}</div>'),
+          inAttributes: await outcome('A.astro', '<d a={'.repeat(6000) + '1' + '}></d>'.repeat(6000)),
+          frontmatterBrackets: await outcome('A.astro', '---\\nconst a = ' + '('.repeat(6000) + '1' + ')'.repeat(6000) + ';\\n---\\n<p>x</p>'),
+          scriptBrackets: await outcome('A.astro', '<script>const a = ' + '['.repeat(6000) + '1' + ']'.repeat(6000) + ';</script>'),
+          explicit1999: await outcome('A.astro', deep('div', 1999)),
+          frontmatterGenerics: await outcome('A.astro', fm + '<p style="transition: width 1s">x</p>\\n'),
+          frontmatterGenericsAndDivs: await outcome('A.astro', fm + deep('div', 2001)),
+        }));
+      `);
+      for (const k of ['p', 'li', 'option', 'td', 'inExpression', 'inAttributes', 'frontmatterBrackets', 'scriptBrackets', 'frontmatterGenericsAndDivs']) {
+        expect(out[k]!.error, k).toMatch(k === 'frontmatterBrackets' || k === 'scriptBrackets' || k === 'inAttributes' || k === 'inExpression' ? /nest more than 2,000 deep/ : REFUSED);
+      }
+      expect(out.explicit1999).toEqual({ sites: 0 });
+      // as on origin/main: the frontmatter's type arguments are no elements
+      expect(out.frontmatterGenerics).toEqual({ sites: 1 });
+    }, 60_000);
+
+    it('row 5: a script nested past the limit is an error before oxc reads it, never a crash', () => {
+      const out = inChild(`
+        console.log(JSON.stringify({
+          parens: await outcome('A.ts', 'export const A = ' + '('.repeat(6000) + '1' + ')'.repeat(6000) + ';\\n'),
+          arrays: await outcome('A.tsx', 'import clsx from "clsx"; export const A = () => <i className={clsx(' + '['.repeat(10000) + '"p-[13px]"' + ']'.repeat(10000) + ')} />;\\n'),
+          vue: await outcome('A.vue', '<template><i :class="' + '['.repeat(10000) + '\\'p-[13px]\\'' + ']'.repeat(10000) + '"></i></template>\\n'),
+          jsx: await outcome('A.tsx', 'export const A = () => ' + '<i>'.repeat(28000) + '</i>'.repeat(28000) + ';\\n'),
+        }));
+      `);
+      for (const k of ['parens', 'arrays', 'jsx']) expect(out[k]!.error, k).toMatch(/nest more than 2,000 deep, which oxc-parser can't parse without crashing/);
+      // a Vue directive's expression past the limit is one the scan can't read, as one oxc can't parse
+      expect(out.vue).toEqual({ sites: 0 });
+    }, 60_000);
+
+    it('row 5: a literal class is read at any depth, for every check', async () => {
+      // 64 levels: the cap round 7 set marked the expression unknown, so no class and no finding
+      const text = `import clsx from "clsx"; export const A = () => <i className={clsx(${'['.repeat(64)}"p-[13px]"${']'.repeat(64)})} />;\n`;
+      const found = checkSites(await extractSites('A.tsx', text, project), scope).map((f) => f.rule);
+      expect(found).toEqual(['web/tailwind-arbitrary-value']);
+      const deeper = `export const A = () => <i style={{ padding: ${'('.repeat(1)}c ? ${'(d ? '.repeat(500)}'13px'${' : 1)'.repeat(500)} : 2${')'.repeat(1)} }} />;\n`;
+      expect(checkSites(await extractSites('A.tsx', deeper, project), scope).map((f) => f.rule)).toContain('web/registry-only');
+    });
+
+    it('row 4: a run-time style template is built with a fixed filler, never by searching the file for an absent marker', async () => {
+      const input = `/* izzy-ds-hole${'-x'.repeat(100_000)} */\nexport const A = ({ d }) => <i style={{ transition: \`width \${d}ms\` }} />;\n`;
+      await extractSites('A.tsx', 'export const B = () => <i />;\n', project); // oxc loaded
+      const start = performance.now();
+      const found = await motion('A.tsx', input);
+      expect(performance.now() - start).toBeLessThan(300);
+      expect(at(found)).toEqual([['web/animated-layout-property', 2]]);
+      // a template's own text that looks like a marker is static text
+      expect(at(await motion('A.tsx', 'export const A = ({ d }) => <i style={{ transition: `width izzy-ds-hole ${d}ms` }} />;\n'))).toEqual([['web/animated-layout-property', 1]]);
+      // the filler is one code unit a template's own text can't hold: a lone U+DBFF written there (`\uDBFF`) is replaced
+      const sites = await extractSites('A.tsx', 'export const A = ({ d }) => <i style={{ transition: `\\uDBFF width ${d}ms ${d}` }} />;\n', project);
+      const written = sites.find((x) => x.written !== undefined)!.written!;
+      expect(written.text.split(written.hole)).toHaveLength(3); // two expressions, two fillers
+      expect(written.text.startsWith(String.fromCharCode(0xfffd))).toBe(true);
+    });
+
+    it('row 6: a character reference that decodes to two code points, or two code units, keeps the finding and its place', async () => {
+      for (const [file, wrap] of [['A.html', (b: string) => b], ['A.vue', (b: string) => `<template>${b}</template>`], ['A.svelte', (b: string) => b]] as const) {
+        for (const reference of ['&NotEqualTilde;', '&#x1F600;']) {
+          const found = await motion(file, `${wrap(`<p style="--x: ${reference};\ntransition: width 1s"></p>`)}\n`);
+          expect(found.map((f) => [f.rule, f.line, f.snippet]), `${file} ${reference}`).toEqual([['web/animated-layout-property', 2, 'transition: width 1s']]);
+        }
+      }
+    });
+
+    it("the confirm's X4: a value holding `\"` is read in single quotes, so its references still map", async () => {
+      for (const [file, wrap] of [['A.html', (b: string) => b], ['A.vue', (b: string) => `<template>${b}</template>`], ['A.svelte', (b: string) => b]] as const) {
+        const found = await motion(file, `${wrap(`<i style='font-family: "a&amp;b"; transition: width 1s'></i>`)}\n`);
+        expect(found.map((f) => [f.rule, f.snippet]), file).toEqual([['web/animated-layout-property', 'transition: width 1s']]);
+      }
+    });
+  });
 });
+

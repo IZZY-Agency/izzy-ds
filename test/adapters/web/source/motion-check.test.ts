@@ -595,3 +595,33 @@ describe('round 7: one block, as written', () => {
     expect(hoverContext(['.a', '@at-root', '.b:hover'])).toBe(true);
   });
 });
+
+// PR #16 round 8 (Codex rows 7 and 9; the confirm's mutants X1 and X2). Test inputs throughout; each skipped case names the
+// rendered rule that reads it instead.
+describe('round 8: one block, as written', () => {
+  it('row 9: a keyframe declaration with !important is ignored, as CSS Animations ignores it', () => {
+    // CSS Animations: no animation at all
+    expect(checkMotionBlock(block(['width', '10px', true]), KEYFRAMES)).toEqual([]);
+    expect(checkMotionBlock(block(['width', '10px !important']), KEYFRAMES)).toEqual([]);
+    expect(checkMotionBlock(block(['width', '10px']), KEYFRAMES).map((v) => v.rule)).toEqual(['web/animated-layout-property']);
+  });
+
+  it('row 7: an arbitrary variant is read as a selector: strings and attribute values are never syntax', () => {
+    expect(variantKind("[&[data-x=':before']]")).toBe('condition');
+    expect(variantKind("[&[data-x='(']_>_span]")).toBe('other');
+    expect(variantKind("[&[data-x='\\:hover']]")).toBe('condition');
+    expect(variantKind('[&[data-x="a]b"]:hover]')).toBe('hover');
+    expect(variantKind("[&:is('a,b')]")).toBe('condition');
+  });
+
+  it("the confirm's X1 and X2: vertical-rl's block sides and horizontal-tb rtl's inline sides are each a writing mode", () => {
+    const rules = (value: string) => checkMotionBlock(block(['transition', value]), PLAIN).map((v) => v.rule);
+    // vertical-rl: block-start is right
+    expect(rules('right 1s, inset-block-start 0s')).toEqual([]);
+    // horizontal-tb rtl: inline-start is right
+    expect(rules('margin-right 1s, margin-inline-start 0s')).toEqual([]);
+    // block-end is right in vertical-lr
+    expect(rules('margin-right 1s, margin-block-end 0s')).toEqual([]);
+    expect(rules('margin-right 1s, margin-bottom 0s')).toEqual(['web/animated-layout-property']);
+  });
+});

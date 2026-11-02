@@ -20,7 +20,7 @@ import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBo
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
 import { cssIdentName, selectedClasses } from './css-ident.js';
-import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode } from './motion-check.js';
+import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode, type GuardMemo } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -1019,34 +1019,63 @@ export class NoUtilitiesError extends Error {
 export function applySitesOf(file: string, parsed: Root | postcss.Document): ClassSite[] {
   const sites: ClassSite[] = [];
   const parts = new Map<unknown, number>(); // each block's @apply rules so far
-  // every at-rule, in source order, with a stack of its own: postcss's walk recurses over the nesting depth (PR #16 round
-  // 7, row 15)
-  const atRules: AtRule[] = [];
-  const stack: { type: string; nodes?: unknown[] }[] = [parsed];
+  // whether a block is mixed (mixedBlock), read once per block (PR #16 round 8, row 3: once per @apply, each read all its
+  // siblings again)
+  const mixed = new Map<unknown, boolean>();
+  const guards: GuardMemo = new WeakMap(); // each block's guard, read once in this file
+  // Every at-rule, in source order, with the chain of rules enclosing it: a stack of its own, since postcss's walk recurses
+  // over the nesting depth (round 7, row 15). A chain is linked to its parent's, one node per rule, shared by everything
+  // under it (round 8, row 2: never a string per site).
+  const atRules: { rule: AtRule; chain: SelectorChain | null }[] = [];
+  type Item = { node: { type: string; nodes?: unknown[]; selector?: string }; chain: SelectorChain | null };
+  const stack: Item[] = [{ node: parsed, chain: null }];
   while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (node.type === 'atrule') atRules.push(node as unknown as AtRule);
+    const { node, chain } = stack.pop()!;
+    if (node.type === 'atrule') atRules.push({ rule: node as unknown as AtRule, chain });
+    const inner = node.type === 'rule' ? { selector: node.selector ?? '', parent: chain } : chain;
     const children = node.nodes ?? [];
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i] as { type: string; nodes?: unknown[] });
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i] as Item['node'], chain: inner });
   }
-  for (const rule of atRules) {
+  for (const { rule, chain } of atRules) {
     if (cssIdentName(rule.name).toLowerCase() !== 'apply') continue;
     const start = rule.source?.start;
     if (start === undefined) continue;
-    const symbol = selectorChain(rule);
     const block = rule.parent as (Container & BlockNode) | undefined;
     const part = parts.get(block) ?? 0;
     parts.set(block, part + 1);
     const at = block?.source?.start ?? start;
     // the block's guard (PR #16 round 6, row 10): its classes' variants join it in tailwind-motion, through one guard
-    const guard = guardOfNode(block as EnclosingNode | undefined);
-    const motion = mixedBlock(block) ? {} : { motion: { list: `b:${at.line}:${at.column}`, part, guard } };
+    const guard = guardOfNode(block as EnclosingNode | undefined, guards);
+    let isMixed = mixed.get(block);
+    if (isMixed === undefined) mixed.set(block, (isMixed = mixedBlock(block)));
+    const motion = isMixed ? {} : { motion: { list: `b:${at.line}:${at.column}`, part, guard } };
     for (const { token, line, column } of applyClassesOf(rule)) {
       if (!applyTokens(token).includes(token)) continue; // `!important`
-      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true, ...motion });
+      const site = { file, line, column, token, group: `a:${start.line}:${start.column}`, apply: true as const, ...motion };
+      // its symbol, the chain of enclosing selectors, is made when something reads it (a finding), once per rule
+      Object.defineProperty(site, 'symbol', { get: () => chainText(chain), enumerable: true });
+      sites.push(site as ClassSite);
     }
   }
   return sites;
+}
+
+// The selectors enclosing an @apply, innermost last: each rule's node linked to its enclosing rule's (applySitesOf).
+interface SelectorChain {
+  readonly selector: string;
+  readonly parent: SelectorChain | null;
+  text?: string;
+}
+// A chain as a symbol (`.card > &:hover`), or `(root)`: each node's text made once, from its parent's, with no recursion.
+function chainText(chain: SelectorChain | null): string {
+  if (chain === null) return '(root)';
+  const todo: SelectorChain[] = [];
+  for (let c: SelectorChain | null = chain; c !== null && c.text === undefined; c = c.parent) todo.push(c);
+  for (let i = todo.length - 1; i >= 0; i--) {
+    const c = todo[i]!;
+    c.text = c.parent === null ? c.selector : `${c.parent.text!} > ${c.selector}`;
+  }
+  return chain.text!;
 }
 
 /**
@@ -1077,14 +1106,6 @@ export function applyClassesOf(rule: AtRule): { token: string; line: number; col
     out.push({ token: m[0], line, column: lineStart === -1 ? start.column + head + at : at - lineStart + 1 });
   }
   return out;
-}
-
-function selectorChain(node: ChildNode): string {
-  const chain: string[] = [];
-  for (let cur = node.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
-    if (cur.type === 'rule') chain.push((cur as postcss.Rule).selector);
-  }
-  return chain.length === 0 ? '(root)' : chain.reverse().join(' > ');
 }
 
 /** The feeds and aliases of a build merged into the run's, the feeds closed over both (as collectScope closes a run's). */

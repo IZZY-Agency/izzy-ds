@@ -17,7 +17,9 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
-import { blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import { applySitesOf, blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import postcss from 'postcss';
+import { spawnSync } from 'node:child_process';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
 import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -1126,6 +1128,98 @@ describe('motion rules on compiled Tailwind classes', () => {
         expect(unit('web:source:tailwind:src/components/Fail.tsx')).toMatchObject({ detail: "the motion rules couldn't judge src/components/Fail.tsx (its classes): test input: a forced failure" });
         expect(failed.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule))).toEqual([]);
       });
+    });
+  });
+
+  // PR #16 round 8 (Codex rows 2, 3, 7, 8 and 9). Test inputs throughout; each skipped case names the rendered rule that
+  // reads it instead.
+  describe('round 8: one class list, as written', () => {
+    it('row 2: nested @apply sites share their chain of selectors: 12,000 levels in a 256 MB child, in under 2 s', () => {
+      const script = `
+        const { registerHooks, createRequire } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(packageRoot())};
+        const { applySitesOf } = await import(repo + '/src/adapters/web/source/tailwind-compile.ts');
+        const root = createRequire(repo + '/package.json')('postcss').parse('.a{@apply p-px;'.repeat(12000) + '}'.repeat(12000));
+        const start = performance.now();
+        const sites = applySitesOf('A.css', root);
+        const ms = performance.now() - start;
+        console.log(JSON.stringify({ ms, sites: sites.length, first: sites[0].symbol, second: sites[1].symbol }));
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+      expect(child.status, child.stderr.slice(0, 300)).toBe(0);
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; sites: number; first: string; second: string };
+      expect(out).toMatchObject({ sites: 12_000, first: '.a', second: '.a > .a' });
+      expect(out.ms).toBeLessThan(2000);
+    }, 60_000);
+
+    it('row 3: sibling @apply rules read their block once: 16,000 of them (192 KB) in under 300 ms', () => {
+      const root = postcss.parse(`.a{${'@apply p-px;'.repeat(16_000)}}`);
+      const times: number[] = [];
+      let count = 0;
+      for (let k = 0; k < 3; k++) {
+        const start = performance.now();
+        count = applySitesOf('A.css', root).length;
+        times.push(performance.now() - start);
+      }
+      expect(count).toBe(16_000);
+      expect(Math.min(...times)).toBeLessThan(300);
+    });
+
+    const CLASSES = [
+      "[&[data-x=':before']]:hover:scale-105",
+      "hover:[&[data-x='(']_>_span]:scale-105",
+      "[&[data-x='\\:hover']]:scale-105",
+      'hover:[transition:all_1s] [&:hover]:[transition-duration:0s]',
+      'transition-all [&:hover]:duration-0',
+      'hover:transition-all hover:duration-0',
+      'hover:transition-all hover:duration-300',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 8)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        write(r, 'src/components/Round8.tsx', LINES.join('\n'));
+        write(r, 'src/styles/round8.module.css', [
+          '/* test input */',
+          '@reference "../app/globals.css";',
+          '@keyframes grow { to { @apply w-full!; } }',
+          '@keyframes wide { to { @apply w-full; } }',
+          '',
+        ].join('\n'));
+      });
+      const units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('ound8')).map((f) => [f.file, f.line, f.rule, f.snippet]);
+    }, 120_000);
+    const on = (file: string, line: number) => found.filter(([f, l]) => f === file && l === line).map(([, , rule]) => rule);
+    const tsx = (classes: string) => on('src/components/Round8.tsx', LINES.indexOf(`    <button className="${classes}" />`) + 1);
+
+    it("row 7: an arbitrary variant's strings and attribute values are never selector syntax", () => {
+      expect(tsx("[&[data-x=':before']]:hover:scale-105")).toEqual(['web/hover-scale']);
+      // rendered web/hover-scale: a child combinator styles another box
+      expect(tsx("hover:[&[data-x='(']_>_span]:scale-105")).toEqual([]);
+      expect(tsx("[&[data-x='\\:hover']]:scale-105")).toEqual([]);
+    });
+
+    it('row 8: two hover stacks, or an arbitrary selector variant, leave only the unconditional bucket judged', () => {
+      // rendered web/transition-all: `[&:hover]` is emitted later, with equal specificity
+      expect(tsx('hover:[transition:all_1s] [&:hover]:[transition-duration:0s]')).toEqual([]);
+      expect(tsx('transition-all [&:hover]:duration-0')).toEqual(['web/transition-all']);
+      expect(tsx('hover:transition-all hover:duration-0')).toEqual([]);
+      expect(tsx('hover:transition-all hover:duration-300')).toEqual(['web/transition-all']);
+    });
+
+    it('row 9: an important class in @keyframes animates nothing', () => {
+      expect(on('src/styles/round8.module.css', 3)).toEqual([]);
+      expect(on('src/styles/round8.module.css', 4)).toEqual(['web/animated-layout-property']);
     });
   });
 });

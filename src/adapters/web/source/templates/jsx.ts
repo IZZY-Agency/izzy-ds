@@ -7,6 +7,7 @@ import { cssIdentName, leadingFunction } from '../css-ident.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import { splitImportant } from '../motion-check.js';
+import { MAX_NESTING, NestingError, scriptNesting } from './nesting.js';
 import type { StyleSite } from './index.js';
 
 // An ESTree node as oxc-parser, the Astro compiler and Svelte produce it.
@@ -39,7 +40,7 @@ export interface Scan {
   app?: StyleApplication; // the style application being read (PR #16 round 4)
   unsure?: number; // > 0 while a style declaration is read under a condition, in a spread or in a shared object
   sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later reading finds it again
-  depth?: number; // how many class or style expressions are being read, one inside another (nested)
+  decode?: (reference: string) => string; // how the file's parser decodes a character reference (entities.ts)
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -114,27 +115,6 @@ export function newScan(
   if (sink.sites !== undefined) scan.classSites = sink.sites;
   if (sink.groups !== undefined) scan.groupFlags = sink.groups;
   return scan;
-}
-
-/**
- * How deep the class and style readers follow one expression inside another (PR #16 round 7, row 15): they recurse, so the
- * depth is bounded by a constant. A part deeper than this is read as one the scan can't read: its class list is dynamic,
- * its style is a dynamic site.
- */
-const MAX_NESTING = 64;
-// Reads `read` one expression deeper, or calls `tooDeep` past MAX_NESTING.
-function nested(scan: Scan, read: () => void, tooDeep: () => void): void {
-  const depth = scan.depth ?? 0;
-  if (depth >= MAX_NESTING) {
-    tooDeep();
-    return;
-  }
-  scan.depth = depth + 1;
-  try {
-    read();
-  } finally {
-    scan.depth = depth;
-  }
 }
 
 /** Reads classes that apply only under a condition (`?:`, `&&`, an object key, a variant). */
@@ -226,16 +206,6 @@ export function inStyleApplication(scan: Scan, read: () => void, element = true)
   app.entries.forEach((e, order) => (e.site.motion = { app: app.id, order }));
 }
 
-// Reads `read` where what it records may be absent or replaced at run time: a condition, a spread, a shared object.
-function unsure(scan: Scan, read: () => void): void {
-  scan.unsure = (scan.unsure ?? 0) + 1;
-  try {
-    read();
-  } finally {
-    scan.unsure -= 1;
-  }
-}
-
 // The motion rules read an element's transitions, and an `all` that resets them (PR #16 round 5, row 14); an inline style
 // is never under :hover or in @keyframes.
 export const isMotionStyle = (name: string): boolean => /^(?:transition(?:-property|-duration)?|all)$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
@@ -252,9 +222,11 @@ export interface ScriptComment {
 }
 /**
  * Parses a script with oxc, and throws when oxc reports a parse error: a file the scanner can't read is an error, never
- * a pass. `commonjs` for `.cjs` / `.cts` (top-level `return`, `require`).
+ * a pass. `commonjs` for `.cjs` / `.cts` (top-level `return`, `require`). A script nested deeper than MAX_NESTING throws
+ * before oxc reads it (PR #16 round 8, row 5: oxc aborts the process past about 5,000 nested brackets).
  */
 export function parseScript(code: string, lang: ScriptLang, sourceType?: 'module' | 'commonjs'): { program: Node; comments: ScriptComment[] } {
+  if (scriptNesting(code, lang === 'tsx' || lang === 'jsx') > MAX_NESTING) throw new NestingError('brackets and elements', 'oxc-parser');
   const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(sourceType === undefined ? {} : { sourceType }) });
   const error = result.errors.find((e) => String(e.severity) === 'Error');
   if (error !== undefined) {
@@ -268,6 +240,8 @@ export function parseProgram(code: string, lang: ScriptLang, sourceType?: 'modul
 }
 /** An expression as a node whose offsets are relative to the start of `code` plus one (the opening paren); base = start - 1. */
 export function parseExpression(code: string): Node | null {
+  // nested deeper than oxc survives: one the scan can't read, as one oxc can't parse (PR #16 round 8, row 5)
+  if (scriptNesting(code, true) > MAX_NESTING) return null;
   const stmt = (parseSync('expression.ts', `(${code}\n)`, { lang: 'ts', preserveParens: false }).program as unknown as Node).body?.[0];
   return stmt?.type === 'ExpressionStatement' ? (stmt.expression as Node) : null;
 }
@@ -480,121 +454,147 @@ const calleeName = (scan: Scan, n: Node): string | null => (n.type === 'Identifi
 /**
  * Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. Any
  * other part may hold any class, so its group is marked dynamic (PR #16 round 4): a template hole, a name, another call.
+ * Read with a stack of its own, at any depth (PR #16 round 8, row 5: a depth cap dropped the literal classes past it, which
+ * the value, compiled-class and token-usage checks read too).
  */
 export function addClassExpr(scan: Scan, node: unknown, base: number, st: State): void {
-  if (!isNode(node)) return;
-  nested(scan, () => classExpr(scan, unwrap(node), base, st), () => markDynamic(scan));
-}
-function classExpr(scan: Scan, n: Node, base: number, st: State): void {
-  switch (n.type) {
-    case 'Literal':
-      if (typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st);
-      break;
-    case 'TemplateLiteral': {
-      if (n.expressions.length > 0) markDynamic(scan);
-      const parts = templateParts(scan, n, base);
-      parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0, end: i < parts.length - 1 }));
-      break;
-    }
-    case 'ConditionalExpression':
-      underCondition(scan, () => {
-        addClassExpr(scan, n.consequent, base, st);
-        addClassExpr(scan, n.alternate, base, st);
-      });
-      break;
-    case 'LogicalExpression':
-      underCondition(scan, () => {
-        // the left of `&&` gives a class only when it is falsy, so never one: it is read for its strings alone
-        if (n.operator === '&&') readOnly(scan, () => addClassExpr(scan, n.left, base, st));
-        else addClassExpr(scan, n.left, base, st);
-        addClassExpr(scan, n.right, base, st);
-      });
-      break;
-    case 'BinaryExpression':
-      // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25), and a token at a
-      // join is no class (round 6, row 6)
-      markDynamic(scan);
-      joined(scan, n.left, base, st, { end: true });
-      joined(scan, n.right, base, st, { start: true });
-      break;
-    case 'ArrayExpression':
-      for (const el of n.elements) addClassExpr(scan, el, base, st);
-      break;
-    case 'SpreadElement':
-      addClassExpr(scan, n.argument, base, st);
-      break;
-    case 'ObjectExpression':
-      // clsx's `{ class: condition }`: a key applies only when its value is truthy
-      underCondition(scan, () => {
-        for (const p of n.properties) {
-          if (p.type !== 'Property') { markDynamic(scan); continue; } // a spread: its keys are unknown
-          if (p.computed) addClassExpr(scan, p.key, base, st);
-          else if (p.key.type === 'Identifier') addClassString(scan, p.key.name, p.key.start + base, st);
-          else addClassExpr(scan, p.key, base, st);
-        }
-      });
-      break;
-    case 'CallExpression': addClassCall(scan, n, base, st); break;
-    case 'TaggedTemplateExpression':
-      if (calleeName(scan, n.tag) !== null) addClassExpr(scan, n.quasi, base, st);
-      else markDynamic(scan);
-      break;
-    case 'Identifier':
-      if (n.name !== 'undefined') markDynamic(scan);
-      break;
-    default: markDynamic(scan); break;
-  }
+  readClasses(scan, { node, base, st, mode: 'expr' });
 }
 
-// One side of a joined string: a string literal's token at the join is no class; anything else is read as usual.
-function joined(scan: Scan, node: unknown, base: number, st: State, touches: { start?: boolean; end?: boolean }): void {
-  const n = isNode(node) ? unwrap(node) : null;
-  if (n?.type === 'Literal' && typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st, touches);
-  else addClassExpr(scan, node, base, st);
-}
-
-// Reads `read` without marking its group dynamic: an expression whose value never reaches the class list.
-function readOnly(scan: Scan, read: () => void): void {
-  const group = scan.group;
-  const before = group === undefined ? undefined : scan.groupFlags?.get(group)?.dynamic;
-  try {
-    read();
-  } finally {
-    if (group !== undefined && before === undefined) delete flagsOf(scan, group).dynamic;
-  }
-}
-
-// Every string in a cva or tv config, except object keys (variant and slot names).
-function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): void {
-  if (!isNode(node)) return;
-  nested(scan, () => deepStrings(scan, unwrap(node), base, st), () => markDynamic(scan));
-}
-function deepStrings(scan: Scan, n: Node, base: number, st: State): void {
-  if (n.type === 'ObjectExpression') {
-    // a config's `base` always applies; its variants, slots and compound variants only when selected
-    for (const p of n.properties) {
-      const value = p.type === 'Property' ? p.value : p.argument;
-      const always = p.type === 'Property' && !p.computed && (p.key?.name === 'base' || p.key?.value === 'base');
-      if (always) addDeepStrings(scan, value, base, st);
-      else underCondition(scan, () => addDeepStrings(scan, value, base, st));
-    }
-  } else if (n.type === 'ArrayExpression') {
-    for (const el of n.elements) addDeepStrings(scan, el, base, st);
-  } else {
-    addClassExpr(scan, n, base, st);
-  }
-}
-
+/** A helper call's classes: cva(base, config) and tv(config), the base (a string or array) and every string the config holds. */
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
-  const name = calleeName(scan, n.callee);
-  if (name === null) { markDynamic(scan); return; } // another function: whatever classes it returns
-  // cva(base, config) and tv(config): the base (a string or array) and every string the config holds
-  inClassGroup(scan, n.start + base, () => {
-    for (const arg of n.arguments as Node[]) {
-      if (CONFIG_FNS.has(name)) addDeepStrings(scan, arg, base, st);
-      else addClassExpr(scan, arg, base, st);
+  readClasses(scan, { node: n, base, st, mode: 'expr' });
+}
+
+// One part of a class expression still to read (readClasses), with what holds while it is read:
+// - mode: `expr`, any expression; `deep`, a cva or tv config (every string but object keys); `joined`, one side of a `+`
+//   (a string literal's token at the join is no class); `key`, an object key's name;
+// - cond: how many conditions it is under (Scan.conditional); group: the class group it is read in (Scan.group);
+// - quiet: a group this part never marks dynamic: the left of `&&`, which gives a class only when it is falsy, so never
+//   one, and is read for its strings alone.
+interface ClassPart {
+  node: unknown;
+  base: number;
+  st: State;
+  mode: 'expr' | 'deep' | 'joined' | 'key';
+  touches?: { start?: boolean; end?: boolean };
+  cond?: number;
+  group?: number | undefined;
+  quiet?: number | undefined;
+}
+
+// Reads a class expression part by part, from a stack, in source order: no recursion over its depth.
+function readClasses(scan: Scan, root: ClassPart): void {
+  const saved = { cond: scan.conditional, group: scan.group };
+  const stack: ClassPart[] = [{ ...root, cond: scan.conditional ?? 0, group: scan.group }];
+  try {
+    while (stack.length > 0) {
+      const part = stack.pop()!;
+      const { base, st, cond = 0, group, quiet } = part;
+      scan.conditional = cond;
+      if (group === undefined) delete scan.group;
+      else scan.group = group;
+      const dynamic = () => {
+        if (group !== undefined && group !== quiet) flagsOf(scan, group).dynamic = true;
+      };
+      // children, read in the order given (pushed in reverse; never spread, since an array may hold very many)
+      const then = (children: readonly ClassPart[]) => {
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+      };
+      const child = (node: unknown, more: Partial<ClassPart> = {}): ClassPart => ({ node, base, st, mode: 'expr', cond, group, quiet, ...more });
+      if (part.mode === 'key') {
+        const key = part.node as Node;
+        addClassString(scan, key.name, key.start + base, st);
+        continue;
+      }
+      if (!isNode(part.node)) continue;
+      const n = unwrap(part.node);
+      if (part.mode === 'joined') {
+        if (n.type === 'Literal' && typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st, part.touches);
+        else then([child(n)]);
+        continue;
+      }
+      if (part.mode === 'deep') {
+        if (n.type === 'ObjectExpression') {
+          // a config's `base` always applies; its variants, slots and compound variants only when selected
+          then(n.properties.map((p: Node) => {
+            const always = p.type === 'Property' && !p.computed && (p.key?.name === 'base' || p.key?.value === 'base');
+            return child(p.type === 'Property' ? p.value : p.argument, { mode: 'deep', cond: always ? cond : cond + 1 });
+          }));
+        } else if (n.type === 'ArrayExpression') {
+          then(n.elements.map((el: unknown) => child(el, { mode: 'deep' })));
+        } else {
+          then([child(n)]);
+        }
+        continue;
+      }
+      switch (n.type) {
+        case 'Literal':
+          if (typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st);
+          break;
+        case 'TemplateLiteral': {
+          if (n.expressions.length > 0) dynamic();
+          const parts = templateParts(scan, n, base);
+          parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0, end: i < parts.length - 1 }));
+          break;
+        }
+        case 'ConditionalExpression':
+          then([child(n.consequent, { cond: cond + 1 }), child(n.alternate, { cond: cond + 1 })]);
+          break;
+        case 'LogicalExpression':
+          then([child(n.left, { cond: cond + 1, quiet: n.operator === '&&' && quiet === undefined ? group : quiet }), child(n.right, { cond: cond + 1 })]);
+          break;
+        case 'BinaryExpression':
+          // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25), and a token at a
+          // join is no class (round 6, row 6)
+          dynamic();
+          then([child(n.left, { mode: 'joined', touches: { end: true } }), child(n.right, { mode: 'joined', touches: { start: true } })]);
+          break;
+        case 'ArrayExpression':
+          then(n.elements.map((el: unknown) => child(el)));
+          break;
+        case 'SpreadElement':
+          then([child(n.argument)]);
+          break;
+        case 'ObjectExpression':
+          // clsx's `{ class: condition }`: a key applies only when its value is truthy
+          then(n.properties.flatMap((p: Node): ClassPart[] => {
+            if (p.type !== 'Property') {
+              dynamic(); // a spread: its keys are unknown
+              return [];
+            }
+            if (!p.computed && p.key.type === 'Identifier') return [child(p.key, { mode: 'key', cond: cond + 1 })];
+            return [child(p.key, { cond: cond + 1 })];
+          }));
+          break;
+        case 'CallExpression': {
+          const name = calleeName(scan, n.callee);
+          if (name === null) {
+            dynamic(); // another function: whatever classes it returns
+            break;
+          }
+          // a helper call's tokens are one group, unless one is already open (a call inside a class attribute)
+          const own = group ?? n.start + base;
+          then((n.arguments as Node[]).map((arg) => child(arg, { mode: CONFIG_FNS.has(name) ? 'deep' : 'expr', group: own })));
+          break;
+        }
+        case 'TaggedTemplateExpression':
+          if (calleeName(scan, n.tag) !== null) then([child(n.quasi)]);
+          else dynamic();
+          break;
+        case 'Identifier':
+          if (n.name !== 'undefined') dynamic();
+          break;
+        default:
+          dynamic();
+          break;
+      }
     }
-  });
+  } finally {
+    scan.conditional = saved.cond;
+    if (saved.group === undefined) delete scan.group;
+    else scan.group = saved.group;
+  }
 }
 
 // ---- style values ----
@@ -616,12 +616,17 @@ const numText = (scan: Scan, n: number, property: string): Resolved => ({
   dynamic: false,
 });
 
-// Text for a template's run-time parts that its static text never holds, so only a hole contains it.
-function holeFor(scan: Scan, statics: string): string {
-  let hole = 'izzy-ds-hole';
-  while (scan.text.includes(hole) || statics.includes(hole)) hole += '-x';
-  return hole;
-}
+/**
+ * The filler standing for each run-time part of a template value (PR #16 round 8, row 4): one fixed code unit, a lone
+ * surrogate. A template's static text can't hold it once sanitised (each one there becomes U+FFFD), and CSS escape
+ * decoding never gives one (an escaped surrogate decodes to U+FFFD), so a token holds it exactly where it overlaps a
+ * filler's range in the built text. Nothing searches for a marker absent from the file: the search it replaces
+ * (`holeFor`) lengthened one until the whole file lacked it, quadratic on a file holding its stem.
+ */
+export const HOLE = String.fromCharCode(0xdbff);
+const REPLACEMENT = String.fromCharCode(0xfffd);
+/** A template's static text, with any code unit that would read as a filler (HOLE) replaced by U+FFFD. */
+export const sanitised = (text: string): string => (text.includes(HOLE) ? text.split(HOLE).join(REPLACEMENT) : text);
 
 /**
  * A value assembled from static text and expressions: only the final unit is known. A var() built at run time
@@ -630,12 +635,21 @@ function holeFor(scan: Scan, statics: string): string {
  */
 export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan: Scan, base: number, display?: string): Resolved[] {
   if (parts.every((p) => 'text' in p)) return [{ text: parts.map((p) => (p as { text: string }).text).join(''), dynamic: false }];
-  const exprs = parts.filter((p): p is { expr: Node } => 'expr' in p);
-  const span = () => scan.text.slice(Math.min(...exprs.map((p) => p.expr.start)) + base, Math.max(...exprs.map((p) => p.expr.end)) + base);
-  const hole = holeFor(scan, parts.map((p) => ('text' in p ? p.text : '')).join(''));
-  const written = { text: parts.map((p) => ('text' in p ? p.text : hole)).join(''), hole };
-  const first = parts[0];
-  if (first !== undefined && 'text' in first && leadingFunction(first.text) === 'var') { // `v\61r(` too: names are decoded
+  // the source from the first expression to the last (no spread of every expression's offset: a template may hold many)
+  let from = Infinity;
+  let to = -Infinity;
+  for (const p of parts) {
+    if ('expr' in p) {
+      from = Math.min(from, p.expr.start);
+      to = Math.max(to, p.expr.end);
+    }
+  }
+  const span = () => scan.text.slice(from + base, to + base);
+  const hole = HOLE;
+  // the built text: each static part as written (sanitised), each expression one filler
+  const written = { text: parts.map((p) => ('text' in p ? sanitised(p.text) : hole)).join(''), hole };
+  const head = parts[0];
+  if (head !== undefined && 'text' in head && leadingFunction(head.text) === 'var') { // `v\61r(` too: names are decoded
     return [{ text: display ?? span(), dynamic: true }, { text: written.text, dynamic: false, hole }];
   }
   const last = parts[parts.length - 1];
@@ -643,15 +657,31 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
   return [{ text: span(), dynamic: true, written }];
 }
 
+/**
+ * Each value an expression may give a style property: a literal, a constant, a template (resolveParts), or one the scan
+ * can't read (dynamic). A branch (`?:`, `||`, `??`, `&&`'s right) gives each of its values, read from a stack of its own,
+ * at any depth (PR #16 round 8, row 5).
+ */
 export function resolveValue(scan: Scan, node: unknown, base: number, property: string): Resolved[] {
-  if (!isNode(node)) return [];
-  const n = unwrap(node);
-  const dynamic = (): Resolved[] => [{ text: scan.text.slice(n.start + base, n.end + base), dynamic: true }];
-  let out: Resolved[] = [];
-  nested(scan, () => (out = resolved(scan, n, base, property, dynamic)), () => (out = dynamic()));
+  const out: Resolved[] = [];
+  const stack: unknown[] = [node];
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (!isNode(next)) continue;
+    const n = unwrap(next);
+    if (n.type === 'ConditionalExpression') stack.push(n.alternate, n.consequent);
+    else if (n.type === 'LogicalExpression') {
+      stack.push(n.right);
+      if (n.operator !== '&&') stack.push(n.left);
+    } else {
+      for (const r of valueOf(scan, n, base, property)) out.push(r);
+    }
+  }
   return out;
 }
-function resolved(scan: Scan, n: Node, base: number, property: string, dynamic: () => Resolved[]): Resolved[] {
+// The values of an expression that isn't a branch.
+function valueOf(scan: Scan, n: Node, base: number, property: string): Resolved[] {
+  const dynamic = (): Resolved[] => [{ text: scan.text.slice(n.start + base, n.end + base), dynamic: true }];
   switch (n.type) {
     case 'Literal':
       if (typeof n.value === 'string') return [{ text: n.value, dynamic: false }];
@@ -675,12 +705,6 @@ function resolved(scan: Scan, n: Node, base: number, property: string, dynamic: 
       if (c === undefined) return dynamic();
       return [typeof c === 'number' ? numText(scan, c, property) : { text: c, dynamic: false }];
     }
-    case 'ConditionalExpression':
-      return [...resolveValue(scan, n.consequent, base, property), ...resolveValue(scan, n.alternate, base, property)];
-    case 'LogicalExpression':
-      return n.operator === '&&'
-        ? resolveValue(scan, n.right, base, property)
-        : [...resolveValue(scan, n.left, base, property), ...resolveValue(scan, n.right, base, property)];
     default: return dynamic();
   }
 }
@@ -814,61 +838,94 @@ function splitDeclarations(scan: Scan, css: string, st: State, more: StyleMore, 
  * Anything it cannot read statically is recorded as a dynamic site.
  */
 export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State): void {
-  inStyleApplication(scan, () => styleExpr(scan, node, base, st), st.element === true);
+  inStyleApplication(scan, () => readStyle(scan, node, base, st), st.element === true);
 }
-function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
-  if (!isNode(node)) return;
-  const n = unwrap(node);
-  nested(scan, () => styleOf(scan, n, base, st), () => dynamicSite(scan, n, base, st));
-}
-function styleOf(scan: Scan, n: Node, base: number, st: State): void {
-  switch (n.type) {
-    case 'ObjectExpression': {
-      const keys = new Set<string>();
-      for (const p of n.properties) {
-        if (p.type === 'SpreadElement') { unsure(scan, () => styleExpr(scan, p.argument, base, st)); continue; }
+
+// One part of a style expression still to read (readStyle): an expression, one property of an object (`keys`: the object's
+// keys so far), or the end of a shared object's reading (`done`). `unsure`: how many places it is under where what it
+// records may be absent or replaced at run time (Scan.unsure).
+type StylePart =
+  | { kind: 'expr'; node: unknown; base: number; unsure: number }
+  | { kind: 'property'; node: Node; base: number; unsure: number; keys: Set<string> }
+  | { kind: 'done'; name: string };
+
+// Reads a style expression part by part, from a stack, in source order: no recursion over its depth (PR #16 round 8, row 5).
+function readStyle(scan: Scan, node: unknown, base: number, st: State): void {
+  const saved = scan.unsure;
+  const stack: StylePart[] = [{ kind: 'expr', node, base, unsure: scan.unsure ?? 0 }];
+  try {
+    while (stack.length > 0) {
+      const part = stack.pop()!;
+      if (part.kind === 'done') {
+        scan.resolving.delete(part.name);
+        continue;
+      }
+      scan.unsure = part.unsure;
+      const { base: b, unsure } = part;
+      const expr = (n: unknown, more = 0): StylePart => ({ kind: 'expr', node: n, base: b, unsure: unsure + more });
+      if (part.kind === 'property') {
+        const p = part.node;
+        if (p.type === 'SpreadElement') {
+          stack.push(expr(p.argument, 1));
+          continue;
+        }
         if (p.type !== 'Property') continue;
-        if (p.computed) { dynamicSite(scan, p, base, st); continue; }
+        if (p.computed) {
+          dynamicSite(scan, p, b, st);
+          continue;
+        }
         const key = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' && typeof p.key.value === 'string' ? p.key.value : null;
         if (key === null) continue;
         // a key set twice keeps its first place with its last value, which the order of declarations doesn't show
-        if (keys.has(cssProperty(key)) && scan.app !== undefined) scan.app.unknown = true;
-        keys.add(cssProperty(key));
-        addStyleValue(scan, cssProperty(key), p.value, base, st, scan.text.slice(p.start + base, p.end + base), p.start + base);
+        if (part.keys.has(cssProperty(key)) && scan.app !== undefined) scan.app.unknown = true;
+        part.keys.add(cssProperty(key));
+        addStyleValue(scan, cssProperty(key), p.value, b, st, scan.text.slice(p.start + b, p.end + b), p.start + b);
+        continue;
       }
-      break;
+      if (!isNode(part.node)) continue;
+      const n = unwrap(part.node);
+      switch (n.type) {
+        case 'ObjectExpression': {
+          const keys = new Set<string>();
+          for (let i = n.properties.length - 1; i >= 0; i--) stack.push({ kind: 'property', node: n.properties[i], base: b, unsure, keys });
+          break;
+        }
+        case 'ArrayExpression':
+          for (let i = n.elements.length - 1; i >= 0; i--) stack.push(expr(n.elements[i]));
+          break;
+        case 'ConditionalExpression':
+          stack.push(expr(n.alternate, 1), expr(n.consequent, 1));
+          break;
+        case 'LogicalExpression':
+          stack.push(expr(n.right, 1));
+          if (n.operator !== '&&') stack.push(expr(n.left, 1));
+          break;
+        case 'Literal':
+          if (typeof n.value === 'string') addStyleDeclarations(scan, n.value, n.start + b + 1, st);
+          else if (n.value !== null && typeof n.value !== 'boolean') dynamicSite(scan, n, b, st);
+          break;
+        case 'TemplateLiteral':
+          if (n.expressions.length === 0) addStyleDeclarations(scan, n.quasis[0].value.cooked ?? '', templateParts(scan, n, b)[0]!.start, st);
+          else dynamicSite(scan, n, b, st);
+          break;
+        case 'Identifier': {
+          if (n.name === 'undefined') break;
+          const obj = scan.objects.get(n.name);
+          if (obj === undefined || scan.resolving.has(n.name)) {
+            dynamicSite(scan, n, b, st);
+            break;
+          }
+          // a shared object: its declarations are another place's; read once at a time (a cycle is dynamic)
+          scan.resolving.add(n.name);
+          stack.push({ kind: 'done', name: n.name }, { kind: 'expr', node: obj.node, base: obj.base, unsure: unsure + 1 });
+          break;
+        }
+        default:
+          dynamicSite(scan, n, b, st);
+      }
     }
-    case 'ArrayExpression': for (const el of n.elements) styleExpr(scan, el, base, st); break;
-    case 'ConditionalExpression':
-      unsure(scan, () => {
-        styleExpr(scan, n.consequent, base, st);
-        styleExpr(scan, n.alternate, base, st);
-      });
-      break;
-    case 'LogicalExpression':
-      unsure(scan, () => {
-        if (n.operator !== '&&') styleExpr(scan, n.left, base, st);
-        styleExpr(scan, n.right, base, st);
-      });
-      break;
-    case 'Literal':
-      if (typeof n.value === 'string') addStyleDeclarations(scan, n.value, n.start + base + 1, st);
-      else if (n.value !== null && typeof n.value !== 'boolean') dynamicSite(scan, n, base, st);
-      break;
-    case 'TemplateLiteral':
-      if (n.expressions.length === 0) addStyleDeclarations(scan, n.quasis[0].value.cooked ?? '', templateParts(scan, n, base)[0]!.start, st);
-      else dynamicSite(scan, n, base, st);
-      break;
-    case 'Identifier': {
-      if (n.name === 'undefined') break;
-      const obj = scan.objects.get(n.name);
-      if (obj === undefined || scan.resolving.has(n.name)) { dynamicSite(scan, n, base, st); break; }
-      scan.resolving.add(n.name);
-      unsure(scan, () => styleExpr(scan, obj.node, obj.base, st)); // a shared object: its declarations are another place's
-      scan.resolving.delete(n.name);
-      break;
-    }
-    default: dynamicSite(scan, n, base, st);
+  } finally {
+    scan.unsure = saved;
   }
 }
 

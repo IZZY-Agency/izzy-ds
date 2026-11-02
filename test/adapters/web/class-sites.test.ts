@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { parseTemplate, scanOf } from '../../../src/adapters/web/source/templates/index.js';
+import { addClassExpr, inClassGroup, newScan, rootState, type RawClassSite } from '../../../src/adapters/web/source/templates/jsx.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // the kit's own install serves the framework parsers (vue, svelte), as in templates.test.ts
@@ -172,3 +173,20 @@ describe('class sites, round 7', () => {
     expect(await lists('src/A.svelte', '<i class="{x}duration-0 transition-all"></i>\n')).toEqual([['transition-all', true]]);
   });
 });
+
+// PR #16 round 8 (Codex row 5). Every node and text is a test input.
+describe('class sites, round 8', () => {
+  it('row 5: the class reader follows a literal array at any depth, with a stack of its own', () => {
+    // 10,000 nested arrays around one literal: no parser hands izzy-ds this (oxc's nesting guard refuses it), so the
+    // reader is given the tree itself
+    let node: unknown = { type: 'Literal', value: 'p-[13px]', start: 0, end: 10 };
+    for (let i = 1; i <= 10_000; i++) node = { type: 'ArrayExpression', elements: [node, { type: 'Literal', value: `c${i}`, start: i * 2, end: i * 2 + 1 }], start: 0, end: 10 };
+    const sites: RawClassSite[] = [];
+    const scan = newScan('A.tsx', ' '.repeat(30_000), { consts: new Map(), objects: new Map() }, '', undefined, { sites });
+    inClassGroup(scan, 0, () => addClassExpr(scan, node, 0, rootState()), true);
+    expect(sites).toHaveLength(10_001);
+    expect(sites[0]!.token).toBe('p-[13px]'); // the innermost first: source order
+    expect(scan.groupFlags?.get(0)?.dynamic).toBeUndefined(); // literals all the way down: a static list
+  });
+});
+

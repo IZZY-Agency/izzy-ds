@@ -32,35 +32,37 @@ export function repoUtilities(texts: Iterable<string>): RepoUtilities {
 }
 const isRepoUtility = (u: RepoUtilities, utility: string) => u.names.has(utility) || u.stems.some((s) => utility.startsWith(s) && utility.length > s.length);
 
-/** A class's variants, as written (`md:hover:` of `md:hover:p-px`), split at top-level colons. */
-export function variantsOf(token: string): string {
-  let depth = 0;
-  let cut = 0;
-  for (let i = 0; i < token.length; i++) {
-    const c = token[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') depth--;
-    else if (c === ':' && depth === 0) cut = i + 1;
-  }
-  return token.slice(0, cut);
-}
-// A class's variants, one entry each (`md`, `[&:hover]`), split at top-level colons.
-function variantList(token: string): string[] {
+// A class split at its top-level colons, as Tailwind 4.3.3 splits a candidate (its `segment`): an escape and a quoted
+// string are skipped whole, and each bracket closes only its own opener (PR #16 round 8, row 7: a quoted `(` or `[` is no
+// bracket).
+const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+function segments(token: string): string[] {
   const out: string[] = [];
-  let depth = 0;
+  const open: string[] = []; // the closers the open brackets wait for
   let from = 0;
-  const cut = variantsOf(token);
-  for (let i = 0; i < cut.length; i++) {
-    const c = cut[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') depth--;
-    else if (c === ':' && depth === 0) {
-      out.push(cut.slice(from, i));
+  for (let i = 0; i < token.length; i++) {
+    const c = token[i]!;
+    if (c === '\\') i++;
+    else if (c === '"' || c === "'") {
+      for (i++; i < token.length && token[i] !== c; i++) if (token[i] === '\\') i++;
+    } else if (CLOSER[c] !== undefined) open.push(CLOSER[c]!);
+    else if (c === ')' || c === ']' || c === '}') {
+      if (open.at(-1) === c) open.pop();
+    } else if (c === ':' && open.length === 0) {
+      out.push(token.slice(from, i));
       from = i + 1;
     }
   }
+  out.push(token.slice(from));
   return out;
 }
+/** A class's variants, as written (`md:hover:` of `md:hover:p-px`), split at top-level colons. */
+export function variantsOf(token: string): string {
+  const parts = segments(token);
+  return parts.length === 1 ? '' : token.slice(0, token.length - parts.at(-1)!.length);
+}
+// A class's variants, one entry each (`md`, `[&:hover]`), split at top-level colons.
+const variantList = (token: string): string[] => segments(token).slice(0, -1);
 
 interface Read {
   site: ClassSite;
@@ -253,6 +255,16 @@ function transitions(
   // each bucket reads the whole list, so a list whose transitions use more variant sets than MAX_BUCKETS is the rendered
   // stage's (PR #16 round 7, row 0: a constant bound, never a quadratic one)
   if (buckets.size > MAX_BUCKETS) return;
+  // Two hover states spelled apart (`hover:` and `[&:hover]:`), or an arbitrary selector variant, may apply together in
+  // ways the buckets can't see: Tailwind emits them apart, with equal specificity. So among the classes that touch a
+  // transition (one setting it, `all`, or a slot), two or more variant stacks in a hover context, or any arbitrary selector
+  // variant, leave only the unconditional bucket judged, from the unconditional classes alone (PR #16 round 8, row 8).
+  const touching = judged.filter((r) => r.decls.some((d) => isTransition(d.property) || d.property.startsWith('--tw-')));
+  const hoverStacks = new Set(touching.filter((r) => isHovered(r.guard)).map((r) => r.variants.join(':')));
+  const arbitrarySelector = touching.some((r) => r.variants.some((v) => v.startsWith('[') && !v.slice(1).trimStart().startsWith('@')));
+  if (hoverStacks.size >= 2 || arbitrarySelector) {
+    for (const key of [...buckets.keys()]) if (key !== '') buckets.delete(key);
+  }
   for (const variants of buckets.values()) {
     const applies = judged.filter((r) => within(r.variants, variants));
     // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value

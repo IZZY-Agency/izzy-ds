@@ -391,6 +391,18 @@ describe('the motion rules, round 7', () => {
   });
 });
 
+// PR #16 round 8 (Codex row 9). Test inputs throughout.
+describe('the motion rules, round 8', () => {
+  const lint = async (code: string) =>
+    (await stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules: { 'izzy-ds/animated-layout-property': true } } })).results[0]!.warnings.map((w) => [w.rule, w.line]);
+
+  it('row 9: an important declaration in a keyframe is ignored, as CSS Animations ignores it', async () => {
+    // CSS Animations: it animates nothing
+    expect(await lint('@keyframes demo { to { width: 10px !important } }\n')).toEqual([]);
+    expect(await lint('@keyframes demo { to { width: 10px } }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
+  });
+});
+
 describe('PR #13: definitions, registrations and @apply', () => {
   // Test inputs: the registry above plus a font weight token.
   const withWeight: Registry = {

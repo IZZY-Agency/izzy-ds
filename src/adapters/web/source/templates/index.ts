@@ -92,7 +92,7 @@ export function scanOf(parsed: ParsedTemplate): { sites: StyleSite[]; classes: s
       break;
     }
     case 'vue': sites = vueSitesOf(file, text, parsed.descriptor, parsed.scripts(), sink); break;
-    case 'svelte': sites = svelteSitesOf(file, text, parsed.ast, sink); break;
+    case 'svelte': sites = svelteSitesOf(file, text, parsed.ast, sink, parsed.decode); break;
     case 'astro': sites = astroSitesOf(file, text, parsed.ast, sink); break;
     case 'html': sites = htmlSitesOf(file, text, parsed.html, sink); break;
     default: sites = [];

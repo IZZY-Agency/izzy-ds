@@ -398,10 +398,12 @@ function scaleFactors(name: string, value: string): number[] {
   return SCALE_PROPERTIES.has(name) ? nodes.map(factorOf).filter((f): f is number => f !== null) : [];
 }
 
-// A layout property inside @keyframes: a rule one declaration breaks on its own.
+// A layout property inside @keyframes: a rule one declaration breaks on its own. CSS Animations ignores an important
+// declaration in a keyframe, so it animates nothing (PR #16 round 8, row 9).
 function keyframeViolations(decl: MotionDecl, context: MotionContext): MotionViolation[] {
+  if (!context.keyframes || decl.important === true || splitImportant(decl.value).important) return [];
   const name = propertyName(decl.property);
-  return context.keyframes && LAYOUT_PROPERTIES.has(name) ? [layoutViolation(name)] : [];
+  return LAYOUT_PROPERTIES.has(name) ? [layoutViolation(name)] : [];
 }
 
 /**
@@ -478,6 +480,7 @@ export interface MotionDeclNode {
  * skipped (mixedBlock), and so is one the guard doesn't judge.
  */
 export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): { decl: D; quoted: D; violation: MotionViolation }[] {
+  const memo: GuardMemo = new WeakMap(); // each block's guard, read once in this stylesheet
   const blocks = new Map<unknown, D[]>();
   for (const decl of decls) {
     const block = blocks.get(decl.parent);
@@ -487,7 +490,7 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
   const out: { decl: D; quoted: D; violation: MotionViolation }[] = [];
   for (const [parent, block] of blocks) {
     if (mixedBlock(parent as BlockNode)) continue;
-    const guard = guardOfNode(parent as EnclosingNode);
+    const guard = guardOfNode(parent as EnclosingNode, memo);
     if (!guard.judged) continue;
     const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
     for (const { rule, message, at, quoted } of checkMotionBlock(read, { hover: isHovered(guard), keyframes: guard.keyframes })) {
@@ -556,6 +559,36 @@ export function checkMotion(property: string, value: string, context: MotionCont
 // (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. Escapes,
 // strings, attribute selectors and comments are skipped, so `.x\:hover` and `[data-x=":hover"]` hold none. One pass
 // (PR #16 round 7, row 15): the number of open `:not(`s is kept as the parentheses open and close.
+// Where a selector's string, comment or attribute selector that starts at `i` ends: the index of its last character (its
+// closing quote, the `/` of `*/`, its `]`), or the selector's last one when it isn't closed. Escapes and strings inside
+// an attribute selector are part of it (PR #16 round 8, row 7: a quoted `(` or `:before` is never syntax).
+function stringEnd(selector: string, i: number): number {
+  const quote = selector[i];
+  let at = i + 1;
+  for (; at < selector.length && selector[at] !== quote; at++) if (selector[at] === '\\') at++;
+  return Math.min(at, selector.length - 1);
+}
+function skippedEnd(selector: string, i: number): number {
+  const c = selector[i];
+  if (c === '"' || c === "'") return stringEnd(selector, i);
+  if (c === '/') {
+    const end = selector.indexOf('*/', i + 2);
+    return end === -1 ? selector.length - 1 : end + 1;
+  }
+  let at = i + 1; // an attribute selector
+  for (; at < selector.length && selector[at] !== ']'; at++) {
+    if (selector[at] === '\\') at++;
+    else if (selector[at] === '"' || selector[at] === "'") at = stringEnd(selector, at);
+  }
+  return Math.min(at, selector.length - 1);
+}
+// Whether a selector's character at `i` starts something no selector syntax is read in: a string, a comment, an
+// attribute selector.
+const skipsAt = (selector: string, i: number) => {
+  const c = selector[i];
+  return c === '"' || c === "'" || c === '[' || (c === '/' && selector[i + 1] === '*');
+};
+
 function hoverIn(selector: string): { plain: boolean; negated: boolean } {
   const found = { plain: false, negated: false };
   const parens: boolean[] = []; // for each open parenthesis, whether it opens a :not(
@@ -567,17 +600,8 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
     const c = selector[i]!;
     if (c === '\\') {
       i++; // the escaped character, or the first hex digit: never syntax
-    } else if (c === '"' || c === "'") {
-      for (i++; i < selector.length && selector[i] !== c; i++) if (selector[i] === '\\') i++;
-    } else if (c === '/' && selector[i + 1] === '*') {
-      const end = selector.indexOf('*/', i + 2);
-      i = end === -1 ? selector.length : end + 1;
-    } else if (c === '[') {
-      for (i++; i < selector.length && selector[i] !== ']'; i++) {
-        const q = selector[i];
-        if (q === '\\') i++;
-        else if (q === '"' || q === "'") for (i++; i < selector.length && selector[i] !== q; i++) if (selector[i] === '\\') i++;
-      }
+    } else if (skipsAt(selector, i)) {
+      i = skippedEnd(selector, i);
     } else if (c === '(') {
       parens.push(false);
     } else if (c === ')') {
@@ -662,7 +686,7 @@ export const isHovered = (g: MotionGuard): boolean => g.judged && g.hovered;
 // The guard as it is read, the selector's own flags apart: `@at-root <selector>` replaces the enclosing selectors, keeping
 // the enclosing at-rules. A negation is folded into `judged` only at the end (guardOfState), since `@at-root` drops the
 // selectors' one.
-interface GuardState {
+export interface GuardState {
   judged: boolean;
   keyframes: boolean;
   at: { hovered: boolean; negated: boolean };
@@ -708,15 +732,17 @@ function step(state: GuardState, entry: Entry): GuardState {
   return state; // a condition: @media, @supports, @container, @layer, a preprocessor's
 }
 
-const guards = new WeakMap<object, GuardState>();
+/** Each node's guard state as one reading keeps them (guardOfNode): a stylesheet's, or a file's @apply blocks'. */
+export type GuardMemo = WeakMap<object, GuardState>;
 /**
- * The guard of everything a node holds: its enclosing rules and at-rules and its own, each node's read once and kept
- * (PR #16 round 6, row 15), with no recursion over the nesting depth.
+ * The guard of everything a node holds: its enclosing rules and at-rules and its own, each node's read once and kept in
+ * `memo` (PR #16 round 6, row 15), with no recursion over the nesting depth. The memo is one reading's (a stylesheet's,
+ * a file's @apply blocks'), never kept between readings.
  */
-export function guardOfNode(node: EnclosingNode | undefined): MotionGuard {
-  return guardOfState(stateOfNode(node));
+export function guardOfNode(node: EnclosingNode | undefined, memo: GuardMemo = new WeakMap()): MotionGuard {
+  return guardOfState(stateOfNode(node, memo));
 }
-function stateOfNode(node: EnclosingNode | undefined): GuardState {
+function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardState {
   const path: EnclosingNode[] = [];
   let state = OPEN_STATE;
   for (let n = node; n !== undefined; n = n.parent) {
@@ -780,17 +806,19 @@ export const DEFAULT_BREAKPOINTS: ReadonlySet<string> = new Set(['sm', 'md', 'lg
 
 // The pseudo-elements CSS still accepts with one colon (Selectors 4): `&:before` is no state of `&` (PR #16 round 7, row 11).
 const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
-// Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 rounds 6 and 7, rows 12 and 11): it starts
+// Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 rounds 6 to 8, rows 12, 11 and 7): it starts
 // with `&`, holds no pseudo-element (`::x`, or one of the legacy single-colon ones) and no combinator outside parentheses,
-// so it styles this element under a condition.
+// so it styles this element under a condition. Read as tokens: strings, escapes, comments and attribute selectors are
+// skipped whole, so their content is never syntax (`[data-x=':before']`, `[data-x='(']`).
 function onSelf(selector: string): boolean {
   if (!selector.startsWith('&')) return false;
   let depth = 0;
   for (let i = 0; i < selector.length; i++) {
     const c = selector[i]!;
     if (c === '\\') i++;
-    else if (c === '(' || c === '[') depth++;
-    else if (c === ')' || c === ']') depth--;
+    else if (skipsAt(selector, i)) i = skippedEnd(selector, i); // a string, comment or attribute selector holds no syntax
+    else if (c === '(') depth++;
+    else if (c === ')') depth = Math.max(0, depth - 1);
     else if (c === ':') {
       if (selector[i + 1] === ':') return false;
       const end = cssIdentEnd(selector, i + 1);

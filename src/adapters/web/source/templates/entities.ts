@@ -34,24 +34,39 @@ function spansOf(raw: string, quote: string): Span[] {
 }
 
 /**
- * The offset map of an attribute value written as `raw` at file offset `start`, decoded into `decoded`. Built once, in
- * one pass, from the decoding itself (htmlparser2's tokenizer, as HTML decodes an attribute value): each reference's raw
- * span (from its `&` to the next data run or reference) and the text it decodes to. null when that decoding doesn't give
- * `decoded` (the parser that gave it decodes otherwise), or a span can't be told apart (a reference that gives two code
- * points): no place in the value can then be trusted.
+ * One character reference (`&amp;`, `&#x1F600;`, `&NotEqualTilde;`) as HTML decodes it in an attribute value: htmlparser2's
+ * tokenizer, which gives a reference's code points one by one, however many there are.
  */
-export function attributeOffsets(raw: string, decoded: string, start: number): OffsetMap | null {
+export const decodeAsHtml = (reference: string): string =>
+  spansOf(reference, '"').map((s) => (s.kind === 'data' ? reference.slice(s.from, s.to) : String.fromCodePoint(s.codePoint))).join('');
+
+/**
+ * The offset map of an attribute value written as `raw` at file offset `start`, decoded into `decoded`. Built once, in
+ * one pass, from the decoding itself: htmlparser2's tokenizer gives where each run of plain text is, and so where the
+ * character references between them are (each from its `&` to the next one or the next run); `decode` gives what each
+ * reference decodes to, in UTF-16 code units, one, two or more (PR #16 round 8, row 6: `&NotEqualTilde;` is two code
+ * points, `&#x1F600;` two code units). `decode` is the parser's own decoding of one reference (Svelte's differs from
+ * HTML's); by default HTML's. null when that decoding doesn't give `decoded`: no place in the value can then be trusted.
+ */
+export function attributeOffsets(raw: string, decoded: string, start: number, decode: (reference: string) => string = decodeAsHtml): OffsetMap | null {
   if (raw === decoded) return { start: (k) => start + k, end: (k) => start + k + 1 };
+  // the value wrapped in a quote it doesn't hold, so the tokenizer reads it whole
   const quote = !raw.includes('"') ? '"' : !raw.includes("'") ? "'" : null;
   if (quote === null) return null;
+  const decodings = new Map<string, string>(); // each distinct reference's decoding, made once
+  const decodeOnce = (reference: string) => {
+    let hit = decodings.get(reference);
+    if (hit === undefined) decodings.set(reference, (hit = decode(reference)));
+    return hit;
+  };
   const startOf = new Int32Array(decoded.length + 1);
   const endOf = new Int32Array(decoded.length + 1);
   let at = 0; // the next raw offset the decoding reaches
   let k = 0; // the next decoded offset
-  let pending: number[] = []; // the references decoded since the last data run
+  let decodedSince = false; // whether the tokenizer decoded a reference since the last run of plain text
   const text = (from: number, to: number): boolean => {
     for (let i = from; i < to; i++, k++) {
-      if (decoded.charCodeAt(k) !== raw.charCodeAt(i) || k >= decoded.length) return false;
+      if (k >= decoded.length || decoded.charCodeAt(k) !== raw.charCodeAt(i)) return false;
       startOf[k] = i;
       endOf[k] = i + 1;
     }
@@ -59,27 +74,26 @@ export function attributeOffsets(raw: string, decoded: string, start: number): O
   };
   // the references between `at` and `to`: each starts at an `&`, and runs to the next one or to `to`
   const references = (to: number): boolean => {
-    if (pending.length === 0) return at === to;
-    const amps: number[] = [];
-    for (let i = at; i < to; i++) if (raw[i] === '&') amps.push(i);
-    if (amps.length !== pending.length || amps[0] !== at) return false;
-    for (let r = 0; r < amps.length; r++) {
-      const from = amps[r]!;
-      const end = amps[r + 1] ?? to;
-      const units = String.fromCodePoint(pending[r]!);
+    if (!decodedSince) return at === to;
+    if (raw[at] !== '&') return false;
+    for (let from = at; from < to; ) {
+      let end = from + 1;
+      while (end < to && raw[end] !== '&') end++;
+      const units = decodeOnce(raw.slice(from, end));
       for (let u = 0; u < units.length; u++, k++) {
-        if (decoded.charCodeAt(k) !== units.charCodeAt(u) || k >= decoded.length) return false;
+        if (k >= decoded.length || decoded.charCodeAt(k) !== units.charCodeAt(u)) return false;
         startOf[k] = from;
         endOf[k] = end;
       }
+      from = end;
     }
-    pending = [];
+    decodedSince = false;
     at = to;
     return true;
   };
   for (const span of spansOf(raw, quote)) {
     if (span.kind === 'reference') {
-      pending.push(span.codePoint);
+      decodedSince = true;
       continue;
     }
     if (!references(span.from) || !text(span.from, span.to)) return null;

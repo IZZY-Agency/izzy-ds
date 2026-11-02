@@ -4,10 +4,10 @@ import valueParser from 'postcss-value-parser';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
-import { attributeOffsets, type OffsetMap } from './entities.js';
+import { attributeOffsets, decodeAsHtml, type OffsetMap } from './entities.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isMotionStyle, isNode, isStyleProperty, markDynamic, patternNames, newScan, resolveParts,
-  rootState, sitesOf, tagPath, underCondition, unwrap, walkJs, walkTree, type ClassSink, type Node, type Scan, type ScriptLang, type State,
+  rootState, sanitised, sitesOf, tagPath, underCondition, unwrap, walkJs, walkTree, HOLE, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -29,8 +29,24 @@ export function loadSvelte(p: WebProject): Promise<SvelteCompiler> {
   return hit;
 }
 
-export async function svelteAst(file: string, text: string, p: WebProject): Promise<Node> {
-  return (await loadSvelte(p)).parse(text, { modern: true, filename: file });
+/**
+ * A component's AST, and how Svelte decodes one character reference in an attribute value (PR #16 round 8, row 6): its
+ * own table, whose `&NotEqualTilde;` is one code point where HTML's is two, read from Svelte's own parse of the reference
+ * alone; HTML's (decodeAsHtml) when that parse has no text to give.
+ */
+export async function svelteParse(file: string, text: string, p: WebProject): Promise<{ ast: Node; decode: (reference: string) => string }> {
+  const compiler = await loadSvelte(p);
+  const decode = (reference: string): string => {
+    try {
+      const value = compiler.parse(`<i a="${reference}"></i>`, { modern: true }).fragment?.nodes?.[0]?.attributes?.[0]?.value;
+      const parts = partsOf(value);
+      if (parts !== null && parts.every((x) => x.type === 'Text')) return parts.map((x) => x.data ?? '').join('');
+    } catch {
+      // not one Svelte reads alone
+    }
+    return decodeAsHtml(reference);
+  };
+  return { ast: compiler.parse(text, { modern: true, filename: file }), decode };
 }
 
 const ELEMENTS = new Set([
@@ -100,7 +116,7 @@ function staticStyle(node: Node, scan: Scan, st: State): void {
   const maps = new Map<Part, OffsetMap>();
   for (const part of parts) {
     if (part.type !== 'Text') continue;
-    const map = attributeOffsets(scan.text.slice(part.start, part.end), part.data ?? '', part.start);
+    const map = attributeOffsets(scan.text.slice(part.start, part.end), part.data ?? '', part.start, scan.decode);
     if (map === null) {
       if (scan.app !== undefined) scan.app.unknown = true;
       return;
@@ -115,8 +131,6 @@ function staticStyle(node: Node, scan: Scan, st: State): void {
   mixedStyle(parts, maps, scan, st);
 }
 
-// A run-time part in a value as the motion rules read it: a var(), unknown, which a message shows as `…`.
-const RUN_TIME = 'var(--izzy-run-time)';
 
 /**
  * The static part of a mixed `style` attribute (PR #16 rounds 5 and 6, rows 1, 2, 4, 8 and 24), from Svelte's own parts:
@@ -186,9 +200,10 @@ function mixedStyle(parts: Part[], maps: ReadonlyMap<Part, OffsetMap>, scan: Sca
     let value = n.value;
     let hole: string | undefined;
     if (filled(valueStart, valueStart + raw.length)) {
-      // each top-level token a filler reaches stands for a run-time part
-      value = valueParser(raw).nodes.map((t) => (filled(valueStart + t.sourceIndex, valueStart + t.sourceEndIndex) ? RUN_TIME : raw.slice(t.sourceIndex, t.sourceEndIndex))).join('');
-      hole = RUN_TIME;
+      // each top-level token a filler reaches is one filler (HOLE: PR #16 round 8, row 4), a run-time part, which a
+      // message shows as `…`; every other token is the text as written, sanitised
+      value = valueParser(raw).nodes.map((t) => (filled(valueStart + t.sourceIndex, valueStart + t.sourceEndIndex) ? HOLE : sanitised(raw.slice(t.sourceIndex, t.sourceEndIndex)))).join('');
+      hole = HOLE;
     }
     // a declaration's span holds its own `;`, which its snippet leaves out; a `;` a character reference gives (the
     // `&#115;` of `1&#115;`) is the reference's, and stays
@@ -262,12 +277,13 @@ function templateNames(root: unknown, out: Set<string>): void {
   });
 }
 
-/** The style sites of a parsed Svelte component. */
-export function svelteSitesOf(file: string, text: string, ast: Node, sink: ClassSink = {}): StyleSite[] {
+/** The style sites of a parsed Svelte component; `decode` is how Svelte decodes a character reference (svelteParse). */
+export function svelteSitesOf(file: string, text: string, ast: Node, sink: ClassSink = {}, decode: (reference: string) => string = decodeAsHtml): StyleSite[] {
   const programs = [ast.module, ast.instance].flatMap((s: Node | null) => (isNode(s) && isNode(s.content) ? [s.content] : []));
   const shadowed = new Set<string>();
   templateNames(ast.fragment, shadowed);
   const scan = newScan(file, text, collectBindings(programs.map((root) => ({ root, base: 0 })), shadowed), '', collectClassFns(programs, sink.helpers), sink);
+  scan.decode = decode;
   walk(ast.fragment, scan, rootState());
   // the script blocks too (PR #14 row 9): offsets in Svelte's AST are the file's own
   for (const program of programs) walkJs(program, scan, 0, rootState());
