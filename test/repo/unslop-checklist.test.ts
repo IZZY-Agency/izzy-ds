@@ -26,19 +26,20 @@ const cited = (md: string, pattern: RegExp) => [...new Set([...md.matchAll(patte
 const KIT_CITE = /`(web\/[^`\s]+)`/g;
 const IMPECCABLE_CITE = /`impeccable:([^`\s]+)`/g;
 
-// PR #16 row 7: what impeccable 4.7.0's detector reads each cited rule in, checked 2026-11-01 with
-// `impeccable detect --json --no-config --no-design-system` on one probe per file type (CSS, SCSS, Less, the style
-// blocks of Vue, Svelte and Astro, inline styles and Tailwind classes in JSX, Vue and Svelte, HTML pages, JSON catalogs). A
+// PR #16 row 7, with round 2's row 13: what impeccable 4.7.0's detector reads each cited rule in, from
+// `impeccable detect --json --no-config --no-design-system` on one probe per rule and file type (checked 2026-11-02, 132
+// files): stylesheets (CSS, SCSS, Less), the style blocks and inline styles of Vue, Svelte, Astro and HTML pages, JSX
+// inline styles, Tailwind classes in HTML, JSX, Vue, Svelte and Astro, HTML page text, JSON catalogs and Markdown. A
 // citation carries its note right after the id, so the agent reviews the sign by hand everywhere else.
 const SCOPE_NOTES: Record<string, string> = {
   'ai-color-palette': 'HTML pages and Tailwind gradient classes only',
-  'gradient-text': 'stylesheets, HTML pages and Tailwind classes only',
-  'dark-glow': 'HTML pages only',
-  'overused-font': 'stylesheets and HTML pages only',
+  'gradient-text': 'stylesheets, style blocks, HTML pages, Tailwind classes and inline styles outside JSX',
+  'dark-glow': 'the inline styles and style blocks of HTML pages only',
+  'overused-font': 'stylesheets, style blocks, HTML pages and inline styles outside JSX; not Tailwind classes',
   'marketing-buzzword': 'HTML pages only',
   'nested-cards': 'HTML pages only',
-  'codex-grid-background': 'stylesheets and HTML pages only',
-  'bounce-easing': 'stylesheets, HTML pages and inline styles',
+  'codex-grid-background': 'stylesheets, style blocks, HTML pages and inline styles outside JSX; not Tailwind classes',
+  'bounce-easing': 'stylesheets, style blocks, inline styles, and Tailwind classes in JSX, Vue, Svelte and Astro',
 };
 
 function sourceText(dir: string): string {
@@ -98,7 +99,8 @@ describe('the unslop review checklist', () => {
   it("says what the copy and motion rules don't read", () => {
     const md = read(CHECKLIST);
     expect(md).not.toContain('Every UI string lives in a translation catalog');
-    expect(md).toMatch(/JSON catalogs only/);
+    // each line that cites a copy rule says it reads JSON catalogs only
+    for (const line of md.split('\n').filter((l) => /`web\/copy-/.test(l))) expect(line).toMatch(/JSON catalogs only/);
     expect(md).toMatch(/hard-coded strings and other catalog formats \(`\.po`\)/i);
     expect(md).toMatch(/framer-motion/);
     expect(md).toMatch(/GSAP/);
