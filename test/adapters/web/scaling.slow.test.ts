@@ -6,7 +6,8 @@
 // - exit normally, its run giving a count, or the error unit a tool's refusal gives (REFUSED);
 // - finish 200 KB in under 2 s;
 // - take under 8 times as long at 4 times the size (quadratic work takes 16), asserted only where 200 KB takes 20 ms or
-//   more, since below that a measure is mostly noise; each time is the minimum of five measures, the steadiest under load;
+//   more, since below that a measure is mostly noise; each time is the minimum of five measures, the steadiest under
+//   load, and the two sizes are measured in turn, so a burst of load lands on both;
 // - spend most of its timed work with izzy-ds's own code on the stack (a CPU profile's share).
 // Every input is a test input built in the child.
 import { spawnSync } from 'node:child_process';

@@ -1,10 +1,11 @@
 // The child of scaling.slow.test.ts (PR #16 rounds 7 and 8, rows 0, 11 and 13): runs one input family at each given size,
 // with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them), and prints one JSON line:
 // { family, runs: [{ bytes, ms, out }], share }. `ms` is the minimum of five measures of one run (each measure repeats
-// the run for 30 ms), after a warm-up run; `out` what the run gives (its count of findings or sites, or `error: …` when a
-// tool refuses the input, as a unit's error would); `share`, of the timed work at the larger size, the part with
-// izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU profile of three more runs. Every
-// input is a test input built here. Usage: node --max-old-space-size=256 scaling-child.mjs <family> <bytes,bytes,...>
+// the run for 30 ms; the sizes are measured in turn), after a warm-up run; `out` what the run gives (its count of
+// findings or sites, or `error: …` when a tool refuses the input, as a unit's error would); `share`, of the timed work at
+// the larger size, the part with izzy-ds's own code (src/) on the stack (`inclusive`) and in it (`self`), from a CPU
+// profile of three more runs. Every input is a test input built here.
+// Usage: node --max-old-space-size=256 scaling-child.mjs <family> <bytes,bytes,...>
 import { existsSync, readFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
 import { createRequire, registerHooks } from 'node:module';
@@ -302,6 +303,7 @@ const guarded = (run) => async () => {
   }
 };
 const targets = sizes.split(',').map(Number);
+const sized = [];
 for (const target of targets) {
   const text = make(repeatsFor(target));
   let prepared = null;
@@ -312,9 +314,10 @@ for (const target of targets) {
   }
   const run = guarded(prepared ?? (() => t.parseTemplate(file, text, project)));
   const out = await run(); // the warm-up
-  const measures = [];
-  for (let k = 0; k < 5; k++) measures.push(await measure(run));
-  runs.push({ bytes: text.length, ms: Math.min(...measures), out });
-  if (target === targets[targets.length - 1]) share = await shareOf(run);
+  sized.push({ bytes: text.length, run, out, measures: [] });
 }
+// The sizes' measures interleave, so a burst of machine load lands on each size alike, never on one size's five alone.
+for (let k = 0; k < 5; k++) for (const size of sized) size.measures.push(await measure(size.run));
+for (const { bytes, out, measures } of sized) runs.push({ bytes, ms: Math.min(...measures), out });
+share = await shareOf(sized[sized.length - 1].run);
 console.log(JSON.stringify({ family, runs, share }));
