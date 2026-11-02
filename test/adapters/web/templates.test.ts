@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -591,13 +592,35 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
 
   // PR #16 round 6 (Codex rows 1, 3 and 8; the confirm's 5 and 20). Test inputs throughout.
   describe('round 6: one element, as written', () => {
-    it('row 1: 12,000 expressions beside a long digit run finish fast and keep the certain finding', async () => {
-      const svelte = `<!-- izzy-ds-hole-${'1'.repeat(24_000)} -->\n<i style="transition: width 200ms; color: ${'{c}'.repeat(12_000)}"></i>\n`;
-      const start = performance.now();
-      const found = await motion('A.svelte', svelte);
-      expect(performance.now() - start).toBeLessThan(1000);
-      expect(at(found)).toEqual([['web/animated-layout-property', 2]]);
-    });
+    it('row 1: 12,000 expressions beside a long digit run finish fast in a 256 MB child, and keep the certain finding', () => {
+      // the child loads the source as Codex's repro does: `.js` imports resolved to the `.ts` files beside them
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const { indexRegistry } = await import(repo + '/src/core/registry.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
+        const input = '<!-- izzy-ds-hole-' + '1'.repeat(24000) + ' -->\\n<i style="transition: width 200ms; color: ' + '{c}'.repeat(12000) + '"></i>\\n';
+        const start = performance.now();
+        const found = t.checkSites(await t.extractSites('A.svelte', input, project), scope).map((f) => [f.rule, f.line]);
+        console.log(JSON.stringify({ ms: performance.now() - start, found }));
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15_000 });
+      expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+      const { ms, found } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; found: [string, number][] };
+      expect(found).toEqual([['web/animated-layout-property', 2]]);
+      expect(ms).toBeLessThan(1000);
+    }, 30_000);
 
     it('row 8: a mixed Svelte style with entities reads them decoded', async () => {
       const found = await motion('A.svelte', '<i style="transition: width 1s; font-family: &quot;Arial&quot;; color: {c}"></i>\n');
