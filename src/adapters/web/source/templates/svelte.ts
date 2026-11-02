@@ -4,9 +4,10 @@ import valueParser from 'postcss-value-parser';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
+import { attributeOffsets, type OffsetMap } from './entities.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isMotionStyle, isNode, isStyleProperty, markDynamic, patternNames, newScan, resolveParts,
-  rootState, sitesOf, underCondition, walkJs, type ClassSink, type Node, type Scan, type ScriptLang, type State,
+  rootState, sitesOf, tagPath, underCondition, unwrap, walkJs, walkTree, type ClassSink, type Node, type Scan, type ScriptLang, type State,
 } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -40,10 +41,23 @@ const ELEMENTS = new Set([
 type Part = { type: string; start: number; end: number; data?: string; expression?: Node };
 const partsOf = (value: unknown): Part[] | null => (Array.isArray(value) ? (value as Part[]) : isNode(value) ? [value as Part] : null);
 
-// A class attribute: its text parts' classes and its expressions'. An expression makes the list dynamic, and a token that
-// touches one with no space between them is no class (PR #16 round 6, row 6: `duration-{0}`).
+// A class attribute. A whole-attribute expression (`class={cn('a', b && 'c')}`) is read as JSX's `className={…}` is
+// (PR #16 round 7, row 9): literals, literal arrays and class-helper calls are static, anything else dynamic. A quoted
+// value is its text parts' classes and its expressions': an expression mixed into it makes the list dynamic, and a token
+// that touches one with no space between them is no class (round 6, row 6: `duration-{0}`). A quoted value that is one
+// expression alone is that expression's text (Svelte stringifies it, never clsx), so a list or object there is dynamic.
 function classAttribute(node: Node, scan: Scan, st: State): void {
+  if (isNode(node.value) && node.value.type === 'ExpressionTag') {
+    addClassExpr(scan, node.value.expression, 0, st);
+    return;
+  }
   const parts = partsOf(node.value) ?? [];
+  if (parts.length === 1 && parts[0]!.type === 'ExpressionTag' && isNode(parts[0]!.expression)) {
+    const expression = unwrap(parts[0]!.expression);
+    if (expression.type === 'ArrayExpression' || expression.type === 'ObjectExpression') markDynamic(scan);
+    else addClassExpr(scan, expression, 0, st);
+    return;
+  }
   parts.forEach((part, i) => {
     if (part.type === 'Text') addClassString(scan, part.data ?? '', part.start, st, { start: parts[i - 1]?.type === 'ExpressionTag', end: parts[i + 1]?.type === 'ExpressionTag' });
     else if (part.type === 'ExpressionTag') {
@@ -82,35 +96,27 @@ function styleDirective(node: Node, scan: Scan, st: State): void {
 function staticStyle(node: Node, scan: Scan, st: State): void {
   const parts = partsOf(node.value);
   if (parts === null || parts.length === 0) return;
-  if (parts.every((x) => x.type === 'Text')) {
-    addStyleDeclarations(scan, parts.map((x) => x.data ?? '').join(''), parts[0]!.start, st, { motionOnly: true, static: true });
+  // each text part's offset map, from the decoding (PR #16 round 7, rows 3 and 8): a place no map gives can't be trusted
+  const maps = new Map<Part, OffsetMap>();
+  for (const part of parts) {
+    if (part.type !== 'Text') continue;
+    const map = attributeOffsets(scan.text.slice(part.start, part.end), part.data ?? '', part.start);
+    if (map === null) {
+      if (scan.app !== undefined) scan.app.unknown = true;
+      return;
+    }
+    maps.set(part, map);
+  }
+  if (parts.length === 1 && parts[0]!.type === 'Text') {
+    const map = maps.get(parts[0]!)!;
+    addStyleDeclarations(scan, parts[0]!.data ?? '', parts[0]!.start, st, { motionOnly: true, static: true }, (offset) => map.start(offset));
     return;
   }
-  mixedStyle(parts, scan, st);
+  mixedStyle(parts, maps, scan, st);
 }
 
 // A run-time part in a value as the motion rules read it: a var(), unknown, which a message shows as `…`.
 const RUN_TIME = 'var(--izzy-run-time)';
-
-// The raw offset in a text part of the character at a decoded offset (an entity is several raw characters).
-function rawIndex(raw: string, decoded: string, k: number): number {
-  if (raw === decoded) return k;
-  let i = 0;
-  let j = 0;
-  while (j < k && i < raw.length) {
-    const semi = raw[i] === '&' ? raw.indexOf(';', i) : -1;
-    if (semi !== -1 && semi - i <= 32 && raw[i] !== decoded[j]) {
-      // an entity: it decodes to one code unit, or two, whichever lets the raw text after it line up again
-      const two = j + 2 <= decoded.length && raw[semi + 1] === decoded[j + 2];
-      j += two && raw[semi + 1] !== decoded[j + 1] ? 2 : 1;
-      i = semi + 1;
-    } else {
-      i++;
-      j++;
-    }
-  }
-  return i;
-}
 
 /**
  * The static part of a mixed `style` attribute (PR #16 rounds 5 and 6, rows 1, 2, 4, 8 and 24), from Svelte's own parts:
@@ -118,9 +124,10 @@ function rawIndex(raw: string, decoded: string, k: number): number {
  * kept. Read with PostCSS, so a comment or a commented `!important` reads as the browser reads it. A declaration whose
  * name a filler reaches may be any declaration, so the element's motion is the rendered stage's; a value token a filler
  * reaches is a run-time part (a var(): non-zero in the duration slot, the convention). Nothing searches the file, and
- * the built text is the decoded text plus one character per expression. A snippet is the source as written.
+ * the built text is the decoded text plus one character per expression. A snippet is the source as written, placed by
+ * each text part's offset map (`maps`, round 7, rows 3 and 8); pieces and fillers are found by binary search.
  */
-function mixedStyle(parts: Part[], scan: Scan, st: State): void {
+function mixedStyle(parts: Part[], maps: ReadonlyMap<Part, OffsetMap>, scan: Scan, st: State): void {
   let css = '';
   const pieces: { at: number; part: Part }[] = [];
   const fillers: [number, number][] = [];
@@ -132,16 +139,31 @@ function mixedStyle(parts: Part[], scan: Scan, st: State): void {
       css += 'x';
     }
   }
-  const filled = (from: number, to: number) => fillers.some(([a, b]) => a < to && b > from);
-  // the file offset of the character at a built offset: its own in a text part; in a filler, the expression's start, or
-  // with `after`, its end
+  // whether a filler reaches [from, to): the first one that ends after `from` starts before `to`
+  const filled = (from: number, to: number) => {
+    let lo = 0;
+    let hi = fillers.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (fillers[mid]![1] <= from) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < fillers.length && fillers[lo]![0] < to;
+  };
+  // the file offset of the character at a built offset: in a text part, where its map puts it (with `after`, where it
+  // ends); in a filler, the expression's start, or with `after`, its end
   const fileAt = (offset: number, after = false): number => {
-    let i = pieces.length - 1;
-    while (i > 0 && pieces[i]!.at > offset) i--;
-    const { at, part } = pieces[i]!;
+    let lo = 0;
+    let hi = pieces.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (pieces[mid]!.at <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    const { at, part } = pieces[lo]!;
     if (part.type !== 'Text') return after ? part.end : part.start;
-    const raw = scan.text.slice(part.start, part.end);
-    return part.start + rawIndex(raw, part.data ?? raw, offset - at) + (after ? 1 : 0);
+    const map = maps.get(part)!;
+    return after ? map.end(offset - at) : map.start(offset - at);
   };
   let root: postcss.Root;
   try {
@@ -180,26 +202,24 @@ function mixedStyle(parts: Part[], scan: Scan, st: State): void {
 const OWN_ELEMENTS = new Set(['RegularElement', 'SvelteElement']);
 const ownAttributes = (node: Node) => OWN_ELEMENTS.has(node.type) && !(node.attributes ?? []).some((a: Node) => a.type === 'SpreadAttribute');
 
-function walk(node: unknown, scan: Scan, st: State): void {
-  if (Array.isArray(node)) { for (const n of node) walk(n, scan, st); return; }
-  if (!isNode(node)) return;
-  let next = st;
-  if (ELEMENTS.has(node.type)) {
-    next = { ...st, tags: [...st.tags, String(node.name)], element: ownAttributes(node) };
-    const inner = next;
-    // an element's class attribute and class: directives are one group: the classes it applies together; its style
-    // attribute and style directives are one style application: they reach the element together (PR #16 round 2)
-    inClassGroup(scan, node.start, () => inStyleApplication(scan, () => {
-      for (const attr of node.attributes ?? []) if (attr.type === 'Attribute' && attr.name === 'style') staticStyle(attr, scan, inner);
-      for (const attr of node.attributes ?? []) {
-        if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
-        else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);
-        else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
-        else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
-      }
-    }, inner.element === true), inner.element === true);
-  }
-  for (const [k, v] of Object.entries(node)) if (k !== 'attributes' && typeof v === 'object' && v !== null) walk(v, scan, next);
+// Every element of a fragment, in source order (walkTree: no recursion over the depth, PR #16 round 7, row 15).
+function walk(root: unknown, scan: Scan, state: State): void {
+  walkTree(root, state, (node, st) => (ELEMENTS.has(node.type) ? element(node, scan, st) : st), 'attributes');
+}
+function element(node: Node, scan: Scan, st: State): State {
+  const inner: State = { ...st, path: tagPath(st.path, String(node.name)), element: ownAttributes(node) };
+  // an element's class attribute and class: directives are one group: the classes it applies together; its style
+  // attribute and style directives are one style application: they reach the element together (PR #16 round 2)
+  inClassGroup(scan, node.start, () => inStyleApplication(scan, () => {
+    for (const attr of node.attributes ?? []) if (attr.type === 'Attribute' && attr.name === 'style') staticStyle(attr, scan, inner);
+    for (const attr of node.attributes ?? []) {
+      if (attr.type === 'Attribute' && attr.name === 'class') classAttribute(attr, scan, inner);
+      else if (attr.type === 'StyleDirective') styleDirective(attr, scan, inner);
+      else if (attr.type === 'Attribute' && cssIdentName(String(attr.name)).startsWith('--')) styleDirective(attr, scan, inner);
+      else if (attr.type === 'ClassDirective') underCondition(scan, () => addClassString(scan, String(attr.name), attr.start + 'class:'.length, inner));
+    }
+  }, inner.element === true), inner.element === true);
+  return inner;
 }
 
 export const svelteScriptLang = (script: Node): ScriptLang => {
@@ -220,23 +240,23 @@ export function svelteStyleBlocks(ast: Node): StyleBlock[] {
 }
 
 // Names a template introduces: {#each} context and index, {@const}, {#snippet} name and parameters, {:then}/{:catch}, let:.
-function templateNames(node: unknown, out: Set<string>): void {
-  if (Array.isArray(node)) { for (const n of node) templateNames(n, out); return; }
-  if (!isNode(node)) return;
+function templateNames(root: unknown, out: Set<string>): void {
   const names = (pattern: unknown) => {
     const found: string[] = [];
     patternNames(pattern, found);
     for (const n of found) out.add(n);
   };
-  switch (node.type) {
-    case 'EachBlock': names(node.context); if (typeof node.index === 'string') out.add(node.index); break;
-    case 'ConstTag': for (const d of node.declaration?.declarations ?? []) names(d.id); break;
-    case 'SnippetBlock': names(node.expression); for (const prm of node.parameters ?? []) names(prm); break;
-    case 'AwaitBlock': names(node.value); names(node.error); break;
-    case 'LetDirective': if (isNode(node.expression)) names(node.expression); else out.add(String(node.name)); break;
-    default: break;
-  }
-  for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) templateNames(v, out);
+  walkTree(root, null, (node) => {
+    switch (node.type) {
+      case 'EachBlock': names(node.context); if (typeof node.index === 'string') out.add(node.index); break;
+      case 'ConstTag': for (const d of node.declaration?.declarations ?? []) names(d.id); break;
+      case 'SnippetBlock': names(node.expression); for (const prm of node.parameters ?? []) names(prm); break;
+      case 'AwaitBlock': names(node.value); names(node.error); break;
+      case 'LetDirective': if (isNode(node.expression)) names(node.expression); else out.add(String(node.name)); break;
+      default: break;
+    }
+    return null;
+  });
 }
 
 /** The style sites of a parsed Svelte component. */

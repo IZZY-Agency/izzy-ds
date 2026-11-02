@@ -24,7 +24,7 @@ import {
 } from './preprocessor.js';
 import { cssIdentName } from './css-ident.js';
 import { stylesheetMotion, type MotionRule } from './motion-check.js';
-import { classLabel, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
+import { classLabel, motionFailure, RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 import {
   checkArguments, checkCustomProperty, checkPreprocessorVariable, checkUse, type FeedKey, type ValueScope, type Violation,
 } from './value-check.js';
@@ -261,15 +261,45 @@ const noRawPreprocessorVariable = defineRule(
 
 // A style attribute in a markup file (PR #16 rounds 5 and 6, rows 16 and 13): whether its motion is the element's own
 // depends on the element (a component, a spread attribute, a bound style, a repeated style attribute), which only the
-// template pass sees, so it judges them, in every mode. stylelint keeps judging their values.
-function templateStyle(decl: Declaration): boolean {
-  return (decl.root() as Root & { source?: { inline?: boolean } }).source?.inline === true;
+// template pass sees, so it judges them, in every mode. stylelint keeps judging their values. postcss-html gives each
+// style attribute a root of its own, read once per root (PR #16 round 7, row 15).
+const templateStyle = (root: Root): boolean => (root as Root & { source?: { inline?: boolean } }).source?.inline === true;
+
+/**
+ * The motion rules' reading of one root (stylesheetMotion on its declarations, a markup file's style attribute giving
+ * none), or the reason it failed (PR #16 round 7, row 15). Its declarations are collected with a stack of its own, never
+ * postcss's recursive walk (round 7, row 15's audit).
+ */
+export function motionOfRoot(root: Root): ReturnType<typeof stylesheetMotion<Declaration>> | { failed: string } {
+  const decls: Declaration[] = [];
+  if (!templateStyle(root)) {
+    const stack: ChildNode[] = [...root.nodes].reverse();
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (node.type === 'decl') decls.push(node);
+      else if ('nodes' in node && node.nodes !== undefined) for (let i = node.nodes.length - 1; i >= 0; i--) stack.push(node.nodes[i]!);
+    }
+  }
+  try {
+    return stylesheetMotion(decls);
+  } catch (err) {
+    return { failed: err instanceof Error ? err.message : String(err) };
+  }
+}
+// motionOfRoot, made once per root for all three rules; and whether its failure has been reported, once per root.
+const motionOf = new WeakMap<Root, ReturnType<typeof motionOfRoot>>();
+const failureReported = new WeakSet<Root>();
+function readMotion(root: Root): ReturnType<typeof motionOfRoot> {
+  let read = motionOf.get(root);
+  if (read === undefined) motionOf.set(root, (read = motionOfRoot(root)));
+  return read;
 }
 
 // A motion rule: every declaration block (a rule's or at-rule's own declarations, PR #16 row 5) through
 // stylesheetMotion, keeping its own rule's violations, each on the declaration it sits on. It reads no registry, so it
 // needs no option; it accepts the registry rules' options, so a config can enable every rule alike, and skips generated
-// files as they do.
+// files as they do. When the motion rules throw, the first of them to run says so once, on the root, naming the file and
+// the reason; the other rules' findings stay (PR #16 rounds 6 and 7, rows 2 and 15).
 function defineMotionRule(ruleName: string, motionRule: MotionRule) {
   const messages = ruleMessages(ruleName, { rejected: (m: string) => m });
   const rule: stylelint.Rule = (primary, secondary) => {
@@ -283,15 +313,11 @@ function defineMotionRule(ruleName: string, motionRule: MotionRule) {
       if (!valid) return;
       const options = (secondary ?? {}) as PluginOptions;
       if (isGenerated(root, options.generated, options.root)) return;
-      const decls: Declaration[] = [];
-      root.walkDecls((decl) => {
-        if (!templateStyle(decl)) decls.push(decl);
-      });
-      // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the file's other rules
-      let found: ReturnType<typeof stylesheetMotion<Declaration>> = [];
-      try {
-        found = stylesheetMotion(decls);
-      } catch {
+      const found = readMotion(root);
+      if ('failed' in found) {
+        if (failureReported.has(root)) return;
+        failureReported.add(root);
+        report({ result, ruleName, message: messages.rejected(motionFailure(root.source?.input.file ?? 'this stylesheet', found.failed)), node: root as never });
         return;
       }
       for (const { decl, violation: v } of found) {

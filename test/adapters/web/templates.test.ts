@@ -657,4 +657,105 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(at(await motion('A.html', '<p style="transition: width 1s">x</p>\n'))).toEqual([['web/animated-layout-property', 1]]);
     });
   });
+
+  // PR #16 round 7 (Codex rows 1, 3, 4 and 16; the confirm's 1 and 14; the confirm's mutants R3 and R4). Test inputs
+  // throughout; each skipped case names the rendered rule that reads it instead.
+  describe('round 7: one element, as written', () => {
+    // runs `body` in a child with a 256 MB heap, loading the source as Codex's repro does (`.js` imports resolved to the
+    // `.ts` files beside them), with `t` (the template scanner), `project` and `scope`; its last line of output is JSON
+    const inChild = (body: string) => {
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const { indexRegistry } = await import(repo + '/src/core/registry.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
+        ${body}
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' });
+      expect(child.status, `${child.signal ?? ''} ${child.stderr.slice(0, 400)}`).toBe(0);
+      return JSON.parse(child.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
+    };
+
+    it("row 1: 12,000 nested style attributes finish in under 1 s in a 256 MB child: no element copies its ancestors' tags", () => {
+      const out = inChild(`
+        const input = '<i style="">'.repeat(12000) + '</i>'.repeat(12000);
+        const start = performance.now();
+        const sites = await t.extractSites('A.html', input, project);
+        console.log(JSON.stringify({ ms: performance.now() - start, sites: sites.length }));
+      `);
+      expect(out.sites).toBe(0);
+      expect(out.ms).toBeLessThan(1000);
+    }, 30_000);
+
+    it('row 1: a site still names its whole tag path', async () => {
+      const found = await motion('A.html', '<div><p><i style="transition: width 1s"></i></p></div>\n');
+      expect(found.map((f) => f.symbol)).toEqual(['div>p>i']);
+      const vue = await motion('A.vue', '<template><div><p><i style="transition: width 1s"></i></p></div></template>\n');
+      expect(vue.map((f) => f.symbol)).toEqual(['div>p>i']);
+    });
+
+    it('row 3: a Svelte style holding an entity, with 16,000 declarations (160 KB), is read in under 300 ms', async () => {
+      await extractSites('A.svelte', '<i style="color:{c}"></i>', project); // the compiler loaded
+      const input = `<i style="font-family: &quot;Arial&quot;;${'color:red;'.repeat(16_000)}opacity:{o}"></i>`;
+      const times: number[] = [];
+      for (let k = 0; k < 3; k++) {
+        const start = performance.now();
+        await extractSites('A.svelte', input, project);
+        times.push(performance.now() - start);
+      }
+      expect(Math.min(...times)).toBeLessThan(300);
+    });
+
+    it('row 4: an attribute written without a value is present, with the value "": the first of a repeated pair', async () => {
+      // rendered web/animated-layout-property: the browser keeps the first, empty, style
+      expect(await motion('A.html', '<p style style="transition: width 1s"></p>\n')).toEqual([]);
+      expect(await motion('A.vue', '<template><p style style="transition: width 1s"></p></template>\n')).toEqual([]);
+      expect(await motion('A.astro', '<p style style="transition: width 1s"></p>\n')).toEqual([]);
+      // the same style alone is the element's
+      expect(at(await motion('A.html', '<p style="transition: width 1s"></p>\n'))).toEqual([['web/animated-layout-property', 1]]);
+      expect(at(await motion('A.vue', '<template><p style="transition: width 1s"></p></template>\n'))).toEqual([['web/animated-layout-property', 1]]);
+      // Svelte refuses a repeated attribute
+      await expect(extractSites('A.svelte', '<p style style="transition: width 1s"></p>\n', project)).rejects.toThrow();
+    });
+
+    it("row 8: a Svelte style's finding sits where it is written, past any character reference", async () => {
+      for (const reference of ['&amp;amp;', '&#38;', '&#x26;', '&amp;']) {
+        const found = await motion('A.svelte', `<i style="background: url(a?x=1${reference}y=2);\ntransition: width 1s; color: {c}"></i>\n`);
+        expect(found.map((f) => [f.rule, f.line, f.snippet]), reference).toEqual([['web/animated-layout-property', 2, 'transition: width 1s']]);
+      }
+      // the confirm's R4: the snippet is the source as written
+      expect((await motion('A.svelte', '<i style="font-family: &quot;A&quot;; transition: width 1s; color: {c}"></i>\n')).map((f) => f.snippet)).toEqual(['transition: width 1s']);
+      // a static Svelte style, an HTML and a Vue one: their lines too
+      for (const file of ['A.svelte', 'A.html']) {
+        const found = await motion(file, '<i style="background: url(a?x=1&amp;amp;amp;amp;amp;amp;y=2);\ntransition: width 1s"></i>\n');
+        expect(found.map((f) => [f.line, f.snippet]), file).toEqual([[2, 'transition: width 1s']]);
+      }
+      const vue = await motion('A.vue', '<template><i style="background: url(a?x=1&amp;amp;amp;amp;amp;amp;y=2);\ntransition: width 1s"></i></template>\n');
+      expect(vue.map((f) => [f.line, f.snippet])).toEqual([[2, 'transition: width 1s']]);
+    });
+
+    it("the confirm's R3: a run-time part after a comment is still the value's", async () => {
+      expect((await motion('A.svelte', '<i style="transition: width /* c */ {d}; color: red"></i>\n')).map((f) => [f.rule, f.line])).toEqual([['web/animated-layout-property', 1]]);
+    });
+
+    it("row 16: a style attribute PostCSS can't read gives no motion finding, in any framework", async () => {
+      // stylelint reports its parse error (run-source); rendered web/transition-all
+      const text = `<p style="font-family: 'a;transition: all 1s'; x: 'oops">x</p>\n`;
+      expect(await motion('A.html', text)).toEqual([]);
+      expect(await motion('A.vue', `<template>${text}</template>\n`)).toEqual([]);
+      expect(await motion('A.astro', text)).toEqual([]);
+      expect(await motion('A.tsx', `export const A = () => <p style={"font-family: 'a;transition: all 1s'; x: 'oops"} />;\n`)).toEqual([]);
+    });
+  });
 });

@@ -29,37 +29,49 @@ export const LAYOUT_PROPERTIES: ReadonlySet<string> = new Set([
   ...['margin', 'padding'].flatMap((p) => [p, ...SIDES.map((s) => `${p}-${s}`)]),
 ]);
 
-// The longhands each layout shorthand sets (CSS Box Model, Logical Properties, Positioned Layout): a later shorthand in a
-// transition list is an occurrence of each (PR #16 round 6, row 4).
-const PHYSICAL = ['top', 'right', 'bottom', 'left'];
-const LOGICAL = ['block-start', 'block-end', 'inline-start', 'inline-end'];
-const SHORTHANDS = new Map<string, string[]>([
-  ...['margin', 'padding'].flatMap((p): [string, string[]][] => [
-    [p, PHYSICAL.map((s) => `${p}-${s}`)],
-    [`${p}-block`, [`${p}-block-start`, `${p}-block-end`]],
-    [`${p}-inline`, [`${p}-inline-start`, `${p}-inline-end`]],
-  ]),
-  ['inset', PHYSICAL],
-  ['inset-block', ['inset-block-start', 'inset-block-end']],
-  ['inset-inline', ['inset-inline-start', 'inset-inline-end']],
-]);
-const longhandsOf = (name: string): readonly string[] => SHORTHANDS.get(name) ?? [name];
-// The physical or logical counterparts of a layout longhand: which of them is the same box edge or size depends on the
-// writing mode, which no block decides (`margin-left` and `margin-inline-start`).
-function counterpartsOf(longhand: string): readonly string[] {
-  for (const box of ['margin', 'padding']) {
-    if (PHYSICAL.some((s) => longhand === `${box}-${s}`)) return LOGICAL.map((s) => `${box}-${s}`);
-    if (LOGICAL.some((s) => longhand === `${box}-${s}`)) return PHYSICAL.map((s) => `${box}-${s}`);
-  }
-  if (PHYSICAL.includes(longhand)) return LOGICAL.map((s) => `inset-${s}`);
-  if (LOGICAL.some((s) => longhand === `inset-${s}`)) return PHYSICAL;
-  const size = /^(min-|max-)?(width|height|inline-size|block-size)$/.exec(longhand);
+// The physical longhands each layout property sets, in each writing mode and direction (CSS Writing Modes, Logical
+// Properties, Box Model, Positioned Layout): `horizontal-tb`, `vertical-rl` and `vertical-lr`, each `ltr` and `rtl`. A
+// transition list is judged per physical longhand in every one of them (PR #16 round 7, row 13), since no block decides
+// the writing mode: `margin-inline-start` is `margin-left` in one and `margin-top` in another.
+const PHYSICAL = ['top', 'right', 'bottom', 'left'] as const;
+type Side = (typeof PHYSICAL)[number];
+interface WritingMode {
+  block: readonly [Side, Side]; // block-start, block-end
+  inline: readonly [Side, Side]; // inline-start, inline-end
+  vertical: boolean; // the inline axis is vertical: inline-size is height
+}
+const WRITING_MODES: readonly WritingMode[] = [
+  { block: ['top', 'bottom'], inline: ['left', 'right'], vertical: false }, // horizontal-tb, ltr
+  { block: ['top', 'bottom'], inline: ['right', 'left'], vertical: false }, // horizontal-tb, rtl
+  { block: ['right', 'left'], inline: ['top', 'bottom'], vertical: true }, // vertical-rl, ltr
+  { block: ['right', 'left'], inline: ['bottom', 'top'], vertical: true }, // vertical-rl, rtl
+  { block: ['left', 'right'], inline: ['top', 'bottom'], vertical: true }, // vertical-lr, ltr
+  { block: ['left', 'right'], inline: ['bottom', 'top'], vertical: true }, // vertical-lr, rtl
+];
+// One layout property's physical longhands in one writing mode, as `<box>-<side>`, `<side>` (an inset) or a size.
+function physicalOf(name: string, mode: WritingMode): string[] {
+  const size = /^(min-|max-)?(width|height|inline-size|block-size)$/.exec(name);
   if (size !== null) {
     const pre = size[1] ?? '';
-    return ['width', 'height'].includes(size[2]!) ? [`${pre}inline-size`, `${pre}block-size`] : [`${pre}width`, `${pre}height`];
+    const axis = size[2]!;
+    if (axis === 'width' || axis === 'height') return [`${pre}${axis}`];
+    return [`${pre}${(axis === 'inline-size') === mode.vertical ? 'height' : 'width'}`];
   }
-  return [];
+  const m = /^(margin|padding|inset)(?:-(.+))?$/.exec(name) ?? (PHYSICAL.includes(name as Side) ? [name, 'inset', name] : null);
+  if (m === null) return [];
+  const box = m[1]!;
+  const edge = (side: Side) => (box === 'inset' ? side : `${box}-${side}`);
+  const part = m[2];
+  if (part === undefined) return PHYSICAL.map(edge);
+  if (PHYSICAL.includes(part as Side)) return [edge(part as Side)];
+  const logical = /^(block|inline)(?:-(start|end))?$/.exec(part);
+  if (logical === null) return [];
+  const sides = logical[1] === 'block' ? mode.block : mode.inline;
+  return logical[2] === undefined ? sides.map(edge) : [edge(sides[logical[2] === 'start' ? 0 : 1])];
 }
+// Each layout property's physical longhands, per writing mode (WRITING_MODES' order), and every longhand any of them sets.
+const PHYSICAL_OF: readonly ReadonlyMap<string, readonly string[]>[] = WRITING_MODES.map((mode) => new Map([...LAYOUT_PROPERTIES].map((p) => [p, physicalOf(p, mode)])));
+const EVERY_LONGHAND: readonly string[] = [...new Set(PHYSICAL_OF.flatMap((byName) => [...byName.values()].flat()))];
 
 // In a single transition, the words and functions that are never its property name.
 const EASING_WORDS = new Set(['ease', 'linear', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end']);
@@ -253,6 +265,7 @@ const cascadeOrder = (decls: readonly MotionDecl[]) => {
  * declaration that gives the property.
  */
 function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
+  failWhenForced();
   let property: { items: PropertyItem[]; from: number; shorthand: boolean } | null = null;
   let duration: { items: Duration[]; from: number } | null = null;
   for (const { d, i } of cascadeOrder(decls)) {
@@ -287,28 +300,41 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   const entries = names.map((item, n) => ({ item, duration: durations[n % durations.length]! }));
   // `all` itself: a single transition that names no property transitions all of them
   const isAll = (item: PropertyItem) => item !== null && (item.names.includes('all') || (item.names.length === 0 && shorthand));
-  // whether the transition of a property decided at entry `last` animates for sure: no later entry that decides
-  // nothing could be the property's last occurrence with a duration that doesn't animate
-  const animates = (last: number) =>
-    last >= 0 && entries[last]!.duration === 'animates' && !entries.slice(last + 1).some((e) => e.item === null && e.duration !== 'animates');
-  const lastAll = entries.map((e) => isAll(e.item)).lastIndexOf(true);
+  // Whether the transition decided at entry `i` animates for sure: a non-zero duration, and no later entry that decides
+  // nothing (which may be any property's last occurrence) with a duration that doesn't animate. One pass from the end
+  // (PR #16 round 7, row 2): the last such entry.
+  let lastUnsure = -1;
+  for (let i = entries.length - 1; i >= 0 && lastUnsure === -1; i--) if (entries[i]!.item === null && entries[i]!.duration !== 'animates') lastUnsure = i;
+  const animates = (i: number) => i >= 0 && i > lastUnsure && entries[i]!.duration === 'animates';
+  let lastAll = -1;
+  for (let i = entries.length - 1; i >= 0 && lastAll === -1; i--) if (isAll(entries[i]!.item)) lastAll = i;
   let all: 'explicit' | 'implicit' | null = null;
   if (animates(lastAll)) all = entries[lastAll]!.item!.names.includes('all') ? 'explicit' : 'implicit';
-  // each named layout property, by the entries that decide its longhands: the last one covering each (naming it, a
-  // shorthand holding it, or `all`); one decided by a later shorthand or `all` isn't this name's, and one a later
-  // entry may override through a physical or logical counterpart is skipped (PR #16 round 6, row 4)
-  const covers = (item: PropertyItem, longhand: string) => item !== null && (isAll(item) || item.names.some((n) => longhandsOf(n).includes(longhand)));
+  // Each physical longhand's last occurrence, per writing mode (PR #16 round 7, rows 2 and 13): the last entry naming a
+  // property that sets it, or `all`, in one pass from the end, linear in the list times the fixed expansion.
+  const lastOf = WRITING_MODES.map(() => new Map<string, number>());
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i]!.item;
+    if (item === null) continue;
+    const every = isAll(item);
+    lastOf.forEach((last, m) => {
+      const set = every ? EVERY_LONGHAND : item.names.flatMap((n) => PHYSICAL_OF[m]!.get(n) ?? []);
+      for (const longhand of set) if (!last.has(longhand)) last.set(longhand, i);
+    });
+  }
+  // A named layout property is reported on the entry that names it when, in every writing mode, one of its longhands
+  // ends with this entry's transition, which animates for sure; one a later entry overrides in some writing mode (a
+  // shorthand, `all`, or a physical or logical counterpart) is that entry's, or no one's.
   const layout: string[] = [];
+  const named = new Set<string>();
   entries.forEach((entry, i) => {
+    if (!animates(i)) return;
     for (const name of entry.item?.names ?? []) {
-      if (!LAYOUT_PROPERTIES.has(name) || layout.includes(name)) continue;
-      const decided = longhandsOf(name).some((longhand) => {
-        const last = entries.map((e) => covers(e.item, longhand)).lastIndexOf(true);
-        if (last !== i || !animates(last)) return false;
-        const counterparts = counterpartsOf(longhand);
-        return !entries.slice(last + 1).some((e) => e.item !== null && e.item.names.some((n) => longhandsOf(n).some((l) => counterparts.includes(l))));
-      });
-      if (decided) layout.push(name);
+      if (!LAYOUT_PROPERTIES.has(name) || named.has(name)) continue;
+      if (PHYSICAL_OF.every((byName, m) => byName.get(name)!.some((longhand) => lastOf[m]!.get(longhand) === i))) {
+        named.add(name);
+        layout.push(name);
+      }
     }
   });
   const source = decls[from]!;
@@ -321,6 +347,17 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   }
   for (const name of layout) out.push({ ...layoutViolation(name), at, quoted: from });
   return out;
+}
+
+/**
+ * A test seam (PR #16 round 7, row 15): while `globalThis[MOTION_FAILURE_SEAM]` holds a message, every motion rule throws it
+ * (each pass reads a block's transitions first), so each pass's report of a failure can be tested. The key is shared by
+ * every copy of this module: the source and the built stylelint plugin.
+ */
+export const MOTION_FAILURE_SEAM = Symbol.for('izzy-ds.motion-rules.fail');
+function failWhenForced(): void {
+  const message = (globalThis as Record<symbol, unknown>)[MOTION_FAILURE_SEAM];
+  if (typeof message === 'string') throw new Error(message);
 }
 
 // A value as a message shows it: one line, each template hole as `…`.
@@ -516,11 +553,16 @@ export function checkMotion(property: string, value: string, context: MotionCont
 }
 
 // The `:hover` pseudo-classes a selector holds: `plain`, one inside an even number of `:not(…)`s, none included
-// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. Escapes, strings, attribute selectors and
-// comments are skipped, so `.x\:hover` and `[data-x=":hover"]` hold none.
+// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. Escapes,
+// strings, attribute selectors and comments are skipped, so `.x\:hover` and `[data-x=":hover"]` hold none. One pass
+// (PR #16 round 7, row 15): the number of open `:not(`s is kept as the parentheses open and close.
 function hoverIn(selector: string): { plain: boolean; negated: boolean } {
   const found = { plain: false, negated: false };
   const parens: boolean[] = []; // for each open parenthesis, whether it opens a :not(
+  let nots = 0; // how many of them do
+  const close = () => {
+    if (parens.pop() === true) nots--;
+  };
   for (let i = 0; i < selector.length; i++) {
     const c = selector[i]!;
     if (c === '\\') {
@@ -528,8 +570,8 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
     } else if (c === '"' || c === "'") {
       for (i++; i < selector.length && selector[i] !== c; i++) if (selector[i] === '\\') i++;
     } else if (c === '/' && selector[i + 1] === '*') {
-      const close = selector.indexOf('*/', i + 2);
-      i = close === -1 ? selector.length : close + 1;
+      const end = selector.indexOf('*/', i + 2);
+      i = end === -1 ? selector.length : end + 1;
     } else if (c === '[') {
       for (i++; i < selector.length && selector[i] !== ']'; i++) {
         const q = selector[i];
@@ -539,10 +581,10 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
     } else if (c === '(') {
       parens.push(false);
     } else if (c === ')') {
-      parens.pop();
+      close();
     } else if (c === '&') {
       // the parent selector inside :not() negates the parent's hover (PR #16 round 6, row 17)
-      if (parens.filter(Boolean).length % 2 === 1) found.negated = true;
+      if (nots % 2 === 1) found.negated = true;
     } else if (c === ':') {
       if (selector[i + 1] === ':') {
         i++; // a pseudo-element
@@ -552,10 +594,11 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
       const name = cssIdentName(selector.slice(i + 1, end)).toLowerCase();
       if (selector[end] === '(') {
         parens.push(name === 'not');
+        if (name === 'not') nots++;
         i = end;
       } else {
         if (name === 'hover') {
-          if (parens.filter(Boolean).length % 2 === 0) found.plain = true;
+          if (nots % 2 === 0) found.plain = true;
           else found.negated = true;
         }
         i = end - 1;
@@ -597,26 +640,28 @@ export interface EnclosingNode {
 }
 
 /**
- * Where a block or class stands for the motion rules (PR #16 rounds 4 to 6), read through one guard from its enclosing
- * rules and at-rules and, for a class, its variants:
- * - `judged`: false when a variant or a `@variant` is neither a hover variant nor an allowed condition (variantKind), or
- *   the block sits in `@starting-style` or under `@at-root (with|without: …)`: no motion rule judges it;
- * - `hovered`: an entry or variant holds a hover; `negated`: one may negate it (`:hover` or `&` inside `:not(…)`, an
- *   interpolated selector, a negated arbitrary variant), so no `web/hover-scale`;
- * - `keyframes`: inside `@keyframes`.
+ * Where a block or class stands for the motion rules (PR #16 rounds 4 to 7), read through one guard from its enclosing
+ * rules and at-rules and, for a class, its variants. `judged` is the one verdict every motion rule reads (round 7, row 5):
+ * false, so no rule judges the block or class, when
+ * - a variant or a `@variant` is neither a hover variant nor an allowed condition (variantKind);
+ * - something may negate a hover: `:hover` or `&` inside `:not(…)`, an interpolated selector, a negated arbitrary
+ *   variant, so a stack like `hover:[&:not(:hover)]` that can never match is skipped too;
+ * - the block sits in `@starting-style` or under `@at-root (with|without: …)`.
+ * A judged guard says where it stands: `hovered`, an entry or variant holds a hover (`web/hover-scale` reads it);
+ * `keyframes`, inside `@keyframes`.
  */
 export interface MotionGuard {
   judged: boolean;
   hovered: boolean;
-  negated: boolean;
   keyframes: boolean;
 }
-export const OPEN_GUARD: MotionGuard = { judged: true, hovered: false, negated: false, keyframes: false };
-/** Whether a guard gives a hover context: judged, hovered and never negated. */
-export const isHovered = (g: MotionGuard): boolean => g.judged && g.hovered && !g.negated;
+export const OPEN_GUARD: MotionGuard = { judged: true, hovered: false, keyframes: false };
+/** Whether a guard gives a hover context: judged and hovered. */
+export const isHovered = (g: MotionGuard): boolean => g.judged && g.hovered;
 
-// The guard with the selector's own flags apart: `@at-root <selector>` replaces the enclosing selectors, keeping the
-// enclosing at-rules.
+// The guard as it is read, the selector's own flags apart: `@at-root <selector>` replaces the enclosing selectors, keeping
+// the enclosing at-rules. A negation is folded into `judged` only at the end (guardOfState), since `@at-root` drops the
+// selectors' one.
 interface GuardState {
   judged: boolean;
   keyframes: boolean;
@@ -624,7 +669,11 @@ interface GuardState {
   sel: { hovered: boolean; negated: boolean };
 }
 const OPEN_STATE: GuardState = { judged: true, keyframes: false, at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
-const guardOfState = (g: GuardState): MotionGuard => ({ judged: g.judged, keyframes: g.keyframes, hovered: g.at.hovered || g.sel.hovered, negated: g.at.negated || g.sel.negated });
+const guardOfState = (g: GuardState): MotionGuard => ({
+  judged: g.judged && !g.at.negated && !g.sel.negated,
+  keyframes: g.keyframes,
+  hovered: g.at.hovered || g.sel.hovered,
+});
 
 type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
 
@@ -705,9 +754,9 @@ export function guardOfVariants(base: MotionGuard, variants: readonly string[], 
   let guard = base;
   for (const v of variants) {
     const kind = variantKind(v, breakpoints);
-    if (kind === 'other') return { ...guard, judged: false };
+    // a stack holding anything else, or a negated hover, is skipped by every motion rule (PR #16 round 7, row 5)
+    if (kind === 'other' || kind === 'negated') return { ...guard, judged: false };
     if (kind === 'hover') guard = { ...guard, hovered: true };
-    if (kind === 'negated') guard = { ...guard, negated: true };
   }
   return guard;
 }
@@ -729,42 +778,60 @@ const CONDITION_VARIANTS = new Set([
  */
 export const DEFAULT_BREAKPOINTS: ReadonlySet<string> = new Set(['sm', 'md', 'lg', 'xl', '2xl']);
 
-// Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 round 6, row 12): it starts with `&`, and
-// holds no combinator and no pseudo-element outside parentheses, so it styles this element under a condition.
+// The pseudo-elements CSS still accepts with one colon (Selectors 4): `&:before` is no state of `&` (PR #16 round 7, row 11).
+const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+// Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 rounds 6 and 7, rows 12 and 11): it starts
+// with `&`, holds no pseudo-element (`::x`, or one of the legacy single-colon ones) and no combinator outside parentheses,
+// so it styles this element under a condition.
 function onSelf(selector: string): boolean {
-  if (!selector.startsWith('&') || selector.includes('::')) return false;
+  if (!selector.startsWith('&')) return false;
   let depth = 0;
   for (let i = 0; i < selector.length; i++) {
     const c = selector[i]!;
     if (c === '\\') i++;
     else if (c === '(' || c === '[') depth++;
     else if (c === ')' || c === ']') depth--;
-    else if (depth === 0 && (c === ' ' || c === '>' || c === '+' || c === '~' || c === ',')) return false;
+    else if (c === ':') {
+      if (selector[i + 1] === ':') return false;
+      const end = cssIdentEnd(selector, i + 1);
+      if (LEGACY_PSEUDO_ELEMENTS.has(cssIdentName(selector.slice(i + 1, end)).toLowerCase())) return false;
+      i = Math.max(i, end - 1);
+    } else if (depth === 0 && (c === ' ' || c === '>' || c === '+' || c === '~' || c === ',')) return false;
   }
   return true;
 }
+// The arbitrary at-rule variants that only add a condition (PR #16 rounds 6 and 7, row 12): any other (`[@starting-style]`)
+// isn't allowed.
+const CONDITION_AT_RULE = /^@(?:media|supports|container)(?![\w-])/i;
 
 /**
- * What a variant, as written, does to the motion rules (PR #16 rounds 5 and 6, rows 7, 8, 12, 14 and 18):
+ * What a variant, as written, does to the motion rules (PR #16 rounds 5 to 7, rows 7, 8, 12, 14 and 18; round 7, rows 11,
+ * 12 and 15):
  * - `hover`: a built-in hover variant, or an arbitrary one on `&` whose selector holds `:hover` outside `:not(…)`;
  * - `negated`: an arbitrary one on `&` with `:hover` or `&` inside `:not(…)`;
- * - `condition`: a built-in variant that only adds a media, container, colour-scheme or direction condition, an
- *   arbitrary at-rule (`[@supports(…)]`), or an arbitrary compound on `&` with no hover (`[&.active]`);
+ * - `condition`: a built-in variant that only adds a media, container, colour-scheme or direction condition (and
+ *   `not-<v>` of one, however many `not-`s, read in one pass), an arbitrary `[@media…]`, `[@supports…]` or
+ *   `[@container…]`, or an arbitrary compound on `&` with no hover (`[&.active]`);
  * - `other`: anything else (`not-hover`, `focus`, `has-*`, a child or pseudo-element variant, a custom or package one,
- *   an arbitrary selector with a combinator): the source can't prove the state it gives, so no motion rule judges it.
+ *   an arbitrary selector with a combinator, another arbitrary at-rule): the source can't prove the state it gives, so
+ *   no motion rule judges it.
  */
 export function variantKind(name: string, breakpoints: ReadonlySet<string> = DEFAULT_BREAKPOINTS): 'hover' | 'negated' | 'condition' | 'other' {
+  let at = 0;
+  while (name.startsWith('not-', at)) at += 4;
+  if (at === 0) return plainKind(name, breakpoints);
+  const inner = name.slice(at);
+  return !HOVER_VARIANT.test(inner) && !inner.startsWith('[') && plainKind(inner, breakpoints) === 'condition' ? 'condition' : 'other';
+}
+// variantKind of a variant that isn't `not-<v>`.
+function plainKind(name: string, breakpoints: ReadonlySet<string>): 'hover' | 'negated' | 'condition' | 'other' {
   if (HOVER_VARIANT.test(name)) return 'hover';
   if (CONDITION_VARIANTS.has(name) || name.startsWith('@') || /^supports-./.test(name)) return 'condition';
-  if (name.startsWith('not-')) {
-    const inner = name.slice(4);
-    return !HOVER_VARIANT.test(inner) && !inner.startsWith('[') && variantKind(inner, breakpoints) === 'condition' ? 'condition' : 'other';
-  }
   const point = /^(?:min-|max-)?(.+)$/.exec(name)![1]!;
   if (breakpoints.has(point) || /^(?:min|max)-\[[^\]]+\]$/.test(name)) return 'condition';
   if (name.startsWith('[') && name.endsWith(']')) {
     const inner = name.slice(1, -1).replace(/_/g, ' ').trim();
-    if (inner.startsWith('@')) return 'condition';
+    if (inner.startsWith('@')) return CONDITION_AT_RULE.test(inner) ? 'condition' : 'other';
     if (!onSelf(inner)) return 'other';
     const found = hoverIn(inner);
     if (found.negated) return 'negated';

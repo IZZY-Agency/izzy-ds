@@ -20,7 +20,7 @@ import {
   type PreprocessorNode,
 } from './preprocessor.js';
 import { compiledStylelintConfig, cssSyntax, kitStylelintConfig, loadSyntaxes, SYNTAX_PACKAGES, syntaxKindOf, unsupportedBlocks } from './stylelint-config.js';
-import { labelledClass, pluginPath } from './stylelint-rules.js';
+import { labelledClass, MOTION_FAILURE, motionFailure, pluginPath } from './stylelint-rules.js';
 import { applyTokens } from './tailwind.js';
 import { annotate, htmlComments, neutralisePostcssMarkers, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
 import type { Feeds } from './value-check.js';
@@ -32,6 +32,8 @@ export interface ToolRun {
   // runStylelint with the compiled check: the run's feeds with the compiled entries' own facts merged in and closed
   // (compiledFeeds), for the checks that judge definitions after it (the template check)
   feeds?: Feeds;
+  // what a file's unit says beside its findings: the motion rules' failure, by file (PR #16 round 7, row 15)
+  notes?: Map<string, string>;
 }
 export interface StylelintRunOptions {
   registry: Registry;
@@ -303,6 +305,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
 
   const findings: Finding[] = [];
   const failed: ToolRun['failed'] = [];
+  const notes = new Map<string, string>();
   const suppressions = new Map<string, Suppression[]>();
   // Where each source-level finding sits, for the compiled check: (rule, file, line, property) → its columns.
   const sourceAt = new Map<string, Set<number>>();
@@ -391,8 +394,16 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     }
     const starts = lineStarts(text);
     const exempt = tokenFiles.has(file) ? (w: stylelint.Warning) => inTokenDefinition(parsed, w, tokenNames) : () => false;
+    // the motion rules' failure (the plugin's one warning on a root) is the unit's detail, never a finding (PR #16 round
+    // 7, row 15): named by the file as the run names it
+    const failures = result.warnings.filter((w) => message(w).startsWith(MOTION_FAILURE));
+    if (failures.length > 0 && reported.has(file)) {
+      const named = `${MOTION_FAILURE}${abs}: `;
+      const reasons = [...new Set(failures.map((w) => (message(w).startsWith(named) ? message(w).slice(named.length) : message(w).slice(MOTION_FAILURE.length))))];
+      notes.set(file, motionFailure(file, reasons.join('; ')));
+    }
     const own: Finding[] = result.warnings
-      .filter((w) => !exempt(w))
+      .filter((w) => !exempt(w) && !failures.includes(w))
       .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
       .map((w) => {
         const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) };
@@ -448,6 +459,7 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
     files: [...files],
     failed: [...errors].sort(([a], [b]) => byFile(a, b)).map(([file, list]) => ({ file, error: list.join('\n') })),
     ...(outcome !== null ? { feeds: runFeeds } : {}),
+    ...(notes.size > 0 ? { notes } : {}),
   };
 }
 

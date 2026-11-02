@@ -348,6 +348,50 @@ describe('the motion rules, round 6', () => {
   });
 });
 
+// PR #16 round 7 (Codex row 5; the confirm's 9 and 10; the confirm's mutant R5). Test inputs throughout; each skipped
+// case names the rendered rule that reads it instead.
+describe('the motion rules, round 7', () => {
+  const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+  const warnings = async (code: string, rules: Record<string, unknown> = Object.fromEntries(MOTION.map((r) => [r, true]))) =>
+    (await stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules } })).results[0]!.warnings;
+  const lint = async (code: string) => (await warnings(code)).map((w) => [w.rule, w.line] as const).sort((a, b) => a[1] - b[1]);
+
+  it("row 15 (the confirm's 9): a 24 KB not- chain is read without recursing, so the file's other blocks keep their findings", async () => {
+    const code = `.a:hover {\n  @variant ${'not-'.repeat(6000)}md {\n    scale: 1.05;\n  }\n}\n.b { transition: width 1s; }\n`;
+    expect(code.length).toBeGreaterThan(24_000);
+    expect(await lint(code)).toEqual([['izzy-ds/hover-scale', 3], ['izzy-ds/animated-layout-property', 6]]);
+  });
+
+  it('row 15: when the motion rules throw, the plugin says so once, on the root, and the other rules keep their findings', async () => {
+    const seam = Symbol.for('izzy-ds.motion-rules.fail');
+    (globalThis as Record<symbol, unknown>)[seam] = 'test input: a forced failure';
+    let found: stylelint.Warning[];
+    try {
+      found = await warnings('.a { transition: width 1s; color: #777; }\n', {
+        ...Object.fromEntries(MOTION.map((r) => [r, true])),
+        [RULES.use]: [true, { registry }],
+      });
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[seam];
+    }
+    const motion = found.filter((w) => MOTION.includes(w.rule));
+    expect(motion.map((w) => [w.line, w.column])).toEqual([[1, 1]]);
+    expect(motion[0]!.text).toMatch(/^the motion rules couldn't judge \/\S+\/a\.css: test input: a forced failure \(izzy-ds\/[a-z-]+\)$/);
+    expect(found.filter((w) => w.rule === RULES.use).map((w) => w.line)).toEqual([1, 1]);
+  });
+
+  it('row 5: a block under a negated hover is judged by no motion rule', async () => {
+    // rendered web/transition-all and web/hover-scale
+    expect(await lint('.a:not(:hover) { transition: all 1s; }\n')).toEqual([]);
+    expect(await lint('.a:hover:not(:hover) { scale: 1.05; }\n')).toEqual([]);
+    expect(await lint('.a:not(.b) { transition: all 1s; }\n')).toEqual([['izzy-ds/transition-all', 1]]);
+  });
+
+  it("the confirm's R5: a comment in a block leaves it judged", async () => {
+    expect(await lint('.a { /* c */ transition: width 1s }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
+  });
+});
+
 describe('PR #13: definitions, registrations and @apply', () => {
   // Test inputs: the registry above plus a font weight token.
   const withWeight: Registry = {

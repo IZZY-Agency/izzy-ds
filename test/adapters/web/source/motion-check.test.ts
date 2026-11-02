@@ -1,6 +1,7 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
-import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, hoverContext, LAYOUT_PROPERTIES, preprocessorMixed, splitImportant, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
+import postcss from 'postcss';
+import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, guardOfVariants, hoverContext, LAYOUT_PROPERTIES, OPEN_GUARD, preprocessorMixed, splitImportant, stylesheetMotion, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
 // a declaration block, for checkMotionBlock: [property, value, important?]
@@ -511,5 +512,82 @@ describe('round 6: the guard', () => {
     expect(preprocessorMixed(node({ type: 'decl', prop: 'transition-#{$k}' }))).toBe(true);
     expect(preprocessorMixed(node({ type: 'decl', prop: 'transition-@{k}' }))).toBe(true);
     expect(preprocessorMixed(node({ type: 'decl', prop: '$speed' }), )).toBe(false);
+  });
+});
+
+// PR #16 round 7 (Codex rows 2 and 5; the confirm's 4, 8, 9, 10, 12 and 13; the confirm's mutants R5, R9 and R10). Test
+// inputs throughout; each skipped case names the rendered rule that reads it instead.
+describe('round 7: one block, as written', () => {
+  // the best of three runs of `run`, in ms
+  const best = (run: () => void) => Math.min(...[0, 1, 2].map(() => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  }));
+
+  it('row 2: a transition list of 22,000 entries (198 KB) is judged in one pass, in under 200 ms', () => {
+    const decls: postcss.Declaration[] = [];
+    postcss.parse(`.a{transition:${'width 0s,'.repeat(22_000)}width 0s}`).walkDecls((d) => void decls.push(d));
+    let found: unknown[] = [];
+    expect(best(() => (found = stylesheetMotion(decls)))).toBeLessThan(200);
+    expect(found).toEqual([]);
+  });
+
+  it('row 13: a layout property is judged per physical longhand in every writing mode and direction', () => {
+    const rules = (value: string) => checkMotionBlock(block(['transition', value]), PLAIN).map((v) => [v.rule, v.message]);
+    // the other sides keep 1s in every writing mode
+    expect(rules('padding 1s, padding-inline-start 0s')).toEqual([['web/animated-layout-property', layout('padding')]]);
+    expect(rules('margin 1s, margin-block 0s')).toEqual([['web/animated-layout-property', layout('margin')]]);
+    expect(rules('inset 1s, inset-inline 0s')).toEqual([['web/animated-layout-property', layout('inset')]]);
+    expect(rules('margin 1s, margin-left 0s')).toEqual([['web/animated-layout-property', layout('margin')]]);
+    // margin-left is margin-inline-start in horizontal-tb ltr: rendered web/animated-layout-property
+    expect(rules('margin-left 1s, margin-inline-start 0s')).toEqual([]);
+    expect(rules('width 1s, inline-size 0s')).toEqual([]);
+    // the confirm's R10: inset-block-start is top in horizontal-tb
+    expect(rules('top 1s, inset-block-start 0s')).toEqual([]);
+    expect(rules('inline-size 1s, height 0s')).toEqual([]);
+    expect(rules('margin-block-start 1s, margin-top 0s, margin-right 0s, margin-left 0s')).toEqual([]);
+    // block-start is top, right or left, never bottom
+    expect(rules('margin-block-start 1s, margin-left 0s')).toEqual([]);
+    expect(rules('margin-block-start 1s, margin-bottom 0s')).toEqual([['web/animated-layout-property', layout('margin-block-start')]]);
+  });
+
+  it('row 5: a negated hover is skipped by every motion rule, never merely flagged', () => {
+    expect(guardOfChain(['.a:not(:hover)']).judged).toBe(false);
+    expect(guardOfChain(['.a:hover', '&:not(:hover)']).judged).toBe(false);
+    expect(guardOfChain(['.a', '&:#{$s}']).judged).toBe(false);
+    expect(guardOfVariants(OPEN_GUARD, ['hover', '[&:not(:hover)]']).judged).toBe(false);
+    expect(guardOfVariants(OPEN_GUARD, ['[&:not(:hover)]', 'hover']).judged).toBe(false);
+    expect(guardOfVariants(OPEN_GUARD, ['hover'])).toEqual({ judged: true, hovered: true, keyframes: false });
+    expect(Object.keys(guardOfChain(['.a:hover']))).not.toContain('negated');
+    // @at-root drops the selectors' negation with the selectors
+    expect(guardOfChain(['.a:not(:hover)', '@at-root .b']).judged).toBe(true);
+  });
+
+  it("row 11: :before, :after, :first-line and :first-letter are pseudo-elements, so a variant holding one isn't on `&`", () => {
+    for (const v of ['[&:before]', '[&:after]', '[&:first-line]', '[&:first-letter]', '[&:BEFORE]', '[&.x:after]', '[&:hover:before]']) expect(variantKind(v), v).toBe('other');
+    for (const v of ['[&:first-child]', '[&:focus-visible]', '[&.before]']) expect(variantKind(v), v).toBe('condition');
+  });
+
+  it('row 12: only [@media…], [@supports…] and [@container…] are conditions', () => {
+    for (const v of ['[@starting-style]', '[@scope_(.a)]', '[@layer_x]', '[@mediax]']) expect(variantKind(v), v).toBe('other');
+    for (const v of ['[@media(hover:hover)]', '[@supports(display:grid)]', '[@container_(width>1px)]', '[@MEDIA_print]']) expect(variantKind(v), v).toBe('condition');
+  });
+
+  it('row 15: hoverIn counts the open :not()s in one pass, and variantKind reads a not- chain without recursing', () => {
+    expect(best(() => hoverContext([`${':not('.repeat(20_000)}${':hover'.repeat(20_000)}${')'.repeat(20_000)}`]))).toBeLessThan(200);
+    expect(best(() => hoverContext(['.a:hover', `${':not('.repeat(30_000)}${'&'.repeat(30_000)}${')'.repeat(30_000)}`]))).toBeLessThan(200);
+    expect(variantKind(`${'not-'.repeat(40_000)}md`)).toBe('condition');
+    expect(variantKind(`${'not-'.repeat(40_000)}hover`)).toBe('other');
+    expect(variantKind(`${'not-'.repeat(40_000)}[&.a]`)).toBe('other');
+  });
+
+  it("the confirm's R5 and R9: a comment child leaves a block judged; a bare @at-root drops the enclosing selectors", () => {
+    expect(preprocessorMixed({ nodes: [{ type: 'comment' }, { type: 'decl', prop: 'transition' }] })).toBe(false);
+    const decls: postcss.Declaration[] = [];
+    postcss.parse('.a { /* c */ transition: width 1s }\n').walkDecls((d) => void decls.push(d));
+    expect(stylesheetMotion(decls).map((f) => f.violation.rule)).toEqual(['web/animated-layout-property']);
+    expect(hoverContext(['.a:hover', '@at-root', '.b'])).toBe(false);
+    expect(hoverContext(['.a', '@at-root', '.b:hover'])).toBe(true);
   });
 });

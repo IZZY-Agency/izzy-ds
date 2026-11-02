@@ -2,9 +2,10 @@
 import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
-import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, walkTree, type ClassSink, type Node, type ScriptLang } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
+import { Parser } from 'htmlparser2';
 
 interface AstroCompiler {
   parse(input: string): { ast: Node };
@@ -35,8 +36,34 @@ export function loadAstro(p: WebProject): Promise<AstroCompiler> {
   return hit;
 }
 
+/**
+ * The deepest element nesting @astrojs/compiler-rs is handed (PR #16 round 7, row 0): its parser recurses natively, and
+ * aborts the whole process (a native stack overflow, not an exception) past about 5,000 nested elements. The depth is
+ * read first, by htmlparser2 (no recursion, one pass), with room for the elements HTML closes on its own.
+ */
+export const MAX_ASTRO_NESTING = 2000;
+function nestingOf(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  const parser = new Parser({
+    onopentag() {
+      deepest = Math.max(deepest, ++depth);
+    },
+    onclosetag() {
+      depth--;
+    },
+  }, { recognizeSelfClosing: true });
+  parser.write(text);
+  parser.end();
+  return deepest;
+}
+
 export async function astroAst(text: string, p: WebProject): Promise<Node> {
-  return (await loadAstro(p)).parse(text).ast;
+  const compiler = await loadAstro(p);
+  if (nestingOf(text) > MAX_ASTRO_NESTING) {
+    throw new Error(`elements nest more than ${MAX_ASTRO_NESTING.toLocaleString('en-US')} deep, which @astrojs/compiler-rs can't parse without crashing; izzy-ds can't check this file`);
+  }
+  return compiler.parse(text).ast;
 }
 
 /** The style sites of a parsed Astro file. */
@@ -48,12 +75,13 @@ export function astroSitesOf(file: string, text: string, ast: Node, sink: ClassS
 
 const elementName = (n: Node): string => (n.type === 'JSXElement' ? String(n.openingElement?.name?.name ?? '') : '');
 
-// Every element called `tag` anywhere in the tree.
-function elementsNamed(root: unknown, tag: string, out: Node[] = []): Node[] {
-  if (Array.isArray(root)) { for (const n of root) elementsNamed(n, tag, out); return out; }
-  if (!isNode(root)) return out;
-  if (elementName(root) === tag) out.push(root);
-  for (const v of Object.values(root)) if (typeof v === 'object' && v !== null) elementsNamed(v, tag, out);
+// Every element called `tag` anywhere in the tree, in source order (walkTree: PR #16 round 7, row 15).
+function elementsNamed(root: unknown, tag: string): Node[] {
+  const out: Node[] = [];
+  walkTree(root, null, (node) => {
+    if (elementName(node) === tag) out.push(node);
+    return null;
+  });
   return out;
 }
 

@@ -1041,7 +1041,9 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
 
 /**
  * Each class an `@apply` names, where it is written: its line and 1-based column. The params start after `@`, the name
- * and what separates them, which may hold line breaks (`@apply⏎  scale-105`); a class's place is its offset in them.
+ * and what separates them, which may hold line breaks (`@apply⏎  scale-105`); a class's place is its offset in them,
+ * read in one pass that counts the line breaks as it goes (PR #16 round 7, row 0: a prefix split for each class was
+ * quadratic in a long `@apply`).
  */
 export function applyClassesOf(rule: AtRule): { token: string; line: number; column: number }[] {
   const start = rule.source?.start;
@@ -1050,22 +1052,29 @@ export function applyClassesOf(rule: AtRule): { token: string; line: number; col
   const raw = (rule.raws as { params?: { raw?: string } }).params?.raw ?? rule.params;
   const text = `${between}${raw}`;
   const head = 1 + rule.name.length; // `@` and the name
-  return [...raw.matchAll(/\S+/g)].map((m) => {
-    const breaks = text.slice(0, between.length + m.index).split('\n');
-    return {
-      token: m[0],
-      line: start.line + breaks.length - 1,
-      column: breaks.length === 1 ? start.column + head + between.length + m.index : breaks.at(-1)!.length + 1,
-    };
-  });
+  const out: { token: string; line: number; column: number }[] = [];
+  let line = start.line;
+  let lineStart = -1; // where the class's line starts in `text`, after its last line break; -1 on the rule's first line
+  let read = 0; // how much of `text` the line breaks are counted in
+  for (const m of raw.matchAll(/\S+/g)) {
+    const at = between.length + m.index;
+    for (; read < at; read++) {
+      if (text[read] === '\n') {
+        line++;
+        lineStart = read + 1;
+      }
+    }
+    out.push({ token: m[0], line, column: lineStart === -1 ? start.column + head + at : at - lineStart + 1 });
+  }
+  return out;
 }
 
 function selectorChain(node: ChildNode): string {
   const chain: string[] = [];
   for (let cur = node.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
-    if (cur.type === 'rule') chain.unshift((cur as postcss.Rule).selector);
+    if (cur.type === 'rule') chain.push((cur as postcss.Rule).selector);
   }
-  return chain.length === 0 ? '(root)' : chain.join(' > ');
+  return chain.length === 0 ? '(root)' : chain.reverse().join(' > ');
 }
 
 /** The feeds and aliases of a build merged into the run's, the feeds closed over both (as collectScope closes a run's). */

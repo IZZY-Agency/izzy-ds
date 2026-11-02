@@ -39,6 +39,7 @@ export interface Scan {
   app?: StyleApplication; // the style application being read (PR #16 round 4)
   unsure?: number; // > 0 while a style declaration is read under a condition, in a spread or in a shared object
   sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later reading finds it again
+  depth?: number; // how many class or style expressions are being read, one inside another (nested)
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -68,15 +69,37 @@ export interface ClassSink {
   helpers?: readonly string[];
   groups?: Map<number, GroupFlags>; // when set, each class group's motion flags, by its offset
 }
+/**
+ * An element's tag path, linked to its parent's (PR #16 round 7, row 1): each element adds one node, shared by everything
+ * under it, and never copies its ancestors. `symbol` is the path as a site's symbol (`div>p>i`), made once, when a site
+ * first needs it.
+ */
+export interface TagPath {
+  readonly tag: string;
+  readonly parent: TagPath | null;
+  symbol?: string;
+}
+export const tagPath = (parent: TagPath | null, tag: string): TagPath => ({ tag, parent });
+// The path's symbol: its parent's, then `>` and its tag, each node's made once and kept (no recursion over the depth).
+function pathSymbol(path: TagPath): string {
+  const todo: TagPath[] = [];
+  for (let p: TagPath | null = path; p !== null && p.symbol === undefined; p = p.parent) todo.push(p);
+  for (let i = todo.length - 1; i >= 0; i--) {
+    const p = todo[i]!;
+    p.symbol = p.parent === null ? p.tag : `${p.parent.symbol!}>${p.tag}`;
+  }
+  return path.symbol!;
+}
+
 export interface State {
   fn: string | null;
-  tags: string[];
+  path: TagPath | null; // the element tag path, innermost last
   // PR #16 round 4: the element whose attributes are being read is an element whose class and style attributes are its
   // own: not a component (it decides where they go and what joins them), with no spread attribute and no repeated one
   element?: boolean;
   classGroup?: number; // that element's class group: all its class attributes are one list (PR #16 round 5, row 5)
 }
-export const rootState = (): State => ({ fn: null, tags: [] });
+export const rootState = (): State => ({ fn: null, path: null });
 
 export function newScan(
   file: string,
@@ -91,6 +114,27 @@ export function newScan(
   if (sink.sites !== undefined) scan.classSites = sink.sites;
   if (sink.groups !== undefined) scan.groupFlags = sink.groups;
   return scan;
+}
+
+/**
+ * How deep the class and style readers follow one expression inside another (PR #16 round 7, row 15): they recurse, so the
+ * depth is bounded by a constant. A part deeper than this is read as one the scan can't read: its class list is dynamic,
+ * its style is a dynamic site.
+ */
+const MAX_NESTING = 64;
+// Reads `read` one expression deeper, or calls `tooDeep` past MAX_NESTING.
+function nested(scan: Scan, read: () => void, tooDeep: () => void): void {
+  const depth = scan.depth ?? 0;
+  if (depth >= MAX_NESTING) {
+    tooDeep();
+    return;
+  }
+  scan.depth = depth + 1;
+  try {
+    read();
+  } finally {
+    scan.depth = depth;
+  }
 }
 
 /** Reads classes that apply only under a condition (`?:`, `&&`, an object key, a variant). */
@@ -130,7 +174,7 @@ export const markDynamic = (scan: Scan): void => {
 };
 export const lineAt = (scan: Scan, offset: number): number => lineOf(scan.lineStarts, offset);
 export const sitesOf = (scan: Scan): StyleSite[] => scan.found.sort((a, b) => a.offset - b.offset).map((f) => f.site);
-const symbolOf = (st: State) => st.fn ?? (st.tags.join('>') || '<root>');
+const symbolOf = (st: State) => st.fn ?? (st.path === null ? '<root>' : pathSymbol(st.path));
 
 // Records a style site once per key, and returns it, the one recorded first when the key is seen again.
 function push(scan: Scan, key: string, offset: number, st: State, site: Omit<StyleSite, 'file' | 'line' | 'symbol'>): StyleSite {
@@ -229,7 +273,7 @@ export function parseExpression(code: string): Node | null {
 }
 
 const WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'ParenthesizedExpression', 'TSTypeAssertion']);
-const unwrap = (n: Node): Node => {
+export const unwrap = (n: Node): Node => {
   let cur = n;
   while (WRAPPERS.has(cur.type) && isNode(cur.expression)) cur = cur.expression;
   return cur;
@@ -237,18 +281,47 @@ const unwrap = (n: Node): Node => {
 
 // ---- same-file constants ----
 
-export function patternNames(p: unknown, out: string[]): void {
-  if (!isNode(p)) return;
-  switch (p.type) {
-    case 'Identifier': out.push(p.name); break;
-    case 'ObjectPattern':
-    case 'ObjectExpression': for (const prop of p.properties ?? []) patternNames(prop.type === 'RestElement' ? prop.argument : prop.value, out); break;
-    case 'ArrayPattern':
-    case 'ArrayExpression': for (const el of p.elements ?? []) patternNames(el, out); break;
-    case 'AssignmentPattern': patternNames(p.left, out); break;
-    case 'RestElement': patternNames(p.argument, out); break;
-    case 'TSParameterProperty': patternNames(p.parameter, out); break;
-    default: break;
+/** The names a pattern binds, in source order; one pass with a stack of its own (PR #16 round 7, row 15). */
+export function patternNames(pattern: unknown, out: string[]): void {
+  const stack: unknown[] = [pattern];
+  const later = (list: readonly unknown[]) => { for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]); };
+  while (stack.length > 0) {
+    const p = stack.pop();
+    if (!isNode(p)) continue;
+    switch (p.type) {
+      case 'Identifier': out.push(p.name); break;
+      case 'ObjectPattern':
+      case 'ObjectExpression': later((p.properties ?? []).map((prop: Node) => (prop.type === 'RestElement' ? prop.argument : prop.value))); break;
+      case 'ArrayPattern':
+      case 'ArrayExpression': later(p.elements ?? []); break;
+      case 'AssignmentPattern': stack.push(p.left); break;
+      case 'RestElement': stack.push(p.argument); break;
+      case 'TSParameterProperty': stack.push(p.parameter); break;
+      default: break;
+    }
+  }
+}
+
+/**
+ * Visits every node of a tree in source order (pre-order, each node's fields in their own order), each with the state its
+ * parent's visit gave it, with a stack of its own: no recursion over the tree's depth (PR #16 round 7, row 15). `visit`
+ * returns the state the node's children get; a field named `skip` isn't entered.
+ */
+export function walkTree<S>(root: unknown, state: S, visit: (node: Node, state: S) => S, skip?: string): void {
+  const stack: [unknown, S][] = [[root, state]];
+  while (stack.length > 0) {
+    const [node, st] = stack.pop()!;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push([node[i], st]);
+      continue;
+    }
+    if (!isNode(node)) continue;
+    const next = visit(node, st);
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const v: unknown = node[keys[i]!];
+      if (keys[i] !== skip && typeof v === 'object' && v !== null) stack.push([v, next]);
+    }
   }
 }
 const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -279,9 +352,7 @@ export function collectBindings(roots: { root: unknown; base: number }[], shadow
   const objects = new Map<string, { node: Node; base: number }>();
   const bind = (names: string[]) => { for (const n of names) bound.set(n, (bound.get(n) ?? 0) + 1); };
   const bindId = (id: unknown) => { if (isNode(id) && id.type === 'Identifier') bind([id.name]); };
-  const visit = (node: unknown, base: number): void => {
-    if (Array.isArray(node)) { for (const n of node) visit(n, base); return; }
-    if (!isNode(node)) return;
+  const visit = (node: Node, base: number): number => {
     switch (node.type) {
       case 'VariableDeclaration':
         for (const d of node.declarations ?? []) {
@@ -315,9 +386,9 @@ export function collectBindings(roots: { root: unknown; base: number }[], shadow
       }
       default: break;
     }
-    for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) visit(v, base);
+    return base;
   };
-  for (const r of roots) visit(r.root, r.base);
+  for (const r of roots) walkTree(r.root, r.base, visit);
   const drop = new Set(shadowed);
   for (const name of [...consts.keys()]) if ((bound.get(name) ?? 0) !== 1 || drop.has(name)) consts.delete(name);
   for (const name of [...objects.keys()]) if ((bound.get(name) ?? 0) !== 1 || drop.has(name)) objects.delete(name);
@@ -349,31 +420,33 @@ const defaultClassFns = (extra: readonly string[] = []): Map<string, string> =>
  */
 export function collectClassFns(root: unknown, extra: readonly string[] = []): Map<string, string> {
   const fns = defaultClassFns(extra);
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) { for (const n of node) visit(n); return; }
-    if (!isNode(node)) return;
-    if (node.type === 'ImportDeclaration') {
-      for (const spec of node.specifiers ?? []) {
-        const imported = spec.imported?.name ?? spec.imported?.value;
-        if (spec.type === 'ImportSpecifier' && CLASS_FNS.has(imported)) fns.set(spec.local.name, imported);
-        else if (spec.type === 'ImportDefaultSpecifier' && Object.hasOwn(DEFAULT_IMPORTS, String(node.source?.value))) {
-          fns.set(spec.local.name, DEFAULT_IMPORTS[String(node.source.value)]!);
-        }
+  walkTree(root, null, (node) => {
+    if (node.type !== 'ImportDeclaration') return null;
+    for (const spec of node.specifiers ?? []) {
+      const imported = spec.imported?.name ?? spec.imported?.value;
+      if (spec.type === 'ImportSpecifier' && CLASS_FNS.has(imported)) fns.set(spec.local.name, imported);
+      else if (spec.type === 'ImportDefaultSpecifier' && Object.hasOwn(DEFAULT_IMPORTS, String(node.source?.value))) {
+        fns.set(spec.local.name, DEFAULT_IMPORTS[String(node.source.value)]!);
       }
-      return;
     }
-    for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) visit(v);
-  };
-  visit(root);
+    return null;
+  });
   return fns;
 }
 const CLASS_ATTRS = new Set(['className', 'class', 'class:list', 'classList']);
 
 /** Records each Tailwind arbitrary value in `value`, which starts at `start` in the file (and every token in `scan.classes`). */
-export function addClassString(scan: Scan, value: string, start: number, st: State, touches: { start?: boolean; end?: boolean } = {}): void {
+export function addClassString(
+  scan: Scan,
+  value: string,
+  start: number,
+  st: State,
+  touches: { start?: boolean; end?: boolean } = {},
+  fileAt: (offset: number) => number = (offset) => start + offset, // a decoded value's own places (PR #16 round 7, row 8)
+): void {
   for (const m of value.matchAll(/\S+/g)) {
     const token = m[0];
-    const at = start + m.index;
+    const at = fileAt(m.index);
     scan.classes?.push(token);
     // a token that touches a run-time part (`duration-{0}`, `` `duration-${x}` ``, `'duration-' + '0'`) is part of a
     // class the source can't read: no class site (PR #16 round 6, row 6)
@@ -410,7 +483,9 @@ const calleeName = (scan: Scan, n: Node): string | null => (n.type === 'Identifi
  */
 export function addClassExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
-  const n = unwrap(node);
+  nested(scan, () => classExpr(scan, unwrap(node), base, st), () => markDynamic(scan));
+}
+function classExpr(scan: Scan, n: Node, base: number, st: State): void {
   switch (n.type) {
     case 'Literal':
       if (typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st);
@@ -492,7 +567,9 @@ function readOnly(scan: Scan, read: () => void): void {
 // Every string in a cva or tv config, except object keys (variant and slot names).
 function addDeepStrings(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
-  const n = unwrap(node);
+  nested(scan, () => deepStrings(scan, unwrap(node), base, st), () => markDynamic(scan));
+}
+function deepStrings(scan: Scan, n: Node, base: number, st: State): void {
   if (n.type === 'ObjectExpression') {
     // a config's `base` always applies; its variants, slots and compound variants only when selected
     for (const p of n.properties) {
@@ -570,6 +647,11 @@ export function resolveValue(scan: Scan, node: unknown, base: number, property: 
   if (!isNode(node)) return [];
   const n = unwrap(node);
   const dynamic = (): Resolved[] => [{ text: scan.text.slice(n.start + base, n.end + base), dynamic: true }];
+  let out: Resolved[] = [];
+  nested(scan, () => (out = resolved(scan, n, base, property, dynamic)), () => (out = dynamic()));
+  return out;
+}
+function resolved(scan: Scan, n: Node, base: number, property: string, dynamic: () => Resolved[]): Resolved[] {
   switch (n.type) {
     case 'Literal':
       if (typeof n.value === 'string') return [{ text: n.value, dynamic: false }];
@@ -671,14 +753,19 @@ function dynamicSite(scan: Scan, n: Node, base: number, st: State): void {
   push(scan, `d:${n.start + base}`, n.start + base, st, { kind: 'style', value: text, snippet: text, dynamic: true });
 }
 
-// `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0].
-export function addStyleDeclarations(scan: Scan, css: string, start: number, st: State, more: StyleMore = {}): void {
+/**
+ * `padding: 13px; color: var(--x)` as declarations; `start` is the file offset of css[0], or `fileAt` gives the file
+ * offset of each css offset (a decoded attribute value: PR #16 round 7, row 8). Text PostCSS can't read as a list of
+ * declarations gives no motion rule anything (round 7, row 16): its element's style is left to the rendered stage, and
+ * only the value checks read the declarations a split at top-level semicolons finds (a motion-only style, none).
+ */
+export function addStyleDeclarations(scan: Scan, css: string, start: number, st: State, more: StyleMore = {}, fileAt: (offset: number) => number = (o) => start + o): void {
   // read as CSS (PR #16 round 3, row 10), so a declaration keeps its priority however it is written (`!/**/important`)
   let root: postcss.Root | null = null;
   try {
     root = postcss.parse(css, { map: false });
   } catch {
-    // not CSS postcss reads: the declarations as the splitter below finds them
+    // not CSS postcss reads
   }
   if (root !== null && root.nodes.every((n) => n.type === 'decl' || n.type === 'comment')) {
     root.walkDecls((d) => {
@@ -688,13 +775,16 @@ export function addStyleDeclarations(scan: Scan, css: string, start: number, st:
       if (only && !isMotionStyle(cssIdentName(property))) return;
       const from = d.source?.start?.offset ?? 0;
       const snippet = css.slice(from, d.source?.end?.offset ?? css.length).trim().replace(/;$/, '');
-      addResolved(scan, property, [{ text: d.value, dynamic: false }], st, snippet, start + from, 0, { ...more, ...(d.important ? { important: true } : {}), ...(only ? { motionOnly: true } : {}) });
+      addResolved(scan, property, [{ text: d.value, dynamic: false }], st, snippet, fileAt(from), 0, { ...more, ...(d.important ? { important: true } : {}), ...(only ? { motionOnly: true } : {}) });
     });
     return;
   }
-  splitDeclarations(scan, css, start, st, more);
+  if (scan.app !== undefined) scan.app.unknown = true;
+  if (more.motionOnly !== true) splitDeclarations(scan, css, st, more, fileAt);
 }
-function splitDeclarations(scan: Scan, css: string, start: number, st: State, more: StyleMore): void {
+// The value checks' reading of a style PostCSS can't read: each declaration a top-level semicolon ends, motion-only ones
+// (a transition, `all`) left out.
+function splitDeclarations(scan: Scan, css: string, st: State, more: StyleMore, fileAt: (offset: number) => number): void {
   let depth = 0;
   let from = 0;
   const declare = (to: number) => {
@@ -705,11 +795,10 @@ function splitDeclarations(scan: Scan, css: string, start: number, st: State, mo
     const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
     const raw = decl.slice(colon + 1).trim();
     const value = splitImportant(raw).value;
-    const only = !isStyleProperty(property);
-    if (only && !isMotionStyle(cssIdentName(property))) return;
-    const offset = start + from + (decl.length - decl.trimStart().length);
+    if (!isStyleProperty(property)) return;
+    const offset = fileAt(from + (decl.length - decl.trimStart().length));
     // its priority stays with it (PR #16 round 2, row 8): an important declaration beats a later normal one
-    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0, { ...more, important: value !== raw, ...(only ? { motionOnly: true } : {}) });
+    addResolved(scan, property, [{ text: value, dynamic: false }], st, decl.trim(), offset, 0, { ...more, important: value !== raw });
   };
   for (let i = 0; i < css.length; i++) {
     if (css[i] === '(') depth++;
@@ -730,6 +819,9 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
 function styleExpr(scan: Scan, node: unknown, base: number, st: State): void {
   if (!isNode(node)) return;
   const n = unwrap(node);
+  nested(scan, () => styleOf(scan, n, base, st), () => dynamicSite(scan, n, base, st));
+}
+function styleOf(scan: Scan, n: Node, base: number, st: State): void {
   switch (n.type) {
     case 'ObjectExpression': {
       const keys = new Set<string>();
@@ -796,19 +888,22 @@ function defineVars(scan: Scan, node: unknown, base: number, st: State): void {
 
 // ---- the generic JSX walker ----
 
+const identName = (n: unknown): string => (isNode(n) && n.type === 'JSXIdentifier' ? String(n.name) : '');
+// A JSX name as written (`a.b.c`, `svg:rect`), read in one pass over a member chain.
 const jsxName = (n: Node | null | undefined): string => {
-  if (!isNode(n)) return '';
-  if (n.type === 'JSXIdentifier') return n.name;
-  if (n.type === 'JSXMemberExpression') return `${jsxName(n.object)}.${jsxName(n.property)}`;
-  if (n.type === 'JSXNamespacedName') return `${jsxName(n.namespace)}:${jsxName(n.name)}`;
-  return '';
+  const parts: string[] = [];
+  let cur: unknown = n;
+  for (; isNode(cur) && cur.type === 'JSXMemberExpression'; cur = cur.object) parts.push(identName(cur.property));
+  parts.push(isNode(cur) && cur.type === 'JSXNamespacedName' ? `${identName(cur.namespace)}:${identName(cur.name)}` : identName(cur));
+  return parts.reverse().join('.');
 };
 const isFunction = (n: unknown): boolean => isNode(n) && FUNCTIONS.has(unwrap(n).type);
 
-/** Walks any ESTree/JSX tree, recording style objects, class attributes and class-helper calls. */
-export function walkJs(node: unknown, scan: Scan, base: number, st: State): void {
-  if (Array.isArray(node)) { for (const n of node) walkJs(n, scan, base, st); return; }
-  if (!isNode(node)) return;
+/** Walks any ESTree/JSX tree (walkTree), recording style objects, class attributes and class-helper calls. */
+export function walkJs(root: unknown, scan: Scan, base: number, state: State): void {
+  walkTree(root, state, (node, st) => visitJs(node, scan, base, st));
+}
+function visitJs(node: Node, scan: Scan, base: number, st: State): State {
   let next = st;
   switch (node.type) {
     case 'FunctionDeclaration':
@@ -825,7 +920,7 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
         const attributes = node.openingElement?.attributes;
         // one class list for all the element's class attributes, unless one is repeated: a repeated attribute is a group of
         // its own, never a sibling of the one the element keeps (PR #16 round 6, row 5)
-        next = { ...st, tags: [...st.tags, tag], element: ownAttributes(tag, attributes), classGroup: repeated(attributes) ? undefined : (node.openingElement?.start ?? node.start) + base };
+        next = { ...st, path: tagPath(st.path, tag), element: ownAttributes(tag, attributes), classGroup: repeated(attributes) ? undefined : (node.openingElement?.start ?? node.start) + base };
       }
       break;
     }
@@ -834,7 +929,7 @@ export function walkJs(node: unknown, scan: Scan, base: number, st: State): void
     case 'TaggedTemplateExpression': addClassExpr(scan, node, base, st); break;
     default: break;
   }
-  for (const v of Object.values(node)) if (typeof v === 'object' && v !== null) walkJs(v, scan, base, next);
+  return next;
 }
 
 /**
@@ -864,7 +959,7 @@ function jsxAttribute(node: Node, scan: Scan, base: number, st: State): void {
     else if (value.type === 'Literal' && typeof value.value === 'string') {
       inStyleApplication(scan, () => addStyleDeclarations(scan, value.value, value.start + base + 1, st, { motionOnly: true, static: true }), st.element === true);
     }
-  } else if (name === 'define:vars' && st.tags.at(-1) === 'style' && value.type === 'JSXExpressionContainer') {
+  } else if (name === 'define:vars' && st.path?.tag === 'style' && value.type === 'JSXExpressionContainer') {
     defineVars(scan, value.expression, base, st);
   } else if (CLASS_ATTRS.has(name)) {
     // every class attribute of one element is one list (PR #16 round 5, rows 5 and 17)

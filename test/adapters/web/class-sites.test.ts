@@ -142,3 +142,33 @@ describe('class sites', () => {
     expect(tsx.map((s) => [s.token, s.motion?.dynamic === true])).toEqual([['transition-all', true]]);
   });
 });
+
+// PR #16 round 7 (Codex row 4; the confirm's 2; the confirm's mutants R13 and R14). Every source text is a test input.
+describe('class sites, round 7', () => {
+  const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion === undefined ? null : s.motion.dynamic === true]);
+
+  it('row 9: a whole-attribute Svelte expression is read as JSX reads className={…}', async () => {
+    for (const value of ['{cn("transition-all duration-300")}', '{"transition-all duration-300"}', '{["transition-all","duration-300"]}', '{`transition-all duration-300`}']) {
+      expect(await lists('src/A.svelte', `<i class=${value}></i>\n`), value).toEqual([['transition-all', false], ['duration-300', false]]);
+    }
+    // a name, another call or a template hole may be any class
+    expect(await lists('src/A.svelte', '<i class={x}></i>\n')).toEqual([]);
+    expect(await lists('src/A.svelte', '<i class={cn("transition-all", x)}></i>\n')).toEqual([['transition-all', true]]);
+    // an expression mixed into a quoted value makes it dynamic; one alone is stringified, so a list there is dynamic
+    expect(await lists('src/A.svelte', '<i class="a {b}"></i>\n')).toEqual([['a', true]]);
+    expect(await lists('src/A.svelte', '<i class="{"transition-all"}"></i>\n')).toEqual([['transition-all', false]]);
+    expect(await lists('src/A.svelte', '<i class="{["transition-all"]}"></i>\n')).toEqual([]);
+  });
+
+  it('row 4: a class attribute written without a value is present: the first of a repeated pair', async () => {
+    expect(await lists('src/a.html', '<p class class="transition-all"></p>\n')).toEqual([['transition-all', null]]);
+    expect(await lists('src/A.vue', '<template><p class class="transition-all"></p></template>\n')).toEqual([['transition-all', null]]);
+    expect(await lists('src/A.astro', '<p class class="transition-all"></p>\n')).toEqual([['transition-all', null]]);
+  });
+
+  it("the confirm's R13 and R14: a repeated JSX attribute is a group of its own; a token after a Svelte expression is no class", async () => {
+    const jsx = await sitesOf('src/A.tsx', 'export const A = () => <i className="consumer" className="filler" />;\n');
+    expect(new Set(jsx.map((s) => s.group)).size).toBe(2);
+    expect(await lists('src/A.svelte', '<i class="{x}duration-0 transition-all"></i>\n')).toEqual([['transition-all', true]]);
+  });
+});

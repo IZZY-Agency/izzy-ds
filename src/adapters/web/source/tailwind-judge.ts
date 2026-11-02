@@ -16,6 +16,7 @@ import { loadSyntax, markupLocals } from './feeds.js';
 import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
+import { motionFailure } from './stylelint-rules.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
 import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type OffScale, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
@@ -476,7 +477,7 @@ export async function tailwindUnitsOf(
     ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
     const done = unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated);
-    units.push(motionError === undefined ? done : { ...done, detail: `the motion rules couldn't judge this file's classes: ${motionError}` });
+    units.push(motionError === undefined ? done : { ...done, detail: motionFailure(file, motionError, 'its classes') });
   }
   // round 3 row 3: a loaded repo stylesheet the run doesn't scan (not CSS by name, a generated glob the kit didn't
   // write) is judged here, at its own lines

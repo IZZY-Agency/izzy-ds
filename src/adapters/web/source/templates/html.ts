@@ -2,16 +2,26 @@
 // their motion to this scanner, which sees the element (PR #16 round 6, row 13).
 import { Parser } from 'htmlparser2';
 import { commentAt, type MarkerComment } from '../suppressions.js';
-import { addClassString, addStyleDeclarations, inClassGroup, inStyleApplication, markDynamic, newScan, rootState, sitesOf, type ClassSink } from './jsx.js';
+import { attributeOffsets } from './entities.js';
+import { addClassString, addStyleDeclarations, inClassGroup, inStyleApplication, markDynamic, newScan, rootState, sitesOf, tagPath, type ClassSink, type TagPath } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 /**
- * An HTML file read once: each `class` attribute as htmlparser2 parsed it (its value, where the value starts in the
- * file, and the tag path down to its element), its `<style>` blocks and its comments.
+ * One `class` or `style` attribute as htmlparser2 parsed it: its value, decoded; where the value is written in the file
+ * (`start` to `end`); the tag path down to its element, shared with the element's other attributes and its children
+ * (PR #16 round 7, row 1: never a copy per attribute); and which element it is on.
  */
+export interface HtmlAttribute {
+  value: string;
+  start: number;
+  end: number;
+  path: TagPath;
+  element: number;
+}
+/** An HTML file read once: its class and style attributes, its `<style>` blocks and its comments. */
 export interface ParsedHtml {
-  classes: { value: string; start: number; tags: string[]; element: number }[]; // element: which element it is on
-  styleAttributes: { value: string; start: number; tags: string[]; element: number }[]; // each `style` attribute, decoded
+  classes: HtmlAttribute[];
+  styleAttributes: HtmlAttribute[];
   styles: StyleBlock[];
   comments: MarkerComment[]; // HTML comments: tool markers and postcss directives
 }
@@ -28,24 +38,26 @@ function valueStart(text: string, from: number, to: number, quote: string | null
 
 export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
   const html: ParsedHtml = { classes: [], styleAttributes: [], styles: [], comments: [] };
-  const tags: string[] = [];
-  let opening = '';
+  const open: TagPath[] = []; // the open elements, innermost last
+  let opening: TagPath = tagPath(null, '');
   let element = 0;
   let style: string | null = null;
   let lang: string | null = null;
   const parser = new Parser({
     onopentagname(name) {
-      opening = name;
+      opening = tagPath(open.at(-1) ?? null, name);
       element++;
     },
-    // every class attribute, quoted or not, even a repeated one (Tailwind reads them all from the source)
+    // every class and style attribute, quoted, unquoted or written without a value (present, with the value "": PR #16
+    // round 7, row 4), even a repeated one (Tailwind reads them all from the source)
     onattribute(name, value, quote) {
-      if ((name !== 'class' && name !== 'style') || quote === undefined) return;
-      const at = { value, start: valueStart(text, parser.startIndex, parser.endIndex, quote), tags: [...tags, opening], element };
-      (name === 'class' ? html.classes : html.styleAttributes).push(at);
+      if (name !== 'class' && name !== 'style') return;
+      const start = valueStart(text, parser.startIndex, parser.endIndex, quote);
+      const end = quote === undefined ? start : parser.endIndex - (quote === '"' || quote === "'" ? 1 : 0);
+      (name === 'class' ? html.classes : html.styleAttributes).push({ value, start, end, path: opening, element });
     },
     onopentag(name, attribs) {
-      tags.push(name);
+      open.push(opening);
       if (name === 'style') {
         style = '';
         lang = attribs.lang?.toLowerCase() ?? null;
@@ -55,7 +67,7 @@ export function parseHtml(text: string, starts: readonly number[]): ParsedHtml {
       if (style !== null) style += data;
     },
     onclosetag(name) {
-      tags.pop();
+      open.pop();
       if (name === 'style' && style !== null) {
         html.styles.push({ css: style, lang });
         style = null;
@@ -75,29 +87,38 @@ export function htmlSitesOf(file: string, text: string, html: ParsedHtml, sink: 
   // An HTML element's class attribute is its static class list (PR #16 round 4). The browser keeps only the first of a
   // repeated attribute (PR #16 round 6, rows 5 and 13): a later one is a group of its own for the value checks, never
   // the element's, and the element's motion is left to the rendered stage.
-  const byElement = new Map<number, ParsedHtml['classes']>();
+  const byElement = new Map<number, HtmlAttribute[]>();
   for (const c of html.classes) {
     const list = byElement.get(c.element);
     if (list === undefined) byElement.set(c.element, [c]);
     else list.push(c);
   }
+  // a value's characters are placed where they are written, past any character reference (PR #16 round 7, row 8)
+  const classes = (c: HtmlAttribute) => {
+    const map = attributeOffsets(text.slice(c.start, c.end), c.value, c.start);
+    addClassString(scan, c.value, c.start, { ...rootState(), path: c.path }, {}, map === null ? undefined : (offset) => map.start(offset));
+  };
   for (const [first, ...repeats] of byElement.values()) {
     inClassGroup(scan, first!.start, () => {
       if (repeats.length > 0) markDynamic(scan);
-      addClassString(scan, first!.value, first!.start, { ...rootState(), tags: first!.tags });
+      classes(first!);
     }, true);
-    for (const c of repeats) inClassGroup(scan, c.start, () => addClassString(scan, c.value, c.start, { ...rootState(), tags: c.tags }));
+    for (const c of repeats) inClassGroup(scan, c.start, () => classes(c));
   }
   // each element's style attribute, for the motion rules only (stylelint judges its values): one element's static
   // inline style, unless it is repeated
-  const styled = new Map<number, ParsedHtml['styleAttributes']>();
+  const styled = new Map<number, HtmlAttribute[]>();
   for (const a of html.styleAttributes) {
     const list = styled.get(a.element);
     if (list === undefined) styled.set(a.element, [a]);
     else list.push(a);
   }
   for (const [first, ...repeats] of styled.values()) {
-    inStyleApplication(scan, () => addStyleDeclarations(scan, first!.value, first!.start, { ...rootState(), tags: first!.tags }, { motionOnly: true, static: true }), repeats.length === 0);
+    const map = attributeOffsets(text.slice(first!.start, first!.end), first!.value, first!.start);
+    inStyleApplication(scan, () => {
+      if (map === null) scan.app!.unknown = true; // no place in it can be trusted
+      else addStyleDeclarations(scan, first!.value, first!.start, { ...rootState(), path: first!.path }, { motionOnly: true, static: true }, (offset) => map.start(offset));
+    }, repeats.length === 0);
   }
   return sitesOf(scan);
 }

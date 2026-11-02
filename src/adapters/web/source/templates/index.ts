@@ -201,13 +201,14 @@ const dynamicViolation = (site: StyleSite, property: string, prefix: string): Vi
  * ValueScope.locals). A custom-property site is a definition: a registry name is redeclared, and its value is judged
  * against what the property feeds; a dynamic one is reported when the property feeds a constrained property.
  * An inline style site also goes through the motion rules (unslop plan Task 3), with the element's other transition
- * declarations (motionFindings), reported where its registry findings are. A Tailwind class site is judged in its
- * compiled CSS instead.
+ * declarations (motionFindings), reported where its registry findings are; `onMotionError` hears the reason the motion
+ * rules failed, when they do. A Tailwind class site is judged in its compiled CSS instead.
  */
 export function checkSites(
   sites: StyleSite[],
   scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>,
   locals: ValueScope['locals'] = new Map(),
+  onMotionError: (reason: string) => void = () => {},
 ): Finding[] {
   const own = new Map<string, string[]>([...locals].map(([k, v]) => [k, typeof v === 'string' ? [v] : [...v]]));
   for (const site of sites) {
@@ -215,12 +216,13 @@ export function checkSites(
     own.set(site.property, [...(own.get(site.property) ?? []), site.value]);
   }
   const full: ValueScope = { index: scope.index, prefix: scope.prefix, feeds: scope.feeds, locals: own };
-  // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the file's value checks
+  // PR #16 rounds 6 and 7, rows 2 and 15: a failure in the motion rules costs only their findings, never the file's value
+  // checks, and is said (onMotionError: the template unit's detail)
   let motion = new Map<StyleSite, Finding[]>();
   try {
     motion = motionFindings(sites);
-  } catch {
-    // no motion findings for this file
+  } catch (err) {
+    onMotionError(err instanceof Error ? err.message : String(err));
   }
   const findings: Finding[] = [];
   for (const site of sites) {

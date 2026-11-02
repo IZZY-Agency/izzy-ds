@@ -958,7 +958,8 @@ describe('motion rules on compiled Tailwind classes', () => {
       for (const text of ['*:[transition-duration:300ms]', 'before:[transition-duration:300ms]', '[&>li]:[transition-duration:300ms]', '[&:hover]:scale-100', 'group-hover:scale-100']) {
         expect(tsx(text), text).toEqual([]);
       }
-      expect(tsx('hover:scale-105 focus:scale-100')).toEqual(['web/hover-scale']);
+      // PR #16 round 7, row 10: a focus scale may win on hover too: rendered web/hover-scale
+      expect(tsx('hover:scale-105 focus:scale-100')).toEqual([]);
     });
 
     it("row 14 (the confirm's 6): more condition variants; a theme's breakpoint isn't readable, so it gives none", () => {
@@ -972,6 +973,160 @@ describe('motion rules on compiled Tailwind classes', () => {
     it('row 19: a mirrored scale-up is one', () => {
       expect(tsx('hover:-scale-105')).toEqual(['web/hover-scale']);
       expect(tsx('hover:-scale-95')).toEqual([]);
+    });
+  });
+
+  // PR #16 round 7 (Codex rows 4 to 6 and 16; the confirm's 2, 3, 4, 7, 9, 10 and 12; the confirm's mutants R1, R2, R7, R8
+  // and R12). Test inputs throughout; each skipped case names the rendered rule that reads it instead.
+  describe('round 7: one class list, as written', () => {
+    const chain = (n: number, end: string) => ['transition-all', '[--tw-duration:var(--tw-x0)]', ...Array.from({ length: n }, (_, i) => `[--tw-x${i}:${i === n - 1 ? end : `var(--tw-x${i + 1})`}]`)].join(' ');
+    const slots33 = `[transition-property:${Array.from({ length: 33 }, (_, i) => `var(--tw-p${i})`).join(',')}] duration-300 ${Array.from({ length: 33 }, (_, i) => `[--tw-p${i}:width]`).join(' ')}`;
+    const CLASSES = [
+      'hover:[&:not(:hover)]:transition-all',
+      'hover:[&:not(:hover)]:scale-105',
+      'hover:transition-all',
+      '[transition:all_var(--tw-duration,1s)] [--tw-duration:initial]',
+      '[transition:all_var(--tw-duration)] [--tw-duration:initial]',
+      'transition-all [--tw-duration:inherit]',
+      'transition-all [--tw-duration:initial]',
+      'hover:scale-105 pointer:scale-100',
+      'hover:scale-105 md:scale-100',
+      'transition-all duration-0 [&:before]:[transition-duration:300ms]',
+      'transition-all duration-0 [&:after]:[transition-duration:300ms]',
+      '[&:first-line]:hover:scale-105',
+      '[@starting-style]:hover:scale-105',
+      chain(10, '1s'),
+      slots33,
+      'transition-all [--tw-duration:var(--tw-x)] [--tw-x:1s] [--tw-x:0s]',
+      '[&:not(:hover)]:hover:scale-105',
+      'transition-all duration-0! [transition-duration:300ms]',
+      'transition-all duration-300 [transition-duration:0s]!',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 7)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <p className="${c}" />`), '  </div>', ');', ''];
+    const SVELTE = [
+      '<i class={cn("transition-all duration-300")}></i>',
+      '<i class={"transition-all duration-300"}></i>',
+      '<i class={["transition-all","duration-300"]}></i>',
+      '<i class="transition-all {b}"></i>',
+      '',
+    ];
+    const MARKUP = ['<p class class="transition-all"></p>', '<p class="transition-all"></p>', ''];
+    let found: unknown[][];
+    let units: CheckUnitResult[];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        // the default theme's duration (the kit's theme resets it: transition-all's fallback is then 0s)
+        appendEntry(r, '@custom-variant pointer (&:hover);\n@theme {\n  --default-transition-duration: 150ms;\n}\n');
+        write(r, 'src/components/Round7.tsx', LINES.join('\n'));
+        write(r, 'src/components/Round7.svelte', SVELTE.join('\n'));
+        write(r, 'src/components/round7.html', MARKUP.join('\n'));
+        write(r, 'src/components/Round7.vue', `<template>\n  <div>\n    ${MARKUP.slice(0, 2).join('\n    ')}\n  </div>\n</template>\n`);
+        write(r, 'src/components/Round7.astro', MARKUP.join('\n'));
+        write(r, 'src/components/round7-broken.html', `<p style="font-family: 'a;transition: all 1s'; x: 'oops">x</p>\n`);
+      });
+      units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('ound7')).map((f) => [f.file, f.line, f.rule, f.snippet]);
+    }, 120_000);
+    const on = (file: string, line: number) => found.filter(([f, l]) => f === file && l === line).map(([, , rule]) => rule);
+    const tsx = (classes: string) => on('src/components/Round7.tsx', LINES.indexOf(`    <p className="${classes}" />`) + 1);
+
+    it('row 5: one guard result decides every motion rule: a negated or contradictory stack is skipped', () => {
+      // rendered web/transition-all and web/hover-scale: `:hover:not(:hover)` never matches
+      expect(tsx('hover:[&:not(:hover)]:transition-all')).toEqual([]);
+      expect(tsx('hover:[&:not(:hover)]:scale-105')).toEqual([]);
+      expect(tsx('[&:not(:hover)]:hover:scale-105')).toEqual([]); // the confirm's R8
+      expect(tsx('hover:transition-all')).toEqual(['web/transition-all']);
+    });
+
+    it("row 6: a slot set to a CSS-wide keyword: initial takes the var()'s fallback, any other is unknown", () => {
+      expect(tsx('[transition:all_var(--tw-duration,1s)] [--tw-duration:initial]')).toEqual(['web/transition-all']);
+      // rendered web/transition-all: no fallback, or a value set elsewhere
+      expect(tsx('[transition:all_var(--tw-duration)] [--tw-duration:initial]')).toEqual([]);
+      expect(tsx('transition-all [--tw-duration:inherit]')).toEqual([]);
+      // the fallback is var(--default-transition-duration): non-zero, by the convention
+      expect(tsx('transition-all [--tw-duration:initial]')).toEqual(['web/transition-all']);
+    });
+
+    it('row 10: another scale class leaves a hover scale only under built-in conditions alone', () => {
+      // rendered web/hover-scale: @custom-variant pointer (&:hover) is emitted later, with equal specificity
+      expect(tsx('hover:scale-105 pointer:scale-100')).toEqual([]);
+      expect(tsx('hover:scale-105 md:scale-100')).toEqual(['web/hover-scale']);
+    });
+
+    it('rows 11 and 12: a legacy pseudo-element variant, and any arbitrary at-rule but @media, @supports and @container, are judged by no rule', () => {
+      // rendered web/transition-all and web/hover-scale
+      expect(tsx('transition-all duration-0 [&:before]:[transition-duration:300ms]')).toEqual([]);
+      expect(tsx('transition-all duration-0 [&:after]:[transition-duration:300ms]')).toEqual([]);
+      expect(tsx('[&:first-line]:hover:scale-105')).toEqual([]);
+      expect(tsx('[@starting-style]:hover:scale-105')).toEqual([]);
+    });
+
+    it("the confirm's R1, R2, R7 and R12: slot hops, a slot set twice, and an important class's priority", () => {
+      expect(tsx(chain(10, '1s'))).toEqual(['web/transition-all']);
+      // rendered web/animated-layout-property: 33 substitutions, past MAX_HOPS
+      expect(tsx(slots33)).toEqual([]);
+      // rendered web/transition-all: the slot the duration reads through is set twice
+      expect(tsx('transition-all [--tw-duration:var(--tw-x)] [--tw-x:1s] [--tw-x:0s]')).toEqual([]);
+      expect(tsx('transition-all duration-0! [transition-duration:300ms]')).toEqual([]);
+      expect(tsx('transition-all duration-300 [transition-duration:0s]!')).toEqual([]);
+    });
+
+    it('row 9: a whole-attribute Svelte expression of literals is a static list; a hole mixed into a quoted value is not', () => {
+      for (const line of [1, 2, 3]) expect(on('src/components/Round7.svelte', line), String(line)).toEqual(['web/transition-all']);
+      expect(on('src/components/Round7.svelte', 4)).toEqual([]);
+    });
+
+    it('row 4: a class attribute written without a value is the first of a repeated pair', () => {
+      // rendered web/transition-all: the browser keeps the first, empty, class
+      expect(on('src/components/round7.html', 1)).toEqual([]);
+      expect(on('src/components/round7.html', 2)).toEqual(['web/transition-all']);
+      expect(on('src/components/Round7.vue', 3)).toEqual([]);
+      expect(on('src/components/Round7.vue', 4)).toEqual(['web/transition-all']);
+      expect(on('src/components/Round7.astro', 1)).toEqual([]);
+      expect(on('src/components/Round7.astro', 2)).toEqual(['web/transition-all']);
+    });
+
+    it("row 16: a style attribute PostCSS can't read keeps stylelint's parse error, and gives no motion finding", () => {
+      const unit = (id: string) => units.find((u) => u.unit === id);
+      expect(unit('web:source:stylelint:src/components/round7-broken.html')?.outcome).toBe('error');
+      expect(unit('web:source:stylelint:src/components/round7-broken.html')?.detail).toMatch(/Unclosed string/);
+      expect(unit('web:source:templates:src/components/round7-broken.html')).toMatchObject({ outcome: 'pass', findings: [] });
+    });
+
+    // PR #16 round 7, row 15: a forced failure of the motion rules (the test seam) is said in every pass's unit
+    describe('when the motion rules throw', () => {
+      let failed: CheckUnitResult[];
+      beforeAll(async () => {
+        const root = copyOf((r) => {
+          write(r, 'src/components/Fail.tsx', "// test input\nexport const F = () => <p className=\"transition-all\" style={{ transition: 'width 1s', padding: '13px' }} />;\n");
+          write(r, 'src/styles/fail.css', '/* test input */\n.a { transition: width 1s; color: #777; }\n');
+        });
+        const seam = Symbol.for('izzy-ds.motion-rules.fail');
+        (globalThis as Record<symbol, unknown>)[seam] = 'test input: a forced failure';
+        try {
+          failed = await runSource(await ctxOf(root));
+        } finally {
+          delete (globalThis as Record<symbol, unknown>)[seam];
+        }
+      }, 120_000);
+      const unit = (id: string) => failed.find((u) => u.unit === id)!;
+
+      it('gives the detail in the stylelint, template and Tailwind units, and keeps the other rules\' findings', () => {
+        expect(unit('web:source:stylelint:src/styles/fail.css')).toMatchObject({ outcome: 'fail', detail: "the motion rules couldn't judge src/styles/fail.css: test input: a forced failure" });
+        // the other rules' findings stay
+        expect(unit('web:source:stylelint:src/styles/fail.css').findings.map((f) => [f.rule, f.snippet])).toEqual([
+          ['web/registry-only', 'transition: width 1s'],
+          ['web/stylelint/property-layout-mappings', 'transition: width 1s'],
+          ['web/registry-only', 'color: #777'],
+          ['web/stylelint/scale-unlimited/declaration-strict-value', 'color: #777'],
+          ['web/stylelint/color-no-hex', 'color: #777'],
+        ]);
+        expect(unit('web:source:templates:src/components/Fail.tsx')).toMatchObject({ outcome: 'fail', detail: "the motion rules couldn't judge src/components/Fail.tsx (its inline styles): test input: a forced failure" });
+        expect(unit('web:source:templates:src/components/Fail.tsx').findings.map((f) => [f.rule, f.snippet])).toEqual([['web/registry-only', "transition: 'width 1s'"], ['web/registry-only', "padding: '13px'"]]);
+        expect(unit('web:source:tailwind:src/components/Fail.tsx').findings.map((f) => f.rule)).toEqual(['web/tailwind-utility-value']);
+        expect(unit('web:source:tailwind:src/components/Fail.tsx')).toMatchObject({ detail: "the motion rules couldn't judge src/components/Fail.tsx (its classes): test input: a forced failure" });
+        expect(failed.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule))).toEqual([]);
+      });
     });
   });
 });

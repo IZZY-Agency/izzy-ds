@@ -6,7 +6,7 @@
 // rendered stage measures it.
 import valueParser from 'postcss-value-parser';
 import type { Finding } from '../../../core/types.js';
-import { checkMotion, checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
+import { checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
 import type { CompiledDecl } from './tailwind-compile.js';
 import type { ClassSite } from './templates/index.js';
 
@@ -74,7 +74,7 @@ const plain = (property: string) => property.replace(/^-(webkit|moz|ms|o)-/, '')
 // `all` resets every transition longhand, `scale` and `transform` at its place (PR #16 round 6, row 3)
 const isTransition = (property: string) => plain(property).startsWith('transition') || property === 'all';
 const touchesScale = (property: string) => property === 'scale' || property.startsWith('--tw-scale-') || plain(property) === 'transform' || property === 'all';
-const within = (inner: readonly string[], outer: readonly string[]) => inner.every((v) => outer.includes(v));
+const within = (inner: readonly string[], outer: ReadonlySet<string>) => inner.every((v) => outer.has(v));
 // The class group tailwind-merge keeps one of, so a merging `cn` decides between two in one list (PR #16 round 5, row
 // 19; its default config read at 3.5.0, from an install outside this repo: tailwind-merge isn't a dependency of
 // izzy-ds): `transition`, `transition-all` … `transition-none` and `transition-[…]` are one, `transition-normal` and
@@ -90,32 +90,46 @@ function familyOf(utility: string): string {
 // Above either, the bucket is skipped: the rendered stage reads the computed duration.
 const MAX_HOPS = 32;
 const MAX_FILLED = 4096;
-// The extent of each `var(` call at its place in a value, by bracket counting (no recursion): [start, end).
-function varCalls(value: string): { start: number; end: number; name: string }[] {
-  const out: { start: number; end: number; name: string }[] = [];
+// The variant sets one list's transition classes may use (`md:`, `hover:`, `md:hover:`, …): each is judged against the
+// whole list.
+const MAX_BUCKETS = 32;
+// The extent of each `var(` call at its place in a value, by bracket counting (no recursion): [start, end), its name, and
+// its fallback's text (after the first top-level comma), null when it has none.
+function varCalls(value: string): { start: number; end: number; name: string; fallback: string | null }[] {
+  const out: { start: number; end: number; name: string; fallback: string | null }[] = [];
   const re = /var\(\s*(--[\w-]+)/gi;
   for (let m = re.exec(value); m !== null; m = re.exec(value)) {
     let depth = 0;
     let end = -1;
+    let comma = -1;
     for (let i = m.index + 3; i < value.length; i++) {
       if (value[i] === '(') depth++;
+      else if (value[i] === ',' && depth === 1 && comma === -1) comma = i;
       else if (value[i] === ')' && --depth === 0) {
         end = i + 1;
         break;
       }
     }
     if (end === -1) break;
-    out.push({ start: m.index, end, name: m[1]! });
+    out.push({ start: m.index, end, name: m[1]!, fallback: comma === -1 ? null : value.slice(comma + 1, end - 1) });
     re.lastIndex = end;
   }
   return out;
 }
+// A slot set to a CSS-wide keyword (css-variables-1, PR #16 round 7, row 6): `initial` makes it guaranteed-invalid, so a
+// var() of it takes its fallback; `inherit`, `unset`, `revert` and `revert-layer` give a value set elsewhere.
+function slotKeyword(value: string): 'initial' | 'unknown' | null {
+  const word = value.trim().toLowerCase();
+  if (word === 'initial') return 'initial';
+  return word === 'inherit' || word === 'unset' || word === 'revert' || word === 'revert-layer' ? 'unknown' : null;
+}
 /**
  * A transition value with the Tailwind slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is
  * the `--tw-duration` its `duration-0` sets), iteratively, at most MAX_HOPS substitutions in all, never longer than
- * MAX_FILLED. A slot the list doesn't set, as any other var(), stays: in the duration slot it counts as non-zero, the one
- * convention of the motion rules. `read` collects every slot the value reaches. null when the source can't prove the
- * value: a cycle, or a chain past either bound.
+ * MAX_FILLED. A slot set to `initial` gives the var() its fallback, filled in further (PR #16 round 7, row 6). A slot the
+ * list doesn't set, as any other var(), stays: in the duration slot it counts as non-zero, the one convention of the
+ * motion rules. `read` collects every slot the value reaches. null when the source can't prove the value: a cycle, a
+ * chain past either bound, a slot set to `initial` read with no fallback, or one set to another CSS-wide keyword.
  */
 function withSlots(value: string, slots: ReadonlyMap<string, string>, read: Set<string>): string | null {
   let out = value;
@@ -129,7 +143,10 @@ function withSlots(value: string, slots: ReadonlyMap<string, string>, read: Set<
     let from = 0;
     for (const c of calls) {
       read.add(c.name);
-      next += out.slice(from, c.start) + slots.get(c.name)!;
+      const slot = slots.get(c.name)!;
+      const keyword = slotKeyword(slot);
+      if (keyword === 'unknown' || (keyword === 'initial' && c.fallback === null)) return null;
+      next += out.slice(from, c.start) + (keyword === 'initial' ? c.fallback! : slot);
       from = c.end;
     }
     out = next + out.slice(from);
@@ -140,17 +157,20 @@ function withSlots(value: string, slots: ReadonlyMap<string, string>, read: Set<
 /**
  * The motion findings of one file's class sites, by site, at most one per site and rule. Each list (a site's `motion`)
  * is judged on its own, each class under one guard (guardOfVariants): its variants on top of where its list stands (an
- * `@apply` block's guard). A class whose guard isn't judged (a custom, `focus` or child variant) gives nothing.
+ * `@apply` block's guard). A class whose guard isn't judged (a custom, `focus` or child variant, a negated hover) gives
+ * nothing (PR #16 round 7, row 5).
  * - transitions: its classes that set a transition or `all`, merged in Tailwind's order (an `@apply` block's rules in
  *   source order first), once for each judged set of variants they use, with the classes whose variants are part of it
  *   and the slots those set. Skipped when a part of the list can't be read, one of them is conditional or a repo
  *   utility, two share a family, a slot the values read is set by two classes or by a conditional one, a slot can't be
- *   filled in, or they span an `@apply` block's rules with a variant among them. A violation sits on the class that
- *   names the property.
+ *   filled in (a slot set to `inherit` and the like, or to `initial` read with no fallback: round 7, row 6), they use
+ *   more than MAX_BUCKETS variant sets, or they span an `@apply` block's rules with a variant among them. A violation
+ *   sits on the class that names the property.
  * - hover scale: a class whose guard gives hover, merged with every class of its bucket in Tailwind's order, as a
- *   block's scale is (row 13): no other class touching scale, transform or `all` may be in a hover context itself, or be
- *   important where the class isn't (PR #16 round 6, row 12); it is unconditional and no repo utility, and every part of
- *   the list can be read.
+ *   block's scale is (row 13): every other class touching scale, transform or `all` applies unconditionally or under
+ *   built-in conditions alone, never in a hover context or under any other variant (PR #16 round 7, row 10), and isn't
+ *   important where the class isn't (round 6, row 12); it is unconditional and no repo utility, and every part of the
+ *   list can be read.
  * - an `@apply` block in `@keyframes`: a class that sets a layout property.
  */
 export function classMotion(
@@ -190,15 +210,21 @@ export function classMotion(
   for (const list of lists.values()) {
     const dynamic = list.some((r) => r.site.motion!.dynamic === true);
     transitions(list, dynamic, rank, utilities, add);
+    // Another class touching scale, transform or `all` leaves a hover scale only when it applies unconditionally or under
+    // built-in conditions alone (PR #16 round 7, row 10): its guard is judged and not hovered. Any other stack (a hover, a
+    // negation, a custom or unknown variant, `@custom-variant pointer (&:hover)` among them) may win on hover, as may an
+    // important one where the hover scale isn't (round 6, row 12). Each class is read once for the whole list (round 7,
+    // row 0: per class, it was quadratic): which ones may win, and which are important.
+    const scaling = list.filter((o) => o.decls.some((d) => touchesScale(d.property)));
+    const isImportant = (o: Read) => o.decls.some((d) => touchesScale(d.property) && d.important);
+    const mayWin = new Set(scaling.filter((o) => !o.guard.judged || isHovered(o.guard)));
+    const important = new Set(scaling.filter(isImportant));
     for (const r of list) {
       if (!r.guard.judged || isRepoUtility(utilities, r.utility)) continue;
       const hover = isHovered(r.guard);
       if (!hover && !r.guard.keyframes) continue;
-      const important = r.decls.some((d) => touchesScale(d.property) && d.important);
-      const scaleSure =
-        !dynamic &&
-        r.site.conditional !== true &&
-        !list.some((o) => o !== r && o.decls.some((d) => touchesScale(d.property)) && (isHovered(o.guard) || (o.decls.some((d) => touchesScale(d.property) && d.important) && !important)));
+      const others = (set: ReadonlySet<Read>) => set.size - (set.has(r) ? 1 : 0) > 0;
+      const scaleSure = !dynamic && r.site.conditional !== true && !others(mayWin) && (important.has(r) || !others(important));
       // the class's own declarations as one block, scale and transform merged, `all` included (PR #16 round 6, row 3)
       const own = r.decls.filter((d) => !isTransition(d.property) || d.property === 'all');
       const block = checkMotionBlock(own.map((d) => ({ property: d.property, value: d.value, ...(d.important ? { important: true } : {}) })), { hover, keyframes: r.guard.keyframes });
@@ -223,7 +249,10 @@ function transitions(
   const families = moving.map((r) => `${r.variants.join(':')}\u0000${familyOf(r.utility)}`);
   if (new Set(families).size !== families.length) return;
   if (new Set(moving.map((r) => r.site.motion!.part)).size > 1 && moving.some((r) => r.variants.length > 0)) return;
-  const buckets = new Map(moving.map((r) => [r.variants.join(':'), r.variants]));
+  const buckets = new Map(moving.map((r) => [r.variants.join(':'), new Set(r.variants)]));
+  // each bucket reads the whole list, so a list whose transitions use more variant sets than MAX_BUCKETS is the rendered
+  // stage's (PR #16 round 7, row 0: a constant bound, never a quadratic one)
+  if (buckets.size > MAX_BUCKETS) return;
   for (const variants of buckets.values()) {
     const applies = judged.filter((r) => within(r.variants, variants));
     // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value
