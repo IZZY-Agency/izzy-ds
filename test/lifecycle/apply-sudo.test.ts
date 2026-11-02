@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { foreignOwned } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, planned, type Fixture } from './helpers/apply-fixture.js';
 
@@ -176,40 +178,78 @@ describe.runIf(asRoot)('row 2: a record in the per-user folder that a run under 
   });
 });
 
-describe.runIf(asRoot)('row 4: under sudo, the refusal says to run izzy-ds as the owner, never to chown it to root', () => {
-  it("M-2: the developer planned; `sudo izzy-ds apply` refuses, changes nothing, and the developer's own apply then works", async () => {
+describe.runIf(asRoot)('row 4: as root, a path another uid owns is refused with a way out that works, never a chown to root', () => {
+  // `sudo` sets SUDO_UID; a root process without it is a container's or a CI job's (round 11, row 4 follow-up)
+  const sudoEnv = (g: Fixture): Fixture => ({ ...g, env: { ...g.env, SUDO_UID: String(uid) } });
+  const asRootRefusal = (p: string, owner: number, sudo: boolean) =>
+    sudo
+      ? `izzy-ds is running as root (under sudo?) but ${p} belongs to uid ${owner}; run izzy-ds as that user, without sudo`
+      : `izzy-ds is running as root but ${p} belongs to uid ${owner}; run izzy-ds as uid ${owner} (in a container: docker run --user ${owner}, or the ` +
+        "job's user setting), so the files it writes stay that user's";
+
+  it("M-2, SUDO_UID set: the developer planned; `sudo izzy-ds apply` refuses, changes nothing, and the developer's own apply then works", async () => {
     const s = setup();
     expect(asUser(s, 'plan', [editX]).ok).toMatch(/^sha256:/);
     const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
-    const refusal = `izzy-ds is running as root (under sudo?) but ${s.dir} belongs to uid ${uid}; run izzy-ds as that user, without sudo`;
-    expect(await applyPlan(s.g.root, applyOpts(s.g, plan, { consented: true })).catch((e: Error) => e.message)).toBe(refusal);
-    expect(await rollbackPending(s.g.root, s.g.env).catch((e: Error) => e.message)).toBe(refusal);
+    const g = sudoEnv(s.g);
+    const refusal = asRootRefusal(s.dir, uid, true);
+    expect(await applyPlan(s.g.root, applyOpts(g, plan, { consented: true })).catch((e: Error) => e.message)).toBe(refusal);
+    expect(await rollbackPending(s.g.root, g.env).catch((e: Error) => e.message)).toBe(refusal);
     // a planning run as root in the developer's folder: the same, from the per-user folder's own check
-    expect(await planned(s.g, draft('init', [editX], { phase: 'again' })).catch((e: Error) => e.message)).toBe(refusal);
+    expect(await planned(g, draft('init', [editX], { phase: 'again' })).catch((e: Error) => e.message)).toBe(refusal);
     expect(ownerOf(s.dir)).toBe(uid);
     expect(read(s, 'docs/x.md')).toBe('x\n');
     expect(asUser(s, 'apply')).toEqual({ ok: { status: 'applied', applied: 1, conflicts: [], ran: [], next: [] } });
     expect(read(s, 'docs/x.md')).toBe('x2\n');
   });
 
-  it("under sudo, a developer's file inside root's own state is named as theirs", async () => {
-    const s = setup(false); // all root's: a run under sudo that made everything
-    const plan = await planned(s.g, draft('init', [editX]));
-    chown(path.join(s.g.root, '.izzy-ds/plan.json'), `${uid}:${gid}`);
-    const file = path.join(s.g.root, '.izzy-ds/plan.json');
-    expect(await applyPlan(s.g.root, applyOpts(s.g, plan, { consented: true })).catch((e: Error) => e.message)).toBe(
-      `izzy-ds is running as root (under sudo?) but ${file} belongs to uid ${uid}; run izzy-ds as that user, without sudo`,
-    );
-  });
+  for (const sudo of [true, false]) {
+    const how = sudo ? 'SUDO_UID set' : 'root without SUDO_UID';
+    it(`${how}: a developer's file inside root's own state is named as theirs`, async () => {
+      const s = setup(false); // all root's: a root run that made everything
+      const g = sudo ? sudoEnv(s.g) : s.g;
+      const plan = await planned(g, draft('init', [editX]));
+      const file = path.join(s.g.root, '.izzy-ds/plan.json');
+      chown(file, `${uid}:${gid}`);
+      expect(await applyPlan(s.g.root, applyOpts(g, plan, { consented: true })).catch((e: Error) => e.message)).toBe(asRootRefusal(file, uid, sudo));
+    });
 
-  it("under sudo, a planning run whose plan record is the developer's names that record, not a chown", async () => {
+    it(`${how}: a planning run whose plan record is the developer's names that record, not a chown`, async () => {
+      const s = setup(false);
+      const g = sudo ? sudoEnv(s.g) : s.g;
+      await planned(g, draft('init', [editX]));
+      const record = path.join(s.dir, readdirSync(s.dir).find((n) => n.startsWith('plans-'))!);
+      chown(record, `${uid}:${gid}`);
+      expect(await planned(g, draft('init', [editX], { phase: 'again' })).catch((e: Error) => e.message)).toBe(asRootRefusal(record, uid, sudo));
+    });
+  }
+
+  it("root without SUDO_UID over a checkout another uid owns (a CI container): refused with the container's way out; run as that uid, the apply succeeds and what it wrote is theirs", async () => {
+    // the checkout, its committed .izzy-ds/manifest.json and the developer's home are uid's; root has a home of its own
     const s = setup(false);
-    await planned(s.g, draft('init', [editX]));
-    const record = path.join(s.dir, readdirSync(s.dir).find((n) => n.startsWith('plans-'))!);
-    chown(record, `${uid}:${gid}`);
-    expect(await planned(s.g, draft('init', [editX], { phase: 'again' })).catch((e: Error) => e.message)).toBe(
-      `izzy-ds is running as root (under sudo?) but ${record} belongs to uid ${uid}; run izzy-ds as that user, without sudo`,
-    );
+    await saveManifest(s.g.root, { version: 1, kit: '0.0.0', files: {}, blocks: {} });
+    const top = path.dirname(s.g.root);
+    chown(top, `${uid}:${gid}`);
+    const rootHome = path.join(top, 'root-home');
+    mkdirSync(path.join(rootHome, '.config'), { recursive: true });
+    const ci: Fixture = { root: s.g.root, home: rootHome, env: { XDG_CONFIG_HOME: path.join(rootHome, '.config') } };
+    const plan = await planned(ci, draft('init', [editX, createA]));
+    const state = path.join(s.g.root, '.izzy-ds');
+    const refusal = asRootRefusal(state, uid, false);
+    expect(refusal.replace(state, '<path>')).not.toMatch(/sudo/); // the test's own folder name has `sudo` in it
+    expect(await applyPlan(s.g.root, applyOpts(ci, plan, { consented: true })).catch((e: Error) => e.message)).toBe(refusal);
+    expect(await rollbackPending(s.g.root, ci.env).catch((e: Error) => e.message)).toBe(refusal);
+    expect(read(s, 'docs/x.md')).toBe('x\n'); // nothing written
+    expect(existsSync(path.join(state, 'journal.json'))).toBe(false);
+    expect(existsSync(path.join(s.g.root, 'docs/new'))).toBe(false);
+    // the way out: the job runs as uid (here a child process with that uid and gid, as `setpriv --reuid`/`su` would)
+    expect(asUser(s, 'plan', [editX, createA]).ok).toMatch(/^sha256:/);
+    expect(asUser(s, 'apply')).toEqual({ ok: { status: 'applied', applied: 2, conflicts: [], ran: [], next: [] } });
+    expect(read(s, 'docs/x.md')).toBe('x2\n');
+    for (const rel of ['docs/x.md', 'docs/new', 'docs/new/a.md', '.izzy-ds/journal.json', '.izzy-ds/manifest.json']) expect([rel, ownerOf(path.join(s.g.root, rel))]).toEqual([rel, uid]);
+    expect(await foreignOwned(s.g.root, uid, true)).toBeNull(); // nothing in the checkout is root's
+    // and root, planning in the developer's folder without sudo, gets the same way out from the folder's own check
+    expect(await planned(s.g, draft('init', [editX], { phase: 'again' })).catch((e: Error) => e.message)).toBe(asRootRefusal(s.dir, uid, false));
   });
 
   it('root with root-owned state, as in a CI container, applies and rolls back as before', async () => {
