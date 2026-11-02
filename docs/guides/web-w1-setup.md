@@ -842,10 +842,11 @@ Five rules fail the motion and copy habits that make a screen read as machine-ma
 
 The motion rules read stylesheets (CSS, SCSS, Less), inline styles and Tailwind classes; the copy rules read the JSON catalogs. Each finding is a `fail`, and no setting turns a rule off: a brand that wants one of these keeps it in the baseline, where the decision is reviewed.
 
-At source, a motion rule fails only what one place proves: one stylesheet block, one element's literal classes, or one element's static inline style. A hover is a `:hover` in the block's own selector, or Tailwind's built-in `hover`, `group-hover` or `peer-hover` variant. Motion that needs a second place to decide is left to W2's rendered pass, which reads the transitions and hover scale the browser computes on every page. That covers:
+At source, a motion rule fails only what one place proves: one stylesheet block, all of one element's literal classes, or one element's static inline style. Each is judged as written, even where another rule, or a Vue parent's fallthrough class or style on a component's root element, overrides it. A `var()`, a preprocessor variable or a run-time value in the duration slot counts as a non-zero duration; a math function without one (`calc(0s)`) and a missing duration decide nothing. A hover is a `:hover` in the block's own selector, or a hover variant (`hover`, `group-hover`, `peer-hover`, `[&:hover]`) beside only condition variants (breakpoints, `dark`, `motion-safe`); redefining a built-in variant is out of scope. Motion that needs a second place to decide is left to W2's rendered pass, which reads the transitions and hover scale the browser computes on every page. That covers:
 - a class or style under a condition (`cn('transition-all', off && 'duration-0')`) or from a spread;
-- a shared style object, a component's `className`, a custom or package variant (`@custom-variant pointer`);
-- a repo `@utility` used as a class, an `@apply` beside hand-written transitions, and a stylesheet the check doesn't scan.
+- a shared style object, a component's `className` or style, a custom or package variant (`@custom-variant pointer`);
+- a repo `@utility` used as a class, and an `@apply`, `@include` or Less mixin call beside hand-written transition, scale or transform declarations;
+- SCSS control flow, an interpolated selector, compiled SCSS and Less, and a stylesheet the check doesn't scan.
 
 ```text
 FAIL     web/transition-all  src/components/Btn.tsx:2  Tailwind class "transition-all" (column 45) compiles to "transition-property: all": "transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)  [88232d08ad66]
