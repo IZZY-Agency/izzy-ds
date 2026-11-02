@@ -1076,6 +1076,7 @@ export function runAndroidSource(ctx: AdapterContext<AndroidOptions>, deps: Sour
      - `line` is the element's start line.
    - **Malformed XML** gives one `error` unit for the file.
    - **Findings.** Each string goes through `copyTells`. The findings use the unslop plan's Task 2 finding shape: `symbol` is the resource `name`, `snippet` is the decoded string, and the message is ``copyTellMessage(tells, `"<name>" (<locale>)`)``, one finding per string and kind.
+   - **The checklist** (unslop PR #16 row 11). Update `skills/izzy-ds/unslop.md` so its copy lines cite `android/copy-emoji` and `android/copy-exclamation` beside the web ids, and its "These checks read web code only" sentence says that on Android the copy rules read the string resources, while the other signs are still reviewed by hand. Extend `test/repo/unslop-checklist.test.ts` so its kit citations match `android/` ids too, each one existing in `src/`.
 
 **`renderDetektYaml(engine)`:**
 - `IzzyDs.DsTokenUse.registrySymbols`: `kotlinSymbolKey(names.android)` of every registry token whose type isn't `fontFamily` (a `fontFamily` token has no Kotlin symbol, Global Constraints). Plan 0's names carry no backticks, and `DsTokenUse` strips them from user code, so `` DsColor.`is` `` in code matches `DsColor.is` here.

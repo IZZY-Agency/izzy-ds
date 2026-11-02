@@ -830,6 +830,45 @@ FAIL     web/tailwind-utility-value  src/components/Pill.tsx:2  Tailwind class "
 
 Each one exits 1. `container` gives one finding per breakpoint (`max-width: 40rem` … `96rem`).
 
+### Motion and copy rules
+
+Five rules fail the motion and copy habits that make a screen read as machine-made. The unslop review (`skills/izzy-ds/unslop.md`) covers the rest by judgement.
+
+- `web/transition-all`: a transition of `all`, written (`transition: all 200ms`), implied by a shorthand that names no property (`transition: 200ms ease`), or compiled from a class (`transition-all`).
+- `web/animated-layout-property`: a transition or `@keyframes` block that animates a size, an inset, a margin or a padding (`transition-[width]`).
+- `web/hover-scale`: a scale-up on hover (`hover:scale-105`, `group-hover:scale-105`, `transform: scale(1.05)` under `:hover`).
+- `web/copy-emoji`: an emoji in a string of a JSON catalog named in `platforms.web.options.i18n.catalogs`.
+- `web/copy-exclamation`: an exclamation mark in such a string.
+
+The motion rules read stylesheets (CSS, SCSS, Less), inline styles and Tailwind classes; the copy rules read the JSON catalogs. Each finding is a `fail`, and no setting turns a rule off: a brand that wants one of these keeps it in the baseline, where the decision is reviewed.
+
+```text
+FAIL     web/transition-all  src/components/Btn.tsx:2  Tailwind class "transition-all" (column 45) compiles to "transition-property: all": "transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)  [88232d08ad66]
+FAIL     web/hover-scale  src/components/Btn.tsx:2  Tailwind class "hover:scale-105" (column 60) compiles to "--tw-scale-x: 105%": scaling up on hover ("--tw-scale-x: 105%") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)  [6fc6331c1568]
+FAIL     web/animated-layout-property  src/components/Btn.tsx:3  Tailwind class "transition-[left,right,width]" (column 43) compiles to "transition-property: left,right,width": animating "left" re-runs layout on every frame; animate transform or opacity instead  [15c396fe5829]
+FAIL     web/copy-emoji  src/i18n/en.json:3  "/nav/home" (en) has an emoji ("🏠"): say it in words, or use an icon from the project's icon set  [a724a1bdf711]
+FAIL     web/copy-exclamation  src/i18n/en.json:4  "/nav/save" (en) has an exclamation mark ("!"): state it plainly  [05c3097419d7]
+```
+
+**Adopting on an existing project.** Fix what you can. Accept the rest into the baseline, one finding at a time, with who decided and why. The id is the one in brackets at the end of the finding's line:
+
+```sh
+npx --no-install izzy-ds check --accept 88232d08ad66 --reason "Design team: the shadcn/ui Button, kept until it is restyled"
+```
+
+The entry goes into `.izzy-ds/baseline.json`, so it shows up in review. A finding in the baseline no longer fails; a new one does.
+
+**shadcn/ui.** Its components ship classes these rules fail, such as the Button's `transition-all` and the Sidebar's `transition-[left,right,width]`. So a shadcn/ui project starts with a baseline for them. This accepts every motion finding of one run; read the list first, because it accepts your own motion findings too:
+
+```sh
+npx --no-install izzy-ds check --stage source \
+  | grep -E '^FAIL +web/(transition-all|animated-layout-property|hover-scale) ' \
+  | grep -oE '\[[0-9a-f]+\]$' | tr -d '[]' \
+  | while read -r id; do
+      npx --no-install izzy-ds check --accept "$id" --reason "Design team: a shadcn/ui component, kept until it is restyled"
+    done
+```
+
 ### What a finding looks like
 
 A raw value in each kind of file, with the exit code:
