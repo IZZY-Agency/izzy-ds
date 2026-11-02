@@ -526,6 +526,17 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     expect(b.ms).toBeLessThan(1000);
   });
 
+  it('row 1: the fallback judges each conditional declaration absent, and each one alone', async () => {
+    const neutral = (n: number) => spreads(n, (i) => `...(n${i} && { transitionProperty: 'opacity' })`);
+    // width animates only with the width property and the duration present, and the opacity property absent: all present
+    // but one; nine conditional declarations, 512 states
+    const allButOne = `export const A = (p) => <i style={{ transition: 'opacity 0s', ${neutral(6)}, ...(a && { transitionProperty: 'width' }), ...(b && { transitionProperty: 'opacity' }), ...(c && { transitionDuration: '200ms' }) }} />;\n`;
+    expect((await motion('A.tsx', allButOne)).map((f) => f.rule)).toEqual(['web/animated-layout-property']);
+    // width animates only with the first duration present alone: every later one resets it to 0s
+    const alone = `export const A = (p) => <i style={{ transition: 'width 0s', ...(a && { transitionDuration: '200ms' }), ${spreads(8, (i) => `...(z${i} && { transitionDuration: '0s' })`)} }} />;\n`;
+    expect((await motion('A.tsx', alone)).map((f) => [f.rule, f.snippet])).toEqual([['web/animated-layout-property', "transitionDuration: '200ms'"]]);
+  });
+
   it('row 1: eight spreads, three conditions deep each, finish fast: 256 states, judged lazily', async () => {
     const deep = (i: number) => `...(c${i}a ? (c${i}b ? (c${i}c ? { transitionDuration: '${i + 1}ms' } : null) : null) : null)`;
     const { found, ms } = await timed('A.tsx', `export const A = (p) => <i style={{ transition: 'width 0s', ${spreads(8, deep)} }} />;\n`);
