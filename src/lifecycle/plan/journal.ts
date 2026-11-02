@@ -36,6 +36,10 @@ export interface PendingTransaction {
   done: number[];
   backups: Record<string, string | null>; // touched path -> backupPath(id, path), or null when it was absent
   rollingBack?: true; // the transaction is being rolled back (Task 3, round 3, row 4): a later apply finishes the rollback
+  // Task 3, round 12, row 1(b): the uid that began it (POSIX), and, for root under sudo, the SUDO_UID it came from. Only that
+  // uid finishes it; any other is refused before it writes, and told how its owner finishes it.
+  uid?: number;
+  sudoUid?: number;
 }
 export interface Journal {
   version: 1;
@@ -70,6 +74,8 @@ const schema = z.strictObject({
       done: z.array(z.number().int().nonnegative()),
       backups: z.record(repoPath, repoPath.nullable()),
       rollingBack: z.literal(true).optional(),
+      uid: z.number().int().nonnegative().optional(),
+      sudoUid: z.number().int().nonnegative().optional(),
     })
     // A rollback restores each key from its value, or deletes the key when the value is null. So a key is never a
     // state path (.git, node_modules, izzy-ds's own files), and a value is only this transaction's staged copy.

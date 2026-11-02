@@ -38,17 +38,31 @@ const makeYours = (uid: number, p: string, folder: boolean) =>
   `make it yours (sudo chown ${folder ? '-R ' : ''}${uid} ${shellWord(p)}), then run the command again`;
 
 /**
- * True when izzy-ds runs as root, or under sudo (SUDO_UID set) (Task 3, round 11, row 4): a path another user owns is then
- * that user's, and the way out is to run izzy-ds as them, never to chown their files to root.
+ * True when izzy-ds runs as root (Task 3, round 11, row 4; round 12, row 4: uid 0 only, whatever SUDO_UID says): a path
+ * another user owns is then that user's, and the way out is to run izzy-ds as them, never to chown their files to root.
  */
-export const underSudo = (uid: number, env: NodeJS.ProcessEnv = process.env): boolean => uid === 0 || env.SUDO_UID !== undefined;
+export const runsAsRoot = (uid: number): boolean => uid === 0;
 // The way out for each (round 11, row 4 follow-up): under sudo (SUDO_UID set), drop sudo; root without it (a container or
-// a CI job over a checkout the host's user owns), run as that uid, so what izzy-ds writes stays theirs.
+// a CI job over a checkout the host's user owns), run as that uid with a HOME it can write (round 12, row 7), so what
+// izzy-ds writes stays theirs.
 const runAsOwner = (p: string, owner: number, env: NodeJS.ProcessEnv) =>
   env.SUDO_UID !== undefined
     ? `izzy-ds is running as root (under sudo?) but ${p} belongs to uid ${owner}; run izzy-ds as that user, without sudo`
-    : `izzy-ds is running as root but ${p} belongs to uid ${owner}; run izzy-ds as uid ${owner} (in a container: docker run --user ${owner}, or the job's ` +
-      `user setting), so the files it writes stay that user's`;
+    : `izzy-ds is running as root but ${p} belongs to uid ${owner}; run izzy-ds as uid ${owner} with HOME set (in a container: docker run --user ${owner}, ` +
+      `or the job's user setting), so the files it writes stay that user's`;
+
+/**
+ * Round 12, row 1(a): root never starts work in a repo another uid owns. As root (`uid` 0), a repo whose top folder
+ * (`realRoot`) or `.izzy-ds` belongs to another uid is refused with row 4's way out, before anything is written. Reads only.
+ * The one exception is a transaction root began itself, which only root finishes (apply.ts, assertMayRun).
+ */
+export async function assertRootMayStart(realRoot: string, env: NodeJS.ProcessEnv = process.env, uid: number | undefined = process.getuid?.()): Promise<void> {
+  if (uid === undefined || !runsAsRoot(uid) || process.platform === 'win32') return;
+  for (const p of [realRoot, path.join(realRoot, '.izzy-ds')]) {
+    const st = await lstat(p).catch(() => null);
+    if (st !== null && st.uid !== 0) throw new PlanError('user-dir', runAsOwner(p, st.uid, env));
+  }
+}
 
 /** A path and the uid that owns it; `entry`: the one another user owns, when `path` is a folder that holds it. */
 export interface Owned {
@@ -61,12 +75,13 @@ export interface Owned {
  * The refusal for paths izzy-ds would write to or remove that another user owns (Task 3, round 11, rows 2 and 4): each
  * entry another user owns, then one command that gives them all back to the user running izzy-ds (`uid`),
  * `sudo chown -R <uid> <path> …` with each folder that holds them as a shell word, then the same command again. As root
- * or under sudo it names the first path another user owns and that owner instead: under sudo (SUDO_UID set),
- * `run izzy-ds as that user, without sudo`; as root without it, `run izzy-ds as uid <n>` (in a container, its user setting).
+ * (uid 0 only, round 12, row 4) it names the first path another user owns and that owner instead: under sudo (SUDO_UID
+ * set), `run izzy-ds as that user, without sudo`; without it, `run izzy-ds as uid <n> with HOME set` (in a container, its
+ * user setting).
  */
 export function ownershipRefusal(found: readonly Owned[], uid: number, env: NodeJS.ProcessEnv = process.env): PlanError {
   const first = found[0]!;
-  if (underSudo(uid, env)) return new PlanError('user-dir', runAsOwner(first.entry ?? first.path, first.uid, env));
+  if (runsAsRoot(uid)) return new PlanError('user-dir', runAsOwner(first.entry ?? first.path, first.uid, env));
   const one = found.length === 1;
   const uids = [...new Set(found.map((o) => o.uid))].sort((a, b) => a - b);
   return new PlanError(
@@ -108,11 +123,21 @@ export async function ensureUserStateDir(
 ): Promise<string> {
   const dir = userStateDir(env, platform);
   const parent = (platform === 'win32' ? path.win32 : path.posix).dirname(dir);
-  await mkdir(parent, { recursive: true });
+  // round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
+  const cannotCreate = (e: unknown) =>
+    new PlanError(
+      'user-dir',
+      `izzy-ds can't create its per-user folder ${dir} (${e instanceof Error ? e.message : String(e)}); set HOME or XDG_CONFIG_HOME to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`,
+    );
+  try {
+    await mkdir(parent, { recursive: true });
+  } catch (e) {
+    throw cannotCreate(e);
+  }
   try {
     await mkdir(dir, { mode: 0o700 });
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw cannotCreate(e);
   }
   // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
   if ((await lstat(dir)).isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
@@ -121,7 +146,7 @@ export async function ensureUserStateDir(
   if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
   if (uid !== undefined && st.uid !== uid) {
     // under sudo, the folder is its owner's: never chowned to root (round 11, row 4)
-    if (underSudo(uid, env)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
+    if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
     throw new PlanError(
       'user-dir',
       `${dir} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ${makeYours(uid, dir, true)}`,
@@ -216,7 +241,7 @@ export async function checkUserStateFile(
   if (!st.isFile()) throw refuse('not a regular file');
   if (platform !== 'win32') {
     if (uid !== undefined && st.uid !== uid) {
-      if (underSudo(uid, env)) throw new PlanError('user-dir', runAsOwner(file, st.uid, env));
+      if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(file, st.uid, env));
       throw new PlanError('user-dir', `${file} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; ${makeYours(uid, file, false)}`);
     }
     if ((st.mode & 0o022) !== 0) throw refuse('writable by group or others');

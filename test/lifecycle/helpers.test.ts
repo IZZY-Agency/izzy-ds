@@ -79,4 +79,35 @@ describe.skipIf(process.platform === 'win32')('stopAt and releaseStops', () => {
     expect((await running).stopped).toBe(false);
     expect(fsp.open).toBe(real);
   });
+
+  // Task 3, round 12, row 5 (Mo): a session released by releaseStops ends once. When its run then ends, it must not put back
+  // what it found over the hooks of a session a later test has started since.
+  it("a session ends once: its run ending after releaseStops never undoes a newer session's hooks", async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 1));
+    const real = fsp.open;
+    const one = tempDir('izzy-ds-in-');
+    const two = tempDir('izzy-ds-in-');
+    let goOne!: () => void;
+    let goTwo!: () => void;
+    let started = 0;
+    const first = stopAt([one], { n: 99, after: false }, async () => {
+      started += 1;
+      await new Promise<void>((r) => (goOne = r)); // the timed-out test's run, still going
+    });
+    while (started < 1) await tick();
+    await releaseStops(); // that test's afterEach
+    const second = stopAt([two], { n: 99, after: false }, async () => {
+      started += 1;
+      await new Promise<void>((r) => (goTwo = r)); // the next test's run
+    });
+    while (started < 2) await tick();
+    const hooked = fsp.open;
+    expect(hooked).not.toBe(real);
+    goOne();
+    await first;
+    expect(fsp.open).toBe(hooked); // the first session's end changed nothing
+    goTwo();
+    await second;
+    expect(fsp.open).toBe(real);
+  });
 });

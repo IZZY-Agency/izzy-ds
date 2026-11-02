@@ -66,16 +66,21 @@ describe.skipIf(process.platform === 'win32')('row 1: a state file under .izzy-d
     expect(await readTree(f.root)).toEqual(before);
   });
 
-  it('a staging copy that is a link is refused, even one leading to the same bytes', async () => {
+  // Round 12, row 2 changes the outcome: after a stop, --rollback never refuses over a copy. The link is still never read
+  // through; the file it would have restored is kept as the apply left it, listed with the reason, and the rollback finishes.
+  it('a staging copy that is a link is never read through, even one leading to the same bytes: the file is kept with the reason', async () => {
     const plan = await crashed();
     const copy = `${stagingDir(plan.digest)}/docs/guide.md`;
     await writeRepoFile(f.root, 'elsewhere/guide.md', 'docs guide\n');
     await rm(path.join(f.root, copy));
     await symlink(path.relative(path.dirname(path.join(f.root, copy)), path.join(f.root, 'elsewhere/guide.md')), path.join(f.root, copy));
-    const before = await readTree(f.root);
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
-    expect(err).toMatchObject({ name: 'PlanError', code: 'ownership', message: expect.stringContaining(`${copy} is a link to`) });
-    expect(await readTree(f.root)).toEqual(before);
+    expect((err as Error).message).toBe(
+      "the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/guide.md: its copy from before the apply changed; izzy-ds left it as it is.",
+    );
+    expect(readFileSync(path.join(f.root, 'docs/guide.md'), 'utf8')).toBe('edited\n');
+    expect(readFileSync(path.join(f.root, 'elsewhere/guide.md'), 'utf8')).toBe('docs guide\n');
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 });
 

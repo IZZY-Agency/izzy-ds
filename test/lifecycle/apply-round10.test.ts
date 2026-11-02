@@ -468,12 +468,6 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending: null }, null, 2) + '\n');
     },
   });
-  const tampered = (plan: Plan): Way => ({
-    message:
-      `${backupPath(plan.digest, 'docs/x.md')} doesn't hold the copy izzy-ds made of docs/x.md before applying; restore docs/x.md by hand to its version from before the ` +
-      'apply, then run izzy-ds apply --rollback',
-    fix: restoreByHand,
-  });
 
   it('.izzy-ds is a link: restore the folder', async () => {
     await base();
@@ -535,57 +529,72 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message, fix: () => writeFileSync(at(JOURNAL_PATH), was) }], ['docs/x.md']);
   });
 
-  it('the staging folder is a link: remove it, then restore each file by hand', async () => {
-    const plan = await base();
+  // Round 12, row 2 changes these: after a stop, --rollback never refuses over a copy, so the "restore by hand" ways out are
+  // gone. A file the apply changed whose copy is gone or changed is kept as the apply left it, listed with the reason, and the
+  // rollback finishes in one run (the staging folder's own refusals stay: its way out then leads here).
+  const keeps = async (why: string) => {
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(`the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/x.md: ${why}; izzy-ds left it as it is.`);
+    expect(read('docs/x.md')).toBe('x2\n');
+    expect(await pending()).toBeNull();
+  };
+  const GONE = 'its copy from before the apply is gone';
+  const CHANGED = 'its copy from before the apply changed';
+
+  it('the staging folder is a link: remove it, then --rollback keeps docs/x.md (its copy is gone) and finishes', async () => {
+    await base();
     linkAway('.izzy-ds/staging');
-    const message = '.izzy-ds/staging is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run';
-    await follow([{ message, fix: () => rmSync(at('.izzy-ds/staging')) }, tampered(plan)], []);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
+      '.izzy-ds/staging is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run',
+    );
+    rmSync(at('.izzy-ds/staging'));
+    await keeps(GONE);
   });
 
-  it('the staging folder is a file: remove it, then restore each file by hand', async () => {
-    const plan = await base();
+  it('the staging folder is a file: remove it, then --rollback keeps docs/x.md (its copy is gone) and finishes', async () => {
+    await base();
     renameSync(at('.izzy-ds/staging'), aside('.izzy-ds/staging'));
     writeFileSync(at('.izzy-ds/staging'), TEAM);
-    const message = '.izzy-ds/staging is not a folder; izzy-ds keeps its staging copies only in a real folder: remove it, then re-run';
-    await follow([{ message, fix: () => rmSync(at('.izzy-ds/staging')) }, tampered(plan)], []);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
+      '.izzy-ds/staging is not a folder; izzy-ds keeps its staging copies only in a real folder: remove it, then re-run',
+    );
+    rmSync(at('.izzy-ds/staging'));
+    await keeps(GONE);
   });
 
-  it('a staged copy is a link: restore it', async () => {
+  it('a staged copy is a link: never read through; --rollback keeps docs/x.md and finishes', async () => {
     const plan = await base();
-    const copy = backupPath(plan.digest, 'docs/x.md');
-    const target = linkAway(copy);
-    await follow([{ message: `${copy} is a link to ${target}; restore it, then run izzy-ds apply --rollback`, fix: putBack(copy) }], ['docs/x.md']);
+    linkAway(backupPath(plan.digest, 'docs/x.md'));
+    await keeps(CHANGED);
   });
 
-  for (const [what, change] of [
-    ['edited', (copy: string) => writeFileSync(at(copy), 'planted\n')],
-    ['gone', (copy: string) => rmSync(at(copy))],
+  for (const [what, change, why] of [
+    ['edited', (copy: string) => writeFileSync(at(copy), 'planted\n'), CHANGED],
+    ['gone', (copy: string) => rmSync(at(copy)), GONE],
   ] as const) {
-    it(`a staged copy is ${what}: restore the file by hand`, async () => {
+    it(`a staged copy is ${what}: --rollback keeps docs/x.md and finishes`, async () => {
       const plan = await base();
       change(backupPath(plan.digest, 'docs/x.md'));
-      await follow([tampered(plan)], []);
+      await keeps(why);
     });
   }
 
-  it("the manifest's staged copy is a link: restore it", async () => {
+  it("the manifest's staged copy is a link: never read through; the manifest needs nothing, and --rollback finishes", async () => {
     const plan = await base();
-    const copy = backupPath(plan.digest, MANIFEST_PATH);
-    const target = linkAway(copy);
-    await follow([{ message: `${copy} is a link to ${target}; restore it, then run izzy-ds apply --rollback`, fix: putBack(copy) }], ['docs/x.md']);
+    linkAway(backupPath(plan.digest, MANIFEST_PATH));
+    await follow([], ['docs/x.md']);
   });
 
-  it("the manifest's staged copy is edited after the manifest was saved: restore the manifest by hand", async () => {
+  it("the manifest's staged copy is edited after the manifest was saved with the team's version: the manifest is kept as theirs", async () => {
     const plan = await base();
-    const was = read(MANIFEST_PATH);
-    await saveManifest(f.root, { ...MANIFEST, kit: '0.0.1' }); // killed right after the apply saved the manifest
-    const copy = backupPath(plan.digest, MANIFEST_PATH);
-    writeFileSync(at(copy), 'planted\n');
-    const message =
-      `${copy} doesn't hold the copy izzy-ds made of ${MANIFEST_PATH} before applying; restore ${MANIFEST_PATH} by hand to its version from before the apply, ` +
-      'then run izzy-ds apply --rollback';
-    await follow([{ message, fix: () => writeFileSync(at(MANIFEST_PATH), was) }], ['docs/x.md']);
-    expect(read(MANIFEST_PATH)).toBe(was);
+    await saveManifest(f.root, { ...MANIFEST, kit: '0.0.1' }); // test input: a manifest no step of the apply left
+    const changed = read(MANIFEST_PATH);
+    writeFileSync(at(backupPath(plan.digest, MANIFEST_PATH)), 'planted\n');
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
+      `the rollback finished, but izzy-ds kept files that changed since the apply stopped: ${MANIFEST_PATH}: changed since the apply stopped; izzy-ds kept ` +
+        `your version. ${CHANGED[0]!.toUpperCase()}${CHANGED.slice(1)}.`,
+    );
+    expect(read(MANIFEST_PATH)).toBe(changed);
+    expect(read('docs/x.md')).toBe('x\n');
   });
 
   for (const [what, change, why] of [
@@ -748,26 +757,27 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message: `.izzy-ds is a link to ${target}; restore the folder, then run izzy-ds apply --rollback`, fix: putBack('.izzy-ds') }], ['docs/x.md'], run);
   });
 
-  it('resumed, the staging folder is a link: remove it, then restore the file by hand and --rollback', async () => {
+  // Round 12, row 2: the rollback a resume names now finishes in one run, keeping docs/x.md
+  it('resumed, the staging folder is a link: remove it, then --rollback keeps docs/x.md and finishes', async () => {
     const plan = await base();
     linkAway('.izzy-ds/staging');
-    const run = () => applyPlan(f.root, applyOpts(f, plan));
-    const message = '.izzy-ds/staging is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run';
-    await follow([{ message, fix: () => rmSync(at('.izzy-ds/staging')) }, tampered(plan)], [], run);
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
+      '.izzy-ds/staging is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run',
+    );
+    rmSync(at('.izzy-ds/staging'));
+    await keeps(GONE);
   });
 
-  // Round 11, row 1 changes the first message: a resume needs every staged copy and names only --rollback; the rollback's
-  // own refusal (the file restored by hand) then finishes it.
-  it('resumed, a staged copy is edited: --rollback, then restore the file by hand and --rollback', async () => {
+  // Round 11, row 1 changed the first message (a resume needs every staged copy and names only --rollback); round 12, row 2
+  // the second: that rollback keeps docs/x.md and finishes in one run.
+  it('resumed, a staged copy is edited: the resume names --rollback, which keeps docs/x.md and finishes', async () => {
     const plan = await base();
     writeFileSync(at(backupPath(plan.digest, 'docs/x.md')), 'planted\n');
-    const resume: Way = {
-      message:
-        `${backupPath(plan.digest, 'docs/x.md')} doesn't hold the copy izzy-ds made of docs/x.md before applying; izzy-ds resumes an apply only while it can still ` +
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
+      `${backupPath(plan.digest, 'docs/x.md')} doesn't hold the copy izzy-ds made of docs/x.md before applying; izzy-ds resumes an apply only while it can still ` +
         'undo it, so it changed nothing; run izzy-ds apply --rollback',
-      fix: () => undefined,
-    };
-    await follow([resume, tampered(plan)], [], () => applyPlan(f.root, applyOpts(f, plan)));
+    );
+    await keeps(CHANGED);
   });
 
   it('apply, finishing an interrupted rollback: it finishes in one run too, keeping what it cannot safely undo', async () => {

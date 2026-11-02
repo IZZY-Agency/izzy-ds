@@ -435,16 +435,22 @@ describe('applyPlan', () => {
     await expect(rollbackPending(root, env)).rejects.toMatchObject({ code: 'pending' });
   });
 
-  it('refuses a resume or a rollback from a backup that no longer holds the copy it made', async () => {
+  // Round 12, row 2: a resume from a copy that isn't what izzy-ds staged still refuses; a rollback after the stop never
+  // refuses over a copy: the file is kept as the apply left it, listed with the reason, and nothing is restored from the copy.
+  it('refuses a resume from a backup that no longer holds the copy it made; the rollback keeps the file and finishes', async () => {
     await writeRepoFile(root, 'docs/a.md', 'original\n');
     const plan = await planned(draft('init', [{ kind: 'integrate', path: 'docs/a.md', before: 'original\n', after: 'changed\n', description: 'change' }]));
     await beginTransaction(root, plan, env);
     await applyStepAt(root, plan, 0, opts(plan));
     await writeRepoFile(root, `${stagingDir(plan.digest)}/docs/a.md`, 'planted\n');
     const before = await readTree(root);
-    await expect(rollbackPending(root, env)).rejects.toMatchObject({ name: 'PlanError', code: 'tampered' });
     await expect(applyPlan(root, opts(plan))).rejects.toMatchObject({ name: 'PlanError', code: 'tampered' });
     expect(await readTree(root)).toEqual(before);
+    await expect(rollbackPending(root, env)).rejects.toMatchObject({
+      name: 'ApplyError',
+      message: "the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/a.md: its copy from before the apply changed; izzy-ds left it as it is.",
+    });
+    expect(readFileSync(path.join(root, 'docs/a.md'), 'utf8')).toBe('changed\n');
   });
 
   describe('set-platform-config (defensive: no Plan 3 command plans one)', () => {

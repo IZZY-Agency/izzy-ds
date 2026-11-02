@@ -132,17 +132,6 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
       },
       { name: 'manifest.json as a folder', rel: () => '.izzy-ds/manifest.json', plant: (abs) => mkdir(abs), what: () => 'not a regular file', applyToo: true },
       { name: 'plan.diff as a link', rel: () => '.izzy-ds/plan.diff', plant: (abs) => symlink('../docs/guide.md', abs), what: () => `a link to ${real()}/docs/guide.md`, applyToo: true },
-      { name: 'a staging copy as a FIFO', rel: (plan) => `${stagingDir(plan.digest)}/docs/guide.md`, plant: async (abs) => fifo(abs), what: () => 'not a regular file', applyToo: true },
-      {
-        name: 'the staged manifest copy as a link to the same bytes',
-        rel: (plan) => `${stagingDir(plan.digest)}/.izzy-ds/manifest.json`,
-        plant: async (abs) => {
-          await copyFile(`${abs}.aside`, path.join(f.root, 'same-manifest.json'));
-          await symlink(path.join(f.root, 'same-manifest.json'), abs);
-        },
-        what: () => `a link to ${real()}/same-manifest.json`,
-        applyToo: false,
-      },
     ];
     for (const c of cases) {
       it(c.name, async () => {
@@ -166,6 +155,36 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
         expect(readFileSync(path.join(f.root, 'docs/guide.md'), 'utf8')).toBe('docs guide\n');
       });
     }
+
+    // Round 12, row 2 moves the staging copies out of the table above: a resume still refuses one that isn't a regular file,
+    // but a rollback after the stop never refuses over a copy. It never opens one that isn't a regular file (a FIFO would
+    // hang) or reads through a link: the file is kept with the reason, or, when it holds its version from before the apply
+    // (the manifest, which the apply saves last), needs nothing.
+    it('a staging copy as a FIFO: the resume refuses; --rollback keeps docs/guide.md with the reason and finishes', async () => {
+      const plan = await crashedWithManifest();
+      const rel = `${stagingDir(plan.digest)}/docs/guide.md`;
+      const abs = path.join(f.root, rel);
+      await rm(abs);
+      fifo(abs);
+      const err = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: 'PlanError', code: 'ownership', message: refusal(rel, 'not a regular file') });
+      expect(((await rollbackPending(f.root, f.env).catch((e: unknown) => e)) as Error).message).toBe(
+        "the rollback finished, but izzy-ds kept what it couldn't safely undo: docs/guide.md: its copy from before the apply changed; izzy-ds left it as it is.",
+      );
+      expect(readFileSync(path.join(f.root, 'docs/guide.md'), 'utf8')).toBe('edited\n');
+    });
+
+    it('the staged manifest copy as a link to the same bytes: never read through; the manifest needs nothing, and --rollback finishes', async () => {
+      const plan = await crashedWithManifest();
+      const abs = path.join(f.root, `${stagingDir(plan.digest)}/.izzy-ds/manifest.json`);
+      const manifest = readFileSync(path.join(f.root, '.izzy-ds/manifest.json'), 'utf8');
+      await copyFile(abs, path.join(f.root, 'same-manifest.json'));
+      await rm(abs);
+      await symlink(path.join(f.root, 'same-manifest.json'), abs);
+      expect(await rollbackPending(f.root, f.env)).toEqual(['docs/guide.md']);
+      expect(readFileSync(path.join(f.root, '.izzy-ds/manifest.json'), 'utf8')).toBe(manifest);
+      expect(readFileSync(path.join(f.root, 'same-manifest.json'), 'utf8')).toBe(manifest);
+    });
   });
 });
 

@@ -11,7 +11,7 @@ import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.
 import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
 import { cliCommand, kitVersion } from '../package.js';
-import { assertNotApplying } from '../user-dir.js';
+import { assertNotApplying, assertRootMayStart } from '../user-dir.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
@@ -60,6 +60,7 @@ const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.k
  * PlanError('locked'); `env` locates that lock (the per-user folder), default process.env.
  */
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
+  await assertRootMayStart(await realpath(root), env); // root never plans in a repo another uid owns (Task 3, round 12, row 1(a))
   await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
   const journal = await loadJournal(root);
   if (journal.pending) {

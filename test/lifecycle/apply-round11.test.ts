@@ -48,7 +48,6 @@ const records = () => (existsSync(pendingRecordPath(f.env)) ? (JSON.parse(readFi
 // The way out a refused resume names (row 1): only `run izzy-ds apply --rollback`.
 const resumeRefusal = (what: string) => `${what}; izzy-ds resumes an apply only while it can still undo it, so it changed nothing; run izzy-ds apply --rollback`;
 const badCopy = (copy: string, p: string) => `${copy} doesn't hold the copy izzy-ds made of ${p} before applying`;
-const byHand = (copy: string, p: string) => `${badCopy(copy, p)}; restore ${p} by hand to its version from before the apply, then run izzy-ds apply --rollback`;
 // One kept entry, as the rollback lists it (round 10).
 const kept = (p: string, why: string, copy: string | null = null) => `${p}: ${why}; izzy-ds left it as it is${copy === null ? '' : `. The version from before the apply is ${copy}`}`;
 const finished = (plan: Plan, items: string[], copies: boolean) =>
@@ -194,7 +193,9 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
     await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
     return plan;
   }
-  it('resumed after a step wrote, the staging folder is a file: remove it, re-run, then --rollback and restore the file by hand', async () => {
+  // Round 12, row 2 changes the last step: the rollback no longer asks for the file to be restored by hand; it keeps the
+  // apply's docs/x.md (its copy is gone with the staging folder), lists it, and finishes.
+  it('resumed after a step wrote, the staging folder is a file: remove it, re-run, then --rollback keeps docs/x.md and finishes', async () => {
     const plan = await stoppedAfterEdit();
     renameSync(at('.izzy-ds/staging'), aside('.izzy-ds/staging'));
     writeFileSync(at('.izzy-ds/staging'), TEAM);
@@ -203,11 +204,9 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
     rmSync(at('.izzy-ds/staging'));
     await resumeRefused(plan, resumeRefusal(badCopy(copy, 'docs/x.md')));
     expect(read('docs/x.md')).toBe('x2\n'); // the step's result, as the stop left it
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(byHand(copy, 'docs/x.md'));
-    writeFileSync(at('docs/x.md'), 'x\n');
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/x.md', 'its copy from before the apply is gone')], false));
+    expect(read('docs/x.md')).toBe('x2\n');
     expect(await pending()).toBeNull();
-    await freshApply([editX, install], () => expect(read('docs/x.md')).toBe('x2\n'));
   });
 
   it("resumed after a step wrote, the manifest's staged copy is edited: the resume refuses; --rollback finishes", async () => {
@@ -222,7 +221,9 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
 });
 
 describe.skipIf(process.platform === 'win32')('row 6: the way out is printed once', () => {
-  it("a rollback that fails on a staged copy a run step removed names its own way out, once; following it finishes", async () => {
+  // Round 12, row 2: the copy a run step removed no longer makes the rollback refuse; it lists docs/x.md, and the way out is
+  // named once. That --rollback keeps the file and finishes.
+  it("a rollback that finds a staged copy a run step removed names its way out once; following it finishes", async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, install], { packageManager: 'npm' }));
     const copy = backupPath(plan.digest, 'docs/x.md');
@@ -230,11 +231,13 @@ describe.skipIf(process.platform === 'win32')('row 6: the way out is printed onc
       rmSync(at(copy)); // test input: the command removes the staged copy, then fails
       return 1;
     }).runner;
-    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
-      `step 2 failed: npm install exited with code 1; rolling back failed too: ${byHand(copy, 'docs/x.md')}`,
+    const r = message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))));
+    expect(r).toBe(
+      'step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn\'t restore docs/x.md: its copy from before ' +
+        'the apply is gone; run izzy-ds apply --rollback',
     );
-    writeFileSync(at('docs/x.md'), 'x\n'); // the way out: the file restored by hand, then --rollback
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
+    expect(r.split('run izzy-ds apply --rollback').length - 1).toBe(1);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/x.md', 'its copy from before the apply is gone')], false));
     expect(await pending()).toBeNull();
   });
 });
@@ -322,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
   });
 
   // A run stopped after two edits; the team then edits docs/x.md, which the rollback keeps, and it restores docs/y.md.
-  async function twoEdits(): Promise<{ plan: Plan; expected: string }> {
+  async function twoEdits(): Promise<{ plan: Plan; expected: string; gone: string }> {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     await writeRepoFile(f.root, 'docs/y.md', 'y\n');
     const plan = await planned(f, draft('init', [editX, editY]));
@@ -333,7 +336,11 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
     const expected =
       `the rollback finished, but izzy-ds kept files that changed since the apply stopped: docs/x.md: changed since the apply stopped; izzy-ds kept your version. ` +
       `The version from before the apply is ${copy}. Delete ${stagingDir(plan.digest)} once you no longer need it.`;
-    return { plan, expected };
+    // round 12, row 8: once the staging folder is gone, the list says so and names no folder to delete
+    const gone =
+      'the rollback finished, but izzy-ds kept files that changed since the apply stopped: docs/x.md: changed since the apply stopped; izzy-ds kept your version. ' +
+      'Its copy from before the apply is gone.';
+    return { plan, expected, gone };
   }
   const keptNoteOpened = (plan: Plan) => (op: string, a: readonly string[]) => op === 'open' && (a[0] ?? '').endsWith(tempNameFor(plan.digest, 'file', backupPath(plan.digest, '.izzy-ds/kept.txt')));
 
@@ -348,16 +355,16 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
   });
 
   it('stopped before kept.txt, then the team deletes the staging folder: the list is reported and staging is never made again', async () => {
-    const { plan, expected } = await twoEdits();
+    const { plan, gone } = await twoEdits();
     expect((await stopAt(scope(), { n: 1, after: false }, () => rollbackPending(f.root, f.env), keptNoteOpened(plan))).stopped).toBe(true);
     rmSync(at('.izzy-ds/staging'), { recursive: true });
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(expected);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(gone); // round 12, row 8: its copy is gone
     expect(existsSync(at('.izzy-ds/staging'))).toBe(false);
     expect(records()).toEqual({});
   });
 
   it("stopped before kept.txt, then staging is a link into the team's folder: nothing is written through it, and its way out finishes", async () => {
-    const { plan, expected } = await twoEdits();
+    const { plan, gone } = await twoEdits();
     expect((await stopAt(scope(), { n: 1, after: false }, () => rollbackPending(f.root, f.env), keptNoteOpened(plan))).stopped).toBe(true);
     renameSync(at('.izzy-ds/staging'), at('docs/stage'));
     symlinkSync(path.join('..', 'docs', 'stage'), at('.izzy-ds/staging'));
@@ -366,7 +373,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a rollback stopped in its 
     );
     expect(existsSync(at(`docs/stage/${path.basename(stagingDir(plan.digest))}/.izzy-ds/kept.txt`))).toBe(false);
     rmSync(at('.izzy-ds/staging'));
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(expected);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(gone); // round 12, row 8: the copies went with the link
     expect(records()).toEqual({});
   });
 
@@ -426,7 +433,8 @@ describe.skipIf(process.platform === 'win32')('row 5: the branches with no test 
     expect(records()).toEqual({});
   });
 
-  it("O5: a record whose copy is null for a file that existed refuses, deletes nothing, and its way out finishes", async () => {
+  // Round 12, row 2 changes the outcome: no refusal; the file is kept as it is, listed with the reason, and never deleted.
+  it("O5: a record whose copy is null for a file that existed deletes nothing: the file is kept with the reason", async () => {
     const plan = await base();
     // test input: the record and the journal both say docs/x.md has no copy, while the record's base says it existed
     const file = pendingRecordPath(f.env);
@@ -436,14 +444,9 @@ describe.skipIf(process.platform === 'win32')('row 5: the branches with no test 
     const journal = JSON.parse(read(JOURNAL_PATH)) as { pending: { backups: Record<string, string | null> } };
     journal.pending.backups['docs/x.md'] = null;
     writeFileSync(at(JOURNAL_PATH), JSON.stringify(journal));
-    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
-      'izzy-ds has no copy of docs/x.md from before the apply; restore docs/x.md by hand to its version from before the apply, then run izzy-ds apply --rollback',
-    );
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/x.md', 'izzy-ds made no copy of it before the apply')], false));
     expect(read('docs/x.md')).toBe('x2\n'); // never deleted as a file the apply created
-    writeFileSync(at('docs/x.md'), 'x\n');
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
     expect(await pending()).toBeNull();
-    void plan;
   });
 
   it("O6: a path unreadable at first (a FIFO) that the team then turns into its edit is decided once read: kept, never reverted", async () => {
