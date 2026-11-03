@@ -6,7 +6,7 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
-import { ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
@@ -255,6 +255,7 @@ describe.skipIf(process.platform === 'win32')('row 8 (N-3): a kept list names on
 });
 
 describe.skipIf(process.platform === 'win32')('rows 1(b), 4 and 7: what a transaction records, and the messages a normal user gets', () => {
+  // round 13, row 1(a): with the per-user folder holding its record (apply-round13.test.ts), no longer root's SUDO_UID
   it('row 1(b): begin records the uid that began the transaction', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));
@@ -264,13 +265,16 @@ describe.skipIf(process.platform === 'win32')('rows 1(b), 4 and 7: what a transa
     expect(p?.sudoUid).toBeUndefined();
   });
 
+  // round 13, row 1(c): through the record's own check (the folder's would name its XDG_CONFIG_HOME first, row 1(c), since
+  // the `uid` parameter stands in for another user and no test here can chown)
   it.skipIf(process.getuid === undefined)('row 4 (M-2): SUDO_UID on a process that is not root changes nothing: the chown message', async () => {
     const dir = await ensureUserStateDir(f.env);
-    const owner = lstatSync(dir).uid;
-    const me = owner + 1; // test input: the user running izzy-ds, who isn't the folder's owner (not root either)
-    expect(message(await outcome(ensureUserStateDir({ ...f.env, SUDO_UID: '0' }, process.platform, me)))).toBe(
-      `${dir} is owned by another user (uid ${owner}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ` +
-        `make it yours (sudo chown -R ${me} ${dir}), then run the command again`,
+    const file = path.join(dir, 'pending.json');
+    writeFileSync(file, '{}\n', { mode: 0o600 });
+    const owner = lstatSync(file).uid;
+    const me = owner + 1; // test input: the user running izzy-ds, who isn't the record's owner (not root either)
+    expect(message(await outcome(checkUserStateFile(file, process.platform, me, { ...f.env, SUDO_UID: '0' })))).toBe(
+      `${file} is owned by another user (uid ${owner}), as a run under sudo leaves it; make it yours (sudo chown ${me} ${file}), then run the command again`,
     );
   });
 

@@ -12,6 +12,7 @@ import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '
 import { prettyJson } from '../json.js';
 import { cliCommand, kitVersion } from '../package.js';
 import { assertNotApplying, assertRootMayStart } from '../user-dir.js';
+import { assertNoPendingApply } from './apply.js';
 import { BlockError, blockDigest, findBlock, upsertBlock } from './blocks.js';
 import { loadJournal } from './journal.js';
 import { blockKey, loadManifest } from './manifest.js';
@@ -54,18 +55,21 @@ const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.k
 /**
  * The plan for `draft`: kept steps, the conflicts, `base` (the sha256, or null, of every path a kept file step
  * touches, at plan time), `createdAt` from the draft and `kitVersion(pkgRoot)`. Throws PlanError('pending') while an
- * interrupted apply is pending, PlanError('invalid') for a broken config or registry (with the command that fixes
+ * apply is pending (assertNoPendingApply), PlanError('invalid') for a broken config or registry (with the command that fixes
  * it) or a plan that fails the plan schema, and OwnershipError for a kept step the ownership table refuses or a kept
  * `run` step outside the run allowlist (rule `run-allowlist`, Task 3). While an apply holds the repo's lock it throws
  * PlanError('locked'); `env` locates that lock (the per-user folder), default process.env.
  */
 export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
+  // nothing is planned while an apply is pending, in the journal or in a per-user record alone, this user's or another
+  // run's: each is refused with its one way out (Task 3, round 13, rows 1(b) and 3)
+  await assertNoPendingApply(root, env);
   await assertRootMayStart(await realpath(root), env); // root never plans in a repo another uid owns (Task 3, round 12, row 1(a))
   await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
   const journal = await loadJournal(root);
-  if (journal.pending) {
-    throw new PlanError('pending', 'an interrupted apply is pending; run `izzy-ds apply` to finish it or `izzy-ds apply --rollback`');
-  }
+  // one read through a link at .izzy-ds or the journal, which assertNoPendingApply never reads through: still nothing is
+  // planned over its `pending` (apply --rollback names the link)
+  if (journal.pending) throw new PlanError('pending', 'an interrupted apply is pending; run izzy-ds apply --rollback');
   const version = kitVersion(pkgRoot);
   const packageDir = draft.packageDir ?? '.';
   if (packageDir !== '.' && !isRepoPath(packageDir)) {

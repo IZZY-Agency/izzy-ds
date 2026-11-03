@@ -1,6 +1,7 @@
 // .izzy-ds/journal.json: every applied plan's integration edits with their exact before and after, the commands it
 // ran and the files it created or deleted, so `remove` can undo them (spec §9.3); plus the pending transaction an
 // interrupted apply resumes or rolls back (Task 3).
+import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
@@ -36,10 +37,12 @@ export interface PendingTransaction {
   done: number[];
   backups: Record<string, string | null>; // touched path -> backupPath(id, path), or null when it was absent
   rollingBack?: true; // the transaction is being rolled back (Task 3, round 3, row 4): a later apply finishes the rollback
-  // Task 3, round 12, row 1(b): the uid that began it (POSIX), and, for root under sudo, the SUDO_UID it came from. Only that
-  // uid finishes it; any other is refused before it writes, and told how its owner finishes it.
+  // Task 3, round 13, row 1(a): who began it (POSIX): its uid, and the absolute path of the per-user folder that holds its
+  // record (`stateDir`: its parent's real path, then its own name). Only that uid, with that folder, finishes it; any other
+  // run is refused before it writes, and told the one way out that reaches that record (apply.ts, notYours). The staging
+  // folder's owner.json holds the same.
   uid?: number;
-  sudoUid?: number;
+  stateDir?: string;
 }
 export interface Journal {
   version: 1;
@@ -75,7 +78,7 @@ const schema = z.strictObject({
       backups: z.record(repoPath, repoPath.nullable()),
       rollingBack: z.literal(true).optional(),
       uid: z.number().int().nonnegative().optional(),
-      sudoUid: z.number().int().nonnegative().optional(),
+      stateDir: z.string().refine((d) => path.posix.isAbsolute(d), { message: 'must be an absolute path' }).optional(),
     })
     // A rollback restores each key from its value, or deletes the key when the value is null. So a key is never a
     // state path (.git, node_modules, izzy-ds's own files), and a value is only this transaction's staged copy.

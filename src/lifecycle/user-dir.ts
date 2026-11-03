@@ -30,8 +30,8 @@ export function userStateDir(env: NodeJS.ProcessEnv = process.env, platform: Nod
   throw new Error('cannot locate the per-user izzy-ds directory: set XDG_CONFIG_HOME or HOME');
 }
 
-// A path as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted.
-const shellWord = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+/** A path (or word) as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted. */
+export const shellWord = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
 // The way out when a run under sudo left the per-user folder, or a record in it, owned by root (Task 3, round 10): the exact
 // chown that gives it back to the user running izzy-ds (`uid`), then the same command again.
 const makeYours = (uid: number, p: string, folder: boolean) =>
@@ -110,6 +110,34 @@ export async function foreignOwned(abs: string, uid: number, deep: boolean): Pro
 }
 
 /**
+ * Task 3, round 13, row 1(c): no run creates, or writes into, a per-user folder inside a HOME (or an XDG_CONFIG_HOME) that
+ * another uid owns: root's run with sudo keeping HOME would leave a root-owned `~/.config/izzy-ds` in the developer's
+ * HOME, and a folder another uid owns is one that uid can swap. The folder that holds the per-user folder's tree (the
+ * XDG_CONFIG_HOME when set, else HOME) must be `uid`'s own when it exists; otherwise PlanError('user-dir') before anything
+ * is written. The one exception is an XDG_CONFIG_HOME set explicitly whose `izzy-ds` folder already is `uid`'s own: the
+ * way out apply.ts names for a transaction's owner (`env XDG_CONFIG_HOME=<…> izzy-ds apply --rollback`) reaches the
+ * folder holding its record, wherever it is. Reads only (stat, lstat). Skipped on Windows.
+ */
+export async function assertStateHomeYours(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): Promise<void> {
+  if (platform === 'win32' || uid === undefined) return;
+  const xdg = env.XDG_CONFIG_HOME;
+  const explicit = xdg !== undefined && path.posix.isAbsolute(xdg);
+  const home = explicit ? xdg : env.HOME;
+  if (home === undefined || !path.posix.isAbsolute(home)) return; // userStateDir names what is missing
+  const st = await stat(home).catch(() => null);
+  if (st === null || st.uid === uid) return; // made by this run, as its own, or already its own
+  if (explicit) {
+    const own = await lstat(path.posix.join(home, 'izzy-ds')).catch(() => null);
+    if (own !== null && own.isDirectory() && own.uid === uid) return;
+  }
+  throw new PlanError('user-dir', `${home} belongs to uid ${st.uid}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+}
+
+/**
  * The per-user folder, ready for a record: created with mode 0700 when it is missing (its parents with the default
  * mode), tightened to 0700 when the user owns it with a wider mode, and refused with PlanError('user-dir') when another
  * user owns it, since that user could plant records. Every writer of the folder's records uses it: Task 2's plan
@@ -123,6 +151,7 @@ export async function ensureUserStateDir(
 ): Promise<string> {
   const dir = userStateDir(env, platform);
   const parent = (platform === 'win32' ? path.win32 : path.posix).dirname(dir);
+  await assertStateHomeYours(env, platform, uid); // round 13, row 1(c): before anything is made
   // round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
   const cannotCreate = (e: unknown) =>
     new PlanError(
