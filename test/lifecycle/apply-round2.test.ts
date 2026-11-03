@@ -112,37 +112,48 @@ describe('M-1: no debris after a rollback, a resume or an apply already done', (
     expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
   });
 
-  it('already-applied runs the success clean-up for that digest', async () => {
+  // Round 14, row 4 changes these two: a run removes a staging folder, or the temp files of a digest, only when its own
+  // record claims it. A run killed in its clean-up leaves its record until the staging folder is gone, so the next apply
+  // still finishes that clean-up; a staging folder no record claims is left and named once, and so are its temp files.
+  it('already-applied runs the success clean-up for that digest, while its record claims it', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
-    await applyPlan(f.root, applyOpts(f, plan));
-    const applied = await readTree(f.root);
-    await writePlan(f.root, plan); // a run killed before its clean-up leaves the plan and its copies
-    await writeRepoFile(f.root, `${stagingDir(plan.digest)}/docs/a.md`, 'a copy\n');
-    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('already-applied');
-    expect(existsSync(path.join(f.root, PLAN_PATH))).toBe(false);
-    expect(existsSync(path.join(f.root, PLAN_DIFF_PATH))).toBe(false);
-    expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
-    expect(await readTree(f.root)).toEqual(applied);
+    const undo = selfReadsAsDead(); // the killed run's pid is gone
+    try {
+      // killed right before its clean-up removes the staging folder: the plan, its copies and its record are left
+      const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+      const staging = (op: string, args: readonly string[]) => op === 'rm' && (args[0] ?? '').endsWith(stagingDir(plan.digest).split('/').pop()!);
+      expect((await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), staging)).stopped).toBe(true);
+      expect(existsSync(path.join(f.root, stagingDir(plan.digest)))).toBe(true);
+      const said: string[] = [];
+      expect((await applyPlan(f.root, applyOpts(f, plan, { note: (s) => said.push(s) }))).status).toBe('already-applied');
+      expect(existsSync(path.join(f.root, PLAN_PATH))).toBe(false);
+      expect(existsSync(path.join(f.root, PLAN_DIFF_PATH))).toBe(false);
+      expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
+      expect(said).toEqual([]);
+    } finally {
+      undo();
+    }
   });
 
-  it('a rollback with nothing pending, and a new transaction, sweep temp files and staging no journal references', async () => {
+  it('a rollback with nothing pending, and a new transaction, leave a staging folder no record claims, and its temp files, naming it once', async () => {
     const gone = 'sha256:' + 'f'.repeat(64); // test input: a transaction long gone
     const other = stagingDir(gone);
     // its temp files, by the exact names the apply derives (round 8, row 6: never a pattern)
     const temps = [JOURNAL_PATH, MANIFEST_PATH].map((p) => `.izzy-ds/${tempNameFor(gone, 'file', p)}`);
-    const plantDebris = async () => {
-      await writeRepoFile(f.root, `${other}/docs/a.md`, 'old copy\n');
-      for (const t of temps) await writeRepoFile(f.root, t, '{}\n');
-    };
-    await plantDebris();
-    expect(await rollbackPending(f.root, f.env)).toEqual([]);
-    expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
-    for (const t of temps) expect(existsSync(path.join(f.root, t))).toBe(false);
-    await plantDebris();
+    await writeRepoFile(f.root, `${other}/docs/a.md`, 'old copy\n');
+    for (const t of temps) await writeRepoFile(f.root, t, '{}\n');
+    const named = `${other} isn't from a transaction this user's izzy-ds records; delete it once no izzy-ds run (here, in a container or on another machine) has one pending`;
+    const said: string[] = [];
+    expect(await rollbackPending(f.root, f.env, { note: (s) => said.push(s) })).toEqual([]);
+    expect(said).toEqual([named]);
+    expect(readFileSync(path.join(f.root, other, 'docs/a.md'), 'utf8')).toBe('old copy\n');
+    for (const t of temps) expect(existsSync(path.join(f.root, t))).toBe(true);
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/b.md', contents: 'b\n', owner: 'project' }]));
-    expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
-    expect(existsSync(path.join(f.root, '.izzy-ds/staging'))).toBe(false);
-    expect(readdirSync(path.join(f.root, '.izzy-ds')).filter((n) => n.startsWith('.izzy-tmp-'))).toEqual([]);
+    said.length = 0;
+    expect((await applyPlan(f.root, applyOpts(f, plan, { note: (s) => said.push(s) }))).status).toBe('applied');
+    expect(said).toEqual([named]); // once, though the run swept twice
+    expect(readdirSync(path.join(f.root, '.izzy-ds/staging'))).toEqual([other.split('/').pop()]);
+    expect(readdirSync(path.join(f.root, '.izzy-ds')).filter((n) => n.startsWith('.izzy-tmp-')).sort()).toEqual(temps.map((t) => t.split('/').pop()).sort());
   });
 });
 

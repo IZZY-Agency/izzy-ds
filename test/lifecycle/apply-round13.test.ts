@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
@@ -49,9 +50,13 @@ const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 // Row 1(b)'s refusal: `subject`, the recorded folder, and its way out (null: the folder isn't here)
+// round 14, row 9: a folder that isn't here gets the way out by hand too
+const byHand = (id: string) =>
+  `if its per-user folder was lost here, undo it by hand: check the files its "pending" lists, put each back from its copy and delete each one listed with ` +
+  `no copy (the apply created it), then set "pending" to null in ${JOURNAL_PATH} and delete ${stagingDir(id)}`;
 const notYours = (subject: string, id: string, dir: string, way: string | null) =>
   `${subject} (${id}) that uid ${me} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a transaction only as the ` +
-  `uid that began it, from that record, so nothing was changed: ${way === null ? ELSEWHERE : `${way}; ${ELSEWHERE}`}`;
+  `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${byHand(id)}` : `${way}; ${ELSEWHERE}`}`;
 const inJournal = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
 const wayOut = (dir: string) => `run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`;
@@ -84,7 +89,8 @@ describe.skipIf(!posix)('row 1(a): begin records who began the transaction, in t
     await beginTransaction(f.root, plan, f.env);
     const p = (await pending()) as { uid?: number; stateDir?: string } | null;
     expect([p?.uid, p?.stateDir]).toEqual([me, stateOf(f.env)]);
-    expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/owner.json'))!)).toEqual({ version: 1, id: plan.digest, uid: me, stateDir: stateOf(f.env) });
+    // round 14, row 3: with the user's name and gid
+    expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/owner.json'))!)).toEqual({ version: 1, id: plan.digest, uid: me, stateDir: stateOf(f.env), user: userInfo().username, gid: process.getgid!() });
   });
 });
 
@@ -101,7 +107,7 @@ describe.skipIf(!posix)("row 1(b): another run finds the transaction: refused be
     expect([read('docs/x.md'), read('docs/new/a.md'), await pending()]).toEqual(['x\n', null, null]);
   });
 
-  it('a recorded folder that is missing (the transaction began elsewhere): only "finish it there"; finishing there works', async () => {
+  it('a recorded folder that is missing (the transaction began elsewhere): "finish it there", or by hand; finishing there works', async () => {
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     const away = path.join(f.home, 'the-container');
@@ -313,19 +319,20 @@ describe.skipIf(!posix)('row 1(c): no run writes a per-user folder inside a HOME
   // The `uid` parameter stands in for another user; the HOME (or XDG_CONFIG_HOME) is this test's.
   it('a HOME another uid owns: refused before anything is made; one the run owns, or that it makes, is fine', async () => {
     const env = { HOME: f.home };
+    // round 14, row 1: the folder named is the one that resolves
     expect(message(await outcome(ensureUserStateDir(env, process.platform, me + 1)))).toBe(
-      `${f.home} belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync(f.home)} belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     expect(existsSync(path.join(f.home, '.config'))).toBe(false);
     const xdg = { XDG_CONFIG_HOME: path.join(f.home, 'config') };
     mkdirSync(xdg.XDG_CONFIG_HOME);
     expect(message(await outcome(ensureUserStateDir(xdg, process.platform, me + 1)))).toBe(
-      `${f.home}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     // a per-user folder already there, owned by the HOME's owner, is no exception: only one the run itself owns is
     await ensureUserStateDir(xdg);
     expect(message(await outcome(ensureUserStateDir(xdg, process.platform, me + 1)))).toBe(
-      `${f.home}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     expect(await ensureUserStateDir(env)).toBe(path.join(f.home, '.config', 'izzy-ds'));
     const made = { XDG_CONFIG_HOME: path.join(f.home, 'new', 'config') };

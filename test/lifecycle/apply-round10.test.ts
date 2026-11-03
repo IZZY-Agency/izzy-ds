@@ -615,13 +615,14 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
   // Round 13, row 1(c) changes the first: with the `uid` parameter standing in for another user, the XDG_CONFIG_HOME
   // holding the folder is another uid's too (no test here can chown), and no run writes a per-user folder in a HOME
   // another uid owns, so that is what is named first. The chown of a run's own per-user folder inside its own HOME
-  // (row 1(d)) is checked with real ownership in apply-sudo.test.ts.
+  // (row 1(d)) is checked with real ownership in apply-sudo.test.ts. Round 14, row 1 names the resolved folder (on
+  // macOS the temp folder is under /var, a link to /private/var).
   it.skipIf(process.getuid === undefined)("the per-user folder and the XDG_CONFIG_HOME holding it are another user's: set one you own, then --rollback finishes", async () => {
     await base();
     const owner = lstatSync(userStateDir(f.env)).uid;
     const me = owner + 1; // test input: the user running izzy-ds, who owns neither
     expect(message(await outcome(ensureUserStateDir(f.env, process.platform, me)))).toBe(
-      `${f.env.XDG_CONFIG_HOME} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`,
+      `${realpathSync(f.env.XDG_CONFIG_HOME ?? '')} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`,
     );
     expect(await ensureUserStateDir(f.env, process.platform, owner)).toBe(userStateDir(f.env)); // the owner's own run
     expect(await rollbackPending(f.root, f.env)).toEqual(['docs/x.md']);

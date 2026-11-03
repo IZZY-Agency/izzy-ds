@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, applyPlan, rollbackPending } from '../../lifecycle/plan/apply.js';
+import { ApplyError, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -52,14 +52,19 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
 
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
+  // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
+  const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
   try {
     if (opts.rollback) {
-      const restored = await rollbackPending(io.root, io.env);
+      const restored = await rollbackPending(io.root, io.env, { note });
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       return 0;
     }
 
+    // the transaction gate first (Task 3, round 14, row 2): another run's pending transaction, and what this run may write,
+    // are decided before consent and before anything is made, the per-user folder included
+    await assertApplyMayStart(io.root, io.env);
     let plan: Plan | null = null;
     try {
       plan = await readPlan(io.root);
@@ -96,6 +101,7 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       today: () => io.today(),
       ...(deps.runner ? { runner: deps.runner } : {}),
       ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}),
+      note,
     });
     if (result.status === 'nothing-to-apply') io.out(line('izzy-ds apply: nothing to apply'));
     else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));

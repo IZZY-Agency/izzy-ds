@@ -43,6 +43,10 @@ export interface PendingTransaction {
   // folder's owner.json holds the same.
   uid?: number;
   stateDir?: string;
+  // round 14, row 3: its user name (absent when the uid has no passwd entry) and its gid, for the way out's `sudo -u <name>`
+  // or `setpriv --reuid=<uid> --regid=<gid>`
+  user?: string;
+  gid?: number;
 }
 export interface Journal {
   version: 1;
@@ -79,6 +83,8 @@ const schema = z.strictObject({
       rollingBack: z.literal(true).optional(),
       uid: z.number().int().nonnegative().optional(),
       stateDir: z.string().refine((d) => path.posix.isAbsolute(d), { message: 'must be an absolute path' }).optional(),
+      user: z.string().min(1).optional(),
+      gid: z.number().int().nonnegative().optional(),
     })
     // A rollback restores each key from its value, or deletes the key when the value is null. So a key is never a
     // state path (.git, node_modules, izzy-ds's own files), and a value is only this transaction's staged copy.

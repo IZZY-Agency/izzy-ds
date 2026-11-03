@@ -5,7 +5,8 @@
 // its owner inside, and away to release it) and of a record file from its lock folder into place, unlink of a symlink
 // planted at a lock's temp name (never followed), and chmod 0600 of a record file it has just written there.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, rename, rmdir, stat, unlink } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { chmod, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -110,13 +111,17 @@ export async function foreignOwned(abs: string, uid: number, deep: boolean): Pro
 }
 
 /**
- * Task 3, round 13, row 1(c): no run creates, or writes into, a per-user folder inside a HOME (or an XDG_CONFIG_HOME) that
- * another uid owns: root's run with sudo keeping HOME would leave a root-owned `~/.config/izzy-ds` in the developer's
- * HOME, and a folder another uid owns is one that uid can swap. The folder that holds the per-user folder's tree (the
- * XDG_CONFIG_HOME when set, else HOME) must be `uid`'s own when it exists; otherwise PlanError('user-dir') before anything
- * is written. The one exception is an XDG_CONFIG_HOME set explicitly whose `izzy-ds` folder already is `uid`'s own: the
- * way out apply.ts names for a transaction's owner (`env XDG_CONFIG_HOME=<…> izzy-ds apply --rollback`) reaches the
- * folder holding its record, wherever it is. Reads only (stat, lstat). Skipped on Windows.
+ * Task 3, rounds 13 and 14, row 1(c): no run creates, or writes into, a per-user folder that another uid can reach: one
+ * inside a HOME (or an XDG_CONFIG_HOME) another uid owns, however it is spelled. Root's run with sudo keeping HOME would
+ * otherwise leave a root-owned `izzy-ds` in the developer's HOME, and a folder another uid owns is one that uid can swap.
+ * Round 14: the folder that will hold `izzy-ds` (`$XDG_CONFIG_HOME`, else `$HOME/.config`) is checked as it resolves. Its
+ * nearest ancestor that exists is resolved with realpath, and must be `uid`'s own, unless it is sticky and world-writable
+ * (`/tmp`), where what the run makes is its own. Every folder above that must be `uid`'s own, root's, or sticky and
+ * world-writable: no other uid can swap anything below it. A component below the nearest ancestor that is there without
+ * resolving (a dangling link) must be `uid`'s own. Otherwise PlanError('user-dir') naming the resolved folder, before
+ * anything is made: `<folder> belongs to uid <n>; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid <uid> owns`.
+ * Every writer of the per-user folder goes through it (ensureUserStateDir), and so do the readers that vouch for a record
+ * (userStateDirIfAny) and the run gates (apply.ts). Reads only (realpath, stat, lstat). Skipped on Windows.
  */
 export async function assertStateHomeYours(
   env: NodeJS.ProcessEnv = process.env,
@@ -124,17 +129,69 @@ export async function assertStateHomeYours(
   uid: number | undefined = process.getuid?.(),
 ): Promise<void> {
   if (platform === 'win32' || uid === undefined) return;
-  const xdg = env.XDG_CONFIG_HOME;
-  const explicit = xdg !== undefined && path.posix.isAbsolute(xdg);
-  const home = explicit ? xdg : env.HOME;
-  if (home === undefined || !path.posix.isAbsolute(home)) return; // userStateDir names what is missing
-  const st = await stat(home).catch(() => null);
-  if (st === null || st.uid === uid) return; // made by this run, as its own, or already its own
-  if (explicit) {
-    const own = await lstat(path.posix.join(home, 'izzy-ds')).catch(() => null);
-    if (own !== null && own.isDirectory() && own.uid === uid) return;
+  let dir: string;
+  try {
+    dir = userStateDir(env, platform);
+  } catch {
+    return; // ensureUserStateDir names what is missing
   }
-  throw new PlanError('user-dir', `${home} belongs to uid ${st.uid}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+  const refuse = (p: string, owner: number) =>
+    new PlanError('user-dir', `${p} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+  let at = path.posix.dirname(dir);
+  let real: string | null;
+  for (;;) {
+    real = await realpath(at).catch(() => null);
+    if (real !== null) break;
+    const here = await lstat(at).catch(() => null);
+    if (here !== null && here.uid !== uid) throw refuse(at, here.uid);
+    const up = path.posix.dirname(at);
+    if (up === at) return;
+    at = up;
+  }
+  for (let p = real, nearest = true; ; nearest = false) {
+    const st = await stat(p);
+    const sticky = (st.mode & 0o1002) === 0o1002;
+    if (st.uid !== uid && !sticky && (nearest || st.uid !== 0)) throw refuse(p, st.uid);
+    const up = path.posix.dirname(p);
+    if (up === p) return;
+    p = up;
+  }
+}
+
+// The checks of a per-user folder that is there (`st`, lstat): never a link, a folder, the user's own.
+function checkStateDir(dir: string, st: Stats, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, uid: number | undefined): void {
+  // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
+  if (st.isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
+  if (platform === 'win32') return; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
+  if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
+  if (uid !== undefined && st.uid !== uid) {
+    // under sudo, the folder is its owner's: never chowned to root (round 11, row 4)
+    if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
+    throw new PlanError(
+      'user-dir',
+      `${dir} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ${makeYours(uid, dir, true)}`,
+    );
+  }
+}
+
+/**
+ * Task 3, round 14, row 2: the per-user folder for a run that only reads a record (the consent check), with every check
+ * ensureUserStateDir makes, but nothing made or changed: null when it isn't there, which means no record.
+ */
+export async function userStateDirIfAny(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): Promise<string | null> {
+  const dir = userStateDir(env, platform);
+  await assertStateHomeYours(env, platform, uid);
+  const st = await lstat(dir).catch((e: unknown) => {
+    if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return null;
+    throw e;
+  });
+  if (st === null) return null;
+  checkStateDir(dir, st, env, platform, uid);
+  return dir;
 }
 
 /**
@@ -151,7 +208,7 @@ export async function ensureUserStateDir(
 ): Promise<string> {
   const dir = userStateDir(env, platform);
   const parent = (platform === 'win32' ? path.win32 : path.posix).dirname(dir);
-  await assertStateHomeYours(env, platform, uid); // round 13, row 1(c): before anything is made
+  await assertStateHomeYours(env, platform, uid); // rounds 13 and 14, row 1(c): before anything is made
   // round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
   const cannotCreate = (e: unknown) =>
     new PlanError(
@@ -168,19 +225,9 @@ export async function ensureUserStateDir(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw cannotCreate(e);
   }
-  // a symlinked state folder is refused, never chmod-ed: its target may be anyone's (round 9, M-8)
-  if ((await lstat(dir)).isSymbolicLink()) throw new PlanError('user-dir', `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`);
-  if (platform === 'win32') return dir; // no POSIX modes or owners on Windows; the per-user %APPDATA% ACL applies
+  checkStateDir(dir, await lstat(dir), env, platform, uid);
+  if (platform === 'win32') return dir;
   const st = await stat(dir);
-  if (!st.isDirectory()) throw new PlanError('user-dir', `${dir} is not a folder; move it away, then re-run the command`);
-  if (uid !== undefined && st.uid !== uid) {
-    // under sudo, the folder is its owner's: never chowned to root (round 11, row 4)
-    if (runsAsRoot(uid)) throw new PlanError('user-dir', runAsOwner(dir, st.uid, env));
-    throw new PlanError(
-      'user-dir',
-      `${dir} is owned by another user (uid ${st.uid}), as a run under sudo leaves it; izzy-ds keeps its per-user records only in a folder you own: ${makeYours(uid, dir, true)}`,
-    );
-  }
   if ((st.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
   return dir;
 }

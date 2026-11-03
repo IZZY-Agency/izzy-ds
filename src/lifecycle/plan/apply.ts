@@ -27,9 +27,11 @@
 // can't carry a write into `.git`, `node_modules` or another class. This file is on test/repo/hygiene.test.ts's
 // WRITE_ALLOWLIST only for the recursive delete of `.izzy-ds/staging/<hex>` (removeStagingDir), after resolveInside,
 // and only once no folder on that path is a symlink.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
 import type { Stats } from 'node:fs';
-import { lchown, lstat, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
+import { chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
@@ -73,6 +75,7 @@ export interface ApplyOptions {
   confirmedDigest: string; // the digest of the plan the CLI showed and the developer confirmed (round 9, M-6)
   consented: boolean; // the developer typed the answer, or passed --yes
   env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
+  note?: (s: string) => void; // round 14, row 4: what the run says besides its result (a staging folder no record claims)
 }
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
@@ -424,10 +427,14 @@ async function recordNow(root: string, env: NodeJS.ProcessEnv): Promise<PendingR
 
 // The uid that began a transaction and the real path of the per-user folder holding its record (row 1(a)), written at
 // begin into the journal's `pending` and into the staging folder's owner.json, so each survives the loss of the other.
-// `stateDir` is undefined only for a journal from round 12, which recorded the uid alone.
+// Round 14, row 3: with its user name (absent when the uid has no passwd entry) and its gid, so the way out can name
+// `sudo -u <name>`, or setpriv for a uid with no name. `stateDir` is undefined only for a journal from round 12, which
+// recorded the uid alone.
 interface Owner {
   uid: number;
   stateDir: string | undefined;
+  user?: string | undefined;
+  gid?: number | undefined;
 }
 // The run deciding: its uid, and the real path of its per-user folder (null: none can be located), or null off POSIX.
 interface Me {
@@ -436,8 +443,16 @@ interface Me {
 }
 // owner.json: a state path under the staging folder, so it can never be a backup key (as kept.txt)
 const ownerFile = (id: string) => backupPath(id, '.izzy-ds/owner.json');
-const ownerSchema = z.strictObject({ version: z.literal(1), id: digestSchema, uid: z.number().int().nonnegative(), stateDir: z.string() });
-const ownerJson = (id: string, me: Me & { stateDir: string }) => prettyJson({ version: 1, id, uid: me.uid, stateDir: me.stateDir });
+const ownerSchema = z.strictObject({
+  version: z.literal(1),
+  id: digestSchema,
+  uid: z.number().int().nonnegative(),
+  stateDir: z.string(),
+  user: z.string().optional(),
+  gid: z.number().int().nonnegative().optional(),
+});
+const ownerJson = (id: string, o: Owner & { stateDir: string }) =>
+  prettyJson({ version: 1, id, uid: o.uid, stateDir: o.stateDir, ...(o.user === undefined ? {} : { user: o.user }), ...(o.gid === undefined ? {} : { gid: o.gid }) });
 
 // A per-user folder as a transaction records it: its parent's real path, then its own name, never resolved (a link there is
 // the folder checks' to refuse, by its own name).
@@ -454,46 +469,129 @@ async function whoAmI(env: NodeJS.ProcessEnv): Promise<Me | null> {
   const uid = process.platform === 'win32' ? undefined : process.getuid?.();
   return uid === undefined ? null : { uid, stateDir: await stateDirOf(env) };
 }
+// Round 14, row 3: the starting run's user name, recorded at begin; undefined when its uid has no passwd entry.
+const myName = (): string | undefined => {
+  try {
+    return userInfo().username;
+  } catch {
+    return undefined;
+  }
+};
+// A uid's name from /etc/passwd (Linux), for a transaction whose recorded owner can't be read; null when it has none there.
+async function passwdName(uid: number): Promise<string | null> {
+  if (process.platform !== 'linux') return null;
+  const passwd = await readFile('/etc/passwd', 'utf8').catch(() => '');
+  for (const line of passwd.split('\n')) {
+    const [name, , id] = line.split(':');
+    if (name && id === String(uid)) return name;
+  }
+  return null;
+}
 // Row 1(b): a transaction is its starter's: the same uid, from the same per-user folder (the uid alone for round 12's).
 const isMe = (owner: Owner, me: Me): boolean => owner.uid === me.uid && (owner.stateDir === undefined || owner.stateDir === me.stateDir);
 
-// The staging folder's owner.json, read only and never through a link, or null (absent, or not one izzy-ds wrote).
-async function readOwner(root: string, id: string): Promise<Owner | null> {
+// The staging folder's owner.json, read only and never through a link: its owner; `unreadable` with the uid that owns it
+// when another uid's file can't be read (round 14, row 7); null when it is absent or not one izzy-ds wrote for this folder.
+async function readOwner(root: string, id: string): Promise<Owner | { unreadable: Owner } | null> {
   try {
     const realRoot = await resolveInside(root, '.');
-    if (!(await lstat(path.join(realRoot, ...ownerFile(id).split('/')))).isFile()) return null;
-    const parsed = ownerSchema.safeParse(JSON.parse(await readTextSafe(root, ownerFile(id))));
-    return parsed.success && parsed.data.id === id ? { uid: parsed.data.uid, stateDir: parsed.data.stateDir } : null;
+    const abs = path.join(realRoot, ...ownerFile(id).split('/'));
+    const st = await lstat(abs).catch(async (e: unknown) => {
+      if (codeOf(e) !== 'EACCES') return null;
+      const folder = await lstat(path.join(realRoot, ...stagingDir(id).split('/'))).catch(() => null);
+      return folder === null ? null : { unreadableBy: folder };
+    });
+    if (st === null) return null;
+    if ('unreadableBy' in st) return st.unreadableBy.uid === process.getuid?.() ? null : { unreadable: { uid: st.unreadableBy.uid, gid: st.unreadableBy.gid, stateDir: undefined } };
+    if (!st.isFile()) return null;
+    let raw: string;
+    try {
+      raw = await readTextSafe(root, ownerFile(id));
+    } catch (e) {
+      if (codeOf(e) === 'EACCES' && st.uid !== process.getuid?.()) return { unreadable: { uid: st.uid, gid: st.gid, stateDir: undefined } };
+      return null;
+    }
+    const parsed = ownerSchema.safeParse(JSON.parse(raw));
+    return parsed.success && parsed.data.id === id ? { uid: parsed.data.uid, stateDir: parsed.data.stateDir, user: parsed.data.user, gid: parsed.data.gid } : null;
   } catch {
     return null;
   }
 }
 
 // Row 1(b): the refusal for a run that isn't a transaction's owner, with the one way out that reaches its record however
-// sudo treats HOME: its owner's uid (sudo, or sudo -u '#<uid>'; none for this uid itself) and XDG_CONFIG_HOME set to the
-// folder above its recorded per-user folder, shell-quoted. When that folder can be seen to be missing (the transaction
-// began in a container, or on another machine), only the sentence that says to finish it there. It never names a chown.
+// sudo treats HOME: the command as its owner (round 14, row 3: `sudo` for root, `sudo -u <name>`, or on Linux, for a uid with
+// no passwd entry, `sudo setpriv --reuid=<uid> --regid=<gid> --clear-groups`; nothing for this run's own uid, unless it runs
+// under sudo from another uid, row 8) and XDG_CONFIG_HOME set to the folder above its recorded per-user folder, shell-quoted.
+// When that folder can be seen to be missing, both ways out that remain (row 9): finish it where it began, or, its folder
+// lost here, undo it by hand. Its owner's state that can't be read (row 7): the uid that owns it, and no folder. It never
+// names a chown.
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
-async function notYours(subject: string, id: string, owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
+type Subject = { journal: true } | { staging: string };
+const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);
+// Round 14, row 9: c86bf7f's way out by hand, as steps a person can follow.
+const byHand = (s: Subject, id: string) =>
+  'staging' in s
+    ? `if its per-user folder was lost here, undo it by hand: put each file in ${stagingDir(id)} (but its .izzy-ds folder) back at the same path in the repo, delete the files the apply created (they have no copy there), then delete ${stagingDir(id)}`
+    : `if its per-user folder was lost here, undo it by hand: check the files its "pending" lists, put each back from its copy and delete each one listed with no copy (the apply created it), then set "pending" to null in ${JOURNAL_PATH} and delete ${stagingDir(id)}`;
+async function asOwner(owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<string | null> {
+  const underSudo = env.SUDO_UID !== undefined && env.SUDO_UID !== String(me.uid);
+  if (owner.uid === me.uid && !underSudo) return '';
+  if (owner.uid === 0) return 'sudo ';
+  const name = owner.user ?? (await passwdName(owner.uid));
+  if (name !== null && name !== undefined) return `sudo -u ${shellWord(name)} `;
+  if (process.platform === 'linux' && owner.gid !== undefined) return `sudo setpriv --reuid=${owner.uid} --regid=${owner.gid} --clear-groups `;
+  return null;
+}
+async function notYours(subject: Subject, id: string, owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
   const dir = owner.stateDir;
-  const missing = dir === undefined || (await lstat(dir).then(() => false, isMissing));
+  const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
+  const missing = dir !== undefined && (await lstat(dir).then(() => false, isMissing));
   const head =
-    `${subject} (${id}) that ${owner.uid === 0 ? 'root' : `uid ${owner.uid}`} began` +
+    `${subjectText(subject)} an apply in progress (${id}) that ${who} began` +
     `${dir === undefined ? '' : `, with its record in ${dir}${missing ? ", which isn't here" : ''}`}; izzy-ds finishes a transaction only as the uid that ` +
     'began it, from that record, so nothing was changed: ';
-  if (missing) return new PlanError('pending', `${head}${ELSEWHERE}`);
-  const as = owner.uid === me.uid ? (me.uid === 0 && env.SUDO_UID !== undefined ? 'sudo ' : '') : owner.uid === 0 ? 'sudo ' : `sudo -u ${shellWord(`#${owner.uid}`)} `;
-  return new PlanError('pending', `${head}run ${as}env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} izzy-ds apply --rollback; ${ELSEWHERE}`);
+  if (missing) return new PlanError('pending', `${head}${ELSEWHERE}; ${byHand(subject, id)}`);
+  const as = await asOwner(owner, me, env);
+  const xdg = dir === undefined ? '' : `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} `;
+  const run =
+    as === null
+      ? `run izzy-ds apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+      : `run ${as}${xdg}izzy-ds apply --rollback`;
+  return new PlanError('pending', `${head}${run}; ${ELSEWHERE}`);
+}
+// Round 14, row 7: another uid's state this run can't read (a umask of 077 when it was written, before row 7's modes).
+async function notReadable(what: string, owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
+  const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
+  const as = await asOwner(owner, me, env);
+  const run = as === null ? `run izzy-ds apply --rollback as uid ${owner.uid}` : `run ${as}izzy-ds apply --rollback`;
+  return new PlanError(
+    'pending',
+    `${what} belongs to ${who}, and uid ${me.uid} can't read it: it may hold an apply in progress that ${who} began; izzy-ds finishes a transaction only as ` +
+      `the uid that began it, so nothing was changed: ${run}; ${ELSEWHERE}`,
+  );
 }
 
-// The journal as it is now, read only and never through a link, or null (the checks that read it refuse later).
-async function journalNow(root: string): Promise<Journal | null> {
+// The journal as it is now, read only and never through a link, or null (the checks that read it refuse later); round 14,
+// row 7: `unreadable`, with the uid that owns it, when it, or `.izzy-ds`, is another uid's and this run can't read it.
+async function journalNow(root: string): Promise<Journal | { unreadable: Owner } | null> {
+  let realRoot: string;
   try {
-    const realRoot = await realpath(root);
+    realRoot = await realpath(root);
+  } catch {
+    return null;
+  }
+  const uid = process.getuid?.();
+  const theirs = (st: Stats | null) => (st !== null && uid !== undefined && st.uid !== uid ? { unreadable: { uid: st.uid, gid: st.gid, stateDir: undefined } } : null);
+  try {
     for (const rel of ['.izzy-ds', JOURNAL_PATH]) if ((await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null))?.isSymbolicLink()) return null;
     return await loadJournal(root);
   } catch {
-    return null;
+    // it can't be read: unreadable when what stops this run is another uid's (the journal, or `.izzy-ds` it can't enter)
+    const file = await lstat(path.join(realRoot, ...JOURNAL_PATH.split('/'))).catch((e: unknown) => (codeOf(e) === 'EACCES' ? ('denied' as const) : null));
+    if (file === 'denied') return theirs(await lstat(path.join(realRoot, '.izzy-ds')).catch(() => null));
+    if (file === null || !file.isFile()) return null;
+    const readable = await readFile(path.join(realRoot, ...JOURNAL_PATH.split('/'))).then(() => true, (e: unknown) => codeOf(e) !== 'EACCES');
+    return readable ? null : theirs(file);
   }
 }
 
@@ -519,15 +617,18 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<Pending
 // - null: none. A staging folder that is kept, or of a plan the journal lists as applied, holds nothing pending.
 type Pending = { other: PlanError } | { mine: string; held: 'journal' | 'staging' } | { mine: string; held: 'record'; marked: boolean };
 async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pending | null> {
-  const journal = await journalNow(root);
+  const read = await journalNow(root);
   const me = await whoAmI(env);
+  if (read !== null && 'unreadable' in read) return me === null ? null : { other: await notReadable(JOURNAL_PATH, read.unreadable, me, env) };
+  const journal = read;
   const pending = journal?.pending ?? null;
   if (pending !== null) {
-    const owner: Owner | null = pending.uid === undefined ? null : { uid: pending.uid, stateDir: pending.stateDir };
-    if (me !== null && owner !== null && !isMe(owner, me)) return { other: await notYours(`${JOURNAL_PATH} records an apply in progress`, pending.id, owner, me, env) };
+    const owner: Owner | null = pending.uid === undefined ? null : { uid: pending.uid, stateDir: pending.stateDir, user: pending.user, gid: pending.gid };
+    if (me !== null && owner !== null && !isMe(owner, me)) return { other: await notYours({ journal: true }, pending.id, owner, me, env) };
     return { mine: pending.id, held: 'journal' };
   }
   const applied = (id: string) => journal?.entries.some((e) => e.id === id) === true;
+  // round 14, row 5: this run's own record outranks any owner.json: the transaction it holds is this run's
   const record = await recordHere(root, env);
   if (record !== null && !applied(record.id)) return { mine: record.id, held: 'record', marked: record.kept !== undefined || record.rollingBack === true };
   if (me === null) return null;
@@ -538,8 +639,10 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pendin
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || applied(id) || (await isKept(root, id))) continue;
     const owner = await readOwner(root, id);
+    // round 14, row 4: a staging folder no owner.json claims never blocks (the sweep names it)
     if (owner === null) continue;
-    if (!isMe(owner, me)) return { other: await notYours(`${stagingDir(id)} holds an apply in progress`, id, owner, me, env) };
+    if ('unreadable' in owner) return { other: await notReadable(stagingDir(id), owner.unreadable, me, env) };
+    if (!isMe(owner, me)) return { other: await notYours({ staging: id }, id, owner, me, env) };
     mine ??= id;
   }
   return mine === null ? null : { mine, held: 'staging' };
@@ -560,9 +663,21 @@ async function assertMayRun(root: string, env: NodeJS.ProcessEnv): Promise<void>
   const uid = process.getuid?.();
   if (uid === undefined || process.platform === 'win32') return;
   if (uid === 0 && found !== null) return;
+  await assertMayWrite(root, env, uid);
+}
+// (a), and round 14, row 10: what every run checks before it writes anything, an apply's and a planning run's alike.
+async function assertMayWrite(root: string, env: NodeJS.ProcessEnv, uid: number): Promise<void> {
   await assertRootMayStart(await realpath(root), env, uid);
   await assertStateHomeYours(env, process.platform, uid);
   await assertOwnState(root, env);
+}
+
+/**
+ * Round 14, row 2: the transaction gate of `izzy-ds apply` and `--rollback` (assertMayRun), for the CLI to run first,
+ * before consent and before anything is made, the per-user folder included. Reads only.
+ */
+export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await assertMayRun(root, env);
 }
 
 /**
@@ -571,12 +686,17 @@ async function assertMayRun(root: string, env: NodeJS.ProcessEnv): Promise<void>
  * naming only `run izzy-ds apply --rollback`, which finishes it, so no stale plan is followed by a fresh one over its copies.
  * A staging folder alone (a begin stopped before its record) holds nothing a rollback could restore: the next apply sweeps it.
  */
-export async function assertNoPendingApply(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function assertMayPlan(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const found = await pendingHere(root, env);
-  if (found === null) return;
-  if ('other' in found) throw found.other;
-  if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run izzy-ds apply --rollback`);
-  if (found.held === 'record') throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
+  if (found !== null) {
+    if ('other' in found) throw found.other;
+    if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run izzy-ds apply --rollback`);
+    if (found.held === 'record') throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
+  }
+  // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
+  // pre-check), so a planning run names the chown too, never a raw EACCES
+  const uid = process.getuid?.();
+  if (uid !== undefined && process.platform !== 'win32') await assertMayWrite(root, env, uid);
 }
 
 // Round 12, row 1(c), and round 13, row 5: what root writes or restores for its own transaction gets the owner of the folder
@@ -713,8 +833,10 @@ async function removeStagingDir(root: string, id: string): Promise<void> {
   await rm(await resolveInside(root, stagingDir(id)), { recursive: true, force: true });
 }
 
-// The copy of `p` in staging, written only where no link redirects it (the folders under `<hex>` are izzy-ds's own).
-async function writeCopy(root: string, id: string, p: string, data: Bytes): Promise<string> {
+// The copy of `p` in staging, written only where no link redirects it (the folders under `<hex>` are izzy-ds's own). Round
+// 14, row 7: a copy keeps the mode of the file it copies (`mode`), whatever the umask; owner.json, which holds paths and
+// uids and no team content, is 0644 and its folders 0755 (stateModes).
+async function writeCopy(root: string, id: string, p: string, data: Bytes, mode?: number | 'state'): Promise<string> {
   const copy = backupPath(id, p);
   await assertStagingReal(root, id);
   const realRoot = await resolveInside(root, '.');
@@ -729,8 +851,32 @@ async function writeCopy(root: string, id: string, p: string, data: Bytes): Prom
     }
   }
   await writeFileSafe(root, copy, data);
+  if (mode === 'state') await stateModes(root, copy);
+  else if (mode !== undefined) await modeOf(path.join(realRoot, ...copy.split('/')), mode);
   await ownPathLikeFolder(root, copy); // round 13, row 5: and the folders it made on the way
   return copy;
+}
+
+// Round 14, row 7: `abs` given `mode` (permission bits) when it is this user's and has other bits: one chmod, only then.
+async function modeOf(abs: string, mode: number): Promise<void> {
+  const st = await lstat(abs).catch(() => null);
+  if (st === null || st.isSymbolicLink() || st.uid !== process.getuid?.()) return;
+  if ((st.mode & 0o777) !== mode) await chmod(abs, mode);
+}
+// Round 14, row 7: a state file (the journal, owner.json) 0644 and each folder on its way from `.izzy-ds` 0755, whatever
+// the umask, so another uid can read whose transaction it is (a root run under umask 077 left them unreadable).
+async function stateModes(root: string, rel: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const realRoot = await resolveInside(root, '.');
+  const segments = rel.split('/');
+  for (let i = 1; i < segments.length; i++) await modeOf(path.join(realRoot, ...segments.slice(0, i)), 0o755);
+  await modeOf(path.join(realRoot, ...segments), 0o644);
+}
+// Every journal save: under the temp name derived for the transaction `id`, then the modes and, as root, the owner.
+async function writeJournal(root: string, journal: Journal, id: string): Promise<void> {
+  await saveJournal(root, journal, tempNameFor(id, 'file', JOURNAL_PATH));
+  await stateModes(root, JOURNAL_PATH);
+  await ownLikeFolder(root, JOURNAL_PATH);
 }
 
 // The staged copies of a pending transaction, each checked against the digest recorded per user before anything is
@@ -1073,8 +1219,7 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
   const manifest = await rollbackManifest(root, record);
   if (journal.pending !== null && journal.pending.rollingBack !== true) {
     journal = { ...journal, pending: { ...journal.pending, rollingBack: true } };
-    await saveJournal(root, journal, tempNameFor(record.id, 'file', JOURNAL_PATH));
-    await ownLikeFolder(root, JOURNAL_PATH);
+    await writeJournal(root, journal, record.id);
   }
   // round 12, row 3: with no journal `pending` (lost, or never saved), the record is marked rolling back instead, before
   // any restore, so no apply starts a fresh transaction over a rollback under way
@@ -1124,8 +1269,7 @@ async function finishCleanUp(root: string, record: PendingRecord, journal: Journ
   try {
     if (record.journal === null && journal.entries.length === 0) await removeFileSafe(root, JOURNAL_PATH);
     else {
-      await saveJournal(root, { ...journal, pending: null }, tempNameFor(record.id, 'file', JOURNAL_PATH));
-      await ownLikeFolder(root, JOURNAL_PATH);
+      await writeJournal(root, { ...journal, pending: null }, record.id);
     }
   } catch (e) {
     throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run izzy-ds apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
@@ -1183,15 +1327,29 @@ const keptNote = (id: string, kept: readonly Kept[]) =>
   `izzy-ds left these as they are when it rolled back an apply that had stopped; delete ${stagingDir(id)} once you no longer need the versions from before the apply\n` +
   kept.map((k) => `- ${keptLine(k)}\n`).join('');
 
-// `.izzy-ds`'s own debris (round 2, M-1): the temp files of the journal, the manifest, plan.json and plan.diff for the
-// transactions (plan digests) in `ids`, for every plan recorded for this user (plansMadeHere, at most 20: a planning run
-// records its digest before writePlan, round 8b) and for every staging folder it removes, by the exact names tempNameFor
-// derives (round 8, row 6: no pattern, so a team's `.izzy-tmp-*` entry stays), every staging folder except `keep`'s (the pending transaction's, which no journal entry but
-// `pending` references) and those marked kept (a rollback after a stop kept paths, rounds 8 and 10), and `.izzy-ds/staging` once it is
-// empty. Each staging folder goes through removeStagingDir (no symlink on its path); a name that isn't a plan digest stays.
-// Round 13, row 2: a staging folder whose owner.json names another uid, or another per-user folder, is that run's: it stays,
-// and so do its temp files (the gate names its way out); only one this run began (or one with no owner.json, from before
-// round 13 or a begin stopped before writing it) goes.
+// Round 14, row 4: what a run says besides its result, each once: a staging folder no record of this user's claims. The
+// sink is the run's own (applyPlan's and rollbackPending's `note`), carried through its calls.
+const notes = new AsyncLocalStorage<{ seen: Set<string>; note: ((s: string) => void) | undefined }>();
+function noteOnce(s: string): void {
+  const sink = notes.getStore();
+  if (sink === undefined || sink.seen.has(s)) return;
+  sink.seen.add(s);
+  sink.note?.(s);
+}
+const unclaimed = (id: string) =>
+  `${stagingDir(id)} isn't from a transaction this user's izzy-ds records; delete it once no izzy-ds run (here, in a container or on another machine) has one pending`;
+
+// `.izzy-ds`'s own debris (round 2, M-1). Round 14, rows 4 and 5: a run removes only what its own records claim, whatever an
+// owner.json says:
+// - each staging folder in `ids`, the digests of this run's own transactions (its per-user record's), except `keep`'s and
+//   one marked kept (a rollback after a stop kept paths, rounds 8 and 10), each through removeStagingDir (no symlink on its
+//   path), then `.izzy-ds/staging` once it is empty;
+// - the temp files of the journal, the manifest, plan.json and plan.diff, by the exact names tempNameFor derives (round 8,
+//   row 6: no pattern, so a team's `.izzy-tmp-*` entry stays), for those digests and the plans this user made here
+//   (plansMadeHere, its plan record: a planning run records its digest before writePlan, round 8b), but never for a digest
+//   whose staging folder another run's owner.json names.
+// Any other staging folder is left in place. One that no owner.json of another run claims (lost with the journal, or from
+// before round 13) is named once, never blocking: it may hold the only copies of a transaction whose record is elsewhere.
 async function sweepState(root: string, keep: string | null, ids: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
   const realRoot = await resolveInside(root, '.');
   if (!(await realFolder(realRoot, '.izzy-ds'))) return;
@@ -1201,38 +1359,40 @@ async function sweepState(root: string, keep: string | null, ids: readonly strin
       if ((await lstat(path.join(realRoot, ...temp.split('/'))).catch(() => null))?.isFile()) await removeFileSafe(root, temp);
     }
   };
+  const own = new Set(ids);
   const me = await whoAmI(env);
   const staged = (await realFolder(realRoot, STAGING_ROOT)) ? await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[]) : null;
   const gone: string[] = [];
   const others = new Set<string>();
-  for (const name of staged ?? []) {
+  for (const name of [...(staged ?? [])].sort()) {
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || id === keep) continue;
     if (await isKept(root, id)) continue;
-    const owner = me === null ? null : await readOwner(root, id);
-    if (owner !== null && me !== null && !isMe(owner, me)) others.add(id);
-    else gone.push(id);
+    if (own.has(id)) {
+      gone.push(id);
+      continue;
+    }
+    const owner = await readOwner(root, id);
+    if (owner !== null && ('unreadable' in owner || me === null || !isMe(owner, me))) others.add(id);
+    else noteOnce(unclaimed(id));
   }
   const swept = new Set([...ids, ...(await plansMadeHere(root, env))].filter((id) => !others.has(id)));
   for (const id of swept) await sweepTemps(id);
   if (staged === null) return;
-  for (const id of gone) {
-    // a transaction whose copies go is over: its temp files are debris too
-    if (!swept.has(id)) await sweepTemps(id);
-    await removeStagingDir(root, id);
-  }
+  for (const id of gone) await removeStagingDir(root, id);
   // rmdir removes only an empty folder (the WRITE_ALLOWLIST waiver)
   await rmdir(path.join(realRoot, STAGING_ROOT)).catch(() => undefined);
 }
 
 // The success clean-up, also run for a plan the journal already lists (a run killed before it finished, round 2, M-1):
-// the per-user record, the staging copies, then plan.diff and plan.json last, so a kill before the end leaves the plan
-// for the next run to finish the clean-up with.
-async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv): Promise<void> {
+// the staging copies while the per-user record still claims them (round 14, row 4), then the record, then plan.diff and
+// plan.json last, so a kill before the end leaves the plan for the next run to finish the clean-up with.
+// `claimed`: this run's per-user record holds `digest` (an apply that has just finished, or one whose record is still here).
+async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessEnv, claimed: boolean): Promise<void> {
+  await sweepState(root, null, claimed ? [digest] : [], env);
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === digest) all.delete(realRoot);
   });
-  await sweepState(root, null, [digest], env);
   await removeFileSafe(root, PLAN_DIFF_PATH);
   await removeFileSafe(root, PLAN_PATH);
 }
@@ -1437,12 +1597,8 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   if (await isKept(root, plan.digest)) {
     throw new PlanError('invalid', `${stagingDir(plan.digest)} holds the versions from before an earlier apply of this plan, which a rollback kept; delete it once you no longer need them, then apply again`);
   }
-  await sweepState(root, null, [plan.digest], env); // copies and temp files an earlier run left, this plan's included (round 2, M-1)
-  // round 13, row 1(a): who begins it, in the staging folder first (before any copy, so every staging folder holding a copy
-  // names its owner), then in the journal's `pending`. The per-user folder is there: the apply lock is in it
-  const me = await whoAmI(env);
-  const owner = me === null || me.stateDir === null ? null : { uid: me.uid, stateDir: me.stateDir };
-  if (owner !== null) await writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)));
+  // temp files an earlier run left (round 2, M-1); no staging folder: none is this run's yet (round 14, row 4)
+  await sweepState(root, null, [], env);
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
@@ -1451,16 +1607,18 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     real.push([p, place]);
     if (place.dev === null) for (const [rel, id] of await segmentIds(root, p)) segments.set(rel, id);
   }
-  const backups: [string, string | null][] = [];
+  // every file as the plan saw it, read before anything is written (a stale plan writes nothing), with its mode for its copy
   const base: [string, string | null][] = [];
   const initial = new Map<string, Bytes | null>();
+  const modes = new Map<string, number>();
   for (const [p, want] of Object.entries(plan.base)) {
     const data = await readOrNull(root, p);
     if (digestOf(data) !== want) throw stale(p, 'changed after the plan was made');
-    backups.push([p, data === null ? null : await writeCopy(root, plan.digest, p, data)]);
     base.push([p, want]);
     initial.set(p, data);
+    if (data !== null) modes.set(p, ((await lstat(path.join(await resolveInside(root, '.'), ...p.split('/'))).catch(() => null))?.mode ?? 0o644) & 0o777);
   }
+  const backups: [string, string | null][] = Object.entries(plan.base).map(([p]) => [p, initial.get(p) === null ? null : backupPath(plan.digest, p)]);
   // rounds 7 and 8: every state the apply itself leaves each path in: as it is now, then after each step (the content
   // guard, and a rollback after a stop telling the team's edits apart), and the manifest before and after the apply
   const results = new Map<string, Set<string | null>>();
@@ -1473,7 +1631,6 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     final.set(e.path, e.after);
   }
   const manifest = await readOrNull(root, MANIFEST_PATH);
-  if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest);
   add(MANIFEST_PATH, digestOf(manifest));
   add(MANIFEST_PATH, sha256(manifestText(manifestAfter(parseManifest(manifest === null ? null : text(manifest)), plan, final, plan.kitVersion))));
   const startedAt = new Date().toISOString();
@@ -1490,10 +1647,21 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     journal: journalBefore,
     results: Object.fromEntries([...results].map(([p, ds]) => [p, [...ds]])),
   };
-  // the per-user record first: a journal `pending` without one could never be finished or rolled back
+  // Round 14, row 4: the per-user record first, before any staging folder exists, so every one this run makes is claimed
+  // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
+  // plan saw them: --rollback restores nothing and finishes). Then who begins it (round 13, row 1(a); round 14, row 3: with
+  // its name and gid) in owner.json, before any copy, then the copies, then the journal's `pending`, the same owner in it.
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
-  await saveJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, tempNameFor(plan.digest, 'file', JOURNAL_PATH));
-  await ownLikeFolder(root, JOURNAL_PATH);
+  const me = await whoAmI(env);
+  const name = me === null ? undefined : myName();
+  const owner =
+    me === null || me.stateDir === null ? null : { uid: me.uid, stateDir: me.stateDir, ...(name === undefined ? {} : { user: name }), ...(process.getgid ? { gid: process.getgid() } : {}) };
+  if (owner !== null) {
+    await writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state');
+  }
+  for (const [p, copy] of backups) if (copy !== null) await writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p));
+  if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest);
+  await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
 }
 
 /**
@@ -1521,9 +1689,11 @@ export async function applyStepAt(root: string, plan: Plan, index: number, opts?
  * Rolls back the journal's pending transaction from its staged copies, when this machine started it (otherwise
  * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
  */
-export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
-  await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
-  return withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void } = {}): Promise<string[]> {
+  return notes.run({ seen: new Set(), note: opts.note }, async () => {
+    await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
+    return withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+  });
 }
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
@@ -1619,9 +1789,11 @@ async function journalEntry(root: string, plan: Plan, expected: readonly (Expect
  */
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
   const env = opts.env ?? process.env;
-  await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
-  // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
-  return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env));
+  return notes.run({ seen: new Set(), note: opts.note }, async () => {
+    await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
+    // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
+    return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env));
+  });
 }
 
 async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.ProcessEnv): Promise<ApplyResult> {
@@ -1658,7 +1830,8 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
   let journal = await loadJournal(root);
   if (journal.entries.some((e) => e.id === plan.digest)) {
-    if (journal.pending === null) await cleanUpApplied(root, plan.digest, env); // a run killed in its clean-up (round 2, M-1)
+    // a run killed in its clean-up (round 2, M-1); its copies only when this user's record still claims them (round 14, row 4)
+    if (journal.pending === null) await cleanUpApplied(root, plan.digest, env, (await recordNow(root, env))?.id === plan.digest);
     return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
   }
   let record: PendingRecord | null = null;
@@ -1748,8 +1921,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       }
       done.add(i);
       journal = { ...journal, pending: { ...journal.pending!, done: [...done].sort((a, b) => a - b) } };
-      await saveJournal(root, journal, tempNameFor(record.id, 'file', JOURNAL_PATH));
-      await ownLikeFolder(root, JOURNAL_PATH);
+      await writeJournal(root, journal, record.id);
     }
     // 7. the manifest, then the journal entry with pending cleared
     index = null;
@@ -1762,8 +1934,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const entry = await journalEntry(root, plan, expected, (opts.today ?? todayUTC)());
     // saved first, assigned after (round 4, row 5): if the save fails, the rollback works on the journal as it is on disk
     const next: Journal = { ...journal, entries: [...journal.entries, entry], pending: null };
-    await saveJournal(root, next, tempNameFor(record.id, 'file', JOURNAL_PATH));
-    await ownLikeFolder(root, JOURNAL_PATH);
+    await writeJournal(root, next, record.id);
     journal = next;
   } catch (err) {
     const failed = index === null ? 'recording the applied plan' : `step ${index + 1}`;
@@ -1786,6 +1957,6 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     throw new ApplyError(`${failed} failed: ${messageOf(err)}; the plan was rolled back (${what})`, { stepIndex: index, restored: outcome.restored, ran });
   }
 
-  await cleanUpApplied(root, plan.digest, env);
+  await cleanUpApplied(root, plan.digest, env, true);
   return { status: 'applied', applied: plan.steps.length - previouslyDone, conflicts: plan.conflicts, ran, next: plan.next };
 }

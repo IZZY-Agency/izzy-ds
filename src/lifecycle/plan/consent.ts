@@ -7,7 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { checkUserStateFile, ensureUserStateDir, planRecordPath, userStateDir, withUserStateLock, writeUserStateFile } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -91,9 +91,11 @@ export async function plansMadeHere(root: string, env: NodeJS.ProcessEnv = proce
  * applyPlan (Task 3) and applyConfirmation call it first.
  */
 export async function assertPlanMadeHere(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const dir = await ensureUserStateDir(env); // a record in a folder another user owns vouches for nothing
+  // a record in a folder another user owns, or can swap, vouches for nothing; read only (Task 3, round 14, row 2): no
+  // folder is made, and a missing one holds no record
+  const dir = await userStateDirIfAny(env);
   const realRoot = await realpath(root);
-  if (!(await recordedDigests(dir, realRoot, env)).includes(plan.digest)) {
+  if (dir === null || !(await recordedDigests(dir, realRoot, env)).includes(plan.digest)) {
     throw new PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command');
   }
 }
