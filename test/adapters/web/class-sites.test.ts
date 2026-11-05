@@ -241,6 +241,12 @@ describe('class sites, round 10', () => {
     expect(await lists('src/A.tsx', 'export const A = () => <p className={"a" + " b".concat(" c").concat("d") + " e"} />;\n')).toEqual([['a', true], ['b', true], ['e', true]]);
   });
 
+  // the confirm review's X14: only a string's concat is a join; another value's may be an array's, read nowhere
+  it("a concat on a value the scan can't read is no join: it gives no site", async () => {
+    expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={x.concat(" p-[13px]")} />;\n')).toEqual([]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={["a"].concat(" p-[13px]")} />;\n')).toEqual([]);
+  });
+
   it("a class helper's argument is a class expression: its concat is a join there", async () => {
     expect(await lists('src/A.tsx', 'import { cn } from "./cn";\nexport const A = () => <p className={cn("a ".concat("b"))} />;\n')).toEqual([['a', true], ['b', true]]);
   });

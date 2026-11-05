@@ -423,7 +423,6 @@ interface Split {
   byClass: Map<string, CompiledDecl[]>;
   orphans: string[];
   theme: Map<string, string>;
-  properties: Map<string, RegisteredProperty>; // its top-level @property rules (registeredProperties)
   nodes: Map<CompiledDecl, Declaration>;
   unscanned: UnscannedDecl[]; // round 4 row 3: a repo file's theme, base, keyframes or @property rule a class wrote
 }
@@ -555,8 +554,8 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
 
 /**
  * The custom properties an output registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5). A rule CSS
- * ignores is ignored (CSS Properties and Values API 1: no `syntax`, or `inherits` other than true or false), and so is
- * one inside a style rule, which a browser drops (Chromium 143, probed). Of the rest:
+ * ignores is ignored (CSS Properties and Values API 1: no `syntax`, `inherits` other than true or false, or a typed syntax
+ * with no `initial-value`), and so is one inside a style rule, which a browser drops (Chromium 143, probed). Of the rest:
  * - a top-level universal-syntax (`"*"`) rule is honoured, the last one of a name winning, its `initial-value` read as
  *   written (one holding a `var()` is undecided: an initial value is never substituted);
  * - a rule with a typed syntax makes its name undecided, whatever else registers it: the reader doesn't parse the
@@ -566,6 +565,10 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
  *   unregistered.
  * Read iteratively (postcss's walk), linear in the output.
  */
+// One class for each slot family the motion rules read (round 10, row 13), each built under any theme: duration, ease,
+// scale, rotate, translate, skew and transform.
+const SLOT_PROBES = ['duration-0', 'ease-linear', 'scale-100', 'rotate-x-0', 'translate-x-px', 'skew-x-0', 'transform'];
+
 export function registeredProperties(root: Root): Map<string, RegisteredProperty> {
   const honoured = new Map<string, { inherits: boolean; initial: string | null }>();
   const undecided = new Set<string>();
@@ -586,6 +589,7 @@ export function registeredProperties(root: Root): Map<string, RegisteredProperty
     const initial = descriptors.get('initial-value') ?? null;
     if (syntax === undefined || (inherits !== 'true' && inherits !== 'false')) return; // invalid: ignored
     const universal = /^(["'])\s*\*\s*\1$/.test(syntax);
+    if (!universal && initial === null) return; // a typed syntax needs an initial-value: invalid, ignored
     if (!universal || nested || (initial !== null && /var\(/i.test(initial))) undecided.add(name);
     else honoured.set(name, { inherits: inherits === 'true', initial });
   });
@@ -600,7 +604,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
   for (const [k, n] of baseline.unscanned) seen.set(k, (seen.get(k) ?? 0) + n);
   const other = new Map(baseline.other);
   const root = postcss.parse(css, { map: false });
-  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), properties: registeredProperties(root), nodes: new Map(), unscanned: [] };
+  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
   root.walkDecls((d) => {
     const { context, chain, skipped, theme } = contextOf(d);
     if (theme) {
@@ -959,7 +963,6 @@ export async function buildTailwind(
   // default scale checked, the classes it adds under Tailwind's default theme that it emits nothing for under the
   // project's (PR #15 Codex review: a safelisted `p-4`), reported on the at-rule as off-scale
   const inline: { site: ClassSite; decls: CompiledDecl[] }[] = [];
-  const properties = new Map(parts.properties);
   const inlineDefaults = { byClass: new Map<string, readonly CompiledDecl[]>(), theme: new Map<string, string>() };
   const unique = [...new Map(inlineSources.map((s) => [s.key, s])).values()];
   for (const source of unique) {
@@ -969,7 +972,6 @@ export async function buildTailwind(
     addStyleFacts(postcss.parse(generated, { map: false }), facts);
     const own = split(generated, baseline, selectorClasses(generated), placer(apiCall(entry, version, () => alone.buildSourceMap())));
     unscanned.push(...own.unscanned);
-    for (const [name, registered] of own.properties) if (!properties.has(name)) properties.set(name, registered);
     for (const [token, decls] of own.byClass) inline.push({ site: at(token), decls });
     if (defaults === null) continue;
     const aloneDefault = await compileDefault(source.key);
@@ -999,6 +1001,13 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
+  // The custom properties the build registers, Tailwind's own slots among them whatever classes the build holds (PR #16
+  // round 10, row 13: Tailwind writes `@property --tw-duration` only once a `duration-*` class is built, so a bare
+  // `transition-all`'s reading would depend on other files). The probe classes are built on this compiler, last, since
+  // its builds accumulate their candidates: the output is the batch's with them, its `@property` rules in Tailwind's order
+  // after the build's own. Only its registrations are read.
+  const probed = apiCall(entry, version, () => compiler.build(SLOT_PROBES));
+  const properties = registeredProperties(postcss.parse(probed, { map: false }));
   return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, properties };
 }
 

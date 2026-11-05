@@ -1,6 +1,7 @@
 // Every property, value and selector below is a test input written for these tests (unslop plan Task 3).
 import { describe, expect, it } from 'vitest';
 import postcss from 'postcss';
+import { createRequire } from 'node:module';
 import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, guardOfVariants, hoverContext, LAYOUT_PROPERTIES, OPEN_GUARD, preprocessorMixed, splitImportant, stylesheetMotion, validSelector, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
@@ -637,12 +638,18 @@ describe('round 8 follow-up: a selector that is not valid CSS is never judged', 
   it('validSelector reads attribute selectors, strings, comments, escapes, pseudo names and brackets', () => {
     // an unquoted attribute value must be an identifier
     for (const selector of ['&[data-x=a:after]', '&[data-x=1a]', '&[data-x=-1]', '&[data-x=]', '&[=a]', '&[data-x=a ix]', '&[data-x==a]']) expect(validSelector(selector), selector).toBe(false);
-    for (const selector of ["&[data-x='a:after']", '&[data-x=a]', '&[data-x]', '&[ data-x = a i ]', '&[data-x~=a]', '&[data-x|=a]', '&[*|x]', '&[|x]', '&[ns|x|=a]', '&[data-x="a]b"]', '&[data-x=--a]', '&[data-x=\\31 a]']) expect(validSelector(selector), selector).toBe(true);
+    for (const selector of ["&[data-x='a:after']", '&[data-x=a]', '&[data-x]', '&[ data-x = a i ]', '&[data-x~=a]', '&[data-x|=a]', '&[*|x]', '&[|x]', '&[data-x="a]b"]', '&[data-x=--a]', '&[data-x=\\31 a]']) expect(validSelector(selector), selector).toBe(true);
+    // PR #16 round 10, row 14 (it was valid): a named namespace prefix, which Chromium 143 drops undeclared
+    expect(validSelector('&[ns|x|=a]')).toBe(false);
     // unbalanced brackets and parentheses, unclosed strings and comments, an escape at the end
     for (const selector of ['&[data-x', '&:is(.a', '&:hover)', '&]', ".a[data-x='a]", '.a /* c', '.a\\', '.a { b', '.m(@a; @b)']) expect(validSelector(selector), selector).toBe(false);
     // a pseudo-class or pseudo-element needs a name; a string only inside parentheses
     for (const selector of ['&:', '&::', '&: hover', "&'a'"]) expect(validSelector(selector), selector).toBe(false);
-    for (const selector of ['&:nth-child(2n+1)', '.hover\\:scale-105:hover', '&-x:hover', '.a /* c */ .b']) expect(validSelector(selector), selector).toBe(true);
+    for (const selector of ['&:nth-child(2n+1)', '.hover\\:scale-105:hover', '.a /* c */ .b']) expect(validSelector(selector), selector).toBe(true);
+    // PR #16 round 10, row 14 (it was valid in any stylesheet): a suffix after `&` is SCSS and Less concatenation; in plain
+    // CSS a name may not follow `&` (css-nesting-1), so the selector is dropped
+    expect(validSelector('&-x:hover', false, 'preprocessor')).toBe(true);
+    expect(validSelector('&-x:hover')).toBe(false);
     // PR #16 round 9, row 5 (both were valid): a string token in a selector, an unknown pseudo-element, and a combinator
     // after a pseudo-element are outside the strict subset
     for (const selector of ["&:is('a,b')", '::v-deep .a']) expect(validSelector(selector), selector).toBe(false);
@@ -701,11 +708,15 @@ describe('round 9: a selector is judged only when it parses under a strict Selec
 
   it('row 5: the subset: lists, compounds, the four combinators and pseudo names it knows', () => {
     const valid = [
-      '*', 'div', 'ns|div', '*|*', '|a', '*.a', '.a.b', '#id.a', 'a#b', '[x]', '.a, .b', '.a > .b', '.a + .b', '.a ~ .b', '.a .b',
+      '*', 'div', '*|*', '|a', '*.a', '.a.b', '#id.a', 'a#b', '[x]', '.a, .b', '.a > .b', '.a + .b', '.a ~ .b', '.a .b',
       '.a>.b', '.a\n.b', '.a,\n.b', ':root', ':HOVER', 'a:hover', '::before', '.a::after', '.a:before', '.a:hover::before', '&',
-      '&:hover', '& > .a', '.a &', '&.b', '&-x', '&__x--y', 'div&', '& &', ':focus-visible', ':placeholder-shown', ':popover-open',
+      '&:hover', '& > .a', '.a &', '&.b', 'div&', '& &', ':focus-visible', ':placeholder-shown', ':popover-open',
     ];
     for (const selector of valid) expect(validSelector(selector), JSON.stringify(selector)).toBe(true);
+    // PR #16 round 10, row 14 (each was valid): a named namespace prefix; a name after `&` in plain CSS, which SCSS and Less
+    // read as a suffix
+    for (const selector of ['ns|div', '&-x', '&__x--y']) expect(validSelector(selector), selector).toBe(false);
+    for (const selector of ['&-x', '&__x--y']) expect(validSelector(selector, false, 'preprocessor'), selector).toBe(true);
     const invalid = [
       '', ' ', '.a,', ', .a', '.a,,.b', '.a >', '.a > ', '.a >,.b', '> .a', '.a > ~ .b', '.a || .b', '.1a', '#1a', '.-1', '.', '#',
       'a|', 'div*', 'divspan*', '.a*', "'a'", '.a"b"', '.a:unknown', '.a::unknown', ':-webkit-autofill', '::-webkit-scrollbar',
@@ -720,10 +731,12 @@ describe('round 9: a selector is judged only when it parses under a strict Selec
       ':is(.a, .b)', ':is( .a )', ':where(:hover)', ':not(.a, .b > .c)', ':has(> img)', ':has(+ .a, ~ .b, .c)', ':has(.a .b)',
       ':nth-child(odd)', ':nth-child(EVEN)', ':nth-child(3)', ':nth-child(+3)', ':nth-child(-n + 3)', ':nth-child(n)',
       ':nth-child( 2n+1 )', ':nth-child(2n- 1)', ':nth-child(2n -1)', ':nth-last-of-type(2n)', ':nth-of-type(-2n+1)',
-      ':nth-child(2n+1 of .x, .y)', ':nth-last-child(odd of :hover)', ':dir(rtl)', ':lang(en)', ':lang(en, "de-*")', ':host',
+      ':nth-child(2n+1 of .x, .y)', ':nth-last-child(odd of :hover)', ':dir(rtl)', ':lang(en)', ':host',
       ':host(.a)', ':host(.a:hover)', ':is(:not(:is(.a)))', `${':is('.repeat(3000)}.a${')'.repeat(3000)}`,
     ];
     for (const selector of valid) expect(validSelector(selector), selector.slice(0, 60)).toBe(true);
+    // PR #16 round 10, row 14 (it was valid): `:lang()` takes one identifier; Chromium 143 drops a list or a string
+    expect(validSelector(':lang(en, "de-*")')).toBe(false);
     const invalid = [
       ':is()', ':is(.a,)', ':is(,.a)', ':is(> .a)', ':is(::before)', ':not(:before)', ':has()', ':has(:has(.a))', ':has(> )',
       ':nth-child(2 n)', ':nth-child(+ 2)', ':nth-child(2n+)', ':nth-child(n of)', ':nth-child(n of )', ':nth-child(2n+1of .x)',
@@ -755,5 +768,103 @@ describe('round 9: a selector is judged only when it parses under a strict Selec
     // keeps it apart from the next name
     for (const selector of ['.a\\./**/b', '.\\31 /**/a']) expect(validSelector(selector), selector).toBe(false);
     for (const selector of ['.a\\./**/.b', '.\\31 /**/.a', '.\\31  /**/a']) expect(validSelector(selector), selector).toBe(true);
+  });
+});
+
+// PR #16 round 10, rows 2, 9, 10 and 11 (Codex): selectors are read on CSS tokens (css-tokens.ts). Test inputs throughout.
+describe('round 10: selectors read on CSS tokens', () => {
+  const require = createRequire(import.meta.url);
+  const SYNTAXES = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof SYNTAXES, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (SYNTAXES[syntax].parse(css) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+
+  it('row 2: escapes before comments are read in one linear pass: 200 KB well under the row-0 bound', () => {
+    const times: number[] = [];
+    for (const n of [10_000, 20_000, 40_000]) {
+      const input = `.${'\\'.repeat(n)}${'/**/'.repeat(n)}:hover`;
+      const start = performance.now();
+      expect(validSelector(input), String(n)).toBe(true);
+      times.push(performance.now() - start);
+    }
+    expect(times[2]).toBeLessThan(500);
+  });
+
+  it('row 9: An+B is read on tokens, its identifiers decoded: `\\6e` is `n`', () => {
+    for (const syntax of ['css', 'scss', 'less'] as const) {
+      expect(rules(syntax, `li:nth-child(\\6e):hover ${BOTH}`), syntax).toEqual(both);
+      expect(rules(syntax, `li:nth-child(n):hover ${BOTH}`), syntax).toEqual(both);
+    }
+    for (const selector of ['li:nth-child(\\6e)', 'li:nth-child(-\\6e +3)', 'li:nth-child(2\\6e)', 'li:nth-child(\\6f dd)', 'li:nth-child(+\\6e-1)']) expect(validSelector(selector), selector).toBe(true);
+  });
+
+  it('row 10: a comment produces no token but keeps the tokens beside it apart', () => {
+    for (const syntax of ['css', 'scss', 'less'] as const) {
+      // `:is` then `(`: no functional pseudo-class (it gave both)
+      expect(rules(syntax, `:is/**/(.a):hover ${BOTH}`), syntax).toEqual([]);
+      // `n` then `-1`: valid An+B (it gave none)
+      expect(rules(syntax, `:nth-child(n/**/-1):hover ${BOTH}`), syntax).toEqual(both);
+    }
+    expect(validSelector(':is/**/(.a)')).toBe(false);
+    expect(validSelector(':nth-child(n/**/-1)')).toBe(true);
+    // round 9's comment inside an attribute selector still holds
+    expect(rules('css', `[data-x/**/="x"]:hover ${BOTH}`)).toEqual(both);
+  });
+
+  it("row 11: @scope's parentheses are matched on tokens, so a comment's `)` closes nothing", () => {
+    for (const syntax of ['css', 'scss', 'less'] as const) {
+      expect(rules(syntax, `@scope (.a/*)*/) { .b:hover ${BOTH} }`), syntax).toEqual(both);
+      expect(rules(syntax, `@scope (.a[data-x=")"]) { .b:hover ${BOTH} }`), syntax).toEqual(both);
+    }
+  });
+});
+
+// PR #16 round 10, rows 12, 14 and 17 (the confirm review of 89311a9). Test inputs throughout.
+describe('round 10: keyframe selectors, what every browser accepts, and @scope bodies', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+
+  it('row 12: a rule in @keyframes is read by the keyframe selector grammar', () => {
+    const layout = ['web/animated-layout-property'];
+    for (const syntax of ['css', 'scss', 'less'] as const) {
+      for (const selector of ['50%', '0%', '0%, 100%', '12.5%', 'entry 0%', 'from', 'to', 'from, 50%, to']) {
+        expect(rules(syntax, `@keyframes k { ${selector} { width: 10px } }`), `${syntax} ${selector}`).toEqual(layout);
+      }
+      expect(rules(syntax, '@-webkit-keyframes k { 50% { width: 10px } }'), syntax).toEqual(layout);
+      // a style selector, a percentage past 100%, a bare range name: none is a keyframe selector
+      for (const selector of ['.a', '150%', 'entry', '50']) expect(rules(syntax, `@keyframes k { ${selector} { width: 10px } }`), `${syntax} ${selector}`).toEqual([]);
+    }
+  });
+
+  it("row 14: selectors every current browser drops give none in plain CSS (Chromium 143, probed); SCSS keeps `&-x`", () => {
+    for (const selector of ['.a:not/**/(:hover)', '#/**/x:hover', '[a~/**/=b]:hover', '[a|/**/=b]:hover', ':nth-child/**/(2n):hover', 'svg|rect:hover', 'ns|*:hover', '[ns|a]:hover', ':lang("en"):hover', ':lang(en, fr):hover', '[a="b" s]:hover']) {
+      expect(rules('css', `${selector} ${BOTH}`), selector).toEqual([]);
+    }
+    for (const selector of ['&-x:hover', '&x:hover', '&_x:hover', '&*:hover', '&|a:hover']) expect(rules('css', `.p { ${selector} ${BOTH} }`), selector).toEqual([]);
+    expect(rules('scss', `.p { &-x:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('less', `.p { &-x:hover ${BOTH} }`)).toEqual(both);
+    for (const selector of [':lang(en):hover', '[a="b" i]:hover', '[a=b I]:hover', '*|*:hover', '|a:hover', '[*|a]:hover', 'a:/**/hover', './**/a:hover']) {
+      expect(rules('css', `${selector} ${BOTH}`), selector).toEqual(both);
+    }
+    // hoverIn reads the same tokens: `:not/**/(` is no :not( (and the selector is dropped)
+    expect(hoverContext([':not/**/(:hover)'])).toBe(false);
+    expect(hoverContext([':not(:hover)'])).toBe(false);
+    expect(hoverContext(['.x\\:hover'])).toBe(false);
+  });
+
+  it("row 17's X10: an @scope block's rules are relative selectors, so one may start with a combinator", () => {
+    expect(rules('css', `@scope (.card) { > .b:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('css', `@scope { > .b:hover ${BOTH} }`)).toEqual(both);
   });
 });

@@ -6,7 +6,8 @@
 // round 4): one CSS block, one element's static class list or one element's static inline style; anything that needs a
 // second place (another block, a utility or variant definition, a run-time condition) is the rendered stage's.
 import valueParser from 'postcss-value-parser';
-import { cssAtRule, cssIdentAt, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
+import { cssAtRule, cssIdentName, cssValueText } from './css-ident.js';
+import { cssTokens, HashType, isComment, isSpace as isSpaceToken, NumberType, opens, TokenType, valueOf, type CSSToken } from './css-tokens.js';
 
 export type MotionRule = 'web/transition-all' | 'web/animated-layout-property' | 'web/hover-scale';
 export interface MotionViolation {
@@ -555,94 +556,7 @@ export function checkMotion(property: string, value: string, context: MotionCont
   return checkMotionBlock([{ property, value, ...(hole === undefined ? {} : { hole }) }], context).map(({ rule, message }) => ({ rule, message }));
 }
 
-// The `:hover` pseudo-classes a selector holds: `plain`, one inside an even number of `:not(…)`s, none included
-// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. Escapes,
-// strings, attribute selectors and comments are skipped, so `.x\:hover` and `[data-x=":hover"]` hold none. One pass
-// (PR #16 round 7, row 15): the number of open `:not(`s is kept as the parentheses open and close.
-// Where a selector's string, comment or attribute selector that starts at `i` ends: the index of its last character (its
-// closing quote, the `/` of `*/`, its `]`), or the selector's last one when it isn't closed. Escapes and strings inside
-// an attribute selector are part of it (PR #16 round 8, row 7: a quoted `(` or `:before` is never syntax).
-function stringEnd(selector: string, i: number): number {
-  const quote = selector[i];
-  let at = i + 1;
-  for (; at < selector.length && selector[at] !== quote; at++) if (selector[at] === '\\') at++;
-  return Math.min(at, selector.length - 1);
-}
-function skippedEnd(selector: string, i: number): number {
-  const c = selector[i];
-  if (c === '"' || c === "'") return stringEnd(selector, i);
-  if (c === '/') {
-    const end = selector.indexOf('*/', i + 2);
-    return end === -1 ? selector.length - 1 : end + 1;
-  }
-  let at = i + 1; // an attribute selector
-  for (; at < selector.length && selector[at] !== ']'; at++) {
-    if (selector[at] === '\\') at++;
-    else if (selector[at] === '"' || selector[at] === "'") at = stringEnd(selector, at);
-  }
-  return Math.min(at, selector.length - 1);
-}
-// Whether a selector's character at `i` starts something no selector syntax is read in: a string, a comment, an
-// attribute selector.
-const skipsAt = (selector: string, i: number) => {
-  const c = selector[i];
-  return c === '"' || c === "'" || c === '[' || (c === '/' && selector[i + 1] === '*');
-};
-
-const SELECTOR_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
-const SELECTOR_NEWLINE = new Set(['\n', '\r', '\f']);
-// Where the string opening at `i` closes (its closing quote), or -1 when it doesn't: unclosed, or a bad string (an
-// unescaped newline).
-function closedStringEnd(selector: string, i: number): number {
-  const quote = selector[i];
-  for (let at = i + 1; at < selector.length; at++) {
-    const c = selector[at]!;
-    if (c === quote) return at;
-    if (SELECTOR_NEWLINE.has(c)) return -1;
-    if (c === '\\') at++;
-  }
-  return -1;
-}
-// Where the attribute selector opening at `i` closes (its `]`), or -1 when it isn't one (Selectors 4 §6.1): `[name]` or
-// `[name op value]`, an optional namespace (`ns|`, `*|`, `|`) before the name, `op` one of `= ~= |= ^= $= *=`, `value` an
-// identifier or a closed string, then an optional `i` or `s` flag; whitespace around each part.
-function attributeEnd(selector: string, i: number): number {
-  let at = i + 1;
-  const skip = () => {
-    while (at < selector.length && SELECTOR_WHITESPACE.has(selector[at]!)) at++;
-  };
-  skip();
-  if (selector[at] === '*' && selector[at + 1] === '|' && selector[at + 2] !== '=') at += 2;
-  else if (selector[at] === '|' && selector[at + 1] !== '=') at += 1;
-  else {
-    const prefix = cssIdentAt(selector, at);
-    if (prefix > at && selector[prefix] === '|' && selector[prefix + 1] !== '=') at = prefix + 1;
-  }
-  const name = cssIdentAt(selector, at);
-  if (name === at) return -1;
-  at = name;
-  skip();
-  if (selector[at] === ']') return at;
-  if (selector[at] === '=') at++;
-  else if ('~|^$*'.includes(selector[at] ?? '=') && selector[at + 1] === '=') at += 2;
-  else return -1;
-  skip();
-  if (selector[at] === '"' || selector[at] === "'") {
-    const end = closedStringEnd(selector, at);
-    if (end === -1) return -1;
-    at = end + 1;
-  } else {
-    const end = cssIdentAt(selector, at);
-    if (end === at) return -1;
-    at = end;
-  }
-  skip();
-  if (/^[iIsS]$/.test(selector[at] ?? '')) {
-    at++;
-    skip();
-  }
-  return selector[at] === ']' ? at : -1;
-}
+// ---- selector validity, on CSS tokens (PR #16 round 8 follow-up; round 9, rows 5 and 6; round 10, rows 2, 9 and 10) ----
 
 // The pseudo-classes the strict subset knows without an argument (PR #16 round 9, row 5): Selectors Level 4's and HTML's
 // that every current browser implements, and CSS Scoping's `:host`. Any other name (`:local-link`, a vendor's
@@ -658,67 +572,161 @@ const PSEUDO_CLASSES = new Set([
 // WebVTT's `::cue`), each written with `::` or, the four legacy ones (LEGACY_PSEUDO_ELEMENTS), with one colon.
 const PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter', 'marker', 'placeholder', 'selection', 'backdrop', 'file-selector-button', 'cue']);
 const NTH = new Set(['nth-child', 'nth-last-child', 'nth-of-type', 'nth-last-of-type']);
-// An+B (CSS Syntax 3 §6): `odd`, `even`, an integer, or `An` with an optional signed `B`, read from where it is.
-const AN_PLUS_B = /\s*(?:[+-]?\d*n(?:\s*[+-]\s*\d+)?|[+-]?\d+|odd|even)\s*/iy;
-const isNameCode = (c: string | undefined) => c !== undefined && (/[\w-]/.test(c) || c.charCodeAt(0) >= 0x80);
 
-// Whether the character at `k` ends a name: a name code point, an escaped character, or a hex escape's own whitespace.
-function endsName(text: string, k: number): boolean {
-  if (k < 0) return false;
-  let backslashes = 0;
-  for (let at = k - 1; at >= 0 && text[at] === '\\'; at--) backslashes++;
-  if (backslashes % 2 === 1) return true; // an escaped character
-  if (SELECTOR_WHITESPACE.has(text[k]!)) return /\\[0-9a-fA-F]{1,6}$/.test(text.slice(Math.max(0, k - 7), k));
-  return isNameCode(text[k]);
-}
 /**
- * A selector with its comments removed (PR #16 round 9, row 6): a comment may sit between any two tokens, so it goes,
- * strings and escapes kept as they are. A comment is no whitespace, so one that keeps two names apart (`div`, a comment,
- * `span`) leaves two tokens no removal may join: that selector is invalid. null too for an unclosed comment or string, and for
- * an escape at the end or of a newline. One pass.
+ * A selector's tokens (css-tokens.ts, PR #16 round 10, rows 2 and 10), comments taken out: a comment produces no token,
+ * though the tokenizer has already kept the tokens on either side of it apart, so `div/**\/span` is two names and
+ * `:is/**\/(` a name and a parenthesis, never `:is(`. null for a selector the tokenizer met a parse error in (an unclosed
+ * string or comment, an escape at the end): no grammar repairs it. One linear pass.
  */
-function withoutComments(selector: string): string | null {
-  const pieces: string[] = [];
-  let from = 0;
-  let before = -1; // the original index of the last character kept so far
-  for (let i = 0; i < selector.length; i++) {
-    const c = selector[i]!;
-    if (c === '\\') {
-      if (i + 1 >= selector.length || SELECTOR_NEWLINE.has(selector[i + 1]!)) return null;
-      i++; // the escaped character, never syntax
-    } else if (c === '"' || c === "'") {
-      const end = closedStringEnd(selector, i);
-      if (end === -1) return null;
-      i = end;
-    } else if (c === '/' && selector[i + 1] === '*') {
-      const end = selector.indexOf('*/', i + 2);
-      if (end === -1) return null;
-      if (i > from) before = i - 1;
-      pieces.push(selector.slice(from, i));
-      const next = selector[end + 2];
-      if (endsName(selector, before) && (isNameCode(next) || next === '\\')) return null;
-      from = end + 2;
-      i = end + 1;
+/** The syntax a selector is written in: plain CSS (`.css`, `<style>`, a Tailwind arbitrary variant) or a preprocessor's. */
+export type SelectorSyntax = 'css' | 'preprocessor';
+interface SelectorTokens {
+  ts: CSSToken[];
+  gap: boolean[]; // whether a comment came right before each token: tokens that must touch (`~=`, `*|`, `::`) can't
+}
+function selectorTokens(selector: string): SelectorTokens | null {
+  const { tokens, errors } = cssTokens(selector);
+  if (errors > 0) return null;
+  const ts: CSSToken[] = [];
+  const gap: boolean[] = [];
+  let comment = false;
+  for (const t of tokens) {
+    if (isComment(t)) {
+      comment = true;
+      continue;
     }
+    ts.push(t);
+    gap.push(comment);
+    comment = false;
   }
-  pieces.push(selector.slice(from));
-  return pieces.join('');
+  return { ts, gap };
+}
+const isDelim = (t: CSSToken | undefined, c: string) => t?.[0] === TokenType.Delim && valueOf(t) === c;
+const isIdent = (t: CSSToken | undefined): t is CSSToken => t?.[0] === TokenType.Ident;
+const nameOf = (t: CSSToken) => String(valueOf(t)).toLowerCase();
+const numberOf = (t: CSSToken | undefined) => (t?.[4] ?? {}) as { type?: string; signCharacter?: string; unit?: string };
+
+// Where a type or universal selector starting at token `i` ends (one past it), or -1 when none does: `div`, `*`, `*|*`,
+// `|div`. A named namespace prefix (`svg|rect`) is none (PR #16 round 10, row 14: Chromium 143 drops one no `@namespace`
+// declares, and the source doesn't read those, a ruled skip); the `|` and the name touch the prefix, with no comment.
+function typeEnd(ts: readonly CSSToken[], gap: readonly boolean[], i: number): number {
+  const named = (at: number) => (isDelim(ts[at], '*') || isIdent(ts[at])) && !gap[at];
+  if (isDelim(ts[i], '|')) return named(i + 1) ? i + 2 : -1;
+  if (isDelim(ts[i], '*')) {
+    if (!isDelim(ts[i + 1], '|') || gap[i + 1]) return i + 1;
+    return named(i + 2) ? i + 3 : -1;
+  }
+  if (!isIdent(ts[i])) return -1;
+  return isDelim(ts[i + 1], '|') && !gap[i + 1] ? -1 : i + 1;
 }
 
-// Where a type or universal selector starting at `i` ends (`div`, `*`, `ns|div`, `*|*`, `|div`), or -1 when none does.
-function typeEnd(text: string, i: number): number {
-  let name = -1;
-  if (text[i] === '*') name = i + 1;
-  else if (text[i] !== '|') {
-    const end = cssIdentAt(text, i);
-    if (end === i) return -1;
-    name = end;
+// Where the attribute selector opening at token `i` closes (its `]`), or -1 when it isn't one (Selectors 4 §6.1, as
+// every current browser takes it; PR #16 round 10, row 14): `[name]` or `[name op value]`, an optional `*|` or `|` before
+// the name (a named prefix is none, as in typeEnd), `op` one of `= ~= |= ^= $= *=` (its two characters touching, with no
+// comment), `value` an identifier or a string, then an optional `i` flag (Chromium 143 drops `s`); whitespace around
+// each part.
+function attributeEnd(ts: readonly CSSToken[], gap: readonly boolean[], i: number): number {
+  let at = i + 1;
+  const skip = () => {
+    while (isSpaceToken(ts[at])) at++;
+  };
+  skip();
+  if (isDelim(ts[at], '*') && isDelim(ts[at + 1], '|') && !gap[at + 1] && !isDelim(ts[at + 2], '=')) {
+    at += 2;
+    if (gap[at]) return -1;
+  } else if (isDelim(ts[at], '|') && !isDelim(ts[at + 1], '=')) {
+    at += 1;
+    if (gap[at]) return -1;
+  } else if (isIdent(ts[at]) && isDelim(ts[at + 1], '|') && !isDelim(ts[at + 2], '=')) return -1;
+  if (!isIdent(ts[at])) return -1;
+  at++;
+  skip();
+  if (ts[at]?.[0] === TokenType.CloseSquare) return at;
+  if (isDelim(ts[at], '=')) at++;
+  else if (['~', '|', '^', '$', '*'].some((c) => isDelim(ts[at], c)) && isDelim(ts[at + 1], '=') && !gap[at + 1]) at += 2;
+  else return -1;
+  skip();
+  if (!isIdent(ts[at]) && ts[at]?.[0] !== TokenType.String) return -1;
+  at++;
+  skip();
+  if (isIdent(ts[at]) && /^i$/i.test(String(valueOf(ts[at])))) {
+    at++;
+    skip();
   }
-  const bar = name === -1 ? i : name; // a namespace prefix ends at a `|`
-  if (text[bar] !== '|') return name;
-  if (text[bar + 1] === '*') return bar + 2;
-  const end = cssIdentAt(text, bar + 1);
-  return end === bar + 1 ? -1 : end;
+  return ts[at]?.[0] === TokenType.CloseSquare ? at : -1;
+}
+
+/**
+ * The An+B microsyntax (css-syntax-3 §6.2) from token `i`, on tokens, identifiers decoded (round 10, row 9: `\6e` is
+ * `n`): the index after it, or -1. `odd`, `even`, an integer, or `An` (an `n`-dimension, `n`, `-n`, `+n`) with an
+ * optional `B`: a signed integer, or `+`/`-` then a signless one, whitespace between them; `n-` forms take a signless
+ * integer, and `n-<digits>` forms carry `B` themselves. No whitespace between `+` and `n`.
+ */
+function anPlusBEnd(ts: readonly CSSToken[], gap: readonly boolean[], i: number): number {
+  const space = (from: number) => {
+    let k = from;
+    while (isSpaceToken(ts[k])) k++;
+    return k;
+  };
+  const integer = (t: CSSToken | undefined) => t?.[0] === TokenType.Number && numberOf(t).type === NumberType.Integer;
+  const signless = (t: CSSToken | undefined) => integer(t) && numberOf(t).signCharacter === undefined;
+  // after `An`: nothing, a signed integer, or `+` or `-` and a signless integer
+  const tail = (from: number) => {
+    const k = space(from);
+    if (integer(ts[k]) && numberOf(ts[k]).signCharacter !== undefined) return k + 1;
+    if (isDelim(ts[k], '+') || isDelim(ts[k], '-')) {
+      const m = space(k + 1);
+      return signless(ts[m]) ? m + 1 : -1;
+    }
+    return from;
+  };
+  // after `An-`: a signless integer
+  const dashTail = (from: number) => {
+    const k = space(from);
+    return signless(ts[k]) ? k + 1 : -1;
+  };
+  const named = (name: string, at: number, dashOk: boolean) => {
+    if (name === 'n' || (dashOk && name === '-n')) return tail(at);
+    if (name === 'n-' || (dashOk && name === '-n-')) return dashTail(at);
+    return /^n-\d+$/.test(name) || (dashOk && /^-n-\d+$/.test(name)) ? at : -1;
+  };
+  const at = space(i);
+  const t = ts[at];
+  if (t === undefined) return -1;
+  if (isIdent(t)) {
+    const name = nameOf(t);
+    return name === 'odd' || name === 'even' ? at + 1 : named(name, at + 1, true);
+  }
+  if (isDelim(t, '+')) return isIdent(ts[at + 1]) && !gap[at + 1] ? named(nameOf(ts[at + 1]!), at + 2, false) : -1;
+  if (integer(t)) return at + 1;
+  if (t[0] === TokenType.Dimension && numberOf(t).type === NumberType.Integer) return named(String(numberOf(t).unit).toLowerCase(), at + 1, false);
+  return -1;
+}
+
+// A functional pseudo-class's argument that isn't a selector list, from token `from`: the index after its `)`, or, for
+// `An+B of <list>`, where the list starts (`of`); null when it isn't one. `:dir(<ident>)` and `:lang(<ident>)` (one
+// identifier: Chromium 143 drops a string or a list, PR #16 round 10, row 14), and An+B for the nth ones.
+function argumentEnd(ts: readonly CSSToken[], gap: readonly boolean[], from: number, name: string): { end: number } | { of: number } | null {
+  let at = from;
+  const space = () => {
+    while (isSpaceToken(ts[at])) at++;
+  };
+  if (name === 'dir' || name === 'lang') {
+    space();
+    if (!isIdent(ts[at])) return null;
+    at++;
+    space();
+    return ts[at]?.[0] === TokenType.CloseParen ? { end: at + 1 } : null;
+  }
+  const after = anPlusBEnd(ts, gap, at);
+  if (after === -1) return null;
+  at = after;
+  space();
+  if (ts[at]?.[0] === TokenType.CloseParen) return { end: at + 1 };
+  // `of S`, for :nth-child() and :nth-last-child()
+  const of = (name === 'nth-child' || name === 'nth-last-child') && isIdent(ts[at]) && nameOf(ts[at]!) === 'of';
+  return of ? { of: at + 1 } : null;
 }
 
 /**
@@ -747,48 +755,12 @@ const inCompound = (list: SelectorList) => {
   list.typed = false;
 };
 
-// A functional pseudo-class's argument that isn't a selector list, read from `from`: where it ends, after its `)`, or,
-// for `An+B of <list>`, where the list starts (`of`); null when it isn't one. `:dir(<ident>)`, `:lang(<ident> |
-// <string>#)`, and An+B for the nth ones.
-function argumentEnd(text: string, from: number, name: string): { end: number } | { of: number } | null {
-  let at = from;
-  const space = () => {
-    while (at < text.length && SELECTOR_WHITESPACE.has(text[at]!)) at++;
-  };
-  if (name === 'dir') {
-    space();
-    const end = cssIdentAt(text, at);
-    if (end === at) return null;
-    at = end;
-    space();
-    return text[at] === ')' ? { end: at + 1 } : null;
-  }
-  if (name === 'lang') {
-    for (;;) {
-      space();
-      const end = text[at] === '"' || text[at] === "'" ? closedStringEnd(text, at) + 1 : cssIdentAt(text, at);
-      if (end <= at) return null;
-      at = end;
-      space();
-      if (text[at] === ')') return { end: at + 1 };
-      if (text[at] !== ',') return null;
-      at++;
-    }
-  }
-  AN_PLUS_B.lastIndex = at;
-  if (!AN_PLUS_B.test(text)) return null;
-  at = AN_PLUS_B.lastIndex;
-  if (text[at] === ')') return { end: at + 1 };
-  // `of S`, after whitespace, for :nth-child() and :nth-last-child()
-  const of = (name === 'nth-child' || name === 'nth-last-child') && SELECTOR_WHITESPACE.has(text[at - 1] ?? '') && /^of$/i.test(text.slice(at, at + 2)) && !isNameCode(text[at + 2]);
-  return of ? { of: at + 2 } : null;
-}
-
 /**
- * Whether a selector is valid CSS (PR #16 round 8 follow-up; round 9, rows 5 and 6). A browser drops a rule whose selector
- * isn't, so nothing in it applies, and no motion rule judges it: not an arbitrary variant's, nor a stylesheet block's
- * (with its nested blocks). Valid is a strict Selectors Level 4 subset, read in one pass with a stack of its own (no
- * recursion over its nesting), on the selector with its comments removed (withoutComments):
+ * Whether a selector is valid CSS (PR #16 round 8 follow-up; round 9, rows 5 and 6; round 10, rows 2, 9 and 10). A
+ * browser drops a rule whose selector isn't, so nothing in it applies, and no motion rule judges it: not an arbitrary
+ * variant's, nor a stylesheet block's (with its nested blocks). Valid is a strict Selectors Level 4 subset, read on CSS
+ * tokens (selectorTokens: comments produce none, escapes are decoded), in one pass with a stack of its own (no recursion
+ * over its nesting):
  * - a list of complex selectors, separated by commas;
  * - the combinators: descendant (whitespace), `>`, `+` and `~`, never two in a row, never trailing, and leading only in
  *   a relative selector (`relative`: a nested rule's; and `:has()`'s argument);
@@ -796,31 +768,32 @@ function argumentEnd(text: string, from: number, name: string): { end: number } 
  *   selector (attributeEnd), a pseudo-class it knows (PSEUDO_CLASSES) and, last, a pseudo-element it knows
  *   (PSEUDO_ELEMENTS), which nothing may follow;
  * - functional pseudo-classes: `:is()`, `:where()`, `:not()` and `:has()` take selector lists, with no pseudo-element
- *   and no `:has()` under `:has()`; the `:nth-*` ones An+B, and `:nth-child()` and `:nth-last-child()` `An+B of <list>`;
- *   `:dir()` an identifier, `:lang()` a list of identifiers and strings, `:host()` one compound.
+ *   and no `:has()` under `:has()`; the `:nth-*` ones An+B (anPlusBEnd), and `:nth-child()` and `:nth-last-child()`
+ *   `An+B of <list>`; `:dir()` an identifier, `:lang()` a list of identifiers and strings, `:host()` one compound.
  * Anything else is outside the subset, so invalid: a string outside an attribute selector or `:lang()`, an unknown
- * pseudo name, a repeated `.`, an empty argument, an unclosed string or comment, an escape at the end, and so on.
+ * pseudo name, a repeated `.`, an empty argument, a parse error, and so on.
  */
-export function validSelector(selector: string, relative = false): boolean {
-  const text = withoutComments(selector);
-  if (text === null) return false;
+export function validSelector(selector: string, relative = false, syntax: SelectorSyntax = 'css'): boolean {
+  const read = selectorTokens(selector);
+  if (read === null) return false;
+  const { ts, gap } = read;
   const lists: SelectorList[] = [listOf({ closes: false, relative, elements: true, inHas: false })];
   let i = 0;
-  while (i < text.length) {
+  while (i < ts.length) {
     const list = lists[lists.length - 1]!;
-    const c = text[i]!;
-    if (SELECTOR_WHITESPACE.has(c)) {
+    const t = ts[i]!;
+    if (isSpaceToken(t)) {
       if (list.at === 'compound') list.at = 'space';
       i++;
       continue;
     }
-    if (c === ',') {
+    if (t[0] === TokenType.Comma) {
       if (list.compound || !complete(list)) return false;
       list.at = 'start';
       i++;
       continue;
     }
-    if (c === ')') {
+    if (t[0] === TokenType.CloseParen) {
       if (!list.closes || !complete(list)) return false;
       lists.pop();
       const parent = lists[lists.length - 1]!;
@@ -829,7 +802,7 @@ export function validSelector(selector: string, relative = false): boolean {
       i++;
       continue;
     }
-    if (c === '>' || c === '+' || c === '~') {
+    if (isDelim(t, '>') || isDelim(t, '+') || isDelim(t, '~')) {
       if (list.compound) return false;
       if (list.at === 'compound' || list.at === 'space' || (list.at === 'start' && list.relative)) list.at = 'combinator';
       else return false;
@@ -843,36 +816,43 @@ export function validSelector(selector: string, relative = false): boolean {
       list.at = 'combinator'; // a descendant combinator
     }
     if (list.at !== 'compound') list.typed = true;
-    if (c === '&') {
-      list.at = 'compound'; // a type may still follow (`&div`, Sass's `&-x`)
+    if (isDelim(t, '&')) {
+      // a simple selector, which a type, `*` or `|` may not follow in plain CSS (css-nesting-1; round 10, row 14: `&-x`,
+      // `&x`, `&*`); in SCSS and Less a name after it is a suffix, the parent's selector concatenated (`&-x`)
+      if (syntax === 'css') inCompound(list);
+      else list.at = 'compound';
       i++;
-    } else if (c === '.' || c === '#') {
-      const end = cssIdentAt(text, i + 1);
-      if (end === i + 1) return false;
+    } else if (isDelim(t, '.')) {
+      if (!isIdent(ts[i + 1])) return false;
       inCompound(list);
-      i = end;
-    } else if (c === '[') {
-      const end = attributeEnd(text, i);
+      i += 2;
+    } else if (t[0] === TokenType.Hash) {
+      if ((t[4] as { type?: string }).type !== HashType.ID) return false; // `#1a` is no id
+      inCompound(list);
+      i++;
+    } else if (t[0] === TokenType.OpenSquare) {
+      const end = attributeEnd(ts, gap, i);
       if (end === -1) return false;
       inCompound(list);
       i = end + 1;
-    } else if (c === ':') {
-      const element = text[i + 1] === ':';
-      const from = element ? i + 2 : i + 1;
-      const end = cssIdentAt(text, from);
-      if (end === from) return false;
-      const name = cssIdentName(text.slice(from, end)).toLowerCase();
-      const functional = text[end] === '(';
+    } else if (t[0] === TokenType.Colon) {
+      if (ts[i + 1]?.[0] === TokenType.Colon && gap[i + 1]) return false; // `:` and `:` of a pseudo-element touch
+      const element: boolean = ts[i + 1]?.[0] === TokenType.Colon;
+      const at = element ? i + 2 : i + 1;
+      const n = ts[at];
+      if (n === undefined || (n[0] !== TokenType.Ident && n[0] !== TokenType.Function)) return false;
+      const name = nameOf(n);
+      const functional = n[0] === TokenType.Function;
       if (element || LEGACY_PSEUDO_ELEMENTS.has(name)) {
         if (functional || !list.elements || !PSEUDO_ELEMENTS.has(name)) return false;
         list.at = 'element';
-        i = end;
+        i = at + 1;
         continue;
       }
       if (!functional) {
         if (!PSEUDO_CLASSES.has(name)) return false;
         inCompound(list);
-        i = end;
+        i = at + 1;
         continue;
       }
       inCompound(list);
@@ -882,7 +862,7 @@ export function validSelector(selector: string, relative = false): boolean {
         lists.push(listOf({ relative: true, inHas: true }));
       } else if (name === 'host') lists.push(listOf({ compound: true, inHas: list.inHas }));
       else if (NTH.has(name) || name === 'dir' || name === 'lang') {
-        const argument = argumentEnd(text, end + 1, name);
+        const argument = argumentEnd(ts, gap, at + 1, name);
         if (argument === null) return false;
         if ('of' in argument) {
           lists.push(listOf({ inHas: list.inHas })); // its `)` closes the pseudo-class
@@ -890,9 +870,9 @@ export function validSelector(selector: string, relative = false): boolean {
         } else i = argument.end;
         continue;
       } else return false;
-      i = end + 1;
+      i = at + 1;
     } else {
-      const end = list.typed ? typeEnd(text, i) : -1;
+      const end = list.typed ? typeEnd(ts, gap, i) : -1;
       if (end === -1) return false; // a string, a number, a bracket, `%`, `@`, `{`, `;` …, or a type after another selector
       inCompound(list);
       i = end;
@@ -901,66 +881,98 @@ export function validSelector(selector: string, relative = false): boolean {
   return lists.length === 1 && complete(lists[0]!);
 }
 
+// The `:hover` pseudo-classes a selector holds: `plain`, one inside an even number of `:not(…)`s, none included
+// (`:not(:not(:hover))` is hover); `negated`, one inside an odd number, or the parent selector `&` there. One pass (PR #16
+// round 7, row 15): the number of open `:not(`s is kept as the parentheses open and close.
 function hoverIn(selector: string): { plain: boolean; negated: boolean } {
+  // read on the selector's tokens (PR #16 round 10, row 14), as validSelector reads them: escapes decoded, strings and
+  // comments never syntax, so `.x\:hover` and `[data-x=":hover"]` hold none, and `:not/**/(` is no `:not(`
+  const read = selectorTokens(selector);
+  if (read === null) return { plain: false, negated: true };
+  const { ts } = read;
   const found = { plain: false, negated: false };
   const parens: boolean[] = []; // for each open parenthesis, whether it opens a :not(
   let nots = 0; // how many of them do
-  const close = () => {
-    if (parens.pop() === true) nots--;
-  };
-  for (let i = 0; i < selector.length; i++) {
-    const c = selector[i]!;
-    if (c === '\\') {
-      i++; // the escaped character, or the first hex digit: never syntax
-    } else if (skipsAt(selector, i)) {
-      i = skippedEnd(selector, i);
-    } else if (c === '(') {
-      parens.push(false);
-    } else if (c === ')') {
-      close();
-    } else if (c === '&') {
-      // the parent selector inside :not() negates the parent's hover (PR #16 round 6, row 17)
-      if (nots % 2 === 1) found.negated = true;
-    } else if (c === ':') {
-      if (selector[i + 1] === ':') {
-        i++; // a pseudo-element
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i]!;
+    if (t[0] === TokenType.Colon) {
+      if (ts[i + 1]?.[0] === TokenType.Colon) {
+        i++; // a pseudo-element: its name is read next, as any other token
         continue;
       }
-      const end = cssIdentEnd(selector, i + 1);
-      const name = cssIdentName(selector.slice(i + 1, end)).toLowerCase();
-      if (selector[end] === '(') {
-        parens.push(name === 'not');
-        if (name === 'not') nots++;
-        i = end;
-      } else {
-        if (name === 'hover') {
+      const n = ts[i + 1];
+      if (n?.[0] === TokenType.Function) {
+        const not = nameOf(n) === 'not';
+        parens.push(not);
+        if (not) nots++;
+        i++;
+      } else if (isIdent(n)) {
+        if (nameOf(n) === 'hover') {
           if (nots % 2 === 0) found.plain = true;
           else found.negated = true;
         }
-        i = end - 1;
+        i++;
       }
+    } else if (t[0] === TokenType.Function || t[0] === TokenType.OpenParen) {
+      parens.push(false);
+    } else if (t[0] === TokenType.CloseParen) {
+      if (parens.pop() === true) nots--;
+    } else if (isDelim(t, '&') && nots % 2 === 1) {
+      // the parent selector inside :not() negates the parent's hover (PR #16 round 6, row 17)
+      found.negated = true;
     }
   }
   return found;
+}
+
+// A keyframe timeline range name (scroll-animations-1): one may precede a keyframe's percentage (`entry 0%`).
+const TIMELINE_RANGES = new Set(['cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing']);
+/**
+ * Whether a rule inside `@keyframes` (any vendor's) has a valid keyframe selector (PR #16 round 10, row 12): a comma list
+ * of `from`, `to`, a `<percentage>` from 0% to 100%, or a timeline range name and a percentage (`entry 0%`), read on CSS
+ * tokens. Anything else, a style selector among them, is invalid there.
+ */
+function validKeyframeSelector(selector: string): boolean {
+  const read = selectorTokens(selector);
+  if (read === null) return false;
+  const { ts } = read;
+  const percentage = (t: CSSToken | undefined) => t?.[0] === TokenType.Percentage && Number(valueOf(t)) >= 0 && Number(valueOf(t)) <= 100;
+  let at = 0;
+  const space = () => {
+    while (isSpaceToken(ts[at])) at++;
+  };
+  for (;;) {
+    space();
+    const t = ts[at];
+    if (percentage(t)) at++;
+    else if (isIdent(t) && (nameOf(t) === 'from' || nameOf(t) === 'to')) at++;
+    else if (isIdent(t) && TIMELINE_RANGES.has(nameOf(t))) {
+      at++;
+      if (!isSpaceToken(ts[at])) return false;
+      space();
+      if (!percentage(ts[at])) return false;
+      at++;
+    } else return false;
+    space();
+    if (at >= ts.length) return true;
+    if (ts[at]![0] !== TokenType.Comma) return false;
+    at++;
+  }
 }
 
 // The scoping root of an `@scope (<start>) [to (<limit>)]` prelude: the selector list in its first parentheses; null for
 // another at-rule, or an @scope with no prelude. Its limit excludes what it matches, as a :not() does: it is left out.
 function scopeStart(atRule: string): string | null {
   const head = /^@scope(?![\w-])\s*/i.exec(atRule);
-  if (head === null || atRule[head[0].length] !== '(') return null;
+  if (head === null) return null;
+  // the prelude's parentheses matched on tokens (PR #16 round 10, row 11): a comment's or a string's `)` closes nothing
+  const prelude = atRule.slice(head[0].length);
+  const { tokens, errors } = cssTokens(prelude);
+  if (errors > 0 || tokens[0]?.[0] !== TokenType.OpenParen) return null;
   let depth = 0;
-  for (let i = head[0].length; i < atRule.length; i++) {
-    const c = atRule[i]!;
-    if (c === '\\') {
-      i++;
-    } else if (c === '"' || c === "'") {
-      for (i++; i < atRule.length && atRule[i] !== c; i++) if (atRule[i] === '\\') i++;
-    } else if (c === '(') {
-      depth++;
-    } else if (c === ')' && --depth === 0) {
-      return atRule.slice(head[0].length + 1, i);
-    }
+  for (const t of tokens) {
+    if (opens(t)) depth++;
+    else if (t[0] === TokenType.CloseParen && --depth === 0) return prelude.slice(tokens[0]![3] + 1, t[2]);
   }
   return null;
 }
@@ -973,6 +985,15 @@ export interface EnclosingNode {
   name?: string;
   params?: string;
   raws?: { afterName?: string };
+  source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its syntax (syntaxOf)
+}
+// A stylesheet root's syntax (PR #16 round 10, row 14): a preprocessor's when postcss-html marks the block's `lang` as
+// one, or the file is one (`.scss`, `.sass`, `.less`); plain CSS otherwise.
+const PREPROCESSOR_LANG = /^(?:scss|sass|less)$/i;
+function syntaxOf(root: EnclosingNode): SelectorSyntax {
+  const lang = root.source?.lang;
+  if (lang !== undefined) return PREPROCESSOR_LANG.test(lang) ? 'preprocessor' : 'css';
+  return /\.(?:scss|sass|less)$/i.test(root.source?.input?.file ?? '') ? 'preprocessor' : 'css';
 }
 
 /**
@@ -999,15 +1020,16 @@ export const isHovered = (g: MotionGuard): boolean => g.judged && g.hovered;
 // The guard as it is read, the selector's own flags apart: `@at-root <selector>` replaces the enclosing selectors, keeping
 // the enclosing at-rules. A negation is folded into `judged` only at the end (guardOfState), since `@at-root` drops the
 // selectors' one. `nested`: inside a style rule or an `@scope` block, where a rule's selector is a relative one, which may
-// start with a combinator (PR #16 round 9, row 5).
+// start with a combinator (PR #16 round 9, row 5). `syntax`: the stylesheet's (round 10, row 14), from its root.
 export interface GuardState {
   judged: boolean;
   keyframes: boolean;
   nested: boolean;
+  syntax: SelectorSyntax;
   at: { hovered: boolean; negated: boolean };
   sel: { hovered: boolean; negated: boolean };
 }
-const OPEN_STATE: GuardState = { judged: true, keyframes: false, nested: false, at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
+const OPEN_STATE: GuardState = { judged: true, keyframes: false, nested: false, syntax: 'css', at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
 const guardOfState = (g: GuardState): MotionGuard => ({
   judged: g.judged && !g.at.negated && !g.sel.negated,
   keyframes: g.keyframes,
@@ -1016,17 +1038,19 @@ const guardOfState = (g: GuardState): MotionGuard => ({
 
 type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
 
-function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false): { hovered: boolean; negated: boolean } {
+function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false, syntax: SelectorSyntax = 'css', keyframes = false): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
+  // a keyframe's selector has its own grammar (round 10, row 12), and holds no hover
+  if (keyframes) return validKeyframeSelector(selector) ? flags : { hovered: flags.hovered, negated: true };
   // a selector a browser drops, with the block and its nested ones: no hover context, and no rule judges them (PR #16
   // round 8 follow-up)
-  if (!validSelector(selector, relative)) return { hovered: flags.hovered, negated: true };
+  if (!validSelector(selector, relative, syntax)) return { hovered: flags.hovered, negated: true };
   const found = hoverIn(selector);
   return { hovered: flags.hovered || found.plain, negated: flags.negated || found.negated };
 }
 
 function step(state: GuardState, entry: Entry): GuardState {
-  if (entry.kind === 'rule') return { ...state, nested: true, sel: withSelector(state.sel, entry.selector, state.nested) };
+  if (entry.kind === 'rule') return { ...state, nested: true, sel: withSelector(state.sel, entry.selector, state.nested, state.syntax, state.keyframes) };
   const name = entry.name.toLowerCase();
   const params = entry.params.trim();
   if (name === 'variant') {
@@ -1037,13 +1061,13 @@ function step(state: GuardState, entry: Entry): GuardState {
   if (name === 'scope') {
     const start = scopeStart(`@scope ${params}`);
     if (start === null) return { ...state, nested: true };
-    const found = withSelector({ hovered: false, negated: false }, start);
+    const found = withSelector({ hovered: false, negated: false }, start, false, state.syntax);
     return { ...state, nested: true, at: { hovered: state.at.hovered || found.hovered, negated: state.at.negated || found.negated } };
   }
   if (name === 'at-root') {
     if (params.startsWith('(')) return { ...state, judged: false }; // `(with: …)`, `(without: …)`: the at-rules it keeps decide
     const sel = { hovered: false, negated: false };
-    return { ...state, sel: params === '' ? sel : withSelector(sel, params) };
+    return { ...state, sel: params === '' ? sel : withSelector(sel, params, false, state.syntax) };
   }
   if (name === 'starting-style') return { ...state, judged: false }; // a transition's starting values, not a state
   if (name.endsWith('keyframes')) return { ...state, keyframes: true };
@@ -1072,7 +1096,8 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
     path.push(n);
   }
   for (const n of path.reverse()) {
-    if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
+    if (n.type === 'root') state = { ...state, syntax: syntaxOf(n) };
+    else if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
     else if (n.type === 'atrule') {
       const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
       state = step(state, { kind: 'atrule', name, params });
@@ -1126,23 +1151,23 @@ export const DEFAULT_BREAKPOINTS: ReadonlySet<string> = new Set(['sm', 'md', 'lg
 const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
 // Whether an arbitrary variant's selector is a compound on `&` itself (PR #16 rounds 6 to 8, rows 12, 11 and 7): it starts
 // with `&`, holds no pseudo-element (`::x`, or one of the legacy single-colon ones) and no combinator outside parentheses,
-// so it styles this element under a condition. Read as tokens: strings, escapes, comments and attribute selectors are
-// skipped whole, so their content is never syntax (`[data-x=':before']`, `[data-x='(']`).
+// so it styles this element under a condition. Read on CSS tokens (PR #16 round 10): strings, escapes, comments and
+// attribute selectors are never syntax (`[data-x=':before']`, `[data-x='(']`).
 function onSelf(selector: string): boolean {
-  if (!selector.startsWith('&')) return false;
+  const read = selectorTokens(selector);
+  if (read === null || !isDelim(read.ts[0], '&')) return false;
   let depth = 0;
-  for (let i = 0; i < selector.length; i++) {
-    const c = selector[i]!;
-    if (c === '\\') i++;
-    else if (skipsAt(selector, i)) i = skippedEnd(selector, i); // a string, comment or attribute selector holds no syntax
-    else if (c === '(') depth++;
-    else if (c === ')') depth = Math.max(0, depth - 1);
-    else if (c === ':') {
-      if (selector[i + 1] === ':') return false;
-      const end = cssIdentEnd(selector, i + 1);
-      if (LEGACY_PSEUDO_ELEMENTS.has(cssIdentName(selector.slice(i + 1, end)).toLowerCase())) return false;
-      i = Math.max(i, end - 1);
-    } else if (depth === 0 && (c === ' ' || c === '>' || c === '+' || c === '~' || c === ',')) return false;
+  for (let i = 0; i < read.ts.length; i++) {
+    const t = read.ts[i]!;
+    if (opens(t)) depth++;
+    else if (t[0] === TokenType.CloseParen) depth = Math.max(0, depth - 1);
+    else if (t[0] === TokenType.OpenSquare) {
+      for (i++; i < read.ts.length && read.ts[i]![0] !== TokenType.CloseSquare; i++); // its content is never syntax
+    } else if (t[0] === TokenType.Colon) {
+      const n = read.ts[i + 1];
+      if (n?.[0] === TokenType.Colon) return false;
+      if (n !== undefined && (isIdent(n) || n[0] === TokenType.Function) && LEGACY_PSEUDO_ELEMENTS.has(nameOf(n))) return false;
+    } else if (depth === 0 && (isSpaceToken(t) || isDelim(t, '>') || isDelim(t, '+') || isDelim(t, '~') || t[0] === TokenType.Comma)) return false;
   }
   return true;
 }

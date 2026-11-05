@@ -1563,11 +1563,93 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(read(`${star('--a', '200ms')}\n@property --a { syntax: "<time>"; inherits: false; initial-value: 0s; }`)).toEqual({ '--a': { undecided: true } });
       // an invalid rule is ignored, as CSS ignores it, typed or not
       expect(read('@property --a { syntax: "<time>"; initial-value: 0s; }\n@property --b { inherits: false; }')).toEqual({});
+      // a typed syntax needs an initial-value: without one the rule is invalid and ignored, so a universal one stands (the
+      // confirm review's X4)
+      expect(read(`@property --a { syntax: "<time>"; inherits: false; }\n${star('--a', '200ms')}`)).toEqual({ '--a': { inherits: false, initial: '200ms' } });
       expect(read(`@property --a { syntax: "<time>"; initial-value: 0s; }\n${star('--a', '0s')}`)).toEqual({ '--a': { inherits: false, initial: '0s' } });
       // nested in a conditional group or a layer: honoured as its condition and layer say; inside a style rule: dropped
       expect(read(`@supports (display: grid) { ${star('--a', '0s')} }\n@media all { ${star('--b', '0s')} }\n@layer l { ${star('--c', '0s')} }`)).toEqual({ '--a': { undecided: true }, '--b': { undecided: true }, '--c': { undecided: true } });
       expect(read(`.x { ${star('--a', '0s')} }`)).toEqual({});
     });
+  });
+
+  // PR #16 round 10, rows 6 and 7 (Codex): var() references and custom property names are read as CSS tokens, and
+  // substitution keeps each value's own tokens. Test inputs throughout.
+  describe('round 10: slots read as CSS tokens', () => {
+    const REGISTERED = [
+      '@property --é { syntax: "*"; inherits: false; initial-value: 0s; }',
+      '@property --dur { syntax: "*"; inherits: false; initial-value: 0s; }',
+      '@property --t-dur { syntax: "<time>"; inherits: false; initial-value: 0s; }',
+      '@property --n { syntax: "*"; inherits: false; initial-value: 1; }',
+      '@property --m { syntax: "*"; inherits: false; initial-value: 1s; }',
+    ];
+    const CLASSES = [
+      '[transition:all_var(--é)]',
+      '[transition:all_var(--d\\75r)]',
+      '[transition:all_var(--t-d\\75r)]',
+      '[transition:all_var(--dur)] [--d\\75r:1s]',
+      '[transition:all_var(--n)s]',
+      '[transition:all_var(--m)]',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 10)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        appendEntry(r, `/* test input */\n${REGISTERED.join('\n')}\n`);
+        write(r, 'src/components/Tokens10.tsx', LINES.join('\n'));
+      });
+      const units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('Tokens10')).map((f) => [f.line, f.rule]);
+    }, 120_000);
+    const tsx = (classes: string) => found.filter(([l]) => l === LINES.indexOf(`    <button className="${classes}" />`) + 1).map(([, rule]) => rule);
+
+    it("row 6: a slot's name is a CSS identifier, non-ASCII included and escapes decoded, matched to its registration", () => {
+      // both unset, registered with initial-value 0s: no transition (each gave one)
+      expect(tsx('[transition:all_var(--é)]')).toEqual([]);
+      expect(tsx('[transition:all_var(--d\\75r)]')).toEqual([]);
+      // a <time> registration decides nothing (row 4): skipped
+      expect(tsx('[transition:all_var(--t-d\\75r)]')).toEqual([]);
+      // two spellings of one name are one property: the class's 1s fills var(--dur)
+      expect(tsx('[transition:all_var(--dur)] [--d\\75r:1s]')).toEqual(['web/transition-all']);
+    });
+
+    it('row 7: substitution keeps token boundaries: `var(--n)s` with `--n: 1` is `1` then `s`, no time, so skipped', () => {
+      expect(tsx('[transition:all_var(--n)s]')).toEqual([]);
+      expect(tsx('[transition:all_var(--m)]')).toEqual(['web/transition-all']);
+    });
+  });
+
+  // PR #16 round 10, row 13 (the confirm review's 4): Tailwind's own slot registrations are read whatever classes the
+  // build holds. Test inputs throughout.
+  describe("round 10: Tailwind's own registrations, whatever the build holds", () => {
+    // the fixture's own motion classes taken out, so the build holds no duration-* class of its own
+    const bare = (r: string) => {
+      write(r, 'src/components/Card.tsx', '// test input\nexport const Card = () => <p className="p-px" />;\n');
+      write(r, 'src/components/Helpers.tsx', '// test input\nexport const Helpers = () => <p className="p-px" />;\n');
+      write(r, 'src/components/P.tsx', '// test input\nexport const P = () => <p className="transition-all" />;\n');
+    };
+    const motionOfP = async (edit: (r: string) => void) => {
+      const units = await runSource(await ctxOf(copyOf(edit)));
+      return units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && f.file === 'src/components/P.tsx').map((f) => f.rule);
+    };
+
+    it('row 13: a bare transition-all gives none, with or without a duration class elsewhere in the project', async () => {
+      // --tw-duration is registered with inherits: false, unset, so its fallback, 0s (it gave one: unregistered, unknown)
+      expect(await motionOfP(bare)).toEqual([]);
+      expect(await motionOfP((r) => {
+        bare(r);
+        write(r, 'src/components/D.tsx', '// test input\nexport const D = () => <p className="duration-300" />;\n');
+      })).toEqual([]);
+    }, 180_000);
+
+    it("row 13: a repo's own --tw-duration registration that inherits: Tailwind's, written after it, wins", async () => {
+      // the probe's output holds the repo's rule, then Tailwind's own for the slot (the last valid rule wins,
+      // css-properties-values-api-1), so the slot stays registered, inherits: false, and the bare transition-all gives none
+      expect(await motionOfP((r) => {
+        bare(r);
+        appendEntry(r, '@property --tw-duration { syntax: "*"; inherits: true; }\n');
+      })).toEqual([]);
+    }, 120_000);
   });
 });
 

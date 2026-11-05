@@ -8,6 +8,7 @@ import valueParser from 'postcss-value-parser';
 import type { Finding } from '../../../core/types.js';
 import { checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
 import type { CompiledDecl, RegisteredProperty } from './tailwind-compile.js';
+import { joinKeepsTokens, varNames, varReferences } from './css-tokens.js';
 import type { ClassSite } from './templates/index.js';
 
 /** The repository's own `@utility` names: each static one, and each functional one's stem (`tab-` of `tab-*`). */
@@ -95,29 +96,9 @@ const MAX_FILLED = 4096;
 // The variant sets one list's transition classes may use (`md:`, `hover:`, `md:hover:`, …): each is judged against the
 // whole list.
 const MAX_BUCKETS = 32;
-// The extent of each `var(` call at its place in a value, by bracket counting (no recursion): [start, end), its name, and
-// its fallback's text (after the first top-level comma), null when it has none.
-function varCalls(value: string): { start: number; end: number; name: string; fallback: string | null }[] {
-  const out: { start: number; end: number; name: string; fallback: string | null }[] = [];
-  const re = /var\(\s*(--[\w-]+)/gi;
-  for (let m = re.exec(value); m !== null; m = re.exec(value)) {
-    let depth = 0;
-    let end = -1;
-    let comma = -1;
-    for (let i = m.index + 3; i < value.length; i++) {
-      if (value[i] === '(') depth++;
-      else if (value[i] === ',' && depth === 1 && comma === -1) comma = i;
-      else if (value[i] === ')' && --depth === 0) {
-        end = i + 1;
-        break;
-      }
-    }
-    if (end === -1) break;
-    out.push({ start: m.index, end, name: m[1]!, fallback: comma === -1 ? null : value.slice(comma + 1, end - 1) });
-    re.lastIndex = end;
-  }
-  return out;
-}
+// Each `var()` reference of a value, outermost first, as CSS tokens read it (css-tokens.ts, PR #16 round 10, rows 6 and 7):
+// its name decoded (`--d\75r` is `--dur`, non-ASCII names included), its extent and its fallback's text.
+const varCalls = (value: string) => varReferences(value);
 /**
  * The slots a list's transition values read, after substitution (PR #16 round 9, row 3, as round 6's row 9 reads them):
  * each custom property a transition declaration's value names in a `var()` (`--tw-duration`, `--tw-ease`, a fallback's
@@ -137,10 +118,10 @@ function slotsRead(moving: readonly Read[], judged: readonly Read[]): Set<string
   const read = new Set<string>();
   const todo: string[] = [];
   const note = (value: string) => {
-    for (const m of value.matchAll(/var\(\s*(--[\w-]+)/gi)) {
-      if (read.has(m[1]!)) continue;
-      read.add(m[1]!);
-      todo.push(m[1]!);
+    for (const name of varNames(value)) {
+      if (read.has(name)) continue;
+      read.add(name);
+      todo.push(name);
     }
   };
   for (const r of moving) for (const d of r.decls) if (isTransition(d.property)) note(d.value);
@@ -163,8 +144,6 @@ export const NO_PROPERTIES: ReadonlyMap<string, RegisteredProperty> = new Map();
 type Honoured = { inherits: boolean; initial: string | null };
 const honoured = (p: RegisteredProperty | undefined): Honoured | undefined => (p === undefined || 'undecided' in p ? undefined : p);
 const undecided = (p: RegisteredProperty | undefined): boolean => p !== undefined && 'undecided' in p;
-// Every custom property a value names in a var(), fallbacks included, nested or not.
-const varNames = (value: string): string[] => [...value.matchAll(/var\(\s*(--[\w-]+)/gi)].map((m) => m[1]!);
 
 /**
  * The slots on a cycle (PR #16 round 10, row 8): a slot depends on every custom property its value names in a var(),
@@ -242,11 +221,13 @@ function withSlots(
   let hops = 0;
   const fills = (name: string) => slots.has(name) || undecided(registered.get(name)) || (honoured(registered.get(name))?.inherits === false && !unknown(name));
   for (;;) {
-    const calls = varCalls(out).filter((c) => fills(c.name));
+    const { references, errors } = varCalls(out);
+    const calls = references.filter((c): c is typeof c & { name: string } => c.name !== null && fills(c.name));
     if (calls.length === 0) return out;
+    if (errors > 0) return null; // a value the tokenizer can't read cleanly: no substitution is sure
     hops += calls.length;
     if (hops > MAX_HOPS) return null;
-    let next = '';
+    const pieces: string[] = [];
     let from = 0;
     for (const c of calls) {
       // a registration the reader can't validate decides nothing (round 10, rows 4 and 5), nor does a slot on a cycle
@@ -263,10 +244,14 @@ function withSlots(
         filled = keyword === 'initial' ? property?.initial ?? c.fallback : slot;
       }
       if (filled === null) return null;
-      next += out.slice(from, c.start) + filled;
+      pieces.push(out.slice(from, c.start), filled);
       from = c.end;
     }
-    out = next + out.slice(from);
+    pieces.push(out.slice(from));
+    // CSS substitutes token lists (round 10, row 7): a value whose tokens a substitution merges or splits (`var(--n)s`
+    // with `--n: 1` is `1` then `s`, never `1s`) is none the source can read, so the bucket is skipped
+    if (!joinKeepsTokens(pieces)) return null;
+    out = pieces.join('');
     if (out.length > MAX_FILLED) return null;
   }
 }

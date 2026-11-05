@@ -82,4 +82,12 @@ describe('astroNesting', () => {
     expect(astroNesting(`<script>${deep('i', 3000)}</script>`)).toBe(1);
     expect(astroNesting(`<style>${deep('i', 3000)}</style>`)).toBe(1);
   });
+
+  // PR #16 round 10, row 17 (the confirm review's X16): @astrojs/compiler-rs closes a lowercase <script> only at
+  // `</script>` in that case (probed: `<script>a</SCRIPT>` then 6,000 nested <i> parse as script text, with no crash), so
+  // reading the uppercase close counts the elements after it: more than the compiler nests, the ruled safe side
+  it('closes raw text at a close tag in any case, which over-counts what the compiler nests', () => {
+    expect(astroNesting(`<script>a</SCRIPT>${deep('i', 3000)}`)).toBe(3000);
+    expect(astroNesting(`<style>a</STYLE>${deep('i', 3000)}`)).toBe(3000);
+  });
 });
