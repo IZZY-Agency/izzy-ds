@@ -6,7 +6,7 @@
 // round 4): one CSS block, one element's static class list or one element's static inline style; anything that needs a
 // second place (another block, a utility or variant definition, a run-time condition) is the rendered stage's.
 import valueParser from 'postcss-value-parser';
-import { cssAtRule, cssIdentName, cssValueText } from './css-ident.js';
+import { cssAtRule, cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
 import { asciiLower, cssTokens, HashType, isComment, isSpace as isSpaceToken, NumberType, opens, TokenType, valueOf, varReferences, type CSSToken } from './css-tokens.js';
 
 export type MotionRule = 'web/transition-all' | 'web/animated-layout-property' | 'web/hover-scale';
@@ -520,7 +520,7 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
 
 /** A postcss container as mixedBlock reads it: its own children. */
 export interface BlockNode {
-  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; raws?: { afterName?: string }; selector?: string; variable?: boolean; isNested?: boolean }[];
+  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; raws?: { afterName?: string }; selector?: string; variable?: boolean; mixin?: boolean; nodes?: unknown; isNested?: boolean }[];
 }
 // An at-rule child's name as a browser reads it (PR #16 round 12, row 5): decoded from the whole raw at-rule, postcss's
 // `name` and the params it may have split an escape into (`@m\65 dia` is `m` and `\65 dia`), and folded.
@@ -561,6 +561,9 @@ export function preprocessorMixed(block: BlockNode | undefined): boolean {
     if (n.type === 'rule') return NESTED_PROPERTY.test(n.selector ?? '');
     if (n.type !== 'atrule') return true;
     if (n.variable === true) return false; // a Less variable or detached ruleset definition, never applied here
+    // a Less mixin call (`.media();`, which postcss-less gives the name `media`) or detached ruleset call (`@r();`) brings
+    // another place's declarations in, whatever its name says (PR #16 round 14, row 2): postcss-less's flag first
+    if (n.mixin === true || (n.nodes === undefined && n.raws?.afterName === '' && (n.params ?? '').startsWith('('))) return true;
     return !BLOCK_AT_RULES.has(atRuleName(n));
   });
 }
@@ -1042,6 +1045,8 @@ export interface EnclosingNode {
   params?: string;
   raws?: { afterName?: string };
   source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its dialect (dialectOf)
+  variable?: boolean; // postcss-less's: a Less variable or detached ruleset definition (`@media: { … }`)
+  mixin?: boolean; // postcss-less's: a Less mixin call
 }
 // A stylesheet's dialect (PR #16 round 10, row 14; round 12, row 3), from postcss-html's `lang` for a markup block or the file's extension: SCSS (`.scss`, `.sass`),
 // Less, or plain CSS. Its selector syntax is a preprocessor's for either preprocessor (`&-x` is a suffix in both).
@@ -1093,7 +1098,8 @@ const guardOfState = (g: GuardState): MotionGuard => ({
   hovered: g.at.hovered || g.sel.hovered,
 });
 
-type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
+// an at-rule's name decoded (`name`) and as written (`raw`), and postcss-less's flags on it (round 14, rows 2 and 3)
+type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string; raw?: string; variable?: boolean; mixin?: boolean };
 
 function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false, syntax: SelectorSyntax = 'css', keyframes = false): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
@@ -1113,8 +1119,14 @@ function step(state: GuardState, entry: Entry): GuardState {
   // `@INCLUDE`, `@UTILITY` and `@VARIANT` pass through as unknown at-rules, while Sass reads an escaped `@\61t-root`)
   const name = asciiLower(entry.name);
   const directive = entry.name;
+  const raw = entry.raw ?? entry.name;
   const params = entry.params.trim();
-  if (directive === 'variant') {
+  // postcss-less's own flags before any name (round 14, row 2): a detached ruleset (`@media: { … }`) is emitted where it
+  // is called, a mixin call brings another place in; and Less mangles an escaped at-keyword (`@m\65 dia` becomes
+  // `@m \65 dia`), so one is unknown there (row 3)
+  if (entry.variable === true || entry.mixin === true) return { ...state, judged: false };
+  if (state.dialect === 'less' && raw.includes('\\')) return { ...state, judged: false };
+  if (raw === 'variant') {
     const kind = variantKind(cssIdentName(params));
     if (kind === 'other') return { ...state, judged: false };
     return { ...state, at: { hovered: state.at.hovered || kind === 'hover', negated: state.at.negated || kind === 'negated' } };
@@ -1143,7 +1155,7 @@ function step(state: GuardState, entry: Entry): GuardState {
   // a Tailwind source's own at-rules, which Tailwind compiles (its `@utility` is a class, its `@theme` keyframes are
   // emitted), and a preprocessor's, which its compiler reads (a `@mixin` is judged; `@include`, mixin calls and control
   // flow are second places, which mixedBlock skips)
-  if (TAILWIND_AT_RULES.has(directive)) return state;
+  if (TAILWIND_AT_RULES.has(raw)) return state; // Tailwind matches the name as written: `@ut\69lity` is unknown (round 14, row 3)
   if (state.dialect === 'scss' && SCSS_AT_RULES.has(directive)) return state;
   if (state.dialect === 'less' && LESS_AT_RULES.has(directive)) return state;
   // any other at-rule (`@foo`, a vendor's, a forged `@\u212Aeyframes`, `@font-face`, `@page`, `@document`) a browser drops
@@ -1215,7 +1227,10 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
     else if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
     else if (n.type === 'atrule') {
       const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
-      state = step(state, { kind: 'atrule', name, params });
+      // the at-keyword as written: postcss stops a name at an escape, which cssAtRule rejoins from the params
+      const written = n.name ?? '';
+      const raw = n.raws?.afterName === '' && (n.params ?? '').startsWith('\\') ? written + (n.params ?? '').slice(0, cssIdentEnd(n.params ?? '', 0)) : written;
+      state = step(state, { kind: 'atrule', name, params, raw, variable: n.variable === true, mixin: n.mixin === true });
     }
     guards.set(n, state);
   }

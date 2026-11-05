@@ -360,3 +360,42 @@ describe('class sites, round 13', () => {
     expect((await read('"x" + cn(cn("p-[13px]"))')).sites).toEqual([]);
   });
 });
+
+// PR #16 round 14, row 1 (the confirm review of 2f8c163): burying a touching helper drops only the strings its result is
+// made of; what is its own place under it is still read. Test inputs throughout.
+describe('class sites, round 14', () => {
+  const sites = async (text: string) => (await sitesOf('src/A.tsx', text)).map((x) => x.token);
+
+  it("row 1: a JSX element under a touching helper keeps its own class list", async () => {
+    expect(await sites('const c = "x" + cn(items.map((i) => <b className="p-[13px]"/>));\n')).toEqual(['p-[13px]']); // it gave none
+    expect(await sites('export const A = () => <p className={"x" + cn(items.map((i) => <b className="p-[13px]"/>))} />;\n')).toEqual(['p-[13px]']);
+    // what the helper's own result is made of still gives none: its strings, its template literals, the helpers they hold
+    expect(await sites('const c = "x" + cn("p-[13px]");\n')).toEqual([]);
+    expect(await sites('const c = "x" + cn(`a ${cn("p-[13px]")}`, cn("m-[7px]"));\n')).toEqual([]);
+    // a helper that is a non-helper call's argument is its own place, as on origin/main
+    expect(await sites('const c = "x" + cn(fn(cn("p-[13px]")));\n')).toEqual(['p-[13px]']);
+  });
+
+  it("row 1: the confirm review's pruning repros give origin/main's sites (bar a ruled fragment touching a call)", async () => {
+    const cases: [string, string[]][] = [
+      ['export const A = () => <p className={cn(items.map((i) => cn("p-[13px]")))}/>', ['p-[13px]']],
+      ['export const A = () => <p className={cn(render(() => <b className="p-[13px]"/>))}/>', ['p-[13px]']],
+      ['export const A = () => <ul className={cn("a", list.map((i) => <li key={i} className="p-[13px]" style={{ width: "13px", transition: "all 1s" }}/>))}/>', ['a', 'p-[13px]']],
+      ['export const A = () => <p className={cn("a", fn(cn("p-[13px]")))}/>', ['a', 'p-[13px]']],
+      ['export const A = () => <p className={cn(cond ? x.join(" ") : cn("p-[13px]"))}/>', ['p-[13px]']],
+      ['const c = cn("a", other(() => cn("m-[7px]")));', ['a', 'm-[7px]']],
+      ['const c = cn({ [cn("m-[7px]")]: x });', ['m-[7px]']],
+      ['const b = cva("base", { variants: { size: { sm: fn(() => cn("p-[13px]")) } } });', ['base', 'p-[13px]']],
+      ['const c = cn(() => <div style={{ width: "13px" }}/>);', []],
+      ['const c = "x" + cn(items.map((i) => <b className="p-[13px]"/>));', ['p-[13px]']],
+      ['const c = tw`p-4 ${f(cn("p-[13px]"))}`;', ['p-4', 'p-[13px]']],
+      ['export const A = () => <p className={clsx(useMemo(() => cn("p-[13px]"), []))}/>', ['p-[13px]']],
+      ['export const A = () => <p className={cn("a", cond && <b className="p-[13px]"/>)}/>', ['a', 'p-[13px]']],
+      ['export const A = () => <p className={cn("a", `${g(<b className="p-[13px]"/>)}`)}/>', ['a', 'p-[13px]']],
+      // origin/main also gives `x`, which touches the call's result: a fragment (round 9, row 4)
+      ['export const A = () => <p className={"x" + f(cn("p-[13px]"))}/>', ['p-[13px]']],
+      ['const t = `a${f(cn("p-[13px]"))}`;', ['p-[13px]']],
+    ];
+    for (const [text, want] of cases) expect(await sites(text), text).toEqual(want);
+  });
+});

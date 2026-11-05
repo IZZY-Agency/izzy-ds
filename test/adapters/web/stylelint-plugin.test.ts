@@ -481,5 +481,12 @@ describe('the motion rules, round 12', () => {
     expect(await lint(`<p></p>\n<style lang="scss">${BLOCK}</style>\n`, 'A.svelte')).toEqual(both);
     expect(await lint(`<template><p /></template>\n<style>${BLOCK}</style>\n`, 'A.vue')).toEqual([]);
     expect(await lint(`<p></p>\n<style>${BLOCK}</style>\n`, 'A.svelte')).toEqual([]);
+    // the confirm review of 2f8c163's Z23: a `lang` in any case names its language
+    expect(await lint(`<template><p /></template>\n<style lang="SCSS">${BLOCK}</style>\n`, 'A.vue')).toEqual(both);
+  });
+
+  it('round 14, row 2: a Vue `<style lang="less">` block reads a Less mixin call by its flag, not its name', async () => {
+    expect(await lint('<template><p /></template>\n<style lang="less">.media() { transition-duration: 0s } .a { transition: all 1s; .media(); }</style>\n', 'A.vue')).toEqual([]);
+    expect(await lint('<template><p /></template>\n<style lang="less">.a { transition: all 1s; }</style>\n', 'A.vue')).toEqual(['izzy-ds/transition-all']);
   });
 });

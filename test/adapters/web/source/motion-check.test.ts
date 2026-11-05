@@ -972,7 +972,8 @@ describe('round 11 follow-up: rules are judged only where a browser applies them
 
   it('the grouping at-rules a browser keeps, named as it decodes and folds them, leave their rules judged', () => {
     for (const syntax of SYNTAXES) {
-      for (const at of ['@layer x', '@layer', '@layer a.b', '@container (min-width: 1px)', '@media all', '@MEDIA all', '@m\\65 dia all', '@supports (display: grid) { @media all', '@scope (.p)']) {
+      // an escaped `@m\\65 dia` only where the compiler keeps it: Less mangles it (round 14, row 3, which changes this line)
+      for (const at of ['@layer x', '@layer', '@layer a.b', '@container (min-width: 1px)', '@media all', '@MEDIA all', ...(syntax === 'less' ? [] : ['@m\\65 dia all']), '@supports (display: grid) { @media all', '@scope (.p)']) {
         const close = at.includes('{') ? ' }' : '';
         expect(rules(syntax, `${at} { .a:hover ${BOTH} }${close}`), `${syntax} ${at}`).toEqual(both);
       }
@@ -1147,5 +1148,44 @@ describe('round 13: directives by their exact name', () => {
     expect(rules('css', '.a { @VARIANT hover { scale: 1.05 } }')).toEqual([]);
     expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
     expect(rules('css', '.a { @variant hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+  });
+});
+
+// PR #16 round 14, rows 2 and 3 (the confirm review of 2f8c163, checked against lessc, sass and tailwindcss): a Less
+// node is read by postcss-less's own flags before any name, and each compiler's directive by its own matching. Test
+// inputs throughout.
+describe('round 14: Less nodes by their flags, escaped at-keywords by each compiler', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+
+  it('row 2a: a Less mixin call is a second place whatever it is named: lessc brings its declarations in', () => {
+    // `.media();` is an at-rule named `media` with postcss-less's `mixin: true`; lessc emits `transition-duration: 0s` into .a
+    for (const call of ['.media();', '.layer();', '.scope();', '.supports();', '.container();', '.variant();', '.extend();', '.debug;', '.media;', '.other();', '@media();']) {
+      const name = call.replace(/[.;@]|\(\)/g, '');
+      expect(rules('less', `.${name}() { transition-duration: 0s } .a { transition: all 1s; ${call} }`), call).toEqual([]);
+    }
+  });
+
+  it('row 2b: a Less detached ruleset is emitted where it is called, whatever it is named: never judged at its definition', () => {
+    for (const name of ['media', 'scope', 'import', 'supports']) expect(rules('less', `@${name}: { .a:hover ${BOTH} }`), name).toEqual([]);
+    expect(rules('less', '@keyframes: { from { width: 0 } }')).toEqual([]);
+    // a real one is still a condition
+    expect(rules('less', `@media (min-width: 1px) { .a:hover ${BOTH} }`)).toEqual(both);
+  });
+
+  it("row 3: an escaped at-keyword is read as each compiler reads it: unknown in Less, decoded in Sass and CSS, as written in Tailwind", () => {
+    expect(rules('less', `@m\\65 dia (min-width: 1px) { .a:hover ${BOTH} }`)).toEqual([]); // lessc emits `@m \65 dia`
+    expect(rules('less', '.a { transition: all 1s; @m\\65 dia (min-width: 1px) { .b { color: red } } }')).toEqual(['web/transition-all']);
+    expect(rules('css', `@m\\65 dia (min-width: 1px) { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('scss', `@\\61t-root { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('css', '@ut\\69lity grow { &:hover { scale: 1.05 } }')).toEqual([]); // Tailwind matches `@utility` as written
+    expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
   });
 });

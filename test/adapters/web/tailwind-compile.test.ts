@@ -1721,6 +1721,11 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: 1s; initial-value: 0s !important; }')).toEqual({ '--a': honoured('0s') });
       // a var() in an initial-value, its name escaped or folded: undecided
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: V\\61R(--b); }')).toEqual({ '--a': { undecided: true } });
+      // the confirm review of 2f8c163's Z14: one in an at-rule inside a style rule is dropped, as Chromium 143 drops it
+      // (probed by the review), so the name stays unregistered, never undecided
+      expect(read('.a { @media (min-width: 1px) { @property --x { syntax: "*"; inherits: false; initial-value: 0s; } } }')).toEqual({});
+      expect(read('.a { @supports (display: grid) { @media (min-width: 1px) { @property --x { syntax: "*"; inherits: false; initial-value: 0s; } } } }')).toEqual({});
+      expect(read('@media (min-width: 1px) { @property --x { syntax: "*"; inherits: false; initial-value: 0s; } }')).toEqual({ '--x': { undecided: true } });
       // the confirm review's Y7: a var() initial-value is undecided, the safe side (an initial value is never substituted)
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: var(--b); }')).toEqual({ '--a': { undecided: true } });
     });

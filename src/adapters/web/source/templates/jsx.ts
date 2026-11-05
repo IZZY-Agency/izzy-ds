@@ -49,9 +49,11 @@ export interface Scan {
   // expression has read, which the walker steps over while it still walks what lies under it, since the reader may have
   // left some of it unread (a template literal's holes: round 13, row 3)
   walkerSkips?: Set<unknown>;
-  // the helper calls whose result runs into a neighbour (round 11 follow-up): none of their sites count, nested ones
-  // included, so the walker skips them with all they hold
-  buried?: Set<unknown>;
+  // > 0 while a helper call whose result runs into a neighbour is read (round 11 follow-up; round 14, row 1): the reading
+  // gives no class and no site, and marks every helper it reaches as read, so the walker skips the strings that become
+  // part of that result, and still reads what is its own place under it (a JSX element's class list, a helper that is a
+  // non-helper call's argument)
+  silent?: number;
   joinsRead?: Set<unknown>;
   concatsMet?: Set<unknown>; // every concat call of a chain the walker has met, from its outermost one
   classesAt?: Set<number>; // the offsets of the tokens in `classes`: each written token once (round 12, row 1)
@@ -293,10 +295,9 @@ export function patternNames(pattern: unknown, out: string[]): void {
 /**
  * Visits every node of a tree in source order (pre-order, each node's fields in their own order), each with the state its
  * parent's visit gave it, with a stack of its own: no recursion over the tree's depth (PR #16 round 7, row 15). `visit`
- * returns the state the node's children get; a field named `skip` isn't entered, and a node `prune` holds, checked before
- * and after its visit, isn't entered either (PR #16 round 12, row 1: a subtree another reading has read whole).
+ * returns the state the node's children get; a field named `skip` isn't entered.
  */
-export function walkTree<S>(root: unknown, state: S, visit: (node: Node, state: S) => S, skip?: string, prune?: (node: Node) => boolean): void {
+export function walkTree<S>(root: unknown, state: S, visit: (node: Node, state: S) => S, skip?: string): void {
   const stack: [unknown, S][] = [[root, state]];
   while (stack.length > 0) {
     const [node, st] = stack.pop()!;
@@ -304,9 +305,8 @@ export function walkTree<S>(root: unknown, state: S, visit: (node: Node, state: 
       for (let i = node.length - 1; i >= 0; i--) stack.push([node[i], st]);
       continue;
     }
-    if (!isNode(node) || prune?.(node) === true) continue;
+    if (!isNode(node)) continue;
     const next = visit(node, st);
-    if (prune?.(node) === true) continue;
     const keys = Object.keys(node);
     for (let i = keys.length - 1; i >= 0; i--) {
       const v: unknown = node[keys[i]!];
@@ -434,6 +434,7 @@ export function addClassString(
   touches: { start?: boolean; end?: boolean } = {},
   fileAt: (offset: number) => number = (offset) => start + offset, // a decoded value's own places (PR #16 round 7, row 8)
 ): void {
+  if ((scan.silent ?? 0) > 0) return; // part of a touching helper's result (readSilently): no class, no site
   for (const m of value.matchAll(/\S+/g)) {
     const token = m[0];
     const at = fileAt(m.index);
@@ -595,13 +596,14 @@ function joinedParts<T>(operands: readonly unknown[], outer: { start?: boolean; 
  * read once from its outermost node (`joinsRead`), so a long chain stays linear; a class expression's join is read the
  * same way as it is read (readClasses). Iterative, with the operands' edges of joinedParts.
  */
-function markJoinCalls(scan: Scan, root: Node): void {
+function markJoinCalls(scan: Scan, root: Node, base: number, st: State): void {
   if (scan.joinsRead?.has(root) === true) return;
-  markTouching(scan, root, {});
+  markTouching(scan, root, {}, base, st);
 }
 // The helper calls an operand holds, through joins, conditionals and template holes, whose result runs into a neighbour:
-// each is marked for the walker to skip, with its subtree (round 12, row 1).
-function markTouching(scan: Scan, operand: unknown, outer: { start?: boolean; end?: boolean }): void {
+// each is read silently (round 14, row 1), so the strings that become part of its result give no site, and the helpers
+// that reading reaches are marked for the walker to step over.
+function markTouching(scan: Scan, operand: unknown, outer: { start?: boolean; end?: boolean }, base: number, st: State): void {
   const read = (scan.joinsRead ??= new Set());
   const root = operand;
   const todo: { node: unknown; touches: { start?: boolean; end?: boolean } }[] = [{ node: operand, touches: outer }];
@@ -619,7 +621,23 @@ function markTouching(scan: Scan, operand: unknown, outer: { start?: boolean; en
       read.add(n); // read with its holes, so the walker doesn't read it again (visitJs)
       for (const h of templateHoles(n, touches)) todo.push(h);
     }
-    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true)) (scan.buried ??= new Set()).add(n);
+    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true) && scan.walkerSkips?.has(n) !== true) {
+      readSilently(scan, n, base, st);
+    }
+  }
+}
+/**
+ * A helper call whose result runs into a neighbour, read as a class expression is, but silently (PR #16 round 14, row
+ * 1): its strings, its template literals' text and holes, and the helpers they hold become part of its result, so they
+ * give no class and no site, and each helper reached is marked read. Whatever that reading leaves (a non-helper call's
+ * arguments, a JSX element) is its own place, which the walker still reads.
+ */
+function readSilently(scan: Scan, n: Node, base: number, st: State): void {
+  scan.silent = (scan.silent ?? 0) + 1;
+  try {
+    readClasses(scan, { node: n, base, st, mode: 'expr' });
+  } finally {
+    scan.silent -= 1;
   }
 }
 /**
@@ -674,6 +692,7 @@ function readClasses(scan: Scan, root: ClassPart): void {
           // its outer text's edges are the operand's; a hole inside it touches the tokens beside it
           const parts = templateParts(scan, n, base);
           parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0 || touches.start === true, end: i < parts.length - 1 || touches.end === true }));
+          if ((scan.silent ?? 0) > 0) then((n.expressions as unknown[]).map((e) => child(e))); // holes: part of the result
         } else if (n.type === 'ConditionalExpression' || n.type === 'LogicalExpression') {
           // each value it may take is the operand, with the operand's edges
           const [a, b] = n.type === 'ConditionalExpression' ? [n.consequent, n.alternate] : [n.left, n.right];
@@ -717,6 +736,7 @@ function readClasses(scan: Scan, root: ClassPart): void {
           if (n.expressions.length > 0) dynamic();
           const parts = templateParts(scan, n, base);
           parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0, end: i < parts.length - 1 }));
+          if ((scan.silent ?? 0) > 0) then((n.expressions as unknown[]).map((e) => child(e))); // holes: part of the result
           break;
         }
         case 'ConditionalExpression':
@@ -1179,9 +1199,9 @@ const isFunction = (n: unknown): boolean => isNode(n) && FUNCTIONS.has(unwrap(n)
 
 /** Walks any ESTree/JSX tree (walkTree), recording style objects, class attributes and class-helper calls. */
 export function walkJs(root: unknown, scan: Scan, base: number, state: State): void {
-  // a helper call whose result runs into a neighbour is skipped with all it holds; one a class expression has read is
-  // stepped over (addClassCall), and what lies under it is still walked (round 13, row 3)
-  walkTree(root, state, (node, st) => visitJs(node, scan, base, st), undefined, (node) => scan.buried?.has(node) === true);
+  // a helper call a class expression has read, or one whose result runs into a neighbour (read silently: markTouching),
+  // is stepped over (addClassCall), and what lies under it is still walked (rounds 13 and 14)
+  walkTree(root, state, (node, st) => visitJs(node, scan, base, st));
 }
 function visitJs(node: Node, scan: Scan, base: number, st: State): State {
   let next = st;
@@ -1206,16 +1226,16 @@ function visitJs(node: Node, scan: Scan, base: number, st: State): State {
     }
     case 'JSXAttribute': jsxAttribute(node, scan, base, st); break;
     case 'BinaryExpression':
-      if (node.operator === '+') markJoinCalls(scan, node);
+      if (node.operator === '+') markJoinCalls(scan, node, base, st);
       break;
     case 'TemplateLiteral':
       // its holes, wherever it stands, once: a template nested in another's hole was read with it
-      if (node.expressions?.length > 0 && scan.joinsRead?.has(node) !== true) markTouching(scan, node, {});
+      if (node.expressions?.length > 0 && scan.joinsRead?.has(node) !== true) markTouching(scan, node, {}, base, st);
       break;
     case 'CallExpression':
       // a concat chain is read once, from its outermost call, which the walker meets first: every call down it is noted
       // (`concatsMet`), so a long chain stays linear (round 10, row 1)
-      if (isConcatCall(node) && scan.concatsMet?.has(node) !== true && isStringConcat(node, (scan.concatsMet ??= new Set()))) markJoinCalls(scan, node);
+      if (isConcatCall(node) && scan.concatsMet?.has(node) !== true && isStringConcat(node, (scan.concatsMet ??= new Set()))) markJoinCalls(scan, node, base, st);
       addClassCall(scan, node, base, st);
       break;
     case 'TaggedTemplateExpression':
