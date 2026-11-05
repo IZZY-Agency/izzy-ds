@@ -40,13 +40,13 @@ export interface CompiledDecl {
   written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
 }
 /**
- * A custom property the compiled CSS registers (PR #16 round 9, second follow-up), as its top-level `@property` rule
- * says: whether it inherits, and its `initial-value` (null when it has none: guaranteed-invalid where nothing sets it).
+ * A custom property the compiled CSS registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5): a valid
+ * universal-syntax (`"*"`) registration, as its `@property` rule says, whether it inherits and its `initial-value` (null
+ * when it has none: guaranteed-invalid where nothing sets it); or `undecided`, one the reader can't validate (a typed
+ * syntax, whose values it doesn't parse, or a rule nested where a condition or a layer decides it), which decides
+ * nothing, so a transition that reads it is skipped.
  */
-export interface RegisteredProperty {
-  inherits: boolean;
-  initial: string | null;
-}
+export type RegisteredProperty = { inherits: boolean; initial: string | null } | { undecided: true };
 export interface TailwindBuild {
   entry: string;
   version: string;
@@ -554,17 +554,29 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
 }
 
 /**
- * The custom properties an output registers (PR #16 round 9, second follow-up): each top-level `@property` rule a browser
- * keeps (CSS Properties and Values API 1: `syntax` and `inherits` given, `inherits` true or false, and an
- * `initial-value` unless the syntax is the universal `"*"`), the last one of a name winning. One nested in another rule
- * (`@layer`, `@supports`) isn't read: what it registers depends on a condition, so the property stays unregistered.
+ * The custom properties an output registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5). A rule CSS
+ * ignores is ignored (CSS Properties and Values API 1: no `syntax`, or `inherits` other than true or false), and so is
+ * one inside a style rule, which a browser drops (Chromium 143, probed). Of the rest:
+ * - a top-level universal-syntax (`"*"`) rule is honoured, the last one of a name winning, its `initial-value` read as
+ *   written (one holding a `var()` is undecided: an initial value is never substituted);
+ * - a rule with a typed syntax makes its name undecided, whatever else registers it: the reader doesn't parse the
+ *   values a type accepts, so it can't tell whether a value, its initial one or one a class assigns, is valid;
+ * - one nested in an at-rule (`@supports`, `@media`, `@layer`) does too: a browser honours it where the condition
+ *   holds, with layer order between rules of one name (css-cascade-5), which the source can't tell. Never read as
+ *   unregistered.
+ * Read iteratively (postcss's walk), linear in the output.
  */
 export function registeredProperties(root: Root): Map<string, RegisteredProperty> {
-  const out = new Map<string, RegisteredProperty>();
-  for (const node of root.nodes) {
-    if (node.type !== 'atrule') continue;
+  const honoured = new Map<string, { inherits: boolean; initial: string | null }>();
+  const undecided = new Set<string>();
+  root.walkAtRules((node) => {
     const name = registeredName(node as unknown as PreprocessorNode);
-    if (name === null || !name.startsWith('--')) continue;
+    if (name === null || !name.startsWith('--')) return;
+    let nested = false;
+    for (let at = node.parent as Container | undefined; at !== undefined && at.type !== 'root'; at = at.parent as Container | undefined) {
+      if (at.type === 'rule') return; // inside a style rule: dropped
+      nested = true;
+    }
     const descriptors = new Map<string, string>();
     node.each((child) => {
       if (child.type === 'decl') descriptors.set(cssIdentName(child.prop).toLowerCase(), child.value.trim());
@@ -572,10 +584,13 @@ export function registeredProperties(root: Root): Map<string, RegisteredProperty
     const syntax = descriptors.get('syntax');
     const inherits = descriptors.get('inherits')?.toLowerCase();
     const initial = descriptors.get('initial-value') ?? null;
-    if (syntax === undefined || (inherits !== 'true' && inherits !== 'false')) continue;
-    if (initial === null && !/^(["'])\s*\*\s*\1$/.test(syntax)) continue;
-    out.set(name, { inherits: inherits === 'true', initial });
-  }
+    if (syntax === undefined || (inherits !== 'true' && inherits !== 'false')) return; // invalid: ignored
+    const universal = /^(["'])\s*\*\s*\1$/.test(syntax);
+    if (!universal || nested || (initial !== null && /var\(/i.test(initial))) undecided.add(name);
+    else honoured.set(name, { inherits: inherits === 'true', initial });
+  });
+  const out = new Map<string, RegisteredProperty>(honoured);
+  for (const name of undecided) out.set(name, { undecided: true });
   return out;
 }
 

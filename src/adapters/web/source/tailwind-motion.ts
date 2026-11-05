@@ -152,13 +152,71 @@ function slotsRead(moving: readonly Read[], judged: readonly Read[]): Set<string
 // registered property its initial-value and any other the guaranteed-invalid value, so a var() of it takes its
 // fallback; `unset` is `initial` on a registered property that doesn't inherit; `inherit`, any other `unset`, `revert`
 // and `revert-layer` give a value set elsewhere.
-function slotKeyword(value: string, registered: RegisteredProperty | undefined): 'initial' | 'unknown' | null {
+function slotKeyword(value: string, registered: Honoured | undefined): 'initial' | 'unknown' | null {
   const word = value.trim().toLowerCase();
   if (word === 'initial' || (word === 'unset' && registered?.inherits === false)) return 'initial';
   return word === 'inherit' || word === 'unset' || word === 'revert' || word === 'revert-layer' ? 'unknown' : null;
 }
 /** No registered custom property: every slot the list doesn't set stays unknown. */
 export const NO_PROPERTIES: ReadonlyMap<string, RegisteredProperty> = new Map();
+// A registration the reader honours (a valid universal-syntax rule), or undefined for an undecided or absent one.
+type Honoured = { inherits: boolean; initial: string | null };
+const honoured = (p: RegisteredProperty | undefined): Honoured | undefined => (p === undefined || 'undecided' in p ? undefined : p);
+const undecided = (p: RegisteredProperty | undefined): boolean => p !== undefined && 'undecided' in p;
+// Every custom property a value names in a var(), fallbacks included, nested or not.
+const varNames = (value: string): string[] => [...value.matchAll(/var\(\s*(--[\w-]+)/gi)].map((m) => m[1]!);
+
+/**
+ * The slots on a cycle (PR #16 round 10, row 8): a slot depends on every custom property its value names in a var(),
+ * fallbacks included (css-variables-1 §2.3), and every slot of a strongly connected component with more than one slot, or
+ * a slot that names itself, is cyclic. Tarjan's algorithm with a stack of its own: linear in the slots and the names
+ * their values hold, at any depth.
+ */
+function cyclicSlots(slots: ReadonlyMap<string, string>): Set<string> {
+  const edges = new Map<string, string[]>();
+  for (const [name, value] of slots) edges.set(name, varNames(value).filter((to) => slots.has(to)));
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const open = new Set<string>(); // on the component stack
+  const stack: string[] = [];
+  const cyclic = new Set<string>();
+  let next = 0;
+  const visit = (name: string) => {
+    index.set(name, next);
+    low.set(name, next++);
+    stack.push(name);
+    open.add(name);
+  };
+  for (const root of slots.keys()) {
+    if (index.has(root)) continue;
+    visit(root);
+    const work: { name: string; at: number }[] = [{ name: root, at: 0 }];
+    while (work.length > 0) {
+      const top = work[work.length - 1]!;
+      const out = edges.get(top.name)!;
+      if (top.at < out.length) {
+        const to = out[top.at++]!;
+        if (!index.has(to)) {
+          visit(to);
+          work.push({ name: to, at: 0 });
+        } else if (open.has(to)) low.set(top.name, Math.min(low.get(top.name)!, index.get(to)!));
+        continue;
+      }
+      work.pop();
+      const parent = work[work.length - 1];
+      if (parent !== undefined) low.set(parent.name, Math.min(low.get(parent.name)!, low.get(top.name)!));
+      if (low.get(top.name) !== index.get(top.name)) continue;
+      const component: string[] = [];
+      for (let w = stack.pop()!; ; w = stack.pop()!) {
+        open.delete(w);
+        component.push(w);
+        if (w === top.name) break;
+      }
+      if (component.length > 1 || out.includes(top.name)) for (const w of component) cyclic.add(w);
+    }
+  }
+  return cyclic;
+}
 /**
  * A value with the slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is the `--tw-duration`
  * its `duration-0` sets; a slot is any custom property a class sets: PR #16 round 9 follow-up), iteratively, at most
@@ -169,8 +227,8 @@ export const NO_PROPERTIES: ReadonlyMap<string, RegisteredProperty> = new Map();
  * initial-value, or is guaranteed-invalid and its var() takes the fallback. An unregistered or inheriting one, or one
  * `unknown` says another place sets, stays a var(): in the duration slot it counts as non-zero, the convention of the
  * motion rules. `read` collects every slot of the list the value reaches. null when the source can't prove the value: a
- * cycle, a chain past either bound, a guaranteed-invalid slot read with no fallback, or one set to another CSS-wide
- * keyword.
+ * cycle (`cyclic`: round 10, row 8), a chain past either bound, a guaranteed-invalid slot read with no fallback, one set
+ * to another CSS-wide keyword, or a registration the reader can't validate (round 10, rows 4 and 5).
  */
 function withSlots(
   value: string,
@@ -178,10 +236,11 @@ function withSlots(
   read: Set<string>,
   registered: ReadonlyMap<string, RegisteredProperty>,
   unknown: (name: string) => boolean = () => false,
+  cyclic: ReadonlySet<string> = new Set(),
 ): string | null {
   let out = value;
   let hops = 0;
-  const fills = (name: string) => slots.has(name) || (registered.get(name)?.inherits === false && !unknown(name));
+  const fills = (name: string) => slots.has(name) || undecided(registered.get(name)) || (honoured(registered.get(name))?.inherits === false && !unknown(name));
   for (;;) {
     const calls = varCalls(out).filter((c) => fills(c.name));
     if (calls.length === 0) return out;
@@ -190,8 +249,11 @@ function withSlots(
     let next = '';
     let from = 0;
     for (const c of calls) {
+      // a registration the reader can't validate decides nothing (round 10, rows 4 and 5), nor does a slot on a cycle
+      // (row 8)
+      if (undecided(registered.get(c.name)) || cyclic.has(c.name)) return null;
       const slot = slots.get(c.name);
-      const property = registered.get(c.name);
+      const property = honoured(registered.get(c.name));
       let filled: string | null;
       if (slot === undefined) filled = property!.initial ?? c.fallback; // unset, and it doesn't inherit
       else {
@@ -358,7 +420,8 @@ function transitions(
       .sort((a, b) => a.r.site.motion!.part - b.r.site.motion!.part || rank(a.r.site.token) - rank(b.r.site.token) || a.at - b.at);
     const read = block.filter(({ d }) => isTransition(d.property));
     const reached = new Set<string>();
-    const values = read.map(({ d }) => withSlots(d.value, slots, reached, registered));
+    const cyclic = cyclicSlots(slots);
+    const values = read.map(({ d }) => withSlots(d.value, slots, reached, registered, undefined, cyclic));
     if (values.some((v) => v === null)) continue;
     // only the slots the transition reads decide it (PR #16 round 6, row 9): one set by two classes is theirs to decide
     if ([...reached].some((slot) => { const by = setters.get(slot) ?? []; return by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)); })) continue;

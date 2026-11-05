@@ -17,7 +17,7 @@ import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { readWebProject } from '../../../src/adapters/web/project.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
-import { applySitesOf, blankResets, buildTailwind } from '../../../src/adapters/web/source/tailwind-compile.js';
+import { applySitesOf, blankResets, buildTailwind, registeredProperties } from '../../../src/adapters/web/source/tailwind-compile.js';
 import postcss from 'postcss';
 import { spawnSync } from 'node:child_process';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
@@ -1388,14 +1388,15 @@ describe('motion rules on compiled Tailwind classes', () => {
     ];
     // test inputs: properties the repo registers itself, in its entry
     const REGISTERED = [
-      '@property --r9-dur { syntax: "<time>"; inherits: false; initial-value: 200ms; }',
-      '@property --r9-zero { syntax: "<time>"; inherits: false; initial-value: 0s; }',
+      // the universal syntax: a typed one decides nothing (round 10, row 4)
+      '@property --r9-dur { syntax: "*"; inherits: false; initial-value: 200ms; }',
+      '@property --r9-zero { syntax: "*"; inherits: false; initial-value: 0s; }',
       '@property --r9-open { syntax: "*"; inherits: false; }',
-      '@property --r9-inh { syntax: "<time>"; inherits: true; initial-value: 0s; }',
-      '@property --r9-s { syntax: "<number>"; inherits: false; initial-value: 1.5; }',
-      // a browser keeps neither: no inherits descriptor, and one nested in a condition
-      '@property --r9-bad { syntax: "<time>"; initial-value: 0s; }',
-      '@supports (display: grid) { @property --r9-nested { syntax: "<time>"; inherits: false; initial-value: 0s; } }',
+      '@property --r9-inh { syntax: "*"; inherits: true; initial-value: 0s; }',
+      '@property --r9-s { syntax: "*"; inherits: false; initial-value: 1.5; }',
+      // a browser ignores one with no inherits descriptor; one nested in a condition is honoured as the condition says
+      '@property --r9-bad { syntax: "*"; initial-value: 0s; }',
+      '@supports (display: grid) { @property --r9-nested { syntax: "*"; inherits: false; initial-value: 200ms; } }',
     ];
     const OWN = [
       '[transition:all_var(--r9-dur)]',
@@ -1480,7 +1481,9 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(own('[transition:all_var(--r9-dur,0s)] [--r9-dur:unset]')).toEqual(['web/transition-all']);
       // a registration a browser drops leaves the property unregistered: unknown, so non-zero
       expect(own('[transition:all_var(--r9-bad,0s)]')).toEqual(['web/transition-all']);
-      expect(own('[transition:all_var(--r9-nested,0s)]')).toEqual(['web/transition-all']);
+      // round 10, row 4 (it gave one, read as unregistered): one nested in @supports is honoured where its condition
+      // holds (Chromium 143, probed), which the source can't tell, so it decides nothing and the bucket is skipped
+      expect(own('[transition:all_var(--r9-nested,0s)]')).toEqual([]);
     });
 
     it('scale slots: an unset one holds its initial-value, never unknown', () => {
@@ -1493,6 +1496,77 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(on('own', OWN, 'hover:[scale:var(--r9-s)]')).toEqual(['web/hover-scale']);
       // one another class of the list sets stays unknown: here it is 1 on hover, never its initial 1.5
       expect(on('own', OWN, '[--r9-s:1] hover:[scale:var(--r9-s)]')).toEqual([]);
+    });
+  });
+
+  // PR #16 round 10 (Codex xhigh on d1e8452..89311a9, rows 4, 5 and 8). Test inputs throughout.
+  describe('round 10: registrations the reader validates, and cycles through fallbacks', () => {
+    const REGISTERED = [
+      '@property --t-num { syntax: "<number>"; inherits: false; initial-value: 0s; }',
+      '@property --t-len { syntax: "<length>"; inherits: false; initial-value: 1px; }',
+      '@property --t-time { syntax: "<time>"; inherits: false; initial-value: 1s; }',
+      '@property --t-star { syntax: "*"; inherits: false; }',
+      '@media all { @property --t-media { syntax: "*"; inherits: false; initial-value: 200ms; } }',
+    ];
+    const CLASSES = [
+      '[transition:all_var(--t-num,1s)]',
+      '[transition:all_var(--t-len,0s)] [--t-len:1s]',
+      '[transition:all_var(--t-time,0s)] [--t-time:red]',
+      '[transition:all_var(--t-star,0s)] [--t-star:1s]',
+      '[transition:all_var(--t-media,1s)]',
+      '[transition:all_var(--b,0s)] [--a:1s] [--b:var(--a,var(--b))]',
+      '[transition:all_var(--b)] [--b:var(--a,0s)] [--a:1s]',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 10)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        appendEntry(r, `/* test input */\n${REGISTERED.join('\n')}\n`);
+        write(r, 'src/components/Round10.tsx', LINES.join('\n'));
+      });
+      const units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('Round10')).map((f) => [f.line, f.rule]);
+    }, 120_000);
+    const tsx = (classes: string) => found.filter(([l]) => l === LINES.indexOf(`    <button className="${classes}" />`) + 1).map(([, rule]) => rule);
+
+    it('row 4: a typed registration decides nothing, so a transition that reads it is skipped', () => {
+      // Codex expected one, from the fallback 1s, reading the invalid rule as dropped; the ruling skips any typed one
+      expect(tsx('[transition:all_var(--t-num,1s)]')).toEqual([]);
+    });
+
+    it('row 4: a registration nested in a condition decides nothing', () => {
+      // read as registered it is 200ms, as unregistered non-zero: both one
+      expect(tsx('[transition:all_var(--t-media,1s)]')).toEqual([]);
+    });
+
+    it("row 5: a typed slot's assigned value is never read through its syntax: skipped", () => {
+      // `1s` isn't a <length> (it gave one); `red` isn't a <time> (a ruled skip)
+      expect(tsx('[transition:all_var(--t-len,0s)] [--t-len:1s]')).toEqual([]);
+      expect(tsx('[transition:all_var(--t-time,0s)] [--t-time:red]')).toEqual([]);
+      // the universal syntax takes any value
+      expect(tsx('[transition:all_var(--t-star,0s)] [--t-star:1s]')).toEqual(['web/transition-all']);
+    });
+
+    it('row 8: a slot depends on every var() its value names, fallbacks included, so a cycle through one is skipped', () => {
+      // --b names itself in its fallback: a cycle, rendered web/transition-all
+      expect(tsx('[transition:all_var(--b,0s)] [--a:1s] [--b:var(--a,var(--b))]')).toEqual([]);
+      expect(tsx('[transition:all_var(--b)] [--b:var(--a,0s)] [--a:1s]')).toEqual(['web/transition-all']);
+    });
+
+    it('rows 4 and 5: registeredProperties honours valid universal rules, the last winning; any typed or nested one decides nothing', () => {
+      const read = (css: string) => Object.fromEntries(registeredProperties(postcss.parse(css)));
+      const star = (name: string, initial: string) => `@property ${name} { syntax: "*"; inherits: false; initial-value: ${initial}; }`;
+      expect(read(`${star('--a', '0s')}\n${star('--a', '200ms')}`)).toEqual({ '--a': { inherits: false, initial: '200ms' } });
+      expect(read(`${star('--a', '200ms')}\n${star('--a', '0s')}`)).toEqual({ '--a': { inherits: false, initial: '0s' } });
+      // a typed rule, before or after a universal one
+      expect(read(`@property --a { syntax: "<time>"; inherits: false; initial-value: 0s; }\n${star('--a', '200ms')}`)).toEqual({ '--a': { undecided: true } });
+      expect(read(`${star('--a', '200ms')}\n@property --a { syntax: "<time>"; inherits: false; initial-value: 0s; }`)).toEqual({ '--a': { undecided: true } });
+      // an invalid rule is ignored, as CSS ignores it, typed or not
+      expect(read('@property --a { syntax: "<time>"; initial-value: 0s; }\n@property --b { inherits: false; }')).toEqual({});
+      expect(read(`@property --a { syntax: "<time>"; initial-value: 0s; }\n${star('--a', '0s')}`)).toEqual({ '--a': { inherits: false, initial: '0s' } });
+      // nested in a conditional group or a layer: honoured as its condition and layer say; inside a style rule: dropped
+      expect(read(`@supports (display: grid) { ${star('--a', '0s')} }\n@media all { ${star('--b', '0s')} }\n@layer l { ${star('--c', '0s')} }`)).toEqual({ '--a': { undecided: true }, '--b': { undecided: true }, '--c': { undecided: true } });
+      expect(read(`.x { ${star('--a', '0s')} }`)).toEqual({});
     });
   });
 });

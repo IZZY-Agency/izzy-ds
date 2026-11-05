@@ -31,3 +31,29 @@ describe('classMotion', () => {
     expect(errors).toEqual(['test input: a motion rule failed']);
   });
 });
+
+// PR #16 round 10, row 8: cycle detection reads every var() a slot's value names, fallbacks included, iteratively.
+describe('classMotion, round 10', () => {
+  it('a 2,000-slot chain whose fallbacks close a cycle is skipped, read in linear time', () => {
+    const site = (token: string, column: number): ClassSite => ({ file: 'A.tsx', line: 1, column, symbol: 'A', token, group: 't:0', motion: { list: 't:0', part: 0 } });
+    const decl = (property: string, value: string): CompiledDecl => ({ property, value, important: false, context: '.x', chain: ['.x'] });
+    const n = 2000;
+    const decls = new Map<string, CompiledDecl[]>([['[transition:all_var(--s0)]', [decl('transition', 'all var(--s0)')]]]);
+    // --s<i> is 1s unless --s<i+1> is set; the last one's fallback names --s0, closing the cycle
+    for (let i = 0; i < n; i++) decls.set(`[--s${i}]`, [decl(`--s${i}`, i === n - 1 ? 'var(--none, var(--s0))' : `var(--s${i + 1}, 1s)`)]);
+    const sites = [...decls.keys()].map((token, i) => site(token, i + 1));
+    const ranks = new Map([...decls.keys()].map((token, i) => [token, i]));
+    const start = performance.now();
+    const found = classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect([...found.values()].flat()).toEqual([]);
+    // the same chain, open: the hop budget skips it
+    decls.set(`[--s${n - 1}]`, [decl(`--s${n - 1}`, '1s')]);
+    expect([...classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES).values()].flat()).toEqual([]);
+    // a short open chain is filled in: one finding
+    const short = new Map<string, CompiledDecl[]>([['[transition:all_var(--s0)]', [decl('transition', 'all var(--s0)')]], ['[--s0]', [decl('--s0', 'var(--s1, 0s)')]], ['[--s1]', [decl('--s1', '1s')]]]);
+    const shortSites = [...short.keys()].map((token, i) => site(token, i + 1));
+    const shortRanks = new Map([...short.keys()].map((token, i) => [token, i]));
+    expect([...classMotion(shortSites, (s) => short.get(s.token) ?? [], (token) => shortRanks.get(token) ?? -1, NO_UTILITIES).values()].flat().map((f) => f.rule)).toEqual(['web/transition-all']);
+  });
+});
