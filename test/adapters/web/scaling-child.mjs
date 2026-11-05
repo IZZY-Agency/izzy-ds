@@ -124,6 +124,10 @@ const FAMILIES = {
   'jsx: template-literal styles beside a marker-like comment': ['tpl', 'A.tsx', (k) => `/* izzy-ds-hole${'-x'.repeat(k)} */\nexport const A = ({ d }) => <>${'<i style={{ transition: `width ${d}ms` }} />'.repeat(Math.ceil(k / 20))}</>;\n`],
   'jsx: many template-literal styles': ['tpl', 'A.tsx', (k) => `// izzy-ds-hole izzy-ds-hole-x\nexport const A = ({ d }) => <>${range(k, (i) => `<i style={{ transition: \`width \${d}ms, height ${i}ms\` }} />`)}</>;\n`],
   'jsx: nested literal arrays, past the guard': ['classes', 'A.tsx', (k) => `import clsx from "clsx"; export const A = () => <i className={clsx(${'['.repeat(k)}"p-[13px]"${']'.repeat(k)})} />;\n`],
+  // PR #16 round 10, row 1: a join read once, from its outermost node: a chain of string concat calls, and a chain of
+  // concat calls on a long `+` join
+  'jsx: chained concat': ['classes', 'A.tsx', (k) => `export const A = () => <p className={"x"${'.concat(" y")'.repeat(k)}} />;\n`],
+  'jsx: mixed + and concat chain': ['classes', 'A.tsx', (k) => `export const A = () => <p className={("x"${' + " a"'.repeat(k)})${'.concat(" y")'.repeat(k)}} />;\n`],
   // PR #16 round 9, row 1: shared style objects, each spreading the one before twice (2^k paths to the first)
   'jsx: shared style objects': ['tpl', 'A.tsx', (k) => `const a0 = { transition: 'width 1s', padding: '13px' };\n${range(k, (i) => `const a${i + 1} = { ...a${i}, ...a${i} };\n`)}export const A = () => <><i style={a${k}} /><b style={{ ...a${k}, transition: 'all 1s' }} /></>;\n`],
   // Vue

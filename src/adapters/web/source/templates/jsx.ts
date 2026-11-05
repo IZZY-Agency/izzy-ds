@@ -465,7 +465,12 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
 }
 
 /** A helper call's classes: cva(base, config) and tv(config), the base (a string or array) and every string the config holds. */
+// The generic walker's call (visitJs): only a class helper's (`cn(…)`, `cva(…)`) is a class expression, as on origin/main.
+// Any other call, a string's `.concat(…)` among them, is read only where a class expression holds it, as one join from
+// its outermost node (PR #16 round 10, rows 1 and 3): the walker meets every call of a chain, and reading each again
+// was quadratic, and lost the outer join's edges.
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
+  if (calleeName(scan, n.callee) === null) return;
   readClasses(scan, { node: n, base, st, mode: 'expr' });
 }
 

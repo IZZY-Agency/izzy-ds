@@ -974,5 +974,43 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(await rules('export const A = ({ c }) => <p className={"p-" + (c ? "[13px]" : "[14px]")}/>;\n')).toEqual([]);
     });
   });
+  // PR #16 round 10 (Codex xhigh on d1e8452..89311a9, rows 1 and 3). Test inputs throughout.
+  describe('round 10: a join is read once, where a class expression is read', () => {
+    it('row 1: a chain of 12,000 .concat calls is read once, from its outermost call: one site per token, in a 256 MB child', () => {
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const input = 'export const A = () => <p className={"x"' + '.concat(" y")'.repeat(12000) + '} />;';
+        const start = performance.now();
+        const out = t.scanOf(await t.parseTemplate('A.tsx', input, project));
+        console.log(JSON.stringify({ classes: out.classes.length, sites: out.classSites.length, ms: performance.now() - start }));
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+      expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number };
+      expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 12_001, sites: 12_001 });
+      expect(out.ms).toBeLessThan(2000);
+    }, 60_000);
+
+    it('row 3: a string .concat outside a class expression gives nothing, as on origin/main', async () => {
+      const rules = async (text: string) => checkSites(await extractSites('A.tsx', text, project), scope).map((f) => f.rule);
+      expect(await rules('export const caption = "Use p-[13px]".concat(" for spacing");\n')).toEqual([]);
+      expect(await rules('export const caption = "Use p-[13px]" + " for spacing";\n')).toEqual([]);
+      // a class expression's own concat is a join
+      expect(await rules('export const A = () => <p className={"p-[13px] ".concat("x")} />;\n')).toEqual(['web/tailwind-arbitrary-value']);
+    });
+  });
 });
 

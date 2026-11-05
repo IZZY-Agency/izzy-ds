@@ -222,3 +222,26 @@ describe('class sites, round 9', () => {
     expect(await lists('src/A.tsx', 'export const A = () => <p className={"transition-all".concat(" duration-300")} />;\n')).toEqual([['transition-all', true], ['duration-300', true]]);
   });
 });
+
+// PR #16 round 10, rows 1 and 3 (Codex): a join is read once, from its outermost node, and only where a class expression
+// is read. Every source text is a test input.
+describe('class sites, round 10', () => {
+  const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion === undefined ? null : s.motion.dynamic === true]);
+
+  it('a string .concat outside a class expression gives no site, as on origin/main', async () => {
+    expect(await lists('src/A.tsx', 'export const caption = "Use p-[13px]".concat(" for spacing");\n')).toEqual([]);
+    expect(await lists('src/A.tsx', 'const a = "b".concat(" c").concat(" d");\nexport const A = () => <p className="e" />;\n')).toEqual([['e', false]]);
+  });
+
+  it("a chain of concat calls is one join: its inner calls keep the outer join's edges", async () => {
+    // `p-[13px]` + "" + "x" is `p-[13px]x`
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"p-[13px]".concat("").concat("x")} />;\n')).toEqual([]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"p-[13px] ".concat("x")} />;\n')).toEqual([['p-[13px]', true], ['x', true]]);
+    // a mixed chain of + and concat, read once
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a" + " b".concat(" c").concat("d") + " e"} />;\n')).toEqual([['a', true], ['b', true], ['e', true]]);
+  });
+
+  it("a class helper's argument is a class expression: its concat is a join there", async () => {
+    expect(await lists('src/A.tsx', 'import { cn } from "./cn";\nexport const A = () => <p className={cn("a ".concat("b"))} />;\n')).toEqual([['a', true], ['b', true]]);
+  });
+});
