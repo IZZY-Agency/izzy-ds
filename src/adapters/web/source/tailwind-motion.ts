@@ -118,6 +118,36 @@ function varCalls(value: string): { start: number; end: number; name: string; fa
   }
   return out;
 }
+/**
+ * The slots a list's transition values read, after substitution (PR #16 round 9, row 3, as round 6's row 9 reads them):
+ * each custom property a transition declaration's value names in a `var()` (`--tw-duration`, `--tw-ease`, a fallback's
+ * too), then each one a value of a read slot names, whichever judged class sets it, so a substitution any bucket may make
+ * is read. Each slot is followed once, and each declaration read at most once: linear in the list's declarations.
+ */
+function slotsRead(moving: readonly Read[], judged: readonly Read[]): Set<string> {
+  const values = new Map<string, string[]>(); // each slot's values among the judged classes
+  for (const r of judged) {
+    for (const d of r.decls) {
+      if (!d.property.startsWith('--')) continue;
+      const known = values.get(d.property);
+      if (known === undefined) values.set(d.property, [d.value]);
+      else known.push(d.value);
+    }
+  }
+  const read = new Set<string>();
+  const todo: string[] = [];
+  const note = (value: string) => {
+    for (const m of value.matchAll(/var\(\s*(--[\w-]+)/gi)) {
+      if (read.has(m[1]!)) continue;
+      read.add(m[1]!);
+      todo.push(m[1]!);
+    }
+  };
+  for (const r of moving) for (const d of r.decls) if (isTransition(d.property)) note(d.value);
+  for (let slot = todo.pop(); slot !== undefined; slot = todo.pop()) for (const value of values.get(slot) ?? []) note(value);
+  return read;
+}
+
 // A slot set to a CSS-wide keyword (css-variables-1, PR #16 round 7, row 6): `initial` makes it guaranteed-invalid, so a
 // var() of it takes its fallback; `inherit`, `unset`, `revert` and `revert-layer` give a value set elsewhere.
 function slotKeyword(value: string): 'initial' | 'unknown' | null {
@@ -257,9 +287,12 @@ function transitions(
   if (buckets.size > MAX_BUCKETS) return;
   // Two hover states spelled apart (`hover:` and `[&:hover]:`), or an arbitrary selector variant, may apply together in
   // ways the buckets can't see: Tailwind emits them apart, with equal specificity. So among the classes that touch a
-  // transition (one setting it, `all`, or a slot), two or more variant stacks in a hover context, or any arbitrary selector
-  // variant, leave only the unconditional bucket judged, from the unconditional classes alone (PR #16 round 8, row 8).
-  const touching = judged.filter((r) => r.decls.some((d) => isTransition(d.property) || d.property.startsWith('--tw-')));
+  // transition, two or more variant stacks in a hover context, or any arbitrary selector variant, leave only the
+  // unconditional bucket judged, from the unconditional classes alone (PR #16 round 8, row 8). A class touches one when it
+  // sets a `transition*` property, `all`, or a slot the list's transition values read (round 9, row 3: slotsRead), so a
+  // scale slot under another hover stack (`group-hover:scale-105`) touches none.
+  const readSlots = slotsRead(moving, judged);
+  const touching = judged.filter((r) => r.decls.some((d) => isTransition(d.property) || readSlots.has(d.property)));
   const hoverStacks = new Set(touching.filter((r) => isHovered(r.guard)).map((r) => r.variants.join(':')));
   const arbitrarySelector = touching.some((r) => r.variants.some((v) => v.startsWith('[') && !v.slice(1).trimStart().startsWith('@')));
   if (hoverStacks.size >= 2 || arbitrarySelector) {

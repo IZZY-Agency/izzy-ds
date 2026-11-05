@@ -1232,6 +1232,38 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(on('src/styles/round8.module.css', 4)).toEqual(['web/animated-layout-property']);
     });
   });
+
+  // PR #16 round 9, row 3 (Codex): the one-bucket rule reads only the classes that touch the list's transitions
+  describe('round 9: one class list, as written', () => {
+    const CLASSES = [
+      'hover:transition-all hover:duration-300 group-hover:scale-105',
+      'hover:transition-all [&:hover]:duration-0',
+      'hover:transition-all hover:duration-300 group-hover:[--tw-scale-x:2]',
+      'hover:transition-all hover:[--tw-duration:var(--tw-x)] group-hover:[--tw-x:0s]',
+      'hover:transition-all hover:duration-300 group-hover:[--tw-ease:linear]',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 9)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => write(r, 'src/components/Round9.tsx', LINES.join('\n')));
+      const units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('ound9')).map((f) => [f.file, f.line, f.rule, f.snippet]);
+    }, 120_000);
+    const tsx = (classes: string) => found.filter(([f, l]) => f === 'src/components/Round9.tsx' && l === LINES.indexOf(`    <button className="${classes}" />`) + 1).map(([, , rule]) => rule);
+
+    it('row 3: a scale slot under another hover stack touches no transition, so the hover bucket is judged', () => {
+      expect(tsx('hover:transition-all hover:duration-300 group-hover:scale-105')).toEqual(['web/transition-all', 'web/hover-scale']);
+      expect(tsx('hover:transition-all hover:duration-300 group-hover:[--tw-scale-x:2]')).toEqual(['web/transition-all', 'web/hover-scale']);
+    });
+
+    it('row 3: a class that sets a slot the transitions read, directly or through another slot, still leaves one bucket', () => {
+      // rendered web/transition-all: `[&:hover]` is emitted later, with equal specificity
+      expect(tsx('hover:transition-all [&:hover]:duration-0')).toEqual([]);
+      // `--tw-x` is read through `--tw-duration`; `--tw-ease` directly: each under a second hover stack
+      expect(tsx('hover:transition-all hover:[--tw-duration:var(--tw-x)] group-hover:[--tw-x:0s]')).toEqual([]);
+      expect(tsx('hover:transition-all hover:duration-300 group-hover:[--tw-ease:linear]')).toEqual([]);
+    });
+  });
 });
 
 describe("when the Tailwind check can't run", () => {
