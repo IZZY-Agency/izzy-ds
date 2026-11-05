@@ -7,7 +7,7 @@
 // second place (another block, a utility or variant definition, a run-time condition) is the rendered stage's.
 import valueParser from 'postcss-value-parser';
 import { cssAtRule, cssIdentName, cssValueText } from './css-ident.js';
-import { cssTokens, HashType, isComment, isSpace as isSpaceToken, NumberType, opens, TokenType, valueOf, type CSSToken } from './css-tokens.js';
+import { asciiLower, cssTokens, HashType, isComment, isSpace as isSpaceToken, NumberType, opens, TokenType, valueOf, varReferences, type CSSToken } from './css-tokens.js';
 
 export type MotionRule = 'web/transition-all' | 'web/animated-layout-property' | 'web/hover-scale';
 export interface MotionViolation {
@@ -97,7 +97,7 @@ const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n'
 export function splitImportant(value: string): { value: string; important: boolean } {
   let end = value.length;
   while (end > 0 && isSpace(value[end - 1])) end--;
-  if (end < 9 || value.slice(end - 9, end).toLowerCase() !== 'important') return { value, important: false };
+  if (end < 9 || asciiLower(value.slice(end - 9, end)) !== 'important') return { value, important: false };
   let at = end - 9;
   while (at > 0 && isSpace(value[at - 1])) at--;
   if (at === 0 || value[at - 1] !== '!') return { value, important: false };
@@ -109,10 +109,11 @@ const withoutImportant = (value: string) => splitImportant(value).value;
 // A preprocessor reference or escape (`$x`, `@x`, `#{…}`, `@{…}`, Less `~"…"`): its value is the compiler's to give.
 const PREPROCESSOR = /^[$@~]|#\{|@\{/;
 
-// A property as the browser reads it: decoded, and for a standard property lower-cased without its vendor prefix.
+// A property as the browser reads it: decoded, and for a standard property folded (asciiLower: PR #16 round 11, row 1)
+// without its vendor prefix.
 function propertyName(property: string): string {
   const name = cssIdentName(property.trim());
-  return name.startsWith('--') ? name : name.toLowerCase().replace(VENDOR_PREFIX, '');
+  return name.startsWith('--') ? name : asciiLower(name).replace(VENDOR_PREFIX, '');
 }
 
 // Each top-level node's source text, read by slicing, never by stringify, which recurses over the nesting depth.
@@ -130,11 +131,11 @@ function items(value: string): valueParser.Node[][] {
   return out;
 }
 
-const fnName = (node: valueParser.FunctionNode) => cssIdentName(node.value).toLowerCase();
-// A word as a name: custom properties keep their case, every other name is compared lower-cased.
+const fnName = (node: valueParser.FunctionNode) => asciiLower(cssIdentName(node.value));
+// A word as a name: custom properties keep their case, every other name is compared folded (asciiLower).
 const wordName = (word: string) => {
   const name = cssIdentName(word);
-  return name.startsWith('--') ? name : name.toLowerCase();
+  return name.startsWith('--') ? name : asciiLower(name);
 };
 
 // What one token of a transition item can be:
@@ -166,7 +167,7 @@ function tokenOf(node: valueParser.Node, shorthand: boolean, hole: string | unde
   if (PREPROCESSOR.test(node.value)) return { kind: 'unknown' };
   const unit = valueParser.unit(node.value);
   if (unit !== false) {
-    return TIME_UNITS.has(cssIdentName(unit.unit).toLowerCase()) ? { kind: 'time', zero: Number(unit.number) === 0 } : { kind: 'none' };
+    return TIME_UNITS.has(asciiLower(cssIdentName(unit.unit))) ? { kind: 'time', zero: Number(unit.number) === 0 } : { kind: 'none' };
   }
   const name = wordName(node.value);
   if (CSS_WIDE.has(name)) return { kind: 'keyword' };
@@ -265,6 +266,11 @@ const cascadeOrder = (decls: readonly MotionDecl[]) => {
  * completes it, the later of the one that gives the property and the one that gives the duration; its message quotes the
  * declaration that gives the property.
  */
+// Whether a value holds a malformed `var()` (PR #16 round 11, row 2: `var(--x/**/foo)`, `var(1)`, one in a fallback
+// included): its declaration is invalid, so it decides nothing.
+export const malformedVar = (value: string): boolean => value.includes('(') && varReferences(value).malformed > 0;
+const TRANSITION_PROPERTIES = new Set(['all', 'transition', 'transition-property', 'transition-duration']);
+
 function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   failWhenForced();
   let property: { items: PropertyItem[]; from: number; shorthand: boolean } | null = null;
@@ -272,6 +278,7 @@ function transitionViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   for (const { d, i } of cascadeOrder(decls)) {
     const name = propertyName(d.property);
     const value = withoutImportant(d.value);
+    if (TRANSITION_PROPERTIES.has(name) && malformedVar(value)) return []; // the block's transition decides nothing
     const list = items(value).filter((item) => item.length > 0);
     const keyword = list.length === 1 ? keywordOf(list[0]!) : null;
     if (name === 'all') {
@@ -402,7 +409,7 @@ function scaleFactors(name: string, value: string): number[] {
 // A layout property inside @keyframes: a rule one declaration breaks on its own. CSS Animations ignores an important
 // declaration in a keyframe, so it animates nothing (PR #16 round 8, row 9).
 function keyframeViolations(decl: MotionDecl, context: MotionContext): MotionViolation[] {
-  if (!context.keyframes || decl.important === true || splitImportant(decl.value).important) return [];
+  if (!context.keyframes || decl.important === true || splitImportant(decl.value).important || malformedVar(decl.value)) return [];
   const name = propertyName(decl.property);
   return LAYOUT_PROPERTIES.has(name) ? [layoutViolation(name)] : [];
 }
@@ -418,10 +425,11 @@ function scaleViolations(decls: readonly MotionDecl[]): BlockViolation[] {
   for (const { d, i } of cascadeOrder(decls)) {
     const name = propertyName(d.property);
     if (name === 'all') {
-      const reset = allReset(withoutImportant(d.value), d.hole) === 'initial' ? 'reset' : 'unknown';
+      const value = withoutImportant(d.value);
+      const reset = !malformedVar(value) && allReset(value, d.hole) === 'initial' ? 'reset' : 'unknown';
       for (const p of ['scale', 'transform']) winners.set(p, reset);
     } else if (SCALE_PROPERTIES.has(name) || name === 'transform') {
-      winners.set(name, i);
+      winners.set(name, malformedVar(withoutImportant(d.value)) ? 'unknown' : i); // round 11, row 2: decides nothing
     }
   }
   const out: BlockViolation[] = [];
@@ -518,7 +526,7 @@ const isMotionKind = (property: string) => {
  */
 export function applyMixed(block: BlockNode | undefined): boolean {
   const nodes = block?.nodes ?? [];
-  return nodes.some((n) => n.type === 'atrule' && cssIdentName(n.name ?? '').toLowerCase() === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
+  return nodes.some((n) => n.type === 'atrule' && asciiLower(cssIdentName(n.name ?? '')) === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
 }
 
 // The at-rules that can't add a declaration to the block holding them (PR #16 round 6, row 11): conditions and layers
@@ -541,7 +549,7 @@ export function preprocessorMixed(block: BlockNode | undefined): boolean {
     if (n.type === 'rule') return NESTED_PROPERTY.test(n.selector ?? '');
     if (n.type !== 'atrule') return true;
     if (n.variable === true) return false; // a Less variable or detached ruleset definition, never applied here
-    return !BLOCK_AT_RULES.has(cssIdentName(n.name ?? '').toLowerCase());
+    return !BLOCK_AT_RULES.has(asciiLower(cssIdentName(n.name ?? '')));
   });
 }
 /** Whether a block's motion depends on what another place adds to it (applyMixed, preprocessorMixed): it is skipped. */
@@ -604,7 +612,8 @@ function selectorTokens(selector: string): SelectorTokens | null {
 }
 const isDelim = (t: CSSToken | undefined, c: string) => t?.[0] === TokenType.Delim && valueOf(t) === c;
 const isIdent = (t: CSSToken | undefined): t is CSSToken => t?.[0] === TokenType.Ident;
-const nameOf = (t: CSSToken) => String(valueOf(t)).toLowerCase();
+// a name token's decoded value, folded ASCII case-insensitively (round 11, row 1: never toLowerCase)
+const nameOf = (t: CSSToken) => asciiLower(String(valueOf(t)));
 const numberOf = (t: CSSToken | undefined) => (t?.[4] ?? {}) as { type?: string; signCharacter?: string; unit?: string };
 
 // Where a type or universal selector starting at token `i` ends (one past it), or -1 when none does: `div`, `*`, `*|*`,
@@ -650,7 +659,7 @@ function attributeEnd(ts: readonly CSSToken[], gap: readonly boolean[], i: numbe
   if (!isIdent(ts[at]) && ts[at]?.[0] !== TokenType.String) return -1;
   at++;
   skip();
-  if (isIdent(ts[at]) && /^i$/i.test(String(valueOf(ts[at])))) {
+  if (isIdent(ts[at]) && nameOf(ts[at]!) === 'i') {
     at++;
     skip();
   }
@@ -700,7 +709,7 @@ function anPlusBEnd(ts: readonly CSSToken[], gap: readonly boolean[], i: number)
   }
   if (isDelim(t, '+')) return isIdent(ts[at + 1]) && !gap[at + 1] ? named(nameOf(ts[at + 1]!), at + 2, false) : -1;
   if (integer(t)) return at + 1;
-  if (t[0] === TokenType.Dimension && numberOf(t).type === NumberType.Integer) return named(String(numberOf(t).unit).toLowerCase(), at + 1, false);
+  if (t[0] === TokenType.Dimension && numberOf(t).type === NumberType.Integer) return named(asciiLower(String(numberOf(t).unit)), at + 1, false);
   return -1;
 }
 
@@ -928,15 +937,18 @@ function hoverIn(selector: string): { plain: boolean; negated: boolean } {
 // A keyframe timeline range name (scroll-animations-1): one may precede a keyframe's percentage (`entry 0%`).
 const TIMELINE_RANGES = new Set(['cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing']);
 /**
- * Whether a rule inside `@keyframes` (any vendor's) has a valid keyframe selector (PR #16 round 10, row 12): a comma list
- * of `from`, `to`, a `<percentage>` from 0% to 100%, or a timeline range name and a percentage (`entry 0%`), read on CSS
- * tokens. Anything else, a style selector among them, is invalid there.
+ * Whether a rule inside `@keyframes` (any vendor's) has a valid keyframe selector (PR #16 round 10, row 12), read on CSS
+ * tokens end to end: a comma list of `from`, `to`, a `<percentage [0,100]>`, or a `<timeline-range-name> <percentage>`
+ * (scroll-animations-1), whose percentage isn't limited (round 11, row 7: Chromium 143 keeps `entry 150%` and
+ * `entry -50%`, drops a bare `150%`, probed). Names are decoded and folded (`EN\74RY`); a comment between a range name
+ * and its percentage keeps them apart, as whitespace does. Anything else, a style selector among them, is invalid there.
  */
-function validKeyframeSelector(selector: string): boolean {
+export function validKeyframeSelector(selector: string): boolean {
   const read = selectorTokens(selector);
   if (read === null) return false;
   const { ts } = read;
-  const percentage = (t: CSSToken | undefined) => t?.[0] === TokenType.Percentage && Number(valueOf(t)) >= 0 && Number(valueOf(t)) <= 100;
+  const percentage = (t: CSSToken | undefined, bounded = true) =>
+    t?.[0] === TokenType.Percentage && (!bounded || (Number(valueOf(t)) >= 0 && Number(valueOf(t)) <= 100));
   let at = 0;
   const space = () => {
     while (isSpaceToken(ts[at])) at++;
@@ -948,9 +960,8 @@ function validKeyframeSelector(selector: string): boolean {
     else if (isIdent(t) && (nameOf(t) === 'from' || nameOf(t) === 'to')) at++;
     else if (isIdent(t) && TIMELINE_RANGES.has(nameOf(t))) {
       at++;
-      if (!isSpaceToken(ts[at])) return false;
       space();
-      if (!percentage(ts[at])) return false;
+      if (!percentage(ts[at], false)) return false;
       at++;
     } else return false;
     space();
@@ -960,21 +971,53 @@ function validKeyframeSelector(selector: string): boolean {
   }
 }
 
-// The scoping root of an `@scope (<start>) [to (<limit>)]` prelude: the selector list in its first parentheses; null for
-// another at-rule, or an @scope with no prelude. Its limit excludes what it matches, as a :not() does: it is left out.
-function scopeStart(atRule: string): string | null {
-  const head = /^@scope(?![\w-])\s*/i.exec(atRule);
-  if (head === null) return null;
-  // the prelude's parentheses matched on tokens (PR #16 round 10, row 11): a comment's or a string's `)` closes nothing
-  const prelude = atRule.slice(head[0].length);
+/**
+ * An `@scope` prelude read by its whole grammar (PR #16 round 11, row 8): `[ ( <scope-start> ) ]? [ to ( <scope-end> ) ]?`,
+ * on CSS tokens, nothing left over, the parentheses matched on tokens (round 10, row 11: a comment's or a string's `)`
+ * closes nothing). Each selector list's text, null where it is absent; null for a prelude that isn't one (`to junk`, a
+ * second `to`, a list of limits), which Chromium 143 drops with its rules (probed). `to` is one identifier, decoded and
+ * folded (Chromium keeps `TO`, `\74o` and `t\6f  (`); `to(` is a function token, so `(.a)to(.c)`, and `t\6f (.c)`, whose
+ * escape takes the space, are none. Empty parentheses hold no selector, so the strict subset refuses them.
+ */
+export function scopePrelude(prelude: string): { start: string | null; end: string | null } | null {
   const { tokens, errors } = cssTokens(prelude);
-  if (errors > 0 || tokens[0]?.[0] !== TokenType.OpenParen) return null;
-  let depth = 0;
-  for (const t of tokens) {
-    if (opens(t)) depth++;
-    else if (t[0] === TokenType.CloseParen && --depth === 0) return prelude.slice(tokens[0]![3] + 1, t[2]);
+  if (errors > 0) return null;
+  let at = 0;
+  const skip = () => {
+    while (isSpaceToken(tokens[at]) || isComment(tokens[at])) at++;
+  };
+  // the selector list in the parentheses opening at `at`, `at` moved past them; null when they don't open there or close
+  const list = (): string | null => {
+    if (tokens[at]?.[0] !== TokenType.OpenParen) return null;
+    const open = tokens[at]!;
+    let depth = 0;
+    for (; at < tokens.length; at++) {
+      const t = tokens[at]!;
+      if (opens(t)) depth++;
+      else if (t[0] === TokenType.CloseParen && --depth === 0) {
+        at++;
+        return prelude.slice(open[3] + 1, t[2]);
+      }
+    }
+    return null;
+  };
+  skip();
+  let start: string | null = null;
+  if (tokens[at]?.[0] === TokenType.OpenParen) {
+    start = list();
+    if (start === null) return null;
+    skip();
   }
-  return null;
+  let end: string | null = null;
+  const to = tokens[at];
+  if (to !== undefined && to[0] === TokenType.Ident && nameOf(to) === 'to') {
+    at++;
+    skip();
+    end = list();
+    if (end === null) return null;
+    skip();
+  }
+  return at === tokens.length ? { start, end } : null;
 }
 
 /** The postcss node fields the motion guard reads of a block's ancestors. */
@@ -1051,7 +1094,7 @@ function withSelector(flags: { hovered: boolean; negated: boolean }, selector: s
 
 function step(state: GuardState, entry: Entry): GuardState {
   if (entry.kind === 'rule') return { ...state, nested: true, sel: withSelector(state.sel, entry.selector, state.nested, state.syntax, state.keyframes) };
-  const name = entry.name.toLowerCase();
+  const name = asciiLower(entry.name);
   const params = entry.params.trim();
   if (name === 'variant') {
     const kind = variantKind(cssIdentName(params));
@@ -1059,9 +1102,14 @@ function step(state: GuardState, entry: Entry): GuardState {
     return { ...state, at: { hovered: state.at.hovered || kind === 'hover', negated: state.at.negated || kind === 'negated' } };
   }
   if (name === 'scope') {
-    const start = scopeStart(`@scope ${params}`);
-    if (start === null) return { ...state, nested: true };
-    const found = withSelector({ hovered: false, negated: false }, start, false, state.syntax);
+    // an invalid prelude, or a start or limit outside the strict subset, drops the rule with every block in it (round 11,
+    // row 8): a limit may be relative (`to (> .c)`, kept by Chromium 143), a start may not, and withSelector refuses an
+    // invalid start as it refuses any selector. The limit excludes what it matches, as a :not() does, so its hover is left
+    // out.
+    const prelude = scopePrelude(params);
+    if (prelude === null || (prelude.end !== null && !validSelector(prelude.end, true, state.syntax))) return { ...state, judged: false };
+    if (prelude.start === null) return { ...state, nested: true };
+    const found = withSelector({ hovered: false, negated: false }, prelude.start, false, state.syntax);
     return { ...state, nested: true, at: { hovered: state.at.hovered || found.hovered, negated: state.at.negated || found.negated } };
   }
   if (name === 'at-root') {

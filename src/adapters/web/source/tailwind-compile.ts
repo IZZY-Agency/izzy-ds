@@ -19,7 +19,8 @@ import { inNodeModulesFolder } from '../../../check/git.js';
 import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
-import { cssIdentName, selectedClasses } from './css-ident.js';
+import { cssAtRule, cssIdentName, selectedClasses } from './css-ident.js';
+import { asciiLower, hasVarFunction, soleKeyword, soleName, soleString } from './css-tokens.js';
 import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode, type GuardMemo } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
@@ -502,7 +503,7 @@ function placerOf(
         const at = name === null ? null : origin(a);
         if (name === null || at === null) return;
         a.each((child) => {
-          if (child.type === 'decl' && cssIdentName(child.prop).toLowerCase() === 'initial-value') keys!.add(`${at.file}\0${at.line}\0${name}\0${child.value}`);
+          if (child.type === 'decl' && asciiLower(cssIdentName(child.prop)) === 'initial-value') keys!.add(`${at.file}\0${at.line}\0${name}\0${child.value}`);
         });
       });
     }
@@ -555,7 +556,11 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
 /**
  * The custom properties an output registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5). A rule CSS
  * ignores is ignored (CSS Properties and Values API 1: no `syntax`, `inherits` other than true or false, or a typed syntax
- * with no `initial-value`), and so is one inside a style rule, which a browser drops (Chromium 143, probed). Of the rest:
+ * with no `initial-value`), and so is one inside a style rule, which a browser drops (Chromium 143, probed). Its prelude
+ * and descriptors are read on CSS tokens, whole (round 11, row 3): the prelude one custom property name; `syntax` one
+ * string, decoded (`"\2a"` is `"*"`); `inherits` one identifier, decoded and folded (`f\61lse`, `FALSE`); descriptor
+ * names decoded and folded. A descriptor whose value is anything else (`inherits: false x`, `syntax: *`) is invalid, as
+ * Chromium 143 drops it (probed), so one written again later stands. Of the rest:
  * - a top-level universal-syntax (`"*"`) rule is honoured, the last one of a name winning, its `initial-value` read as
  *   written (one holding a `var()` is undecided: an initial value is never substituted);
  * - a rule with a typed syntax makes its name undecided, whatever else registers it: the reader doesn't parse the
@@ -572,26 +577,53 @@ const SLOT_PROBES = ['duration-0', 'ease-linear', 'scale-100', 'rotate-x-0', 'tr
 export function registeredProperties(root: Root): Map<string, RegisteredProperty> {
   const honoured = new Map<string, { inherits: boolean; initial: string | null }>();
   const undecided = new Set<string>();
-  root.walkAtRules((node) => {
-    const name = registeredName(node as unknown as PreprocessorNode);
-    if (name === null || !name.startsWith('--')) return;
-    let nested = false;
-    for (let at = node.parent as Container | undefined; at !== undefined && at.type !== 'root'; at = at.parent as Container | undefined) {
-      if (at.type === 'rule') return; // inside a style rule: dropped
-      nested = true;
+  // where a container stands (PR #16 round 11, row 9): at the top level, nested in at-rules only, or inside a style rule,
+  // each container's read once and kept, so many rules deep in one nesting cost one walk of it, not one each (one walk
+  // per rule was quadratic in the depth: 13.7 times the time for 4 times the input)
+  const places = new WeakMap<Container, 'top' | 'nested' | 'rule'>();
+  const placeOf = (from: Container | undefined): 'top' | 'nested' | 'rule' => {
+    const path: Container[] = [];
+    let place: 'top' | 'nested' | 'rule' = 'top';
+    for (let at = from; at !== undefined && at.type !== 'root'; at = at.parent as Container | undefined) {
+      const known = places.get(at);
+      if (known !== undefined) {
+        place = known;
+        break;
+      }
+      path.push(at);
     }
-    const descriptors = new Map<string, string>();
+    for (let i = path.length - 1; i >= 0; i--) {
+      const at = path[i]!;
+      place = place === 'rule' || at.type === 'rule' ? 'rule' : 'nested';
+      places.set(at, place);
+    }
+    return place;
+  };
+  root.walkAtRules((node) => {
+    const at = cssAtRule(node.name, node.params, node.raws.afterName);
+    if (asciiLower(at.name) !== 'property') return;
+    const name = soleName(at.params);
+    if (name === null || !name.startsWith('--')) return; // `@property --x junk`, or no custom property name: invalid
+    const where = placeOf(node.parent as Container | undefined);
+    if (where === 'rule') return; // inside a style rule: dropped
+    const nested = where === 'nested';
+    let syntax: string | undefined;
+    let inherits: boolean | undefined;
+    let initial: string | null = null;
     node.each((child) => {
-      if (child.type === 'decl') descriptors.set(cssIdentName(child.prop).toLowerCase(), child.value.trim());
+      if (child.type !== 'decl') return;
+      const descriptor = asciiLower(cssIdentName(child.prop));
+      if (descriptor === 'syntax') syntax = soleString(child.value) ?? syntax;
+      else if (descriptor === 'inherits') {
+        const word = soleKeyword(child.value);
+        if (word === 'true' || word === 'false') inherits = word === 'true';
+      } else if (descriptor === 'initial-value') initial = child.value.trim();
     });
-    const syntax = descriptors.get('syntax');
-    const inherits = descriptors.get('inherits')?.toLowerCase();
-    const initial = descriptors.get('initial-value') ?? null;
-    if (syntax === undefined || (inherits !== 'true' && inherits !== 'false')) return; // invalid: ignored
-    const universal = /^(["'])\s*\*\s*\1$/.test(syntax);
+    if (syntax === undefined || inherits === undefined) return; // invalid: ignored
+    const universal = syntax.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '') === '*'; // the string's own whitespace trimmed
     if (!universal && initial === null) return; // a typed syntax needs an initial-value: invalid, ignored
-    if (!universal || nested || (initial !== null && /var\(/i.test(initial))) undecided.add(name);
-    else honoured.set(name, { inherits: inherits === 'true', initial });
+    if (!universal || nested || (initial !== null && hasVarFunction(initial))) undecided.add(name);
+    else honoured.set(name, { inherits, initial });
   });
   const out = new Map<string, RegisteredProperty>(honoured);
   for (const name of undecided) out.set(name, { undecided: true });

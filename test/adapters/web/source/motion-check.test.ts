@@ -868,3 +868,68 @@ describe('round 10: keyframe selectors, what every browser accepts, and @scope b
     expect(rules('css', `@scope { > .b:hover ${BOTH} }`)).toEqual(both);
   });
 });
+
+// PR #16 round 11, rows 1, 2, 7 and 8 (Codex xhigh on c41c338): names compared ASCII case-insensitively, and every grammar
+// read whole. What Chromium 143 does with each was probed. Test inputs throughout.
+describe('round 11: names folded ASCII-only, grammars read whole', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const SYNTAXES = ['css', 'scss', 'less'] as const;
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+  const layout = ['web/animated-layout-property'];
+
+  it('row 1: a pseudo-class name folds ASCII letters only: `:lin` and U+212A KELVIN SIGN is no `:link`', () => {
+    for (const syntax of SYNTAXES) {
+      expect(rules(syntax, `a:lin\u212A:hover ${BOTH}`), syntax).toEqual([]);
+      expect(rules(syntax, `a:LINK:hover ${BOTH}`), syntax).toEqual(both);
+      expect(rules(syntax, `a:l\\69nk:hover ${BOTH}`), syntax).toEqual(both);
+    }
+    expect(validSelector('a:lin\u212A')).toBe(false);
+    // a property name, a vendor prefix: the same folding (`margin-bloc` and KELVIN is no layout property)
+    expect(rules('css', `.a { transition: margin-bloc\u212A 1s }`)).toEqual([]);
+    expect(rules('css', `.a { transition: margin-BLOCK 1s }`)).toEqual(layout);
+    expect(rules('css', `@keyframes k { 50% { margin-bloc\u212A: 0 } }`)).toEqual([]);
+    expect(rules('css', `@keyframes k { 50% { MARGIN-BLOCK: 0 } }`)).toEqual(layout);
+  });
+
+  it('row 2: a declaration holding a malformed var() decides nothing; a well-formed one is read as before', () => {
+    for (const value of ['all var(--x/**/foo)', 'all var(--x foo)', 'all var(1)', 'all var(--a, var(1))']) {
+      expect(rules('css', `.a { transition: ${value} }`), value).toEqual([]);
+    }
+    for (const value of ['all var(--x)', 'all var( --x )', 'all var(--x,)', 'all v\\61r(--x)']) {
+      expect(rules('css', `.a { transition: ${value} }`), value).toEqual(['web/transition-all']);
+    }
+    expect(rules('css', '.a:hover { scale: 1.05 var(1) }')).toEqual([]);
+    expect(rules('css', '@keyframes k { 50% { width: var(--x foo) } }')).toEqual([]);
+    expect(rules('css', '@keyframes k { 50% { width: var(--x) } }')).toEqual(layout);
+  });
+
+  it('row 7: a timeline range name takes any percentage; a bare percentage stays within 0% to 100%', () => {
+    for (const syntax of SYNTAXES) {
+      for (const selector of ['entry 150%', 'entry -50%', 'ENTRY 50%', 'en\\74ry 10%', 'entry/**/50%', '50%, entry 200%']) {
+        expect(rules(syntax, `@keyframes k { ${selector} { width: 10px } }`), `${syntax} ${selector}`).toEqual(layout);
+      }
+      for (const selector of ['150%', '-50%', 'entry 50%, 150%', 'entry 50% x', 'entry']) {
+        expect(rules(syntax, `@keyframes k { ${selector} { width: 10px } }`), `${syntax} ${selector}`).toEqual([]);
+      }
+    }
+  });
+
+  it("row 8: an @scope prelude is read whole; one Chromium drops leaves every rule in it unjudged", () => {
+    for (const syntax of SYNTAXES) {
+      // `t\6f (.c)`: the escape takes the space, so `to(` is a function token, as in `(.a)to(.c)`
+      for (const prelude of ['(.a) to junk', '(.a) to (:made-up)', '(:made-up)', '(> .a)', '(.a) t\\6f (.c)', '(.a)to(.c)', '(.a) to (.c), (.d)', '(.a) to ()', '() to (.c)', '(.a) to (.c) to (.d)', '(.a) junk']) {
+        expect(rules(syntax, `@scope ${prelude} { .b:hover ${BOTH} }`), `${syntax} ${prelude}`).toEqual([]);
+      }
+      for (const prelude of ['(.a) to (.c)', '(.a) TO (.c)', '(.a) To (.c)', '(.a) \\74o (.c)', '(.a) t\\6f  (.c)', '(.a) to (> .c)', '', 'to (.c)', '(.a)', '(.a, .b) to (.c, .d)', '(.a) /**/ to /**/ (.c)']) {
+        expect(rules(syntax, `@scope ${prelude} { .b:hover ${BOTH} }`), `${syntax} ${prelude}`).toEqual(both);
+      }
+    }
+  });
+});

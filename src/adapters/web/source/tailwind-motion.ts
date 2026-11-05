@@ -8,7 +8,7 @@ import valueParser from 'postcss-value-parser';
 import type { Finding } from '../../../core/types.js';
 import { checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
 import type { CompiledDecl, RegisteredProperty } from './tailwind-compile.js';
-import { joinKeepsTokens, varNames, varReferences } from './css-tokens.js';
+import { joinKeepsTokens, soleKeyword, varNames, varReferences } from './css-tokens.js';
 import type { ClassSite } from './templates/index.js';
 
 /** The repository's own `@utility` names: each static one, and each functional one's stem (`tab-` of `tab-*`). */
@@ -132,9 +132,11 @@ function slotsRead(moving: readonly Read[], judged: readonly Read[]): Set<string
 // A slot set to a CSS-wide keyword (css-variables-1, PR #16 round 7, row 6; round 9, second follow-up): `initial` gives a
 // registered property its initial-value and any other the guaranteed-invalid value, so a var() of it takes its
 // fallback; `unset` is `initial` on a registered property that doesn't inherit; `inherit`, any other `unset`, `revert`
-// and `revert-layer` give a value set elsewhere.
+// and `revert-layer` give a value set elsewhere. A keyword is a value of one identifier, whitespace or comments around it,
+// decoded and folded (PR #16 round 11, row 6: `\69nitial` and `INITIAL` are `initial`, `initial x` is none; Chromium 143,
+// probed).
 function slotKeyword(value: string, registered: Honoured | undefined): 'initial' | 'unknown' | null {
-  const word = value.trim().toLowerCase();
+  const word = soleKeyword(value);
   if (word === 'initial' || (word === 'unset' && registered?.inherits === false)) return 'initial';
   return word === 'inherit' || word === 'unset' || word === 'revert' || word === 'revert-layer' ? 'unknown' : null;
 }
@@ -221,7 +223,10 @@ function withSlots(
   let hops = 0;
   const fills = (name: string) => slots.has(name) || undecided(registered.get(name)) || (honoured(registered.get(name))?.inherits === false && !unknown(name));
   for (;;) {
-    const { references, errors } = varCalls(out);
+    const { references, errors, malformed } = varCalls(out);
+    // a malformed var() anywhere, a fallback's included, makes the declaration invalid (round 11, row 2): it decides
+    // nothing, even where the reference that holds it would be filled in
+    if (malformed > 0) return null;
     const calls = references.filter((c): c is typeof c & { name: string } => c.name !== null && fills(c.name));
     if (calls.length === 0) return out;
     if (errors > 0) return null; // a value the tokenizer can't read cleanly: no substitution is sure

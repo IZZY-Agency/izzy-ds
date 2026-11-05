@@ -1619,6 +1619,107 @@ describe('motion rules on compiled Tailwind classes', () => {
     });
   });
 
+  // PR #16 round 11, rows 2, 3, 5 and 6 (Codex xhigh on c41c338): keywords and descriptors decoded and folded, var() read
+  // by its whole grammar, whitespace beside a substitution harmless. What Chromium 143 does with each was probed. Test
+  // inputs throughout.
+  describe('round 11: slots and registrations read whole', () => {
+    const REGISTERED = [
+      '@property --r11-i { syntax: "*"; inherits: f\\61lse; initial-value: 0s; }',
+      '@property --r11-u { syntax: "*"; inherits: FALSE; initial-value: 0s; }',
+      '@property --r11-x { syntax: "*"; inherits: false x; initial-value: 0s; }',
+      '@property --r11-s { syntax: "\\2a"; inherits: false; initial-value: 1s; }',
+      '@property --r11-d { syntax: "*"; inh\\65rits: false; initial-value: 0s; }',
+    ];
+    const CLASSES = [
+      // row 2
+      '[--x:1s] [transition:all_var(--x/**/foo)]',
+      '[--x:1s] [transition:all_var(--x_foo)]',
+      '[transition:all_var(1)]',
+      '[--a:1s] [transition:all_var(--a,var(1))]',
+      '[--x:1s] [transition:all_var(_--x_)]',
+      '[--x:1s] [transition:all_var(--x)]',
+      // row 3
+      '[transition:all_var(--r11-i)]',
+      '[transition:all_var(--r11-u)]',
+      '[transition:all_var(--r11-x)]',
+      '[transition:all_var(--r11-s)]',
+      '[transition:all_var(--r11-d)]',
+      // row 5
+      '[--x:initial] [transition:all_var(--x,_1s)]',
+      '[--x:initial] [transition:all_var(--x,1s)]',
+      // row 6
+      '[--x:\\69nitial] [transition:all_var(--x,1s)]',
+      '[--x:INITIAL] [transition:all_var(--x,1s)]',
+      '[--x:initial_x] [transition:all_var(--x,1s)]',
+    ];
+    const LINES = ['// test input: one case per line (PR #16 round 11)', 'export const R = () => (', '  <div>', ...CLASSES.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const root = copyOf((r) => {
+        appendEntry(r, `/* test input */\n${REGISTERED.join('\n')}\n`);
+        write(r, 'src/components/Tokens11.tsx', LINES.join('\n'));
+      });
+      const units = await runSource(await ctxOf(root));
+      found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule) && (f.file ?? '').includes('Tokens11')).map((f) => [f.line, f.rule]);
+    }, 120_000);
+    const tsx = (classes: string) => found.filter(([l]) => l === LINES.indexOf(`    <button className="${classes}" />`) + 1).map(([, rule]) => rule);
+    const ALL = ['web/transition-all'];
+
+    it('row 2: a var() with any token after its name, or none, is malformed: its declaration decides nothing', () => {
+      expect(tsx('[--x:1s] [transition:all_var(--x/**/foo)]')).toEqual([]); // it gave one: read as var(--x)
+      // Tailwind keeps `_` in a var() name: `var(--x_foo)` is well formed, naming an unregistered slot, so non-zero
+      expect(tsx('[--x:1s] [transition:all_var(--x_foo)]')).toEqual(ALL);
+      expect(tsx('[transition:all_var(1)]')).toEqual([]);
+      // a malformed one in a fallback: invalid even where the slot fills the reference and the fallback is never used
+      expect(tsx('[--a:1s] [transition:all_var(--a,var(1))]')).toEqual([]);
+      // and keeps `_` around one: `var(_--x_)` names no custom property, so it is malformed too (`var( --x )`, which a
+      // class can't write, is read in css-tokens.test.ts and motion-check.test.ts)
+      expect(tsx('[--x:1s] [transition:all_var(_--x_)]')).toEqual([]);
+      expect(tsx('[--x:1s] [transition:all_var(--x)]')).toEqual(ALL);
+    });
+
+    it('row 3: @property descriptors are read on tokens, decoded and folded; one with anything else is invalid', () => {
+      expect(tsx('[transition:all_var(--r11-i)]')).toEqual([]); // inherits: f\61lse is false, so 0s (it gave one)
+      expect(tsx('[transition:all_var(--r11-u)]')).toEqual([]);
+      expect(tsx('[transition:all_var(--r11-x)]')).toEqual(ALL); // `false x`: the rule is invalid, the slot unregistered
+      expect(tsx('[transition:all_var(--r11-s)]')).toEqual(ALL); // syntax "\2a" is "*": honoured, 1s (it was skipped)
+      expect(tsx('[transition:all_var(--r11-d)]')).toEqual([]); // an escaped descriptor name
+    });
+
+    it('row 5: whitespace beside a substitution joins harmlessly', () => {
+      expect(tsx('[--x:initial] [transition:all_var(--x,_1s)]')).toEqual(ALL); // it gave none
+      expect(tsx('[--x:initial] [transition:all_var(--x,1s)]')).toEqual(ALL);
+    });
+
+    it('row 6: a CSS-wide keyword is one identifier, decoded and folded', () => {
+      expect(tsx('[--x:\\69nitial] [transition:all_var(--x,1s)]')).toEqual(ALL); // it gave none
+      expect(tsx('[--x:INITIAL] [transition:all_var(--x,1s)]')).toEqual(ALL);
+      expect(tsx('[--x:initial_x] [transition:all_var(--x,1s)]')).toEqual([]); // `initial x` is no keyword: no time
+    });
+
+    it("row 3: registeredProperties reads the prelude and each descriptor whole; a later valid descriptor stands", () => {
+      const read = (css: string) => Object.fromEntries(registeredProperties(postcss.parse(css)));
+      const honoured = (initial: string, inherits = false) => ({ inherits, initial });
+      expect(read('@property --a { syntax: "*"; inherits: f\\61lse; initial-value: 0s; }')).toEqual({ '--a': honoured('0s') });
+      expect(read('@property --a { syntax: "\\2a"; inherits: false; initial-value: 0s; }')).toEqual({ '--a': honoured('0s') });
+      expect(read('@property --a { syntax: " * "; inherits: TRUE; initial-value: 0s; }')).toEqual({ '--a': honoured('0s', true) });
+      expect(read('@property --d\\75r { syntax: "*"; inherits: false; initial-value: 0s; }')).toEqual({ '--dur': honoured('0s') });
+      expect(read('@prop\\65rty --a { s\\79ntax: "*"; inherits: false; initial-value: 0s; }')).toEqual({ '--a': honoured('0s') });
+      // invalid, so ignored: Chromium 143 drops each (probed)
+      for (const rule of [
+        '@property --a { syntax: "*"; inherits: false x; initial-value: 0s; }',
+        '@property --a { syntax: *; inherits: false; initial-value: 0s; }',
+        '@property --a { syntax: "*" "*"; inherits: false; initial-value: 0s; }',
+        '@property --a { syntax: "*"; inherits: "false"; initial-value: 0s; }',
+        '@property --a junk { syntax: "*"; inherits: false; initial-value: 0s; }',
+      ]) expect(read(rule), rule).toEqual({});
+      // an invalid descriptor is dropped, so an earlier valid one stands
+      expect(read('@property --a { syntax: "*"; inherits: false; inherits: junk; initial-value: 0s; }')).toEqual({ '--a': honoured('0s') });
+      // a var() in an initial-value, its name escaped or folded: undecided
+      expect(read('@property --a { syntax: "*"; inherits: false; initial-value: V\\61R(--b); }')).toEqual({ '--a': { undecided: true } });
+    });
+  });
+
   // PR #16 round 10, row 13 (the confirm review's 4): Tailwind's own slot registrations are read whatever classes the
   // build holds. Test inputs throughout.
   describe("round 10: Tailwind's own registrations, whatever the build holds", () => {

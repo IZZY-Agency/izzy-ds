@@ -251,3 +251,21 @@ describe('class sites, round 10', () => {
     expect(await lists('src/A.tsx', 'import { cn } from "./cn";\nexport const A = () => <p className={cn("a ".concat("b"))} />;\n')).toEqual([['a', true], ['b', true]]);
   });
 });
+
+// PR #16 round 11, row 4 (Codex xhigh on c41c338): an operand of a join the scan can't read as a string (an array, a
+// spread, an object) is dynamic: no site, read no further, and it touches its neighbours. Test inputs throughout.
+describe('class sites, round 11', () => {
+  const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion === undefined ? null : s.motion.dynamic === true]);
+
+  it('a concat operand that is no string gives no site: at run time it is joined as its string form', async () => {
+    // `"x".concat(["p-[13px]"])` is `xp-[13px]` at run time (each gave a `p-[13px]` site)
+    for (const expr of ['"x".concat(["p-[13px]"])', '"x".concat(...["p-[13px]"])', '"x".concat({ "p-[13px]": true })']) {
+      expect(await lists('src/A.tsx', `export const A = () => <p className={${expr}} />;\n`), expr).toEqual([]);
+    }
+    // the string beside it keeps its own whole tokens
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"x ".concat(["p-[13px]"])} />;\n')).toEqual([['x', true]]);
+    expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={"p-[13px] ".concat(x)} />;\n')).toEqual([['p-[13px]', true]]);
+    // in a `+` join too: an array as one value of a conditional operand
+    expect(await lists('src/A.tsx', 'export const A = ({ c }) => <p className={"p-[13px] " + (c ? ["m-[7px]"] : "q-[1px]")} />;\n')).toEqual([['p-[13px]', true], ['q-[1px]', true]]);
+  });
+});

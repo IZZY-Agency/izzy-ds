@@ -4,6 +4,7 @@ import { parseSync } from 'oxc-parser';
 import postcss from 'postcss';
 import { groupsOf } from '../constrained.js';
 import { cssIdentName, leadingFunction } from '../css-ident.js';
+import { asciiLower } from '../css-tokens.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import { splitImportant } from '../motion-check.js';
@@ -211,7 +212,7 @@ export function inStyleApplication(scan: Scan, read: () => void, element = true)
 
 // The motion rules read an element's transitions, and an `all` that resets them (PR #16 round 5, row 14); an inline style
 // is never under :hover or in @keyframes.
-export const isMotionStyle = (name: string): boolean => /^(?:transition(?:-property|-duration)?|all)$/.test(name.toLowerCase().replace(/^-(webkit|moz|ms|o)-/, ''));
+export const isMotionStyle = (name: string): boolean => /^(?:transition(?:-property|-duration)?|all)$/.test(asciiLower(name).replace(/^-(webkit|moz|ms|o)-/, ''));
 
 // ---- parsing ----
 
@@ -606,7 +607,12 @@ function readClasses(scan: Scan, root: ClassPart): void {
           then([child(a, { mode: 'joined', touches, cond: cond + 1 }), child(b, { mode: 'joined', touches, cond: cond + 1 })]);
         } else if ((n.type === 'BinaryExpression' && n.operator === '+') || isStringConcat(n)) {
           join(n, touches); // a join that is one value of an operand keeps the outer join's edges
-        } else then([child(n)]);
+        } else {
+          // any other operand (an array, a spread, an object, a call, a name) is no string the scan can read: at run time it
+          // is joined as its string form (`"x".concat(["p-[13px]"])` is `xp-[13px]`), so it is dynamic, gives no site and
+          // is read no further, and touches the tokens beside it (operandEdges; PR #16 round 11, row 4)
+          dynamic();
+        }
         continue;
       }
       if (part.mode === 'deep') {
@@ -896,7 +902,7 @@ export function addStyleDeclarations(scan: Scan, css: string, start: number, st:
   if (root !== null && root.nodes.every((n) => n.type === 'decl' || n.type === 'comment')) {
     root.walkDecls((d) => {
       const name = d.prop.trim();
-      const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
+      const property = cssIdentName(name).startsWith('--') ? name : asciiLower(name); // a custom property keeps its case
       const only = !isStyleProperty(property);
       if (only && !isMotionStyle(cssIdentName(property))) return;
       const from = d.source?.start?.offset ?? 0;
@@ -918,7 +924,7 @@ function splitDeclarations(scan: Scan, css: string, st: State, more: StyleMore, 
     const colon = decl.indexOf(':');
     if (colon < 0) return;
     const name = decl.slice(0, colon).trim();
-    const property = cssIdentName(name).startsWith('--') ? name : name.toLowerCase(); // a custom property keeps its case
+    const property = cssIdentName(name).startsWith('--') ? name : asciiLower(name); // a custom property keeps its case
     const raw = decl.slice(colon + 1).trim();
     const value = splitImportant(raw).value;
     if (!isStyleProperty(property)) return;
