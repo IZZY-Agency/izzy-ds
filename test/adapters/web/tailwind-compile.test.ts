@@ -1264,6 +1264,112 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(tsx('hover:transition-all hover:duration-300 group-hover:[--tw-ease:linear]')).toEqual([]);
     });
   });
+
+  // PR #16 round 9 follow-up: every custom property a class in the list sets is a slot, whatever its name, substituted by
+  // the bucket and variant rules the `--tw-*` slots follow; a `var()` or a hole there still counts as non-zero
+  describe('round 9 follow-up: every custom property the list sets is a slot', () => {
+    const MY = '[transition:all_var(--my-dur)]';
+    const KIT = [
+      `${MY} [--my-dur:0s]`,
+      `${MY} [--my-dur:200ms]`,
+      `${MY} [--my-dur:var(--x)]`,
+      `${MY} hover:[--my-dur:0s]`,
+      'transition-all hover:duration-0',
+      `hover:${MY} hover:[--my-dur:0s]`,
+      `hover:${MY} [--my-dur:0s]`,
+      `${MY} [--my-dur:0s] [--my-dur:1s]`,
+      `hover:${MY} group-hover:[--my-dur:0s]`,
+      `hover:${MY} hover:[--my-dur:var(--my-x)] group-hover:[--my-x:0s]`,
+    ];
+    // Tailwind's default theme: `transition-all` reads `var(--tw-duration, var(--default-transition-duration))` and
+    // `var(--tw-ease, var(--default-transition-timing-function))`
+    const DEFAULT = [
+      'transition-all [--default-transition-duration:0s]',
+      'transition-all [--default-transition-duration:200ms]',
+      'transition-all [--default-transition-duration:var(--x)]',
+      'transition-all hover:[--default-transition-duration:0s]',
+      'transition-all hover:duration-0',
+      'transition-all [--tw-duration:initial] [--default-transition-duration:0s]',
+      'transition-all [--tw-duration:initial] [--default-transition-duration:200ms]',
+      'transition-all [--tw-duration:initial] [--default-transition-duration:var(--x)]',
+      'transition-all [--tw-duration:initial] hover:[--default-transition-duration:0s]',
+      'transition-all [--default-transition-timing-function:linear]',
+      'transition-all [--default-transition-timing-function:cubic-bezier(0.4,0,0.2,1)]',
+      'transition-all [--default-transition-timing-function:var(--x)]',
+      'transition-all hover:[--default-transition-timing-function:linear]',
+      'transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:0s]',
+      'transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:200ms]',
+    ];
+    const linesOf = (classes: string[]) => ['// test input: one case per line (PR #16 round 9 follow-up)', 'export const R = () => (', '  <div>', ...classes.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const kit = copyOf((r) => write(r, 'src/components/Slots.tsx', linesOf(KIT).join('\n')));
+      const plain = copyOf((r) => {
+        write(r, 'src/app/globals.css', '/* test input: Tailwind with its default theme */\n@import "tailwindcss";\n');
+        write(r, 'src/components/Slots.tsx', linesOf(DEFAULT).join('\n'));
+      });
+      found = [];
+      for (const [root, label] of [[kit, 'kit'], [plain, 'default']] as const) {
+        const units = await runSource(await ctxOf(root));
+        for (const f of units.flatMap((u) => u.findings)) if (MOTION.has(f.rule) && (f.file ?? '').includes('Slots')) found.push([label, f.line, f.rule]);
+      }
+    }, 240_000);
+    const on = (theme: 'kit' | 'default', list: string[], classes: string) => {
+      const line = linesOf(list).indexOf(`    <button className="${classes}" />`) + 1;
+      expect(line, classes).toBeGreaterThan(0);
+      return found.filter(([t, l]) => t === theme && l === line).map(([, , rule]) => rule);
+    };
+    const kit = (classes: string) => on('kit', KIT, classes);
+    const plain = (classes: string) => on('default', DEFAULT, classes);
+
+    it('an arbitrary custom property the list sets is substituted: 0s gives none, a duration or a var() one', () => {
+      expect(kit(`${MY} [--my-dur:0s]`)).toEqual([]);
+      expect(kit(`${MY} [--my-dur:200ms]`)).toEqual(['web/transition-all']);
+      // a var() in the duration slot counts as non-zero
+      expect(kit(`${MY} [--my-dur:var(--x)]`)).toEqual(['web/transition-all']);
+    });
+
+    it('it follows the bucket and variant rules a --tw-* slot follows', () => {
+      // the unconditional bucket holds no hover class, so the slot is unset there, as `hover:duration-0` leaves
+      // `--tw-duration` unset: one finding each
+      expect(kit(`${MY} hover:[--my-dur:0s]`)).toEqual(['web/transition-all']);
+      expect(kit('transition-all hover:duration-0')).toEqual(['web/transition-all']);
+      // the hover bucket holds the hover class and the unconditional one
+      expect(kit(`hover:${MY} hover:[--my-dur:0s]`)).toEqual([]);
+      expect(kit(`hover:${MY} [--my-dur:0s]`)).toEqual([]);
+      // a slot two classes set is theirs to decide: rendered web/transition-all
+      expect(kit(`${MY} [--my-dur:0s] [--my-dur:1s]`)).toEqual([]);
+    });
+
+    it("row 3's one-bucket rule reads such a slot too, directly or through another one", () => {
+      // a second hover stack sets a slot the transition reads: only the unconditional bucket is judged, and it has no
+      // transition (rendered web/transition-all)
+      expect(kit(`hover:${MY} group-hover:[--my-dur:0s]`)).toEqual([]);
+      expect(kit(`hover:${MY} hover:[--my-dur:var(--my-x)] group-hover:[--my-x:0s]`)).toEqual([]);
+    });
+
+    it("Tailwind's default theme: --default-transition-duration decides only through a fallback the list reaches", () => {
+      // `--tw-duration` is unset, so the duration is `var(--tw-duration, …)`: non-zero by the convention, whatever the
+      // fallback holds
+      for (const value of ['0s', '200ms', 'var(--x)']) expect(plain(`transition-all [--default-transition-duration:${value}]`), value).toEqual(['web/transition-all']);
+      expect(plain('transition-all hover:[--default-transition-duration:0s]')).toEqual(['web/transition-all']);
+      expect(plain('transition-all hover:duration-0')).toEqual(['web/transition-all']);
+      // `--tw-duration: initial` takes the fallback, `var(--default-transition-duration)`, which the list sets
+      expect(plain('transition-all [--tw-duration:initial] [--default-transition-duration:0s]')).toEqual([]);
+      expect(plain('transition-all [--tw-duration:initial] [--default-transition-duration:200ms]')).toEqual(['web/transition-all']);
+      expect(plain('transition-all [--tw-duration:initial] [--default-transition-duration:var(--x)]')).toEqual(['web/transition-all']);
+      // the hover class isn't in the unconditional bucket, so the fallback stays a var(): non-zero
+      expect(plain('transition-all [--tw-duration:initial] hover:[--default-transition-duration:0s]')).toEqual(['web/transition-all']);
+    });
+
+    it("Tailwind's default theme: --default-transition-timing-function decides nothing", () => {
+      for (const value of ['linear', 'cubic-bezier(0.4,0,0.2,1)', 'var(--x)']) expect(plain(`transition-all [--default-transition-timing-function:${value}]`), value).toEqual(['web/transition-all']);
+      expect(plain('transition-all hover:[--default-transition-timing-function:linear]')).toEqual(['web/transition-all']);
+      // only the duration decides, with the easing filled in or not
+      expect(plain('transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:0s]')).toEqual([]);
+      expect(plain('transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:200ms]')).toEqual(['web/transition-all']);
+    });
+  });
 });
 
 describe("when the Tailwind check can't run", () => {

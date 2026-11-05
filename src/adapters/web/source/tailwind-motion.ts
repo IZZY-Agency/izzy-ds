@@ -156,8 +156,8 @@ function slotKeyword(value: string): 'initial' | 'unknown' | null {
   return word === 'inherit' || word === 'unset' || word === 'revert' || word === 'revert-layer' ? 'unknown' : null;
 }
 /**
- * A transition value with the Tailwind slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is
- * the `--tw-duration` its `duration-0` sets), iteratively, at most MAX_HOPS substitutions in all, never longer than
+ * A transition value with the slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is the
+ * `--tw-duration` its `duration-0` sets; a slot is any custom property a class sets: PR #16 round 9 follow-up), iteratively, at most MAX_HOPS substitutions in all, never longer than
  * MAX_FILLED. A slot set to `initial` gives the var() its fallback, filled in further (PR #16 round 7, row 6). A slot the
  * list doesn't set, as any other var(), stays: in the duration slot it counts as non-zero, the one convention of the
  * motion rules. `read` collects every slot the value reaches. null when the source can't prove the value: a cycle, a
@@ -300,12 +300,14 @@ function transitions(
   }
   for (const variants of buckets.values()) {
     const applies = judged.filter((r) => within(r.variants, variants));
-    // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value
+    // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value. A slot is any
+    // custom property a class sets, whatever its name (PR #16 round 9 follow-up: `[--my-dur:0s]`, and
+    // `[--default-transition-duration:0s]` where a fallback reaches it), so the list's own value is read, never the theme's
     const setters = new Map<string, Read[]>();
     const slots = new Map<string, string>();
     for (const r of [...applies].sort((a, b) => a.site.motion!.part - b.site.motion!.part || rank(a.site.token) - rank(b.site.token))) {
       for (const d of r.decls) {
-        if (!d.property.startsWith('--tw-')) continue;
+        if (!d.property.startsWith('--')) continue;
         slots.set(d.property, d.value);
         const by = setters.get(d.property);
         if (by === undefined) setters.set(d.property, [r]);
