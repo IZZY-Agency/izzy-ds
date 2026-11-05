@@ -1112,3 +1112,40 @@ describe('round 12: our own allow-list, escapes, and malformed CSS out of scope'
     expect(rules('css', '.a:hover { scale: 1.05 garbage }')).toEqual(['web/hover-scale']);
   });
 });
+
+// PR #16 round 13, row 4 (Codex xhigh on 72275a5..2f8c163): a preprocessor's or Tailwind's directive is matched by its
+// exact, decoded name, as each compiler matches it (sass, less and tailwindcss probed); a CSS at-rule ASCII
+// case-insensitively. Test inputs throughout.
+describe('round 13: directives by their exact name', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+
+  it('row 4: Sass keeps `@AT-ROOT` and `@INCLUDE` as unknown at-rules, and reads an escaped `@\\61t-root`', () => {
+    expect(rules('scss', `@AT-ROOT { .a:hover ${BOTH} }`)).toEqual([]); // it gave both
+    expect(rules('scss', `@At-Root { .a:hover ${BOTH} }`)).toEqual([]);
+    expect(rules('scss', `@at-root { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('scss', `@\\61t-root { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('scss', `@INCLUDE m { .a:hover ${BOTH} }`)).toEqual([]);
+    expect(rules('scss', `@MIXIN m { .a:hover ${BOTH} }`)).toEqual([]);
+    expect(rules('scss', `@mixin m { .a:hover ${BOTH} }`)).toEqual(both);
+  });
+
+  it('row 4: a CSS at-rule is still matched ASCII case-insensitively, in every dialect', () => {
+    // (Less itself refuses `@MEDIA`, a compile error: malformed for Less, so out of scope, and read as CSS reads it)
+    for (const syntax of ['css', 'scss', 'less'] as const) expect(rules(syntax, `@MEDIA all { .a:hover ${BOTH} }`), syntax).toEqual(both);
+  });
+
+  it("row 4: Tailwind's at-rules by their exact name too: `@UTILITY` and `@VARIANT` pass through Tailwind unknown", () => {
+    expect(rules('css', '@UTILITY grow { &:hover { scale: 1.05 } }')).toEqual([]);
+    expect(rules('css', '.a { @VARIANT hover { scale: 1.05 } }')).toEqual([]);
+    expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+    expect(rules('css', '.a { @variant hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+  });
+});

@@ -9,7 +9,6 @@
 // Nothing here needs a build, so it runs in every tier, the edit tier included.
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { isMap, isNode, isScalar, isSeq, parseDocument } from 'yaml';
 import { COPY_RULE, copyTellMessage, copyTells, type CopyTell } from '../../../check/copy-tells.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
@@ -91,46 +90,127 @@ async function catalogFiles(ctx: AdapterContext<WebOptions>): Promise<Catalog[]>
   return [...files.values()];
 }
 
-/** Every string in a parsed catalog with its JSON Pointer, walked as pseudoCatalog walks it: a `keep` key is skipped. */
-function strings(json: unknown, keep: readonly string[], pointer = '', out: [string, string][] = []): [string, string][] {
-  if (typeof json === 'string') out.push([pointer, json]);
-  else if (Array.isArray(json)) json.forEach((x, i) => strings(x, keep, `${pointer}/${i}`, out));
-  else if (json !== null && typeof json === 'object') {
-    for (const [k, v] of Object.entries(json)) if (!keep.includes(k)) strings(v, keep, `${pointer}/${token(k)}`, out);
+/**
+ * Where each value of a catalog starts in its text (PR #16 round 13, row 1): one pass of a JSON reader of our own, with
+ * a stack of its own, no recursion. Each object keeps its members by key, a key given twice keeping its last value, as
+ * JSON.parse does; each array its items in order. The text is one JSON.parse has accepted, so the reader only walks it;
+ * anything it can't read is an error, never a guessed place. Linear in the text.
+ */
+type Located =
+  | { kind: 'string' | 'other'; at: number }
+  | { kind: 'array'; at: number; items: Located[] }
+  | { kind: 'object'; at: number; members: Map<string, Located> };
+function locate(text: string): Located {
+  let i = 0;
+  const fail = (what: string): never => {
+    throw new Error(`couldn't read the catalog at offset ${i}: ${what}`);
+  };
+  const space = () => {
+    for (let c = text.charCodeAt(i); c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d; c = text.charCodeAt(++i));
+  };
+  // one past a string's closing quote, from its opening one
+  const stringEnd = (from: number) => {
+    for (let j = from + 1; j < text.length; j++) {
+      const c = text.charCodeAt(j);
+      if (c === 0x22) return j + 1;
+      if (c === 0x5c) j++;
+    }
+    return fail('an unclosed string');
+  };
+  const frames: { node: Extract<Located, { kind: 'array' | 'object' }>; key: string | null }[] = [];
+  let root: Located | null = null;
+  const place = (value: Located) => {
+    const top = frames[frames.length - 1];
+    if (top === undefined) root = value;
+    else if (top.node.kind === 'array') top.node.items.push(value);
+    else {
+      top.node.members.set(top.key!, value); // a key given twice: its last value, as JSON.parse keeps
+      top.key = null;
+    }
+  };
+  let expect: 'value' | 'key' | 'after' = 'value';
+  for (;;) {
+    space();
+    const c = text[i];
+    if (expect === 'value') {
+      if (c === '{' || c === '[') {
+        const node: Extract<Located, { kind: 'array' | 'object' }> = c === '{' ? { kind: 'object', at: i, members: new Map() } : { kind: 'array', at: i, items: [] };
+        place(node);
+        frames.push({ node, key: null });
+        i++;
+        space();
+        if (text[i] === (c === '{' ? '}' : ']')) {
+          i++;
+          frames.pop();
+          expect = 'after';
+        } else expect = c === '{' ? 'key' : 'value';
+      } else if (c === '"') {
+        place({ kind: 'string', at: i });
+        i = stringEnd(i);
+        expect = 'after';
+      } else if (c !== undefined && /[-0-9tfn]/.test(c)) {
+        // a number, true, false or null: it runs to whitespace, a comma or a closing bracket
+        const at = i;
+        for (let d = text.charCodeAt(i); i < text.length && d !== 0x20 && d !== 0x09 && d !== 0x0a && d !== 0x0d && d !== 0x2c && d !== 0x5d && d !== 0x7d; d = text.charCodeAt(++i));
+        place({ kind: 'other', at });
+        expect = 'after';
+      } else fail('no value');
+    } else if (expect === 'key') {
+      if (c !== '"') fail('no key');
+      const end = stringEnd(i);
+      frames[frames.length - 1]!.key = JSON.parse(text.slice(i, end)) as string;
+      i = end;
+      space();
+      if (text[i] !== ':') fail('no colon');
+      i++;
+      expect = 'value';
+    } else {
+      const top = frames[frames.length - 1];
+      if (top === undefined) {
+        if (i < text.length) fail('text after the value');
+        return root!;
+      }
+      if (c === ',') {
+        i++;
+        expect = top.node.kind === 'object' ? 'key' : 'value';
+      } else if (c === (top.node.kind === 'object' ? '}' : ']')) {
+        i++;
+        frames.pop();
+      } else fail('no comma');
+    }
   }
-  return out;
 }
 
 /**
- * Where each value of a catalog starts in its text, by JSON Pointer. yaml reads the JSON as YAML 1.2 and keeps each
- * node's offset. A lone CR, a line break to JSON but not to YAML, is given to it as a LF: the same length, so no offset
- * moves. A key given twice keeps its last value's offset, as JSON.parse keeps the last value. uniqueKeys is off: the
- * default duplicate-key check is quadratic, about 1.1 s at 20,000 keys and 33 s at 100,000, against about 0.07 s and
- * 0.36 s without it.
+ * Every string in a parsed catalog with its JSON Pointer and where it starts, walked as pseudoCatalog walks it (a `keep`
+ * key is skipped), iteratively, beside its place in the text (locate): by key in an object, by index in an array. A
+ * value the text doesn't hold where the parse does is an error that names it, never a wrong line. Each pointer is its
+ * parent's plus one token, never rebuilt or looked up, so the walk is linear in the catalog (PR #16 round 13, row 1).
  */
-function valueOffsets(text: string): Map<string, number> {
-  const doc = parseDocument(text.replace(/\r(?!\n)/g, '\n'), { uniqueKeys: false });
-  const offsets = new Map<string, number>();
-  const visit = (node: unknown, pointer: string): void => {
-    if (isNode(node) && node.range) offsets.set(pointer, node.range[0]);
-    if (isMap(node)) {
-      for (const pair of node.items) if (isScalar(pair.key)) visit(pair.value, `${pointer}/${token(String(pair.key.value))}`);
-    } else if (isSeq(node)) {
-      node.items.forEach((item, i) => visit(item, `${pointer}/${i}`));
-    }
+function strings(json: unknown, text: string, keep: readonly string[]): { pointer: string; value: string; at: number }[] {
+  const out: { pointer: string; value: string; at: number }[] = [];
+  const stack: [unknown, Located | undefined, string][] = [[json, locate(text), '']];
+  const mismatch = (pointer: string): never => {
+    throw new Error(`the catalog's text and its parse disagree at "${pointer}"`);
   };
-  visit(doc.contents, '');
-  return offsets;
-}
-
-// The offset of the value at `pointer`, or, should yaml have read the catalog otherwise than JSON.parse, of its
-// nearest container that yaml placed (at worst the document's start): a finding always has a line.
-function offsetOf(offsets: ReadonlyMap<string, number>, pointer: string): number {
-  for (let p = pointer; ; p = p.slice(0, p.lastIndexOf('/'))) {
-    const offset = offsets.get(p);
-    if (offset !== undefined) return offset;
-    if (p === '') return 0;
+  while (stack.length > 0) {
+    const [value, place, pointer] = stack.pop()!;
+    if (typeof value === 'string') {
+      if (place?.kind !== 'string') mismatch(pointer);
+      out.push({ pointer, value, at: place!.at });
+    } else if (Array.isArray(value)) {
+      if (place?.kind !== 'array') return mismatch(pointer); // an item the text lacks: its own check names it
+      for (let k = value.length - 1; k >= 0; k--) stack.push([value[k], place.items[k], `${pointer}/${k}`]);
+    } else if (value !== null && typeof value === 'object') {
+      if (place?.kind !== 'object') return mismatch(pointer);
+      const entries = Object.entries(value);
+      for (let k = entries.length - 1; k >= 0; k--) {
+        const [key, member] = entries[k]!;
+        if (!keep.includes(key)) stack.push([member, place.members.get(key), `${pointer}/${token(key)}`]);
+      }
+    }
   }
+  return out;
 }
 
 /** The 1-based line and column (in UTF-16 code units) of each offset: CRLF, CR and LF are each one line break. */
@@ -154,20 +234,19 @@ function positions(text: string): (offset: number) => { line: number; column: nu
  * string holds no line break, so each of its tells is on that line). In text order: by line, then column, then the
  * first tell; JSON.parse lists integer-like keys first, whatever their place in the text.
  */
-function findingsOf({ file, locale, keep }: Catalog, text: string, json: unknown): Finding[] {
-  const groups: { pointer: string; value: string; tells: CopyTell[] }[] = [];
-  for (const [pointer, value] of strings(json, keep)) {
+function findingsOf({ file, locale, keep }: Pick<Catalog, 'file' | 'locale' | 'keep'>, text: string, json: unknown): Finding[] {
+  const groups: { pointer: string; value: string; tells: CopyTell[]; offset: number }[] = [];
+  for (const { pointer, value, at: offset } of strings(json, text, keep)) {
     const tells = copyTells(value);
     for (const kind of ['emoji', 'exclamation'] as const) {
       const ofKind = tells.filter((t) => t.kind === kind);
-      if (ofKind.length > 0) groups.push({ pointer, value, tells: ofKind });
+      if (ofKind.length > 0) groups.push({ pointer, value, tells: ofKind, offset });
     }
   }
   if (groups.length === 0) return [];
-  const offsets = valueOffsets(text); // only for a catalog with something to report
   const at = positions(text);
   return groups
-    .map((g) => ({ ...g, at: at(offsetOf(offsets, g.pointer)) }))
+    .map((g) => ({ ...g, at: at(g.offset) }))
     .sort((a, b) => a.at.line - b.at.line || a.at.column - b.at.column || a.tells[0]!.index - b.tells[0]!.index)
     .map(({ pointer, value, tells, at: { line } }) => ({
       rule: `web/${COPY_RULE[tells[0]!.kind]}`,
@@ -180,6 +259,9 @@ function findingsOf({ file, locale, keep }: Catalog, text: string, json: unknown
       snippet: value,
     }));
 }
+
+/** A catalog's findings, for the scaling test and the location tests (round 13, row 1). */
+export const catalogFindings = findingsOf;
 
 /**
  * One unit per existing real-locale catalog in scope (see the header). A catalog path that isn't a repo path (the
@@ -217,7 +299,7 @@ export async function copyUnits(ctx: AdapterContext<WebOptions>): Promise<CheckU
     try {
       units.push(result(id, findingsOf(catalog, text, json)));
     } catch (err) {
-      units.push(errorUnit(id, errorText(err))); // a catalog nested too deep to walk
+      units.push(errorUnit(id, errorText(err))); // a catalog whose text and parse disagree
     }
   }
   return units.sort((a, b) => byCodePoint(a.unit, b.unit));

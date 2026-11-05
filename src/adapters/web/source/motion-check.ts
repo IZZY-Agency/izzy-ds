@@ -1108,9 +1108,13 @@ function withSelector(flags: { hovered: boolean; negated: boolean }, selector: s
 
 function step(state: GuardState, entry: Entry): GuardState {
   if (entry.kind === 'rule') return { ...state, nested: true, sel: withSelector(state.sel, entry.selector, state.nested, state.syntax, state.keyframes) };
+  // a CSS at-rule is matched ASCII case-insensitively (`@MEDIA`); a preprocessor's or Tailwind's directive by its exact,
+  // decoded name, as Sass, Less and Tailwind match them (PR #16 round 13, row 4, each compiler probed: `@AT-ROOT`,
+  // `@INCLUDE`, `@UTILITY` and `@VARIANT` pass through as unknown at-rules, while Sass reads an escaped `@\61t-root`)
   const name = asciiLower(entry.name);
+  const directive = entry.name;
   const params = entry.params.trim();
-  if (name === 'variant') {
+  if (directive === 'variant') {
     const kind = variantKind(cssIdentName(params));
     if (kind === 'other') return { ...state, judged: false };
     return { ...state, at: { hovered: state.at.hovered || kind === 'hover', negated: state.at.negated || kind === 'negated' } };
@@ -1126,7 +1130,7 @@ function step(state: GuardState, entry: Entry): GuardState {
     const found = withSelector({ hovered: false, negated: false }, prelude.start, false, state.syntax);
     return { ...state, nested: true, at: { hovered: state.at.hovered || found.hovered, negated: state.at.negated || found.negated } };
   }
-  if (name === 'at-root' && state.dialect === 'scss') {
+  if (directive === 'at-root' && state.dialect === 'scss') {
     // SCSS's (round 12, row 3: in plain CSS, a `<style>` block and Less, which passes it through as written, it is an
     // unknown at-rule, so nothing in it is judged)
     if (params.startsWith('(')) return { ...state, judged: false }; // `(with: …)`, `(without: …)`: the at-rules it keeps decide
@@ -1139,9 +1143,9 @@ function step(state: GuardState, entry: Entry): GuardState {
   // a Tailwind source's own at-rules, which Tailwind compiles (its `@utility` is a class, its `@theme` keyframes are
   // emitted), and a preprocessor's, which its compiler reads (a `@mixin` is judged; `@include`, mixin calls and control
   // flow are second places, which mixedBlock skips)
-  if (TAILWIND_AT_RULES.has(name)) return state;
-  if (state.dialect === 'scss' && SCSS_AT_RULES.has(name)) return state;
-  if (state.dialect === 'less' && LESS_AT_RULES.has(name)) return state;
+  if (TAILWIND_AT_RULES.has(directive)) return state;
+  if (state.dialect === 'scss' && SCSS_AT_RULES.has(directive)) return state;
+  if (state.dialect === 'less' && LESS_AT_RULES.has(directive)) return state;
   // any other at-rule (`@foo`, a vendor's, a forged `@\u212Aeyframes`, `@font-face`, `@page`, `@document`) a browser drops
   // with its block, or never applies a rule in: nothing in it is judged (PR #16 round 11 follow-up; Chromium 143, probed), and so is
   // `@starting-style`, which only sets the before-change style (css-transitions-2): a transition there never runs. A

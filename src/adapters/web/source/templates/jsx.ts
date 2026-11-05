@@ -45,9 +45,13 @@ export interface Scan {
   // names it unjudged (PR #16 round 9, row 1), so every later reading of it costs constant time
   shared?: Map<Node, boolean>;
   decode?: (reference: string) => string; // how the file's parser decodes a character reference (entities.ts)
-  // the helper calls the walker doesn't read on its own (PR #16 round 11 follow-up; round 12, row 1): a class expression's, a join's, read where the join is, and any one
-  // whose result runs into a neighbour; and the joins already read for them, so each is read once
+  // the helper calls the walker doesn't read on its own (PR #16 round 11 follow-up; rounds 12 and 13, row 1): one a class
+  // expression has read, which the walker steps over while it still walks what lies under it, since the reader may have
+  // left some of it unread (a template literal's holes: round 13, row 3)
   walkerSkips?: Set<unknown>;
+  // the helper calls whose result runs into a neighbour (round 11 follow-up): none of their sites count, nested ones
+  // included, so the walker skips them with all they hold
+  buried?: Set<unknown>;
   joinsRead?: Set<unknown>;
   concatsMet?: Set<unknown>; // every concat call of a chain the walker has met, from its outermost one
   classesAt?: Set<number>; // the offsets of the tokens in `classes`: each written token once (round 12, row 1)
@@ -615,7 +619,7 @@ function markTouching(scan: Scan, operand: unknown, outer: { start?: boolean; en
       read.add(n); // read with its holes, so the walker doesn't read it again (visitJs)
       for (const h of templateHoles(n, touches)) todo.push(h);
     }
-    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true)) (scan.walkerSkips ??= new Set()).add(n);
+    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true)) (scan.buried ??= new Set()).add(n);
   }
 }
 /**
@@ -679,8 +683,8 @@ function readClasses(scan: Scan, root: ClassPart): void {
         } else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null) {
           // a helper call is a string whose edges are class edges (PR #16 round 11 follow-up): bounded on both sides, its classes are
           // read here, as the walker would read them; touching a neighbour, its result runs into it, so none of its sites
-          // count. Either way the walker doesn't read it again (markJoinCalls).
-          (scan.walkerSkips ??= new Set()).add(n);
+          // count, with any nested in it (the walker buries it when it meets the join: markJoinCalls); bounded, it is read
+          // here (the CallExpression case marks it read)
           if (touches.start === true || touches.end === true) dynamic();
           else then([child(n)]);
         } else {
@@ -757,8 +761,9 @@ function readClasses(scan: Scan, root: ClassPart): void {
             dynamic(); // another function: whatever classes it returns
             break;
           }
-          // read here with everything it holds, so the walker skips its subtree (round 12, row 1: reading each nested
-          // helper again from the walker was quadratic in the nesting)
+          // read here, so the walker steps over it (round 12, row 1: reading each nested helper again from the walker was
+          // quadratic in the nesting); marked as it is read, and what this reading leaves unread under it, a template
+          // literal's holes, the walker still reads (round 13, row 3)
           (scan.walkerSkips ??= new Set()).add(n);
           // a helper call's tokens are one group, unless one is already open (a call inside a class attribute)
           const own = group ?? n.start + base;
@@ -1174,8 +1179,9 @@ const isFunction = (n: unknown): boolean => isNode(n) && FUNCTIONS.has(unwrap(n)
 
 /** Walks any ESTree/JSX tree (walkTree), recording style objects, class attributes and class-helper calls. */
 export function walkJs(root: unknown, scan: Scan, base: number, state: State): void {
-  // a helper call a class expression has read is read with all it holds (round 12, row 1): the walker skips its subtree
-  walkTree(root, state, (node, st) => visitJs(node, scan, base, st), undefined, (node) => scan.walkerSkips?.has(node) === true);
+  // a helper call whose result runs into a neighbour is skipped with all it holds; one a class expression has read is
+  // stepped over (addClassCall), and what lies under it is still walked (round 13, row 3)
+  walkTree(root, state, (node, st) => visitJs(node, scan, base, st), undefined, (node) => scan.buried?.has(node) === true);
 }
 function visitJs(node: Node, scan: Scan, base: number, st: State): State {
   let next = st;
@@ -1212,7 +1218,9 @@ function visitJs(node: Node, scan: Scan, base: number, st: State): State {
       if (isConcatCall(node) && scan.concatsMet?.has(node) !== true && isStringConcat(node, (scan.concatsMet ??= new Set()))) markJoinCalls(scan, node);
       addClassCall(scan, node, base, st);
       break;
-    case 'TaggedTemplateExpression': addClassExpr(scan, node, base, st); break;
+    case 'TaggedTemplateExpression':
+      if (scan.walkerSkips?.has(node) !== true) addClassExpr(scan, node, base, st); // one a class expression has read: once
+      break;
     default: break;
   }
   return next;

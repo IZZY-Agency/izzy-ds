@@ -1,5 +1,6 @@
 // Every catalog string, path and config value below is a test input: copy written for these tests, not taken from any
 // project. Each test builds its own temp repo (test/support/repo.ts).
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,7 +8,7 @@ import type { AdapterContext } from '../../../../src/core/adapter.js';
 import type { CheckScope } from '../../../../src/core/seams.js';
 import type { CheckUnitResult } from '../../../../src/core/types.js';
 import { webOptionsSchema, type WebOptions } from '../../../../src/adapters/web/options.js';
-import { copyUnits } from '../../../../src/adapters/web/source/copy.js';
+import { catalogFindings, copyUnits } from '../../../../src/adapters/web/source/copy.js';
 import { runSource } from '../../../../src/adapters/web/source/run-source.js';
 import { testConfig, testRegistry } from '../../../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../../../support/repo.js';
@@ -335,4 +336,78 @@ describe('runSource', () => {
     expect(unitOf(units, `web:source:copy:${EN}`).findings.map((f) => f.rule)).toEqual(['web/copy-emoji']);
     expect(unitOf(units, `web:source:copy:${FR}`).outcome).toBe('pass');
   }, 60_000);
+});
+
+// PR #16 round 13, row 1 (Codex xhigh on 72275a5..2f8c163): a valid catalog is located in one linear pass, every string
+// at its own offset. Test inputs throughout.
+describe('copyUnits, round 13: locating a catalog', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '../../../..');
+  const deep = (n: number, newline = '') =>
+    `{${newline}"m":"Hello!",${newline}"n":"Hello!",${newline}"${'a'.repeat(57)}":`.repeat(n) + '"Hello!"' + '}'.repeat(n);
+
+  it('row 1: 2,000 and 2,272 nested objects with long keys (176 and 200 KB) finish in a 256 MB child, each string at its line', () => {
+    const script = `
+      const { registerHooks } = await import('node:module');
+      const { existsSync } = await import('node:fs');
+      registerHooks({ resolve(s, c, next) {
+        if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+          const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+          if (existsSync(u)) return { url: u.href, shortCircuit: true };
+        }
+        return next(s, c);
+      } });
+      const { catalogFindings } = await import(${JSON.stringify(repoRoot)} + '/src/adapters/web/source/copy.ts');
+      const deep = ${deep.toString()};
+      const out = [];
+      for (const [n, newline] of [[2000, ''], [2272, ''], [2000, '\\n']]) {
+        const text = deep(n, newline);
+        const findings = catalogFindings({ file: 'en.json', locale: 'en', keep: [] }, text, JSON.parse(text));
+        // each "Hello!" value's line, in text order
+        const lines = [];
+        let line = 1;
+        for (let i = 0; i < text.length; i++) {
+          if (text[i] === '\\n') line++;
+          else if (text.startsWith('"Hello!"', i) && text[i - 1] === ':') lines.push(line);
+        }
+        out.push({ bytes: text.length, findings: findings.length, atTheirLines: JSON.stringify(findings.map((f) => f.line)) === JSON.stringify(lines) });
+      }
+      console.log(JSON.stringify(out));
+    `;
+    const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+    // it ran out of heap at 176 KB: each lookup sliced and hashed a JSON Pointer as long as the path
+    expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+    expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+    expect(JSON.parse(child.stdout.trim().split('\n').pop()!)).toEqual([
+      { bytes: 176_008, findings: 4001, atTheirLines: true },
+      { bytes: 199_944, findings: 4545, atTheirLines: true },
+      { bytes: 182_008, findings: 4001, atTheirLines: true },
+    ]);
+  }, 90_000);
+
+  it('row 1: a key given twice keeps its last value at its own line, whatever either value holds', async () => {
+    // the reader keeps an object's members by key, the last value winning, as JSON.parse does: so the right offsets, never
+    // an error unit, for a duplicate key
+    const root = await repo({
+      [EN]: '{\n  "a": { "b": "Hi!" },\n  "a": "Bye!",\n  "c": "Yo!",\n  "c": { "d": "Hey!" },\n  "0": "One!",\n  "__proto__": "Proto!"\n}\n',
+    });
+    const [unit] = await copyUnits(ctxOf(root));
+    expect(unit!.findings.map((f) => [f.symbol, f.snippet, f.line])).toEqual([
+      ['/a', 'Bye!', 3], ['/c/d', 'Hey!', 5], ['/0', 'One!', 6], ['/__proto__', 'Proto!', 7],
+    ]);
+  });
+
+  it('row 1: a string holding escaped quotes and backslashes is read whole, each value at its line', async () => {
+    const root = await repo({ [EN]: '{\n  "a": "say \\"hi\\"!",\n  "b\\"": "c:\\\\!",\n  "c": "Yo!"\n}\n' });
+    const [unit] = await copyUnits(ctxOf(root));
+    expect(unit!.findings.map((f) => [f.symbol, f.snippet, f.line])).toEqual([['/a', 'say "hi"!', 2], ['/b"', 'c:\\!', 3], ['/c', 'Yo!', 4]]);
+  });
+
+  it("row 1: a text and a parse that disagree give an error, never a wrong line", () => {
+    const catalog = { file: 'en.json', locale: 'en', keep: [] };
+    expect(() => catalogFindings(catalog, '{"a": "Hi!"}', { a: ['Hi!'] })).toThrow(/disagree at "\/a"/);
+    expect(() => catalogFindings(catalog, '{"a": "Hi!"}', { b: 'Hi!' })).toThrow(/disagree at "\/b"/);
+    expect(() => catalogFindings(catalog, '{"a": "Hi!"}', { a: { b: 'Hi!' } })).toThrow(/disagree at "\/a"/);
+    expect(() => catalogFindings(catalog, '["Hi!"]', ['Hi!', 'Yo!'])).toThrow(/disagree at "\/1"/);
+    expect(catalogFindings(catalog, '{"a": "Hi!"}', { a: 'Hi!' }).map((f) => f.line)).toEqual([1]);
+  });
 });

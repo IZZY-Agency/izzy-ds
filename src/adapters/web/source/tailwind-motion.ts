@@ -393,15 +393,16 @@ function transitions(
     // each slot's setters among the classes that apply here; the last one Tailwind emits gives its value. A slot is any
     // custom property a class sets, whatever its name (PR #16 round 9 follow-up: `[--my-dur:0s]`, and
     // `[--default-transition-duration:0s]` where a fallback reaches it), so the list's own value is read, never the theme's
-    const setters = new Map<string, Read[]>();
+    // a set each (PR #16 round 13, row 2): a list searched on every add was quadratic in one slot's setters
+    const setters = new Map<string, Set<Read>>();
     const slots = new Map<string, string>();
     for (const r of [...applies].sort((a, b) => a.site.motion!.part - b.site.motion!.part || rank(a.site.token) - rank(b.site.token))) {
       for (const d of r.decls) {
         if (!d.property.startsWith('--')) continue;
         slots.set(d.property, d.value);
         const by = setters.get(d.property);
-        if (by === undefined) setters.set(d.property, [r]);
-        else if (!by.includes(r)) by.push(r);
+        if (by === undefined) setters.set(d.property, new Set([r]));
+        else by.add(r);
       }
     }
     const block = moving
@@ -414,7 +415,7 @@ function transitions(
     const values = read.map(({ d }) => withSlots(d.value, slots, reached, registered, undefined, cyclic));
     if (values.some((v) => v === null)) continue;
     // only the slots the transition reads decide it (PR #16 round 6, row 9): one set by two classes is theirs to decide
-    if ([...reached].some((slot) => { const by = setters.get(slot) ?? []; return by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)); })) continue;
+    if ([...reached].some((slot) => { const by = [...(setters.get(slot) ?? [])]; return by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)); })) continue;
     const decls: MotionDecl[] = read.map(({ d }, i) => ({ property: d.property, value: values[i]!, ...(d.important ? { important: true } : {}) }));
     for (const v of checkTransitions(decls)) {
       const { r, d } = read[v.quoted]!;

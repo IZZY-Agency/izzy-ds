@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
-import { parseTemplate, scanOf } from '../../../src/adapters/web/source/templates/index.js';
+import { checkSites, parseTemplate, scanOf } from '../../../src/adapters/web/source/templates/index.js';
 import { addClassExpr, inClassGroup, newScan, rootState, type RawClassSite } from '../../../src/adapters/web/source/templates/jsx.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -334,5 +334,29 @@ describe('class sites, round 12', () => {
     expect(await tsx('`a ${cn("p-[13px]")} b`')).toEqual(['a', 'p-[13px]', 'b']);
     expect(await tsx('`${cn("p-[13px]")}`')).toEqual(['p-[13px]']);
     expect((await sitesOf('src/A.tsx', 'import { cn } from "./cn";\nconst s = `a${cn("p-[13px]")}`;\n')).map((x) => x.token)).toEqual([]);
+  });
+});
+
+// PR #16 round 13, row 3 (Codex xhigh on 72275a5..2f8c163): a helper call is marked only once the reader has read it,
+// and the walker still reads what lies under it that the reader left unread. Test inputs throughout.
+describe('class sites, round 13', () => {
+  const scope = { index: new Map(), feeds: new Map(), prefix: 'izzy' };
+  const read = async (expr: string) => {
+    const scan = scanOf(await parseTemplate('src/A.tsx', `function cn(...x) { return x.join(" "); }\nexport const A = ({ c }) => <p className={${expr}} />;\n`, project()));
+    return { sites: scan.classSites.map((x) => x.token), findings: checkSites(scan.sites, scope).map((f) => f.rule) };
+  };
+
+  it("row 3: a helper in a helper's template literal hole, bounded by whitespace, keeps its sites", async () => {
+    // origin/main and 72275a5 both report it; 2f8c163 lost it: the outer helper's subtree was skipped whole
+    expect(await read('cn(`a ${cn("p-[13px]")} b`)')).toEqual({ sites: ['a', 'p-[13px]', 'b'], findings: ['web/tailwind-arbitrary-value'] });
+    expect((await read('cn(c && `a ${cn("p-[13px]")}`, "q")')).sites).toEqual(['a', 'p-[13px]', 'q']);
+    expect((await read('cn([`x ${cn("m-[7px]")}`])')).sites).toEqual(['x', 'm-[7px]']);
+  });
+
+  it('row 3: one that touches the text beside it gives none, as round 12 rules', async () => {
+    expect(await read('cn(`a${cn("p-[13px]")}`)')).toEqual({ sites: [], findings: [] });
+    expect((await read('cn(`${cn("p-[13px]")}b`)')).sites).toEqual([]);
+    // a touching helper operand still covers all it holds
+    expect((await read('"x" + cn(cn("p-[13px]"))')).sites).toEqual([]);
   });
 });
