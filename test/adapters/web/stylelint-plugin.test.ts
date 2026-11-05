@@ -464,3 +464,22 @@ describe('PR #13: definitions, registrations and @apply', () => {
     ]);
   });
 });
+
+// PR #16 round 12, row 8 (the confirm review of c41c338's surviving Y10): a markup block's `lang` is its stylesheet's
+// dialect, read before the file's extension. Test inputs throughout.
+describe('the motion rules, round 12', () => {
+  const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+  const lint = async (code: string, file: string) => {
+    const res = await stylelint.lint({ code, codeFilename: file, config: { plugins: [pluginPath()], customSyntax: resolvePackage('postcss-html'), rules: Object.fromEntries(MOTION.map((r) => [r, true])) } });
+    return res.results[0]!.warnings.map((w) => w.rule);
+  };
+  const BLOCK = '.p { &-x:hover { transition: width 1s; scale: 1.05 } }';
+  const both = ['izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+
+  it("Y10: a <style lang> block is read in its language: SCSS reads `&-x` as a suffix, plain CSS drops the rule", async () => {
+    expect(await lint(`<template><p /></template>\n<style lang="scss">${BLOCK}</style>\n`, 'A.vue')).toEqual(both);
+    expect(await lint(`<p></p>\n<style lang="scss">${BLOCK}</style>\n`, 'A.svelte')).toEqual(both);
+    expect(await lint(`<template><p /></template>\n<style>${BLOCK}</style>\n`, 'A.vue')).toEqual([]);
+    expect(await lint(`<p></p>\n<style>${BLOCK}</style>\n`, 'A.svelte')).toEqual([]);
+  });
+});

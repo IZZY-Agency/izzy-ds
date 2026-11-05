@@ -790,7 +790,8 @@ const inCompound = (list: SelectorList) => {
  *   (PSEUDO_ELEMENTS), which nothing may follow;
  * - functional pseudo-classes: `:is()`, `:where()`, `:not()` and `:has()` take selector lists, with no pseudo-element
  *   and no `:has()` under `:has()`; the `:nth-*` ones An+B (anPlusBEnd), and `:nth-child()` and `:nth-last-child()`
- *   `An+B of <list>`; `:dir()` an identifier, `:lang()` a list of identifiers and strings, `:host()` one compound.
+ *   `An+B of <list>`; `:dir()` and `:lang()` one identifier (round 10, row 14: Chromium 143 drops a list or a string),
+ *   `:host()` one compound.
  * Anything else is outside the subset, so invalid: a string outside an attribute selector or `:lang()`, an unknown
  * pseudo name, a repeated `.`, an empty argument, a parse error, and so on.
  */
@@ -1041,7 +1042,6 @@ export interface EnclosingNode {
   params?: string;
   raws?: { afterName?: string };
   source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its dialect (dialectOf)
-  variable?: boolean; // postcss-less's: a Less variable or detached ruleset definition
 }
 // A stylesheet's dialect (PR #16 round 10, row 14; round 12, row 3), from postcss-html's `lang` for a markup block or the file's extension: SCSS (`.scss`, `.sass`),
 // Less, or plain CSS. Its selector syntax is a preprocessor's for either preprocessor (`&-x` is a suffix in both).
@@ -1093,7 +1093,7 @@ const guardOfState = (g: GuardState): MotionGuard => ({
   hovered: g.at.hovered || g.sel.hovered,
 });
 
-type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string; variable?: boolean };
+type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
 
 function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false, syntax: SelectorSyntax = 'css', keyframes = false): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
@@ -1141,7 +1141,7 @@ function step(state: GuardState, entry: Entry): GuardState {
   // flow are second places, which mixedBlock skips)
   if (TAILWIND_AT_RULES.has(name)) return state;
   if (state.dialect === 'scss' && SCSS_AT_RULES.has(name)) return state;
-  if (state.dialect === 'less' && (LESS_AT_RULES.has(name) || entry.variable === true)) return state;
+  if (state.dialect === 'less' && LESS_AT_RULES.has(name)) return state;
   // any other at-rule (`@foo`, a vendor's, a forged `@\u212Aeyframes`, `@font-face`, `@page`, `@document`) a browser drops
   // with its block, or never applies a rule in: nothing in it is judged (PR #16 round 11 follow-up; Chromium 143, probed), and so is
   // `@starting-style`, which only sets the before-change style (css-transitions-2): a transition there never runs. A
@@ -1158,7 +1158,11 @@ const KEYFRAMES_AT_RULES = new Set(['keyframes', '-webkit-keyframes']);
 const TAILWIND_AT_RULES = new Set(['utility', 'theme', 'custom-variant']);
 // Each preprocessor's own at-rules (`@at-root` is read above). Less has none of SCSS's: it passes `@if`, `@mixin`,
 // `@include` and `@at-root` through as written (less 4, probed), so the browser drops them there (round 12, row 3).
-const SCSS_AT_RULES = new Set(['mixin', 'include', 'content', 'if', 'else', 'each', 'for', 'while', 'function', 'return', 'use', 'forward', 'import', 'extend', 'debug', 'warn', 'error']);
+// A block whose emission or placement another place decides falls through to the unjudged at-rules below (round 12, row 7,
+// the certain-only rule): an `@include` content block (the mixin puts it where `@content` stands, if at all), SCSS
+// `@if`, `@else`, `@each`, `@for` and `@while`, and a Less detached ruleset (`@r: { … }`, emitted where it is called), so
+// none of them is listed. The rendered stage judges what is emitted.
+const SCSS_AT_RULES = new Set(['mixin', 'content', 'function', 'return', 'use', 'forward', 'import', 'extend', 'debug', 'warn', 'error']);
 const LESS_AT_RULES = new Set(['import', 'plugin']);
 /**
  * Whether an `@layer` prelude is a block's (PR #16 round 11 follow-up; round 12, row 4): no name, or one layer name, its parts joined by `.` with
@@ -1207,7 +1211,7 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
     else if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
     else if (n.type === 'atrule') {
       const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
-      state = step(state, { kind: 'atrule', name, params, variable: n.variable === true });
+      state = step(state, { kind: 'atrule', name, params });
     }
     guards.set(n, state);
   }

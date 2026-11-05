@@ -984,12 +984,14 @@ describe('round 11 follow-up: rules are judged only where a browser applies them
   });
 
   it("a preprocessor's own at-rules keep their reading; one it passes through unknown is unknown to the browser", () => {
-    // as before: a mixin definition, a control-flow branch and an @include content block are read where they stand
-    for (const css of [`@mixin m { .a:hover ${BOTH} }`, `@if $x { .a:hover ${BOTH} }`, `@each $i in a { .a:hover ${BOTH} }`, `@include m { .a:hover ${BOTH} }`]) {
-      expect(rules('scss', css), css).toEqual(both);
+    // a mixin definition and @at-root are read where they stand; a control-flow branch, an @include content block and a
+    // Less detached ruleset are placed by another place (round 12, row 7, which reverses this test's earlier both)
+    expect(rules('scss', `@mixin m { .a:hover ${BOTH} }`)).toEqual(both);
+    for (const css of [`@if $x { .a:hover ${BOTH} }`, `@each $i in a { .a:hover ${BOTH} }`, `@include m { .a:hover ${BOTH} }`]) {
+      expect(rules('scss', css), css).toEqual([]);
     }
     expect(rules('scss', `.p { @at-root .b:hover ${BOTH} }`)).toEqual(both);
-    expect(rules('less', `@detached: { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('less', `@detached: { .a:hover ${BOTH} }`)).toEqual([]);
     // the same names in plain CSS are a browser's unknown at-rules
     for (const css of [`@mixin m { .a:hover ${BOTH} }`, `@if $x { .a:hover ${BOTH} }`]) expect(rules('css', css), css).toEqual([]);
     // Tailwind's own, which Tailwind compiles, in a Tailwind source
@@ -1023,9 +1025,37 @@ describe('round 12: our own allow-list, escapes, and malformed CSS out of scope'
     // and SCSS's other at-rules, which Less passes through as written too (less 4, probed)
     for (const css of [`@if x { .a:hover ${BOTH} }`, `@mixin m { .a:hover ${BOTH} }`, `@include m { .a:hover ${BOTH} }`]) {
       expect(rules('less', css), css).toEqual([]);
-      expect(rules('scss', css), css).toEqual(both);
     }
-    expect(rules('less', `@detached: { .a:hover ${BOTH} }`)).toEqual(both); // Less's own, read as before
+    expect(rules('scss', `@mixin m { .a:hover ${BOTH} }`)).toEqual(both); // SCSS's own definition (row 7 skips the other two)
+  });
+
+  it('row 7: a block whose emission or placement another place decides is skipped; a definition is still judged', () => {
+    // Sass emits nothing: the mixin's @if is false (the confirm review of c41c338, verified with Sass)
+    expect(rules('scss', '$on: false; @mixin when-on { @if $on { @content; } } .a { @include when-on { transition: all 1s; } }')).toEqual([]);
+    // Sass emits `.a:hover:not(:hover)`: the mixin places the content under a negation
+    expect(rules('scss', '@mixin idle { &:not(:hover) { @content; } } .a:hover { @include idle { scale: 1.05; } }')).toEqual([]);
+    expect(rules('scss', '.a { @include media-breakpoint-up(md) { transition: all 1s; } }')).toEqual([]); // a ruled skip
+    for (const css of [`@if $x { .a:hover ${BOTH} } @else if $y { .b:hover ${BOTH} } @else { .c:hover ${BOTH} }`, `@each $i in a, b { .a:hover ${BOTH} }`, `@for $i from 1 through 2 { .a:hover ${BOTH} }`, `@while $i > 0 { .a:hover ${BOTH} }`]) {
+      expect(rules('scss', css), css).toEqual([]);
+    }
+    // Less: a detached ruleset is emitted where it is called; a guarded body is outside the strict subset already
+    expect(rules('less', '@detached: { transition: all 1s; }')).toEqual([]);
+    expect(rules('less', '.m() when (@a = 1) { transition: all 1s; }')).toEqual([]);
+    expect(rules('less', '.a when (@mode = dark) { transition: all 1s; }')).toEqual([]);
+    // still judged at the definition (round 4): a SCSS @mixin, a Less mixin written as a class
+    expect(rules('scss', `@mixin m { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('less', '.m { transition: all 1s; }')).toEqual(all);
+  });
+
+  it("row 8: the confirm review's surviving mutants: keyframe ranges, keyframe lists, An+B, @scope roots", () => {
+    // Y2: only a timeline range name takes a percentage; Y3: keyframe selectors are a comma list
+    for (const selector of ['normal 0%', 'foo 50%', '50% 50%', 'from to']) expect(rules('css', `@keyframes k { ${selector} { width: 10px } }`), selector).toEqual([]);
+    expect(rules('css', '@keyframes k { 50%, 60% { width: 10px } }')).toEqual(layout);
+    // Y5: `An-` and `n-` take a signless integer
+    for (const nth of ['2n- -1', 'n- +1']) expect(rules('css', `li:nth-child(${nth}):hover ${BOTH}`), nth).toEqual([]);
+    for (const nth of ['2n- 1', 'n- 1']) expect(rules('css', `li:nth-child(${nth}):hover ${BOTH}`), nth).toEqual(both);
+    // Y15: an @scope root is no relative selector
+    for (const prelude of ['(> .a)', '(+ .a)', '(~ .a)']) expect(rules('css', `@scope ${prelude} { .b:hover ${BOTH} }`), prelude).toEqual([]);
   });
 
   it('row 4: an @layer name is read on tokens, where a comment produces none: `a/**/.b` is `a.b`', () => {

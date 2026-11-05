@@ -1721,6 +1721,8 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: 1s; initial-value: 0s !important; }')).toEqual({ '--a': honoured('0s') });
       // a var() in an initial-value, its name escaped or folded: undecided
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: V\\61R(--b); }')).toEqual({ '--a': { undecided: true } });
+      // the confirm review's Y7: a var() initial-value is undecided, the safe side (an initial value is never substituted)
+      expect(read('@property --a { syntax: "*"; inherits: false; initial-value: var(--b); }')).toEqual({ '--a': { undecided: true } });
     });
   });
 
@@ -1747,15 +1749,21 @@ describe('motion rules on compiled Tailwind classes', () => {
       })).toEqual([]);
     }, 180_000);
 
-    it("row 13: a repo's own --tw-duration registration that inherits: Tailwind's output keeps its own instead", async () => {
-      // pinned, Tailwind 4.3.3 probed: its output keeps one @property per name, its own, so once the probe's duration-0 is
-      // in the build (as once any duration-* class is) the repo's rule is dropped and the slot reads inherits: false. With
-      // only transition-all in the project the real build keeps the repo's rule, so this reading skips a finding the
-      // convention would give there: the safe side
+    // Out of scope (round 12, row 9): a repo's own `@property` for a `--tw-*` name, as redefining a built-in variant is.
+    // Tailwind 4.3.3 keeps the first `@property` of a name in output order (probed by the confirm review of c41c338), so
+    // where the repo writes it decides which one the reader sees. Pinned at both placements, so a change is a conscious one.
+    it("out of scope: a repo's own --tw-duration registration, before and after Tailwind's import: the first in output order stands", async () => {
+      const own = '@property --tw-duration { syntax: "*"; inherits: true; }\n';
+      // after the import: Tailwind's own registration comes first in the output, so the slot reads inherits: false
       expect(await motionOfP((r) => {
         bare(r);
-        appendEntry(r, '@property --tw-duration { syntax: "*"; inherits: true; }\n');
+        appendEntry(r, own);
       })).toEqual([]);
+      // before it: the repo's comes first, so the slot inherits, stays unknown, and the convention counts it non-zero
+      expect(await motionOfP((r) => {
+        bare(r);
+        write(r, 'src/app/globals.css', `/* test input */\n${own}${read(r, 'src/app/globals.css')}`);
+      })).toEqual(['web/transition-all']);
     }, 120_000);
   });
 });
