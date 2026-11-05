@@ -7,7 +7,7 @@
 import valueParser from 'postcss-value-parser';
 import type { Finding } from '../../../core/types.js';
 import { checkMotionBlock, checkTransitions, guardOfVariants, isHovered, OPEN_GUARD, type MotionDecl, type MotionGuard, type MotionRule } from './motion-check.js';
-import type { CompiledDecl } from './tailwind-compile.js';
+import type { CompiledDecl, RegisteredProperty } from './tailwind-compile.js';
 import type { ClassSite } from './templates/index.js';
 
 /** The repository's own `@utility` names: each static one, and each functional one's stem (`tab-` of `tab-*`). */
@@ -148,37 +148,60 @@ function slotsRead(moving: readonly Read[], judged: readonly Read[]): Set<string
   return read;
 }
 
-// A slot set to a CSS-wide keyword (css-variables-1, PR #16 round 7, row 6): `initial` makes it guaranteed-invalid, so a
-// var() of it takes its fallback; `inherit`, `unset`, `revert` and `revert-layer` give a value set elsewhere.
-function slotKeyword(value: string): 'initial' | 'unknown' | null {
+// A slot set to a CSS-wide keyword (css-variables-1, PR #16 round 7, row 6; round 9, second follow-up): `initial` gives a
+// registered property its initial-value and any other the guaranteed-invalid value, so a var() of it takes its
+// fallback; `unset` is `initial` on a registered property that doesn't inherit; `inherit`, any other `unset`, `revert`
+// and `revert-layer` give a value set elsewhere.
+function slotKeyword(value: string, registered: RegisteredProperty | undefined): 'initial' | 'unknown' | null {
   const word = value.trim().toLowerCase();
-  if (word === 'initial') return 'initial';
+  if (word === 'initial' || (word === 'unset' && registered?.inherits === false)) return 'initial';
   return word === 'inherit' || word === 'unset' || word === 'revert' || word === 'revert-layer' ? 'unknown' : null;
 }
+/** No registered custom property: every slot the list doesn't set stays unknown. */
+export const NO_PROPERTIES: ReadonlyMap<string, RegisteredProperty> = new Map();
 /**
- * A transition value with the slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is the
- * `--tw-duration` its `duration-0` sets; a slot is any custom property a class sets: PR #16 round 9 follow-up), iteratively, at most MAX_HOPS substitutions in all, never longer than
- * MAX_FILLED. A slot set to `initial` gives the var() its fallback, filled in further (PR #16 round 7, row 6). A slot the
- * list doesn't set, as any other var(), stays: in the duration slot it counts as non-zero, the one convention of the
- * motion rules. `read` collects every slot the value reaches. null when the source can't prove the value: a cycle, a
- * chain past either bound, a slot set to `initial` read with no fallback, or one set to another CSS-wide keyword.
+ * A value with the slots the list sets filled in (`var(--tw-duration, …)` of `transition-all` is the `--tw-duration`
+ * its `duration-0` sets; a slot is any custom property a class sets: PR #16 round 9 follow-up), iteratively, at most
+ * MAX_HOPS substitutions in all, never longer than MAX_FILLED. A slot set to `initial` gives the var() its fallback, or a
+ * registered property's initial-value (round 7, row 6), filled in further. A slot the list doesn't set is read as CSS
+ * defines it (round 9, second follow-up), from the build's `@property` rule for it (`registered`): one that doesn't
+ * inherit can only be set by the element's own rules, and the list is the one place judged, so it holds its
+ * initial-value, or is guaranteed-invalid and its var() takes the fallback. An unregistered or inheriting one, or one
+ * `unknown` says another place sets, stays a var(): in the duration slot it counts as non-zero, the convention of the
+ * motion rules. `read` collects every slot of the list the value reaches. null when the source can't prove the value: a
+ * cycle, a chain past either bound, a guaranteed-invalid slot read with no fallback, or one set to another CSS-wide
+ * keyword.
  */
-function withSlots(value: string, slots: ReadonlyMap<string, string>, read: Set<string>): string | null {
+function withSlots(
+  value: string,
+  slots: ReadonlyMap<string, string>,
+  read: Set<string>,
+  registered: ReadonlyMap<string, RegisteredProperty>,
+  unknown: (name: string) => boolean = () => false,
+): string | null {
   let out = value;
   let hops = 0;
+  const fills = (name: string) => slots.has(name) || (registered.get(name)?.inherits === false && !unknown(name));
   for (;;) {
-    const calls = varCalls(out).filter((c) => slots.has(c.name));
+    const calls = varCalls(out).filter((c) => fills(c.name));
     if (calls.length === 0) return out;
     hops += calls.length;
     if (hops > MAX_HOPS) return null;
     let next = '';
     let from = 0;
     for (const c of calls) {
-      read.add(c.name);
-      const slot = slots.get(c.name)!;
-      const keyword = slotKeyword(slot);
-      if (keyword === 'unknown' || (keyword === 'initial' && c.fallback === null)) return null;
-      next += out.slice(from, c.start) + (keyword === 'initial' ? c.fallback! : slot);
+      const slot = slots.get(c.name);
+      const property = registered.get(c.name);
+      let filled: string | null;
+      if (slot === undefined) filled = property!.initial ?? c.fallback; // unset, and it doesn't inherit
+      else {
+        read.add(c.name);
+        const keyword = slotKeyword(slot, property);
+        if (keyword === 'unknown') return null;
+        filled = keyword === 'initial' ? property?.initial ?? c.fallback : slot;
+      }
+      if (filled === null) return null;
+      next += out.slice(from, c.start) + filled;
       from = c.end;
     }
     out = next + out.slice(from);
@@ -210,6 +233,7 @@ export function classMotion(
   declsOf: (site: ClassSite) => readonly CompiledDecl[],
   rank: (token: string) => number, // where Tailwind emits a candidate: the build's order
   utilities: RepoUtilities,
+  registered: ReadonlyMap<string, RegisteredProperty> = NO_PROPERTIES, // the build's @property rules (round 9)
 ): Map<ClassSite, Finding[]> {
   const lists = new Map<string, Read[]>();
   for (const site of sites) {
@@ -241,7 +265,7 @@ export function classMotion(
   };
   for (const list of lists.values()) {
     const dynamic = list.some((r) => r.site.motion!.dynamic === true);
-    transitions(list, dynamic, rank, utilities, add);
+    transitions(list, dynamic, rank, utilities, registered, add);
     // Another class touching scale, transform or `all` leaves a hover scale only when it applies unconditionally or under
     // built-in conditions alone (PR #16 round 7, row 10): its guard is judged and not hovered. Any other stack (a hover, a
     // negation, a custom or unknown variant, `@custom-variant pointer (&:hover)` among them) may win on hover, as may an
@@ -251,15 +275,24 @@ export function classMotion(
     const isImportant = (o: Read) => o.decls.some((d) => touchesScale(d.property) && d.important);
     const mayWin = new Set(scaling.filter((o) => !o.guard.judged || isHovered(o.guard)));
     const important = new Set(scaling.filter(isImportant));
+    // how many of the list's classes set each custom property: a class's scale reads the slots it sets itself, and a
+    // registered one no class sets as CSS defines it (round 9, second follow-up); one another class sets stays unknown
+    const setBy = new Map<string, number>();
+    for (const o of list) for (const name of new Set(o.decls.filter((d) => d.property.startsWith('--')).map((d) => d.property))) setBy.set(name, (setBy.get(name) ?? 0) + 1);
     for (const r of list) {
       if (!r.guard.judged || isRepoUtility(utilities, r.utility)) continue;
       const hover = isHovered(r.guard);
       if (!hover && !r.guard.keyframes) continue;
       const others = (set: ReadonlySet<Read>) => set.size - (set.has(r) ? 1 : 0) > 0;
       const scaleSure = !dynamic && r.site.conditional !== true && !others(mayWin) && (important.has(r) || !others(important));
-      // the class's own declarations as one block, scale and transform merged, `all` included (PR #16 round 6, row 3)
+      // the class's own declarations as one block, scale and transform merged, `all` included (PR #16 round 6, row 3),
+      // each scale or transform value with the class's own slots and the unset registered ones filled in
       const own = r.decls.filter((d) => !isTransition(d.property) || d.property === 'all');
-      const block = checkMotionBlock(own.map((d) => ({ property: d.property, value: d.value, ...(d.important ? { important: true } : {}) })), { hover, keyframes: r.guard.keyframes });
+      const ownSlots = new Map(r.decls.filter((d) => d.property.startsWith('--')).map((d) => [d.property, d.value]));
+      const elsewhere = (name: string) => (setBy.get(name) ?? 0) > (ownSlots.has(name) ? 1 : 0);
+      const slots = new Map([...ownSlots].filter(([name]) => !elsewhere(name)));
+      const value = (d: CompiledDecl) => (touchesScale(d.property) && d.property !== 'all' ? withSlots(d.value, slots, new Set(), registered, elsewhere) ?? d.value : d.value);
+      const block = checkMotionBlock(own.map((d) => ({ property: d.property, value: value(d), ...(d.important ? { important: true } : {}) })), { hover, keyframes: r.guard.keyframes });
       for (const v of block) if (v.rule !== 'web/hover-scale' || scaleSure) add(r, v.rule, own[v.at]!, v.message);
     }
   }
@@ -271,6 +304,7 @@ function transitions(
   dynamic: boolean,
   rank: (token: string) => number,
   utilities: RepoUtilities,
+  registered: ReadonlyMap<string, RegisteredProperty>,
   add: (r: Read, rule: MotionRule, decl: CompiledDecl, message: string) => void,
 ): void {
   // a class no guard judges takes no part (PR #16 round 6, row 7): the unconditional bucket still does
@@ -281,7 +315,13 @@ function transitions(
   const families = moving.map((r) => `${r.variants.join(':')}\u0000${familyOf(r.utility)}`);
   if (new Set(families).size !== families.length) return;
   if (new Set(moving.map((r) => r.site.motion!.part)).size > 1 && moving.some((r) => r.variants.length > 0)) return;
-  const buckets = new Map(moving.map((r) => [r.variants.join(':'), new Set(r.variants)]));
+  // the classes that touch a transition: those that set one or `all`, and those that set a slot the list's transition
+  // values read (round 9, row 3: slotsRead). Each variant set they use is a bucket, so a class that only sets a read slot
+  // under a variant (`hover:[--tw-duration:300ms]`) is judged in its state too (round 9, second follow-up: unset, that
+  // slot would read as its fallback)
+  const readSlots = slotsRead(moving, judged);
+  const touching = judged.filter((r) => r.decls.some((d) => isTransition(d.property) || readSlots.has(d.property)));
+  const buckets = new Map(touching.map((r) => [r.variants.join(':'), new Set(r.variants)]));
   // each bucket reads the whole list, so a list whose transitions use more variant sets than MAX_BUCKETS is the rendered
   // stage's (PR #16 round 7, row 0: a constant bound, never a quadratic one)
   if (buckets.size > MAX_BUCKETS) return;
@@ -291,8 +331,6 @@ function transitions(
   // unconditional bucket judged, from the unconditional classes alone (PR #16 round 8, row 8). A class touches one when it
   // sets a `transition*` property, `all`, or a slot the list's transition values read (round 9, row 3: slotsRead), so a
   // scale slot under another hover stack (`group-hover:scale-105`) touches none.
-  const readSlots = slotsRead(moving, judged);
-  const touching = judged.filter((r) => r.decls.some((d) => isTransition(d.property) || readSlots.has(d.property)));
   const hoverStacks = new Set(touching.filter((r) => isHovered(r.guard)).map((r) => r.variants.join(':')));
   const arbitrarySelector = touching.some((r) => r.variants.some((v) => v.startsWith('[') && !v.slice(1).trimStart().startsWith('@')));
   if (hoverStacks.size >= 2 || arbitrarySelector) {
@@ -320,7 +358,7 @@ function transitions(
       .sort((a, b) => a.r.site.motion!.part - b.r.site.motion!.part || rank(a.r.site.token) - rank(b.r.site.token) || a.at - b.at);
     const read = block.filter(({ d }) => isTransition(d.property));
     const reached = new Set<string>();
-    const values = read.map(({ d }) => withSlots(d.value, slots, reached));
+    const values = read.map(({ d }) => withSlots(d.value, slots, reached, registered));
     if (values.some((v) => v === null)) continue;
     // only the slots the transition reads decide it (PR #16 round 6, row 9): one set by two classes is theirs to decide
     if ([...reached].some((slot) => { const by = setters.get(slot) ?? []; return by.length > 1 || by.some((r) => r.site.conditional === true || isRepoUtility(utilities, r.utility)); })) continue;

@@ -39,6 +39,14 @@ export interface CompiledDecl {
   chain: string[];
   written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
 }
+/**
+ * A custom property the compiled CSS registers (PR #16 round 9, second follow-up), as its top-level `@property` rule
+ * says: whether it inherits, and its `initial-value` (null when it has none: guaranteed-invalid where nothing sets it).
+ */
+export interface RegisteredProperty {
+  inherits: boolean;
+  initial: string | null;
+}
 export interface TailwindBuild {
   entry: string;
   version: string;
@@ -51,6 +59,7 @@ export interface TailwindBuild {
   resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
   offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
+  properties: ReadonlyMap<string, RegisteredProperty>; // the build's registered custom properties (the motion rules read them)
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -414,6 +423,7 @@ interface Split {
   byClass: Map<string, CompiledDecl[]>;
   orphans: string[];
   theme: Map<string, string>;
+  properties: Map<string, RegisteredProperty>; // its top-level @property rules (registeredProperties)
   nodes: Map<CompiledDecl, Declaration>;
   unscanned: UnscannedDecl[]; // round 4 row 3: a repo file's theme, base, keyframes or @property rule a class wrote
 }
@@ -543,13 +553,40 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
   return out;
 }
 
+/**
+ * The custom properties an output registers (PR #16 round 9, second follow-up): each top-level `@property` rule a browser
+ * keeps (CSS Properties and Values API 1: `syntax` and `inherits` given, `inherits` true or false, and an
+ * `initial-value` unless the syntax is the universal `"*"`), the last one of a name winning. One nested in another rule
+ * (`@layer`, `@supports`) isn't read: what it registers depends on a condition, so the property stays unregistered.
+ */
+export function registeredProperties(root: Root): Map<string, RegisteredProperty> {
+  const out = new Map<string, RegisteredProperty>();
+  for (const node of root.nodes) {
+    if (node.type !== 'atrule') continue;
+    const name = registeredName(node as unknown as PreprocessorNode);
+    if (name === null || !name.startsWith('--')) continue;
+    const descriptors = new Map<string, string>();
+    node.each((child) => {
+      if (child.type === 'decl') descriptors.set(cssIdentName(child.prop).toLowerCase(), child.value.trim());
+    });
+    const syntax = descriptors.get('syntax');
+    const inherits = descriptors.get('inherits')?.toLowerCase();
+    const initial = descriptors.get('initial-value') ?? null;
+    if (syntax === undefined || (inherits !== 'true' && inherits !== 'false')) continue;
+    if (initial === null && !/^(["'])\s*\*\s*\1$/.test(syntax)) continue;
+    out.set(name, { inherits: inherits === 'true', initial });
+  }
+  return out;
+}
+
 function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>, place: (d: Declaration, context: string) => Placed): Split {
   // an unscanned file's rule is judged at that file (unscannedDecls), never again at a class that uses it
   const seen = new Map(baseline.covered);
   for (const [k, n] of baseline.unscanned) seen.set(k, (seen.get(k) ?? 0) + n);
   const other = new Map(baseline.other);
-  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
-  postcss.parse(css, { map: false }).walkDecls((d) => {
+  const root = postcss.parse(css, { map: false });
+  const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), properties: registeredProperties(root), nodes: new Map(), unscanned: [] };
+  root.walkDecls((d) => {
     const { context, chain, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
@@ -907,6 +944,7 @@ export async function buildTailwind(
   // default scale checked, the classes it adds under Tailwind's default theme that it emits nothing for under the
   // project's (PR #15 Codex review: a safelisted `p-4`), reported on the at-rule as off-scale
   const inline: { site: ClassSite; decls: CompiledDecl[] }[] = [];
+  const properties = new Map(parts.properties);
   const inlineDefaults = { byClass: new Map<string, readonly CompiledDecl[]>(), theme: new Map<string, string>() };
   const unique = [...new Map(inlineSources.map((s) => [s.key, s])).values()];
   for (const source of unique) {
@@ -916,6 +954,7 @@ export async function buildTailwind(
     addStyleFacts(postcss.parse(generated, { map: false }), facts);
     const own = split(generated, baseline, selectorClasses(generated), placer(apiCall(entry, version, () => alone.buildSourceMap())));
     unscanned.push(...own.unscanned);
+    for (const [name, registered] of own.properties) if (!properties.has(name)) properties.set(name, registered);
     for (const [token, decls] of own.byClass) inline.push({ site: at(token), decls });
     if (defaults === null) continue;
     const aloneDefault = await compileDefault(source.key);
@@ -945,7 +984,7 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale };
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, properties };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -960,6 +999,7 @@ export interface BuildWire {
   resolved: string[];
   unscanned: UnscannedDecl[];
   offScale: [string, OffScale][];
+  properties: [string, RegisteredProperty][];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -977,6 +1017,7 @@ export function toWire(b: TailwindBuild): BuildWire {
     resolved: [...b.resolved],
     unscanned: [...b.unscanned],
     offScale: [...b.offScale],
+    properties: [...b.properties],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -995,6 +1036,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
     resolved: w.resolved,
     unscanned: w.unscanned,
     offScale: new Map(w.offScale),
+    properties: new Map(w.properties),
   };
 }
 

@@ -432,10 +432,10 @@ describe('motion rules on compiled Tailwind classes', () => {
     'export function Motion() {',
     '  return (',
     '    <div className="group">',
-    '      <p className="transition-all" />',
+    '      <p className="transition-all duration-300" />',
     '      <p className="hover:scale-105" />',
     '      <p className="group-hover:scale-105" />',
-    '      <p className="transition-[width]" />',
+    '      <p className="transition-[width] duration-300" />',
     '      <p className="transition" />',
     '      <p className="transition-colors" />',
     '      <p className="active:scale-95" />',
@@ -673,7 +673,7 @@ describe('motion rules on compiled Tailwind classes', () => {
           'export const Z = ({ c }: { c: boolean }) => (',
           '  <div>',
           '    <p className="transition-all duration-0" />',
-          "    <p className={cn('transition-all', c && 'duration-0')} />",
+          "    <p className={cn('transition-all duration-300', c && 'duration-0')} />",
           '  </div>',
           ');',
           '',
@@ -690,10 +690,10 @@ describe('motion rules on compiled Tailwind classes', () => {
           "import { cn } from './cn';",
           'export const M = ({ className }: { className: string }) => (',
           '  <div>',
-          "    <p className={cn('transition-all', className)} />",
-          '    <p className={`transition-all ${className}`} />',
-          '    <Card className="transition-all hover:scale-105" />',
-          '    <p {...{ id: className }} className="transition-all" />',
+          "    <p className={cn('transition-all duration-300', className)} />",
+          '    <p className={`transition-all duration-300 ${className}`} />',
+          '    <Card className="transition-all duration-300 hover:scale-105" />',
+          '    <p {...{ id: className }} className="transition-all duration-300" />',
           '  </div>',
           ');',
           '',
@@ -709,7 +709,7 @@ describe('motion rules on compiled Tailwind classes', () => {
         '// test input',
         'export const L = () => (',
         '  <div>',
-        '    <p className="transition-all hover:duration-0" />',
+        '    <p className="transition-all duration-300 hover:duration-0" />',
         '    <p className="duration-0 hover:transition-all" />',
         '    <p className="hover:scale-105 hover:scale-100" />',
         '    <p className="hover:scale-105 hover:-translate-y-1" />',
@@ -750,13 +750,13 @@ describe('motion rules on compiled Tailwind classes', () => {
       '    <button className="[&:hover]:scale-105" />',
       '    <button className="[&:not(:hover)]:scale-105" />',
       '    <button className="[&.active]:hover:scale-105" />',
-      '    <button className="transition-all transition-discrete" />',
+      '    <button className="transition-all duration-300 transition-discrete" />',
       '    <button className="transition-all transition-colors" />',
       "    <p className={cn('duration-300', c && 'transition-[width]')} />",
       '    <p className="transition-all duration-0 duration-300" />',
-      '    <div class="transition-all" className="duration-0" />',
-      '    <div class="transition-all" classList={{ "duration-0": c }} />',
-      "    <p className={'transition-all ' + 'duration-' + '0'} />",
+      '    <div class="transition-all duration-300" className="duration-0" />',
+      '    <div class="transition-all duration-300" classList={{ "duration-0": c }} />',
+      "    <p className={'transition-all duration-300 ' + 'duration-' + '0'} />",
       `    <p className="transition-all [--tw-duration:calc(${sixteen('b')})] [--tw-b:calc(${sixteen('c')})] [--tw-c:calc(${sixteen('d')})] [--tw-d:var(--fx-d)]" />`,
       '    <p className="transition-all transition-[width]" />',
       '  </div>',
@@ -769,10 +769,10 @@ describe('motion rules on compiled Tailwind classes', () => {
       const root = copyOf((r) => {
         appendEntry(r, '@custom-variant pointer (&:hover);\n');
         write(r, 'src/components/Round5.tsx', LINES.join('\n'));
-        write(r, 'src/components/Round5.astro', '<i class="transition-all" class:list={["duration-0"]} />\n<i class="transition-all" class:list={["duration-300"]} />\n');
-        write(r, 'src/components/Round5.vue', '<template>\n  <div>\n    <i class="transition-all" :class="[\'duration-0\']" />\n    <i class="transition-all" :class />\n  </div>\n</template>\n');
-        write(r, 'src/components/Round5.svelte', '<i class="transition-all" class:duration-0={on}></i>\n');
-        write(r, 'src/pages/round5.html', '<p class="transition-all" class="duration-0">test input</p>\n');
+        write(r, 'src/components/Round5.astro', '<i class="transition-all duration-300" class:list={["duration-0"]} />\n<i class="transition-all" class:list={["duration-300"]} />\n');
+        write(r, 'src/components/Round5.vue', '<template>\n  <div>\n    <i class="transition-all duration-300" :class="[\'duration-0\']" />\n    <i class="transition-all duration-300" :class />\n  </div>\n</template>\n');
+        write(r, 'src/components/Round5.svelte', '<i class="transition-all duration-300" class:duration-0={on}></i>\n');
+        write(r, 'src/pages/round5.html', '<p class="transition-all duration-300" class="duration-0">test input</p>\n');
         write(r, 'src/styles/round5.module.css', '/* test input */\n@reference "../app/globals.css";\n.btn {\n  @apply transition-all;\n  @apply hover:duration-0;\n}\n');
       });
       found = (await motionIn(root)).filter(([file]) => String(file).includes('ound5'));
@@ -816,7 +816,7 @@ describe('motion rules on compiled Tailwind classes', () => {
     it("row 19: transition-discrete is tailwind-merge's other family; two transition-property classes are skipped", () => {
       const transitions = lines('src/components/Round5.tsx').map(([line, rule]) => [LINES[(line as number) - 1]!.trim(), rule]);
       expect(transitions.filter(([l]) => String(l).includes('transition-discrete') || String(l).includes('transition-colors') || String(l).includes('transition-[width]'))).toEqual([
-        ['<button className="transition-all transition-discrete" />', 'web/transition-all'],
+        ['<button className="transition-all duration-300 transition-discrete" />', 'web/transition-all'],
       ]);
     });
 
@@ -830,7 +830,7 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it("rows 5, 17 and 25: all of an element's class attributes are one list; a joined string or a repeated attribute is skipped", () => {
       // rendered web/transition-all
-      for (const text of ['    <div class="transition-all" className="duration-0" />', '    <div class="transition-all" classList={{ "duration-0": c }} />', "    <p className={'transition-all ' + 'duration-' + '0'} />"]) {
+      for (const text of ['    <div class="transition-all duration-300" className="duration-0" />', '    <div class="transition-all duration-300" classList={{ "duration-0": c }} />', "    <p className={'transition-all duration-300 ' + 'duration-' + '0'} />"]) {
         expect(lines('src/components/Round5.tsx').filter(([line]) => line === at(text)), text).toEqual([]);
       }
       expect(lines('src/components/Round5.astro')).toEqual([[2, 'web/transition-all']]);
@@ -860,15 +860,15 @@ describe('motion rules on compiled Tailwind classes', () => {
       `    <p className="${chain(2000, '1s')}" />`,
       `    <p className="${chain(3, '1s')}" />`,
       `    <p className="${chain(3, '0s')}" />`,
-      '    <button className="transition-all hover:scale-105 [all:initial]!" />',
+      '    <button className="transition-all duration-300 hover:scale-105 [all:initial]!" />',
       '    <button className="transition-all [all:initial]" />',
       '    <button className="transition-all duration-300 [all:initial]" />',
       '    <button className="hover:scale-105 hover:[all:unset]" />',
-      '    <i className="pointer:transition-all" />',
-      '    <i className="focus:transition-all" />',
-      '    <i className="md:transition-all" />',
-      '    <i className="hover:transition-all" />',
-      '    <i className="transition-all focus:duration-0" />',
+      '    <i className="pointer:transition-all pointer:duration-300" />',
+      '    <i className="focus:transition-all focus:duration-300" />',
+      '    <i className="md:transition-all md:duration-300" />',
+      '    <i className="hover:transition-all hover:duration-300" />',
+      '    <i className="transition-all duration-300 focus:duration-0" />',
       '    <button className="transition-all duration-300 bg-linear-to-r from-action-primary to-surface-default" />',
       '    <button className="transition-all duration-300 drop-shadow-md drop-shadow-black" />',
       '    <p className="transition-all duration-0 *:[transition-duration:300ms]" />',
@@ -894,7 +894,7 @@ describe('motion rules on compiled Tailwind classes', () => {
       const root = copyOf((r) => {
         appendEntry(r, '@custom-variant pointer (&:hover);\n@theme {\n  --breakpoint-wide: 90rem;\n}\n');
         write(r, 'src/components/Round6.tsx', LINES.join('\n'));
-        write(r, 'src/components/Round6.svelte', '<i class="transition-all duration-{0}"></i>\n<i class="transition-all {x}"></i>\n');
+        write(r, 'src/components/Round6.svelte', '<i class="transition-all duration-300 duration-{0}"></i>\n<i class="transition-all duration-300 {x}"></i>\n');
         write(r, 'src/styles/round6.module.css', [
           '/* test input */',
           '@reference "../app/globals.css";',
@@ -922,7 +922,7 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it('row 3: a class setting all takes part at its place and priority', () => {
       // rendered web/transition-all and web/hover-scale
-      expect(tsx('transition-all hover:scale-105 [all:initial]!')).toEqual([]);
+      expect(tsx('transition-all duration-300 hover:scale-105 [all:initial]!')).toEqual([]);
       expect(tsx('"transition-all [all:initial]"')).toEqual([]);
       expect(tsx('transition-all duration-300 [all:initial]')).toEqual([]);
       expect(tsx('hover:scale-105 hover:[all:unset]')).toEqual([]);
@@ -937,11 +937,11 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it('row 7: transitions use the variant guard; the unconditional bucket is still judged', () => {
       // a custom or focus state: rendered web/transition-all
-      expect(tsx('pointer:transition-all')).toEqual([]);
-      expect(tsx('focus:transition-all')).toEqual([]);
-      expect(tsx('md:transition-all')).toEqual(['web/transition-all']);
-      expect(tsx('"hover:transition-all"')).toEqual(['web/transition-all']);
-      expect(tsx('transition-all focus:duration-0')).toEqual(['web/transition-all']);
+      expect(tsx('pointer:transition-all pointer:duration-300')).toEqual([]);
+      expect(tsx('focus:transition-all focus:duration-300')).toEqual([]);
+      expect(tsx('md:transition-all md:duration-300')).toEqual(['web/transition-all']);
+      expect(tsx('"hover:transition-all hover:duration-300"')).toEqual(['web/transition-all']);
+      expect(tsx('transition-all duration-300 focus:duration-0')).toEqual(['web/transition-all']);
     });
 
     it("row 9 (the confirm's 1): only the slots a transition reads decide it", () => {
@@ -1182,7 +1182,7 @@ describe('motion rules on compiled Tailwind classes', () => {
       "hover:[&[data-x='(']_>_span]:scale-105",
       "[&[data-x='\\:hover']]:scale-105",
       'hover:[transition:all_1s] [&:hover]:[transition-duration:0s]',
-      'transition-all [&:hover]:duration-0',
+      'transition-all duration-300 [&:hover]:duration-0',
       'hover:transition-all hover:duration-0',
       'hover:transition-all hover:duration-300',
     ];
@@ -1222,7 +1222,7 @@ describe('motion rules on compiled Tailwind classes', () => {
     it('row 8: two hover stacks, or an arbitrary selector variant, leave only the unconditional bucket judged', () => {
       // rendered web/transition-all: `[&:hover]` is emitted later, with equal specificity
       expect(tsx('hover:[transition:all_1s] [&:hover]:[transition-duration:0s]')).toEqual([]);
-      expect(tsx('transition-all [&:hover]:duration-0')).toEqual(['web/transition-all']);
+      expect(tsx('transition-all duration-300 [&:hover]:duration-0')).toEqual(['web/transition-all']);
       expect(tsx('hover:transition-all hover:duration-0')).toEqual([]);
       expect(tsx('hover:transition-all hover:duration-300')).toEqual(['web/transition-all']);
     });
@@ -1237,7 +1237,7 @@ describe('motion rules on compiled Tailwind classes', () => {
   describe('round 9: one class list, as written', () => {
     const CLASSES = [
       'hover:transition-all hover:duration-300 group-hover:scale-105',
-      'hover:transition-all [&:hover]:duration-0',
+      'hover:transition-all hover:duration-300 [&:hover]:duration-0',
       'hover:transition-all hover:duration-300 group-hover:[--tw-scale-x:2]',
       'hover:transition-all hover:[--tw-duration:var(--tw-x)] group-hover:[--tw-x:0s]',
       'hover:transition-all hover:duration-300 group-hover:[--tw-ease:linear]',
@@ -1258,7 +1258,7 @@ describe('motion rules on compiled Tailwind classes', () => {
 
     it('row 3: a class that sets a slot the transitions read, directly or through another slot, still leaves one bucket', () => {
       // rendered web/transition-all: `[&:hover]` is emitted later, with equal specificity
-      expect(tsx('hover:transition-all [&:hover]:duration-0')).toEqual([]);
+      expect(tsx('hover:transition-all hover:duration-300 [&:hover]:duration-0')).toEqual([]);
       // `--tw-x` is read through `--tw-duration`; `--tw-ease` directly: each under a second hover stack
       expect(tsx('hover:transition-all hover:[--tw-duration:var(--tw-x)] group-hover:[--tw-x:0s]')).toEqual([]);
       expect(tsx('hover:transition-all hover:duration-300 group-hover:[--tw-ease:linear]')).toEqual([]);
@@ -1330,10 +1330,11 @@ describe('motion rules on compiled Tailwind classes', () => {
     });
 
     it('it follows the bucket and variant rules a --tw-* slot follows', () => {
-      // the unconditional bucket holds no hover class, so the slot is unset there, as `hover:duration-0` leaves
-      // `--tw-duration` unset: one finding each
+      // the unconditional bucket holds no hover class, so the slot is unset there: the unregistered --my-dur stays
+      // unknown, non-zero; the registered --tw-duration `hover:duration-0` leaves unset takes its 0s fallback (the second
+      // follow-up)
       expect(kit(`${MY} hover:[--my-dur:0s]`)).toEqual(['web/transition-all']);
-      expect(kit('transition-all hover:duration-0')).toEqual(['web/transition-all']);
+      expect(kit('transition-all hover:duration-0')).toEqual([]);
       // the hover bucket holds the hover class and the unconditional one
       expect(kit(`hover:${MY} hover:[--my-dur:0s]`)).toEqual([]);
       expect(kit(`hover:${MY} [--my-dur:0s]`)).toEqual([]);
@@ -1349,9 +1350,9 @@ describe('motion rules on compiled Tailwind classes', () => {
     });
 
     it("Tailwind's default theme: --default-transition-duration decides only through a fallback the list reaches", () => {
-      // `--tw-duration` is unset, so the duration is `var(--tw-duration, …)`: non-zero by the convention, whatever the
-      // fallback holds
-      for (const value of ['0s', '200ms', 'var(--x)']) expect(plain(`transition-all [--default-transition-duration:${value}]`), value).toEqual(['web/transition-all']);
+      // `--tw-duration` is registered and unset, so its var() takes the fallback the list sets (the second follow-up)
+      expect(plain('transition-all [--default-transition-duration:0s]')).toEqual([]);
+      for (const value of ['200ms', 'var(--x)']) expect(plain(`transition-all [--default-transition-duration:${value}]`), value).toEqual(['web/transition-all']);
       expect(plain('transition-all hover:[--default-transition-duration:0s]')).toEqual(['web/transition-all']);
       expect(plain('transition-all hover:duration-0')).toEqual(['web/transition-all']);
       // `--tw-duration: initial` takes the fallback, `var(--default-transition-duration)`, which the list sets
@@ -1368,6 +1369,130 @@ describe('motion rules on compiled Tailwind classes', () => {
       // only the duration decides, with the easing filled in or not
       expect(plain('transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:0s]')).toEqual([]);
       expect(plain('transition-all [--tw-duration:initial] [--tw-ease:initial] [--default-transition-timing-function:linear] [--default-transition-duration:200ms]')).toEqual(['web/transition-all']);
+    });
+  });
+
+  // PR #16 round 9, second follow-up: a slot the list doesn't set is read as CSS defines it, from the compiled CSS's own
+  // @property rule: one that doesn't inherit holds its initial-value, or is guaranteed-invalid (its var() takes the
+  // fallback; with none, the bucket is skipped); an unregistered or inheriting one stays unknown, non-zero by the
+  // convention in the duration slot. This reverses round 5, row 10's "a Tailwind transition-* class still reports".
+  describe('round 9, second follow-up: registered slots read as CSS defines them', () => {
+    const KIT = [
+      'transition-all',
+      'transition-all duration-300',
+      'transition-all [--tw-duration:var(--x)]',
+      'transition-all hover:duration-0',
+      'hover:scale-x-110',
+      'hover:[scale:var(--tw-scale-x)_var(--tw-scale-y)]',
+      'transition-all hover:[--tw-duration:300ms]',
+    ];
+    // test inputs: properties the repo registers itself, in its entry
+    const REGISTERED = [
+      '@property --r9-dur { syntax: "<time>"; inherits: false; initial-value: 200ms; }',
+      '@property --r9-zero { syntax: "<time>"; inherits: false; initial-value: 0s; }',
+      '@property --r9-open { syntax: "*"; inherits: false; }',
+      '@property --r9-inh { syntax: "<time>"; inherits: true; initial-value: 0s; }',
+      '@property --r9-s { syntax: "<number>"; inherits: false; initial-value: 1.5; }',
+      // a browser keeps neither: no inherits descriptor, and one nested in a condition
+      '@property --r9-bad { syntax: "<time>"; initial-value: 0s; }',
+      '@supports (display: grid) { @property --r9-nested { syntax: "<time>"; inherits: false; initial-value: 0s; } }',
+    ];
+    const OWN = [
+      '[transition:all_var(--r9-dur)]',
+      '[transition:all_var(--r9-zero,1s)]',
+      '[transition:all_var(--r9-open,0s)]',
+      '[transition:all_var(--r9-open)]',
+      '[transition:all_var(--r9-inh)]',
+      '[transition:all_var(--r9-unregistered,0s)]',
+      '[transition:all_var(--r9-dur)] [--r9-dur:0s]',
+      '[transition:all_var(--r9-dur,0s)] [--r9-dur:initial]',
+      '[transition:all_var(--r9-dur,0s)] [--r9-dur:unset]',
+      'hover:[scale:var(--r9-s)]',
+      '[--r9-s:1] hover:[scale:var(--r9-s)]',
+      '[transition:all_var(--r9-bad,0s)]',
+      '[transition:all_var(--r9-nested,0s)]',
+    ];
+    const DEFAULT = [
+      'transition-all',
+      'transition-all [--default-transition-duration:0s]',
+      'transition-all [--default-transition-duration:200ms]',
+      'transition-all hover:[--default-transition-duration:0s]',
+      'transition-all hover:duration-0',
+    ];
+    const linesOf = (classes: string[]) => ['// test input: one case per line (PR #16 round 9, second follow-up)', 'export const R = () => (', '  <div>', ...classes.map((c) => `    <button className="${c}" />`), '  </div>', ');', ''];
+    let found: unknown[][];
+    beforeAll(async () => {
+      const kit = copyOf((r) => write(r, 'src/components/Registered.tsx', linesOf(KIT).join('\n')));
+      const own = copyOf((r) => {
+        appendEntry(r, `/* test input */\n${REGISTERED.join('\n')}\n`);
+        write(r, 'src/components/Registered.tsx', linesOf(OWN).join('\n'));
+      });
+      const plain = copyOf((r) => {
+        write(r, 'src/app/globals.css', '/* test input: Tailwind with its default theme */\n@import "tailwindcss";\n');
+        write(r, 'src/components/Registered.tsx', linesOf(DEFAULT).join('\n'));
+      });
+      found = [];
+      for (const [root, label] of [[kit, 'kit'], [own, 'own'], [plain, 'default']] as const) {
+        const units = await runSource(await ctxOf(root));
+        for (const f of units.flatMap((u) => u.findings)) if (MOTION.has(f.rule) && (f.file ?? '').includes('Registered')) found.push([label, f.line, f.rule]);
+      }
+    }, 300_000);
+    const on = (theme: 'kit' | 'own' | 'default', list: string[], classes: string) => {
+      const line = linesOf(list).indexOf(`    <button className="${classes}" />`) + 1;
+      expect(line, classes).toBeGreaterThan(0);
+      return found.filter(([t, l]) => t === theme && l === line).map(([, , rule]) => rule);
+    };
+
+    it("the kit's theme: a bare transition-all animates nothing, since its unset --tw-duration takes the 0s fallback", () => {
+      const kit = (c: string) => on('kit', KIT, c);
+      expect(kit('transition-all')).toEqual([]);
+      expect(kit('transition-all duration-300')).toEqual(['web/transition-all']);
+      // a var() the list sets in the duration slot counts as non-zero
+      expect(kit('transition-all [--tw-duration:var(--x)]')).toEqual(['web/transition-all']);
+      // the unconditional bucket holds no hover class: --tw-duration unset, so 0s
+      expect(kit('transition-all hover:duration-0')).toEqual([]);
+      // a class that only sets the read slot under a variant is judged in that state: 300ms on hover
+      expect(kit('transition-all hover:[--tw-duration:300ms]')).toEqual(['web/transition-all']);
+    });
+
+    it("Tailwind's default theme: the fallback var(--default-transition-duration) is unregistered, so non-zero unless the list sets it", () => {
+      const plain = (c: string) => on('default', DEFAULT, c);
+      expect(plain('transition-all')).toEqual(['web/transition-all']);
+      expect(plain('transition-all [--default-transition-duration:0s]')).toEqual([]);
+      expect(plain('transition-all [--default-transition-duration:200ms]')).toEqual(['web/transition-all']);
+      expect(plain('transition-all hover:[--default-transition-duration:0s]')).toEqual(['web/transition-all']);
+      expect(plain('transition-all hover:duration-0')).toEqual(['web/transition-all']);
+    });
+
+    it('a property the repo registers: its initial-value, or its fallback when it has none, unless it inherits', () => {
+      const own = (c: string) => on('own', OWN, c);
+      expect(own('[transition:all_var(--r9-dur)]')).toEqual(['web/transition-all']);
+      expect(own('[transition:all_var(--r9-zero,1s)]')).toEqual([]);
+      expect(own('[transition:all_var(--r9-open,0s)]')).toEqual([]);
+      // guaranteed-invalid with no fallback: the bucket is skipped (rendered web/transition-all)
+      expect(own('[transition:all_var(--r9-open)]')).toEqual([]);
+      // an inheriting or unregistered one may come from an ancestor: unknown, so non-zero
+      expect(own('[transition:all_var(--r9-inh)]')).toEqual(['web/transition-all']);
+      expect(own('[transition:all_var(--r9-unregistered,0s)]')).toEqual(['web/transition-all']);
+      // a slot the list sets is read as now; `initial`, and `unset` on one that doesn't inherit, give its initial-value
+      expect(own('[transition:all_var(--r9-dur)] [--r9-dur:0s]')).toEqual([]);
+      expect(own('[transition:all_var(--r9-dur,0s)] [--r9-dur:initial]')).toEqual(['web/transition-all']);
+      expect(own('[transition:all_var(--r9-dur,0s)] [--r9-dur:unset]')).toEqual(['web/transition-all']);
+      // a registration a browser drops leaves the property unregistered: unknown, so non-zero
+      expect(own('[transition:all_var(--r9-bad,0s)]')).toEqual(['web/transition-all']);
+      expect(own('[transition:all_var(--r9-nested,0s)]')).toEqual(['web/transition-all']);
+    });
+
+    it('scale slots: an unset one holds its initial-value, never unknown', () => {
+      // --tw-scale-x is 110%, y and z their initial 1: a scale-up on x, with no other class touching scale (round 7,
+      // row 10), and 1.1 in magnitude above 1
+      expect(on('kit', KIT, 'hover:scale-x-110')).toEqual(['web/hover-scale']);
+      // both unset: 1 and 1, no scale-up
+      expect(on('kit', KIT, 'hover:[scale:var(--tw-scale-x)_var(--tw-scale-y)]')).toEqual([]);
+      // a registered initial-value above 1 is a scale-up on hover
+      expect(on('own', OWN, 'hover:[scale:var(--r9-s)]')).toEqual(['web/hover-scale']);
+      // one another class of the list sets stays unknown: here it is 1 on hover, never its initial 1.5
+      expect(on('own', OWN, '[--r9-s:1] hover:[scale:var(--r9-s)]')).toEqual([]);
     });
   });
 });

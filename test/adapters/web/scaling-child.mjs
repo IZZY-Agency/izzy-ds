@@ -69,7 +69,7 @@ const { addClassExpr, inClassGroup, newScan, rootState } = await src('adapters/w
 const { classifyProject } = await src('adapters/web/project.ts');
 const { indexRegistry } = await src('core/registry.ts');
 const { classMotion, NO_UTILITIES } = await src('adapters/web/source/tailwind-motion.ts');
-const { applySitesOf, scalingSplit, scalingBaseline } = await src('adapters/web/source/tailwind-compile.ts');
+const { applySitesOf, registeredProperties, scalingSplit, scalingBaseline } = await src('adapters/web/source/tailwind-compile.ts');
 const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
@@ -197,18 +197,20 @@ const FAMILIES = {
 
 const SYNTAX = { '.scss': 'postcss-scss', '.less': 'postcss-less', '.html': 'postcss-html' };
 const place = () => ({ kind: 'other' });
-// Tailwind's compile of a list's classes, as written, and of none (the baseline): third-party work, made before the run
+// Tailwind's compile of a list's classes, as written, and of none (the baseline): third-party work, made before the run,
+// with the custom properties it registers, which the compile step reads (PR #16 round 9, second follow-up)
 async function compiled(tokens) {
   const compiler = await tailwind.compile('@tailwind utilities;\n');
   const unique = [...new Set(tokens)];
-  return { unique, css: compiler.build(unique), none: compiler.build([]) };
+  const css = compiler.build(unique);
+  return { unique, css, none: compiler.build([]), properties: registeredProperties(require('postcss').parse(css)) };
 }
 // the Tailwind check's own work on a compile: the baseline and the split into each class's declarations, then the motion
 // rules on the class sites
 function judge(sites, build) {
   const b = scalingSplit(build.css, scalingBaseline(build.none, place), new Set(build.unique), place);
   const ranks = new Map([...b.byClass.keys()].map((token, i) => [token, i]));
-  return classMotion(sites, (site) => b.byClass.get(site.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES).size;
+  return classMotion(sites, (site) => b.byClass.get(site.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES, build.properties).size;
 }
 
 // The run of a family on one text: what it does once, its third-party inputs prepared outside it.

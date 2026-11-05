@@ -164,7 +164,7 @@ export function judgeClasses(
   // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the run or the value rules
   let motion = new Map<ClassSite, Finding[]>();
   try {
-    motion = classMotion(sites, declsOf, rank, utilities);
+    motion = classMotion(sites, declsOf, rank, utilities, build.properties);
   } catch (err) {
     onMotionError(errorText(err));
   }
