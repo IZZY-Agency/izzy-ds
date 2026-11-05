@@ -51,6 +51,7 @@ const FAMILIES = [
   'keyframes: many range selectors', 'keyframes: commented range selectors', 'scope: long prelude lists',
   'scope: deep parentheses in a prelude', 'scope: comments around to', 'css: many @scope rules', 'tailwind: nested @property rules',
   'tailwind: a fallback cycle', 'tailwind: substitution boundaries', 'tokens: whitespace at join boundaries',
+  'jsx: nested helper calls', 'jsx: helpers in a touching join operand', 'jsx: nested template holes', 'css: long @layer names',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {

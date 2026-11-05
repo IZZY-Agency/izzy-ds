@@ -208,6 +208,14 @@ const FAMILIES = {
   'tailwind: a fallback cycle': ['classes', 'A.html', (k) => `<p class="[transition:all_var(--a0)] ${range(k, (i) => `[--a${i}:var(--z,var(--a${(i + 1) % k}))] `)}">x</p>`],
   'tailwind: substitution boundaries': ['classes', 'A.html', (k) => `<p class="[transition:all${range(k, (i) => `_var(--x${i % 64},_${i % 9}s)`)}] ${range(64, (i) => `[--x${i}:initial] `)}">x</p>`],
   'tokens: whitespace at join boundaries': ['join', '', (k) => range(k, (i) => `a${i % 10} |  b${i % 10}| `)],
+  // PR #16 round 12, rows 1, 2 and 4: nested helper calls (each read once: the walker skips what a class expression read),
+  // the same tree as a touching join operand (none of it read), and one long @layer name with comments between its parts.
+  // Each level holds 40 classes, so 200 KB stays under the nesting guard's 2,000 levels.
+  'jsx: nested helper calls': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={${`cn("${range(40, (i) => `c${i} `)}", `.repeat(k)}cn("p-[13px]")${')'.repeat(k)}} />;\n`],
+  'jsx: helpers in a touching join operand': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={"x" + ${`cn("${range(40, (i) => `c${i} `)}", `.repeat(k)}cn("p-[13px]")${')'.repeat(k)}} />;\n`],
+  // templates nested in each other's holes, a helper at the bottom: each template's holes read once (found testing row 2)
+  'jsx: nested template holes': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={${`\`a${' x'.repeat(100)} \${`.repeat(k)}cn("p-[13px]")${'}\`'.repeat(k)}} />;\n`],
+  'css: long @layer names': ['css', 'a.css', (k) => `@layer ${range(k, (i) => `l${i % 100}/**/.`)}z { .a:hover { transition: width 1s; scale: 1.05 } }\n`],
   'scss: deep nesting': ['css', 'a.scss', (k) => `.a {\n${'&:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n}\n`],
   'scss: many blocks with @at-root and interpolation': ['css', 'a.scss', (k) => range(k, (i) => `.a${i}:hover { @at-root .b { scale: 1.05 } &:#{$s} { scale: 1.05 } transition: all 1s; }\n`)],
   'less: deep nesting': ['css', 'a.less', (k) => `${'.a:hover { transition: all 1s; @v: 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
