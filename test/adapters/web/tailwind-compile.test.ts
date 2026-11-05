@@ -1642,9 +1642,11 @@ describe('motion rules on compiled Tailwind classes', () => {
       })).toEqual([]);
     }, 180_000);
 
-    it("row 13: a repo's own --tw-duration registration that inherits: Tailwind's, written after it, wins", async () => {
-      // the probe's output holds the repo's rule, then Tailwind's own for the slot (the last valid rule wins,
-      // css-properties-values-api-1), so the slot stays registered, inherits: false, and the bare transition-all gives none
+    it("row 13: a repo's own --tw-duration registration that inherits: Tailwind's output keeps its own instead", async () => {
+      // pinned, Tailwind 4.3.3 probed: its output keeps one @property per name, its own, so once the probe's duration-0 is
+      // in the build (as once any duration-* class is) the repo's rule is dropped and the slot reads inherits: false. With
+      // only transition-all in the project the real build keeps the repo's rule, so this reading skips a finding the
+      // convention would give there: the safe side
       expect(await motionOfP((r) => {
         bare(r);
         appendEntry(r, '@property --tw-duration { syntax: "*"; inherits: true; }\n');
