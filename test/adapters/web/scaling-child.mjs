@@ -74,6 +74,7 @@ const postcssParse = require('postcss').parse;
 const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
 const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapters/web/source/motion-check.ts');
 const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
+const { catalogFindings } = await src('adapters/web/source/copy.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
 const tailwind = require('tailwindcss');
@@ -215,6 +216,12 @@ const FAMILIES = {
   'jsx: helpers in a touching join operand': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={"x" + ${`cn("${range(40, (i) => `c${i} `)}", `.repeat(k)}cn("p-[13px]")${')'.repeat(k)}} />;\n`],
   // templates nested in each other's holes, a helper at the bottom: each template's holes read once (found testing row 2)
   'jsx: nested template holes': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={${`\`a${' x'.repeat(100)} \${`.repeat(k)}cn("p-[13px]")${'}\`'.repeat(k)}} />;\n`],
+  // PR #16 round 13, rows 1 to 3: a catalog's location pass, deep with long keys and wide; one custom property set by
+  // many classes; helpers in a helper's template literal holes
+  'catalog: deep nesting with long keys': ['catalog', '', (k) => `${`{"m":"Hello!","n":"Hello!","${'a'.repeat(57)}":`.repeat(k)}"Hello!"${'}'.repeat(k)}`],
+  'catalog: wide catalogs': ['catalog', '', (k) => `{${range(k, (i) => `"key-${i}":"Hello ${i}!",`)}"end":"x"}`],
+  'tailwind: repeated setters of one custom property': ['classes', 'A.html', (k) => `<p class="[transition:all_1s] ${'scale-0 '.repeat(k)}">x</p>`],
+  'jsx: helper template holes': ['tpl', 'A.tsx', (k) => `function cn(...x) { return x.join(" "); }\nexport const A = () => <p className={cn(\`${range(k, (i) => `a${i % 64} \${cn("p-[${i % 64}px]")} `)}\`)} />;\n`],
   'css: long @layer names': ['css', 'a.css', (k) => `@layer ${range(k, (i) => `l${i % 100}/**/.`)}z { .a:hover { transition: width 1s; scale: 1.05 } }\n`],
   'scss: deep nesting': ['css', 'a.scss', (k) => `.a {\n${'&:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n}\n`],
   'scss: many blocks with @at-root and interpolation': ['css', 'a.scss', (k) => range(k, (i) => `.a${i}:hover { @at-root .b { scale: 1.05 } &:#{$s} { scale: 1.05 } transition: all 1s; }\n`)],
@@ -305,6 +312,10 @@ async function prepare(kind, file, text) {
       return async () => (validSelector(text) ? 1 : 0);
     case 'keyframes':
       return async () => (validKeyframeSelector(text) ? 1 : 0);
+    case 'catalog': {
+      const json = JSON.parse(text); // the parse, V8's, made once
+      return async () => catalogFindings({ file: 'en.json', locale: 'en', keep: [] }, text, json).length;
+    }
     case 'scope':
       return async () => (scopePrelude(text) === null ? 0 : 1);
     case 'join': {

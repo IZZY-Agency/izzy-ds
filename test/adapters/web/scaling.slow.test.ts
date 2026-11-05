@@ -52,6 +52,8 @@ const FAMILIES = [
   'scope: deep parentheses in a prelude', 'scope: comments around to', 'css: many @scope rules', 'tailwind: nested @property rules',
   'tailwind: a fallback cycle', 'tailwind: substitution boundaries', 'tokens: whitespace at join boundaries',
   'jsx: nested helper calls', 'jsx: helpers in a touching join operand', 'jsx: nested template holes', 'css: long @layer names',
+  'catalog: deep nesting with long keys', 'catalog: wide catalogs', 'tailwind: repeated setters of one custom property',
+  'jsx: helper template holes',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {
