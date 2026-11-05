@@ -8,7 +8,7 @@ import { indexRegistry, type Registry, type RegistryToken } from '../../../src/c
 import { ToolMissingError } from '../../../src/adapters/web/tools.js';
 import { forAliases } from '../../../src/adapters/web/source/templates/vue.js';
 import {
-  checkSites, extractSites, scriptBlocks, styleBlocks, type StyleSite,
+  checkSites, classTokens, extractSites, scriptBlocks, styleBlocks, type StyleSite,
 } from '../../../src/adapters/web/source/templates/index.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -1012,5 +1012,43 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(await rules('export const A = () => <p className={"p-[13px] ".concat("x")} />;\n')).toEqual(['web/tailwind-arbitrary-value']);
     });
   });
-});
 
+  // PR #16 round 12, rows 1 and 2 (Codex xhigh on c41c338..72275a5; origin/main gives the same numbers for row 1). Test
+  // inputs throughout.
+  describe('round 12: each node of a class expression is read once', () => {
+    it('row 1: 1,990 nested helper calls are read once each, in a 256 MB child: one class entry per token', () => {
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const item = 'cn("' + Array.from({ length: 16 }, (_, i) => 'c' + i).join(' ') + '",';
+        const input = 'export const A = () => <p className={' + item.repeat(1990) + 'cn("p-[13px]")' + ')'.repeat(1990) + '} />;';
+        const start = performance.now();
+        const out = t.scanOf(await t.parseTemplate('A.tsx', input, project));
+        console.log(JSON.stringify({ classes: out.classes.length, sites: out.classSites.length, ms: performance.now() - start }));
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      // it ran out of heap: each nested helper was read again from the walker, and every reading added its tokens
+      expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+      expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number };
+      expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 1990 * 16 + 1, sites: 1990 * 16 + 1 });
+      expect(out.ms).toBeLessThan(2000);
+    }, 60_000);
+
+    it('row 1: a token read twice, by a class expression and by the walker, is one class entry', async () => {
+      expect(await classTokens('A.tsx', 'import { cn } from "./cn";\nexport const A = () => <p className={cn("a", cn("b", cn("c")))} />;\n', project)).toEqual(['a', 'b', 'c']);
+      expect(await classTokens('A.tsx', 'import { cn } from "./cn";\nconst s = cn("a", cn("b"));\n', project)).toEqual(['a', 'b']);
+    });
+  });
+});

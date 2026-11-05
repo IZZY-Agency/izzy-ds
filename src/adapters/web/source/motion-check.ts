@@ -91,19 +91,28 @@ const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
 /**
  * A trailing `!important` is the declaration's priority, never part of its value (a Vue or JSX style object keeps it).
- * Read by one scan from the end (PR #16 round 5, row 15): `/\s*!\s*important\s*$/` backtracks over every whitespace
- * run, quadratic on a long one.
+ * Read on the value's CSS tokens, from the end (PR #16 round 12, row 6): a `!` delim, then the identifier `important`,
+ * decoded and folded (`!\69mportant`, `!IMPORTANT`), whitespace or comments allowed between and after. postcss sets its
+ * `important` flag for a plain one and keeps an escaped one in the value, so this reading covers both. Linear (the
+ * tokenizer), and only for a value that holds a `!`.
  */
 export function splitImportant(value: string): { value: string; important: boolean } {
-  let end = value.length;
-  while (end > 0 && isSpace(value[end - 1])) end--;
-  if (end < 9 || asciiLower(value.slice(end - 9, end)) !== 'important') return { value, important: false };
-  let at = end - 9;
-  while (at > 0 && isSpace(value[at - 1])) at--;
-  if (at === 0 || value[at - 1] !== '!') return { value, important: false };
+  if (!value.includes('!')) return { value, important: false };
+  const { tokens } = cssTokens(value);
+  let at = tokens.length - 1;
+  const skip = () => {
+    while (at >= 0 && (isSpaceToken(tokens[at]) || isComment(tokens[at]))) at--;
+  };
+  skip();
+  const word = tokens[at];
+  if (word === undefined || word[0] !== TokenType.Ident || asciiLower(String(valueOf(word))) !== 'important') return { value, important: false };
   at--;
-  while (at > 0 && isSpace(value[at - 1])) at--;
-  return { value: value.slice(0, at), important: true };
+  skip();
+  const bang = tokens[at];
+  if (bang === undefined || bang[0] !== TokenType.Delim || valueOf(bang) !== '!') return { value, important: false };
+  let end = bang[2];
+  while (end > 0 && isSpace(value[end - 1])) end--;
+  return { value: value.slice(0, end), important: true };
 }
 const withoutImportant = (value: string) => splitImportant(value).value;
 // A preprocessor reference or escape (`$x`, `@x`, `#{…}`, `@{…}`, Less `~"…"`): its value is the compiler's to give.
@@ -511,8 +520,11 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
 
 /** A postcss container as mixedBlock reads it: its own children. */
 export interface BlockNode {
-  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; selector?: string; variable?: boolean; isNested?: boolean }[];
+  nodes?: readonly { type: string; prop?: string; name?: string; params?: string; raws?: { afterName?: string }; selector?: string; variable?: boolean; isNested?: boolean }[];
 }
+// An at-rule child's name as a browser reads it (PR #16 round 12, row 5): decoded from the whole raw at-rule, postcss's
+// `name` and the params it may have split an escape into (`@m\65 dia` is `m` and `\65 dia`), and folded.
+const atRuleName = (n: { name?: string; params?: string; raws?: { afterName?: string } }) => asciiLower(cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName).name);
 // The properties an @apply beside them may set too, so that the block's motion depends on what the class gives (PR #16
 // rounds 4 and 6): transitions, scale and transform, and `all`, which resets them.
 const isMotionKind = (property: string) => {
@@ -526,7 +538,7 @@ const isMotionKind = (property: string) => {
  */
 export function applyMixed(block: BlockNode | undefined): boolean {
   const nodes = block?.nodes ?? [];
-  return nodes.some((n) => n.type === 'atrule' && asciiLower(cssIdentName(n.name ?? '')) === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
+  return nodes.some((n) => n.type === 'atrule' && atRuleName(n) === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
 }
 
 // The at-rules that can't add a declaration to the block holding them (PR #16 round 6, row 11): conditions and layers
@@ -549,7 +561,7 @@ export function preprocessorMixed(block: BlockNode | undefined): boolean {
     if (n.type === 'rule') return NESTED_PROPERTY.test(n.selector ?? '');
     if (n.type !== 'atrule') return true;
     if (n.variable === true) return false; // a Less variable or detached ruleset definition, never applied here
-    return !BLOCK_AT_RULES.has(asciiLower(cssIdentName(n.name ?? '')));
+    return !BLOCK_AT_RULES.has(atRuleName(n));
   });
 }
 /** Whether a block's motion depends on what another place adds to it (applyMixed, preprocessorMixed): it is skipped. */
@@ -1028,17 +1040,17 @@ export interface EnclosingNode {
   name?: string;
   params?: string;
   raws?: { afterName?: string };
-  source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its syntax (syntaxOf)
+  source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its dialect (dialectOf)
   variable?: boolean; // postcss-less's: a Less variable or detached ruleset definition
 }
-// A stylesheet root's syntax (PR #16 round 10, row 14): a preprocessor's when postcss-html marks the block's `lang` as
-// one, or the file is one (`.scss`, `.sass`, `.less`); plain CSS otherwise.
-const PREPROCESSOR_LANG = /^(?:scss|sass|less)$/i;
-function syntaxOf(root: EnclosingNode): SelectorSyntax {
-  const lang = root.source?.lang;
-  if (lang !== undefined) return PREPROCESSOR_LANG.test(lang) ? 'preprocessor' : 'css';
-  return /\.(?:scss|sass|less)$/i.test(root.source?.input?.file ?? '') ? 'preprocessor' : 'css';
+// A stylesheet's dialect (PR #16 round 10, row 14; round 12, row 3), from postcss-html's `lang` for a markup block or the file's extension: SCSS (`.scss`, `.sass`),
+// Less, or plain CSS. Its selector syntax is a preprocessor's for either preprocessor (`&-x` is a suffix in both).
+export type Dialect = 'css' | 'scss' | 'less';
+function dialectOf(root: EnclosingNode): Dialect {
+  const lang = root.source?.lang?.toLowerCase() ?? /\.(scss|sass|less)$/i.exec(root.source?.input?.file ?? '')?.[1]?.toLowerCase();
+  return lang === 'scss' || lang === 'sass' ? 'scss' : lang === 'less' ? 'less' : 'css';
 }
+const syntaxOfDialect = (d: Dialect): SelectorSyntax => (d === 'css' ? 'css' : 'preprocessor');
 
 /**
  * Where a block or class stands for the motion rules (PR #16 rounds 4 to 7), read through one guard from its enclosing
@@ -1070,10 +1082,11 @@ export interface GuardState {
   keyframes: boolean;
   nested: boolean;
   syntax: SelectorSyntax;
+  dialect: Dialect; // the stylesheet's (round 12, row 3): which preprocessor's own at-rules it has, if any
   at: { hovered: boolean; negated: boolean };
   sel: { hovered: boolean; negated: boolean };
 }
-const OPEN_STATE: GuardState = { judged: true, keyframes: false, nested: false, syntax: 'css', at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
+const OPEN_STATE: GuardState = { judged: true, keyframes: false, nested: false, syntax: 'css', dialect: 'css', at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
 const guardOfState = (g: GuardState): MotionGuard => ({
   judged: g.judged && !g.at.negated && !g.sel.negated,
   keyframes: g.keyframes,
@@ -1113,7 +1126,9 @@ function step(state: GuardState, entry: Entry): GuardState {
     const found = withSelector({ hovered: false, negated: false }, prelude.start, false, state.syntax);
     return { ...state, nested: true, at: { hovered: state.at.hovered || found.hovered, negated: state.at.negated || found.negated } };
   }
-  if (name === 'at-root') {
+  if (name === 'at-root' && state.dialect === 'scss') {
+    // SCSS's (round 12, row 3: in plain CSS, a `<style>` block and Less, which passes it through as written, it is an
+    // unknown at-rule, so nothing in it is judged)
     if (params.startsWith('(')) return { ...state, judged: false }; // `(with: …)`, `(without: …)`: the at-rules it keeps decide
     const sel = { hovered: false, negated: false };
     return { ...state, sel: params === '' ? sel : withSelector(sel, params, false, state.syntax) };
@@ -1125,30 +1140,35 @@ function step(state: GuardState, entry: Entry): GuardState {
   // emitted), and a preprocessor's, which its compiler reads (a `@mixin` is judged; `@include`, mixin calls and control
   // flow are second places, which mixedBlock skips)
   if (TAILWIND_AT_RULES.has(name)) return state;
-  if (state.syntax === 'preprocessor' && (PREPROCESSOR_AT_RULES.has(name) || entry.variable === true)) return state;
+  if (state.dialect === 'scss' && SCSS_AT_RULES.has(name)) return state;
+  if (state.dialect === 'less' && (LESS_AT_RULES.has(name) || entry.variable === true)) return state;
   // any other at-rule (`@foo`, a vendor's, a forged `@\u212Aeyframes`, `@font-face`, `@page`, `@document`) a browser drops
-  // with its block, or never applies a rule in: nothing in it is judged (PR #16 round 12; Chromium 143, probed), and so is
+  // with its block, or never applies a rule in: nothing in it is judged (PR #16 round 11 follow-up; Chromium 143, probed), and so is
   // `@starting-style`, which only sets the before-change style (css-transitions-2): a transition there never runs. A
   // preprocessor passes an at-rule it doesn't know through, so the browser drops it there too.
   return { ...state, judged: false };
 }
 
-// The at-rules a style rule stands in as a browser applies it (PR #16 round 12, Chromium 143, probed): the grouping
+// The at-rules a style rule stands in as a browser applies it (PR #16 round 11 follow-up, Chromium 143, probed): the grouping
 // conditions, `@layer` in block form (layerBlock), `@scope` (scopePrelude); `@keyframes` and Chromium's one vendor form
 // on their own path. Names are matched decoded and folded (`@m\65 dia`, `@KEYFRAMES`), as Chromium matches them.
 const CONDITION_AT_RULES = new Set(['media', 'supports', 'container']);
 const KEYFRAMES_AT_RULES = new Set(['keyframes', '-webkit-keyframes']);
 // Tailwind 4's at-rules with a block: compiled before a browser sees them (`@variant` is read above)
 const TAILWIND_AT_RULES = new Set(['utility', 'theme', 'custom-variant']);
-// SCSS's and Less's own at-rules with a block (`@at-root` is read above)
-const PREPROCESSOR_AT_RULES = new Set(['mixin', 'include', 'content', 'if', 'else', 'each', 'for', 'while', 'function', 'return', 'use', 'forward', 'import', 'extend', 'debug', 'warn', 'error', 'plugin']);
+// Each preprocessor's own at-rules (`@at-root` is read above). Less has none of SCSS's: it passes `@if`, `@mixin`,
+// `@include` and `@at-root` through as written (less 4, probed), so the browser drops them there (round 12, row 3).
+const SCSS_AT_RULES = new Set(['mixin', 'include', 'content', 'if', 'else', 'each', 'for', 'while', 'function', 'return', 'use', 'forward', 'import', 'extend', 'debug', 'warn', 'error']);
+const LESS_AT_RULES = new Set(['import', 'plugin']);
 /**
- * Whether an `@layer` prelude is a block's (PR #16 round 12): no name, or one layer name, its parts joined by `.` with
+ * Whether an `@layer` prelude is a block's (PR #16 round 11 follow-up; round 12, row 4): no name, or one layer name, its parts joined by `.` with
  * nothing between them (`a.b`). Chromium 143 drops a block after a list (`a, b`) or two names (`a b`), probed.
  */
 function layerBlock(params: string): boolean {
-  const { tokens, errors } = cssTokens(params);
-  if (errors > 0) return false;
+  const read = cssTokens(params);
+  if (read.errors > 0) return false;
+  // a comment produces no token (round 12, row 4: `a/**/.b` is `a.b`); whitespace stays, so `a .b` is two names
+  const tokens = read.tokens.filter((t) => !isComment(t));
   let from = 0;
   let to = tokens.length;
   while (from < to && (isSpaceToken(tokens[from]) || isComment(tokens[from]))) from++;
@@ -1180,7 +1200,10 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
     path.push(n);
   }
   for (const n of path.reverse()) {
-    if (n.type === 'root') state = { ...state, syntax: syntaxOf(n) };
+    if (n.type === 'root') {
+      const dialect = dialectOf(n);
+      state = { ...state, dialect, syntax: syntaxOfDialect(dialect) };
+    }
     else if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
     else if (n.type === 'atrule') {
       const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
@@ -1192,8 +1215,9 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
 }
 
 /** The guard of a chain of enclosing rules and at-rules as text, outermost first (`@media …` for an at-rule). */
-export function guardOfChain(chain: readonly string[]): MotionGuard {
-  let state = OPEN_STATE;
+export function guardOfChain(chain: readonly string[], dialect: Dialect = 'css'): MotionGuard {
+  // the chain's stylesheet dialect (round 12, row 3): `@at-root` and a preprocessor's own at-rules are its alone
+  let state: GuardState = { ...OPEN_STATE, dialect, syntax: syntaxOfDialect(dialect) };
   for (const entry of chain) {
     const s = entry.trimStart();
     const at = /^@([\w-]+)\s*/.exec(s);
@@ -1297,4 +1321,4 @@ function plainKind(name: string, breakpoints: ReadonlySet<string>): 'hover' | 'n
 }
 
 /** Whether a chain of enclosing rules and at-rules, as text, gives a hover context (guardOfChain, isHovered). */
-export const hoverContext = (chain: readonly string[]): boolean => isHovered(guardOfChain(chain));
+export const hoverContext = (chain: readonly string[], dialect: Dialect = 'css'): boolean => isHovered(guardOfChain(chain, dialect));

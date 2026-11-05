@@ -270,10 +270,10 @@ describe('class sites, round 11', () => {
   });
 });
 
-// PR #16 round 12 (the coordinator's ruling on round 11's open item 2): a helper call in a join is a string whose edges are
+// PR #16 round 11 follow-up (the coordinator's ruling on round 11's open item 2): a helper call in a join is a string whose edges are
 // class edges. Bounded by whitespace or the joined string's edge on both sides, it keeps its sites; touching a neighbour,
 // its result runs into it, so none of its sites count, its middle ones included. Test inputs throughout.
-describe('class sites, round 12', () => {
+describe('class sites, round 11 follow-up', () => {
   const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => s.token);
   const tsx = (expr: string) => lists('src/A.tsx', `import { cn } from "./cn";\nexport const A = ({ c }) => <p className={${expr}} />;\n`);
 
@@ -304,5 +304,35 @@ describe('class sites, round 12', () => {
     const started = performance.now();
     expect((await tsx(chain)).length).toBe(4000);
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+// PR #16 round 12, row 2 (Codex xhigh on c41c338..72275a5): a touching helper operand covers its whole subtree, so no
+// helper inside it gives a site. Test inputs throughout.
+describe('class sites, round 12', () => {
+  const tsx = async (expr: string) => (await sitesOf('src/A.tsx', `import { cn } from "./cn";\nexport const A = () => <p className={${expr}} />;\n`)).map((s) => s.token);
+
+  it('a helper nested in a touching helper operand gives no site; one in a bounded operand keeps its sites', async () => {
+    expect(await tsx('"x" + cn(cn("p-[13px]"))')).toEqual([]); // it gave `p-[13px]`
+    expect(await tsx('"x" + cn("a", cn("b", cn("p-[13px]")))')).toEqual([]);
+    expect(await tsx('cn(cn("p-[13px]")) + "y"')).toEqual([]);
+    expect(await tsx('"x " + cn(cn("p-[13px]"))')).toEqual(['x', 'p-[13px]']);
+    expect(await tsx('cn(cn("p-[13px]")) + " y"')).toEqual(['p-[13px]', 'y']);
+  });
+
+  // found testing row 2, under the same ruling: a template literal's hole is an operand of its join
+  it("a helper call in a template literal's hole is a join operand: touching its text, it gives no site", async () => {
+    expect(await tsx('`a${cn("p-[13px]")}`')).toEqual([]); // `ap-[13px]` at run time (it gave `p-[13px]`)
+    expect(await tsx('`${cn("p-[13px]")}b`')).toEqual([]);
+    expect(await tsx('`a${c ? cn("p-[13px]") : ""}`')).toEqual([]);
+    expect(await tsx('`${cn("q-[1px]")}${cn("p-[13px]")}`')).toEqual([]); // two holes touch each other
+    expect(await tsx('"x " + `a${cn("p-[13px]")}`')).toEqual(['x']);
+    // a hole at the template's edge touches what the template touches: here the `x` before it
+    expect(await tsx('"x" + `${cn("p-[13px]")} b`')).toEqual(['b']);
+    expect(await tsx('"x " + `${cn("p-[13px]")} b`')).toEqual(['x', 'p-[13px]', 'b']);
+    expect(await tsx('`a ${cn("p-[13px]")}`')).toEqual(['a', 'p-[13px]']);
+    expect(await tsx('`a ${cn("p-[13px]")} b`')).toEqual(['a', 'p-[13px]', 'b']);
+    expect(await tsx('`${cn("p-[13px]")}`')).toEqual(['p-[13px]']);
+    expect((await sitesOf('src/A.tsx', 'import { cn } from "./cn";\nconst s = `a${cn("p-[13px]")}`;\n')).map((x) => x.token)).toEqual([]);
   });
 });

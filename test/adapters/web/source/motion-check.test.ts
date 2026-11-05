@@ -479,10 +479,10 @@ describe('round 6: the guard', () => {
   it("row 17: `&` inside :not() negates the parent's hover; @at-root replaces the selectors, keeping the at-rules", () => {
     expect(hoverContext(['.btn:hover', ':not(&)'])).toBe(false);
     expect(hoverContext(['.btn:hover', '&:not(&)'])).toBe(false);
-    expect(hoverContext(['.a', '@at-root .b:hover'])).toBe(true);
-    expect(hoverContext(['.a:hover', '@at-root .b'])).toBe(false);
-    expect(hoverContext(['@media (width > 1px)', '.a:not(:hover)', '@at-root .b:hover'])).toBe(true);
-    expect(guardOfChain(['.a:hover', '@at-root (without: media)']).judged).toBe(false);
+    expect(hoverContext(['.a', '@at-root .b:hover'], 'scss')).toBe(true);
+    expect(hoverContext(['.a:hover', '@at-root .b'], 'scss')).toBe(false);
+    expect(hoverContext(['@media (width > 1px)', '.a:not(:hover)', '@at-root .b:hover'], 'scss')).toBe(true);
+    expect(guardOfChain(['.a:hover', '@at-root (without: media)'], 'scss').judged).toBe(false);
   });
 
   it('row 18: declarations inside @starting-style are never judged', () => {
@@ -562,7 +562,7 @@ describe('round 7: one block, as written', () => {
     expect(guardOfVariants(OPEN_GUARD, ['hover'])).toEqual({ judged: true, hovered: true, keyframes: false });
     expect(Object.keys(guardOfChain(['.a:hover']))).not.toContain('negated');
     // @at-root drops the selectors' negation with the selectors
-    expect(guardOfChain(['.a:not(:hover)', '@at-root .b']).judged).toBe(true);
+    expect(guardOfChain(['.a:not(:hover)', '@at-root .b'], 'scss').judged).toBe(true);
   });
 
   it("row 11: :before, :after, :first-line and :first-letter are pseudo-elements, so a variant holding one isn't on `&`", () => {
@@ -592,8 +592,8 @@ describe('round 7: one block, as written', () => {
     const decls: postcss.Declaration[] = [];
     postcss.parse('.a { /* c */ transition: width 1s }\n').walkDecls((d) => void decls.push(d));
     expect(stylesheetMotion(decls).map((f) => f.violation.rule)).toEqual(['web/animated-layout-property']);
-    expect(hoverContext(['.a:hover', '@at-root', '.b'])).toBe(false);
-    expect(hoverContext(['.a', '@at-root', '.b:hover'])).toBe(true);
+    expect(hoverContext(['.a:hover', '@at-root', '.b'], 'scss')).toBe(false);
+    expect(hoverContext(['.a', '@at-root', '.b:hover'], 'scss')).toBe(true);
   });
 });
 
@@ -934,10 +934,10 @@ describe('round 11: names folded ASCII-only, grammars read whole', () => {
   });
 });
 
-// PR #16 round 12 (the coordinator's ruling on round 11's open item 1): a browser drops an at-rule it doesn't know, its
+// PR #16 round 11 follow-up (the coordinator's ruling on round 11's open item 1): a browser drops an at-rule it doesn't know, its
 // block and all, so a rule is judged only at the top level or inside the grouping at-rules it keeps. Chromium 143 was
 // probed for each. Test inputs throughout.
-describe('round 12: rules are judged only where a browser applies them', () => {
+describe('round 11 follow-up: rules are judged only where a browser applies them', () => {
   const require = createRequire(import.meta.url);
   const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
   const rules = (syntax: keyof typeof PARSERS, css: string) => {
@@ -996,5 +996,89 @@ describe('round 12: rules are judged only where a browser applies them', () => {
     expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
     expect(rules('css', '.a { @variant hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
     expect(rules('css', '@theme { @keyframes k { 50% { width: 10px } } }')).toEqual(layout);
+  });
+});
+
+// PR #16 round 12, rows 3 to 6 (Codex xhigh on c41c338..72275a5), and the lines its ruling puts out of scope. Test inputs
+// throughout.
+describe('round 12: our own allow-list, escapes, and malformed CSS out of scope', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+  const layout = ['web/animated-layout-property'];
+  const all = ['web/transition-all'];
+
+  it("row 3: @at-root is SCSS's alone: in plain CSS and in Less, which passes it through, it is an unknown at-rule", () => {
+    expect(rules('css', `@at-root { .a:hover ${BOTH} }`)).toEqual([]); // it gave both
+    expect(rules('css', `.p { @at-root .b:hover ${BOTH} }`)).toEqual([]);
+    expect(rules('less', `@at-root { .a:hover ${BOTH} }`)).toEqual([]);
+    expect(rules('scss', `@at-root { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('scss', `.p { @at-root .b:hover ${BOTH} }`)).toEqual(both);
+    // and SCSS's other at-rules, which Less passes through as written too (less 4, probed)
+    for (const css of [`@if x { .a:hover ${BOTH} }`, `@mixin m { .a:hover ${BOTH} }`, `@include m { .a:hover ${BOTH} }`]) {
+      expect(rules('less', css), css).toEqual([]);
+      expect(rules('scss', css), css).toEqual(both);
+    }
+    expect(rules('less', `@detached: { .a:hover ${BOTH} }`)).toEqual(both); // Less's own, read as before
+  });
+
+  it('row 4: an @layer name is read on tokens, where a comment produces none: `a/**/.b` is `a.b`', () => {
+    expect(rules('css', `@layer a/**/.b { .a:hover ${BOTH} }`)).toEqual(both); // it gave none
+    expect(rules('css', `@layer a.b/**/ { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('css', `@layer a .b { .a:hover ${BOTH} }`)).toEqual([]); // whitespace stays: two names
+  });
+
+  it('row 5: an escaped at-keyword is decoded from the whole raw at-rule wherever a block reads one', () => {
+    // postcss splits `@m\65 dia` into the name `m` and the params `\65 dia all`: read whole, it is a nested @media, which
+    // adds no declaration to the block (it gave none: the block read as mixed)
+    expect(rules('css', '.a { transition: all 1s; @m\\65 dia all { .b { color: red } } }')).toEqual(all);
+    expect(rules('css', '.a { transition: all 1s; @media all { .b { color: red } } }')).toEqual(all);
+    // an escaped @apply is an @apply: the block is mixed, as with a plain one
+    expect(rules('css', '.a { transition: all 1s; @a\\70 ply p-4; }')).toEqual([]);
+    expect(rules('css', '.a { transition: all 1s; @apply p-4; }')).toEqual([]);
+  });
+
+  it('row 6: a declaration is important by its decoded tokens: `!\\69mportant`, `!IMPORTANT`, `! important`', () => {
+    expect(rules('css', '.a { transition: all 1s !\\69mportant; transition: all 0s }')).toEqual(all); // it gave none
+    expect(rules('css', '.a { transition: all 1s !IMPORTANT; transition: all 0s }')).toEqual(all);
+    expect(rules('css', '.a { transition: all 1s ! important; transition: all 0s }')).toEqual(all);
+    expect(rules('css', '.a { transition: all 1s; transition: all 0s }')).toEqual([]);
+    expect(splitImportant('all 1s !\\69mportant')).toEqual({ value: 'all 1s', important: true });
+    expect(splitImportant('all 1s ! /**/ IMPORTANT ')).toEqual({ value: 'all 1s', important: true });
+    expect(splitImportant('all 1s !imp\\6frtant')).toEqual({ value: 'all 1s', important: true });
+    expect(splitImportant('all 1s important')).toEqual({ value: 'all 1s important', important: false });
+    expect(splitImportant('all 1s !x important')).toEqual({ value: 'all 1s !x important', important: false }); // no `!` right before it
+    expect(splitImportant('all 1s !important x')).toEqual({ value: 'all 1s !important x', important: false });
+  });
+
+  // Out of scope (the user's ruling, round 12): the motion checks read valid CSS. Each line below is malformed CSS a browser
+  // drops, so a finding on it may not apply; stylelint's own validity rule names it. Pinned at today's reading, so that
+  // a change to it is a conscious one.
+  it('out of scope: malformed var() fallbacks and names (F3: declaration-property-value-no-unknown)', () => {
+    for (const value of ['all var(--,1s)', 'all var(--x,!)', 'all var(--x,;)']) expect(rules('css', `.a { transition: ${value} }`), value).toEqual(all);
+  });
+  it('out of scope: a CSS-wide keyword as a layer name (F6a: at-rule-prelude-no-invalid)', () => {
+    expect(rules('css', `@layer initial { .a:hover ${BOTH} }`)).toEqual(both);
+  });
+  it('out of scope: a pseudo-element in a scope boundary (F7: at-rule-prelude-no-invalid)', () => {
+    expect(rules('css', `@scope (.a) to (.c::before) { .b:hover ${BOTH} }`)).toEqual(both);
+  });
+  it('out of scope: an invalid condition, a declaration in a top-level grouping rule (F9: at-rule-prelude-no-invalid, no-invalid-position-declaration)', () => {
+    expect(rules('css', `@supports garbage { .a:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('css', '@media all { transition: all 1s }')).toEqual(all);
+  });
+  it('out of scope: a keyframes rule with no name, a rule nested in a keyframe (F10: at-rule-prelude-no-invalid, selector-no-invalid)', () => {
+    expect(rules('css', '@keyframes { from { width: 10px } }')).toEqual(layout);
+    expect(rules('css', '@keyframes k { from { to { width: 10px } } }')).toEqual(layout);
+  });
+  it('out of scope: a space-separated duration list, an invalid scale value (F11: declaration-property-value-no-unknown)', () => {
+    expect(rules('css', '.a { transition-property: all; transition-duration: 1s 0s }')).toEqual(all);
+    expect(rules('css', '.a:hover { scale: 1.05 garbage }')).toEqual(['web/hover-scale']);
   });
 });

@@ -1715,6 +1715,10 @@ describe('motion rules on compiled Tailwind classes', () => {
       ]) expect(read(rule), rule).toEqual({});
       // an invalid descriptor is dropped, so an earlier valid one stands
       expect(read('@property --a { syntax: "*"; inherits: false; inherits: junk; initial-value: 0s; }')).toEqual({ '--a': honoured('0s') });
+      // out of scope (the user's ruling, round 12): an important descriptor is malformed CSS, which stylelint's
+      // at-rule-descriptor-value-no-unknown reports; pinned at today's reading, where postcss drops the flag and the last
+      // initial-value stands (F4)
+      expect(read('@property --a { syntax: "*"; inherits: false; initial-value: 1s; initial-value: 0s !important; }')).toEqual({ '--a': honoured('0s') });
       // a var() in an initial-value, its name escaped or folded: undecided
       expect(read('@property --a { syntax: "*"; inherits: false; initial-value: V\\61R(--b); }')).toEqual({ '--a': { undecided: true } });
     });
