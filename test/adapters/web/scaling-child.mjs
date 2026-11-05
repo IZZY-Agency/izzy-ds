@@ -1,5 +1,6 @@
-// The child of scaling.slow.test.ts (PR #16 rounds 7 and 8, rows 0, 11 and 13): runs one input family at each given size,
-// with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them), and prints one JSON line:
+// The child of scaling.slow.test.ts (PR #16 rounds 7 to 9, rows 0, 11 and 13; round 9, row 7): runs one input family at
+// each given size, with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them), and prints
+// one JSON line:
 // { family, runs: [{ bytes, ms, wall, out }], share }. `ms` is the minimum of five measures of one run, in this thread's
 // CPU time (each measure repeats the run for 30 ms of it; the sizes are measured in turn), after a warm-up run, and
 // `wall` the same measures' minimum in wall time, what a user waits; `out` what the run gives (its count of findings or
@@ -14,19 +15,48 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+
+// Each third-party parser's calls, memoised by their input (PR #16 round 9, row 7): a family's first parse of a text, made
+// before the timer, is the parser's real one (a throw included), and every later call of the parser with that input
+// returns it. So each timed run calls parseTemplate whole, and everything izzy-ds's own does in it is timed: the nesting
+// guards (scriptNesting, astroNesting), the line starts, the Vue script blocks' reading. Only the parser's own call isn't.
+const parses = new Map(); // parser and its other arguments -> input text -> { value } or { error }
+globalThis.scalingParse = (parser, parse, args, at) => {
+  const rest = JSON.stringify(args.filter((_, i) => i !== at));
+  let byText = parses.get(`${parser}\u0000${rest}`);
+  if (byText === undefined) parses.set(`${parser}\u0000${rest}`, (byText = new Map()));
+  let hit = byText.get(args[at]);
+  if (hit === undefined) {
+    try {
+      hit = { value: parse(...args) };
+    } catch (error) {
+      hit = { error };
+    }
+    byText.set(args[at], hit);
+  }
+  if ('error' in hit) throw hit.error;
+  return hit.value;
+};
+// oxc-parser as izzy-ds's sources import it: its parseSync memoised
+const memoisedOxc = (url) => `data:text/javascript,${encodeURIComponent(`import * as real from ${JSON.stringify(url)};\nexport * from ${JSON.stringify(url)};\nexport const parseSync = (...args) => globalThis.scalingParse('oxc', real.parseSync, args, 1);\n`)}`;
+// a source with an export added, from the loader before this one (so a hook registered earlier, a mutant's, still applies)
+const withExport = (loaded, line) => ({ format: loaded.format ?? 'module-typescript', source: `${typeof loaded.source === 'string' ? loaded.source : new TextDecoder().decode(loaded.source)}\n${line}`, shortCircuit: true });
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.startsWith('.') && specifier.endsWith('.js') && context.parentURL?.includes('/src/')) {
       const url = new URL(`${specifier.slice(0, -3)}.ts`, context.parentURL);
       if (existsSync(url)) return { url: url.href, shortCircuit: true };
     }
+    if (specifier === 'oxc-parser' && context.parentURL?.includes('/src/')) return { url: memoisedOxc(next(specifier, context).url), shortCircuit: true };
     return next(specifier, context);
   },
-  // the compiled check's own split of a build into each class's declarations, as the Tailwind check makes it
   load(url, context, next) {
+    // the compiled check's own split of a build into each class's declarations, as the Tailwind check makes it
     if (url.endsWith('/src/adapters/web/source/tailwind-compile.ts')) {
       return { format: 'module-typescript', source: `${readFileSync(fileURLToPath(url), 'utf8')}\nexport { split as scalingSplit, baselineOf as scalingBaseline };`, shortCircuit: true };
     }
+    // each framework compiler's cache, so the child can hand izzy-ds a memoised compiler
+    if (/\/src\/adapters\/web\/source\/templates\/(?:astro|svelte|vue)\.ts$/.test(url)) return withExport(next(url, context), 'export { loaded as scalingLoaded };');
     return next(url, context);
   },
 });
@@ -61,9 +91,11 @@ const range = (k, f) => Array.from({ length: k }, (_, i) => f(i)).join('');
 //   recursively (a deep one throws) and isn't this PR's code;
 // - reader: the class reader (addClassExpr) on a tree of k nested literal arrays, which no parser hands it this deep
 //   (oxc's nesting guard refuses one past 2,000).
-// Outside the timer, as third-party work: the framework parsers (oxc, Vue's, Svelte's, Astro's), which Svelte's own
-// attribute check makes quadratic in one element's attributes, and Tailwind's compile. HTML's parse is izzy-ds's own
-// tag-path reading (htmlparser2's callbacks), and a refused parse is izzy-ds's nesting guard, so both are timed.
+// Outside the timer, as third-party work: each framework parser's own call (oxc, Vue's, Svelte's, Astro's), which Svelte's
+// own attribute check makes quadratic in one element's attributes, memoised (scalingParse), and Tailwind's compile.
+// Everything else parseTemplate does is timed in every run (PR #16 round 9, row 7): the nesting guards, which refuse a
+// file past the limit, the line starts and the Vue script blocks' reading. HTML's parse is izzy-ds's own tag-path reading
+// (htmlparser2's callbacks), timed whole.
 const FAMILIES = {
   // HTML
   'html: deep nesting': ['tpl', 'A.html', (k) => `${'<i class="a" style="color: red">'.repeat(k)}${'</i>'.repeat(k)}`],
@@ -92,6 +124,8 @@ const FAMILIES = {
   'jsx: template-literal styles beside a marker-like comment': ['tpl', 'A.tsx', (k) => `/* izzy-ds-hole${'-x'.repeat(k)} */\nexport const A = ({ d }) => <>${'<i style={{ transition: `width ${d}ms` }} />'.repeat(Math.ceil(k / 20))}</>;\n`],
   'jsx: many template-literal styles': ['tpl', 'A.tsx', (k) => `// izzy-ds-hole izzy-ds-hole-x\nexport const A = ({ d }) => <>${range(k, (i) => `<i style={{ transition: \`width \${d}ms, height ${i}ms\` }} />`)}</>;\n`],
   'jsx: nested literal arrays, past the guard': ['classes', 'A.tsx', (k) => `import clsx from "clsx"; export const A = () => <i className={clsx(${'['.repeat(k)}"p-[13px]"${']'.repeat(k)})} />;\n`],
+  // PR #16 round 9, row 1: shared style objects, each spreading the one before twice (2^k paths to the first)
+  'jsx: shared style objects': ['tpl', 'A.tsx', (k) => `const a0 = { transition: 'width 1s', padding: '13px' };\n${range(k, (i) => `const a${i + 1} = { ...a${i}, ...a${i} };\n`)}export const A = () => <><i style={a${k}} /><b style={{ ...a${k}, transition: 'all 1s' }} /></>;\n`],
   // Vue
   'vue: deep nesting': ['tpl', 'A.vue', (k) => `<template>${'<i class="a" style="color: red">'.repeat(k)}${'</i>'.repeat(k)}</template>\n`],
   'vue: implicitly closed tags': ['tpl', 'A.vue', (k) => `<template><ul>${'<li class="a" style="transition: width 1s">x'.repeat(k)}</ul></template>\n`],
@@ -103,6 +137,8 @@ const FAMILIES = {
   'vue: multi-code-point entities': ['tpl', 'A.vue', (k) => `<template><p style="--x: ${'&NotEqualTilde;&#x1F600;'.repeat(k)};\ntransition: width 1s"></p></template>\n`],
   'vue: template-literal styles beside a marker-like comment': ['tpl', 'A.vue', (k) => `<template><!-- izzy-ds-hole${'-x'.repeat(k)} -->${'<i :style="{ transition: `width ${d}ms` }"></i>'.repeat(Math.ceil(k / 20))}</template>\n`],
   'vue: nested literal arrays, past the guard': ['classes', 'A.vue', (k) => `<template><i :class="${'['.repeat(k)}'p-[13px]'${']'.repeat(k)}"></i></template>\n`],
+  // PR #16 round 9, row 7: a script block, whose nesting guard runs in every timed run
+  'vue: long script block': ['tpl', 'A.vue', (k) => `<script setup>\n${range(k, (i) => `const r${i} = { a: [${i}, (${i})] };\n`)}</script>\n<template><p :style="{ transition: 'width 1s' }"></p></template>\n`],
   // Svelte
   'svelte: deep nesting': ['tpl', 'A.svelte', (k) => `${`<i class="${'a '.repeat(200)}" style="color: red">`.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: deeper than its parser reads': ['tpl', 'A.svelte', (k) => `${'<i class="a">'.repeat(k)}${'</i>'.repeat(k)}\n`],
@@ -119,6 +155,8 @@ const FAMILIES = {
   'astro: deep nesting': ['tpl', 'A.astro', (k) => `${range(k, () => '<div class="a b c d e f g h i j k l m n" style="color: red; padding: 0" data-x="yyyyyyyyyyyyyyyyyyyy">')}${'</div>'.repeat(k)}\n`],
   'astro: deeper than the compiler can parse': ['tpl', 'A.astro', (k) => `${'<i class="a b c d e f g">'.repeat(k)}${'</i>'.repeat(k)}\n`],
   'astro: implicitly closed tags': ['tpl', 'A.astro', (k) => `<ul>${'<li class="a">x'.repeat(k)}</ul>\n`],
+  // PR #16 round 9, row 2: void and raw-text names spelled with capitals are components, which nest
+  'astro: uppercase void-name components': ['tpl', 'A.astro', (k) => `${'<BR class="a">'.repeat(k)}${'</BR>'.repeat(k)}\n`],
   'astro: frontmatter type arguments': ['tpl', 'A.astro', (k) => `---\ninterface Row { id: number }\n${range(k, (i) => `const r${i}: Array<Row> = [];\n`)}---\n<p style="transition: width 1s">x</p>\n`],
   'astro: many attributes': ['tpl', 'A.astro', (k) => `<p class="transition-all" style="transition: width 1s" ${range(k, (i) => `data-a${i}="x" `)}></p>\n`],
   'astro: duplicate attributes': ['tpl', 'A.astro', (k) => `<p ${'class="a" style="transition: width 1s" '.repeat(k)}></p>\n`],
@@ -176,10 +214,10 @@ function judge(sites, build) {
 // The run of a family on one text: what it does once, its third-party inputs prepared outside it.
 async function prepare(kind, file, text) {
   const template = kind === 'tpl' || kind === 'classes';
-  const html = path.extname(file) === '.html';
-  const parsed = !template || html ? null : await t.parseTemplate(file, text, project);
-  // a parse: HTML's each run (izzy-ds's own reading); any other framework's once, a copy of it scanned afresh each run
-  const parse = async () => (html ? await t.parseTemplate(file, text, project) : { ...parsed });
+  // the parser's real parse (a refusal throws here), then parseTemplate whole in each run, scanned afresh (scanOf keeps
+  // one scan per parse), its third-party parser's call memoised
+  if (template) await t.parseTemplate(file, text, project);
+  const parse = () => t.parseTemplate(file, text, project);
   switch (kind) {
     case 'tpl':
       return async () => {
@@ -311,9 +349,25 @@ async function shareOf(run) {
   return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), samples: total };
 }
 
+// Each framework compiler as izzy-ds loads it, its parse memoised (scalingParse), in izzy-ds's own cache of it.
+const COMPILERS = {
+  '.astro': ['adapters/web/source/templates/astro.ts', 'loadAstro', 'astro'],
+  '.svelte': ['adapters/web/source/templates/svelte.ts', 'loadSvelte', 'svelte'],
+  '.vue': ['adapters/web/source/templates/vue.ts', 'loadVue', 'vue'],
+};
+async function memoiseCompiler(file) {
+  const entry = COMPILERS[path.extname(file)];
+  if (entry === undefined) return;
+  const [module, loader, parser] = entry;
+  const m = await src(module);
+  const real = await m[loader](project);
+  m.scalingLoaded.set(project.dir, Promise.resolve({ parse: (...args) => globalThis.scalingParse(parser, (...a) => real.parse(...a), args, 0) }));
+}
+
 const [family, sizes] = process.argv.slice(2);
 const [kind, file, make] = FAMILIES[family] ?? [];
 if (make === undefined) throw new Error(`unknown family ${family}`);
+await memoiseCompiler(file);
 const repeatsFor = (bytes) => {
   const one = make(1).length;
   const unit = make(2).length - one;

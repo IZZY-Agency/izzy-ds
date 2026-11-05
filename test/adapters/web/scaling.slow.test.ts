@@ -1,8 +1,9 @@
-// PR #16 rounds 7 and 8 (rows 0, 11 and 13): how the code paths the motion rules added or changed scale. Each input
-// family (scaling-child.mjs: templates in every framework, stylesheets through the stylelint plugin's reading, Tailwind
-// class lists and @apply) runs at about 50 KB and 200 KB in a child with a 256 MB heap. A run is timed whole: the scan,
-// the split of Tailwind's compiled output and the judging, every part izzy-ds's own; only third-party parsing stays
-// outside the timer (the framework parsers, Tailwind's compile). Each family must:
+// PR #16 rounds 7 to 9 (rows 0, 11 and 13; round 9, row 7): how the code paths the motion rules added or changed scale.
+// Each input family (scaling-child.mjs: templates in every framework, stylesheets through the stylelint plugin's reading,
+// Tailwind class lists and @apply) runs at about 50 KB and 200 KB in a child with a 256 MB heap. A run is timed whole:
+// parseTemplate with its nesting guards, the scan, the split of Tailwind's compiled output and the judging, every part
+// izzy-ds's own; only third-party parsing stays outside the timer (each framework parser's own call, memoised after one
+// real call, and Tailwind's compile). Each family must:
 // - exit normally, its run giving a count, or the error unit a tool's refusal gives (REFUSED);
 // - finish 200 KB in under 2 s of wall time, what a user waits;
 // - take under 8 times as long at 4 times the size (quadratic work takes 16), in the child's thread CPU time, which other
@@ -25,15 +26,15 @@ const FAMILIES = [
   'jsx: many attributes', 'jsx: duplicate attributes', 'jsx: long class list', 'jsx: many holes',
   'jsx: joined strings', 'jsx: style object', 'jsx: many custom properties', 'jsx: long attribute value',
   'jsx: template-literal styles beside a marker-like comment', 'jsx: many template-literal styles',
-  'jsx: nested literal arrays, past the guard', 'vue: deep nesting', 'vue: implicitly closed tags',
+  'jsx: nested literal arrays, past the guard', 'jsx: shared style objects', 'vue: deep nesting', 'vue: implicitly closed tags',
   'vue: many attributes', 'vue: long class list', 'vue: many holes', 'vue: many declarations',
   'vue: entity-heavy attributes', 'vue: multi-code-point entities',
-  'vue: template-literal styles beside a marker-like comment', 'vue: nested literal arrays, past the guard',
+  'vue: template-literal styles beside a marker-like comment', 'vue: nested literal arrays, past the guard', 'vue: long script block',
   'svelte: deep nesting', 'svelte: deeper than its parser reads', 'svelte: implicitly closed tags',
   'svelte: many attributes', 'svelte: long class list', 'svelte: many holes in a class',
   'svelte: many holes in a style', 'svelte: long attribute value', 'svelte: entity-heavy attributes',
   'svelte: multi-code-point entities', 'astro: deep nesting', 'astro: deeper than the compiler can parse',
-  'astro: implicitly closed tags', 'astro: frontmatter type arguments', 'astro: many attributes',
+  'astro: implicitly closed tags', 'astro: uppercase void-name components', 'astro: frontmatter type arguments', 'astro: many attributes',
   'astro: duplicate attributes', 'astro: long class list', 'astro: many holes', 'css: deep nesting',
   'css: many declarations', 'css: many blocks', 'css: long values', 'css: long transition lists',
   'css: long whitespace runs', 'css: long selectors', 'css: quoted selectors', 'css: long attribute selectors',
@@ -50,6 +51,7 @@ const REFUSED: Record<string, RegExp> = {
   'svelte: deeper than its parser reads': /^error: Maximum call stack size exceeded$/,
   'astro: deeper than the compiler can parse': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: implicitly closed tags': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
+  'astro: uppercase void-name components': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'jsx: deeper than oxc reads': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
   'jsx: nested literal arrays, past the guard': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
 };
