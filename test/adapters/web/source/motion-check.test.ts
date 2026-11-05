@@ -611,7 +611,8 @@ describe('round 8: one block, as written', () => {
     expect(variantKind("[&[data-x='(']_>_span]")).toBe('other');
     expect(variantKind("[&[data-x='\\:hover']]")).toBe('condition');
     expect(variantKind('[&[data-x="a]b"]:hover]')).toBe('hover');
-    expect(variantKind("[&:is('a,b')]")).toBe('condition');
+    // PR #16 round 9, row 5 (it was 'condition'): a string outside an attribute selector or :lang() is no selector
+    expect(variantKind("[&:is('a,b')]")).toBe('other');
     // an attribute selector's operator `~=` and its case flag's space are no combinators
     expect(variantKind('[&[data-x~=y]]')).toBe('condition');
     expect(variantKind('[&[data-x=y_i]]')).toBe('condition');
@@ -641,7 +642,10 @@ describe('round 8 follow-up: a selector that is not valid CSS is never judged', 
     for (const selector of ['&[data-x', '&:is(.a', '&:hover)', '&]', ".a[data-x='a]", '.a /* c', '.a\\', '.a { b', '.m(@a; @b)']) expect(validSelector(selector), selector).toBe(false);
     // a pseudo-class or pseudo-element needs a name; a string only inside parentheses
     for (const selector of ['&:', '&::', '&: hover', "&'a'"]) expect(validSelector(selector), selector).toBe(false);
-    for (const selector of ["&:is('a,b')", '&:nth-child(2n+1)', '.hover\\:scale-105:hover', '::v-deep .a', '&-x:hover', '.a /* c */ .b']) expect(validSelector(selector), selector).toBe(true);
+    for (const selector of ['&:nth-child(2n+1)', '.hover\\:scale-105:hover', '&-x:hover', '.a /* c */ .b']) expect(validSelector(selector), selector).toBe(true);
+    // PR #16 round 9, row 5 (both were valid): a string token in a selector, an unknown pseudo-element, and a combinator
+    // after a pseudo-element are outside the strict subset
+    for (const selector of ["&:is('a,b')", '::v-deep .a']) expect(validSelector(selector), selector).toBe(false);
   });
 
   it('an arbitrary variant whose selector is not valid CSS gives no state, so no motion rule judges its class', () => {
@@ -668,5 +672,84 @@ describe('round 8 follow-up: a selector that is not valid CSS is never judged', 
     expect(rules('.a[data-x=a:after] { transition: all 1s }')).toEqual([]);
     expect(rules(".a[data-x='a:after']:hover { scale: 1.05 }")).toEqual(['web/hover-scale']);
     expect(rules(".a[data-x='a:after'] { transition: all 1s }")).toEqual(['web/transition-all']);
+  });
+});
+
+// PR #16 round 9, rows 5 and 6 (Codex): a selector is valid only when it parses under a strict Selectors Level 4 subset;
+// anything outside it gives no hover context, and no motion rule judges its block. Test inputs throughout.
+describe('round 9: a selector is judged only when it parses under a strict Selectors 4 subset', () => {
+  const rules = (css: string) => {
+    const decls: postcss.Declaration[] = [];
+    postcss.parse(css).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+
+  it("row 5: Codex's selectors outside the subset give none", () => {
+    for (const selector of ['.a..b:hover', '.a > > .b:hover', ":is('a,b'):hover"]) {
+      expect(validSelector(selector), selector).toBe(false);
+      expect(rules(`${selector} ${BOTH}`), selector).toEqual([]);
+    }
+  });
+
+  it('row 5: lists, combinators and the functional pseudo-classes of the subset give one each', () => {
+    for (const selector of ['.a:is(.b, .c):hover', '.a:not(:focus):hover', 'li:nth-child(2n+1 of .x):hover']) {
+      expect(validSelector(selector), selector).toBe(true);
+      expect(rules(`${selector} { scale: 1.05 }`), selector).toEqual(['web/hover-scale']);
+    }
+  });
+
+  it('row 5: the subset: lists, compounds, the four combinators and pseudo names it knows', () => {
+    const valid = [
+      '*', 'div', 'ns|div', '*|*', '|a', '*.a', '.a.b', '#id.a', 'a#b', '[x]', '.a, .b', '.a > .b', '.a + .b', '.a ~ .b', '.a .b',
+      '.a>.b', '.a\n.b', '.a,\n.b', ':root', ':HOVER', 'a:hover', '::before', '.a::after', '.a:before', '.a:hover::before', '&',
+      '&:hover', '& > .a', '.a &', '&.b', '&-x', '&__x--y', 'div&', '& &', ':focus-visible', ':placeholder-shown', ':popover-open',
+    ];
+    for (const selector of valid) expect(validSelector(selector), JSON.stringify(selector)).toBe(true);
+    const invalid = [
+      '', ' ', '.a,', ', .a', '.a,,.b', '.a >', '.a > ', '.a >,.b', '> .a', '.a > ~ .b', '.a || .b', '.1a', '#1a', '.-1', '.', '#',
+      'a|', 'div*', 'divspan*', '.a*', "'a'", '.a"b"', '.a:unknown', '.a::unknown', ':-webkit-autofill', '::-webkit-scrollbar',
+      '::v-deep .a', ':global(.a)', '.a:extend(.b)', '%placeholder', '.m()', '&1', '.a::before .b', '.a::before:hover',
+      '.a::before.b', ':hover()', '.a:hover)', '.a(', '@media', '.a{',
+    ];
+    for (const selector of invalid) expect(validSelector(selector), JSON.stringify(selector)).toBe(false);
+  });
+
+  it('row 5: functional pseudo-classes take their documented arguments, read iteratively', () => {
+    const valid = [
+      ':is(.a, .b)', ':is( .a )', ':where(:hover)', ':not(.a, .b > .c)', ':has(> img)', ':has(+ .a, ~ .b, .c)', ':has(.a .b)',
+      ':nth-child(odd)', ':nth-child(EVEN)', ':nth-child(3)', ':nth-child(+3)', ':nth-child(-n + 3)', ':nth-child(n)',
+      ':nth-child( 2n+1 )', ':nth-child(2n- 1)', ':nth-child(2n -1)', ':nth-last-of-type(2n)', ':nth-of-type(-2n+1)',
+      ':nth-child(2n+1 of .x, .y)', ':nth-last-child(odd of :hover)', ':dir(rtl)', ':lang(en)', ':lang(en, "de-*")', ':host',
+      ':host(.a)', ':host(.a:hover)', ':is(:not(:is(.a)))', `${':is('.repeat(3000)}.a${')'.repeat(3000)}`,
+    ];
+    for (const selector of valid) expect(validSelector(selector), selector.slice(0, 60)).toBe(true);
+    const invalid = [
+      ':is()', ':is(.a,)', ':is(,.a)', ':is(> .a)', ':is(::before)', ':not(:before)', ':has()', ':has(:has(.a))', ':has(> )',
+      ':nth-child(2 n)', ':nth-child(+ 2)', ':nth-child(2n+)', ':nth-child(n of)', ':nth-child(n of )', ':nth-child(2n+1of .x)',
+      ':nth-child(of .x)', ':nth-of-type(2n of .x)', ':nth-child()', ':nth-child(1.5)', ':dir()', ':dir(ltr rtl)', ':dir("ltr")',
+      ':lang()', ':lang(en,)', ':lang(1)', ':host()', ':host(.a .b)', ':host(.a, .b)', ':host(::before)', ':is(.a',
+      `${':is('.repeat(3000)}.a${')'.repeat(2999)}`,
+    ];
+    for (const selector of invalid) expect(validSelector(selector), selector.slice(0, 60)).toBe(false);
+  });
+
+  it('row 5: a leading combinator only in a nested rule (a relative selector) or :has()', () => {
+    for (const selector of ['> .a', '+ .a', '~ .a:hover', '> .a, + .b']) expect(validSelector(selector, true), selector).toBe(true);
+    for (const selector of ['.a >', '> > .a', '>']) expect(validSelector(selector, true), selector).toBe(false);
+    expect(hoverContext(['.a', '> .b:hover'])).toBe(true);
+    expect(guardOfChain(['> .b:hover']).judged).toBe(false);
+    expect(rules('.a { > .b:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+    expect(rules('> .b:hover { scale: 1.05 }')).toEqual([]);
+  });
+
+  it('row 6: a comment may sit between any two tokens; it is removed before validating, strings kept intact', () => {
+    expect(validSelector('[data-x/**/="x"]:hover')).toBe(true);
+    expect(rules(`[data-x/**/="x"]:hover ${BOTH}`)).toEqual(['web/animated-layout-property', 'web/hover-scale']);
+    for (const selector of ['.a/**/.b', '.a /* , */ .b', ':is(/**/.a/**/,/**/.b/**/)', 'a/**/:hover', '[/**/data-x/**/=/**/"x"/**/]', '.a/**/>/**/.b', ':nth-child(2n/**/+1)', '[data-x="/*"]:hover', '[data-x="*/"]']) {
+      expect(validSelector(selector), selector).toBe(true);
+    }
+    // two names a comment keeps apart are two tokens, so `div/**/span` is no type selector; an unclosed comment is no selector
+    for (const selector of ['div/**/span', '.a/**/b', '.a /* c', '\\/**/a']) expect(validSelector(selector), selector).toBe(false);
   });
 });
