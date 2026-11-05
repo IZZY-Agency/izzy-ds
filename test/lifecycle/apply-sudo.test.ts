@@ -8,9 +8,10 @@ import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
-import { foreignOwned } from '../../src/lifecycle/user-dir.js';
+import { assertStateHomeYours, foreignOwned } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, planned, type Fixture } from './helpers/apply-fixture.js';
+import { followByHand } from './helpers/by-hand.js';
 
 // Task 3, rounds 11 and 12 (task-3-round11.md, task-3-round12.md): izzy-ds run as root, with real root-owned files. These run
 // only as root (the Linux container of the round's gate), with IZZY_SUDO_TEST_USER=<uid>:<gid> naming the developer's account
@@ -117,12 +118,18 @@ const asRootRefusal = (p: string, owner: number, sudo: boolean) =>
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const IN_JOURNAL = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
+// round 15, row 4: one numbered list with exact paths (here for docs/x.md edited and docs/new/a.md made, with no manifest)
 const byHand = (subject: string, id: string) =>
-  subject === IN_JOURNAL
-    ? `if its per-user folder was lost here, undo it by hand: check the files its "pending" lists, put each back from its copy and delete each one listed with ` +
-      `no copy (the apply created it), then set "pending" to null in ${JOURNAL_PATH} and delete ${stagingDir(id)}`
-    : `if its per-user folder was lost here, undo it by hand: put each file in ${stagingDir(id)} (but its .izzy-ds folder) back at the same path in the repo, ` +
-      `delete the files the apply created (they have no copy there), then delete ${stagingDir(id)}`;
+  `if its per-user folder was lost here, undo it by hand: ${[
+    `copy ${stagingDir(id)}/docs/x.md to docs/x.md`,
+    'delete docs/new/a.md',
+    'delete the folder docs/new if it is empty',
+    ...(subject === IN_JOURNAL ? [`set "pending" to null in ${JOURNAL_PATH}`] : []),
+    `delete ${stagingDir(id)} and everything in it`,
+    'delete the folder .izzy-ds/staging if it is empty',
+  ]
+    .map((step, i) => `${i + 1}. ${step}`)
+    .join('; ')}`;
 const notYours = (subject: string, id: string, owner: number, dir: string, way: string | null) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a ` +
   `transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${byHand(subject, id)}` : `${way}; ${ELSEWHERE}`}`;
@@ -785,5 +792,210 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
     } finally {
       rmSync(dev2State, { recursive: true, force: true });
     }
+  });
+});
+
+describe.runIf(realSudo)("round 15, row 1 (I-1): mayUse checks the per-user folder as written and as it resolves (V3a, V3d, S12s, V4)", { timeout: 300_000 }, () => {
+  // root works in a root-owned checkout (rule (a) allows it), from the developer's shell, through a real sudo keeping HOME
+  function rootsCheckout(): Setup {
+    const s = setup(false);
+    chown(s.g.home, `${uid}:${gid}`);
+    chmodTree(path.dirname(s.g.root));
+    return s;
+  }
+  // the developer's ~/.config made a link of the developer's own to `target`
+  function devConfigLink(s: Setup, target: string): string {
+    const config = path.join(s.g.home, '.config');
+    rmSync(config, { recursive: true, force: true });
+    symlinkSync(target, config);
+    spawnSync('chown', ['-h', `${uid}:${gid}`, config]);
+    return config;
+  }
+  for (const to of ['a sticky, world-writable folder of the developer\'s (V3a, S12s)', '/tmp itself (V3d)'] as const) {
+    it(`root with HOME kept, the developer's ~/.config a link to ${to}: refused at the start, nothing made; the developer's own runs still work`, async () => {
+      const s = rootsCheckout();
+      const devcfg = to.startsWith('/tmp') ? '/tmp' : `/tmp/izzy-ds-r15-devcfg-${process.pid}`;
+      if (devcfg !== '/tmp') {
+        mkdirSync(devcfg, { mode: 0o1777 });
+        chmodSync(devcfg, 0o1777);
+        chown(devcfg, `${uid}:${gid}`);
+      }
+      // what is at <devcfg>/izzy-ds before (for /tmp, anything an earlier run left): nothing of this run's may appear there
+      const at = path.join(devcfg, 'izzy-ds');
+      const idOfAt = () => (existsSync(at) ? `${lstatSync(at).uid}:${lstatSync(at).ino}` : null);
+      const before = idOfAt();
+      try {
+        // root's plan, made with HOME reset (its record in its own /root/.config), before the developer's link is there
+        expect(run(s, 'plan', { steps: [editX, createA], sudo: 'reset', xdg: null }).ok).toMatch(/^sha256:/);
+        const config = devConfigLink(s, devcfg);
+        // resolved first: the developer's folder; or, for /tmp (root's), the developer's link as written
+        const refusal = { error: devcfg === '/tmp' ? homeRefusal(config, uid, 0) : homeRefusal(devcfg, uid, 0) };
+        expect(run(s, 'plan', { steps: [editX], sudo: 'kept', xdg: null })).toEqual(refusal);
+        expect(run(s, 'killed', { killed: 2, sudo: 'kept', xdg: null })).toEqual(refusal);
+        expect(run(s, 'rollback', { sudo: 'kept', xdg: null })).toEqual(refusal);
+        expect(idOfAt()).toBe(before);
+        expect([existsSync(path.join(s.g.root, JOURNAL_PATH)), read(s, 'docs/x.md')]).toEqual([false, 'x\n']);
+        // the developer's own folder there is the developer's to use, in a checkout of the developer's
+        if (devcfg !== '/tmp') {
+          rmSync(path.join(s.g.root, '.izzy-ds'), { recursive: true, force: true });
+          chown(path.dirname(s.g.root), `${uid}:${gid}`);
+          expect(run(s, 'plan', { steps: [editX], xdg: null }).ok).toMatch(/^sha256:/);
+          expect(lstatSync(path.join(devcfg, 'izzy-ds')).uid).toBe(uid);
+        }
+      } finally {
+        if (devcfg !== '/tmp') rmSync(devcfg, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("V4 and V5: a root-owned folder that is sticky but not world-writable, or world-writable but not sticky, isn't the exception; /tmp's mode is", async () => {
+    for (const [mode, ok] of [[0o1755, false], [0o777, false], [0o1777, true]] as const) {
+      const d = `/tmp/izzy-ds-r15-mode-${mode.toString(8)}-${process.pid}`;
+      mkdirSync(d);
+      chmodSync(d, mode);
+      try {
+        const said = await assertStateHomeYours({ XDG_CONFIG_HOME: path.join(d, 'cfg') }, 'linux', uid).then(
+          () => 'ok',
+          (e: Error) => e.message,
+        );
+        expect([mode.toString(8), said]).toEqual([mode.toString(8), ok ? 'ok' : homeRefusal(d, 0, uid)]);
+      } finally {
+        rmSync(d, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("E8: root's own folder inside a sticky, world-writable folder the developer owns is refused naming that folder (its owner can rename what is in it)", async () => {
+    const pub = `/tmp/izzy-ds-r15-pub-${process.pid}`;
+    mkdirSync(pub);
+    chmodSync(pub, 0o1777);
+    chown(pub, `${uid}:${gid}`);
+    mkdirSync(path.join(pub, 'rootcfg')); // root's
+    const viaLink = `/tmp/izzy-ds-r15-rootlink-${process.pid}`;
+    symlinkSync(path.join(pub, 'rootcfg'), viaLink); // root's own link: as written, nothing there is another uid's
+    try {
+      expect(await assertStateHomeYours({ XDG_CONFIG_HOME: path.join(pub, 'rootcfg') }, 'linux', 0).then(() => 'ok', (e: Error) => e.message)).toBe(homeRefusal(pub, uid, 0));
+      // the same folder through root's link: refused by the folder it resolves through
+      expect(await assertStateHomeYours({ XDG_CONFIG_HOME: viaLink }, 'linux', 0).then(() => 'ok', (e: Error) => e.message)).toBe(homeRefusal(pub, uid, 0));
+    } finally {
+      rmSync(viaLink, { force: true });
+      rmSync(pub, { recursive: true, force: true });
+    }
+  });
+
+  it("a link of the developer's on the way to a folder of root's is refused for root as written, though it resolves to root's own", async () => {
+    const real = `/tmp/izzy-ds-r15-rootreal-${process.pid}`;
+    const link = `/tmp/izzy-ds-r15-devlink-${process.pid}`;
+    mkdirSync(path.join(real, 'cfg'), { recursive: true }); // root's
+    symlinkSync(real, link);
+    spawnSync('chown', ['-h', `${uid}:${gid}`, link]); // the developer's link, which the developer can point anywhere
+    try {
+      expect(await assertStateHomeYours({ XDG_CONFIG_HOME: path.join(link, 'cfg') }, 'linux', 0).then(() => 'ok', (e: Error) => e.message)).toBe(homeRefusal(link, uid, 0));
+    } finally {
+      rmSync(link);
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+
+  it("a link another uid owns, as written, is refused even when it leads to the developer's own folder", async () => {
+    const own = `/tmp/izzy-ds-r15-own-${process.pid}`;
+    const link = `/tmp/izzy-ds-r15-link-${process.pid}`;
+    mkdirSync(own);
+    chown(own, `${uid}:${gid}`);
+    symlinkSync(own, link); // root's link, in /tmp
+    try {
+      expect(await assertStateHomeYours({ XDG_CONFIG_HOME: link }, 'linux', uid).then(() => 'ok', (e: Error) => e.message)).toBe(homeRefusal(link, 0, uid));
+    } finally {
+      rmSync(link);
+      rmSync(own, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this machine has for a uid, and a gid apart from the uid', { timeout: 300_000 }, () => {
+  it('V10: a uid with no passwd entry whose gid differs from it: setpriv gets the recorded gid; followed as printed, it finishes', async () => {
+    const s = setup();
+    chmodTree(path.dirname(s.g.root));
+    const nobody = { uid: 1234, gid: 4321, home: '/' };
+    const xdg = `/tmp/izzy-ds-c1234g-${process.pid}`;
+    expect(spawnSync('getent', ['passwd', '1234']).status).not.toBe(0);
+    try {
+      expect(run(s, 'plan', { steps: [editX, createA], as: nobody, xdg }).ok).toMatch(/^sha256:/);
+      expect(run(s, 'killed', { killed: 2, as: nobody, xdg }).ok).toBe('stopped after 2 step(s)');
+      chmodTree(s.g.root);
+      const id = (await pendingOf(s))!.id;
+      const dir = path.join(xdg, 'izzy-ds');
+      const refusal = notYours(IN_JOURNAL, id, 1234, dir, viaXdg('sudo setpriv --reuid=1234 --regid=4321 --clear-groups ', dir));
+      expect(run(s, 'rollback')).toEqual({ error: refusal });
+      expect([...(followWay(s, refusal, 'kept').ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+      expect(read(s, 'docs/x.md')).toBe('x\n');
+    } finally {
+      rmSync(xdg, { recursive: true, force: true });
+    }
+  });
+
+  it("row 6 (N-4): owner.json's uid edited to `other`'s (1001), its name left `node`: the way out names `sudo -u other`, the name this machine has", async () => {
+    const s = setup();
+    expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
+    expect(run(s, 'killed', { killed: 2 }).ok).toBe('stopped after 2 step(s)');
+    const id = (await pendingOf(s))!.id;
+    rmSync(path.join(s.g.root, JOURNAL_PATH)); // only owner.json says whose it is
+    const file = path.join(s.g.root, stagingDir(id), '.izzy-ds/owner.json');
+    const owner = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...owner, uid: 1001, user: DEV }, null, 2));
+    chown(file, `${uid}:${gid}`);
+    const dir = owner.stateDir as string;
+    // another per-user folder of the developer's: its record doesn't hold the transaction, so owner.json decides
+    const other = path.join(s.g.home, 'other-cfg');
+    const r = run(s, 'rollback', { xdg: other });
+    expect(r).toEqual({ error: notYours(inStaging(id), id, 1001, dir, viaXdg('sudo -u other ', dir)) });
+    expect(r.error).not.toContain(`sudo -u ${DEV}`);
+  });
+
+  it('the same per-user folder at another path (a bind mount): ownerOf goes by its identity, so its owner finishes from either path', async () => {
+    const s = setup(false); // root's own checkout: root plans and begins here, in this process
+    const a = tempDir('izzy-ds-bind-a-');
+    const b = tempDir('izzy-ds-bind-b-');
+    const envA = { XDG_CONFIG_HOME: path.join(a, 'cfg') };
+    const envB = { XDG_CONFIG_HOME: path.join(b, 'cfg') };
+    const plan = await planned({ ...s.g, env: envA }, draft('init', [editX, createA]));
+    expect(spawnSync('mount', ['--bind', a, b]).status).toBe(0);
+    try {
+      await beginTransaction(s.g.root, plan, envA);
+      for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: envA }, plan));
+      // the same folder, by another real path: the record is there, and it is this run's own
+      expect([...(await rollbackPending(s.g.root, envB))].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+      expect([read(s, 'docs/x.md'), await pendingOf(s)]).toEqual(['x\n', null]);
+    } finally {
+      spawnSync('umount', [b]);
+    }
+  });
+
+  it("the Docker Desktop shape, the container's record gone: root there gets both ways out, never \"set pending to null\"; the steps by hand finish it", async () => {
+    const s = setup();
+    expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
+    const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
+    const ctr = tempDir('izzy-ds-ctr-');
+    const ctrEnv = { XDG_CONFIG_HOME: path.join(ctr, '.config') };
+    const dir = path.join(realpathSync(ctr), '.config', 'izzy-ds');
+    chown(s.g.root, '0:0'); // the bind-mounted checkout, as the container sees it
+    await beginTransaction(s.g.root, plan, ctrEnv);
+    for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
+    rmSync(path.join(dir, 'pending.json')); // the container's record gone (its folder still the recorded one)
+    const said = await rollbackPending(s.g.root, ctrEnv).then(
+      () => 'finished',
+      (e: Error) => e.message,
+    );
+    expect(said).toBe(
+      `${IN_JOURNAL} (${plan.digest}) that root began, with its record in ${dir}, which no longer holds it; izzy-ds finishes a transaction only as the uid ` +
+        `that began it, from that record, so nothing was changed: ${ELSEWHERE}; ${byHand(IN_JOURNAL, plan.digest)}`,
+    );
+    expect(said).not.toContain('Finish or undo it where it started');
+    followByHand(s.g.root, said);
+    chown(s.g.root, `${uid}:${gid}`);
+    expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new')), await pendingOf(s)]).toEqual(['x\n', false, null]);
+    expect(run(s, 'rollback')).toEqual({ ok: [] });
+    expect(run(s, 'plan', { steps: [editX] }).ok).toMatch(/^sha256:/);
+    rmSync(ctr, { recursive: true, force: true });
   });
 });

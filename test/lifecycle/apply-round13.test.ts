@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -50,10 +50,12 @@ const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 // Row 1(b)'s refusal: `subject`, the recorded folder, and its way out (null: the folder isn't here)
-// round 14, row 9: a folder that isn't here gets the way out by hand too
+// round 14, row 9: a folder that isn't here gets the way out by hand too; round 15, row 4: as numbered steps, with exact paths
+// (here for stoppedTwoSteps: docs/x.md edited, docs/new/a.md made)
 const byHand = (id: string) =>
-  `if its per-user folder was lost here, undo it by hand: check the files its "pending" lists, put each back from its copy and delete each one listed with ` +
-  `no copy (the apply created it), then set "pending" to null in ${JOURNAL_PATH} and delete ${stagingDir(id)}`;
+  `if its per-user folder was lost here, undo it by hand: 1. copy ${backupPath(id, 'docs/x.md')} to docs/x.md; 2. delete docs/new/a.md; 3. delete the ` +
+  `folder docs/new if it is empty; 4. set "pending" to null in ${JOURNAL_PATH}; 5. delete ${stagingDir(id)} and everything in it; 6. delete the folder ` +
+  '.izzy-ds/staging if it is empty';
 const notYours = (subject: string, id: string, dir: string, way: string | null) =>
   `${subject} (${id}) that uid ${me} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a transaction only as the ` +
   `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${byHand(id)}` : `${way}; ${ELSEWHERE}`}`;
@@ -89,8 +91,21 @@ describe.skipIf(!posix)('row 1(a): begin records who began the transaction, in t
     await beginTransaction(f.root, plan, f.env);
     const p = (await pending()) as { uid?: number; stateDir?: string } | null;
     expect([p?.uid, p?.stateDir]).toEqual([me, stateOf(f.env)]);
-    // round 14, row 3: with the user's name and gid
-    expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/owner.json'))!)).toEqual({ version: 1, id: plan.digest, uid: me, stateDir: stateOf(f.env), user: userInfo().username, gid: process.getgid!() });
+    // round 14, row 3: with the user's name and gid; round 15: with the per-user folder's identity (row 3), and what undoing it
+    // by hand needs (row 4): each path's copy, the folders the apply creates, and whether there was a manifest
+    const st = statSync(userStateDir(f.env), { bigint: true });
+    expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/owner.json'))!)).toEqual({
+      version: 1,
+      id: plan.digest,
+      uid: me,
+      stateDir: stateOf(f.env),
+      stateId: `${st.dev}:${st.ino}`,
+      user: userInfo().username,
+      gid: process.getgid!(),
+      backups: { 'docs/x.md': backupPath(plan.digest, 'docs/x.md') },
+      folders: [],
+      manifest: false,
+    });
   });
 });
 
@@ -249,8 +264,9 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
     chmodSync(locked, 0o500); // test input: a folder this user owns but can't write in
     const env = { XDG_CONFIG_HOME: locked };
     try {
+      // round 15, row 2: made on the path the check resolved (on macOS the temp folder is under /var, a link to /private/var)
       expect(message(await outcome(ensureUserStateDir(env)))).toBe(
-        `izzy-ds can't create its per-user folder ${path.join(locked, 'izzy-ds')} (EACCES: permission denied, mkdir '${path.join(locked, 'izzy-ds')}'); ` +
+        `izzy-ds can't create its per-user folder ${path.join(locked, 'izzy-ds')} (EACCES: permission denied, mkdir '${path.join(realpathSync(locked), 'izzy-ds')}'); ` +
           `set HOME or XDG_CONFIG_HOME to a folder uid ${me} can write`,
       );
     } finally {

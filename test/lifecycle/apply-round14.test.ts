@@ -83,12 +83,13 @@ describe.skipIf(!posix)('row 1 (I-1): rule 1(c) checks the folder that will hold
   });
 
   it('above the nearest folder, only root may own a folder too; a sticky, world-writable folder (/tmp) is the exception for the nearest', async () => {
-    // the nearest folder sticky and world-writable (it passes), inside a folder another uid owns (this test's, as `other` sees
-    // it): that uid can swap the whole folder, so the folder above is named
+    // the nearest folder sticky and world-writable, but another uid's (this test's, as `other` sees it). Round 15, row 1
+    // changes this: the sticky exception covers only a folder root owns (its owner can rename what is in it), so that folder
+    // itself is named now, before the folder above it (round 14 passed it and named the folder above)
     mkdirSync(path.join(f.home, 'shared'));
     chmodSync(path.join(f.home, 'shared'), 0o1777);
     expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: path.join(f.home, 'shared', 'cfg') }, process.platform, other)))).toBe(
-      homeRefusal(realpathSync(f.home), me, other),
+      homeRefusal(realpathSync(path.join(f.home, 'shared')), me, other),
     );
     // a root-owned folder that isn't sticky (/usr), the nearest: not one this run can own anything in
     expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: '/usr/izzy-ds-r14-missing/cfg' }, process.platform, other)))).toBe(homeRefusal('/usr', 0, other));
@@ -202,11 +203,12 @@ describe.skipIf(!posix)('row 6 (N-2): R1 and R21', () => {
     const dir = stateOf(A);
     rmSync(path.join(f.home, 'a'), { recursive: true });
     writeFileSync(path.join(f.home, 'a'), 'a file where the folder was\n');
+    // round 15, row 4: the steps by hand numbered, with exact paths
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${me} began, with its record in ${dir}, which isn't here; izzy-ds finishes a ` +
         `transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; if its per-user folder was lost here, undo it by ` +
-        `hand: check the files its "pending" lists, put each back from its copy and delete each one listed with no copy (the apply created it), then set ` +
-        `"pending" to null in ${JOURNAL_PATH} and delete ${stagingDir(plan.digest)}`,
+        `hand: 1. copy ${backupPath(plan.digest, 'docs/x.md')} to docs/x.md; 2. delete docs/new/a.md; 3. delete the folder docs/new if it is empty; 4. set ` +
+        `"pending" to null in ${JOURNAL_PATH}; 5. delete ${stagingDir(plan.digest)} and everything in it; 6. delete the folder .izzy-ds/staging if it is empty`,
     );
   });
 });
@@ -244,10 +246,12 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   const head = (id: string, owner: number, dir: string) =>
     `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}; izzy-ds finishes a transaction only as the uid ` +
     'that began it, from that record, so nothing was changed: ';
-  it('a named user: sudo -u <name>', async () => {
-    const { plan, dir } = await foreign({ uid: me + 1, user: "o'brien", gid: 20 });
+  // Round 15, row 6 changes this: the name is the one this machine has for the recorded uid, never the recorded one (uid 1 is
+  // `daemon` on macOS, Debian and Ubuntu), so a journal naming "o'brien" for it still gets `sudo -u daemon`
+  it('a named user: sudo -u <the name this machine has for the uid>, never the recorded name', async () => {
+    const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, me + 1, dir)}run sudo -u 'o'\\''brien' env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
+      `${head(plan.digest, 1, dir)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
     );
   });
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {

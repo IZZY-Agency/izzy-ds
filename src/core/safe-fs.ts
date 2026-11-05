@@ -198,9 +198,10 @@ function assertTempName(rel: string, temp: string): void {
  * Writes `data` to `rel` (the steps in the header). `opts.temp` names the temp file instead of a random name, so a caller
  * that derives it (Plan 3's apply, from its transaction and the path) can sweep exactly it after a killed run, never a
  * pattern: a regular file already at that name is the caller's own leftover and is removed first; anything else there
- * is refused (round 7, row 4).
+ * is refused (round 7, row 4). `opts.mode` gives the file those permission bits, whatever the umask: set on the temp file
+ * before it is renamed into place, so no reader ever finds the file with another mode (Plan 3 Task 3, round 15, row 5).
  */
-export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts: { temp?: string } = {}): Promise<void> {
+export async function writeFileSafe(root: string, rel: string, data: string | Uint8Array, opts: { temp?: string; mode?: number } = {}): Promise<void> {
   if (opts.temp !== undefined) assertTempName(rel, opts.temp);
   const { dir, dest } = await locate(root, rel);
   // The leaf before any mkdir: in a directory that already exists, a symlink there is refused before anything is
@@ -210,8 +211,9 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
   await assertDirUnchanged(dir, rel);
   const existing = await lstatOrNull(dest);
   if (existing?.isSymbolicLink()) throw new UnsafePathError(rel, `${q(rel)} is a symlink; refusing to write through it`);
-  // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly.
-  const mode = existing?.isFile() ? existing.mode & 0o777 : 0o666;
+  // A replaced file keeps its permission bits, and the temp file never has wider ones, not even briefly; or it gets the
+  // bits the caller names (`opts.mode`), on the temp file, before the rename.
+  const mode = opts.mode !== undefined ? opts.mode & 0o777 : existing?.isFile() ? existing.mode & 0o777 : 0o666;
   // Named apart from `dest`, so a long destination name can't push it over the file-name length limit.
   const tmp = path.join(dir, opts.temp ?? `.izzy-tmp-${randomBytes(8).toString('hex')}`);
   if (opts.temp !== undefined) {
@@ -223,7 +225,7 @@ export async function writeFileSafe(root: string, rel: string, data: string | Ui
   try {
     try {
       await fh.writeFile(data);
-      if (existing?.isFile()) await fh.chmod(mode); // undoes any umask narrowing
+      if (opts.mode !== undefined || existing?.isFile()) await fh.chmod(mode); // undoes any umask narrowing
       await fh.sync();
     } finally {
       await fh.close();

@@ -285,8 +285,9 @@ describe.skipIf(process.platform === 'win32')('rows 1(b), 4 and 7: what a transa
     const env = { XDG_CONFIG_HOME: path.join(locked, 'config') };
     try {
       const r = message(await outcome(applyPlan(f.root, { confirmedDigest: '', consented: false, env })));
+      // round 15, row 2: each folder is made on the path the check resolved (on macOS the temp folder is under /var, a link)
       expect(r).toBe(
-        `izzy-ds can't create its per-user folder ${userStateDir(env)} (EACCES: permission denied, mkdir '${path.join(locked, 'config')}'); ` +
+        `izzy-ds can't create its per-user folder ${userStateDir(env)} (EACCES: permission denied, mkdir '${path.join(realpathSync(locked), 'config')}'); ` +
           `set HOME or XDG_CONFIG_HOME to a folder uid ${process.getuid!()} can write`,
       );
     } finally {

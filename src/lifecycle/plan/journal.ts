@@ -43,10 +43,18 @@ export interface PendingTransaction {
   // folder's owner.json holds the same.
   uid?: number;
   stateDir?: string;
-  // round 14, row 3: its user name (absent when the uid has no passwd entry) and its gid, for the way out's `sudo -u <name>`
-  // or `setpriv --reuid=<uid> --regid=<gid>`
+  // round 14, row 3: its user name (absent when the uid has no passwd entry) and its gid, for the way out's setpriv form
+  // (`--reuid=<uid> --regid=<gid>`); round 15, row 6: the name a way out gives is the one this machine has for the uid, never
+  // this recorded one, which is kept only for a person reading the journal
   user?: string;
   gid?: number;
+  // round 15, row 3: the per-user folder's identity when the transaction began (`<dev>:<ino>`): the folder at `stateDir` is
+  // the one holding its record only while it still has it (apply.ts, ownerOf)
+  stateId?: string;
+  // round 15, row 4: for the way out by hand, when the record is lost: the folders the apply creates, deepest first, and
+  // whether a manifest was there when it began (its copy is then in staging)
+  folders?: string[];
+  manifest?: boolean;
 }
 export interface Journal {
   version: 1;
@@ -85,6 +93,9 @@ const schema = z.strictObject({
       stateDir: z.string().refine((d) => path.posix.isAbsolute(d), { message: 'must be an absolute path' }).optional(),
       user: z.string().min(1).optional(),
       gid: z.number().int().nonnegative().optional(),
+      stateId: z.string().regex(/^\d+:\d+$/).optional(),
+      folders: z.array(repoPath).optional(),
+      manifest: z.boolean().optional(),
     })
     // A rollback restores each key from its value, or deletes the key when the value is null. So a key is never a
     // state path (.git, node_modules, izzy-ds's own files), and a value is only this transaction's staged copy.
@@ -95,6 +106,10 @@ const schema = z.strictObject({
         else if (value !== null && value !== backupPath(pending.id, key)) {
           ctx.addIssue({ code: 'custom', path: ['backups', key], message: `must be null or ${backupPath(pending.id, key)}` });
         }
+      }
+      // round 15, row 4: a folder the way out by hand names is never izzy-ds's state either
+      for (const [i, folder] of (pending.folders ?? []).entries()) {
+        if (isStatePath(folder)) ctx.addIssue({ code: 'custom', path: ['folders', i], message: 'is a state path, which the apply never creates' });
       }
     })
     .nullable(),
@@ -134,8 +149,9 @@ export async function loadJournal(root: string): Promise<Journal> {
 
 /**
  * Writes the journal as prettyJson, after the same validation loadJournal applies; `temp` is the temp name the apply
- * derives for it (round 8, row 6: swept by that name, never a pattern).
+ * derives for it (round 8, row 6: swept by that name, never a pattern), and `mode` its permission bits, set before it is
+ * renamed into place (round 15, row 5).
  */
-export async function saveJournal(root: string, j: Journal, temp?: string): Promise<void> {
-  await writeFileSafe(root, JOURNAL_PATH, prettyJson(validate(j)), temp === undefined ? {} : { temp });
+export async function saveJournal(root: string, j: Journal, temp?: string, mode?: number): Promise<void> {
+  await writeFileSafe(root, JOURNAL_PATH, prettyJson(validate(j)), { ...(temp === undefined ? {} : { temp }), ...(mode === undefined ? {} : { mode }) });
 }

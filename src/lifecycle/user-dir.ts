@@ -1,12 +1,15 @@
 // The per-user izzy-ds directory, outside every repo (spec §9.6). Task 17's trust file, Task 3's per-user record of
 // pending apply transactions and Task 2's plan record sit side by side in it, so repo content alone can never vouch for
-// any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir -p of the state folder's parent,
-// mkdir and chmod 0700 of the state folder, mkdir / rmdir of its lock folders, rename of a lock folder (into place with
-// its owner inside, and away to release it) and of a record file from its lock folder into place, unlink of a symlink
-// planted at a lock's temp name (never followed), and chmod 0600 of a record file it has just written there.
+// any of them. This file is on test/repo/hygiene.test.ts's WRITE_ALLOWLIST: mkdir of the state folder's parent, one level
+// at a time on the path mayUse checked (round 15, row 2), and rmdir of a level this run made, while it is empty and still
+// the one it made, when the check after making it fails, mkdir and chmod 0700 of the state folder, mkdir / rmdir of its
+// lock folders, rename of a lock folder (into place with its owner inside, and away to release it) and of a record file
+// from its lock folder into place, unlink of a symlink planted at a lock's temp name (never followed), and chmod 0600 of
+// a record file it has just written there.
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import { chmod, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -29,6 +32,38 @@ export function userStateDir(env: NodeJS.ProcessEnv = process.env, platform: Nod
   const home = env.HOME;
   if (home && p.isAbsolute(home)) return p.join(home, '.config', 'izzy-ds');
   throw new Error('cannot locate the per-user izzy-ds directory: set XDG_CONFIG_HOME or HOME');
+}
+
+/**
+ * Task 3, round 15, row 6: the name this machine has for `uid`, for a way out's `sudo -u <name>`, never one taken from repo
+ * content (a journal or owner.json can be edited so the name and the uid disagree). `getent passwd <uid>` on Linux, which
+ * asks every user database the system has (its /etc/passwd when there is no getent), and `id -P <uid>` elsewhere (macOS
+ * and the BSDs), each run with no shell, a fixed PATH and a 5 s limit. The entry's own uid must be `uid`, so a user whose
+ * name is those digits is never taken for it. Null when the uid has no name here, or the lookup fails.
+ */
+export async function userNameOf(uid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
+  if (platform === 'win32' || !Number.isInteger(uid) || uid < 0) return null;
+  const nameIn = (text: string) => {
+    for (const line of text.split('\n')) {
+      const [name, , id] = line.split(':');
+      if (name && id === String(uid)) return name;
+    }
+    return null;
+  };
+  // the entry's text; undefined when the program isn't there
+  const lookup = (bin: string, args: string[]) =>
+    new Promise<string | null | undefined>((resolve) => {
+      execFile(bin, args, { encoding: 'utf8', timeout: 5_000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } }, (err, stdout) =>
+        resolve(err === null ? stdout : (err as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null),
+      );
+    });
+  if (platform === 'linux') {
+    const entry = await lookup('getent', ['passwd', String(uid)]);
+    if (entry !== undefined) return entry === null ? null : nameIn(entry);
+    return nameIn(await readFile('/etc/passwd', 'utf8').catch(() => ''));
+  }
+  const entry = await lookup('id', ['-P', String(uid)]);
+  return entry === null || entry === undefined ? null : nameIn(entry);
 }
 
 /** A path (or word) as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted. */
@@ -111,51 +146,109 @@ export async function foreignOwned(abs: string, uid: number, deep: boolean): Pro
 }
 
 /**
- * Task 3, rounds 13 and 14, row 1(c): no run creates, or writes into, a per-user folder that another uid can reach: one
- * inside a HOME (or an XDG_CONFIG_HOME) another uid owns, however it is spelled. Root's run with sudo keeping HOME would
- * otherwise leave a root-owned `izzy-ds` in the developer's HOME, and a folder another uid owns is one that uid can swap.
- * Round 14: the folder that will hold `izzy-ds` (`$XDG_CONFIG_HOME`, else `$HOME/.config`) is checked as it resolves. Its
- * nearest ancestor that exists is resolved with realpath, and must be `uid`'s own, unless it is sticky and world-writable
- * (`/tmp`), where what the run makes is its own. Every folder above that must be `uid`'s own, root's, or sticky and
- * world-writable: no other uid can swap anything below it. A component below the nearest ancestor that is there without
- * resolving (a dangling link) must be `uid`'s own. Otherwise PlanError('user-dir') naming the resolved folder, before
- * anything is made: `<folder> belongs to uid <n>; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid <uid> owns`.
- * Every writer of the per-user folder goes through it (ensureUserStateDir), and so do the readers that vouch for a record
- * (userStateDirIfAny) and the run gates (apply.ts). Reads only (realpath, stat, lstat). Skipped on Windows.
+ * Where mayUse found the per-user folder: `dir` as written (userStateDir), `target` the real path it has, or will have once
+ * made (the real folder its nearest existing ancestor resolves to, then the names still missing), and `make`, the folders
+ * still to make on that resolved path, outermost first (the missing levels of the folder that holds `izzy-ds`, then
+ * `izzy-ds` itself).
  */
+export interface StateHome {
+  dir: string;
+  target: string;
+  make: string[];
+}
+
+// The refusals of rule 1(c) (rounds 13 to 15): a folder on the way that another uid owns, and one that changed (vanished, or
+// became another) while izzy-ds checked or made the way.
+const homeRefusal = (p: string, owner: number, uid: number) =>
+  new PlanError('user-dir', `${p} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
+const homeChanged = (p: string, dir: string) =>
+  new PlanError('user-dir', `${p} changed while izzy-ds was checking the way to its per-user folder ${dir}; run the command again`);
+// round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
+const cannotCreate = (dir: string, why: string, uid: number | undefined) =>
+  new PlanError('user-dir', `izzy-ds can't create its per-user folder ${dir} (${why}); set HOME or XDG_CONFIG_HOME to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`);
+const isStickyPublic = (st: Stats) => st.isDirectory() && (st.mode & 0o1002) === 0o1002;
+
+/**
+ * Task 3, round 15, rows 1 and 2: the one decision of whether this run may use its per-user folder, which every writer
+ * (ensureUserStateDir, before and after it makes anything), every reader that vouches for a record (userStateDirIfAny) and
+ * every run gate (apply.ts) asks. P is the folder that holds `izzy-ds`: `$XDG_CONFIG_HOME`, else `$HOME/.config`. It is
+ * checked as written (lstat of each part, so a link counts as itself and its owner counts) and as it resolves (realpath, then
+ * stat of each folder up to `/`):
+ * - P, when it exists, must be `uid`'s own, as written and as resolved: no sticky exception for P itself;
+ * - when P is missing, its nearest existing ancestor must be `uid`'s own, or, resolved, a sticky, world-writable folder root
+ *   owns (`/tmp`), where the run makes P itself; as written, a link there must be `uid`'s or root's;
+ * - every folder above that must be `uid`'s own or root's, as written and as resolved. A sticky folder another uid owns lets
+ *   that uid rename what is in it (E8), so the exception never covers one; for root (`uid` 0) every part must be root's.
+ * Otherwise PlanError('user-dir'), naming the folder: `<folder> belongs to uid <n>; run izzy-ds with HOME or XDG_CONFIG_HOME
+ * set to a folder uid <uid> owns` (the resolved folder first, then the one as written); a link there that leads nowhere is
+ * one izzy-ds can't create through; a folder that vanishes between the lookups is a clean refusal, never a raw error. Reads
+ * only (lstat, realpath, stat). Null on Windows, with no uid, or when no folder can be located (ensureUserStateDir names
+ * what is missing). The folder `izzy-ds` itself, when it is there, is checkStateDir's (a link, not a folder, another
+ * uid's), which every caller runs on it.
+ */
+export async function mayUse(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): Promise<StateHome | null> {
+  if (platform === 'win32' || uid === undefined) return null;
+  let dir: string;
+  try {
+    dir = userStateDir(env, platform);
+  } catch {
+    return null;
+  }
+  const holder = path.posix.dirname(dir);
+  // as written: each part from `/` down to P, until the first one that isn't there (or can't be looked at)
+  const written: { p: string; st: Stats }[] = [];
+  for (let p = '/', rest = holder.split('/').filter(Boolean); ; p = path.posix.join(p, rest.shift()!)) {
+    const st = await lstat(p).catch(() => null);
+    if (st === null) break;
+    written.push({ p, st });
+    if (rest.length === 0) break;
+  }
+  const nearest = written[written.length - 1];
+  if (nearest === undefined) throw homeChanged('/', dir);
+  const exists = nearest.p === holder; // P itself is there, as written
+  const mayOwnWritten = (st: Stats, isNearest: boolean) => st.uid === uid || (!(isNearest && exists) && st.uid === 0);
+  // the nearest part, resolved first, then as written
+  const real = await realpath(nearest.p).catch(() => null);
+  if (real === null) {
+    if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid);
+    throw cannotCreate(dir, `${nearest.p} is a link that leads nowhere izzy-ds can follow`, uid);
+  }
+  const resolved = async (p: string) => {
+    const st = await stat(p).catch(() => null);
+    if (st === null) throw homeChanged(p, dir); // vanished between the lookups (race2.sh): a clean refusal
+    return st;
+  };
+  const top = await resolved(real);
+  if (top.uid !== uid && (exists || !(top.uid === 0 && isStickyPublic(top)))) throw homeRefusal(real, top.uid, uid);
+  if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid);
+  if (!top.isDirectory()) throw cannotCreate(dir, `${real} is not a folder`, uid);
+  // above it: this uid's or root's, resolved, then as written
+  for (let p = path.posix.dirname(real), last = real; p !== last; last = p, p = path.posix.dirname(p)) {
+    const st = await resolved(p);
+    if (st.uid !== uid && st.uid !== 0) throw homeRefusal(p, st.uid, uid);
+  }
+  for (const { p, st } of written.slice(0, -1).reverse()) if (!mayOwnWritten(st, false)) throw homeRefusal(p, st.uid, uid);
+  // what is still to make, on the resolved path
+  const missing = exists ? [] : holder.split('/').filter(Boolean).slice(written.length - 1);
+  const make: string[] = [];
+  let at = real;
+  for (const name of missing) make.push((at = path.posix.join(at, name)));
+  const target = path.posix.join(at, path.posix.basename(dir));
+  if (!exists || (await lstat(target).catch(() => null)) === null) make.push(target);
+  return { dir, target, make };
+}
+
+/** Rule 1(c) alone, for a caller that needs no StateHome: mayUse's refusal, or nothing. */
 export async function assertStateHomeYours(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   uid: number | undefined = process.getuid?.(),
 ): Promise<void> {
-  if (platform === 'win32' || uid === undefined) return;
-  let dir: string;
-  try {
-    dir = userStateDir(env, platform);
-  } catch {
-    return; // ensureUserStateDir names what is missing
-  }
-  const refuse = (p: string, owner: number) =>
-    new PlanError('user-dir', `${p} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
-  let at = path.posix.dirname(dir);
-  let real: string | null;
-  for (;;) {
-    real = await realpath(at).catch(() => null);
-    if (real !== null) break;
-    const here = await lstat(at).catch(() => null);
-    if (here !== null && here.uid !== uid) throw refuse(at, here.uid);
-    const up = path.posix.dirname(at);
-    if (up === at) return;
-    at = up;
-  }
-  for (let p = real, nearest = true; ; nearest = false) {
-    const st = await stat(p);
-    const sticky = (st.mode & 0o1002) === 0o1002;
-    if (st.uid !== uid && !sticky && (nearest || st.uid !== 0)) throw refuse(p, st.uid);
-    const up = path.posix.dirname(p);
-    if (up === p) return;
-    p = up;
-  }
+  await mayUse(env, platform, uid);
 }
 
 // The checks of a per-user folder that is there (`st`, lstat): never a link, a folder, the user's own.
@@ -184,7 +277,7 @@ export async function userStateDirIfAny(
   uid: number | undefined = process.getuid?.(),
 ): Promise<string | null> {
   const dir = userStateDir(env, platform);
-  await assertStateHomeYours(env, platform, uid);
+  await mayUse(env, platform, uid);
   const st = await lstat(dir).catch((e: unknown) => {
     if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return null;
     throw e;
@@ -200,6 +293,12 @@ export async function userStateDirIfAny(
  * user owns it, since that user could plant records. Every writer of the folder's records uses it: Task 2's plan
  * record, Task 3's pending record and Task 17's trust file. `uid` is the current user's (process.getuid), for tests.
  * On Windows the modes and owners are skipped: POSIX modes don't apply there, and the per-user %APPDATA% ACL does.
+ *
+ * Round 15, row 2: each missing folder is made on the path mayUse checked, the resolved one, one level at a time, and
+ * mayUse is asked again before each level and once all are made, so it holds before and after anything is created; the
+ * path as written must then still resolve to the folder that was checked. A folder that appears meanwhile (another uid's
+ * mkdir) is never made into: the next check decides. On a refusal after this run made a folder, each one it made is
+ * removed, deepest first, only while it is empty and still the one it made (the WRITE_ALLOWLIST waiver's rmdir).
  */
 export async function ensureUserStateDir(
   env: NodeJS.ProcessEnv = process.env,
@@ -207,26 +306,53 @@ export async function ensureUserStateDir(
   uid: number | undefined = process.getuid?.(),
 ): Promise<string> {
   const dir = userStateDir(env, platform);
-  const parent = (platform === 'win32' ? path.win32 : path.posix).dirname(dir);
-  await assertStateHomeYours(env, platform, uid); // rounds 13 and 14, row 1(c): before anything is made
-  // round 12, row 7: a folder izzy-ds can't make (a uid with no passwd entry gets HOME=/) names its way out
-  const cannotCreate = (e: unknown) =>
-    new PlanError(
-      'user-dir',
-      `izzy-ds can't create its per-user folder ${dir} (${e instanceof Error ? e.message : String(e)}); set HOME or XDG_CONFIG_HOME to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`,
-    );
-  try {
-    await mkdir(parent, { recursive: true });
-  } catch (e) {
-    throw cannotCreate(e);
+  const fail = (e: unknown) => cannotCreate(dir, e instanceof Error ? e.message : String(e), uid);
+  if (platform === 'win32' || uid === undefined) {
+    try {
+      await mkdir((platform === 'win32' ? path.win32 : path.posix).dirname(dir), { recursive: true });
+      await mkdir(dir, { mode: 0o700 }).catch((e: unknown) => {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      });
+    } catch (e) {
+      throw fail(e);
+    }
+    checkStateDir(dir, await lstat(dir), env, platform, uid);
+    return dir;
   }
+  const made: { p: string; id: string }[] = [];
+  const idOf = (st: { dev: bigint; ino: bigint }) => `${st.dev}:${st.ino}`;
   try {
-    await mkdir(dir, { mode: 0o700 });
+    let checked: string | null = null;
+    for (let levels = 0; ; levels++) {
+      const home = (await mayUse(env, platform, uid))!; // rounds 13 to 15, row 1(c): before each folder is made, and after
+      checked ??= home.target;
+      if (home.target !== checked) throw homeChanged(path.posix.dirname(dir), dir);
+      const next = home.make[0];
+      if (next === undefined) break;
+      if (levels > dir.split('/').length + 1) throw homeChanged(path.posix.dirname(next), dir); // it keeps changing
+      try {
+        await mkdir(next, next === home.target ? { mode: 0o700 } : {});
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue; // something appeared there: the next check decides
+        throw fail(e);
+      }
+      const st = await lstat(next, { bigint: true }).catch(() => null);
+      if (st === null) throw homeChanged(next, dir);
+      made.push({ p: next, id: idOf(st) });
+    }
+    const st = await lstat(dir).catch(() => null);
+    if (st === null) throw homeChanged(dir, dir);
+    checkStateDir(dir, st, env, platform, uid);
+    // the path as written still leads to the folder that was checked: the same device and inode
+    const [written, real] = await Promise.all([stat(dir, { bigint: true }).catch(() => null), stat(checked!, { bigint: true }).catch(() => null)]);
+    if (written === null || real === null || idOf(written) !== idOf(real)) throw homeChanged(dir, dir);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw cannotCreate(e);
+    for (const { p, id } of made.reverse()) {
+      const now = await lstat(p, { bigint: true }).catch(() => null);
+      if (now?.isDirectory() && idOf(now) === id) await rmdir(p).catch(() => undefined); // rmdir: only while it is empty
+    }
+    throw e;
   }
-  checkStateDir(dir, await lstat(dir), env, platform, uid);
-  if (platform === 'win32') return dir;
   const st = await stat(dir);
   if ((st.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
   return dir;

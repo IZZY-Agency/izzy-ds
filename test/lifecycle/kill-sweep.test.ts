@@ -168,9 +168,15 @@ async function followUnfinished(s: Scenario, r: Error): Promise<boolean> {
   await rollbackPending(s.f.root, s.f.env);
   return true;
 }
-// A tree with owner.json's per-user folder (each fixture's own) as <state>.
+// A tree with owner.json's per-user folder (each fixture's own) as <state>, and that folder's identity (round 15, row 3:
+// its device and inode, each fixture's own) as <id>.
 const sameState = (s: Scenario, tree: Record<string, string>) =>
-  Object.fromEntries(Object.entries(tree).map(([p, v]) => [p, p.endsWith('/.izzy-ds/owner.json') ? v.split(realpathSync(path.dirname(userStateDir(s.f.env)))).join('<state>') : v]));
+  Object.fromEntries(
+    Object.entries(tree).map(([p, v]) => [
+      p,
+      p.endsWith('/.izzy-ds/owner.json') ? v.split(realpathSync(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+"/, '"stateId": "<id>"') : v,
+    ]),
+  );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
 const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260 };
