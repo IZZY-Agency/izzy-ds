@@ -7,7 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
-import { checkUserStateFile, ensureUserStateDir, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
+import { checkUserStateFile, ensureUserStateDir, mayUse, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -70,11 +70,13 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
 /**
  * The digests recordPlan recorded for `root` (at most 20), read only (Task 3, round 8b: the sweep removes their temp names
  * by exact name). Nothing is made or changed: none when the per-user folder is absent, a link, not a folder or (off
- * Windows) another user's, or when the record fails checkUserStateFile; such a record vouches for nothing.
+ * Windows) another user's, when mayUse refuses it (round 16, row 5), or when the record fails checkUserStateFile; such a
+ * record vouches for nothing.
  */
 export async function plansMadeHere(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   try {
     const dir = userStateDir(env);
+    await mayUse(env); // round 16, row 5: as every reader that vouches for a record, a folder mayUse refuses vouches for none
     const st = await lstat(dir);
     if (!st.isDirectory()) return [];
     const uid = process.getuid?.();

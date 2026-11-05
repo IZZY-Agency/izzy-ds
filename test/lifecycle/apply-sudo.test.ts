@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
@@ -11,7 +11,6 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { assertStateHomeYours, foreignOwned } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, planned, type Fixture } from './helpers/apply-fixture.js';
-import { followByHand } from './helpers/by-hand.js';
 
 // Task 3, rounds 11 and 12 (task-3-round11.md, task-3-round12.md): izzy-ds run as root, with real root-owned files. These run
 // only as root (the Linux container of the round's gate), with IZZY_SUDO_TEST_USER=<uid>:<gid> naming the developer's account
@@ -56,6 +55,12 @@ function chown(p: string, owner: string): void {
   const r = spawnSync('chown', ['-R', owner, p], { encoding: 'utf8' });
   expect(r.status, r.stderr).toBe(0);
 }
+// Round 16 changes this: the checkout is shared, the developer's HOME isn't. Round 15's chmod of the whole test folder made the
+// developer's ~/.config writable by every uid and not sticky, which row 7 refuses (any uid could swap what it holds).
+function shareCheckout(s: Setup): void {
+  chmodSync(path.dirname(s.g.root), 0o755);
+  chmodTree(s.g.root);
+}
 // everything under `p` readable and writable by every uid (a shared checkout another uid works in, as in X8)
 function chmodTree(p: string): void {
   const r = spawnSync('chmod', ['-R', 'a+rwX', p], { encoding: 'utf8' });
@@ -73,7 +78,7 @@ interface Run {
   sudoTo?: { user: string; home: 'reset' | 'kept' }; // a real `sudo -u <user>` from the developer
 }
 // One izzy-ds run in a child process: as the developer (default), as another uid, or through a real sudo.
-function run(s: Setup, step: 'plan' | 'apply' | 'rollback' | 'killed' | 'cli-apply' | 'cli-rollback', o: Run = {}): Out {
+function run(s: Setup, step: 'plan' | 'apply' | 'rollback' | 'adopt' | 'killed' | 'cli-apply' | 'cli-rollback' | 'cli-adopt', o: Run = {}): Out {
   const xdg = o.xdg === undefined ? s.g.env.XDG_CONFIG_HOME : o.xdg;
   const payload = JSON.stringify({ step, root: s.g.root, ...(xdg === null ? {} : { xdg }), ...(o.envs ? { envs: o.envs } : {}), draft: draft('init', o.steps ?? []), killed: o.killed ?? 0 });
   const plain = [process.execPath, '--experimental-transform-types', '--no-warnings', child, payload];
@@ -114,25 +119,18 @@ const asRootRefusal = (p: string, owner: number, sudo: boolean) =>
       "or the job's user setting), so the files it writes stay that user's";
 // Rounds 13 and 14, row 1(b): the refusal for a run that isn't the transaction's owner. `subject`: the journal, or the staging
 // folder (its `pending` lost); `dir`: the per-user folder the transaction recorded; `way`: its way out, or null when that
-// folder isn't here ("finish it there", or by hand: round 14, row 9).
+// folder isn't here ("finish it there", or, round 16, --adopt; round 15's steps by hand are gone).
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const IN_JOURNAL = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
-// round 15, row 4: one numbered list with exact paths (here for docs/x.md edited and docs/new/a.md made, with no manifest)
-const byHand = (subject: string, id: string) =>
-  `if its per-user folder was lost here, undo it by hand: ${[
-    `copy ${stagingDir(id)}/docs/x.md to docs/x.md`,
-    'delete docs/new/a.md',
-    'delete the folder docs/new if it is empty',
-    ...(subject === IN_JOURNAL ? [`set "pending" to null in ${JOURNAL_PATH}`] : []),
-    `delete ${stagingDir(id)} and everything in it`,
-    'delete the folder .izzy-ds/staging if it is empty',
-  ]
-    .map((step, i) => `${i + 1}. ${step}`)
-    .join('; ')}`;
+const ADOPT = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
 const notYours = (subject: string, id: string, owner: number, dir: string, way: string | null) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a ` +
-  `transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${byHand(subject, id)}` : `${way}; ${ELSEWHERE}`}`;
+  `transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT}` : `${way}; ${ELSEWHERE}`}`;
+// Round 16: a refusal whose second way out is --adopt, with `why` the reason the recorded folder can't be used
+const lostAt = (subject: string, id: string, owner: number, dir: string, why: string) =>
+  `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid that ` +
+  `began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT}`;
 const viaXdg = (prefix: string, dir: string) => `run ${prefix}env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`;
 // round 14, row 3: the container's accounts by name (sudo -u <name>): the developer, and the two others
 const DEV = 'node';
@@ -152,6 +150,15 @@ function followWay(s: Setup, said: string, home: 'reset' | 'kept', from = { uid,
   return JSON.parse(r.stdout) as Out;
 }
 const ownerAndGroup = (p: string) => [lstatSync(p).uid, lstatSync(p).gid];
+// Round 16: the --adopt way out as printed (`run izzy-ds apply --rollback --adopt`, never with a prefix), through sh as
+// `from` (the developer by default), with `izzy-ds apply --rollback --adopt` as this child's CLI `cli-adopt`.
+function followAdopt(s: Setup, said: string, from = { uid, gid, home: s.g.home }): Out {
+  expect(said.endsWith('; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt'), said).toBe(true);
+  const node = [process.execPath, '--experimental-transform-types', '--no-warnings', child, JSON.stringify({ step: 'cli-adopt', root: s.g.root })].map(shq).join(' ');
+  const r = spawnSync('sh', ['-c', node], { uid: from.uid, gid: from.gid, env: { PATH: process.env.PATH, HOME: from.home }, cwd: from.home, encoding: 'utf8' });
+  expect(r.status, `${r.stderr}${r.stdout}`).toBe(0);
+  return JSON.parse(r.stdout) as Out;
+}
 const appliedN = (n: number) => ({ ok: { status: 'applied', applied: n, conflicts: [], ran: [], next: [] } });
 
 describe.runIf(realSudo)('row 1(a): root never starts work in a repo another uid owns (a real sudo)', { timeout: 120_000 }, () => {
@@ -234,7 +241,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
   });
 
   for (const devFolder of [false, true]) {
-    it(`X2${devFolder ? 'b' : ''}, the Docker Desktop shape: root began in a container whose records this machine lacks${devFolder ? ' (the developer has a per-user folder)' : ''}: only "finish it there", from every run; finishing there works`, async () => {
+    it(`X2${devFolder ? 'b' : ''}, the Docker Desktop shape: root began in a container whose records this machine lacks${devFolder ? ' (the developer has a per-user folder)' : ''}: "finish it there", or --adopt, from every run; finishing there works`, async () => {
       const s = setup();
       if (devFolder) {
         mkdirSync(s.dir, { mode: 0o700 });
@@ -274,6 +281,29 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
       rmSync(ctr, { recursive: true, force: true });
     });
   }
+
+  // Round 16: the second way out, followed through sh as printed by the developer on the host: --adopt takes the container
+  // root's transaction over, and the rollback finishes as the developer's own (X8: what it restores is the developer's)
+  it("X2c, the Docker Desktop shape: the developer follows --adopt as printed; the rollback finishes and the repo stays the developer's", async () => {
+    const s = setup();
+    expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
+    const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
+    const ctr = tempDir('izzy-ds-ctr-');
+    const ctrEnv = { XDG_CONFIG_HOME: path.join(ctr, '.config') };
+    const dir = path.join(realpathSync(ctr), '.config', 'izzy-ds');
+    chown(s.g.root, '0:0');
+    await beginTransaction(s.g.root, plan, ctrEnv);
+    for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
+    rmSync(ctr, { recursive: true, force: true }); // the container, gone for good
+    chown(s.g.root, `${uid}:${gid}`);
+    const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, null);
+    expect(run(s, 'rollback')).toEqual({ error: refusal });
+    expect(followAdopt(s, refusal)).toEqual({ ok: { code: 0, out: 'izzy-ds apply --rollback: restored 2 files\n  docs/new/a.md\n  docs/x.md\n', err: '' } });
+    expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new')), await pendingOf(s)]).toEqual(['x\n', false, null]);
+    expect(ownerAndGroup(path.join(s.g.root, 'docs/x.md'))).toEqual([uid, gid]);
+    expect(await foreignOwned(s.g.root, uid, true)).toBeNull();
+    expect(run(s, 'rollback')).toEqual({ ok: [] });
+  });
 
   for (const home of ['reset', 'kept'] as const) {
     it(`X3 (M-1): root's transaction, its journal lost: the developer is told the way out from owner.json, never a chown; the copy stays; followed (HOME ${home}), it finishes`, async () => {
@@ -323,7 +353,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
   for (const home of ['reset', 'kept'] as const) {
     it(`X8: another uid (1001, \`other\`) began it: the way out is sudo -u other with its XDG_CONFIG_HOME, never a chown; followed (HOME ${home}), it finishes`, async () => {
       const s = setup();
-      chmodTree(path.dirname(s.g.root));
+      shareCheckout(s);
       // round 14, row 1: its own HOME, not inside the developer's folder (which the developer could swap)
       const other = { uid: 1001, gid: 1001, home: tempDir('izzy-ds-other-home-') };
       chown(other.home, '1001:1001');
@@ -602,7 +632,7 @@ describe.runIf(realSudo)('round 14, row 1 (I-1): rule 1(c) checks the folder tha
   function rootsCheckout(): Setup {
     const s = setup(false);
     chown(s.g.home, `${uid}:${gid}`);
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     return s;
   }
   it('S8: a missing XDG folder, a missing nested one and a missing HOME in the developer\'s HOME are refused naming the folder that resolves; nothing made', async () => {
@@ -642,7 +672,7 @@ describe.runIf(realSudo)('round 14, row 1 (I-1): rule 1(c) checks the folder tha
 
   it.runIf(hasDev2)("S8: dev2's ~/.config a link to a world-writable folder of the developer's: refused naming that folder", async () => {
     const s = setup();
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     const linkto = path.join(s.g.home, 'linkto');
     mkdirSync(linkto);
     chown(linkto, `${uid}:${gid}`);
@@ -663,7 +693,7 @@ describe.runIf(realSudo)('round 14, row 1 (I-1): rule 1(c) checks the folder tha
 
   it('S4: a uid with no passwd entry and XDG_CONFIG_HOME under /tmp still works; the developer is told setpriv with its uid and gid, and following it finishes', async () => {
     const s = setup();
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     const nobody = { uid: 1234, gid: 1234, home: '/' };
     const xdg = `/tmp/izzy-ds-c1234-${process.pid}`; // made by uid 1234 itself, in a sticky world-writable /tmp
     expect(spawnSync('getent', ['passwd', '1234']).status).not.toBe(0);
@@ -690,7 +720,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
   function rootsKilled(o: { umask?: boolean } = {}): Setup {
     const s = setup(false);
     chown(s.g.home, `${uid}:${gid}`);
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     expect(run(s, 'plan', { steps: [editX, createA], sudo: 'reset', xdg: null, ...o }).ok).toMatch(/^sha256:/);
     expect(run(s, 'killed', { killed: 2, sudo: 'reset', xdg: null, ...o }).ok).toBe('stopped after 2 step(s)');
     return s;
@@ -714,7 +744,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
     const id = (await pendingOf(s))!.id;
     rmSync(path.join(s.g.root, JOURNAL_PATH));
     rmSync(path.join(s.g.root, stagingDir(id), '.izzy-ds/owner.json'));
-    const named = `izzy-ds apply: ${stagingDir(id)} isn't from a transaction this user's izzy-ds records; delete it once no izzy-ds run (here, in a container or on another machine) has one pending\n`;
+    const named = `izzy-ds apply: ${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt\n`;
     expect(run(s, 'cli-rollback')).toEqual({ ok: { code: 0, out: `${named}izzy-ds apply --rollback: restored 0 files\n`, err: '' } });
     expect(read(s, `${stagingDir(id)}/docs/x.md`)).toBe('x\n');
     expect([...(run(s, 'rollback', { sudo: 'reset', xdg: null }).ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
@@ -760,7 +790,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
 
   it.runIf(hasDev2)("N-4: dev2's own transaction; `sudo -u dev2` with HOME kept is told sudo -u dev2 with its XDG_CONFIG_HOME, and following it in the developer's shell finishes", async () => {
     const s = setup();
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     const dev2State = path.join(DEV2.home, '.config', 'izzy-ds');
     rmSync(dev2State, { recursive: true, force: true });
     try {
@@ -779,7 +809,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
 
   it.runIf(hasDev2)('N-6: after dev2 applies in a shared checkout, the developer\'s planning names the chown, never a raw EACCES; followed, it plans', async () => {
     const s = setup();
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     const dev2State = path.join(DEV2.home, '.config', 'izzy-ds');
     try {
       expect(run(s, 'plan', { steps: [editX], as: DEV2, xdg: null }).ok).toMatch(/^sha256:/);
@@ -800,7 +830,7 @@ describe.runIf(realSudo)("round 15, row 1 (I-1): mayUse checks the per-user fold
   function rootsCheckout(): Setup {
     const s = setup(false);
     chown(s.g.home, `${uid}:${gid}`);
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     return s;
   }
   // the developer's ~/.config made a link of the developer's own to `target`
@@ -915,7 +945,7 @@ describe.runIf(realSudo)("round 15, row 1 (I-1): mayUse checks the per-user fold
 describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this machine has for a uid, and a gid apart from the uid', { timeout: 300_000 }, () => {
   it('V10: a uid with no passwd entry whose gid differs from it: setpriv gets the recorded gid; followed as printed, it finishes', async () => {
     const s = setup();
-    chmodTree(path.dirname(s.g.root));
+    shareCheckout(s);
     const nobody = { uid: 1234, gid: 4321, home: '/' };
     const xdg = `/tmp/izzy-ds-c1234g-${process.pid}`;
     expect(spawnSync('getent', ['passwd', '1234']).status).not.toBe(0);
@@ -934,7 +964,10 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     }
   });
 
-  it("row 6 (N-4): owner.json's uid edited to `other`'s (1001), its name left `node`: the way out names `sudo -u other`, the name this machine has", async () => {
+  // Round 16, row 3 changes this one: a way out never names a folder mayUse refuses the uid that would run it, and the
+  // developer's folder is one uid 1001 may not use, so `sudo -u other` with it (which looped) is gone: "finish it there", or
+  // --adopt. The name this machine has for a uid is X8's, with other's own folder.
+  it("row 6 (N-4): owner.json's uid edited to `other`'s (1001), its name left `node`: never `sudo -u` with a folder that uid may not use; finish it there, or --adopt", async () => {
     const s = setup();
     expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
     expect(run(s, 'killed', { killed: 2 }).ok).toBe('stopped after 2 step(s)');
@@ -948,8 +981,11 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     // another per-user folder of the developer's: its record doesn't hold the transaction, so owner.json decides
     const other = path.join(s.g.home, 'other-cfg');
     const r = run(s, 'rollback', { xdg: other });
-    expect(r).toEqual({ error: notYours(inStaging(id), id, 1001, dir, viaXdg('sudo -u other ', dir)) });
+    expect(r).toEqual({ error: lostAt(inStaging(id), id, 1001, dir, `, which uid 1001 may not use (${path.dirname(dir)} belongs to uid ${uid})`) });
     expect(r.error).not.toContain(`sudo -u ${DEV}`);
+    expect(r.error).not.toContain('XDG_CONFIG_HOME=');
+    // the developer's own run: its record holds the transaction, whatever owner.json says (row 1)
+    expect([...(run(s, 'rollback').ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
   });
 
   it('the same per-user folder at another path (a bind mount): ownerOf goes by its identity, so its owner finishes from either path', async () => {
@@ -971,7 +1007,8 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     }
   });
 
-  it("the Docker Desktop shape, the container's record gone: root there gets both ways out, never \"set pending to null\"; the steps by hand finish it", async () => {
+  // Round 16 changes this one: --adopt, as printed, finishes it, never round 15's steps by hand
+  it("the Docker Desktop shape, the container's record gone: root there gets both ways out, never \"set pending to null\"; --adopt finishes it", async () => {
     const s = setup();
     expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
     const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
@@ -988,14 +1025,105 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     );
     expect(said).toBe(
       `${IN_JOURNAL} (${plan.digest}) that root began, with its record in ${dir}, which no longer holds it; izzy-ds finishes a transaction only as the uid ` +
-        `that began it, from that record, so nothing was changed: ${ELSEWHERE}; ${byHand(IN_JOURNAL, plan.digest)}`,
+        `that began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT}`,
     );
     expect(said).not.toContain('Finish or undo it where it started');
-    followByHand(s.g.root, said);
+    expect([...(await adoptPending(s.g.root, ctrEnv))].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
     chown(s.g.root, `${uid}:${gid}`);
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new')), await pendingOf(s)]).toEqual(['x\n', false, null]);
     expect(run(s, 'rollback')).toEqual({ ok: [] });
     expect(run(s, 'plan', { steps: [editX] }).ok).toMatch(/^sha256:/);
     rmSync(ctr, { recursive: true, force: true });
+  });
+});
+
+describe.runIf(realSudo)('round 16: --adopt, followed as printed, and a way out never names a folder mayUse refuses (O2, O3, N3, R7)', { timeout: 300_000 }, () => {
+  // the developer's apply, stopped after both steps; the folder above its per-user folder (P) and its HOME
+  const stopped = async () => {
+    const s = setup();
+    expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
+    expect(run(s, 'killed', { killed: 2 }).ok).toBe('stopped after 2 step(s)');
+    const id = (await pendingOf(s))!.id;
+    return { s, id, dir: path.join(realpathSync(path.dirname(s.dir)), 'izzy-ds'), P: realpathSync(path.dirname(s.dir)), home: realpathSync(s.g.home) };
+  };
+  const chownOne = (p: string, owner: string) => expect(spawnSync('chown', [owner, p]).status).toBe(0);
+  // a folder of the developer's outside the HOME the test broke: what "a folder uid <n> owns" is followed with
+  const ownFolder = () => {
+    const d = tempDir('izzy-ds-r16-alt-');
+    chown(d, `${uid}:${gid}`);
+    return d;
+  };
+  const finished = async (s: Setup) => {
+    expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new')), await pendingOf(s)]).toEqual(['x\n', false, null]);
+    expect(ownerAndGroup(path.join(s.g.root, 'docs/x.md'))).toEqual([uid, gid]);
+    expect(await foreignOwned(s.g.root, uid, true)).toBeNull();
+  };
+  const restoredBoth = { ok: { code: 0, out: 'izzy-ds apply --rollback: restored 2 files\n  docs/new/a.md\n  docs/x.md\n', err: '' } };
+
+  for (const [name, broken, why] of [
+    ['O2: ~/.config (P) chowned to root', (t: { P: string }) => chownOne(t.P, '0:0'), (t: { P: string }) => `${t.P} belongs to uid 0`],
+    ['O3: HOME chowned to uid 1001', (t: { home: string }) => chownOne(t.home, '1001'), (t: { home: string }) => `${t.home} belongs to uid 1001`],
+  ] as const) {
+    it(`${name}: lost, with --adopt and never that folder; --adopt names what to set, and from a folder of the developer's it finishes`, async () => {
+      const t = await stopped();
+      broken(t as never);
+      const said = run(t.s, 'rollback').error!;
+      expect(said).toBe(lostAt(IN_JOURNAL, t.id, uid, t.dir, `, which uid ${uid} may not use (${why(t as never)})`));
+      expect(said).not.toContain('XDG_CONFIG_HOME=');
+      // followed as printed: the developer's own per-user folder is that one, so --adopt names what to set; set, it finishes
+      const first = followAdopt(t.s, said);
+      expect(first).toEqual({ ok: { code: 2, out: '', err: `izzy-ds apply: ${why(t as never)}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns\n` } });
+      expect(run(t.s, 'cli-adopt', { xdg: ownFolder() })).toEqual(restoredBoth);
+      await finished(t.s);
+    });
+  }
+
+  it.runIf(hasDev2)("N3: the journal's uid edited to dev2's (1002): the developer's own record holds it, so the developer finishes; dev2 is told the record is in a folder it may not use", async () => {
+    const t = await stopped();
+    chmodSync(path.dirname(t.s.g.root), 0o755); // a checkout dev2 can read
+    const j = path.join(t.s.g.root, JOURNAL_PATH);
+    const journal = JSON.parse(readFileSync(j, 'utf8')) as { pending: Record<string, unknown> };
+    writeFileSync(j, JSON.stringify({ ...journal, pending: { ...journal.pending, uid: DEV2.uid } }, null, 2));
+    chown(j, `${uid}:${gid}`);
+    const dev2State = path.join(DEV2.home, '.config', 'izzy-ds');
+    rmSync(dev2State, { recursive: true, force: true });
+    const said = run(t.s, 'rollback', { as: DEV2, xdg: null }).error!;
+    expect(said).toBe(lostAt(IN_JOURNAL, t.id, DEV2.uid, t.dir, `, which uid ${DEV2.uid} may not use (${t.P} belongs to uid ${uid})`));
+    expect(said).not.toContain('XDG_CONFIG_HOME=');
+    expect(said).not.toContain('chmod');
+    expect([existsSync(dev2State), read(t.s, 'docs/x.md')]).toEqual([false, 'x2\n']); // nothing made, nothing changed
+    expect([...(run(t.s, 'rollback').ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+    await finished(t.s);
+  });
+
+  it("root's --adopt over the developer's transaction, its record lost, in the developer's repo: refused by rule (a) before any write; the developer's own --adopt finishes", async () => {
+    const t = await stopped();
+    rmSync(t.s.dir, { recursive: true }); // the developer's per-user folder lost: root can't reach the starter either
+    const refusal = asRootRefusal(t.s.g.root, uid, true);
+    for (const home of ['reset', 'kept'] as const) {
+      expect(run(t.s, 'cli-adopt', { sudo: home, xdg: null })).toEqual({ ok: { code: 2, out: '', err: `izzy-ds apply: ${refusal}\n` } });
+    }
+    expect([read(t.s, 'docs/x.md'), (await pendingOf(t.s))?.id]).toEqual(['x2\n', t.id]);
+    expect(await foreignOwned(t.s.g.root, uid, true)).toBeNull();
+    expect(followAdopt(t.s, run(t.s, 'rollback').error!)).toEqual(restoredBoth);
+    await finished(t.s);
+  });
+
+  it("R7: a root-owned folder every uid can write that isn't sticky is refused above P for the developer and as root's nearest folder; /tmp still works", async () => {
+    const pub = `/tmp/izzy-ds-r16-pub-${process.pid}`;
+    mkdirSync(pub);
+    chmodSync(pub, 0o777);
+    const open = (p: string, who: number) => `${p} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${who} owns`;
+    try {
+      mkdirSync(path.join(pub, 'dev'));
+      chown(path.join(pub, 'dev'), `${uid}:${gid}`);
+      const said = (env: NodeJS.ProcessEnv, who: number) => assertStateHomeYours(env, 'linux', who).then(() => 'ok', (e: Error) => e.message);
+      expect(await said({ XDG_CONFIG_HOME: path.join(pub, 'dev') }, uid)).toBe(open(pub, uid)); // above P
+      expect(await said({ XDG_CONFIG_HOME: path.join(pub, 'root-cfg') }, 0)).toBe(open(pub, 0)); // root's nearest folder
+      expect(existsSync(path.join(pub, 'root-cfg'))).toBe(false);
+      expect(await said({ XDG_CONFIG_HOME: `/tmp/izzy-ds-r16-tmp-${process.pid}` }, uid)).toBe('ok');
+    } finally {
+      rmSync(pub, { recursive: true, force: true });
+    }
   });
 });

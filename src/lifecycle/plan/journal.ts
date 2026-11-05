@@ -48,11 +48,12 @@ export interface PendingTransaction {
   // this recorded one, which is kept only for a person reading the journal
   user?: string;
   gid?: number;
-  // round 15, row 3: the per-user folder's identity when the transaction began (`<dev>:<ino>`): the folder at `stateDir` is
-  // the one holding its record only while it still has it (apply.ts, ownerOf)
+  // round 15, row 3: the per-user folder's identity when the transaction began (`<dev>:<ino>`, and round 16, row 4,
+  // `:<birth time>` where the file system keeps one): the folder at `stateDir` is the one holding its record only while it
+  // is still a folder with that identity (apply.ts, ownerOf)
   stateId?: string;
-  // round 15, row 4: for the way out by hand, when the record is lost: the folders the apply creates, deepest first, and
-  // whether a manifest was there when it began (its copy is then in staging)
+  // round 15, row 4: written for its steps by hand, which round 16 removed (--adopt reads staging's copy of the steps); still
+  // read from a journal round 15 wrote, and ignored
   folders?: string[];
   manifest?: boolean;
 }
@@ -93,7 +94,7 @@ const schema = z.strictObject({
       stateDir: z.string().refine((d) => path.posix.isAbsolute(d), { message: 'must be an absolute path' }).optional(),
       user: z.string().min(1).optional(),
       gid: z.number().int().nonnegative().optional(),
-      stateId: z.string().regex(/^\d+:\d+$/).optional(),
+      stateId: z.string().regex(/^\d+:\d+(:\d+)?$/).optional(),
       folders: z.array(repoPath).optional(),
       manifest: z.boolean().optional(),
     })
@@ -107,7 +108,7 @@ const schema = z.strictObject({
           ctx.addIssue({ code: 'custom', path: ['backups', key], message: `must be null or ${backupPath(pending.id, key)}` });
         }
       }
-      // round 15, row 4: a folder the way out by hand names is never izzy-ds's state either
+      // round 15, row 4: a folder a round-15 journal lists is never izzy-ds's state either
       for (const [i, folder] of (pending.folders ?? []).entries()) {
         if (isStatePath(folder)) ctx.addIssue({ code: 'custom', path: ['folders', i], message: 'is a state path, which the apply never creates' });
       }

@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -19,6 +19,7 @@ import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
 export interface ApplyCliOptions {
   yes?: boolean;
   rollback?: boolean;
+  adopt?: boolean; // with --rollback (Task 3, round 16): take over a transaction whose record is lost or out of reach
 }
 // How apply asks for consent (Task 16 shares it), modelled on Task 17's TrustDeps.
 export interface ConfirmDeps {
@@ -55,8 +56,12 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
   // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
   const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
   try {
+    if (opts.adopt && !opts.rollback) {
+      io.err(line('izzy-ds apply: --adopt goes with --rollback (izzy-ds apply --rollback --adopt)'));
+      return 2;
+    }
     if (opts.rollback) {
-      const restored = await rollbackPending(io.root, io.env, { note });
+      const restored = opts.adopt ? await adoptPending(io.root, io.env, { note }) : await rollbackPending(io.root, io.env, { note });
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       return 0;
@@ -130,6 +135,7 @@ export function register(program: Command): void {
     .description('apply .izzy-ds/plan.json, the plan a planning command wrote, after you have read .izzy-ds/plan.diff')
     .option('--yes', 'apply without asking, after you have read the plan diff')
     .option('--rollback', 'undo an interrupted apply from the copies it staged')
+    .option('--adopt', "with --rollback: take over an interrupted apply whose record is lost or out of reach, then roll it back")
     .exitOverride(exitCodeTwo)
     .action(async (opts: ApplyCliOptions) => {
       process.exitCode = await applyCommand(opts, processIO());

@@ -52,13 +52,11 @@ const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish i
 // Row 1(b)'s refusal: `subject`, the recorded folder, and its way out (null: the folder isn't here)
 // round 14, row 9: a folder that isn't here gets the way out by hand too; round 15, row 4: as numbered steps, with exact paths
 // (here for stoppedTwoSteps: docs/x.md edited, docs/new/a.md made)
-const byHand = (id: string) =>
-  `if its per-user folder was lost here, undo it by hand: 1. copy ${backupPath(id, 'docs/x.md')} to docs/x.md; 2. delete docs/new/a.md; 3. delete the ` +
-  `folder docs/new if it is empty; 4. set "pending" to null in ${JOURNAL_PATH}; 5. delete ${stagingDir(id)} and everything in it; 6. delete the folder ` +
-  '.izzy-ds/staging if it is empty';
+// Round 16: where the record can't be reached, the second way out is --adopt, never steps by hand.
+const ADOPT = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
 const notYours = (subject: string, id: string, dir: string, way: string | null) =>
   `${subject} (${id}) that uid ${me} began, with its record in ${dir}${way === null ? ", which isn't here" : ''}; izzy-ds finishes a transaction only as the ` +
-  `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${byHand(id)}` : `${way}; ${ELSEWHERE}`}`;
+  `uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT}` : `${way}; ${ELSEWHERE}`}`;
 const inJournal = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
 const wayOut = (dir: string) => `run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`;
@@ -91,20 +89,18 @@ describe.skipIf(!posix)('row 1(a): begin records who began the transaction, in t
     await beginTransaction(f.root, plan, f.env);
     const p = (await pending()) as { uid?: number; stateDir?: string } | null;
     expect([p?.uid, p?.stateDir]).toEqual([me, stateOf(f.env)]);
-    // round 14, row 3: with the user's name and gid; round 15: with the per-user folder's identity (row 3), and what undoing it
-    // by hand needs (row 4): each path's copy, the folders the apply creates, and whether there was a manifest
+    // round 14, row 3: with the user's name and gid; round 15, row 3: with the per-user folder's identity, and round 16, row
+    // 4, its birth time where the file system keeps one. Round 16 changes this expectation: round 15's copies, folders and
+    // manifest (for the steps by hand, which round 16 removed) are gone; staging's copy of the steps holds what --adopt needs
     const st = statSync(userStateDir(f.env), { bigint: true });
     expect(JSON.parse(read(backupPath(plan.digest, '.izzy-ds/owner.json'))!)).toEqual({
       version: 1,
       id: plan.digest,
       uid: me,
       stateDir: stateOf(f.env),
-      stateId: `${st.dev}:${st.ino}`,
+      stateId: st.birthtimeNs > 0n ? `${st.dev}:${st.ino}:${st.birthtimeNs}` : `${st.dev}:${st.ino}`,
       user: userInfo().username,
       gid: process.getgid!(),
-      backups: { 'docs/x.md': backupPath(plan.digest, 'docs/x.md') },
-      folders: [],
-      manifest: false,
     });
   });
 });
@@ -122,7 +118,7 @@ describe.skipIf(!posix)("row 1(b): another run finds the transaction: refused be
     expect([read('docs/x.md'), read('docs/new/a.md'), await pending()]).toEqual(['x\n', null, null]);
   });
 
-  it('a recorded folder that is missing (the transaction began elsewhere): "finish it there", or by hand; finishing there works', async () => {
+  it('a recorded folder that is missing (the transaction began elsewhere): "finish it there", or --adopt; finishing there works', async () => {
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     const away = path.join(f.home, 'the-container');

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
@@ -23,6 +23,8 @@ import { readTreeAndFolders as readTree } from './helpers/tree.js';
 // between its record and its journal save) refuses, naming only `izzy-ds apply --rollback`; the sweep follows that way out
 // too, then applies again. Round 13, row 1(a): a kept staging folder holds owner.json, which names the fixture's own
 // per-user folder; trees from different fixtures are compared with that folder as <state>.
+// Round 16: `--rollback --adopt` over a stopped apply whose per-user record is lost, killed at any point, then the way out
+// as a person follows it: --rollback, and --adopt again when --rollback names it; the tree is as before, nothing left.
 // Round 11, row 7: one test per scenario and recovery, each owning its fixtures and its stopped runs: afterEach stops a
 // sweep a timeout left running, takes the fs hooks out, closes the stopped run's handles and drops every fixture the test
 // made, so a timeout never breaks the next test. The limit isn't a performance budget: about 2 s per point, at least 30 min.
@@ -169,17 +171,22 @@ async function followUnfinished(s: Scenario, r: Error): Promise<boolean> {
   return true;
 }
 // A tree with owner.json's per-user folder (each fixture's own) as <state>, and that folder's identity (round 15, row 3:
-// its device and inode, each fixture's own) as <id>.
+// its device and inode, and round 16, row 4, its birth time, each fixture's own) as <id>; staging's copy of the steps
+// (round 16) with its start time as <time>.
 const sameState = (s: Scenario, tree: Record<string, string>) =>
   Object.fromEntries(
     Object.entries(tree).map(([p, v]) => [
       p,
-      p.endsWith('/.izzy-ds/owner.json') ? v.split(realpathSync(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+"/, '"stateId": "<id>"') : v,
+      p.endsWith('/.izzy-ds/owner.json')
+        ? v.split(realpathSync(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+(:\d+)?"/, '"stateId": "<id>"')
+        : p.endsWith('/.izzy-ds/transaction.json') // round 16: staging's copy of the steps, with the time its run began
+          ? v.replace(/"startedAt": "[^"]*"/, '"startedAt": "<time>"')
+          : v,
     ]),
   );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260 };
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -297,6 +304,38 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
     expect(r.failures.join('\n')).toBe('');
   }, limit(POINTS.rollback));
+
+  it('an adopt killed at any point (the record lost) is finished by --rollback, or --adopt when that names it, with nothing left behind', async () => {
+    const mine = own;
+    const lost = async () => {
+      const s = await scenario(mine);
+      await beginTransaction(s.f.root, s.plan, s.f.env);
+      for (const i of [0, 1, 2, 3]) await applyStepAt(s.f.root, s.plan, i, applyOpts(s.f, s.plan));
+      rmSync(pendingRecordPath(s.f.env)); // the record lost: only staging's copy of the steps can roll it back
+      return s;
+    };
+    const r = await sweep(
+      mine,
+      'the adopt',
+      lost,
+      (s) => adoptPending(s.f.root, s.f.env),
+      async (s, point) => {
+        const failures: string[] = [];
+        const first = await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e);
+        if (first instanceof Error) {
+          if (!first.message.endsWith('run izzy-ds apply --rollback --adopt')) failures.push(`${point}: --rollback said ${first.message}`);
+          else await adoptPending(s.f.root, s.f.env);
+        }
+        if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
+        for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+        return failures;
+      },
+      Math.max(1, Math.floor(STRIDE / 3)),
+    );
+    expect(r.ops).toBeGreaterThan(5);
+    if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+    expect(r.failures.join('\n')).toBe('');
+  }, limit(POINTS.adopt));
 
   // Round 11, row 3 (M-1): a run stopped after four steps, then the team edits a created file (a conflict with no copy) and
   // a begin-time file (a conflict with its copy), puts a link to its own folder where the apply made docs/lnk, and makes

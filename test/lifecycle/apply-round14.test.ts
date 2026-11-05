@@ -3,7 +3,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyCommand } from '../../src/cli/commands/apply.js';
-import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../src/lifecycle/plan/consent.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
@@ -41,8 +41,9 @@ const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
 const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const homeRefusal = (folder: string, owner: number, uid: number) => `${folder} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`;
+// round 16 changes this note: never an invitation to delete a folder that holds copies; --adopt is its way out
 const unclaimed = (id: string) =>
-  `${stagingDir(id)} isn't from a transaction this user's izzy-ds records; delete it once no izzy-ds run (here, in a container or on another machine) has one pending`;
+  `${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt`;
 
 // docs/x.md edited and docs/new/a.md made by a run (with `env`'s per-user folder) stopped after both steps
 async function stoppedTwoSteps(env: NodeJS.ProcessEnv = f.env): Promise<Plan> {
@@ -197,19 +198,20 @@ describe.skipIf(!posix)('row 6 (N-2): R1 and R21', () => {
     expect(read(backupPath(plan.digest, 'docs/x.md'))).toBe('x\n');
   });
 
-  it("R21: a recorded folder whose parent is now a file can be seen to be missing (ENOTDIR): \"finish it there\", or by hand", async () => {
+  it("R21: a recorded folder whose parent is now a file can be seen to be missing (ENOTDIR): \"finish it there\", or --adopt", async () => {
     const A = { XDG_CONFIG_HOME: path.join(f.home, 'a') };
     const plan = await stoppedTwoSteps(A);
     const dir = stateOf(A);
     rmSync(path.join(f.home, 'a'), { recursive: true });
     writeFileSync(path.join(f.home, 'a'), 'a file where the folder was\n');
-    // round 15, row 4: the steps by hand numbered, with exact paths
+    // round 16 changes this expectation: --adopt, never round 15's steps by hand; followed, it finishes the rollback
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${me} began, with its record in ${dir}, which isn't here; izzy-ds finishes a ` +
-        `transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; if its per-user folder was lost here, undo it by ` +
-        `hand: 1. copy ${backupPath(plan.digest, 'docs/x.md')} to docs/x.md; 2. delete docs/new/a.md; 3. delete the folder docs/new if it is empty; 4. set ` +
-        `"pending" to null in ${JOURNAL_PATH}; 5. delete ${stagingDir(plan.digest)} and everything in it; 6. delete the folder .izzy-ds/staging if it is empty`,
+        `transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; if that run, container or machine is gone for ` +
+        'good, run izzy-ds apply --rollback --adopt',
     );
+    expect((await adoptPending(f.root, f.env)).sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+    expect([read('docs/x.md'), read('docs/new/a.md'), (await loadJournal(f.root)).pending]).toEqual(['x\n', null, null]);
   });
 });
 
@@ -235,14 +237,25 @@ describe.skipIf(!posix)('row 7 (N-3): the journal, owner.json and their folders 
 });
 
 describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as a command can, and keeps sudo under sudo', () => {
-  // a journal whose transaction another uid began, written by hand (a test input), its per-user folder this test's
+  // a journal whose transaction another uid began, written by hand (a test input). Round 16, row 3 changes where its folder
+  // is: never one mayUse refuses that uid (this test's own, which uid 1 may not use, now gets --adopt), but, as another uid's
+  // per-user folder usually is, one this run can't look into (a folder of mode 000 above it): izzy-ds can't tell it is gone
   const foreign = async (owner: { uid: number; user?: string; gid?: number }) => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));
-    const dir = await ensureUserStateDir(f.env);
-    await saveJournal(f.root, { version: 1, entries: [], pending: { id: plan.digest, startedAt: '2026-11-03', done: [], backups: {}, stateDir: stateOf(f.env), ...owner } });
-    return { plan, dir: path.join(realpathSync(path.dirname(dir)), 'izzy-ds') };
+    const closed = path.join(realpathSync(f.home), 'theirs');
+    const dir = path.join(closed, 'cfg', 'izzy-ds');
+    mkdirSync(dir, { recursive: true });
+    chmodSync(closed, 0o000);
+    reopen = () => chmodSync(closed, 0o700);
+    await saveJournal(f.root, { version: 1, entries: [], pending: { id: plan.digest, startedAt: '2026-11-03', done: [], backups: {}, stateDir: dir, ...owner } });
+    return { plan, dir };
   };
+  let reopen = () => undefined as void;
+  afterEach(() => {
+    reopen();
+    reopen = () => undefined;
+  });
   const head = (id: string, owner: number, dir: string) =>
     `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}; izzy-ds finishes a transaction only as the uid ` +
     'that began it, from that record, so nothing was changed: ';
@@ -252,6 +265,19 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
     const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
       `${head(plan.digest, 1, dir)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
+    );
+  });
+  it("round 16, row 3: a recorded folder that uid may not use (this test's own, uid 1's journal): finish it there, or --adopt", async () => {
+    await writeRepoFile(f.root, 'docs/x.md', 'x\n');
+    const plan = await planned(f, draft('init', [editX]));
+    await ensureUserStateDir(f.env);
+    const dir = stateOf(f.env);
+    await saveJournal(f.root, { version: 1, entries: [], pending: { id: plan.digest, startedAt: '2026-11-03', done: [], backups: {}, stateDir: dir, uid: 1, gid: 1 } });
+    const P = path.dirname(dir);
+    expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
+      `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid 1 began, with its record in ${dir}, which uid 1 may not use (${P} belongs ` +
+        `to uid ${process.getuid!()}); izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; ` +
+        'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt',
     );
   });
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
@@ -269,22 +295,17 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   });
 });
 
-describe.skipIf(!posix)('row 9 (N-5): the per-user folder lost here: the way out by hand, followed, finishes', () => {
+// Round 16 changes this: the way out is --adopt, never steps by hand
+describe.skipIf(!posix)('row 9 (N-5): the per-user folder lost here: --adopt, followed, finishes', () => {
   it('P-lost', async () => {
     const A = { XDG_CONFIG_HOME: path.join(f.home, 'tmp-cfg') };
     const plan = await stoppedTwoSteps(A);
     writeFileSync(at('docs/team.md'), "the team's own file\n");
     rmSync(path.join(f.home, 'tmp-cfg'), { recursive: true }); // a cleaned tmp
     const said = message(await outcome(rollbackPending(f.root, f.env)));
-    expect(said).toContain(`${ELSEWHERE}; if its per-user folder was lost here, undo it by hand: `);
-    // the steps, as written: each file "pending" lists back from its copy, or deleted with no copy; pending to null; staging
-    const journal = await loadJournal(f.root);
-    for (const [p, copy] of Object.entries(journal.pending!.backups)) {
-      if (copy === null) rmSync(at(p));
-      else writeFileSync(at(p), readFileSync(at(copy)));
-    }
-    await saveJournal(f.root, { ...journal, pending: null });
-    rmSync(at(stagingDir(plan.digest)), { recursive: true });
+    expect(said).toContain(`${ELSEWHERE}; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt`);
+    expect((await adoptPending(f.root, f.env)).sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
+    expect(existsSync(at(stagingDir(plan.digest)))).toBe(false);
     expect([read('docs/x.md'), read('docs/new/a.md'), read('docs/team.md')]).toEqual(['x\n', null, "the team's own file\n"]);
     const again = await planned(f, draft('init', [editX], { phase: 'again' })); // nothing is pending any more
     expect(await applyPlan(f.root, applyOpts(f, again))).toMatchObject({ status: 'applied' });

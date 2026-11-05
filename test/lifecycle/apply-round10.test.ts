@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
@@ -12,7 +12,6 @@ import { PLAN_DIFF_PATH, PLAN_PATH, type ApplyStep, type Plan } from '../../src/
 import { applyLockPath, checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
-import { followByHand } from './helpers/by-hand.js';
 
 // Task 3, round 10 (task-3-round10.md), the round-9 re-reviewer's repros (r9-review/repros.md in the ledger). Every repo,
 // folder, plan, lock and file below is a test input. After a stop, `--rollback` always finishes in one run: what it can't
@@ -459,20 +458,17 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     renameSync(aside(rel), at(rel));
   };
   // Round 15, row 3 changes these: a per-user record that no longer holds the transaction, or a folder at its recorded path
-  // that isn't the recorded one, leaves it `lost` (ownerOf): both ways out, the by-hand one as numbered steps with exact
-  // paths (row 4: the manifest's copy too), followed here exactly as printed. Round 12's "check the files and set pending to
-  // null by hand", on its own, lost the copies, and is gone.
+  // that isn't the recorded one, leaves it `lost` (ownerOf): both ways out. Round 16 changes the second: never steps by hand
+  // (followed in a shell they overwrote team edits and went through links), but `izzy-ds apply --rollback --adopt`, followed
+  // here as printed, which restores docs/x.md from staging's copy of the steps. Round 12's "check the files and set pending
+  // to null by hand", on its own, lost the copies, and is gone.
   const NO_LONGER = ', which no longer holds it';
-  const lost = (plan: Plan, why: string): Way => {
-    const id = plan.digest;
-    const dir = path.join(realpathSync(path.dirname(userStateDir(f.env))), 'izzy-ds');
-    const message =
-      `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${process.getuid!()} began, with its record in ${dir}${why}; izzy-ds finishes a transaction ` +
-      'only as the uid that began it, from that record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; if its ' +
-      `per-user folder was lost here, undo it by hand: 1. copy ${backupPath(id, 'docs/x.md')} to docs/x.md; 2. copy ${backupPath(id, MANIFEST_PATH)} to ` +
-      `${MANIFEST_PATH}; 3. set "pending" to null in ${JOURNAL_PATH}; 4. delete ${stagingDir(id)} and everything in it; 5. delete the folder .izzy-ds/staging if it is empty`;
-    return { message, fix: () => void followByHand(f.root, message) };
-  };
+  const lostText = (plan: Plan, why: string) =>
+    `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ` +
+    `${path.join(realpathSync(path.dirname(userStateDir(f.env))), 'izzy-ds')}${why}; izzy-ds finishes a transaction only as the uid that began it, from that ` +
+    'record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; if that run, container or machine is gone for good, ' +
+    'run izzy-ds apply --rollback --adopt';
+  const lost = (plan: Plan, why: string): Way => ({ message: lostText(plan, why), fix: async () => expect(await adoptPending(f.root, f.env)).toEqual(['docs/x.md']) });
 
   it('.izzy-ds is a link: restore the folder', async () => {
     await base();
@@ -518,7 +514,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     });
   }
 
-  it('the per-user record no longer holds the transaction: both ways out; the steps by hand, followed exactly, finish it', async () => {
+  it('the per-user record no longer holds the transaction: both ways out; --adopt, as printed, finishes it', async () => {
     const plan = await base();
     rmSync(pendingRecordPath(f.env));
     await follow([lost(plan, NO_LONGER)], []);
@@ -607,7 +603,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     ['a link', (file: string) => (renameSync(file, `${file}-aside`), symlinkSync(`${file}-aside`, file)), 'a symbolic link'],
     ['writable by others', (file: string) => chmodSync(file, 0o666), 'writable by group or others'],
   ] as const) {
-    it(`the per-user pending record is ${what}: delete it, then the steps by hand finish it`, async () => {
+    it(`the per-user pending record is ${what}: delete it, then --adopt finishes it`, async () => {
       const plan = await base();
       const file = pendingRecordPath(f.env);
       change(file);
@@ -672,15 +668,21 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([{ message: `${dir} is a symbolic link; replace it with a folder of your own, then re-run the command`, fix }], ['docs/x.md']);
   });
 
-  // Round 15, row 3: a file where the recorded folder was isn't that folder, so the record is lost: both ways out first; once
-  // they are followed, the file is in the way of a new per-user folder, and its own way out comes next.
-  it('the per-user folder is a file: the steps by hand finish the transaction, then the file is moved away', async () => {
+  // Round 15, row 3: a file where the recorded folder was isn't that folder, so the record is lost: both ways out first.
+  // Round 16: --adopt, followed as printed, finds the file in the way of this run's per-user folder, which it writes to take
+  // the transaction over: that way out comes next, then --adopt finishes it.
+  it('the per-user folder is a file: both ways out; --adopt names the file, then, once it is moved away, finishes', async () => {
     const plan = await base();
     const dir = userStateDir(f.env);
     rmSync(dir, { recursive: true });
     writeFileSync(dir, TEAM);
-    const notThere = ", which isn't the folder that held it when the apply began";
-    await follow([lost(plan, notThere), { message: `${dir} is not a folder; move it away, then re-run the command`, fix: () => renameSync(dir, `${dir}-aside`) }], []);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(lostText(plan, ", which isn't the folder that held it when the apply began"));
+    expect(message(await outcome(adoptPending(f.root, f.env)))).toBe(`${dir} is not a folder; move it away, then re-run the command`);
+    renameSync(dir, `${dir}-aside`);
+    expect(await adoptPending(f.root, f.env)).toEqual(['docs/x.md']);
+    expect(await rollbackPending(f.root, f.env)).toEqual([]);
+    expect(read('docs/x.md')).toBe('x\n');
+    expect(await pending()).toBeNull();
   });
 
   it("the repo's apply lock is a link: delete it", async () => {

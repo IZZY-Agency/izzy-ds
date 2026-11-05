@@ -142,7 +142,8 @@ describe('M-1: no debris after a rollback, a resume or an apply already done', (
     const temps = [JOURNAL_PATH, MANIFEST_PATH].map((p) => `.izzy-ds/${tempNameFor(gone, 'file', p)}`);
     await writeRepoFile(f.root, `${other}/docs/a.md`, 'old copy\n');
     for (const t of temps) await writeRepoFile(f.root, t, '{}\n');
-    const named = `${other} isn't from a transaction this user's izzy-ds records; delete it once no izzy-ds run (here, in a container or on another machine) has one pending`;
+    // round 16 changes this note: never an invitation to delete a folder that holds copies; --adopt is its way out
+    const named = `${other} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt`;
     const said: string[] = [];
     expect(await rollbackPending(f.root, f.env, { note: (s) => said.push(s) })).toEqual([]);
     expect(said).toEqual([named]);

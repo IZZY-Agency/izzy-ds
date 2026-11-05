@@ -43,13 +43,7 @@ export function userStateDir(env: NodeJS.ProcessEnv = process.env, platform: Nod
  */
 export async function userNameOf(uid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
   if (platform === 'win32' || !Number.isInteger(uid) || uid < 0) return null;
-  const nameIn = (text: string) => {
-    for (const line of text.split('\n')) {
-      const [name, , id] = line.split(':');
-      if (name && id === String(uid)) return name;
-    }
-    return null;
-  };
+  const nameIn = (text: string) => passwdName(text, uid);
   // the entry's text; undefined when the program isn't there
   const lookup = (bin: string, args: string[]) =>
     new Promise<string | null | undefined>((resolve) => {
@@ -64,6 +58,18 @@ export async function userNameOf(uid: number, platform: NodeJS.Platform = proces
   }
   const entry = await lookup('id', ['-P', String(uid)]);
   return entry === null || entry === undefined ? null : nameIn(entry);
+}
+
+/**
+ * The name of the passwd entry (`name:pw:uid:…`, one per line, as getent, `id -P` and /etc/passwd give them) whose own uid
+ * field is `uid`, or null: an entry for another uid, or a line that isn't one, is never taken (round 16, row 8: W16).
+ */
+export function passwdName(text: string, uid: number): string | null {
+  for (const line of text.split('\n')) {
+    const [name, , id] = line.split(':');
+    if (name && id === String(uid)) return name;
+  }
+  return null;
 }
 
 /** A path (or word) as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted. */
@@ -167,6 +173,11 @@ const homeChanged = (p: string, dir: string) =>
 const cannotCreate = (dir: string, why: string, uid: number | undefined) =>
   new PlanError('user-dir', `izzy-ds can't create its per-user folder ${dir} (${why}); set HOME or XDG_CONFIG_HOME to a folder ${uid === undefined ? 'you' : `uid ${uid}`} can write`);
 const isStickyPublic = (st: Stats) => st.isDirectory() && (st.mode & 0o1002) === 0o1002;
+// Round 16, row 7 (N-4): a folder every uid can write that isn't sticky lets any uid rename what it holds, so it is never on
+// the way to a per-user folder, whoever owns it, root included.
+const openToAll = (st: Stats) => st.isDirectory() && (st.mode & 0o002) !== 0 && (st.mode & 0o1000) === 0;
+const openRefusal = (p: string, uid: number) =>
+  new PlanError('user-dir', `${p} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`);
 
 /**
  * Task 3, round 15, rows 1 and 2: the one decision of whether this run may use its per-user folder, which every writer
@@ -178,7 +189,9 @@ const isStickyPublic = (st: Stats) => st.isDirectory() && (st.mode & 0o1002) ===
  * - when P is missing, its nearest existing ancestor must be `uid`'s own, or, resolved, a sticky, world-writable folder root
  *   owns (`/tmp`), where the run makes P itself; as written, a link there must be `uid`'s or root's;
  * - every folder above that must be `uid`'s own or root's, as written and as resolved. A sticky folder another uid owns lets
- *   that uid rename what is in it (E8), so the exception never covers one; for root (`uid` 0) every part must be root's.
+ *   that uid rename what is in it (E8), so the exception never covers one; for root (`uid` 0) every part must be root's;
+ * - round 16, row 7: no folder on the way, as written or resolved, may be one every uid can write that isn't sticky, whoever
+ *   owns it (any uid could rename what it holds): `<folder> can be written by any uid and isn't sticky, …`.
  * Otherwise PlanError('user-dir'), naming the folder: `<folder> belongs to uid <n>; run izzy-ds with HOME or XDG_CONFIG_HOME
  * set to a folder uid <uid> owns` (the resolved folder first, then the one as written); a link there that leads nowhere is
  * one izzy-ds can't create through; a folder that vanishes between the lookups is a clean refusal, never a raw error. Reads
@@ -224,14 +237,20 @@ export async function mayUse(
   };
   const top = await resolved(real);
   if (top.uid !== uid && (exists || !(top.uid === 0 && isStickyPublic(top)))) throw homeRefusal(real, top.uid, uid);
+  if (openToAll(top)) throw openRefusal(real, uid);
   if (!mayOwnWritten(nearest.st, true)) throw homeRefusal(nearest.p, nearest.st.uid, uid);
+  // (the nearest part as written is that folder, or a link, which is never open to all: the check above covers it)
   if (!top.isDirectory()) throw cannotCreate(dir, `${real} is not a folder`, uid);
-  // above it: this uid's or root's, resolved, then as written
+  // above it: this uid's or root's, resolved, then as written; never one every uid can write that isn't sticky
   for (let p = path.posix.dirname(real), last = real; p !== last; last = p, p = path.posix.dirname(p)) {
     const st = await resolved(p);
     if (st.uid !== uid && st.uid !== 0) throw homeRefusal(p, st.uid, uid);
+    if (openToAll(st)) throw openRefusal(p, uid);
   }
-  for (const { p, st } of written.slice(0, -1).reverse()) if (!mayOwnWritten(st, false)) throw homeRefusal(p, st.uid, uid);
+  for (const { p, st } of written.slice(0, -1).reverse()) {
+    if (!mayOwnWritten(st, false)) throw homeRefusal(p, st.uid, uid);
+    if (openToAll(st)) throw openRefusal(p, uid);
+  }
   // what is still to make, on the resolved path
   const missing = exists ? [] : holder.split('/').filter(Boolean).slice(written.length - 1);
   const make: string[] = [];
