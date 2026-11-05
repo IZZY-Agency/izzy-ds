@@ -398,4 +398,30 @@ describe('class sites, round 14', () => {
     ];
     for (const [text, want] of cases) expect(await sites(text), text).toEqual(want);
   });
+  // PR #16 round 14, row 8 (Codex xhigh on 2f8c163..980ada3): every helper form the reader reads goes through the one
+  // touching and bounded logic (helperOf). Each runtime value was checked with the helpers `tw` = strings[0] and `cn` = join.
+  it('row 8: a tagged helper and an optional call touching a neighbour give no site; bounded, they keep theirs', async () => {
+    // `"x" + tw`p-[13px]`` is `xp-[13px]` at run time; each gave p-[13px]
+    expect(await sites('export const A = () => <p className={"x" + tw`p-[13px]`} />;')).toEqual([]);
+    expect(await sites('export const A = () => <p className={"x" + cn?.("p-[13px]")} />;')).toEqual([]);
+    expect(await sites('const c = "x" + tw`p-[13px]`;')).toEqual([]);
+    expect(await sites('const c = "x" + cn?.("p-[13px]");')).toEqual([]);
+    expect(await sites('const c = `x${cn?.("p-[13px]")}`;')).toEqual([]);
+    expect(await sites('const c = `x${tw`p-[13px]`}`;')).toEqual([]);
+    expect(await sites('export const A = () => <p className={"x".concat(tw`p-[13px]`)} />;')).toEqual([]);
+    // as a touching call's, a touching tagged helper's middle sites are part of its result too (round 11 follow-up)
+    expect(await sites('export const A = () => <p className={"x" + tw`a ${cn("p-[13px]")}`} />;')).toEqual([]);
+    // bounded by whitespace, each is read as a call is
+    expect(await sites('export const A = () => <p className={"x " + tw`p-[13px]`} />;')).toEqual(['x', 'p-[13px]']);
+    expect(await sites('export const A = () => <p className={"x " + cn?.("p-[13px]") + " y"} />;')).toEqual(['x', 'p-[13px]', 'y']);
+    expect(await sites('const c = "x " + tw`p-[13px]` + " y";')).toEqual(['p-[13px]']);
+    expect(await sites('export const A = () => <p className={cn?.("p-[13px]")} />;')).toEqual(['p-[13px]']);
+    // and in the join's own class group, as a bounded call is: each was a group of its own, read by the walker
+    for (const helper of ['cn("p-[13px]")', 'tw`p-[13px]`', 'cn?.("p-[13px]")']) {
+      const groups = (await sitesOf('src/A.tsx', `export const A = () => <p className={"x " + ${helper}} />;`)).map((x) => x.group);
+      expect(new Set(groups).size, helper).toBe(1);
+    }
+    // what is its own place under one is still read (row 1)
+    expect(await sites('export const A = () => <p className={"x" + cn?.(items.map((i) => <b className="m-[7px]"/>))} />;')).toEqual(['m-[7px]']);
+  });
 });

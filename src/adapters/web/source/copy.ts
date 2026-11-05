@@ -12,7 +12,7 @@ import path from 'node:path';
 import { COPY_RULE, copyTellMessage, copyTells, type CopyTell } from '../../../check/copy-tells.js';
 import type { AdapterContext } from '../../../core/adapter.js';
 import type { Config } from '../../../core/config.js';
-import { isRepoPath, readTextSafe, resolveInside } from '../../../core/safe-fs.js';
+import { isRepoPath, readTextSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 
@@ -181,32 +181,74 @@ function locate(text: string): Located {
   }
 }
 
+// A JSON Pointer up to POINTER_MAX characters is a finding's symbol as it is, so the identity a baseline holds for it never
+// changes. A longer one is shown by its first segments, `/…`, and its last ones, within POINTER_HEAD and POINTER_TAIL
+// characters, and told apart by a hash of the whole pointer (PR #16 round 14, row 6: a finding carried its whole path,
+// so in a nested catalog the findings, and the fingerprints of them, grew with the square of the depth).
+const POINTER_MAX = 200;
+const POINTER_HEAD = 80;
+const POINTER_TAIL = 80;
+
+// A pointer as the walk carries it: whole while it is short; past POINTER_MAX, its head, its tail and a hash of the
+// whole, each built from its parent's and one more token, so no long pointer is ever written out.
+type Pointer = { whole: string } | { head: string; tail: string; hash: string };
+
+// The leading whole segments of `prefix` (a pointer's start) within POINTER_HEAD characters; a first segment longer than
+// that is cut, and the cut is marked.
+function headOf(prefix: string): string {
+  if (prefix.length <= POINTER_HEAD) return prefix;
+  const cut = prefix.lastIndexOf('/', POINTER_HEAD);
+  return cut > 0 ? prefix.slice(0, cut) : `${prefix.slice(0, POINTER_HEAD - 1)}…`;
+}
+// The trailing whole segments of `suffix` (a pointer's end, from a `/`) within POINTER_TAIL characters; a last segment
+// longer than that keeps its end, and the cut is marked.
+function tailOf(suffix: string): string {
+  if (suffix.length <= POINTER_TAIL) return suffix;
+  const cut = suffix.indexOf('/', suffix.length - POINTER_TAIL);
+  return cut === -1 ? `/…${suffix.slice(2 - POINTER_TAIL)}` : suffix.slice(cut);
+}
+function childPointer(p: Pointer, token: string): Pointer {
+  if ('whole' in p) {
+    if (p.whole.length + 1 + token.length <= POINTER_MAX) return { whole: `${p.whole}/${token}` };
+    // the first level past the bound, whose whole pointer is a short one and this token: hashed once, whole
+    return { head: headOf(`${p.whole}/${token.slice(0, POINTER_HEAD)}`), tail: tailOf(`${p.whole}/${token}`), hash: sha256(`${p.whole}/${token}`) };
+  }
+  return { head: p.head, tail: tailOf(`${p.tail}/${token}`), hash: sha256(`${p.hash}/${token}`) };
+}
+// A pointer as a finding shows it (`shown`, its message's) and names it (`symbol`, its identity's).
+function pointerNames(p: Pointer): { shown: string; symbol: string } {
+  if ('whole' in p) return { shown: p.whole, symbol: p.whole };
+  const shown = `${p.head}/…${p.tail}`;
+  return { shown, symbol: `${shown} (${p.hash})` };
+}
+
 /**
  * Every string in a parsed catalog with its JSON Pointer and where it starts, walked as pseudoCatalog walks it (a `keep`
  * key is skipped), iteratively, beside its place in the text (locate): by key in an object, by index in an array. A
  * value the text doesn't hold where the parse does is an error that names it, never a wrong line. Each pointer is its
- * parent's plus one token, never rebuilt or looked up, so the walk is linear in the catalog (PR #16 round 13, row 1).
+ * parent's plus one token, never rebuilt or looked up, so the walk is linear in the catalog (PR #16 round 13, row 1),
+ * and each is bounded (childPointer), so the findings are too (round 14, row 6).
  */
-function strings(json: unknown, text: string, keep: readonly string[]): { pointer: string; value: string; at: number }[] {
-  const out: { pointer: string; value: string; at: number }[] = [];
-  const stack: [unknown, Located | undefined, string][] = [[json, locate(text), '']];
-  const mismatch = (pointer: string): never => {
-    throw new Error(`the catalog's text and its parse disagree at "${pointer}"`);
+function strings(json: unknown, text: string, keep: readonly string[]): { shown: string; symbol: string; value: string; at: number }[] {
+  const out: { shown: string; symbol: string; value: string; at: number }[] = [];
+  const stack: [unknown, Located | undefined, Pointer][] = [[json, locate(text), { whole: '' }]];
+  const mismatch = (pointer: Pointer): never => {
+    throw new Error(`the catalog's text and its parse disagree at "${pointerNames(pointer).shown}"`);
   };
   while (stack.length > 0) {
     const [value, place, pointer] = stack.pop()!;
     if (typeof value === 'string') {
       if (place?.kind !== 'string') mismatch(pointer);
-      out.push({ pointer, value, at: place!.at });
+      out.push({ ...pointerNames(pointer), value, at: place!.at });
     } else if (Array.isArray(value)) {
       if (place?.kind !== 'array') return mismatch(pointer); // an item the text lacks: its own check names it
-      for (let k = value.length - 1; k >= 0; k--) stack.push([value[k], place.items[k], `${pointer}/${k}`]);
+      for (let k = value.length - 1; k >= 0; k--) stack.push([value[k], place.items[k], childPointer(pointer, String(k))]);
     } else if (value !== null && typeof value === 'object') {
       if (place?.kind !== 'object') return mismatch(pointer);
       const entries = Object.entries(value);
       for (let k = entries.length - 1; k >= 0; k--) {
         const [key, member] = entries[k]!;
-        if (!keep.includes(key)) stack.push([member, place.members.get(key), `${pointer}/${token(key)}`]);
+        if (!keep.includes(key)) stack.push([member, place.members.get(key), childPointer(pointer, token(key))]);
       }
     }
   }
@@ -235,12 +277,12 @@ function positions(text: string): (offset: number) => { line: number; column: nu
  * first tell; JSON.parse lists integer-like keys first, whatever their place in the text.
  */
 function findingsOf({ file, locale, keep }: Pick<Catalog, 'file' | 'locale' | 'keep'>, text: string, json: unknown): Finding[] {
-  const groups: { pointer: string; value: string; tells: CopyTell[]; offset: number }[] = [];
-  for (const { pointer, value, at: offset } of strings(json, text, keep)) {
+  const groups: { shown: string; symbol: string; value: string; tells: CopyTell[]; offset: number }[] = [];
+  for (const { shown, symbol, value, at: offset } of strings(json, text, keep)) {
     const tells = copyTells(value);
     for (const kind of ['emoji', 'exclamation'] as const) {
       const ofKind = tells.filter((t) => t.kind === kind);
-      if (ofKind.length > 0) groups.push({ pointer, value, tells: ofKind, offset });
+      if (ofKind.length > 0) groups.push({ shown, symbol, value, tells: ofKind, offset });
     }
   }
   if (groups.length === 0) return [];
@@ -248,14 +290,14 @@ function findingsOf({ file, locale, keep }: Pick<Catalog, 'file' | 'locale' | 'k
   return groups
     .map((g) => ({ ...g, at: at(g.offset) }))
     .sort((a, b) => a.at.line - b.at.line || a.at.column - b.at.column || a.tells[0]!.index - b.tells[0]!.index)
-    .map(({ pointer, value, tells, at: { line } }) => ({
+    .map(({ shown, symbol, value, tells, at: { line } }) => ({
       rule: `web/${COPY_RULE[tells[0]!.kind]}`,
       scope: 'web',
       stage: 'source',
-      message: copyTellMessage(tells, `"${pointer}" (${locale})`),
+      message: copyTellMessage(tells, `"${shown}" (${locale})`),
       file,
       line,
-      symbol: pointer,
+      symbol,
       snippet: value,
     }));
 }

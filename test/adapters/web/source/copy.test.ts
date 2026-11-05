@@ -10,6 +10,7 @@ import type { CheckUnitResult } from '../../../../src/core/types.js';
 import { webOptionsSchema, type WebOptions } from '../../../../src/adapters/web/options.js';
 import { catalogFindings, copyUnits } from '../../../../src/adapters/web/source/copy.js';
 import { runSource } from '../../../../src/adapters/web/source/run-source.js';
+import { fingerprintAll } from '../../../../src/check/baseline.js';
 import { testConfig, testRegistry } from '../../../support/fixtures.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../../../support/repo.js';
 
@@ -409,5 +410,79 @@ describe('copyUnits, round 13: locating a catalog', () => {
     expect(() => catalogFindings(catalog, '{"a": "Hi!"}', { a: { b: 'Hi!' } })).toThrow(/disagree at "\/a"/);
     expect(() => catalogFindings(catalog, '["Hi!"]', ['Hi!', 'Yo!'])).toThrow(/disagree at "\/1"/);
     expect(catalogFindings(catalog, '{"a": "Hi!"}', { a: 'Hi!' }).map((f) => f.line)).toEqual([1]);
+  });
+});
+
+// PR #16 round 14, row 6 (Codex xhigh on 2f8c163..980ada3): a finding's size is bounded whatever the nesting. A pointer
+// up to 200 characters is its symbol as it is; a longer one is shown by its ends and named with a hash of the whole,
+// built level by level. Test inputs throughout.
+describe('copyUnits, round 14: bounded pointers', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '../../../..');
+  const catalog = { file: 'en.json', locale: 'en', keep: [] };
+
+  it('row 6: the 200 KB nested catalog is read and fingerprinted in a 256 MB child, with 4,545 identities', () => {
+    const script = `
+      const { registerHooks } = await import('node:module');
+      const { existsSync } = await import('node:fs');
+      registerHooks({ resolve(s, c, next) {
+        if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+          const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+          if (existsSync(u)) return { url: u.href, shortCircuit: true };
+        }
+        return next(s, c);
+      } });
+      const { catalogFindings } = await import(${JSON.stringify(repoRoot)} + '/src/adapters/web/source/copy.ts');
+      const { fingerprintAll } = await import(${JSON.stringify(repoRoot)} + '/src/check/baseline.ts');
+      const text = ('{"m":"Hello!","n":"Hello!","' + 'a'.repeat(57) + '":').repeat(2272) + '"Hello!"' + '}'.repeat(2272);
+      const findings = catalogFindings({ file: 'en.json', locale: 'en', keep: [] }, text, JSON.parse(text));
+      const ids = fingerprintAll(findings);
+      const longest = Math.max(...findings.map((f) => f.symbol.length + f.message.length));
+      console.log(JSON.stringify({ bytes: text.length, findings: findings.length, identities: new Set([...ids.values()].map((v) => v.id)).size, longest }));
+    `;
+    const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+    // it aborted fingerprinting once the 4,545 findings were read: each carried its whole path
+    expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+    expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+    const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { bytes: number; findings: number; identities: number; longest: number };
+    expect(out).toMatchObject({ bytes: 199_944, findings: 4545, identities: 4545 });
+    expect(out.longest).toBeLessThan(500);
+  }, 90_000);
+
+  it("row 6: a short pointer's fingerprint is the one 980ada3 gave it", () => {
+    const text = JSON.stringify({ nav: { home: '🏠 Home', 'a/b~c': 'Go!' }, list: ['Yes!', { 'ключ': 'Да!' }], ['k'.repeat(190)]: 'Wow!', top: 'Hi!' }, null, 2);
+    const findings = catalogFindings({ file: 'src/i18n/en.json', locale: 'en', keep: [] }, text, JSON.parse(text));
+    const ids = fingerprintAll(findings);
+    expect(findings.map((f) => [f.symbol, ids.get(f)!.id])).toEqual([
+      ['/nav/home', 'sha256:10b2fd13bdb043ecc32654d562fec86eaff7792652941155e9430ac530a9e060'],
+      ['/nav/a~1b~0c', 'sha256:c7497d40042a1996c017ad28313dcbe4abe12958ae1caaf2851e45c529cfded9'],
+      ['/list/0', 'sha256:6e555e5d27a821c69e75fd33c9ab8d3413b6bf07fef9fb0ccd006821f662f04f'],
+      ['/list/1/ключ', 'sha256:ebd293227b1d39573fc5e3c4f97d2630af6bf0a743bb885f6f879e9105b8feb7'],
+      [`/${'k'.repeat(190)}`, 'sha256:061be7652a31cbd05fc2b278c78cbd7214a8eb8a964a4d13016e809977f22f2f'], // 191 characters: whole
+      ['/top', 'sha256:46e37220bd8778c7b32f85143283f1bb307d1f55fe2913a8983d5da291970876'],
+    ]);
+  });
+
+  it('row 6: a long pointer is shown by its ends; two that share a long prefix and their ends are two identities', () => {
+    const L = 'x'.repeat(100);
+    const text = JSON.stringify({ a: { [L]: { p: { [L]: { m: 'Hi!' } }, q: { [L]: { m: 'Hi!' } } } } });
+    const findings = catalogFindings(catalog, text, JSON.parse(text));
+    const ids = fingerprintAll(findings);
+    // /a/<L>/p/<L>/m is 208 characters: its first segments within 80, `/…`, its last ones within 80, and its hash
+    expect(findings.map((f) => f.symbol!.replace(/sha256:[0-9a-f]{64}/, 'H'))).toEqual(['/a/…/m (H)', '/a/…/m (H)']);
+    expect(findings.map((f) => f.message)).toEqual(['"/a/…/m" (en) has an exclamation mark ("!"): state it plainly', '"/a/…/m" (en) has an exclamation mark ("!"): state it plainly']);
+    expect(new Set(findings.map((f) => f.symbol)).size).toBe(2);
+    expect(findings.map((f) => ids.get(f)!.identity)).toMatchObject([{ occurrence: 0 }, { occurrence: 0 }]);
+    expect(new Set(findings.map((f) => ids.get(f)!.id)).size).toBe(2);
+    // 200 characters is still whole, 201 is not
+    const edge = (n: number) => JSON.stringify({ [`${'k'.repeat(n - 3)}`]: { z: 'Hi!' } });
+    expect(catalogFindings(catalog, edge(200), JSON.parse(edge(200)))[0]!.symbol).toBe(`/${'k'.repeat(197)}/z`);
+    expect(catalogFindings(catalog, edge(201), JSON.parse(edge(201)))[0]!.symbol!.replace(/sha256:[0-9a-f]{64}/, 'H')).toBe(`/${'k'.repeat(78)}…/…/z (H)`);
+    // a segment longer than either bound is cut, and the cut marked
+    const big = 'b'.repeat(300);
+    const cut = JSON.stringify({ [big]: { x: 'Hi!' }, y: { [`${big}z`]: 'Yo!' } });
+    expect(catalogFindings(catalog, cut, JSON.parse(cut)).map((f) => f.symbol!.replace(/sha256:[0-9a-f]{64}/, 'H'))).toEqual([
+      `/${'b'.repeat(78)}…/…/x (H)`,
+      `/y/…/…${'b'.repeat(77)}z (H)`,
+    ]);
   });
 });

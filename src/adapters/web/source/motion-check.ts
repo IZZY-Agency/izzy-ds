@@ -1052,7 +1052,8 @@ export interface EnclosingNode {
 // Less, or plain CSS. Its selector syntax is a preprocessor's for either preprocessor (`&-x` is a suffix in both).
 export type Dialect = 'css' | 'scss' | 'less';
 function dialectOf(root: EnclosingNode): Dialect {
-  const lang = root.source?.lang?.toLowerCase() ?? /\.(scss|sass|less)$/i.exec(root.source?.input?.file ?? '')?.[1]?.toLowerCase();
+  // postcss-html gives a block's `lang` lower-cased (`lang="SCSS"` is `scss`: round 14, row 4, the review's Z23)
+  const lang = root.source?.lang ?? /\.(scss|sass|less)$/i.exec(root.source?.input?.file ?? '')?.[1]?.toLowerCase();
   return lang === 'scss' || lang === 'sass' ? 'scss' : lang === 'less' ? 'less' : 'css';
 }
 const syntaxOfDialect = (d: Dialect): SelectorSyntax => (d === 'css' ? 'css' : 'preprocessor');
@@ -1090,6 +1091,7 @@ export interface GuardState {
   dialect: Dialect; // the stylesheet's (round 12, row 3): which preprocessor's own at-rules it has, if any
   at: { hovered: boolean; negated: boolean };
   sel: { hovered: boolean; negated: boolean };
+  atRoot?: boolean; // in a bare `@at-root`, before its first style rule, which starts from the root unless it holds `&`
 }
 const OPEN_STATE: GuardState = { judged: true, keyframes: false, nested: false, syntax: 'css', dialect: 'css', at: { hovered: false, negated: false }, sel: { hovered: false, negated: false } };
 const guardOfState = (g: GuardState): MotionGuard => ({
@@ -1112,8 +1114,18 @@ function withSelector(flags: { hovered: boolean; negated: boolean }, selector: s
   return { hovered: flags.hovered || found.plain, negated: flags.negated || found.negated };
 }
 
+// Whether a selector holds the nesting selector `&` as syntax, read on its tokens: a string's `&` or an escaped one is none.
+function holdsNesting(selector: string): boolean {
+  const read = selectorTokens(selector);
+  return read === null || read.ts.some((t) => isDelim(t, '&'));
+}
+
 function step(state: GuardState, entry: Entry): GuardState {
-  if (entry.kind === 'rule') return { ...state, nested: true, sel: withSelector(state.sel, entry.selector, state.nested, state.syntax, state.keyframes) };
+  if (entry.kind === 'rule') {
+    // a bare `@at-root`'s style rule starts from the root, unless its `&` stands for the parent's chain (round 14, row 7)
+    const from = state.atRoot === true && !holdsNesting(entry.selector) ? { hovered: false, negated: false } : state.sel;
+    return { ...state, atRoot: false, nested: true, sel: withSelector(from, entry.selector, state.nested, state.syntax, state.keyframes) };
+  }
   // a CSS at-rule is matched ASCII case-insensitively (`@MEDIA`); a preprocessor's or Tailwind's directive by its exact,
   // decoded name, as Sass, Less and Tailwind match them (PR #16 round 13, row 4, each compiler probed: `@AT-ROOT`,
   // `@INCLUDE`, `@UTILITY` and `@VARIANT` pass through as unknown at-rules, while Sass reads an escaped `@\61t-root`)
@@ -1146,8 +1158,12 @@ function step(state: GuardState, entry: Entry): GuardState {
     // SCSS's (round 12, row 3: in plain CSS, a `<style>` block and Less, which passes it through as written, it is an
     // unknown at-rule, so nothing in it is judged)
     if (params.startsWith('(')) return { ...state, judged: false }; // `(with: …)`, `(without: …)`: the at-rules it keeps decide
-    const sel = { hovered: false, negated: false };
-    return { ...state, sel: params === '' ? sel : withSelector(sel, params, false, state.syntax) };
+    // Sass resolves its selector as a nested rule's (round 14, row 7, the installed sass probed): one holding `&` keeps the
+    // parent's whole chain in its place, with its hover and negation (`.a:not(:hover) { @at-root &:hover { … } }` is
+    // `.a:not(:hover):hover`, `.a:hover { @at-root & { … } }` is `.a:hover`), one without starts from the root (`.b`); a
+    // bare `@at-root` leaves that to each style rule in it (step's rule case)
+    if (params === '') return { ...state, atRoot: true };
+    return { ...state, sel: withSelector(holdsNesting(params) ? state.sel : { hovered: false, negated: false }, params, false, state.syntax) };
   }
   if (KEYFRAMES_AT_RULES.has(name)) return { ...state, keyframes: true };
   if (CONDITION_AT_RULES.has(name)) return state;

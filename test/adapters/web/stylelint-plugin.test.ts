@@ -490,3 +490,19 @@ describe('the motion rules, round 12', () => {
     expect(await lint('<template><p /></template>\n<style lang="less">.a { transition: all 1s; }</style>\n', 'A.vue')).toEqual(['izzy-ds/transition-all']);
   });
 });
+
+// PR #16 round 14, row 7 (Codex xhigh on 2f8c163..980ada3): the plugin reads `@at-root` as Sass resolves it.
+describe('the motion rules, round 14', () => {
+  const MOTION = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+  const lint = async (code: string, file: string, syntax: string) => {
+    const res = await stylelint.lint({ code, codeFilename: file, config: { plugins: [pluginPath()], customSyntax: resolvePackage(syntax), rules: Object.fromEntries(MOTION.map((r) => [r, true])) } });
+    return res.results[0]!.warnings.map((w) => [w.rule, w.line]);
+  };
+
+  it("row 7: @at-root's `&` keeps the parent's hover and negation, as Sass emits them", async () => {
+    // sass emits `.a:not(:hover):hover` and `.a:hover`: this gave hover-scale, then none
+    expect(await lint('.a:not(:hover) {\n  @at-root &:hover {\n    scale: 1.05;\n  }\n}\n', 'a.scss', 'postcss-scss')).toEqual([]);
+    expect(await lint('.a:hover {\n  @at-root & {\n    scale: 1.05;\n  }\n}\n', 'a.scss', 'postcss-scss')).toEqual([['izzy-ds/hover-scale', 3]]);
+    expect(await lint('.a:hover {\n  @at-root .b {\n    scale: 1.05;\n  }\n}\n', 'a.scss', 'postcss-scss')).toEqual([]);
+  });
+});

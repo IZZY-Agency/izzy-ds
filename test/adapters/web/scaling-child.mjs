@@ -75,6 +75,7 @@ const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
 const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapters/web/source/motion-check.ts');
 const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
 const { catalogFindings } = await src('adapters/web/source/copy.ts');
+const { fingerprintAll } = await src('check/baseline.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
 const tailwind = require('tailwindcss');
@@ -216,6 +217,9 @@ const FAMILIES = {
   'jsx: helpers in a touching join operand': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={"x" + ${`cn("${range(40, (i) => `c${i} `)}", `.repeat(k)}cn("p-[13px]")${')'.repeat(k)}} />;\n`],
   // templates nested in each other's holes, a helper at the bottom: each template's holes read once (found testing row 2)
   'jsx: nested template holes': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={${`\`a${' x'.repeat(100)} \${`.repeat(k)}cn("p-[13px]")${'}\`'.repeat(k)}} />;\n`],
+  // PR #16 round 14, row 1: a touching helper whose template literals' holes hold helpers that touch their text, nested:
+  // read silently once, each nested helper marked, so the walker, meeting each template again, reads none again
+  'jsx: touching helpers in touching template holes': ['tpl', 'A.tsx', (k) => `export const A = () => <p className={"x" + ${`cn(\`${range(60, (i) => `c${i} `)}a\${`.repeat(k)}cn("p-[13px]")${'}`)'.repeat(k)}} />;\n`],
   // PR #16 round 13, rows 1 to 3: a catalog's location pass, deep with long keys and wide; one custom property set by
   // many classes; helpers in a helper's template literal holes
   'catalog: deep nesting with long keys': ['catalog', '', (k) => `${`{"m":"Hello!","n":"Hello!","${'a'.repeat(57)}":`.repeat(k)}"Hello!"${'}'.repeat(k)}`],
@@ -314,7 +318,8 @@ async function prepare(kind, file, text) {
       return async () => (validKeyframeSelector(text) ? 1 : 0);
     case 'catalog': {
       const json = JSON.parse(text); // the parse, V8's, made once
-      return async () => catalogFindings({ file: 'en.json', locale: 'en', keep: [] }, text, json).length;
+      // the reader and the fingerprints the run takes of its findings (PR #16 round 14, row 6: they ran out of heap)
+      return async () => fingerprintAll(catalogFindings({ file: 'en.json', locale: 'en', keep: [] }, text, json)).size;
     }
     case 'scope':
       return async () => (scopePrelude(text) === null ? 0 : 1);

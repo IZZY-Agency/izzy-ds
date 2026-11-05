@@ -471,6 +471,17 @@ function templateParts(scan: Scan, n: Node, base: number): { text: string; start
 }
 
 const calleeName = (scan: Scan, n: Node): string | null => (n.type === 'Identifier' ? scan.classFns.get(n.name) ?? null : null);
+/**
+ * The class helper a join's operand is, in each form the class reader reads one (PR #16 round 14, row 8): a call
+ * (`cn(…)`), an optional call (`cn?.(…)`: the call its ChainExpression holds) and a tagged template (`` tw`…` ``); null for
+ * anything else. Whether it touches a neighbour or is bounded is decided for every form here, from its node alone.
+ */
+function helperOf(scan: Scan, n: Node): Node | null {
+  const call = n.type === 'ChainExpression' && isNode(n.expression) ? unwrap(n.expression) : n;
+  if (call.type === 'CallExpression') return calleeName(scan, call.callee) !== null ? call : null;
+  if (call.type === 'TaggedTemplateExpression') return calleeName(scan, call.tag) !== null ? call : null;
+  return null;
+}
 
 /**
  * Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. Any
@@ -621,8 +632,11 @@ function markTouching(scan: Scan, operand: unknown, outer: { start?: boolean; en
       read.add(n); // read with its holes, so the walker doesn't read it again (visitJs)
       for (const h of templateHoles(n, touches)) todo.push(h);
     }
-    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true) && scan.walkerSkips?.has(n) !== true) {
-      readSilently(scan, n, base, st);
+    else if (touches.start === true || touches.end === true) {
+      // a helper in any form (helperOf); once: one already read, silently or not, is never read again, which would be
+      // quadratic in a chain of templates nested in each other's holes, each met again by the walker (visitJs)
+      const helper = helperOf(scan, n);
+      if (helper !== null && scan.walkerSkips?.has(helper) !== true) readSilently(scan, helper, base, st);
     }
   }
 }
@@ -699,13 +713,13 @@ function readClasses(scan: Scan, root: ClassPart): void {
           then([child(a, { mode: 'joined', touches, cond: cond + 1 }), child(b, { mode: 'joined', touches, cond: cond + 1 })]);
         } else if ((n.type === 'BinaryExpression' && n.operator === '+') || isStringConcat(n)) {
           join(n, touches); // a join that is one value of an operand keeps the outer join's edges
-        } else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null) {
-          // a helper call is a string whose edges are class edges (PR #16 round 11 follow-up): bounded on both sides, its classes are
-          // read here, as the walker would read them; touching a neighbour, its result runs into it, so none of its sites
-          // count, with any nested in it (the walker buries it when it meets the join: markJoinCalls); bounded, it is read
-          // here (the CallExpression case marks it read)
+        } else if (helperOf(scan, n) !== null) {
+          // a helper, in any form (helperOf), is a string whose edges are class edges (PR #16 round 11 follow-up): bounded
+          // on both sides, its classes are read here, as the walker would read them (the CallExpression and
+          // TaggedTemplateExpression cases mark it read); touching a neighbour, its result runs into it, so none of its
+          // sites count, with any nested in it (the walker buries it when it meets the join: markJoinCalls)
           if (touches.start === true || touches.end === true) dynamic();
-          else then([child(n)]);
+          else then([child(helperOf(scan, n))]);
         } else {
           // any other operand (an array, a spread, an object, a call, a name) is no string the scan can read: at run time it
           // is joined as its string form (`"x".concat(["p-[13px]"])` is `xp-[13px]`), so it is dynamic, gives no site and

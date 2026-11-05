@@ -519,14 +519,24 @@ describe('round 6: the guard', () => {
 // PR #16 round 7 (Codex rows 2 and 5; the confirm's 4, 8, 9, 10, 12 and 13; the confirm's mutants R5, R9 and R10). Test
 // inputs throughout; each skipped case names the rendered rule that reads it instead.
 describe('round 7: one block, as written', () => {
-  // the best of three runs of `run`, in ms
-  const best = (run: () => void) => Math.min(...[0, 1, 2].map(() => {
-    const start = performance.now();
+  // The least of five runs of `run`, in ms of this thread's CPU time, after one warm-up run (PR #16 round 14, row 5).
+  // CPU time, unlike wall time, never counts the time other test files held a shared runner's cores, and the warm-up
+  // leaves out the first run's compiling. CI's median for the 22,000-entry list is about 100 ms (this Mac's 45-52, times
+  // the 2.0 CI/Mac ratio of the scaling families' thread CPU in four CI runs); a single pass before round 7 took 16 s.
+  const best = (run: () => void) => {
+    const cpu = () => {
+      const { user, system } = process.threadCpuUsage();
+      return (user + system) / 1000;
+    };
     run();
-    return performance.now() - start;
-  }));
+    return Math.min(...[0, 1, 2, 3, 4].map(() => {
+      const start = cpu();
+      run();
+      return cpu() - start;
+    }));
+  };
 
-  it('row 2: a transition list of 22,000 entries (198 KB) is judged in one pass, in under 200 ms', () => {
+  it('row 2: a transition list of 22,000 entries (198 KB) is judged in one pass, in under 200 ms of CPU time', () => {
     const decls: postcss.Declaration[] = [];
     postcss.parse(`.a{transition:${'width 0s,'.repeat(22_000)}width 0s}`).walkDecls((d) => void decls.push(d));
     let found: unknown[] = [];
@@ -1187,5 +1197,50 @@ describe('round 14: Less nodes by their flags, escaped at-keywords by each compi
     expect(rules('scss', `@\\61t-root { .a:hover ${BOTH} }`)).toEqual(both);
     expect(rules('css', '@ut\\69lity grow { &:hover { scale: 1.05 } }')).toEqual([]); // Tailwind matches `@utility` as written
     expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+  });
+});
+
+// PR #16 round 14, row 7 (Codex xhigh on 2f8c163..980ada3): `@at-root` is read as Sass resolves it, each case compiled
+// with the installed sass and its CSS read as the control. Test inputs throughout.
+describe('round 14, row 7: @at-root as Sass resolves it', () => {
+  const require = createRequire(import.meta.url);
+  const sass = require('sass') as { compileString: (source: string) => { css: string } };
+  const scss = require('postcss-scss') as typeof postcss;
+  const rules = (syntax: 'css' | 'scss', css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (syntax === 'scss' ? scss : postcss).parse(css, { from: `a.${syntax}` }).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const hover = ['web/hover-scale'];
+
+  it("row 7: `&` in @at-root's selector keeps the parent's hover and negation; a selector without one starts from the root", () => {
+    const cases: [string, string[]][] = [
+      // Codex's four: the first gave hover-scale, the second none
+      ['.a:not(:hover) { @at-root &:hover { scale: 1.05 } }', []],
+      ['.a:hover { @at-root & { scale: 1.05 } }', hover],
+      ['.a:not(:hover) { @at-root .b:hover { scale: 1.05 } }', hover],
+      ['.a:hover { @at-root .b { scale: 1.05 } }', []],
+      // a bare @at-root leaves it to each style rule in it
+      ['.a:not(:hover) { @at-root { &:hover { scale: 1.05 } } }', []],
+      ['.a:hover { @at-root { & { scale: 1.05 } } }', hover],
+      ['.a:hover { @at-root { .b { scale: 1.05 } } }', []],
+      ['.a:not(:hover) { @at-root { .b:hover { scale: 1.05 } } }', hover],
+      ['.a:hover { @at-root { @media (min-width: 1px) { & { scale: 1.05 } } } }', hover],
+      ['.a:hover { @at-root { .b { @at-root & { scale: 1.05 } } } }', []],
+      // only its first style rule: one nested in that is nested as any rule is
+      ['.a:hover { @at-root { & { .c { scale: 1.05 } } } }', hover],
+      ['.a:not(:hover) { @at-root { & { .c:hover { scale: 1.05 } } } }', []],
+      // `&` anywhere in the selector is the parent's chain; a string's `&` is none
+      ['.a:hover { @at-root .b & { scale: 1.05 } }', hover],
+      ['.a:hover { .c { @at-root & { scale: 1.05 } } }', hover],
+      ['.a:hover { @at-root .b { & { scale: 1.05 } } }', []],
+      ['.a:hover { @at-root :not(&) { scale: 1.05 } }', []],
+      ['.a:hover { @at-root [data-x="&"] { scale: 1.05 } }', []],
+    ];
+    for (const [input, want] of cases) {
+      const compiled = sass.compileString(input).css;
+      expect(rules('scss', input), input).toEqual(want);
+      expect(rules('css', compiled), `${input}, compiled: ${compiled}`).toEqual(want);
+    }
   });
 });
