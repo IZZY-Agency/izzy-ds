@@ -202,6 +202,7 @@ describe('class sites, round 9', () => {
     expect(await lists('src/A.tsx', 'export const A = () => <p className={"a ".concat("b").concat(" c")} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
     // an empty operand joins its neighbours; a template literal's outer text is read as a string's
     expect(await lists('src/A.tsx', 'export const A = () => <p className={"a" + "" + " b"} />;\n')).toEqual([['a', true], ['b', true]]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a " + "" + "b"} />;\n')).toEqual([['a', true], ['b', true]]);
     expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={`a ${x} b ` + "c"} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
   });
 

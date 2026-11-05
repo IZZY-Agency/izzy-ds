@@ -751,5 +751,9 @@ describe('round 9: a selector is judged only when it parses under a strict Selec
     }
     // two names a comment keeps apart are two tokens, so `div/**/span` is no type selector; an unclosed comment is no selector
     for (const selector of ['div/**/span', '.a/**/b', '.a /* c', '\\/**/a']) expect(validSelector(selector), selector).toBe(false);
+    // a name may end in an escaped character, or in a hex escape's own whitespace (`\31 ` is `1`): a comment there still
+    // keeps it apart from the next name
+    for (const selector of ['.a\\./**/b', '.\\31 /**/a']) expect(validSelector(selector), selector).toBe(false);
+    for (const selector of ['.a\\./**/.b', '.\\31 /**/.a', '.\\31  /**/a']) expect(validSelector(selector), selector).toBe(true);
   });
 });
