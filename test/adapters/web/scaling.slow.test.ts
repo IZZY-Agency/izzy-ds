@@ -48,6 +48,9 @@ const FAMILIES = [
   'tailwind: quoted arbitrary selectors', 'tailwind: many variant stacks', 'tailwind: nested literal arrays, read',
   'tailwind: many @apply blocks', 'tailwind: one long @apply', 'tailwind: sibling @apply rules',
   'tailwind: nested @apply rules', 'tailwind: many var() references', 'tailwind: many @property rules',
+  'keyframes: many range selectors', 'keyframes: commented range selectors', 'scope: long prelude lists',
+  'scope: deep parentheses in a prelude', 'scope: comments around to', 'css: many @scope rules', 'tailwind: nested @property rules',
+  'tailwind: a fallback cycle', 'tailwind: substitution boundaries', 'tokens: whitespace at join boundaries',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {

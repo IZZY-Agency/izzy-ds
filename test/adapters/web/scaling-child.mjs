@@ -72,7 +72,8 @@ const { classMotion, NO_UTILITIES } = await src('adapters/web/source/tailwind-mo
 const { applySitesOf, registeredProperties, scalingSplit, scalingBaseline } = await src('adapters/web/source/tailwind-compile.ts');
 const postcssParse = require('postcss').parse;
 const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
-const { validSelector } = await src('adapters/web/source/motion-check.ts');
+const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapters/web/source/motion-check.ts');
+const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
 const tailwind = require('tailwindcss');
@@ -192,6 +193,21 @@ const FAMILIES = {
   'selector: nth, lang and dir arguments': ['selector', '', (k) => `li${range(k, (i) => `:nth-child(${i % 9}n+${i % 7} of .a${i % 10}):lang(x${i % 10}):dir(rtl)`)}:hover`],
   // PR #16 round 10, row 18: a build's many @property rules, read by registeredProperties
   'tailwind: many @property rules': ['properties', '', (k) => range(k, (i) => `@property --p${i} { syntax: "*"; inherits: false; initial-value: ${i % 100}px; }\n`)],
+  // PR #16 round 11, row 9: the paths the round reads whole. Keyframe selectors (validKeyframeSelector), plain and with
+  // comments between a range name and its percentage
+  'keyframes: many range selectors': ['keyframes', '', (k) => `${range(k, (i) => `entry ${i % 300}%, `)}to`],
+  'keyframes: commented range selectors': ['keyframes', '', (k) => `${range(k, (i) => `cover/**/${i % 300}%/**/, `)}from`],
+  // @scope preludes (scopePrelude): long lists, deep parentheses, many comments, and a stylesheet of them
+  'scope: long prelude lists': ['scope', '', (k) => `(${range(k, (i) => `.scope-start-${i % 100}, `)}.z) to (${range(k, (i) => `> .scope-limit-${i % 100}, `)}.y)`],
+  'scope: deep parentheses in a prelude': ['scope', '', (k) => `(${':is('.repeat(k)}.a${')'.repeat(k)}) to (.b)`],
+  'scope: comments around to': ['scope', '', (k) => `(.a)${' /**/'.repeat(k)} to${' /**/'.repeat(k)} (.b)`],
+  'css: many @scope rules': ['css', 'a.css', (k) => range(k, (i) => `@scope (.a${i}) /**/ TO /**/ (.c${i}) { .b:hover { transition: width 1s; scale: 1.05 } }\n`)],
+  // registrations nested deep (registeredProperties' ancestry): one @property at every level of k @supports
+  'tailwind: nested @property rules': ['properties', '', (k) => `${range(k, (i) => `@supports (x: ${i}) { @property --p${i} { syntax: "*"; inherits: false; initial-value: 0s; } `)}${'}'.repeat(k)}`],
+  // slots on one long cycle through fallbacks (cyclicSlots), and many substitutions with whitespace at their boundaries
+  'tailwind: a fallback cycle': ['classes', 'A.html', (k) => `<p class="[transition:all_var(--a0)] ${range(k, (i) => `[--a${i}:var(--z,var(--a${(i + 1) % k}))] `)}">x</p>`],
+  'tailwind: substitution boundaries': ['classes', 'A.html', (k) => `<p class="[transition:all${range(k, (i) => `_var(--x${i % 64},_${i % 9}s)`)}] ${range(64, (i) => `[--x${i}:initial] `)}">x</p>`],
+  'tokens: whitespace at join boundaries': ['join', '', (k) => range(k, (i) => `a${i % 10} |  b${i % 10}| `)],
   'scss: deep nesting': ['css', 'a.scss', (k) => `.a {\n${'&:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n}\n`],
   'scss: many blocks with @at-root and interpolation': ['css', 'a.scss', (k) => range(k, (i) => `.a${i}:hover { @at-root .b { scale: 1.05 } &:#{$s} { scale: 1.05 } transition: all 1s; }\n`)],
   'less: deep nesting': ['css', 'a.less', (k) => `${'.a:hover { transition: all 1s; @v: 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
@@ -279,6 +295,14 @@ async function prepare(kind, file, text) {
     }
     case 'selector':
       return async () => (validSelector(text) ? 1 : 0);
+    case 'keyframes':
+      return async () => (validKeyframeSelector(text) ? 1 : 0);
+    case 'scope':
+      return async () => (scopePrelude(text) === null ? 0 : 1);
+    case 'join': {
+      const parts = text.split('|'); // the split, made once
+      return async () => (joinKeepsTokens(parts) ? 1 : 0);
+    }
     case 'properties': {
       const root = postcssParse(text); // postcss's parse, third-party, made once
       return async () => registeredProperties(root).size;
