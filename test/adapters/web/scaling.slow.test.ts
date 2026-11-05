@@ -39,13 +39,15 @@ const FAMILIES = [
   'astro: duplicate attributes', 'astro: long class list', 'astro: many holes', 'css: deep nesting',
   'css: many declarations', 'css: many blocks', 'css: long values', 'css: long transition lists',
   'css: long whitespace runs', 'css: long selectors', 'css: quoted selectors', 'css: long attribute selectors',
-  'css: variant chains',
+  'css: variant chains', 'css: comments and escapes in selectors', 'selector: escapes before comments',
+  'selector: one long comment', 'selector: unclosed comment', 'selector: unclosed string', 'selector: strings with escapes',
+  'selector: nth, lang and dir arguments',
   'scss: deep nesting', 'scss: many blocks with @at-root and interpolation', 'less: deep nesting',
   'markup: many style attributes and blocks', 'markup: deep nesting with style attributes', 'tailwind: many classes',
   'tailwind: variant-prefixed classes', 'tailwind: long slot chains', 'tailwind: many arbitrary variants',
   'tailwind: quoted arbitrary selectors', 'tailwind: many variant stacks', 'tailwind: nested literal arrays, read',
   'tailwind: many @apply blocks', 'tailwind: one long @apply', 'tailwind: sibling @apply rules',
-  'tailwind: nested @apply rules',
+  'tailwind: nested @apply rules', 'tailwind: many var() references', 'tailwind: many @property rules',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {

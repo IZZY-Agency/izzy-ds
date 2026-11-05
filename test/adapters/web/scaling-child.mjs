@@ -70,7 +70,9 @@ const { classifyProject } = await src('adapters/web/project.ts');
 const { indexRegistry } = await src('core/registry.ts');
 const { classMotion, NO_UTILITIES } = await src('adapters/web/source/tailwind-motion.ts');
 const { applySitesOf, registeredProperties, scalingSplit, scalingBaseline } = await src('adapters/web/source/tailwind-compile.ts');
+const postcssParse = require('postcss').parse;
 const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
+const { validSelector } = await src('adapters/web/source/motion-check.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
 const tailwind = require('tailwindcss');
@@ -178,6 +180,18 @@ const FAMILIES = {
   // one long valid selector of unquoted attribute selectors, and one a browser drops (its last value is no identifier)
   'css: long attribute selectors': ['css', 'a.css', (k) => `.a${range(k, (i) => `[data-x${i}|=v${i}]`)}:hover { scale: 1.05 }\n.b${range(k, (i) => `[ns|x${i}=v${i} i]`)}[data-y=1]:hover { scale: 1.05 }\n`],
   'css: variant chains': ['css', 'a.css', (k) => `.a:hover {\n  @variant ${'not-'.repeat(k)}md {\n    scale: 1.05;\n  }\n}\n.b { transition: width 1s; }\n`],
+  // PR #16 round 10, row 2: escapes before comments in a stylesheet's selector (Codex's selector-cost input)
+  'css: comments and escapes in selectors': ['css', 'a.css', (k) => `.${'\\\\'.repeat(k)}${'/**/'.repeat(k)}:hover { scale: 1.05 }\n`],
+  // PR #16 round 10: validSelector on CSS tokens (css-tokens.ts), on inputs that stress a tokenizer
+  'selector: escapes before comments': ['selector', '', (k) => `.${'\\\\'.repeat(k)}${'/**/'.repeat(k)}:hover`],
+  'selector: one long comment': ['selector', '', (k) => `.a/*${'x'.repeat(k)}*/:hover`],
+  'selector: unclosed comment': ['selector', '', (k) => `.a:hover /*${'x'.repeat(k)}`],
+  'selector: unclosed string': ['selector', '', (k) => `[data-x='${'a'.repeat(k)}`],
+  'selector: strings with escapes': ['selector', '', (k) => `${range(k, (i) => `[data-x${i}='\\'a\\\\']`)}:hover`],
+  // PR #16 round 10, row 18: the functional pseudo-classes' own arguments, read on tokens
+  'selector: nth, lang and dir arguments': ['selector', '', (k) => `li${range(k, (i) => `:nth-child(${i % 9}n+${i % 7} of .a${i % 10}):lang(x${i % 10}):dir(rtl)`)}:hover`],
+  // PR #16 round 10, row 18: a build's many @property rules, read by registeredProperties
+  'tailwind: many @property rules': ['properties', '', (k) => range(k, (i) => `@property --p${i} { syntax: "*"; inherits: false; initial-value: ${i % 100}px; }\n`)],
   'scss: deep nesting': ['css', 'a.scss', (k) => `.a {\n${'&:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n}\n`],
   'scss: many blocks with @at-root and interpolation': ['css', 'a.scss', (k) => range(k, (i) => `.a${i}:hover { @at-root .b { scale: 1.05 } &:#{$s} { scale: 1.05 } transition: all 1s; }\n`)],
   'less: deep nesting': ['css', 'a.less', (k) => `${'.a:hover { transition: all 1s; @v: 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
@@ -197,6 +211,8 @@ const FAMILIES = {
   'tailwind: one long @apply': ['apply', 'a.css', (k) => `.a:hover {\n  @apply transition-all duration-300 ${range(k, (i) => `p-[${i % 64}px] `)};\n}\n`],
   'tailwind: sibling @apply rules': ['apply', 'a.css', (k) => `.a:hover {\n${'  @apply p-px;\n'.repeat(k)}  @apply transition-all duration-300 scale-105;\n}\n`],
   'tailwind: nested @apply rules': ['apply', 'a.css', (k) => `${'.a{@apply p-px;'.repeat(k)}${'}'.repeat(k)}\n`],
+  // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
+  'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };
 
 const SYNTAX = { '.scss': 'postcss-scss', '.less': 'postcss-less', '.html': 'postcss-html' };
@@ -260,6 +276,12 @@ async function prepare(kind, file, text) {
         if ('failed' in read) throw new Error(read.failed);
         return n + read.length;
       }, 0);
+    }
+    case 'selector':
+      return async () => (validSelector(text) ? 1 : 0);
+    case 'properties': {
+      const root = postcssParse(text); // postcss's parse, third-party, made once
+      return async () => registeredProperties(root).size;
     }
     case 'reader': {
       // the tree, built before the run
