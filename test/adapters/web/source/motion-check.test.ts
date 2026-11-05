@@ -933,3 +933,68 @@ describe('round 11: names folded ASCII-only, grammars read whole', () => {
     }
   });
 });
+
+// PR #16 round 12 (the coordinator's ruling on round 11's open item 1): a browser drops an at-rule it doesn't know, its
+// block and all, so a rule is judged only at the top level or inside the grouping at-rules it keeps. Chromium 143 was
+// probed for each. Test inputs throughout.
+describe('round 12: rules are judged only where a browser applies them', () => {
+  const require = createRequire(import.meta.url);
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  const SYNTAXES = ['css', 'scss', 'less'] as const;
+  const BOTH = '{ transition: width 1s; scale: 1.05 }';
+  const both = ['web/animated-layout-property', 'web/hover-scale'];
+  const layout = ['web/animated-layout-property'];
+
+  it('an unknown or vendor at-rule, and one a browser never applies a rule in, leaves everything in it unjudged', () => {
+    for (const syntax of SYNTAXES) {
+      for (const at of ['@foo', '@-webkit-foo', '@document url-prefix()', '@-moz-document url-prefix()', '@nest', '@layer a, b', '@layer a b']) {
+        expect(rules(syntax, `${at} { .a:hover ${BOTH} }`), `${syntax} ${at}`).toEqual([]);
+      }
+      // a forged `@Keyframes` (U+212A KELVIN SIGN), and vendor forms Chromium drops
+      for (const at of ['@\u212Aeyframes k', '@-moz-keyframes k', '@-o-keyframes k', '@foo-keyframes k']) {
+        expect(rules(syntax, `${at} { 50% { width: 10px } }`), `${syntax} ${at}`).toEqual([]);
+      }
+      // the before-change style only (css-transitions-2): a transition declared there never runs
+      expect(rules(syntax, '@starting-style { .a { transition: all 1s } }'), syntax).toEqual([]);
+      // nested under one too, whatever encloses it
+      expect(rules(syntax, `@foo { @media all { .a:hover ${BOTH} } }`), syntax).toEqual([]);
+      expect(rules(syntax, `.p { @foo { &:hover ${BOTH} } }`), syntax).toEqual([]);
+    }
+    expect(rules('css', '@page { transition: all 1s }')).toEqual([]);
+    expect(rules('css', '@font-face { transition: all 1s }')).toEqual([]);
+    expect(guardOfChain(['@foo', '.a:hover']).judged).toBe(false);
+  });
+
+  it('the grouping at-rules a browser keeps, named as it decodes and folds them, leave their rules judged', () => {
+    for (const syntax of SYNTAXES) {
+      for (const at of ['@layer x', '@layer', '@layer a.b', '@container (min-width: 1px)', '@media all', '@MEDIA all', '@m\\65 dia all', '@supports (display: grid) { @media all', '@scope (.p)']) {
+        const close = at.includes('{') ? ' }' : '';
+        expect(rules(syntax, `${at} { .a:hover ${BOTH} }${close}`), `${syntax} ${at}`).toEqual(both);
+      }
+      // (an at-keyword that starts with an escape, `@\\6b eyframes`, is one postcss can't parse: no stylesheet holds it)
+      for (const at of ['@keyframes k', '@KEYFRAMES k', '@-webkit-keyframes k']) {
+        expect(rules(syntax, `${at} { 50% { width: 10px } }`), `${syntax} ${at}`).toEqual(layout);
+      }
+    }
+  });
+
+  it("a preprocessor's own at-rules keep their reading; one it passes through unknown is unknown to the browser", () => {
+    // as before: a mixin definition, a control-flow branch and an @include content block are read where they stand
+    for (const css of [`@mixin m { .a:hover ${BOTH} }`, `@if $x { .a:hover ${BOTH} }`, `@each $i in a { .a:hover ${BOTH} }`, `@include m { .a:hover ${BOTH} }`]) {
+      expect(rules('scss', css), css).toEqual(both);
+    }
+    expect(rules('scss', `.p { @at-root .b:hover ${BOTH} }`)).toEqual(both);
+    expect(rules('less', `@detached: { .a:hover ${BOTH} }`)).toEqual(both);
+    // the same names in plain CSS are a browser's unknown at-rules
+    for (const css of [`@mixin m { .a:hover ${BOTH} }`, `@if $x { .a:hover ${BOTH} }`]) expect(rules('css', css), css).toEqual([]);
+    // Tailwind's own, which Tailwind compiles, in a Tailwind source
+    expect(rules('css', '@utility grow { &:hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+    expect(rules('css', '.a { @variant hover { scale: 1.05 } }')).toEqual(['web/hover-scale']);
+    expect(rules('css', '@theme { @keyframes k { 50% { width: 10px } } }')).toEqual(layout);
+  });
+});

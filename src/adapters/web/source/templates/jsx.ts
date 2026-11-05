@@ -45,6 +45,11 @@ export interface Scan {
   // names it unjudged (PR #16 round 9, row 1), so every later reading of it costs constant time
   shared?: Map<Node, boolean>;
   decode?: (reference: string) => string; // how the file's parser decodes a character reference (entities.ts)
+  // the helper calls the walker doesn't read on its own (PR #16 round 12): a join's, read where the join is, and any one
+  // whose result runs into a neighbour; and the joins already read for them, so each is read once
+  walkerSkips?: Set<unknown>;
+  joinsRead?: Set<unknown>;
+  concatsMet?: Set<unknown>; // every concat call of a chain the walker has met, from its outermost one
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
 export interface RawClassSite {
@@ -471,7 +476,7 @@ export function addClassExpr(scan: Scan, node: unknown, base: number, st: State)
 // its outermost node (PR #16 round 10, rows 1 and 3): the walker meets every call of a chain, and reading each again
 // was quadratic, and lost the outer join's edges.
 function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
-  if (calleeName(scan, n.callee) === null) return;
+  if (calleeName(scan, n.callee) === null || scan.walkerSkips?.has(n) === true) return;
   readClasses(scan, { node: n, base, st, mode: 'expr' });
 }
 
@@ -502,8 +507,9 @@ const isConcatCall = (n: Node): boolean =>
  * Whether a call is a string's `.concat(…)`, a join as `+` is: a chain of concat calls whose innermost object is a string
  * literal, a template literal or a `+` join. Read down the chain in one loop.
  */
-function isStringConcat(n: Node): boolean {
+function isStringConcat(n: Node, met?: Set<unknown>): boolean {
   for (let cur = n; isConcatCall(cur); ) {
+    met?.add(cur);
     const object = unwrap(cur.callee.object as Node);
     if ((object.type === 'Literal' && typeof object.value === 'string') || object.type === 'TemplateLiteral' || (object.type === 'BinaryExpression' && object.operator === '+')) return true;
     cur = object;
@@ -511,15 +517,19 @@ function isStringConcat(n: Node): boolean {
   return false;
 }
 // The operands of a join (a chain of `+` joins and string concat calls), left to right, with a stack of its own: a concat's
-// object, a string, may itself be a concat call, which needs no second check.
-function joinOperands(root: Node): unknown[] {
+// object, a string, may itself be a concat call, which needs no second check. `joins`, when given, collects every join
+// node of the chain.
+function joinOperands(root: Node, joins?: Set<unknown>): unknown[] {
   const out: unknown[] = [];
   const todo: { node: unknown; string: boolean }[] = [{ node: root, string: true }];
   while (todo.length > 0) {
     const { node, string } = todo.pop()!;
     const n = isNode(node) ? unwrap(node) : null;
-    if (n !== null && n.type === 'BinaryExpression' && n.operator === '+') todo.push({ node: n.right, string: false }, { node: n.left, string: false });
-    else if (n !== null && (string ? isConcatCall(n) : isStringConcat(n))) {
+    if (n !== null && n.type === 'BinaryExpression' && n.operator === '+') {
+      joins?.add(n);
+      todo.push({ node: n.right, string: false }, { node: n.left, string: false });
+    } else if (n !== null && (string ? isConcatCall(n) : isStringConcat(n))) {
+      joins?.add(n);
       for (let i = n.arguments.length - 1; i >= 0; i--) todo.push({ node: n.arguments[i], string: false });
       todo.push({ node: n.callee.object, string: true });
     } else out.push(node);
@@ -548,7 +558,7 @@ const touchesOn = (edge: string): boolean => !/\s/.test(edge);
  * '0'`), or meets an operand the scan can't read, is a fragment (addClassString's `touches`). An empty string joins its
  * neighbours. Two passes, one each way: linear in the operands.
  */
-function joinedParts(operands: readonly unknown[], outer: { start?: boolean; end?: boolean }, part: (node: unknown, touches: { start: boolean; end: boolean }) => ClassPart): ClassPart[] {
+function joinedParts<T>(operands: readonly unknown[], outer: { start?: boolean; end?: boolean }, part: (node: unknown, touches: { start: boolean; end: boolean }) => T): T[] {
   const edges = operands.map(operandEdges);
   const start: boolean[] = [];
   let runs = outer.start === true;
@@ -564,6 +574,32 @@ function joinedParts(operands: readonly unknown[], outer: { start?: boolean; end
     if (first !== '') runs = first === null || touchesOn(first);
   }
   return operands.map((op, k) => part(op, { start: start[k]!, end: end[k]! }));
+}
+
+/**
+ * The helper calls a join's operands hold whose result runs into a neighbour (PR #16 round 12): an operand is a string to
+ * its neighbours, so `"x" + cn("p-[13px]")` is `xp-[13px]` at run time, and none of the call's sites count, its middle
+ * ones included; the walker skips it (addClassCall). A helper call that whitespace or the joined string's own edge bounds
+ * on both sides (`"x " + cn("p-[13px]")`) keeps its sites. For a join the walker meets outside any class expression,
+ * read once from its outermost node (`joinsRead`), so a long chain stays linear; a class expression's join is read the
+ * same way as it is read (readClasses). Iterative, with the operands' edges of joinedParts.
+ */
+function markJoinCalls(scan: Scan, root: Node): void {
+  const read = (scan.joinsRead ??= new Set());
+  if (read.has(root)) return;
+  const todo: { node: unknown; touches: { start?: boolean; end?: boolean } }[] = [{ node: root, touches: {} }];
+  while (todo.length > 0) {
+    const { node, touches } = todo.pop()!;
+    const n = isNode(node) ? unwrap(node) : null;
+    if (n === null) continue;
+    if ((n.type === 'BinaryExpression' && n.operator === '+') || isStringConcat(n)) {
+      if (read.has(n) && n !== root) continue;
+      read.add(n);
+      for (const p of joinedParts(joinOperands(n, read), touches, (op, t) => ({ node: op, touches: t }))) todo.push(p);
+    } else if (n.type === 'ConditionalExpression') todo.push({ node: n.consequent, touches }, { node: n.alternate, touches });
+    else if (n.type === 'LogicalExpression') todo.push({ node: n.left, touches }, { node: n.right, touches });
+    else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null && (touches.start === true || touches.end === true)) (scan.walkerSkips ??= new Set()).add(n);
+  }
 }
 
 // Reads a class expression part by part, from a stack, in source order: no recursion over its depth.
@@ -607,6 +643,13 @@ function readClasses(scan: Scan, root: ClassPart): void {
           then([child(a, { mode: 'joined', touches, cond: cond + 1 }), child(b, { mode: 'joined', touches, cond: cond + 1 })]);
         } else if ((n.type === 'BinaryExpression' && n.operator === '+') || isStringConcat(n)) {
           join(n, touches); // a join that is one value of an operand keeps the outer join's edges
+        } else if (n.type === 'CallExpression' && calleeName(scan, n.callee) !== null) {
+          // a helper call is a string whose edges are class edges (PR #16 round 12): bounded on both sides, its classes are
+          // read here, as the walker would read them; touching a neighbour, its result runs into it, so none of its sites
+          // count. Either way the walker doesn't read it again (markJoinCalls).
+          (scan.walkerSkips ??= new Set()).add(n);
+          if (touches.start === true || touches.end === true) dynamic();
+          else then([child(n)]);
         } else {
           // any other operand (an array, a spread, an object, a call, a name) is no string the scan can read: at run time it
           // is joined as its string form (`"x".concat(["p-[13px]"])` is `xp-[13px]`), so it is dynamic, gives no site and
@@ -1117,7 +1160,15 @@ function visitJs(node: Node, scan: Scan, base: number, st: State): State {
       break;
     }
     case 'JSXAttribute': jsxAttribute(node, scan, base, st); break;
-    case 'CallExpression': addClassCall(scan, node, base, st); break;
+    case 'BinaryExpression':
+      if (node.operator === '+') markJoinCalls(scan, node);
+      break;
+    case 'CallExpression':
+      // a concat chain is read once, from its outermost call, which the walker meets first: every call down it is noted
+      // (`concatsMet`), so a long chain stays linear (round 10, row 1)
+      if (isConcatCall(node) && scan.concatsMet?.has(node) !== true && isStringConcat(node, (scan.concatsMet ??= new Set()))) markJoinCalls(scan, node);
+      addClassCall(scan, node, base, st);
+      break;
     case 'TaggedTemplateExpression': addClassExpr(scan, node, base, st); break;
     default: break;
   }

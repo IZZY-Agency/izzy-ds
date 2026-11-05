@@ -1029,6 +1029,7 @@ export interface EnclosingNode {
   params?: string;
   raws?: { afterName?: string };
   source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its syntax (syntaxOf)
+  variable?: boolean; // postcss-less's: a Less variable or detached ruleset definition
 }
 // A stylesheet root's syntax (PR #16 round 10, row 14): a preprocessor's when postcss-html marks the block's `lang` as
 // one, or the file is one (`.scss`, `.sass`, `.less`); plain CSS otherwise.
@@ -1079,7 +1080,7 @@ const guardOfState = (g: GuardState): MotionGuard => ({
   hovered: g.at.hovered || g.sel.hovered,
 });
 
-type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string };
+type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string; variable?: boolean };
 
 function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false, syntax: SelectorSyntax = 'css', keyframes = false): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
@@ -1117,9 +1118,44 @@ function step(state: GuardState, entry: Entry): GuardState {
     const sel = { hovered: false, negated: false };
     return { ...state, sel: params === '' ? sel : withSelector(sel, params, false, state.syntax) };
   }
-  if (name === 'starting-style') return { ...state, judged: false }; // a transition's starting values, not a state
-  if (name.endsWith('keyframes')) return { ...state, keyframes: true };
-  return state; // a condition: @media, @supports, @container, @layer, a preprocessor's
+  if (KEYFRAMES_AT_RULES.has(name)) return { ...state, keyframes: true };
+  if (CONDITION_AT_RULES.has(name)) return state;
+  if (name === 'layer') return layerBlock(params) ? state : { ...state, judged: false };
+  // a Tailwind source's own at-rules, which Tailwind compiles (its `@utility` is a class, its `@theme` keyframes are
+  // emitted), and a preprocessor's, which its compiler reads (a `@mixin` is judged; `@include`, mixin calls and control
+  // flow are second places, which mixedBlock skips)
+  if (TAILWIND_AT_RULES.has(name)) return state;
+  if (state.syntax === 'preprocessor' && (PREPROCESSOR_AT_RULES.has(name) || entry.variable === true)) return state;
+  // any other at-rule (`@foo`, a vendor's, a forged `@\u212Aeyframes`, `@font-face`, `@page`, `@document`) a browser drops
+  // with its block, or never applies a rule in: nothing in it is judged (PR #16 round 12; Chromium 143, probed), and so is
+  // `@starting-style`, which only sets the before-change style (css-transitions-2): a transition there never runs. A
+  // preprocessor passes an at-rule it doesn't know through, so the browser drops it there too.
+  return { ...state, judged: false };
+}
+
+// The at-rules a style rule stands in as a browser applies it (PR #16 round 12, Chromium 143, probed): the grouping
+// conditions, `@layer` in block form (layerBlock), `@scope` (scopePrelude); `@keyframes` and Chromium's one vendor form
+// on their own path. Names are matched decoded and folded (`@m\65 dia`, `@KEYFRAMES`), as Chromium matches them.
+const CONDITION_AT_RULES = new Set(['media', 'supports', 'container']);
+const KEYFRAMES_AT_RULES = new Set(['keyframes', '-webkit-keyframes']);
+// Tailwind 4's at-rules with a block: compiled before a browser sees them (`@variant` is read above)
+const TAILWIND_AT_RULES = new Set(['utility', 'theme', 'custom-variant']);
+// SCSS's and Less's own at-rules with a block (`@at-root` is read above)
+const PREPROCESSOR_AT_RULES = new Set(['mixin', 'include', 'content', 'if', 'else', 'each', 'for', 'while', 'function', 'return', 'use', 'forward', 'import', 'extend', 'debug', 'warn', 'error', 'plugin']);
+/**
+ * Whether an `@layer` prelude is a block's (PR #16 round 12): no name, or one layer name, its parts joined by `.` with
+ * nothing between them (`a.b`). Chromium 143 drops a block after a list (`a, b`) or two names (`a b`), probed.
+ */
+function layerBlock(params: string): boolean {
+  const { tokens, errors } = cssTokens(params);
+  if (errors > 0) return false;
+  let from = 0;
+  let to = tokens.length;
+  while (from < to && (isSpaceToken(tokens[from]) || isComment(tokens[from]))) from++;
+  while (to > from && (isSpaceToken(tokens[to - 1]) || isComment(tokens[to - 1]))) to--;
+  if ((to - from) % 2 === 0) return to === from; // an anonymous layer, or a name that ends in `.`
+  for (let i = from; i < to; i++) if ((i - from) % 2 === 0 ? !isIdent(tokens[i]) : !isDelim(tokens[i], '.')) return false;
+  return true;
 }
 
 /** Each node's guard state as one reading keeps them (guardOfNode): a stylesheet's, or a file's @apply blocks'. */
@@ -1148,7 +1184,7 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
     else if (n.type === 'rule') state = step(state, { kind: 'rule', selector: n.selector ?? '' });
     else if (n.type === 'atrule') {
       const { name, params } = cssAtRule(n.name ?? '', n.params ?? '', n.raws?.afterName);
-      state = step(state, { kind: 'atrule', name, params });
+      state = step(state, { kind: 'atrule', name, params, variable: n.variable === true });
     }
     guards.set(n, state);
   }

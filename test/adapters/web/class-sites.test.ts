@@ -269,3 +269,40 @@ describe('class sites, round 11', () => {
     expect(await lists('src/A.tsx', 'export const A = ({ c }) => <p className={"p-[13px] " + (c ? ["m-[7px]"] : "q-[1px]")} />;\n')).toEqual([['p-[13px]', true], ['q-[1px]', true]]);
   });
 });
+
+// PR #16 round 12 (the coordinator's ruling on round 11's open item 2): a helper call in a join is a string whose edges are
+// class edges. Bounded by whitespace or the joined string's edge on both sides, it keeps its sites; touching a neighbour,
+// its result runs into it, so none of its sites count, its middle ones included. Test inputs throughout.
+describe('class sites, round 12', () => {
+  const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => s.token);
+  const tsx = (expr: string) => lists('src/A.tsx', `import { cn } from "./cn";\nexport const A = ({ c }) => <p className={${expr}} />;\n`);
+
+  it('a helper call that touches a neighbour gives no site: its result runs into it', async () => {
+    // `"x" + cn("p-[13px]")` is `xp-[13px]` at run time (it gave `p-[13px]`; origin/main gave `x` and `p-[13px]`)
+    expect(await tsx('"x" + cn("p-[13px]")')).toEqual([]);
+    expect(await tsx('cn("p-[13px] m-[7px]") + "y"')).toEqual([]);
+    expect(await tsx('"x" + cn("q-[1px] m-[7px] p-[13px]")')).toEqual([]); // its middle one too
+    expect(await tsx('"x".concat(cn("p-[13px]"))')).toEqual([]);
+    expect(await tsx('"x" + (c ? cn("p-[13px]") : "")')).toEqual([]);
+    // outside any class expression too: the walker reads a helper call where it stands
+    expect(await lists('src/A.tsx', 'import { cn } from "./cn";\nconst s = "x" + cn("p-[13px]");\nexport const A = () => <p />;\n')).toEqual([]);
+    for (const expr of ['"x" + (c ? cn("p-[13px]") : "")', '"x" + (c && cn("p-[13px]"))']) {
+      expect(await lists('src/A.tsx', `import { cn } from "./cn";\nconst s = (c) => ${expr};\nexport const A = () => <p />;\n`), expr).toEqual([]);
+    }
+  });
+
+  it('a helper call that whitespace or the string edge bounds on both sides keeps its sites', async () => {
+    expect(await tsx('"x " + cn("p-[13px]")')).toEqual(['x', 'p-[13px]']);
+    expect(await tsx('cn("p-[13px]") + " y"')).toEqual(['p-[13px]', 'y']);
+    expect(await tsx('"x ".concat(cn("p-[13px]"), " y")')).toEqual(['x', 'p-[13px]', 'y']);
+    expect(await lists('src/A.tsx', 'import { cn } from "./cn";\nconst s = "x " + cn("p-[13px]");\nexport const A = () => <p />;\n')).toEqual(['p-[13px]']);
+    expect(await tsx('cn("p-[13px]")')).toEqual(['p-[13px]']);
+  });
+
+  it('a join of a long chain of helper calls is read once: linear', async () => {
+    const chain = Array.from({ length: 4000 }, (_, i) => `cn("c${i % 64}")`).join(' + " " + ');
+    const started = performance.now();
+    expect((await tsx(chain)).length).toBe(4000);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
