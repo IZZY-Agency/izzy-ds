@@ -44,6 +44,10 @@ export function loadAstro(p: WebProject): Promise<AstroCompiler> {
  */
 export const MAX_ASTRO_NESTING = MAX_NESTING;
 const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+// HTML's void elements and raw-text elements, by their exact lowercase names (PR #16 round 9, row 2). Astro reads any other
+// spelling (`<BR>`, `<Br>`, `<INPUT>`, `<Foo.Bar>`, `<SCRIPT>`, `<Style>`) as a component, whose children are markup and
+// nest: probed with @astrojs/compiler-rs, 6,000 nested `<BR>`, or 6,000 elements inside one `<SCRIPT>` or `<Style>`, abort
+// the process. When unsure, a tag nests (round 8's over-count rule).
 const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 const RAW_TEXT = new Set(['script', 'style']);
 const isNameStart = (c: string | undefined) => c !== undefined && /[A-Za-z]/.test(c);
@@ -62,6 +66,7 @@ type Frame =
  * The deepest element nesting of an Astro file, as its compiler nests it or more (PR #16 round 8, rows 1 and 12):
  * - only the template is read: the frontmatter (`---` … `---`), comments and the raw content of `<script>` and `<style>`
  *   are skipped, so a type argument there (`Array<Row>`) is no element;
+ * - a tag is void or raw text only by HTML's exact lowercase name (round 9, row 2): `<BR>` and `<SCRIPT>` are components;
  * - every opening tag that isn't void or self-closing nests, and only an explicit close of the innermost open element
  *   un-nests: no implicit closing, so `<p><p>` or `<li><li>` nests, as Astro's compiler nests it (a file with more than
  *   2,000 unclosed `<li>` or `<p>` is refused);
@@ -112,17 +117,16 @@ export function astroNesting(text: string): number {
     deepest = Math.max(deepest, elements.length + brackets);
   };
   const open = (name: string, inCode: boolean) => {
-    const lower = name.toLowerCase();
-    if (VOID_ELEMENTS.has(lower)) {
+    if (VOID_ELEMENTS.has(name)) {
       elements.pop();
-    } else if (!inCode && RAW_TEXT.has(lower)) {
+    } else if (!inCode && RAW_TEXT.has(name)) {
       elements.pop();
       // raw text up to its own close, found in one search from here; a script's own brackets nest under its element
-      const closing = new RegExp(`</${lower}`, 'gi');
+      const closing = new RegExp(`</${name}`, 'gi');
       closing.lastIndex = i;
       const found = closing.exec(text);
       const end = found === null ? text.length : found.index;
-      if (lower === 'script') deepest = Math.max(deepest, elements.length + 1 + brackets + scriptNesting(text.slice(i, end), false));
+      if (name === 'script') deepest = Math.max(deepest, elements.length + 1 + brackets + scriptNesting(text.slice(i, end), false));
       i = end;
     } else if (inCode) {
       frames.push({ kind: 'markup', base: elements.length, owner: name });

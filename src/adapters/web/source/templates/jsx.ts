@@ -40,6 +40,9 @@ export interface Scan {
   app?: StyleApplication; // the style application being read (PR #16 round 4)
   unsure?: number; // > 0 while a style declaration is read under a condition, in a spread or in a shared object
   sitesByKey?: Map<string, StyleSite>; // each recorded style site by its key, so a later reading finds it again
+  // each shared style object read so far, by its declaration node: whether it leaves an element whose style spreads or
+  // names it unjudged (PR #16 round 9, row 1), so every later reading of it costs constant time
+  shared?: Map<Node, boolean>;
   decode?: (reference: string) => string; // how the file's parser decodes a character reference (entities.ts)
 }
 /** A class token where it is written: its offset in the file, the enclosing symbol, and its group's offset. */
@@ -467,8 +470,9 @@ function addClassCall(scan: Scan, n: Node, base: number, st: State): void {
 }
 
 // One part of a class expression still to read (readClasses), with what holds while it is read:
-// - mode: `expr`, any expression; `deep`, a cva or tv config (every string but object keys); `joined`, one side of a `+`
-//   (a string literal's token at the join is no class); `key`, an object key's name;
+// - mode: `expr`, any expression; `deep`, a cva or tv config (every string but object keys); `joined`, one operand of a join
+//   (`touches`: whether its first and last tokens run on into a neighbour, so are no class: joinedParts); `key`, an object
+//   key's name;
 // - cond: how many conditions it is under (Scan.conditional); group: the class group it is read in (Scan.group);
 // - quiet: a group this part never marks dynamic: the left of `&&`, which gives a class only when it is falsy, so never
 //   one, and is read for its strings alone.
@@ -481,6 +485,79 @@ interface ClassPart {
   cond?: number;
   group?: number | undefined;
   quiet?: number | undefined;
+}
+
+// ---- joins (PR #16 round 9, row 4) ----
+
+// A `.concat(…)` call, by its shape alone.
+const isConcatCall = (n: Node): boolean =>
+  n.type === 'CallExpression' && n.callee?.type === 'MemberExpression' && n.callee.computed !== true && n.callee.property?.type === 'Identifier' && n.callee.property.name === 'concat';
+/**
+ * Whether a call is a string's `.concat(…)`, a join as `+` is: a chain of concat calls whose innermost object is a string
+ * literal, a template literal or a `+` join. Read down the chain in one loop.
+ */
+function isStringConcat(n: Node): boolean {
+  for (let cur = n; isConcatCall(cur); ) {
+    const object = unwrap(cur.callee.object as Node);
+    if ((object.type === 'Literal' && typeof object.value === 'string') || object.type === 'TemplateLiteral' || (object.type === 'BinaryExpression' && object.operator === '+')) return true;
+    cur = object;
+  }
+  return false;
+}
+// The operands of a join (a chain of `+` joins and string concat calls), left to right, with a stack of its own: a concat's
+// object, a string, may itself be a concat call, which needs no second check.
+function joinOperands(root: Node): unknown[] {
+  const out: unknown[] = [];
+  const todo: { node: unknown; string: boolean }[] = [{ node: root, string: true }];
+  while (todo.length > 0) {
+    const { node, string } = todo.pop()!;
+    const n = isNode(node) ? unwrap(node) : null;
+    if (n !== null && n.type === 'BinaryExpression' && n.operator === '+') todo.push({ node: n.right, string: false }, { node: n.left, string: false });
+    else if (n !== null && (string ? isConcatCall(n) : isStringConcat(n))) {
+      for (let i = n.arguments.length - 1; i >= 0; i--) todo.push({ node: n.arguments[i], string: false });
+      todo.push({ node: n.callee.object, string: true });
+    } else out.push(node);
+  }
+  return out;
+}
+// An operand's first and last characters: '' when it is the empty string, null when the scan can't read that edge (a
+// template literal's hole, or anything but a string).
+function operandEdges(item: unknown): { first: string | null; last: string | null } {
+  const n = isNode(item) ? unwrap(item) : null;
+  if (n?.type === 'Literal' && typeof n.value === 'string') return { first: n.value.slice(0, 1), last: n.value.slice(-1) };
+  if (n?.type === 'TemplateLiteral') {
+    const text = (q: Node | undefined): string => (q?.value.cooked ?? q?.value.raw ?? '') as string;
+    const head = text(n.quasis[0]);
+    if (n.expressions.length === 0) return { first: head.slice(0, 1), last: head.slice(-1) };
+    const tail = text(n.quasis[n.quasis.length - 1]);
+    return { first: head === '' ? null : head.slice(0, 1), last: tail === '' ? null : tail.slice(-1) };
+  }
+  return { first: null, last: null };
+}
+const touchesOn = (edge: string): boolean => !/\s/.test(edge);
+/**
+ * Each operand of a join with what its edge tokens touch (PR #16 round 9, row 4): a token whose ends both lie within one
+ * operand, each bounded by whitespace or the joined string's own edge (`outer`: what that edge touches, when the join is
+ * itself one side of another), is a whole class; one that runs across a join with no whitespace between (`'duration-' +
+ * '0'`), or meets an operand the scan can't read, is a fragment (addClassString's `touches`). An empty string joins its
+ * neighbours. Two passes, one each way: linear in the operands.
+ */
+function joinedParts(operands: readonly unknown[], outer: { start?: boolean; end?: boolean }, part: (node: unknown, touches: { start: boolean; end: boolean }) => ClassPart): ClassPart[] {
+  const edges = operands.map(operandEdges);
+  const start: boolean[] = [];
+  let runs = outer.start === true;
+  for (const e of edges) {
+    start.push(runs);
+    if (e.last !== '') runs = e.last === null || touchesOn(e.last);
+  }
+  const end: boolean[] = new Array<boolean>(edges.length);
+  runs = outer.end === true;
+  for (let k = edges.length - 1; k >= 0; k--) {
+    end[k] = runs;
+    const first = edges[k]!.first;
+    if (first !== '') runs = first === null || touchesOn(first);
+  }
+  return operands.map((op, k) => part(op, { start: start[k]!, end: end[k]! }));
 }
 
 // Reads a class expression part by part, from a stack, in source order: no recursion over its depth.
@@ -502,6 +579,8 @@ function readClasses(scan: Scan, root: ClassPart): void {
         for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
       };
       const child = (node: unknown, more: Partial<ClassPart> = {}): ClassPart => ({ node, base, st, mode: 'expr', cond, group, quiet, ...more });
+      // a join's operands, each one side of it (joinedParts); `outer`, what the join's own edges touch
+      const join = (n: Node, outer: { start?: boolean; end?: boolean }) => then(joinedParts(joinOperands(n), outer, (node, touches) => child(node, { mode: 'joined', touches })));
       if (part.mode === 'key') {
         const key = part.node as Node;
         addClassString(scan, key.name, key.start + base, st);
@@ -510,8 +589,19 @@ function readClasses(scan: Scan, root: ClassPart): void {
       if (!isNode(part.node)) continue;
       const n = unwrap(part.node);
       if (part.mode === 'joined') {
-        if (n.type === 'Literal' && typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st, part.touches);
-        else then([child(n)]);
+        const touches = part.touches ?? {};
+        if (n.type === 'Literal' && typeof n.value === 'string') addClassString(scan, n.value, n.start + base + 1, st, touches);
+        else if (n.type === 'TemplateLiteral') {
+          // its outer text's edges are the operand's; a hole inside it touches the tokens beside it
+          const parts = templateParts(scan, n, base);
+          parts.forEach((p, i) => addClassString(scan, p.text, p.start, st, { start: i > 0 || touches.start === true, end: i < parts.length - 1 || touches.end === true }));
+        } else if (n.type === 'ConditionalExpression' || n.type === 'LogicalExpression') {
+          // each value it may take is the operand, with the operand's edges
+          const [a, b] = n.type === 'ConditionalExpression' ? [n.consequent, n.alternate] : [n.left, n.right];
+          then([child(a, { mode: 'joined', touches, cond: cond + 1 }), child(b, { mode: 'joined', touches, cond: cond + 1 })]);
+        } else if ((n.type === 'BinaryExpression' && n.operator === '+') || isStringConcat(n)) {
+          join(n, touches); // a join that is one value of an operand keeps the outer join's edges
+        } else then([child(n)]);
         continue;
       }
       if (part.mode === 'deep') {
@@ -545,10 +635,12 @@ function readClasses(scan: Scan, root: ClassPart): void {
           then([child(n.left, { cond: cond + 1, quiet: n.operator === '&&' && quiet === undefined ? group : quiet }), child(n.right, { cond: cond + 1 })]);
           break;
         case 'BinaryExpression':
-          // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25), and a token at a
-          // join is no class (round 6, row 6)
+          // a joined string (`'duration-' + '0'`) is no list of its parts' tokens (PR #16 round 5, row 25): the motion rules
+          // skip the whole join; a token that runs across a join is no class (round 6, row 6), and one within an operand is
+          // (round 9, row 4)
           dynamic();
-          then([child(n.left, { mode: 'joined', touches: { end: true } }), child(n.right, { mode: 'joined', touches: { start: true } })]);
+          if (n.operator === '+') join(n, {});
+          else then([child(n.left, { mode: 'joined', touches: { end: true } }), child(n.right, { mode: 'joined', touches: { start: true } })]);
           break;
         case 'ArrayExpression':
           then(n.elements.map((el: unknown) => child(el)));
@@ -568,6 +660,11 @@ function readClasses(scan: Scan, root: ClassPart): void {
           }));
           break;
         case 'CallExpression': {
+          if (isStringConcat(n)) {
+            dynamic(); // a join, as `+` is (round 9, row 4)
+            join(n, {});
+            break;
+          }
           const name = calleeName(scan, n.callee);
           if (name === null) {
             dynamic(); // another function: whatever classes it returns
@@ -842,22 +939,40 @@ export function addStyleExpr(scan: Scan, node: unknown, base: number, st: State)
 }
 
 // One part of a style expression still to read (readStyle): an expression, one property of an object (`keys`: the object's
-// keys so far), or the end of a shared object's reading (`done`). `unsure`: how many places it is under where what it
-// records may be absent or replaced at run time (Scan.unsure).
+// keys so far), or the end of a shared object's reading (`done`: its name and declaration node, the application it was
+// read into, `outer`, and its own, `read`). `unsure`: how many places it is under where what it records may be absent or
+// replaced at run time (Scan.unsure).
 type StylePart =
   | { kind: 'expr'; node: unknown; base: number; unsure: number }
   | { kind: 'property'; node: Node; base: number; unsure: number; keys: Set<string> }
-  | { kind: 'done'; name: string };
+  | { kind: 'done'; name: string; node: Node; outer: StyleApplication | undefined; read: StyleApplication };
 
-// Reads a style expression part by part, from a stack, in source order: no recursion over its depth (PR #16 round 8, row 5).
+/**
+ * Reads a style expression part by part, from a stack, in source order: no recursion over its depth (PR #16 round 8, row
+ * 5). A shared object (a `const` object literal, spread or named) is read once per scan (round 9, row 1), into an
+ * application of its own: its sites are recorded then, each once, as origin/main records them, and what it means for the
+ * motion rules is kept by its declaration node: an element whose style reaches it is left unjudged when it holds a
+ * transition declaration (another place's, never sure) or anything the scan can't read. Every later reading of it gives
+ * that in constant time, so spreads of spreads (`{ ...a, ...a }` over and over) cost one reading per object and one step
+ * per spread, never one per path. A cycle (a `const` read before it is set, a ReferenceError at run time) is dynamic where
+ * the reading closes it.
+ */
 function readStyle(scan: Scan, node: unknown, base: number, st: State): void {
-  const saved = scan.unsure;
+  const saved = { unsure: scan.unsure, app: scan.app };
   const stack: StylePart[] = [{ kind: 'expr', node, base, unsure: scan.unsure ?? 0 }];
+  const unjudged = () => {
+    if (scan.app !== undefined) scan.app.unknown = true;
+  };
   try {
     while (stack.length > 0) {
       const part = stack.pop()!;
       if (part.kind === 'done') {
         scan.resolving.delete(part.name);
+        const blocks = part.read.unknown || part.read.entries.length > 0;
+        (scan.shared ??= new Map()).set(part.node, blocks);
+        if (part.outer === undefined) delete scan.app;
+        else scan.app = part.outer;
+        if (blocks) unjudged();
         continue;
       }
       scan.unsure = part.unsure;
@@ -915,9 +1030,16 @@ function readStyle(scan: Scan, node: unknown, base: number, st: State): void {
             dynamicSite(scan, n, b, st);
             break;
           }
-          // a shared object: its declarations are another place's; read once at a time (a cycle is dynamic)
+          // a shared object: its declarations are another place's; read once per scan, into an application of its own
+          const known = scan.shared?.get(obj.node);
+          if (known !== undefined) {
+            if (known) unjudged();
+            break;
+          }
           scan.resolving.add(n.name);
-          stack.push({ kind: 'done', name: n.name }, { kind: 'expr', node: obj.node, base: obj.base, unsure: unsure + 1 });
+          const read: StyleApplication = { id: -1, entries: [], unknown: false };
+          stack.push({ kind: 'done', name: n.name, node: obj.node, outer: scan.app, read }, { kind: 'expr', node: obj.node, base: obj.base, unsure: unsure + 1 });
+          scan.app = read;
           break;
         }
         default:
@@ -925,7 +1047,9 @@ function readStyle(scan: Scan, node: unknown, base: number, st: State): void {
       }
     }
   } finally {
-    scan.unsure = saved;
+    scan.unsure = saved.unsure;
+    if (saved.app === undefined) delete scan.app;
+    else scan.app = saved.app;
   }
 }
 

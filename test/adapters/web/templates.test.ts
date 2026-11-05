@@ -871,5 +871,108 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       }
     });
   });
+  // PR #16 round 9 (Codex xhigh on 0fea543..d1e8452, rows 1, 2 and 4). Test inputs throughout.
+  describe('round 9: one element, as written', () => {
+    // runs `body` in a child with a 256 MB heap, as round 8's tests do; its last line of output is JSON
+    const inChild = (body: string): Record<string, unknown> => {
+      const script = `
+        const { registerHooks } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        registerHooks({ resolve(s, c, next) {
+          if (s.startsWith('.') && s.endsWith('.js') && c.parentURL?.includes('/src/')) {
+            const u = new URL(s.slice(0, -3) + '.ts', c.parentURL);
+            if (existsSync(u)) return { url: u.href, shortCircuit: true };
+          }
+          return next(s, c);
+        } });
+        const repo = ${JSON.stringify(repoRoot)};
+        const t = await import(repo + '/src/adapters/web/source/templates/index.ts');
+        const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
+        const project = { ...classifyProject({}, {}), root: repo, dir: repo };
+        const scope = { index: new Map(), feeds: new Map(), prefix: 'izzy' };
+        const outcome = async (file, text) => {
+          try { return { sites: (await t.extractSites(file, text, project)).length }; } catch (err) { return { error: err.message }; }
+        };
+        ${body}
+      `;
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
+      expect(child.status, child.stderr.slice(0, 400)).toBe(0);
+      return JSON.parse(child.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
+    };
+
+    it('row 1: shared style objects spread twice over and over are read once each, in a 256 MB child, in under 500 ms', () => {
+      const out = inChild(`
+        // a0's one declaration, then each object spreading the one before twice: 2^n paths to a0 at depth n
+        const dag = (n) => "const a0 = { transition: 'width 1s' };\\n" + Array.from({ length: n }, (_, i) => 'const a' + (i + 1) + ' = {...a' + i + ',...a' + i + '};\\n').join('') + 'export const A = () => <i style={a' + n + '}/>;';
+        const run = async (n) => {
+          const parsed = await t.parseTemplate('A.tsx', dag(n), project);
+          const start = performance.now();
+          const sites = t.scanOf(parsed).sites;
+          const findings = t.checkSites(sites, scope).map((f) => f.rule);
+          return { ms: performance.now() - start, sites: sites.length, findings };
+        };
+        await run(1); // oxc loaded
+        console.log(JSON.stringify({ d23: await run(23), d40: await run(40) }));
+      `) as Record<string, { ms: number; sites: number; findings: string[] }>;
+      for (const k of ['d23', 'd40']) {
+        // as on origin/main: a0's declaration is one site, with its registry finding; the motion rules skip a shared object
+        expect({ sites: out[k]!.sites, findings: out[k]!.findings }, k).toEqual({ sites: 1, findings: ['web/registry-only'] });
+        expect(out[k]!.ms, k).toBeLessThan(500);
+      }
+    }, 60_000);
+
+    it('row 1: what a shared object means for the motion rules is kept, so every later spread of it gives the same verdict', async () => {
+      // a transition in a shared object leaves each element that spreads it unjudged, the first and every later one:
+      // rendered web/transition-all
+      const moving = "const a0 = { transition: 'all 1s' };\nconst a1 = { ...a0, ...a0 };\nexport const A = () => <>\n<i style={a1} />\n<b style={{ ...a1, transition: 'all 1s' }} />\n<u style={{ ...a1, transition: 'all 1s' }} />\n</>;\n";
+      expect(await motion('A.tsx', moving)).toEqual([]);
+      // so does one the scan can't read (a computed key)
+      const unread = "const d0 = { [k]: 'x' };\nconst d1 = { ...d0, ...d0 };\nexport const A = ({ k }) => <>\n<i style={{ ...d1, transition: 'all 1s' }} />\n<b style={{ ...d1, transition: 'all 1s' }} />\n</>;\n";
+      expect(await motion('A.tsx', unread)).toEqual([]);
+      // one with no transition leaves each element's own transitions judged
+      const plain = "const c0 = { color: 'red' };\nconst c1 = { ...c0, ...c0 };\nexport const A = () => <>\n<i style={{ ...c1, transition: 'all 1s' }} />\n<b style={{ ...c1, transition: 'all 1s' }} />\n</>;\n";
+      expect(at(await motion('A.tsx', plain))).toEqual([['web/transition-all', 4], ['web/transition-all', 5]]);
+      // the non-motion checks see each declaration once, as on origin/main
+      const padded = "const p0 = { padding: '13px' };\nconst p1 = { ...p0, ...p0 };\nexport const A = () => <>\n<i style={p1} />\n<b style={{ ...p1 }} />\n</>;\n";
+      expect(checkSites(await extractSites('A.tsx', padded, project), scope).map((f) => [f.rule, f.line])).toEqual([['web/registry-only', 1]]);
+    });
+
+    it("row 2: an Astro tag is void or raw text only by HTML's exact lowercase name; any other spelling nests, so past the limit it is an error, never a crash", () => {
+      const out = inChild(`
+        const deep = (tag, n) => ('<' + tag + '>').repeat(n) + ('</' + tag + '>').repeat(n);
+        const holding = (tag, n) => '<' + tag + '>' + deep('i', n) + '</' + tag + '>';
+        console.log(JSON.stringify({
+          BR: await outcome('A.astro', deep('BR', 6000)),
+          Br: await outcome('A.astro', deep('Br', 6000)),
+          INPUT: await outcome('A.astro', deep('INPUT', 6000)),
+          'Foo.Bar': await outcome('A.astro', deep('Foo.Bar', 6000)),
+          SCRIPT: await outcome('A.astro', holding('SCRIPT', 6000)),
+          Style: await outcome('A.astro', holding('Style', 6000)),
+          br: await outcome('A.astro', '<br>'.repeat(6000)),
+          input: await outcome('A.astro', '<p>' + '<input class="a">'.repeat(6000) + '</p>'),
+          script: await outcome('A.astro', holding('script', 6000)),
+        }));
+      `) as Record<string, { sites?: number; error?: string }>;
+      for (const k of ['BR', 'Br', 'INPUT', 'Foo.Bar', 'SCRIPT', 'Style']) expect(out[k]!.error, k).toMatch(/nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/);
+      // HTML's own void and raw-text names, in lowercase, still parse
+      expect(out.br).toEqual({ sites: 0 });
+      expect(out.input).toEqual({ sites: 0 });
+      expect(out.script).toEqual({ sites: 0 });
+    }, 60_000);
+
+    it('row 4: a whole class in one operand of a join is a site for every non-motion check; one across a join is a fragment', async () => {
+      const rules = async (text: string) => checkSites(await extractSites('A.tsx', text, project), scope).map((f) => f.rule);
+      expect(await rules('export const A = () => <p className={"p-[13px]" + " bg-red-500"}/>;\n')).toEqual(['web/tailwind-arbitrary-value']);
+      expect(await rules('export const A = () => <p className={"bg-red-500 " + "p-[13px]"}/>;\n')).toEqual(['web/tailwind-arbitrary-value']);
+      expect(await rules('export const A = () => <p className={"p-[13px]".concat(" bg-red-500")}/>;\n')).toEqual(['web/tailwind-arbitrary-value']);
+      expect(await rules('export const A = ({ x }) => <p className={`p-[13px] ` + x + " m-1"}/>;\n')).toEqual(['web/tailwind-arbitrary-value']);
+      // `p-[13px]x` runs across the join: neither side is a class
+      expect(await rules('export const A = () => <p className={"p-[13px]" + "x"}/>;\n')).toEqual([]);
+      expect(await rules('export const A = () => <p className={"p-[13px]" + "" + "x"}/>;\n')).toEqual([]);
+      expect(await rules('export const A = ({ x }) => <p className={"p-[13px]" + x}/>;\n')).toEqual([]);
+      expect(await rules('export const A = ({ c }) => <p className={"p-" + (c ? "[13px]" : "[14px]")}/>;\n')).toEqual([]);
+    });
+  });
 });
 

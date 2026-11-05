@@ -72,4 +72,14 @@ describe('astroNesting', () => {
     // a close in an expression's string closes nothing outside it
     expect(astroNesting(`${'<p>'.repeat(10)}{'</p></p></p>'}<i>x</i>`)).toBe(11);
   });
+
+  // PR #16 round 9, row 2 (Codex): Astro reads `<BR>`, `<SCRIPT>` and `<Foo.Bar>` as components, whose children nest
+  it("is void or raw text only by HTML's exact lowercase name: any other spelling is a component, which nests", () => {
+    for (const tag of ['BR', 'Br', 'INPUT', 'Img', 'Foo.Bar', 'svg:br']) expect(astroNesting(deep(tag, 3000)), tag).toBe(3000);
+    for (const tag of ['SCRIPT', 'Script', 'STYLE', 'Style']) expect(astroNesting(`<${tag}>${deep('i', 3000)}</${tag}>`), tag).toBe(3001);
+    // HTML's own names: a void element never nests, and raw text holds no elements
+    expect(astroNesting(`<p>${'<br>'.repeat(5000)}${'<input class="a">'.repeat(5000)}</p>`)).toBe(2);
+    expect(astroNesting(`<script>${deep('i', 3000)}</script>`)).toBe(1);
+    expect(astroNesting(`<style>${deep('i', 3000)}</style>`)).toBe(1);
+  });
 });

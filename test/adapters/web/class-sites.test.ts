@@ -126,8 +126,9 @@ describe('class sites', () => {
     const jsx = await listsOf('src/A.tsx', 'export const A = (p) => (\n  <div>\n    <i class="a" className="b" classList={{ c: p.c }} />\n    <i className={"d " + "e"} />\n  </div>\n);\n');
     expect(new Set(jsx.slice(0, 3).map((s) => s[1])).size).toBe(1);
     expect(jsx.slice(0, 3).map((s) => s[2])).toEqual([false, false, false]);
-    // PR #16 round 6, row 6: `e`, at the join, is no class site
-    expect(jsx.slice(3).map((s) => [s[0], s[2]])).toEqual([['d', true]]);
+    // PR #16 round 9, row 4 (round 6, row 6, gave `e` no site): `d ` ends in a space, so `e` is a whole class; the join
+    // leaves the list dynamic
+    expect(jsx.slice(3).map((s) => [s[0], s[2]])).toEqual([['d', true], ['e', true]]);
     const vue = await listsOf('src/A.vue', '<template>\n  <div>\n    <i class="a" :class />\n  </div>\n</template>\n');
     expect(vue).toEqual([['a', expect.any(String), true]]);
     // PR #16 round 6, row 5: the browser keeps the first; a repeat is a group of its own, never the element's list
@@ -190,3 +191,33 @@ describe('class sites, round 8', () => {
   });
 });
 
+// PR #16 round 9, row 4 (Codex): a join keeps its whole classes. Every source text is a test input.
+describe('class sites, round 9', () => {
+  const lists = async (file: string, text: string) => (await sitesOf(file, text)).map((s) => [s.token, s.motion === undefined ? null : s.motion.dynamic === true]);
+
+  it('a token within one operand of a `+` join or a concat, bounded by whitespace or the joined string\'s edge, is a class site', async () => {
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"p-[13px]" + " bg-red-500"} />;\n')).toEqual([['p-[13px]', true], ['bg-red-500', true]]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a " + "b" + " c"} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a ".concat("b", " c")} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a ".concat("b").concat(" c")} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
+    // an empty operand joins its neighbours; a template literal's outer text is read as a string's
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"a" + "" + " b"} />;\n')).toEqual([['a', true], ['b', true]]);
+    expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={`a ${x} b ` + "c"} />;\n')).toEqual([['a', true], ['b', true], ['c', true]]);
+  });
+
+  it('a token that runs across a join with no whitespace, or meets an operand the scan cannot read, is a fragment with no site', async () => {
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"p-[13px]" + "x"} />;\n')).toEqual([]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"transition-all " + "duration-" + "0"} />;\n')).toEqual([['transition-all', true]]);
+    expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={"a " + "b" + x + " c"} />;\n')).toEqual([['a', true], ['c', true]]);
+    expect(await lists('src/A.tsx', 'export const A = ({ x }) => <p className={`a ${x}` + "b c"} />;\n')).toEqual([['a', true], ['c', true]]);
+    expect(await lists('src/A.tsx', 'export const A = ({ c }) => <p className={"p-" + (c ? "1" : "2") + " m-1"} />;\n')).toEqual([['m-1', true]]);
+    // a join inside a conditional operand keeps the outer join's edges
+    expect(await lists('src/A.tsx', 'export const A = ({ c }) => <p className={"p-" + (c ? "1 a" + " b" : "2")} />;\n')).toEqual([['a', true], ['b', true]]);
+  });
+
+  it('a whole join is dynamic for the motion rules, so its element\'s transitions are skipped', async () => {
+    // rendered web/transition-all: the join is built at run time
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"transition-all" + " duration-300"} />;\n')).toEqual([['transition-all', true], ['duration-300', true]]);
+    expect(await lists('src/A.tsx', 'export const A = () => <p className={"transition-all".concat(" duration-300")} />;\n')).toEqual([['transition-all', true], ['duration-300', true]]);
+  });
+});
