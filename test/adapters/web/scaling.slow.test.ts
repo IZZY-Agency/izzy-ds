@@ -34,7 +34,8 @@ const FAMILIES = [
   'vue: entity-heavy attributes', 'vue: multi-code-point entities',
   'vue: template-literal styles beside a marker-like comment', 'vue: nested literal arrays, past the guard', 'vue: long script block',
   'svelte: deep nesting', 'svelte: deeper than its parser reads', 'svelte: implicitly closed tags',
-  'svelte: many attributes', 'svelte: long class list', 'svelte: many holes in a class',
+  'svelte: many attributes', 'svelte: more attributes than Svelte reads', 'svelte: many elements of many attributes',
+  'svelte: attributes holding braces and quotes', 'svelte: many script tags', 'svelte: text expressions with braces and quotes', 'svelte: long class list', 'svelte: many holes in a class',
   'svelte: many holes in a style', 'svelte: long attribute value', 'svelte: entity-heavy attributes',
   'svelte: multi-code-point entities', 'astro: deep nesting', 'astro: deeper than the compiler can parse',
   'astro: implicitly closed tags', 'astro: uppercase void-name components', 'astro: frontmatter type arguments', 'astro: many attributes',
@@ -65,7 +66,9 @@ const FAMILIES = [
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {
-  'svelte: deeper than its parser reads': /^error: Maximum call stack size exceeded$/,
+  'svelte: deeper than its parser reads': /^error: A\.svelte: nested too deeply for Svelte's parser, which runs out of stack past a few hundred levels/,
+  'svelte: more attributes than Svelte reads': /^error: A\.svelte: the element at line 1 has more than 10,000 attributes, on which Svelte's parser takes quadratic time/,
+  'svelte: many script tags': /^error: A component can have a single top-level/,
   'astro: deeper than the compiler can parse': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: implicitly closed tags': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: uppercase void-name components': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,

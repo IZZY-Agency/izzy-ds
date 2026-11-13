@@ -172,7 +172,14 @@ const FAMILIES = {
   'svelte: deep nesting': ['tpl', 'A.svelte', (k) => `${`<i class="${'a '.repeat(200)}" style="color: red">`.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: deeper than its parser reads': ['tpl', 'A.svelte', (k) => `${'<i class="a">'.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: implicitly closed tags': ['tpl', 'A.svelte', (k) => `<ul>${'<li class="a" style="transition: width 1s">x'.repeat(k)}</ul>\n`],
-  'svelte: many attributes': ['tpl', 'A.svelte', (k) => `<p class="transition-all" style="transition: width 1s" ${range(k, (i) => `data-a${i}="x" `)}></p>\n`],
+  // an element has at most 9,000 attributes here: Svelte's own check of them is quadratic, and izzy-ds refuses an element past
+  // 10,000 (hardening row 7; the families after this one)
+  'svelte: many attributes': ['tpl', 'A.svelte', (k) => `<p class="transition-all" style="transition: width 1s" ${range(Math.min(k, 9000), (i) => `data-a${i}="x" `)}></p>\n`],
+  'svelte: more attributes than Svelte reads': ['tpl', 'A.svelte', (k) => `<p ${range(k, (i) => `d${i} `)}></p>\n`],
+  'svelte: many elements of many attributes': ['tpl', 'A.svelte', (k) => `${`<p class="transition-all" ${range(500, (i) => `data-a${i}="x" `)}></p>\n`.repeat(k)}`],
+  'svelte: attributes holding braces and quotes': ['tpl', 'A.svelte', (k) => `<p ${range(Math.min(k, 9000), (i) => `t${i}="{a > ${i} ? '}' : "<"} x" `)}></p>\n`],
+  'svelte: many script tags': ['tpl', 'A.svelte', (k) => `${'<script>let a = 1;</script>\n'.repeat(k)}`],
+  'svelte: text expressions with braces and quotes': ['tpl', 'A.svelte', (k) => `<p>${"{a > b ? '}' : \"{\"} <i></i> ".repeat(k)}</p>\n`],
   'svelte: long class list': ['classes', 'A.svelte', (k) => `<p class="transition-all duration-300 ${'p-px rounded '.repeat(k)}"></p>\n`],
   'svelte: many holes in a class': ['classes', 'A.svelte', (k) => `<p class="transition-all ${'p-{a} q '.repeat(k)}"></p>\n`],
   'svelte: many holes in a style': ['tpl', 'A.svelte', (k) => `<p style="transition: width 1s; ${'color: {c}; '.repeat(k)}"></p>\n`],
