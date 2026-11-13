@@ -282,9 +282,9 @@ const FAMILIES = {
   // declaration at the bottom of a deep nesting (its symbol is the whole chain of enclosing rules)
   'stylelint: a warning in every declaration': ['locate', 'a.css', (k) => '.a { padding: 13px; }\n'.repeat(k)],
   'stylelint: warnings deep in a nesting': ['locate', 'deep.css', (k) => `${'.a { margin: 1px; '.repeat(k)}padding: 13px;${' }'.repeat(k)}\n`],
-  // Hardening row 8: postcss-less's own `parse` is quadratic (its walk looks each node's source up in the whole text), so izzy-ds
-  // refuses a Less source past 128 Ki characters before it reaches it. The smaller size is read, the larger refused.
-  'less: a stylesheet past the parser\'s size limit': ['lessparse', 'a.less', (k) => '.a:hover { transition: all 1s; @v: 1s; }\n'.repeat(k)],
+  // Hardening row 8 and round 2, row 11: postcss-less's own `parse` is quadratic (its walk looks each node's source up in the
+  // whole text); the kit's syntax does that walk by arithmetic, so a Less source of any size parses in linear time.
+  'less: parse through the kit\'s syntax': ['lessparse', 'a.less', (k) => '.a:hover { transition: all 1s; @v: 1s; } // note\n'.repeat(k)],
   // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
   'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };

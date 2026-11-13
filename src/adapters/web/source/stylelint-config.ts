@@ -7,7 +7,7 @@ import type stylelint from 'stylelint';
 import type { Registry } from '../../../core/registry.js';
 import { MARKUP_EXT } from '../project.js';
 const PLAIN_CSS_EXT = new Set(['.css', '.pcss', '.postcss']);
-import { importFromProject, resolveFromProject, ToolMissingError } from '../tools.js';
+import { importFromProject, resolveFromProject, ToolMissingError, toolPackage } from '../tools.js';
 import { ALLOWED, groupPropertyPatterns, STRICT_VALUE_PROPERTIES } from './constrained.js';
 import { RULES, UNSUPPORTED_BLOCK, unsupportedBlockMessage } from './stylelint-rules.js';
 
@@ -150,27 +150,28 @@ export function resolveOptional(dir: string, spec: string): string | null {
 // would stop the check: every syntax the kit parses with or hands stylelint passes `map: false`. A compiler's own map is
 // passed explicitly (`map: { prev }`, preprocessor-compile.ts), never through these.
 
-// postcss-less 6.0.0's `parse` walks the tree after parsing and, for each node, looks its source up in the whole text
-// (`input.css.lastIndexOf(node.source.input.css)`): quadratic, and its own (hardening row 8; our calls into it are one
-// `parse`). Measured by red/row8-less-cost.txt: 200 KB take 0.8 s of blocks, 1.2 s of variables, 1.8 s of mixin calls, and
-// the parser alone 12 to 30 ms. Past MAX_LESS_CHARS a Less source is refused before it reaches postcss-less, by the one
-// syntax every Less parse of izzy-ds goes through (its own calls, stylelint's customSyntax, and a markup file's
-// `<style lang="less">`); under it, the densest input measured (131,070 characters of `@a:1;`) parses in 0.9 s and an
-// ordinary one in 0.5 to 0.7 s.
+// postcss-less 6.0.0's `parse` is `new LessParser(input).parse()` (12 to 30 ms on 200 KB) followed by a walk that, for each
+// node, looks its source up in the whole text: `input.css.lastIndexOf(node.source.input.css)`, O(text) per node, so
+// 0.8 to 1.8 s on 200 KB and 14 s on 512 KB (hardening row 8, red/row8-less-cost.txt). The walk only corrects the positions
+// of the nodes a `//` comment made a new tokenizer read, whose `input.css` is a terminal substring of the text; its result
+// is `text.length - substring.length`, and a node read by the original tokenizer shares the one string (offset 0).
+// linearLessSyntax does the same walk without the search, over the parser and input classes of the project's own
+// postcss-less: the same tree to the byte (less-linear.test.ts). A postcss-less without those files falls back to its own
+// `parse`, behind a size limit (MAX_LESS_CHARS: about 15 s a parse on CI, measured at 512 Ki on a loaded Mac 5.5 to 14 s).
 
-/** The most characters of Less source izzy-ds hands postcss-less: 128 Ki. */
-export const MAX_LESS_CHARS = 128 * 1024;
+/** The most characters of Less source izzy-ds hands postcss-less's own `parse`, where the linear walk is unavailable: 512 Ki. */
+export const MAX_LESS_CHARS = 512 * 1024;
 
 /** A Less source too large for postcss-less's quadratic source lookup: an error unit, never a hang. */
 export class LessSizeError extends Error {
   constructor(from: string | undefined, bytes: number) {
-    super(`${from === undefined ? 'a Less source' : `${from}`} is ${bytes.toLocaleString('en-US')} characters, over izzy-ds's limit of ${MAX_LESS_CHARS.toLocaleString('en-US')}: postcss-less looks each node's source up in the whole text, which takes quadratic time (about a second at 200 KB); izzy-ds can't check this file`);
+    super(`${from === undefined ? 'a Less source' : `${from}`} is ${bytes.toLocaleString('en-US')} characters, over izzy-ds's limit of ${MAX_LESS_CHARS.toLocaleString('en-US')} for this postcss-less: its parse looks each node's source up in the whole text, which takes quadratic time (about 15 s at the limit), and its parser and input files that izzy-ds would walk linearly instead are not there; izzy-ds can't check this file`);
     this.name = 'LessSizeError';
   }
 }
 
 /** `syntax`, refusing a Less source of more than MAX_LESS_CHARS characters (LessSizeError). */
-function withLessLimit(syntax: KitSyntax): KitSyntax {
+export function withLessLimit(syntax: KitSyntax): KitSyntax {
   return {
     ...syntax,
     parse: (css, opts) => {
@@ -179,6 +180,57 @@ function withLessLimit(syntax: KitSyntax): KitSyntax {
       return syntax.parse(css, opts);
     },
   };
+}
+
+interface LessParserLike { new (input: unknown): { parse(): void; root: Root } }
+interface InputLike { new (css: string, opts?: unknown): { css: string; fromOffset(offset: number): { line: number; col: number } | null } }
+type Pos = { offset: number; line: number; column: number };
+
+/** postcss-less's `parse` with its position walk made linear: the same tree. `syntax` keeps its stringify. */
+export function linearLessSyntax(syntax: KitSyntax, LessParser: LessParserLike, Input: InputLike): KitSyntax {
+  return {
+    ...syntax,
+    parse: (css, opts) => {
+      const input = new Input(String(css), opts);
+      const parser = new LessParser(input);
+      parser.parse();
+      const text = input.css;
+      parser.root.walk((node) => {
+        const source = node.source as { input: { css: string }; start: Pos; end?: Pos };
+        if (source.input.css === text) return; // read by the original tokenizer: its positions are right
+        const offset = text.length - source.input.css.length;
+        // as postcss-less requires: the chunk is a terminal substring of the text (checked at both ends, not by search)
+        const n = Math.min(64, source.input.css.length);
+        if (offset < 0 || text.slice(offset, offset + n) !== source.input.css.slice(0, n) || text.slice(text.length - n) !== source.input.css.slice(source.input.css.length - n)) {
+          throw new Error('Invalid state detected in postcss-less');
+        }
+        const moved = (at: Pos): Pos => {
+          const position = input.fromOffset(offset + at.offset);
+          return { offset: offset + at.offset, line: position!.line, column: position!.col };
+        };
+        source.start = moved(source.start);
+        if (source.end) source.end = moved(source.end);
+      });
+      return parser.root;
+    },
+  };
+}
+
+async function linearLess(dir: string, syntax: KitSyntax): Promise<KitSyntax | null> {
+  try {
+    const less = await toolPackage(dir, 'postcss-less');
+    if (less === null) return null;
+    const load = async <T>(from: string, specifier: string) => {
+      const mod = await importFromProject<{ default?: T }>(from, specifier);
+      return (mod.default ?? mod) as T;
+    };
+    const LessParser = await load<LessParserLike>(dir, 'postcss-less/lib/LessParser');
+    const Input = await load<InputLike>(less.dir, 'postcss/lib/input');
+    return typeof LessParser === 'function' && typeof Input === 'function' ? linearLessSyntax(syntax, LessParser, Input) : null;
+  } catch (err) {
+    if (err instanceof ToolMissingError) return null;
+    throw err;
+  }
 }
 
 /** `syntax`, parsing with `map: false` whatever the caller passes. */
@@ -265,7 +317,7 @@ export async function loadSyntaxOf(dir: string, kind: SyntaxKind): Promise<KitSy
   if (kind !== 'html') {
     const syntax = await syntaxModule<KitSyntax>(dir, SYNTAX_PACKAGES[kind]);
     if (typeof syntax.parse !== 'function') throw new Error(`${SYNTAX_PACKAGES[kind]} has no parse function`);
-    return withoutMaps(kind === 'less' ? withLessLimit(syntax) : syntax);
+    return withoutMaps(kind === 'less' ? ((await linearLess(dir, syntax)) ?? withLessLimit(syntax)) : syntax);
   }
   const factory = await syntaxModule<HtmlSyntaxFactory>(dir, SYNTAX_PACKAGES.html);
   if (typeof factory !== 'function') throw new Error(`${SYNTAX_PACKAGES.html} has no syntax factory as its default export`);
