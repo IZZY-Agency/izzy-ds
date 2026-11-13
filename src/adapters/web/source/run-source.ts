@@ -11,7 +11,8 @@
 // - web:source:design-md: `not-run` when impeccable finds no DESIGN.md for some file, to judge drift against;
 // - web:source:design-md:<path>: `fail` (web/design-md-copy) when a DESIGN.md impeccable loads for some file, or a
 //   design-system DESIGN.md elsewhere in the git work tree, isn't the home's or its current mirror and differs from it;
-// - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates.
+// - web:source:pseudo-locale:<pseudo file>: `fail` when the committed pseudo-locale differs from what build generates;
+// - web:source:copy:<catalog>: `fail` for each emoji and exclamation mark in a real-locale catalog's strings (copy.ts).
 // Each is `pass`, `fail` (findings) or `error` (that file's tool failure); a tool that can't start at all gives one
 // `error` unit web:source:<tool>.
 import { existsSync } from 'node:fs';
@@ -28,6 +29,7 @@ import { webDependencies } from '../graph.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { pseudoFiles } from '../pseudo/catalogs.js';
+import { copyUnits } from './copy.js';
 import { choosePacks } from './eslint-packs.js';
 import { runEslint } from './eslint-run.js';
 import { markupLocals } from './feeds.js';
@@ -39,6 +41,7 @@ import { runStylelint, type ToolRun } from './stylelint-run.js';
 import { annotate, suppressionsOf } from './suppressions.js';
 import { mergedFacts } from './tailwind-compile.js';
 import { prepareTailwind, tailwindUnitsOf } from './tailwind-judge.js';
+import { motionFailure } from './stylelint-rules.js';
 import { checkSites } from './templates/index.js';
 import { withHint } from '../../../check/hints.js';
 
@@ -72,7 +75,7 @@ const unsupportedUnits = (files: readonly string[], tool: 'stylelint' | 'templat
 const notRun = (unit: string, detail: string): CheckUnitResult => ({ unit, scope: 'web', stage: 'source', outcome: 'not-run', findings: [], detail });
 
 /** A tool run as units: each of `files` passes or fails, a failed file is an error, and any other file a finding lands on fails. */
-function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'findings' | 'failed'>): CheckUnitResult[] {
+function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'findings' | 'failed' | 'notes'>): CheckUnitResult[] {
   const byFile = new Map<string, Finding[]>();
   const loose: Finding[] = [];
   for (const f of run.findings) {
@@ -82,7 +85,10 @@ function toolUnits(tool: string, files: readonly string[], run: Pick<ToolRun, 'f
   const failed = new Map(run.failed.map((x) => [x.file, x.error]));
   const units = sorted([...files, ...byFile.keys(), ...failed.keys()]).map((file) => {
     const error = failed.get(file);
-    return error !== undefined ? errorUnit(`web:source:${tool}:${file}`, error) : result(`web:source:${tool}:${file}`, byFile.get(file) ?? []);
+    if (error !== undefined) return errorUnit(`web:source:${tool}:${file}`, error);
+    const done = result(`web:source:${tool}:${file}`, byFile.get(file) ?? []);
+    const note = run.notes?.get(file); // PR #16 round 7, row 15: a failure of the motion rules
+    return note === undefined ? done : { ...done, detail: note };
   });
   if (loose.length > 0) units.push(result(`web:source:${tool}`, loose));
   return units;
@@ -112,6 +118,7 @@ export async function runSource(ctx: AdapterContext<WebOptions>): Promise<CheckU
     ...(await eslintUnits(ctx, project, files.scripts)),
     ...(await impeccableUnits(ctx, project, sorted([...files.css, ...files.markup, ...files.scripts, ...files.unsupported]), parses)),
     ...(await pseudoUnits(ctx)),
+    ...(await copyUnits(ctx)),
   ];
   return units.sort((a, b) => byCodePoint(a.unit, b.unit));
 }
@@ -213,9 +220,12 @@ async function templateUnits(
       const text = texts.get(file) ?? (await readTextSafe(p.root, file));
       const summary = await summaryOf(parses, file, text, p); // the value scope's parse of it, when it had one
       const locals = MARKUP_EXT.has(extOf(file)) ? await markupLocals(summary.styleBlocks, p) : new Map<string, string[]>();
-      const findings = checkSites(summary.sites, scope, locals);
+      let motionError: string | undefined;
+      const findings = checkSites(summary.sites, scope, locals, (reason) => (motionError = reason));
       const markers = suppressionsOf(summary.markers.comments, summary.lines); // the framework parser's comments only
-      units.push(result(id, annotate(findings, new Map([[file, markers]]))));
+      const done = result(id, annotate(findings, new Map([[file, markers]])));
+      // PR #16 round 7, row 15: a failure of the motion rules is said in the unit's detail
+      units.push(motionError === undefined ? done : { ...done, detail: motionFailure(file, motionError, 'its inline styles') });
     } catch (err) {
       units.push(errorUnit(id, errorText(err)));
     }

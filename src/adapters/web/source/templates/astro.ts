@@ -2,9 +2,10 @@
 import { packageRoot } from '../../../../core/package-root.js';
 import type { WebProject } from '../../project.js';
 import { importFromProject, resolveFromProject, ToolMissingError } from '../../tools.js';
-import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang } from './jsx.js';
+import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, walkTree, type ClassSink, type Node, type ScriptLang } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
+import { MAX_NESTING, NestingError, scriptNesting } from './nesting.js';
 
 interface AstroCompiler {
   parse(input: string): { ast: Node };
@@ -35,8 +36,201 @@ export function loadAstro(p: WebProject): Promise<AstroCompiler> {
   return hit;
 }
 
+/**
+ * The deepest element nesting @astrojs/compiler-rs is handed (PR #16 rounds 7 and 8): its parser recurses natively, and
+ * aborts the whole process (a native stack overflow, not an exception) past about 5,000 nested elements. The depth is
+ * read first (astroNesting), one pass and no recursion, so that it may count more than the compiler nests, never less: a
+ * file it over-counts is refused with an error unit, one it under-counted would crash the run.
+ */
+export const MAX_ASTRO_NESTING = MAX_NESTING;
+const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+// HTML's void elements and raw-text elements, by their exact lowercase names (PR #16 round 9, row 2). Astro reads any other
+// spelling (`<BR>`, `<Br>`, `<INPUT>`, `<Foo.Bar>`, `<SCRIPT>`, `<Style>`) as a component, whose children are markup and
+// nest: probed with @astrojs/compiler-rs, 6,000 nested `<BR>`, or 6,000 elements inside one `<SCRIPT>` or `<Style>`, abort
+// the process. When unsure, a tag nests (round 8's over-count rule).
+const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const RAW_TEXT = new Set(['script', 'style']);
+const isNameStart = (c: string | undefined) => c !== undefined && /[A-Za-z]/.test(c);
+const isNameChar = (c: string | undefined) => c !== undefined && /[\w:.\-$@]/.test(c);
+
+// What the reader is in: markup (the template, or the children of an element opened in an expression, `owner`, whose
+// close ends it); an expression or attribute expression (`brackets` open inside it); a template literal in one; an opening
+// tag's attributes. `base`: how many elements were open when it began.
+type Frame =
+  | { kind: 'markup'; base: number; owner?: string }
+  | { kind: 'code'; base: number; brackets: string[] }
+  | { kind: 'template' }
+  | { kind: 'tag'; name: string; inCode: boolean };
+
+/**
+ * The deepest element nesting of an Astro file, as its compiler nests it or more (PR #16 round 8, rows 1 and 12):
+ * - only the template is read: the frontmatter (`---` … `---`), comments and the raw content of `<script>` and `<style>`
+ *   are skipped, so a type argument there (`Array<Row>`) is no element;
+ * - a tag is void or raw text only by HTML's exact lowercase name (round 9, row 2): `<BR>` and `<SCRIPT>` are components;
+ * - every opening tag that isn't void or self-closing nests, and only an explicit close of the innermost open element
+ *   un-nests: no implicit closing, so `<p><p>` or `<li><li>` nests, as Astro's compiler nests it (a file with more than
+ *   2,000 unclosed `<li>` or `<p>` is refused);
+ * - elements written inside an expression (`{cond && <p>…</p>}`) nest too, as the compiler parses them: an expression is
+ *   read as code (its strings, template literals and comments skipped), an element in it opens markup again, and a close
+ *   there never un-nests an element opened outside it. A `<` that starts a type argument in an expression reads as an
+ *   element: more, never less;
+ * - the compiler parses the frontmatter, each `<script>` and each expression as code, by the same native recursion, so
+ *   their brackets nest too: an expression's own, and the frontmatter's and each script's (scriptNesting), on top of the
+ *   elements around them.
+ */
+export function astroNesting(text: string): number {
+  let i = 0;
+  let deepest = 0;
+  const fence = /^\s*---/.exec(text);
+  if (fence !== null) {
+    const close = /\n---/g;
+    close.lastIndex = fence[0].length;
+    const end = close.exec(text);
+    if (end !== null) {
+      deepest = scriptNesting(text.slice(fence[0].length, end.index), true);
+      const line = text.indexOf('\n', end.index + 4);
+      i = line === -1 ? text.length : line; // past the closing fence's line
+    }
+  }
+  const elements: string[] = [];
+  let brackets = 0; // the brackets open in every expression
+  const frames: Frame[] = [{ kind: 'markup', base: 0 }];
+  const nameAt = (at: number) => {
+    let end = at;
+    while (end < text.length && isNameChar(text[end])) end++;
+    return text.slice(at, end);
+  };
+  // An opening tag nests from its `<`, so an element written in one of its attribute expressions nests inside it; at
+  // its `>`, a void element un-nests, raw text is skipped to its close, and an element opened in an expression has
+  // markup children.
+  const begin = (at: number, inCode: boolean) => {
+    const name = nameAt(at + 1);
+    elements.push(name);
+    deepest = Math.max(deepest, elements.length + brackets);
+    frames.push({ kind: 'tag', name, inCode });
+    i = at + 1 + name.length;
+  };
+  // an expression, an attribute expression or a template literal's `${…}`: code, itself one level
+  const openCode = () => {
+    frames.push({ kind: 'code', base: elements.length, brackets: [] });
+    brackets++;
+    deepest = Math.max(deepest, elements.length + brackets);
+  };
+  const open = (name: string, inCode: boolean) => {
+    if (VOID_ELEMENTS.has(name)) {
+      elements.pop();
+    } else if (!inCode && RAW_TEXT.has(name)) {
+      elements.pop();
+      // raw text up to its own close, found in one search from here; a script's own brackets nest under its element
+      const closing = new RegExp(`</${name}`, 'gi');
+      closing.lastIndex = i;
+      const found = closing.exec(text);
+      const end = found === null ? text.length : found.index;
+      if (name === 'script') deepest = Math.max(deepest, elements.length + 1 + brackets + scriptNesting(text.slice(i, end), false));
+      i = end;
+    } else if (inCode) {
+      frames.push({ kind: 'markup', base: elements.length, owner: name });
+    }
+  };
+  while (i < text.length) {
+    const frame = frames[frames.length - 1]!;
+    const c = text[i]!;
+    if (frame.kind === 'markup') {
+      if (c === '{') {
+        openCode();
+        i++;
+      } else if (text.startsWith('<!--', i)) {
+        const end = text.indexOf('-->', i + 4);
+        i = end === -1 ? text.length : end + 3;
+      } else if (c === '<' && text[i + 1] === '/') {
+        const name = nameAt(i + 2);
+        const end = text.indexOf('>', i + 2);
+        i = end === -1 ? text.length : end + 1;
+        if (elements.length > frame.base && elements[elements.length - 1] === name) elements.pop();
+        else if (frame.owner === name && elements.length === frame.base) {
+          elements.pop();
+          frames.pop();
+        }
+      } else if (c === '<' && (isNameStart(text[i + 1]) || text[i + 1] === '>')) {
+        begin(i, false);
+      } else {
+        i++;
+      }
+    } else if (frame.kind === 'tag') {
+      if (c === '>') {
+        frames.pop();
+        i++;
+        open(frame.name, frame.inCode);
+      } else if (c === '/' && text[i + 1] === '>') {
+        frames.pop(); // self-closing
+        elements.pop();
+        i += 2;
+      } else if (c === '"' || c === "'") {
+        const end = text.indexOf(c, i + 1);
+        i = end === -1 ? text.length : end + 1;
+      } else if (c === '`') {
+        frames.push({ kind: 'template' });
+        i++;
+      } else if (c === '{') {
+        openCode();
+        i++;
+      } else {
+        i++;
+      }
+    } else if (frame.kind === 'template') {
+      if (c === '\\') i += 2;
+      else if (c === '`') {
+        frames.pop();
+        i++;
+      } else if (c === '$' && text[i + 1] === '{') {
+        openCode();
+        i += 2;
+      } else {
+        i++;
+      }
+    } else if (c === '"' || c === "'") {
+      // a string in an expression: to its close, or its line's end
+      let at = i + 1;
+      for (; at < text.length && text[at] !== c && text[at] !== '\n'; at++) if (text[at] === '\\') at++;
+      i = at + 1;
+    } else if (c === '`') {
+      frames.push({ kind: 'template' });
+      i++;
+    } else if (c === '/' && text[i + 1] === '/') {
+      const end = text.indexOf('\n', i);
+      i = end === -1 ? text.length : end + 1;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+    } else if (c === '(' || c === '[' || c === '{') {
+      frame.brackets.push(c);
+      brackets++;
+      deepest = Math.max(deepest, elements.length + brackets);
+      i++;
+    } else if (c === ')' || c === ']' || c === '}') {
+      i++;
+      const open = frame.brackets[frame.brackets.length - 1];
+      if (open !== undefined && CLOSER[open] === c) {
+        frame.brackets.pop();
+        brackets--;
+      } else if (c === '}' && frame.brackets.length === 0) {
+        elements.length = frame.base; // an expression's own elements close inside it
+        frames.pop();
+        brackets--;
+      }
+    } else if (c === '<' && (isNameStart(text[i + 1]) || text[i + 1] === '>')) {
+      begin(i, true);
+    } else {
+      i++;
+    }
+  }
+  return deepest;
+}
+
 export async function astroAst(text: string, p: WebProject): Promise<Node> {
-  return (await loadAstro(p)).parse(text).ast;
+  const compiler = await loadAstro(p);
+  if (astroNesting(text) > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
+  return compiler.parse(text).ast;
 }
 
 /** The style sites of a parsed Astro file. */
@@ -48,12 +242,13 @@ export function astroSitesOf(file: string, text: string, ast: Node, sink: ClassS
 
 const elementName = (n: Node): string => (n.type === 'JSXElement' ? String(n.openingElement?.name?.name ?? '') : '');
 
-// Every element called `tag` anywhere in the tree.
-function elementsNamed(root: unknown, tag: string, out: Node[] = []): Node[] {
-  if (Array.isArray(root)) { for (const n of root) elementsNamed(n, tag, out); return out; }
-  if (!isNode(root)) return out;
-  if (elementName(root) === tag) out.push(root);
-  for (const v of Object.values(root)) if (typeof v === 'object' && v !== null) elementsNamed(v, tag, out);
+// Every element called `tag` anywhere in the tree, in source order (walkTree: PR #16 round 7, row 15).
+function elementsNamed(root: unknown, tag: string): Node[] {
+  const out: Node[] = [];
+  walkTree(root, null, (node) => {
+    if (elementName(node) === tag) out.push(node);
+    return null;
+  });
   return out;
 }
 

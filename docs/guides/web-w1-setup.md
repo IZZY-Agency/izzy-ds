@@ -830,6 +830,53 @@ FAIL     web/tailwind-utility-value  src/components/Pill.tsx:2  Tailwind class "
 
 Each one exits 1. `container` gives one finding per breakpoint (`max-width: 40rem` … `96rem`).
 
+### Motion and copy rules
+
+Five rules fail the motion and copy habits that make a screen read as machine-made. The unslop review (`skills/izzy-ds/unslop.md`) covers the rest by judgement.
+
+- `web/transition-all`: a transition of `all`, written (`transition: all 200ms`), implied by a shorthand that names no property (`transition: 200ms ease`), or compiled from a class (`transition-all`).
+- `web/animated-layout-property`: a transition or `@keyframes` block that animates a size, an inset, a margin or a padding (`transition-[width]`).
+- `web/hover-scale`: a scale-up on hover (`hover:scale-105`, `group-hover:scale-105`, `transform: scale(1.05)` under `:hover`).
+- `web/copy-emoji`: an emoji in a string of a JSON catalog named in `platforms.web.options.i18n.catalogs`.
+- `web/copy-exclamation`: an exclamation mark in such a string.
+
+The motion rules read stylesheets (CSS, SCSS, Less), inline styles and Tailwind classes; the copy rules read the JSON catalogs. Each finding is a `fail`, and no setting turns a rule off: a brand that wants one of these keeps it in the baseline, where the decision is reviewed.
+
+At source, a motion rule fails only what one place proves: one stylesheet block, all of one element's literal classes, or one element's static inline style. Each is judged as written, even where another rule, or a Vue parent's fallthrough class or style on a component's root element, overrides it. The rules read valid CSS: a malformed declaration value, at-rule prelude, descriptor or block structure is one a browser drops, so a finding on it may not apply. Stylelint's validity rules report malformed CSS (`declaration-property-value-no-unknown`, `at-rule-prelude-no-invalid`, `at-rule-descriptor-value-no-unknown`, `at-rule-descriptor-no-unknown`, `at-rule-no-unknown`, `selector-no-invalid`, `no-invalid-position-declaration`, `syntax-string-no-invalid` and `media-query-no-invalid`); add them to your own stylelint config if you want them, since izzy-ds's doesn't enable them. A `var()`, a preprocessor variable or a run-time value in the duration slot counts as a non-zero duration, unless it names a property the build registers with a universal-syntax (`"*"`) `@property` and `inherits: false` that the class list doesn't set: that one is read as CSS defines it (its `initial-value`, else the `var()`'s fallback). A typed or nested registration decides nothing, so the transition is skipped. A math function without one (`calc(0s)`), an `inherit` or `revert-layer` duration and a missing duration decide nothing. Each property in a transition list is judged by its last occurrence, shorthands included, in every writing mode: a later logical property that may be the same edge skips it (`margin-left 1s, margin-inline-start 0s`), and one that leaves other sides moving doesn't (`padding 1s, padding-inline-start 0s` fails). A hover is a `:hover` in the block's own selector, or a hover variant (`hover`, `group-hover`, `peer-hover`, `[&:hover]`) beside only condition variants (default breakpoints, `dark`, `motion-safe`, `pointer-fine`, `supports-*`); any other variant, or a negated hover (`:not(:hover)`), means no motion rule judges that class or block, and redefining a built-in variant is out of scope. When the motion rules can't judge a file, its unit's detail says why (`the motion rules couldn't judge <file>: <reason>`), and the other rules' findings stay. A class list whose transitions use more than 32 variant sets is left to the rendered pass, and a script or Astro file nested more than 2,000 deep (brackets and elements; in Astro, more than 2,000 unclosed `<li>` or `<p>` count, as does a capitalised `<BR>` or `<SCRIPT>`, a component there) is an error unit: oxc-parser and Astro's compiler would abort the whole run on it. Motion that needs a second place to decide is left to W2's rendered pass, which reads the transitions and hover scale the browser computes on every page. That covers:
+- a class or style under a condition (`cn('transition-all', off && 'duration-0')`) or from a spread;
+- a shared style object, a component's `className` or style, a custom or package variant (`@custom-variant pointer`);
+- a repo `@utility` used as a class, an `@apply` beside hand-written transition, scale, transform or `all` declarations, and a repeated `class` or `style` attribute;
+- any block child that may add to the block (an `@include`, a Less mixin call, SCSS control flow, a nested `@import`, a nested or interpolated property), a block another place emits or places (an `@include` content block, SCSS control flow, a Less detached ruleset), a rule inside an at-rule a browser drops or never applies it in (`@foo`, a vendor's, `@starting-style`; `@media`, `@supports`, `@container`, `@layer`, `@scope`, `@keyframes` and Tailwind's and the preprocessors' own are read), an interpolated selector, a selector outside a strict Selectors Level 4 subset (a block's or an arbitrary variant's, such as `[data-x=a:after]`, `.a..b`, `:global(.a)`, `svg|rect` or, in plain CSS, `&-x`, whose rule a browser drops), an `@scope` whose prelude a browser drops (`@scope (.a) to junk`), a declaration holding a malformed `var()` (`var(--x foo)`), compiled SCSS and Less, and a stylesheet the check doesn't scan.
+
+For a button whose class list ends in `transition-all duration-200 hover:scale-105`, and a sidebar with `transition-[left,right,width] duration-200`, a run gives the lines below. A bare `transition-all` animates nothing under the kit's theme, which resets Tailwind's default duration, so it gives no finding: a property Tailwind registers with `@property` and `inherits: false` (its `--tw-duration`) is read as CSS defines it, and unset, its `var()` takes the fallback, `0s`.
+
+```text
+FAIL     web/transition-all  src/components/Btn.tsx:2  Tailwind class "transition-all" (column 45) compiles to "transition-property: all": "transition-property: all" animates every property, layout included; name the properties instead (transition-property: color, background-color, opacity, transform)  [88232d08ad66]
+FAIL     web/hover-scale  src/components/Btn.tsx:2  Tailwind class "hover:scale-105" (column 73) compiles to "--tw-scale-x: 105%": scaling up on hover ("--tw-scale-x: 105%") moves what's under the pointer; use a color or surface step on hover, and keep scale for press (:active)  [6fc6331c1568]
+FAIL     web/animated-layout-property  src/components/Btn.tsx:3  Tailwind class "transition-[left,right,width]" (column 43) compiles to "transition-property: left,right,width": animating "left" re-runs layout on every frame; animate transform or opacity instead  [15c396fe5829]
+FAIL     web/copy-emoji  src/i18n/en.json:3  "/nav/home" (en) has an emoji ("🏠"): say it in words, or use an icon from the project's icon set  [a724a1bdf711]
+FAIL     web/copy-exclamation  src/i18n/en.json:4  "/nav/save" (en) has an exclamation mark ("!"): state it plainly  [05c3097419d7]
+```
+
+**Adopting on an existing project.** Fix what you can. Accept the rest into the baseline, one finding at a time, with who decided and why. The id is the one in brackets at the end of the finding's line:
+
+```sh
+npx --no-install izzy-ds check --accept 88232d08ad66 --reason "Design team: the shadcn/ui Button, kept until it is restyled"
+```
+
+The entry goes into `.izzy-ds/baseline.json`, so it shows up in review. A finding in the baseline no longer fails; a new one does.
+
+**shadcn/ui.** Its components ship classes these rules fail, such as `transition-all` and `transition-[left,right,width]` beside a duration class (bare, under the kit's theme, they animate nothing and give no finding). Those sit in `cva` configs and in `cn()` calls that merge the caller's `className`, so the source stage leaves them to W2's rendered pass, which reports them on each page. When a source run does report shadcn/ui motion (a component edited to plain classes), this accepts every motion finding of one run; read the list first, because it accepts your own motion findings too:
+
+```sh
+npx --no-install izzy-ds check --stage source \
+  | grep -E '^FAIL +web/(transition-all|animated-layout-property|hover-scale) ' \
+  | grep -oE '\[[0-9a-f]+\]$' | tr -d '[]' \
+  | while read -r id; do
+      npx --no-install izzy-ds check --accept "$id" --reason "Design team: a shadcn/ui component, kept until it is restyled"
+    done
+```
+
 ### What a finding looks like
 
 A raw value in each kind of file, with the exit code:

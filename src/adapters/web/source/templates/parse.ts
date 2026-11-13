@@ -6,7 +6,7 @@ import { lineStarts } from '../lines.js';
 import { astroAst } from './astro.js';
 import { parseHtml, type ParsedHtml } from './html.js';
 import { parseScript, type Node, type ScriptComment, type ScriptLang } from './jsx.js';
-import { svelteAst } from './svelte.js';
+import { svelteParse } from './svelte.js';
 import { vueDescriptor, vueScriptLang, type Descriptor } from './vue.js';
 
 // JSX is legal in .js under Next, Vite and webpack, so .js, .mjs and .cjs parse as JSX (as the module graph and the
@@ -33,7 +33,8 @@ export type ParsedTemplate = Common & (
   | { kind: 'script'; lang: ScriptLang; script: ScriptProgram }
   // a Vue SFC's script blocks are parsed on first use, once: its `<style>` blocks need only the descriptor
   | { kind: 'vue'; descriptor: Descriptor; scripts: () => ScriptProgram[] }
-  | { kind: 'svelte'; ast: Node }
+  // decode: one character reference as Svelte decodes it in an attribute value (its table differs from HTML's)
+  | { kind: 'svelte'; ast: Node; decode: (reference: string) => string }
   | { kind: 'astro'; ast: Node }
   | { kind: 'html'; html: ParsedHtml }
   | { kind: 'other' }
@@ -56,7 +57,7 @@ export async function parseTemplate(file: string, text: string, p: WebProject): 
     case '.astro':
       return { ...common, kind: 'astro', ast: await astroAst(text, p) };
     case '.svelte':
-      return { ...common, kind: 'svelte', ast: await svelteAst(file, text, p) };
+      return { ...common, kind: 'svelte', ...(await svelteParse(file, text, p)) };
     case '.vue': {
       const descriptor = await vueDescriptor(file, text, p);
       let scripts: ScriptProgram[] | undefined;

@@ -19,7 +19,9 @@ import { inNodeModulesFolder } from '../../../check/git.js';
 import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
-import { cssIdentName, selectedClasses } from './css-ident.js';
+import { cssAtRule, cssIdentName, selectedClasses } from './css-ident.js';
+import { asciiLower, hasVarFunction, soleKeyword, soleName, soleString } from './css-tokens.js';
+import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode, type GuardMemo } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
 import { childRunner, routedRefusal, type ChildRefusal } from './preprocessor-compile.js';
 import { groupsOf } from './constrained.js';
@@ -33,18 +35,32 @@ export interface CompiledDecl {
   value: string;
   important: boolean;
   context: string; // its at-rules and selector, outermost first, for the message
+  // the same at-rules and selectors, one entry each (PR #16 round 5, row 9): the sibling check compares conditions by
+  // them, never by splitting `context`, whose text a selector can hold (`[data-key="a » b"]`)
+  chain: string[];
   written?: { file: string; line: number }; // copied as is from a run stylesheet (buildSourceMap): judged there by stylelint
 }
+/**
+ * A custom property the compiled CSS registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5): a valid
+ * universal-syntax (`"*"`) registration, as its `@property` rule says, whether it inherits and its `initial-value` (null
+ * when it has none: guaranteed-invalid where nothing sets it); or `undecided`, one the reader can't validate (a typed
+ * syntax, whose values it doesn't parse, or a rule nested where a condition or a layer decides it), which decides
+ * nothing, so a transition that reads it is skipped.
+ */
+export type RegisteredProperty = { inherits: boolean; initial: string | null } | { undecided: true };
 export interface TailwindBuild {
   entry: string;
   version: string;
-  byClass: ReadonlyMap<string, readonly CompiledDecl[]>; // each candidate's own declarations; absent: it generates nothing
+  // each candidate's own declarations, in output order; absent: it generates nothing. Its keys come in the order Tailwind
+  // emits the candidates, the cascade of its single-class rules (the motion rules read it: tailwind-motion.ts)
+  byClass: ReadonlyMap<string, readonly CompiledDecl[]>;
   inline: readonly { site: ClassSite; decls: readonly CompiledDecl[] }[]; // what each `@source inline(…)` generates
   theme: ReadonlyMap<string, string>; // the build's `@layer theme` definitions (the locals a use resolves to)
   facts: StyleFacts; // the candidates' rules: what each custom property feeds, closed over their aliases
   resolved: string[]; // the repo stylesheets the loader returned, repo-relative, outside node_modules
   unscanned: UnscannedDecl[]; // the declarations of a loaded repo file the run doesn't scan: judged there (round 3 row 3)
   offScale: ReadonlyMap<string, OffScale>; // classes only Tailwind's default theme builds (empty without `themeVars`)
+  properties: ReadonlyMap<string, RegisteredProperty>; // the build's registered custom properties (the motion rules read them)
 }
 
 /** The entry can't be compiled: Tailwind's (or a loader's) first error line. */
@@ -334,7 +350,7 @@ function stripInline(abs: string, text: string, repoRoot: string, keep: string |
 const SKIPPED_LAYERS = new Set(['theme', 'base', 'properties']);
 const CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 
-function contextOf(node: ChildNode): { context: string; skipped: boolean; theme: boolean } {
+function contextOf(node: ChildNode): { context: string; chain: string[]; skipped: boolean; theme: boolean } {
   const parts: string[] = [];
   let skipped = false;
   let theme = false;
@@ -353,7 +369,7 @@ function contextOf(node: ChildNode): { context: string; skipped: boolean; theme:
       parts.unshift((cur as postcss.Rule).selector);
     }
   }
-  return { context: parts.join(' » '), skipped, theme };
+  return { context: parts.join(' » '), chain: parts, skipped, theme };
 }
 
 /** The candidate a declaration belongs to: the longest candidate class in its nearest enclosing rule that has one. */
@@ -487,7 +503,7 @@ function placerOf(
         const at = name === null ? null : origin(a);
         if (name === null || at === null) return;
         a.each((child) => {
-          if (child.type === 'decl' && cssIdentName(child.prop).toLowerCase() === 'initial-value') keys!.add(`${at.file}\0${at.line}\0${name}\0${child.value}`);
+          if (child.type === 'decl' && asciiLower(cssIdentName(child.prop)) === 'initial-value') keys!.add(`${at.file}\0${at.line}\0${name}\0${child.value}`);
         });
       });
     }
@@ -537,14 +553,92 @@ function baselineOf(css: string, place: (d: Declaration, context: string) => Pla
   return out;
 }
 
+/**
+ * The custom properties an output registers (PR #16 round 9, second follow-up; round 10, rows 4 and 5). A rule CSS
+ * ignores is ignored (CSS Properties and Values API 1: no `syntax`, `inherits` other than true or false, or a typed syntax
+ * with no `initial-value`), and so is one inside a style rule, which a browser drops (Chromium 143, probed). Its prelude
+ * and descriptors are read on CSS tokens, whole (round 11, row 3): the prelude one custom property name; `syntax` one
+ * string, decoded (`"\2a"` is `"*"`); `inherits` one identifier, decoded and folded (`f\61lse`, `FALSE`); descriptor
+ * names decoded and folded. A descriptor whose value is anything else (`inherits: false x`, `syntax: *`) is invalid, as
+ * Chromium 143 drops it (probed), so one written again later stands. Of the rest:
+ * - a top-level universal-syntax (`"*"`) rule is honoured, the last one of a name winning, its `initial-value` read as
+ *   written (one holding a `var()` is undecided: an initial value is never substituted);
+ * - a rule with a typed syntax makes its name undecided, whatever else registers it: the reader doesn't parse the
+ *   values a type accepts, so it can't tell whether a value, its initial one or one a class assigns, is valid;
+ * - one nested in an at-rule (`@supports`, `@media`, `@layer`) does too: a browser honours it where the condition
+ *   holds, with layer order between rules of one name (css-cascade-5), which the source can't tell. Never read as
+ *   unregistered.
+ * Read iteratively (postcss's walk), linear in the output.
+ */
+// One class for each slot family the motion rules read (round 10, row 13), each built under any theme: duration, ease,
+// scale, rotate, translate, skew and transform.
+const SLOT_PROBES = ['duration-0', 'ease-linear', 'scale-100', 'rotate-x-0', 'translate-x-px', 'skew-x-0', 'transform'];
+
+export function registeredProperties(root: Root): Map<string, RegisteredProperty> {
+  const honoured = new Map<string, { inherits: boolean; initial: string | null }>();
+  const undecided = new Set<string>();
+  // where a container stands (PR #16 round 11, row 9): at the top level, nested in at-rules only, or inside a style rule,
+  // each container's read once and kept, so many rules deep in one nesting cost one walk of it, not one each (one walk
+  // per rule was quadratic in the depth: 13.7 times the time for 4 times the input)
+  const places = new WeakMap<Container, 'top' | 'nested' | 'rule'>();
+  const placeOf = (from: Container | undefined): 'top' | 'nested' | 'rule' => {
+    const path: Container[] = [];
+    let place: 'top' | 'nested' | 'rule' = 'top';
+    for (let at = from; at !== undefined && at.type !== 'root'; at = at.parent as Container | undefined) {
+      const known = places.get(at);
+      if (known !== undefined) {
+        place = known;
+        break;
+      }
+      path.push(at);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      const at = path[i]!;
+      place = place === 'rule' || at.type === 'rule' ? 'rule' : 'nested';
+      places.set(at, place);
+    }
+    return place;
+  };
+  root.walkAtRules((node) => {
+    const at = cssAtRule(node.name, node.params, node.raws.afterName);
+    if (asciiLower(at.name) !== 'property') return;
+    const name = soleName(at.params);
+    if (name === null || !name.startsWith('--')) return; // `@property --x junk`, or no custom property name: invalid
+    const where = placeOf(node.parent as Container | undefined);
+    if (where === 'rule') return; // inside a style rule: dropped
+    const nested = where === 'nested';
+    let syntax: string | undefined;
+    let inherits: boolean | undefined;
+    let initial: string | null = null;
+    node.each((child) => {
+      if (child.type !== 'decl') return;
+      const descriptor = asciiLower(cssIdentName(child.prop));
+      if (descriptor === 'syntax') syntax = soleString(child.value) ?? syntax;
+      else if (descriptor === 'inherits') {
+        const word = soleKeyword(child.value);
+        if (word === 'true' || word === 'false') inherits = word === 'true';
+      } else if (descriptor === 'initial-value') initial = child.value.trim();
+    });
+    if (syntax === undefined || inherits === undefined) return; // invalid: ignored
+    const universal = syntax.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '') === '*'; // the string's own whitespace trimmed
+    if (!universal && initial === null) return; // a typed syntax needs an initial-value: invalid, ignored
+    if (!universal || nested || (initial !== null && hasVarFunction(initial))) undecided.add(name);
+    else honoured.set(name, { inherits, initial });
+  });
+  const out = new Map<string, RegisteredProperty>(honoured);
+  for (const name of undecided) out.set(name, { undecided: true });
+  return out;
+}
+
 function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>, place: (d: Declaration, context: string) => Placed): Split {
   // an unscanned file's rule is judged at that file (unscannedDecls), never again at a class that uses it
   const seen = new Map(baseline.covered);
   for (const [k, n] of baseline.unscanned) seen.set(k, (seen.get(k) ?? 0) + n);
   const other = new Map(baseline.other);
+  const root = postcss.parse(css, { map: false });
   const out: Split = { byClass: new Map(), orphans: [], theme: new Map(), nodes: new Map(), unscanned: [] };
-  postcss.parse(css, { map: false }).walkDecls((d) => {
-    const { context, skipped, theme } = contextOf(d);
+  root.walkDecls((d) => {
+    const { context, chain, skipped, theme } = contextOf(d);
     if (theme) {
       const name = propOf(d.prop);
       if (name.startsWith('--')) out.theme.set(name, d.value);
@@ -572,7 +666,7 @@ function split(css: string, baseline: Baseline, candidates: ReadonlySet<string>,
       out.orphans.push(context === '' ? `${d.prop}: ${d.value}` : context);
       return;
     }
-    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context };
+    const decl: CompiledDecl = { property: propOf(d.prop), value: d.value, important: d.important === true, context, chain };
     out.nodes.set(decl, d);
     const list = out.byClass.get(owner);
     if (list === undefined) out.byClass.set(owner, [decl]);
@@ -939,7 +1033,14 @@ export async function buildTailwind(
 
   // one finding per written declaration, however many builds wrote it
   const once = [...new Map(unscanned.map((d) => [`${d.file}|${d.line}|${d.selector}|${d.property}|${d.value}`, d])).values()];
-  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale };
+  // The custom properties the build registers, Tailwind's own slots among them whatever classes the build holds (PR #16
+  // round 10, row 13: Tailwind writes `@property --tw-duration` only once a `duration-*` class is built, so a bare
+  // `transition-all`'s reading would depend on other files). The probe classes are built on this compiler, last, since
+  // its builds accumulate their candidates: the output is the batch's with them, its `@property` rules in Tailwind's order
+  // after the build's own. Only its registrations are read.
+  const probed = apiCall(entry, version, () => compiler.build(SLOT_PROBES));
+  const properties = registeredProperties(postcss.parse(probed, { map: false }));
+  return { entry, version, byClass: parts.byClass, inline, theme: parts.theme, facts, resolved, unscanned: once, offScale, properties };
 }
 
 // ---- across the compile child's IPC channel (PR #14 row 2): plain JSON, no Map or Set ----
@@ -954,6 +1055,7 @@ export interface BuildWire {
   resolved: string[];
   unscanned: UnscannedDecl[];
   offScale: [string, OffScale][];
+  properties: [string, RegisteredProperty][];
 }
 export function toWire(b: TailwindBuild): BuildWire {
   return {
@@ -971,6 +1073,7 @@ export function toWire(b: TailwindBuild): BuildWire {
     resolved: [...b.resolved],
     unscanned: [...b.unscanned],
     offScale: [...b.offScale],
+    properties: [...b.properties],
   };
 }
 export function fromWire(w: BuildWire): TailwindBuild {
@@ -989,6 +1092,7 @@ export function fromWire(w: BuildWire): TailwindBuild {
     resolved: w.resolved,
     unscanned: w.unscanned,
     offScale: new Map(w.offScale),
+    properties: new Map(w.properties),
   };
 }
 
@@ -1004,36 +1108,102 @@ export class NoUtilitiesError extends Error {
 
 // ---- @apply classes ----
 
-/** Each class of each `@apply` in a parsed stylesheet or markup file, where it is written. */
+/**
+ * Each class of each `@apply` in a parsed stylesheet or markup file, where it is written. The `@apply` rules of one block
+ * are one static class list for the motion rules (PR #16 round 4), in the hover and keyframes context of the block; a
+ * block that something else completes (hand-written transition, scale or transform declarations, a mixin call) gives
+ * them none (mixedBlock).
+ */
 export function applySitesOf(file: string, parsed: Root | postcss.Document): ClassSite[] {
   const sites: ClassSite[] = [];
-  parsed.walkAtRules((rule: AtRule) => {
-    if (cssIdentName(rule.name).toLowerCase() !== 'apply') return;
+  const parts = new Map<unknown, number>(); // each block's @apply rules so far
+  // whether a block is mixed (mixedBlock), read once per block (PR #16 round 8, row 3: once per @apply, each read all its
+  // siblings again)
+  const mixed = new Map<unknown, boolean>();
+  const guards: GuardMemo = new WeakMap(); // each block's guard, read once in this file
+  // Every at-rule, in source order, with the chain of rules enclosing it: a stack of its own, since postcss's walk recurses
+  // over the nesting depth (round 7, row 15). A chain is linked to its parent's, one node per rule, shared by everything
+  // under it (round 8, row 2: never a string per site).
+  const atRules: { rule: AtRule; chain: SelectorChain | null }[] = [];
+  type Item = { node: { type: string; nodes?: unknown[]; selector?: string }; chain: SelectorChain | null };
+  const stack: Item[] = [{ node: parsed, chain: null }];
+  while (stack.length > 0) {
+    const { node, chain } = stack.pop()!;
+    if (node.type === 'atrule') atRules.push({ rule: node as unknown as AtRule, chain });
+    const inner = node.type === 'rule' ? { selector: node.selector ?? '', parent: chain } : chain;
+    const children = node.nodes ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i] as Item['node'], chain: inner });
+  }
+  for (const { rule, chain } of atRules) {
+    if (cssIdentName(rule.name).toLowerCase() !== 'apply') continue;
     const start = rule.source?.start;
-    if (start === undefined) return;
-    const symbol = selectorChain(rule);
-    // the params start after `@`, the name and what separates them; a class's place is its offset in them
-    const head = 1 + rule.name.length + (rule.raws.afterName ?? ' ').length;
-    const raw = (rule.raws as { params?: { raw?: string } }).params?.raw ?? rule.params;
-    for (const m of raw.matchAll(/\S+/g)) {
-      const token = m[0];
+    if (start === undefined) continue;
+    const block = rule.parent as (Container & BlockNode) | undefined;
+    const part = parts.get(block) ?? 0;
+    parts.set(block, part + 1);
+    const at = block?.source?.start ?? start;
+    // the block's guard (PR #16 round 6, row 10): its classes' variants join it in tailwind-motion, through one guard
+    const guard = guardOfNode(block as EnclosingNode | undefined, guards);
+    let isMixed = mixed.get(block);
+    if (isMixed === undefined) mixed.set(block, (isMixed = mixedBlock(block, guards)));
+    const motion = isMixed ? {} : { motion: { list: `b:${at.line}:${at.column}`, part, guard } };
+    for (const { token, line, column } of applyClassesOf(rule)) {
       if (!applyTokens(token).includes(token)) continue; // `!important`
-      const before = raw.slice(0, m.index);
-      const breaks = before.split('\n');
-      const line = start.line + breaks.length - 1;
-      const column = breaks.length === 1 ? start.column + head + m.index : breaks.at(-1)!.length + 1;
-      sites.push({ file, line, column, symbol, token, group: `a:${start.line}:${start.column}`, apply: true });
+      const site = { file, line, column, token, group: `a:${start.line}:${start.column}`, apply: true as const, ...motion };
+      // its symbol, the chain of enclosing selectors, is made when something reads it (a finding), once per rule
+      Object.defineProperty(site, 'symbol', { get: () => chainText(chain), enumerable: true });
+      sites.push(site as ClassSite);
     }
-  });
+  }
   return sites;
 }
 
-function selectorChain(node: ChildNode): string {
-  const chain: string[] = [];
-  for (let cur = node.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
-    if (cur.type === 'rule') chain.unshift((cur as postcss.Rule).selector);
+// The selectors enclosing an @apply, innermost last: each rule's node linked to its enclosing rule's (applySitesOf).
+interface SelectorChain {
+  readonly selector: string;
+  readonly parent: SelectorChain | null;
+  text?: string;
+}
+// A chain as a symbol (`.card > &:hover`), or `(root)`: each node's text made once, from its parent's, with no recursion.
+function chainText(chain: SelectorChain | null): string {
+  if (chain === null) return '(root)';
+  const todo: SelectorChain[] = [];
+  for (let c: SelectorChain | null = chain; c !== null && c.text === undefined; c = c.parent) todo.push(c);
+  for (let i = todo.length - 1; i >= 0; i--) {
+    const c = todo[i]!;
+    c.text = c.parent === null ? c.selector : `${c.parent.text!} > ${c.selector}`;
   }
-  return chain.length === 0 ? '(root)' : chain.join(' > ');
+  return chain.text!;
+}
+
+/**
+ * Each class an `@apply` names, where it is written: its line and 1-based column. The params start after `@`, the name
+ * and what separates them, which may hold line breaks (`@apply⏎  scale-105`); a class's place is its offset in them,
+ * read in one pass that counts the line breaks as it goes (PR #16 round 7, row 0: a prefix split for each class was
+ * quadratic in a long `@apply`).
+ */
+export function applyClassesOf(rule: AtRule): { token: string; line: number; column: number }[] {
+  const start = rule.source?.start;
+  if (start === undefined) return [];
+  const between = rule.raws.afterName ?? ' ';
+  const raw = (rule.raws as { params?: { raw?: string } }).params?.raw ?? rule.params;
+  const text = `${between}${raw}`;
+  const head = 1 + rule.name.length; // `@` and the name
+  const out: { token: string; line: number; column: number }[] = [];
+  let line = start.line;
+  let lineStart = -1; // where the class's line starts in `text`, after its last line break; -1 on the rule's first line
+  let read = 0; // how much of `text` the line breaks are counted in
+  for (const m of raw.matchAll(/\S+/g)) {
+    const at = between.length + m.index;
+    for (; read < at; read++) {
+      if (text[read] === '\n') {
+        line++;
+        lineStart = read + 1;
+      }
+    }
+    out.push({ token: m[0], line, column: lineStart === -1 ? start.column + head + at : at - lineStart + 1 });
+  }
+  return out;
 }
 
 /** The feeds and aliases of a build merged into the run's, the feeds closed over both (as collectScope closes a run's). */

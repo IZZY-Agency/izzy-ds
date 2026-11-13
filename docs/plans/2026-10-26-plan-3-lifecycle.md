@@ -711,7 +711,7 @@ export async function skillSteps(agents: AgentId[], pkgRoot?: string): Promise<A
 // wire/hooks.ts (imports IZZY_HOOK_MARKER and isIzzyHookEntry from Task 2's plan/ownership.ts)
 export function izzyHookListing(agent: 'claude-code' | 'codex', packageDir?: string): HookListing;   // packageDir default '.'
 export function hookConfigStep(agent: 'claude-code' | 'codex', current: string | null, packageDir?: string): ApplyStep | Conflict;
-export function pluginHooksJson(): string;   // the Claude Code plugin's hooks/hooks.json (Task 19)
+export function pluginHooksJson(): string;   // the Claude Code plugin's plugins/izzy-ds/hooks/hooks.json (Task 19)
 ```
 
 - `templates/agents/agents-block.md` holds exactly this text, which is spec §8's workflow and §7.6's definition of done:
@@ -741,7 +741,7 @@ Before calling a component or screen done:
 
 1. `npx izzy-ds check` passes.
 2. Its spec exists and lists the tokens the code uses.
-3. impeccable `harden` has run, then `audit` (web) or `audit.native` (iOS, Android) with no P0 or P1 findings, then `polish`, then one more audit. Record it with `npx izzy-ds attest`, as the izzy-ds skill describes.
+3. impeccable `harden` has run, then `audit` (web) or `audit.native` (iOS, Android) with no P0 or P1 findings, then the unslop review (`unslop.md` in the izzy-ds skill), then `polish`, then one more audit. Record it with `npx izzy-ds attest`, as the izzy-ds skill describes.
 4. Screenshots exist for light and dark, left-to-right and right-to-left, and default and largest text size.
 
 The `izzy-ds` skill has the playbooks for setup, adoption, new components, token changes and migration waves.
@@ -1913,11 +1913,13 @@ git add src/lifecycle/trust src/check/core-checks.ts src/cli test/lifecycle/trus
 git commit -m "feat(lifecycle): per-machine trust store covering config, package and native executables"
 ```
 
-### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, and after Plans 1–2 merge)
+### Task 18: The `izzy-ds` skill and its playbooks (after Tasks 13–17, 22 and 23, after Plans 1–2 merge, and after the unslop plan's Task 5)
 
 **Files:**
 - Create: `skills/izzy-ds/playbooks/init.md`, `adopt.md`, `new-component.md`, `token-change.md`, `migration-wave.md`, `skills/izzy-ds/reference/proposal.md`
 - Modify: `skills/izzy-ds/SKILL.md` (replaces Task 5's placeholder)
+- Exists already: `skills/izzy-ds/unslop.md`, from Task 5 of the unslop plan (`docs/plans/2026-11-01-unslop.md`). This task links it and doesn't change it.
+- Modify: `plugins/izzy-ds/skills/izzy-ds/**`, the plugin's copy, rewritten by `npm run sync:plugin-skill` (Task 19). Task 19's hygiene test fails until the copy matches.
 - Test: `test/repo/skill.test.ts`
 
 **Interfaces:**
@@ -1930,7 +1932,7 @@ git commit -m "feat(lifecycle): per-machine trust store covering config, package
 ---
 name: izzy-ds
 description: Set up and run izzy-ds, the kit that makes a team's own design system enforceable for AI agents on web, SwiftUI and Jetpack Compose. Use when installing izzy-ds in a new or existing project, adding or changing a component or token, syncing a design-system home repository, migrating raw values to tokens, or when an izzy-ds command, plan or hook message appears.
-license: MIT
+license: MIT AND CC-BY-4.0
 ---
 ```
 
@@ -1942,8 +1944,9 @@ license: MIT
      - Never edit generated files, or `.izzy-ds/{baseline,journal,manifest}.json`.
      - Use exact versions. Run izzy-ds the way the CLI's last printed line names it: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` once installed, `npx izzy-ds@<version> <cmd>` before. The playbooks write `npx izzy-ds <cmd>` for short, which runs the installed copy only when `packageDir` is `.`.
      - Never invent content.
-  3. Which playbook to use.
+  3. Which playbook to use. `new-component.md` holds the definition of done, and its review step links `unslop.md`.
   4. A command table: `init`, `adopt`, `apply`, `sync`, `update`, `migrate`, `doctor`, `remove`, `trust`, `build`, `check` and `attest`.
+  5. A closing credits line: `unslop.md` adapts [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)) and is licensed CC BY 4.0; the rest of the skill is MIT. The line is here because `CREDITS.md` isn't copied into projects.
 - **Playbooks.** Each step names its exact command.
   - `init.md` (spec §9.1):
     1. `npx izzy-ds@<version> init`, show the diff, get approval, then `npx izzy-ds@<version> apply`.
@@ -1967,8 +1970,8 @@ license: MIT
     1. Copy the spec from `.izzy-ds/templates/specs/component.md`.
     2. Implement it per platform.
     3. `npx izzy-ds check`.
-    4. impeccable `harden`, then `audit` or `audit.native`, then `polish`, then a final audit.
-    5. `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit polish audit --p0 <n> --p1 <n>`, with `audit.native` for iOS and Android (Plan 2 Task 13). Draft specs need no attestation.
+    4. impeccable `harden`, then `audit` or `audit.native`, then the unslop review (a link to `../unslop.md`), then `polish`, then a final audit.
+    5. `npx izzy-ds attest <Spec> --impeccable <x.y.z> --commands harden audit unslop polish audit --p0 <n> --p1 <n>`, with `audit.native` for iOS and Android (Plan 2 Task 13). Draft specs need no attestation.
   - `token-change.md` (spec §9.4):
     - In the home: edit `tokens/` with the reason, then `npx izzy-ds build`, `npx izzy-ds check`, a PR, and the tag `izzy-ds-home@<semver>`.
     - In a consumer: `npx izzy-ds sync --ref izzy-ds-home@<semver>`, apply, `npx izzy-ds check`, and a PR.
@@ -1979,6 +1982,7 @@ license: MIT
 
 `skill.test.ts`:
 - The frontmatter parses and meets the limits above, and `SKILL.md` has fewer than 500 lines.
+- The frontmatter's `license` is exactly `MIT AND CC-BY-4.0`, and the last non-empty line of `SKILL.md` contains `https://github.com/heydamir/unslop` and `CC BY 4.0`.
 - Every `npx izzy-ds <cmd>` in the skill folder names a command that `buildProgram()` registers, and every `--flag` after it on the same line is one of that command's options.
 - No file contains `@latest`.
 - `reference/proposal.md` names, in backticks, every key in Task 11's `PROPOSAL_KEYS`, `CLUSTER_KEYS` and `MEMBER_KEYS`.
@@ -1998,21 +2002,32 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add skills test/repo/skill.test.ts
+npm run sync:plugin-skill
+git add skills plugins/izzy-ds/skills test/repo/skill.test.ts
 git commit -m "feat(skill): izzy-ds skill with init, adopt, component, token and wave playbooks"
 ```
 
 ### Task 19: The Claude Code plugin marketplace and skill discovery
 
 **Files:**
-- Create: `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, `hooks/hooks.json`
+- Create: `.claude-plugin/marketplace.json`, at the repo root, which is the marketplace root.
+- Create: the plugin folder `plugins/izzy-ds/`, holding only what spec §12 says the plugin bundles:
+  - `plugins/izzy-ds/.claude-plugin/plugin.json`;
+  - `plugins/izzy-ds/hooks/hooks.json`, the per-edit hook;
+  - `plugins/izzy-ds/skills/izzy-ds/**`, a copy of the skill that `scripts/sync-plugin-skill.mjs` writes. Nobody edits it by hand.
+- Create: `scripts/sync-plugin-skill.mjs`
+- Modify: `package.json` (script `"sync:plugin-skill": "node scripts/sync-plugin-skill.mjs"`)
 - Modify: `.github/workflows/ci.yml` (add a `plugin` job)
 - Test: `test/repo/plugin.test.ts`
 
 **Interfaces:**
 - Consumes: `pluginHooksJson()` (Task 5).
 
-- **`marketplace.json`.** The marketplace reference (verified) says `name`, `owner` and `plugins` are required, `"./"` is a valid relative source for the marketplace root, and `allowCrossMarketplaceDependenciesOn` goes in the root marketplace.
+**Why a plugin folder.** Claude Code copies a plugin's folder into its cache. With `"source": "./"`, that folder was the whole repo, so the plugin would carry the example's © IZZY brand assets and its OFL fonts, which its `MIT AND CC-BY-4.0` licence doesn't cover. `plugins/izzy-ds/` holds only the skill and the hook, so that licence is accurate.
+- **The canonical skill stays at `skills/izzy-ds/`.** npm (`files`) and `npx skills add` read it. npm's `files: ["skills"]` matches the root folder only, so `plugins/izzy-ds/skills/` stays out of the npm package (checked with `npm pack --dry-run`, npm 10.9.9, 2026-11-01).
+- **A copy, not a symlink.** The Claude Code docs (`plugins/host-marketplace`, checked 2026-11-01): "For plugins installed from a local path, or from a `command` source whose `mode` is the default `copy`, Claude Code preserves only symlinks that resolve within the plugin's own directory and skips all others." A link from the plugin folder to `skills/izzy-ds/` would be dropped there.
+
+- **`marketplace.json`.** The marketplace reference (verified) says `name`, `owner` and `plugins` are required, and `allowCrossMarketplaceDependenciesOn` goes in the root marketplace. The entry's `source` is a relative path to the plugin folder, in the documented form. Claude Code's marketplace reference (`plugins/marketplace-reference`, checked 2026-11-01) says of a relative-path source: "Resolves from the marketplace root, so `./plugins/formatter` maps to `<root>/plugins/formatter`. Paths containing `..` fail validation, and on macOS/Linux a backslash after the leading `./` is refused, so use forward slashes." The marketplace root "is the directory that contains `.claude-plugin/`" (`plugins/create-marketplace`).
 
 ```json
 {
@@ -2020,50 +2035,60 @@ git commit -m "feat(skill): izzy-ds skill with init, adopt, component, token and
   "description": "izzy-ds: make your own design system enforceable for AI coding agents",
   "owner": { "name": "IZZY Agency" },
   "allowCrossMarketplaceDependenciesOn": ["impeccable"],
-  "plugins": [{ "name": "izzy-ds", "source": "./", "description": "The izzy-ds skill and the Swift/Kotlin edit-tier hook" }]
+  "plugins": [{ "name": "izzy-ds", "source": "./plugins/izzy-ds", "description": "The izzy-ds skill and the Swift/Kotlin edit-tier hook" }]
 }
 ```
 
-- **`plugin.json`:**
+- **`plugins/izzy-ds/.claude-plugin/plugin.json`:**
   - `name` `izzy-ds`
   - `version` equal to `package.json`
-  - a `description`, `author` `{ "name": "IZZY Agency" }`, `license` `MIT` and `repository` `https://github.com/IZZY-Agency/izzy-ds`
+  - a `description`, `author` `{ "name": "IZZY Agency" }`, `license` `MIT AND CC-BY-4.0` and `repository` `https://github.com/IZZY-Agency/izzy-ds`. The SPDX expression covers the folder's contents: the skill is MIT, except `skills/izzy-ds/unslop.md`, which is CC BY 4.0.
   - `"dependencies": [{ "name": "impeccable", "marketplace": "impeccable" }]`. impeccable's marketplace and plugin are both named `impeccable`, with source `./plugin`, per `pbakaus/impeccable` `.claude-plugin/marketplace.json`.
   - **No `version` on the dependency.** Constraints resolve against `<plugin>--v<version>` tags, and impeccable tags `skill-v*`. For a relative-path source, a version mismatch disables the dependent plugin, and impeccable's main branch already lists 4.7.1. The plugin therefore can't pin impeccable, so `doctor` reports a mismatch instead (spec §12).
   - **The version lives only in `plugin.json`.** An entry `version` as well raises a validate warning, which fails `--strict`.
-- **`hooks/hooks.json`** is exactly `pluginHooksJson()`. The hook skips itself under `--source plugin` when the project hook exists (Task 21).
-- **The `plugin` job in `ci.yml`:** `ubuntu-24.04`, `timeout-minutes: 10`, checkout with `persist-credentials: false`, setup-node, then `npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict`.
+- **`plugins/izzy-ds/hooks/hooks.json`** is exactly `pluginHooksJson()`. Its command runs the project's installed izzy-ds through `${CLAUDE_PROJECT_DIR}`, so the hook needs no other file in the plugin. The hook skips itself under `--source plugin` when the project hook exists (Task 21).
+- **`scripts/sync-plugin-skill.mjs`**, run from the repo root as `npm run sync:plugin-skill`, takes no arguments:
+  - It makes `plugins/izzy-ds/skills/izzy-ds/` byte-identical to `skills/izzy-ds/`. It copies every file, overwrites changed ones and removes files the source no longer has.
+  - It never writes a symlink. A symlink anywhere under `skills/izzy-ds/` makes it exit 1, naming the path, and write nothing.
+  - Every change to `skills/izzy-ds/` runs it and commits the copy in the same commit: Task 18 here, and the unslop plan's Task 5 when this task is already on main.
+- **The `plugin` job in `ci.yml`:** `ubuntu-24.04`, `timeout-minutes: 10`, checkout with `persist-credentials: false`, setup-node, then two runs: `npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict` and the same with `plugins/izzy-ds` in place of `.`.
   - The validate command exits 0, 1 or 2.
-  - With both manifests at the root, it validates both (Claude Code 2.1.289 and later).
+  - From the marketplace root, `validate .` checks `marketplace.json`, and "also validates each entry whose `source` is a local path" (`plugins/troubleshooting`), which covers `plugin.json`. But "from a marketplace directory, Claude Code doesn't open the skill, agent, command, or hook files of plugins the marketplace lists in other directories … To find errors in those files, validate each plugin directory" (`plugins/cli-reference`, checked 2026-11-01). So the second run validates `plugins/izzy-ds`.
 - **Skill discovery,** verified in vercel-labs/skills `docs/creating-skills.md`: `skills/` is searched three levels deep, and plugin manifests also declare skills. `npx skills add IZZY-Agency/izzy-ds --skill izzy-ds` therefore finds `skills/izzy-ds`. This route tracks the repo, not a release (spec §12).
+  - The skills CLI also walks the folders that plugin manifests declare, so it reaches the plugin's copy too. Its `discoverSkills` drops a duplicate name ("Duplicate names are dropped unless `includeDuplicateNames`", vercel-labs/skills, checked 2026-11-01). The copy is byte-identical, so `npx skills add` still offers one `izzy-ds` skill.
 
 - [ ] **Step 1: Write the failing test**
 
 `plugin.test.ts`:
-- Both manifests parse.
-- `plugin.json` `version` equals `package.json` `version`, and the marketplace entry has no `version`.
-- `hooks/hooks.json` equals `pluginHooksJson()`.
-- There is no `SKILL.md` at the repo root. The skills CLI's root-level locations (`skills/`, `skills/.curated/`, `skills/.experimental/`, `skills/.system/`, `.claude/skills/`, `.agents/skills/`) hold only `skills/izzy-ds/SKILL.md`, so `npx skills add` offers exactly one skill. Example repos under `examples/` are not root locations.
-- There is no `CLAUDE.md` at the repo root. Validate warns on one in a plugin root, which fails `--strict`.
+- Both manifests parse: `.claude-plugin/marketplace.json` and `plugins/izzy-ds/.claude-plugin/plugin.json`.
+- The marketplace entry's `source` is exactly `./plugins/izzy-ds`, and the entry has no `version`. `plugin.json`'s `version` equals `package.json`'s, and its `license` is `MIT AND CC-BY-4.0`.
+- `plugins/izzy-ds/hooks/hooks.json` equals `pluginHooksJson()`.
+- **Hygiene: the plugin copy matches the skill.**
+  - `plugins/izzy-ds/` holds exactly `.claude-plugin/plugin.json`, `hooks/hooks.json` and `skills/izzy-ds/**`, and no path under it is a symlink.
+  - The files under `plugins/izzy-ds/skills/izzy-ds/` and under `skills/izzy-ds/` are the same list, and each pair is byte-identical.
+  - On a difference, the message names the first differing path and `npm run sync:plugin-skill`.
+- `sync-plugin-skill.mjs`, run on a temp repo (test inputs), copies a new file, rewrites a changed one and removes a stale one. A symlink under `skills/izzy-ds/` makes it exit 1 with nothing written.
+- There is no `SKILL.md` at the repo root. The skills CLI's root-level locations (`skills/`, `skills/.curated/`, `skills/.experimental/`, `skills/.system/`, `.claude/skills/`, `.agents/skills/`) hold only `skills/izzy-ds/SKILL.md`. The one other `SKILL.md` outside `examples/` is the plugin's copy, which has the same name. Example repos under `examples/` are not root locations.
+- There is no `CLAUDE.md` in `plugins/izzy-ds/`. Validate warns about one at a plugin root, which fails `--strict`. The repo root is now only the marketplace root.
 
 - [ ] **Step 2: Run it to verify it fails**
 
 Run: `npx vitest run test/repo`
 Expected: FAIL.
 
-- [ ] **Step 3: Write the files and the CI job**
+- [ ] **Step 3: Write the files, the script and the CI job, then run `npm run sync:plugin-skill`**
 
 - [ ] **Step 4: Run the tests**
 
 Run: `npx vitest run test/repo`
 Expected: PASS, Plan 0's hygiene test included, which checks the new `ci.yml` job.
 
-The validator itself runs in CI (the `plugin` job), as Global Constraints say. Running it locally is optional: `npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict`, whose last line then reads `Validation passed`.
+The validator itself runs in CI (the `plugin` job), as Global Constraints say. Running it locally is optional: `npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate . --strict && npx --yes -p @anthropic-ai/claude-code@2.1.310 claude plugin validate plugins/izzy-ds --strict`. The last line of each run then reads `Validation passed`.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add .claude-plugin hooks .github/workflows/ci.yml test/repo/plugin.test.ts
+git add .claude-plugin plugins scripts/sync-plugin-skill.mjs package.json .github/workflows/ci.yml test/repo/plugin.test.ts
 git commit -m "feat(dist): Claude Code plugin marketplace with impeccable dependency"
 ```
 
@@ -2081,7 +2106,7 @@ git commit -m "feat(dist): Claude Code plugin marketplace with impeccable depend
   - `--check` exits 1 and lists each mismatch.
   - With no native files yet (0.1), it writes `{ version: 1, files: {} }`.
   - Plan 3 creates the script so that 0.1 can release; Plans 5–6 then modify it rather than create it.
-- `scripts/check-release-version.mjs <tag>` exits 1 unless the tag is `v<version>`, and `<version>` matches `package.json`, `.claude-plugin/plugin.json` and the README's `npx izzy-ds@<version> init` line.
+- `scripts/check-release-version.mjs <tag>` exits 1 unless the tag is `v<version>`, and `<version>` matches `package.json`, `plugins/izzy-ds/.claude-plugin/plugin.json` and the README's `npx izzy-ds@<version> init` line.
 
 - `release.yml`, exactly:
 
@@ -2170,7 +2195,7 @@ jobs:
   3. Publish the first release by hand from a clean checkout of its tag (spec §12). A trusted publisher can only be configured on a package that already exists.
   4. On npmjs.com, add the trusted publisher: owner `IZZY-Agency`, repo `izzy-ds`, workflow filename `release.yml`, environment `npm-release`. Its first publish must happen within 2 days.
   5. Set publishing access to "Require two-factor authentication and disallow tokens".
-  6. For every release, bump the version in `package.json`, `.claude-plugin/plugin.json` and `README.md` together.
+  6. For every release, bump the version in `package.json`, `plugins/izzy-ds/.claude-plugin/plugin.json` and `README.md` together.
 - **The README `## Install` section**, each line naming the exact current version:
   - `> Set up izzy-ds in this project: run \`npx izzy-ds@<version> init\` and follow its instructions.` (spec §9)
   - `npx skills add IZZY-Agency/izzy-ds --skill izzy-ds`, with a note that this route tracks the repo, not a pinned release

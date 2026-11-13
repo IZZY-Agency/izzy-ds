@@ -34,10 +34,11 @@ const source = async (root: string) => runSource(await ctxOf(root));
 
 /**
  * A copy of the fixture, changed by `edit`. `modules`: link the kit's node_modules whole ('kit'); a node_modules of its
- * own holding a link to the kit's `tailwindcss` ('own'); or an empty one ('none'), for a test-input package. Never write
- * into a linked package: the write would go through the link into the kit's own install.
+ * own holding a link to the kit's `tailwindcss` ('own'), or to each of the kit's packages ('links', so stylelint runs
+ * too); or an empty one ('none'), for a test-input package. Never write into a linked package: the write would go
+ * through the link into the kit's own install.
  */
-function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'none' = 'kit'): string {
+function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'links' | 'none' = 'kit'): string {
   const root = path.join(realpathSync(tempDir('izzy-tailwind-review-')), 'project');
   cpSync(fixture, root, { recursive: true });
   mkdirSync(path.join(root, '.git'));
@@ -45,6 +46,9 @@ function copyOf(edit: (root: string) => void, modules: 'kit' | 'own' | 'none' = 
   else {
     mkdirSync(path.join(root, 'node_modules'));
     if (modules === 'own') symlinkSync(path.join(packageRoot(), 'node_modules', 'tailwindcss'), path.join(root, 'node_modules', 'tailwindcss'), 'dir');
+    if (modules === 'links') {
+      for (const name of readdirSync(path.join(packageRoot(), 'node_modules'))) symlinkSync(path.join(packageRoot(), 'node_modules', name), path.join(root, 'node_modules', name));
+    }
   }
   edit(root);
   return root;
@@ -328,6 +332,73 @@ describe('re-review 3: a refusal in the compile child keeps its tool', () => {
 });
 
 // PR #14 Codex review, round 3 (pr14-codex-fixes-3.md), rows 3, 4 and 6.
+describe('PR #16 round 4: a package variant gives no source motion finding', () => {
+  // test input: a CSS package that defines hocus with a hover branch and a focus branch
+  const hocusKit = (r: string) => {
+    write(r, 'node_modules/hocus-kit/package.json', JSON.stringify({ name: 'hocus-kit', version: '1.0.0', style: 'index.css' }));
+    write(r, 'node_modules/hocus-kit/index.css', '/* test input */\n@custom-variant hocus {\n  &:hover {\n    @slot;\n  }\n  &:focus {\n    @slot;\n  }\n}\n');
+  };
+  const withEntry = (r: string, text: string) =>
+    write(r, 'src/app/globals.css', `${read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "hocus-kit";')}\n/* test input */\n${text}`);
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const motionOf = (units: CheckUnitResult[]) => findingsOf(units).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.snippet]);
+
+  // the variant is defined in a second place (a package): the rendered stage hovers the element (web/hover-scale)
+  it('neither a declaration under it, an @apply under it, a utility that uses it nor a class with it', async () => {
+    const root = copyOf((r) => {
+      hocusKit(r);
+      withEntry(r, '.c {\n  @variant hocus {\n    .a {\n      scale: 1.05;\n    }\n    @apply scale-105;\n  }\n}\n@utility lift {\n  @variant hocus {\n    scale: 1.05;\n  }\n}\n');
+      write(r, 'src/components/Btn.tsx', '// test input\nexport const B = () => <p className="lift hocus:scale-105" />;\n');
+    }, 'links');
+    const units = await source(root);
+    expect(errorOf(units)).toBeUndefined();
+    expect(motionOf(units)).toEqual([]);
+  }, 30_000);
+});
+
+describe("PR #16 round 5, row 9: the sibling check compares a declaration's conditions one by one, never by their text", () => {
+  // test input: a package whose two utilities sit under attribute selectors holding the display separator ` » `
+  it('reports the fallback a sibling under a different condition leaves unfilled', async () => {
+    const root = copyOf((r) => {
+      // test input: an easing token, so the filler's slot value is a proven one (as in row 6 above)
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      write(r, 'node_modules/sep-kit/package.json', JSON.stringify({ name: 'sep-kit', version: '1.0.0', style: 'index.css' }));
+      write(r, 'node_modules/sep-kit/index.css', '/* test input */\n@utility filler {\n  &[data-key="a » b » c » d"] {\n    --tw-ease: var(--fx-motion-easing-emphasized);\n  }\n}\n@utility consumer {\n  &[data-key="a » c » b » d"] {\n    transition-timing-function: var(--tw-ease, ease);\n  }\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "sep-kit";'));
+      write(r, 'src/components/Sep.tsx', '// test input\nexport const S = () => <i className="filler consumer" data-key="a » c » b » d" />;\n');
+    }, 'links');
+    await runBuild(root, await loadConfig(root));
+    const units = await source(root);
+    expect(errorOf(units)).toBeUndefined();
+    const found = findingsOf(units).filter((f) => f.file === 'src/components/Sep.tsx' && f.rule === 'web/tailwind-utility-value');
+    expect(found.map((f) => [f.snippet, f.message.includes('Raw fallback "ease"')])).toEqual([['consumer', true]]);
+  }, 30_000);
+});
+
+describe('PR #16 round 6, row 5: a repeated class attribute never shares a sibling group', () => {
+  // test input: a package whose filler fills the slot its consumer reads; HTML keeps only the first class attribute
+  it('reports the fallback for the consumer alone, and for one whose filler sits in a repeated attribute: 1, 0 and 1', async () => {
+    const root = copyOf((r) => {
+      editJson(r, 'tokens/foundation/scale.tokens.json', (json) => {
+        (json.motion as Record<string, unknown>).easing = { $type: 'cubicBezier', emphasized: { $value: [0.3, 0, 0, 1] } };
+      });
+      write(r, 'node_modules/dup-kit/package.json', JSON.stringify({ name: 'dup-kit', version: '1.0.0', style: 'index.css' }));
+      write(r, 'node_modules/dup-kit/index.css', '/* test input */\n@utility consumer {\n  transition-timing-function: var(--tw-ease, ease);\n}\n@utility filler {\n  --tw-ease: var(--fx-motion-easing-emphasized);\n}\n');
+      write(r, 'src/app/globals.css', read(r, 'src/app/globals.css').replace('@import "../../dist/css/tailwind.css";', '@import "../../dist/css/tailwind.css";\n@import "dup-kit";'));
+      write(r, 'src/pages/one.html', '<i class="consumer">test input</i>\n');
+      write(r, 'src/pages/both.html', '<i class="consumer filler">test input</i>\n');
+      write(r, 'src/pages/repeated.html', '<i class="consumer" class="filler">test input</i>\n');
+    }, 'links');
+    await runBuild(root, await loadConfig(root));
+    const units = await source(root);
+    expect(errorOf(units)).toBeUndefined();
+    const count = (file: string) => findingsOf(units).filter((f) => f.file === file && f.rule === 'web/tailwind-utility-value').length;
+    expect([count('src/pages/one.html'), count('src/pages/both.html'), count('src/pages/repeated.html')]).toEqual([1, 0, 1]);
+  }, 30_000);
+});
+
 describe('round 3, row 3: only the files scanned this run leave the build unjudged', () => {
   it('judges a loaded stylesheet that is not CSS by name, at that file', async () => {
     const root = copyOf((r) => {

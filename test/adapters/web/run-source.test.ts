@@ -173,11 +173,13 @@ describe('runSource under scope.files', () => {
     expect(main.findings.map((f) => [f.rule, f.line, f.snippet])).toEqual([['web/registry-only', 6, 'padding: 13px']]);
   }, 60_000);
 
-  it('runs the pseudo-locale check only when a catalog or a pseudo file is in scope', async () => {
-    for (const file of ['src/i18n/en.json', 'src/i18n/en-XA.json']) {
-      const units = await runSource(await ctxOf(fixture, { all: false, files: [file], components: [] }));
-      expect(pairs(units)).toEqual([['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail']]);
-    }
+  it('runs the pseudo-locale check only when a catalog or a pseudo file is in scope, and the copy check only on a catalog in scope', async () => {
+    const run = async (file: string) => pairs(await runSource(await ctxOf(fixture, { all: false, files: [file], components: [] })));
+    expect(await run('src/i18n/en.json')).toEqual([
+      ['web:source:copy:src/i18n/en.json', 'pass'],
+      ['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail'],
+    ]);
+    expect(await run('src/i18n/en-XA.json')).toEqual([['web:source:pseudo-locale:src/i18n/en-XA.json', 'fail']]);
   }, 60_000);
 });
 
@@ -586,5 +588,125 @@ describe('template-finding markers come from the framework parser only (PR #13 r
     for (const file of Object.keys(reals)) {
       expect(unit(units, `web:source:templates:${file}`).findings.map((f) => f.suppression)).toEqual([{ marker: 'stylelint-disable-next-line', reason: 'approved' }]);
     }
+  }, 60_000);
+});
+
+describe("PR #16 rounds 3 and 4: a static style beside bound styles that touch motion is the rendered stage's", () => {
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  // Test inputs: a static transition beside a bound duration (Vue's and Svelte's merge decides it: the rendered stage's
+  // web/animated-layout-property), the same with !important (Codex r4 #11), and beside a bound style without motion
+  const FILES: Record<string, string> = {
+    'src/x/A.vue': '<template>\n  <p style="transition: width 200ms" :style="{ transitionDuration: \'0s\' }">test input</p>\n</template>\n',
+    'src/x/B.svelte': '<p style="transition: width 200ms" style:transition-duration="0s">test input</p>\n',
+    'src/x/C.vue': '<template>\n  <p style="transition: width 200ms" :style="{ color: \'red\' }">test input</p>\n</template>\n',
+    'src/x/D.svelte': '<p style="transition: width 200ms" style:color="red">test input</p>\n',
+    'src/x/E.vue': '<template>\n  <p style="transition: width 200ms !important" :style="{ transitionDuration: \'0s\' }">test input</p>\n</template>\n',
+  };
+  it('reports the static transition only when no bound style touches motion, once', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(FILES)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(FILES), components: [] }));
+    const found = units.flatMap((u) => u.findings).filter((f) => MOTION.has(f.rule)).map((f) => [f.file, f.line, f.rule]);
+    expect(found.sort()).toEqual([
+      ['src/x/C.vue', 2, 'web/animated-layout-property'],
+      ['src/x/D.svelte', 1, 'web/animated-layout-property'],
+    ]);
+  }, 60_000);
+});
+
+describe("PR #16 round 5, row 16: a template's static style is judged once, by the pass that sees its element", () => {
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  // Test inputs: an Astro component's style and a spread element's (the rendered stage's web/animated-layout-property and
+  // web/transition-all), a plain Astro element's, and an HTML file's
+  const FILES: Record<string, string> = {
+    'src/x/A.astro': '---\nimport Card from "./Card.astro";\n---\n<Card style="transition: width 1s" />\n<div {...Astro.props} style="transition: all 1s"></div>\n<div style="transition: width 1s"></div>\n',
+    'src/x/B.html': '<p style="transition: width 1s">test input</p>\n',
+  };
+  it('reports the plain Astro element once, and the HTML one once, both by the template pass', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(FILES)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(FILES), components: [] }));
+    const found = units.flatMap((u) => u.findings.map((f) => [u.unit, f])).filter(([, f]) => MOTION.has((f as { rule: string }).rule))
+      .map(([unit, f]) => [unit, (f as { line: number }).line, (f as { rule: string }).rule]);
+    expect(found.sort()).toEqual([
+      ['web:source:templates:src/x/A.astro', 6, 'web/animated-layout-property'],
+      ['web:source:templates:src/x/B.html', 1, 'web/animated-layout-property'], // PR #16 round 6, row 13: the template pass's
+    ]);
+  }, 60_000);
+});
+
+describe('the motion rules through runSource (unslop plan Task 3)', () => {
+  // Test inputs: one file for each place the motion rules read declarations.
+  const MOTION = new Set(['web/transition-all', 'web/animated-layout-property', 'web/hover-scale']);
+  const SOURCES: Record<string, string> = {
+    'src/motion.css': [
+      '.a { transition: all 200ms; }',
+      '.b:hover { transform: scale(1.05); }',
+      '@keyframes slide { to { left: 10px; } }',
+      '@-webkit-keyframes slide { to { left: 10px; } }',
+      '@keyframes fade { to { opacity: 1; } }',
+      '',
+    ].join('\n'),
+    'src/media.css': '@media (hover: hover) {\n  .a:hover { scale: 1.05; }\n}\n',
+    // line 7: `$d ease` is a variable where the property may stand; PR #16 round 5 (row 15) reads SCSS as written only,
+    // so the compiled CSS, where it is `200ms ease`, is no longer judged for motion
+    'src/hover.scss': '.card {\n  &:hover {\n    transform: scale(1.05);\n  }\n}\n$d: 200ms;\n.a { transition: $d ease; }\n',
+    'src/inline.html': '<p style="transition: width 200ms">x</p>\n',
+    'src/Motion.tsx': "export const Motion = () => <i style={{ transition: 'all 200ms' }} />;\n",
+  };
+
+  it('reports web/transition-all, web/animated-layout-property and web/hover-scale, an SCSS declaration once', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(SOURCES)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(SOURCES), components: [] }));
+    const motion = (id: string) => unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.snippet]);
+    const compiledOnly = (id: string) => unit(units, id).findings.filter((f) => MOTION.has(f.rule) && f.message.includes('(in the compiled CSS of ')).map((f) => [f.rule, f.line]);
+    expect(motion('web:source:stylelint:src/motion.css')).toEqual([
+      ['web/transition-all', 1, 'transition: all 200ms'],
+      ['web/hover-scale', 2, 'transform: scale(1.05)'],
+      ['web/animated-layout-property', 3, 'left: 10px'],
+      ['web/animated-layout-property', 4, 'left: 10px'],
+    ]);
+    expect(motion('web:source:stylelint:src/media.css')).toEqual([['web/hover-scale', 2, 'scale: 1.05']]);
+    expect(motion('web:source:stylelint:src/hover.scss')).toEqual([['web/hover-scale', 3, 'transform: scale(1.05)']]);
+    expect(compiledOnly('web:source:stylelint:src/hover.scss')).toEqual([]);
+    // PR #16 round 6, row 13: an HTML style attribute's motion is the template pass's, which sees the element
+    expect(motion('web:source:stylelint:src/inline.html')).toEqual([]);
+    expect(motion('web:source:templates:src/inline.html')).toEqual([['web/animated-layout-property', 1, 'transition: width 200ms']]);
+    expect(motion('web:source:templates:src/Motion.tsx')).toEqual([['web/transition-all', 1, "transition: 'all 200ms'"]]);
+  }, 60_000);
+
+  // Test inputs for the Task 3 review: values a source pass can't read, which the compiled pass reads when there is one.
+  const UNREAD: Record<string, string> = {
+    'src/fn.scss': [
+      "@use 'sass:map';",
+      '$t: (fade: opacity 200ms, slide: all 200ms);',
+      '.b { transition: map.get($t, fade); }',
+      ".c { transition: unquote('opacity 200ms'); }",
+      '.d { transition: map.get($t, slide); }',
+      '',
+    ].join('\n'),
+    'src/fn.less': ['.c { transition: e("opacity 200ms"); }', '.d { transition: e("all 1s"); }', '@sel: ~".btn";', '@{sel}:hover { transform: scale(1.05); }', ''].join('\n'),
+    'src/Fn.vue': '<template>\n  <i />\n</template>\n<style lang="scss">\n.b { transition: map-get((f: opacity 1s), f); }\n</style>\n',
+    'src/fn.css': '.a { transition: env(--t); }\n.b { transition: attr(data-t type(<time>)); }\n',
+  };
+
+  // PR #16 round 5, row 15: the compiled pass no longer runs the motion rules: a variable's value, a mixin's body and an
+  // interpolated selector are second places, which the rendered stage reads (web/transition-all, web/hover-scale)
+  it('review items 1 and 6: a function decides nothing at source, and nothing is judged through the compiled CSS', async () => {
+    const root = copyOf((r) => {
+      for (const [file, text] of Object.entries(UNREAD)) write(r, file, text);
+    });
+    const units = await runSource(await ctxOf(root, { all: false, files: Object.keys(UNREAD), components: [] }));
+    const motion = (id: string) =>
+      unit(units, id).findings.filter((f) => MOTION.has(f.rule)).map((f) => [f.rule, f.line, f.message.includes('(in the compiled CSS of ') ? 'compiled' : 'source']);
+    expect(motion('web:source:stylelint:src/fn.scss')).toEqual([]);
+    // Less @{sel}:hover: the source pass reads no hover in an interpolated selector
+    expect(motion('web:source:stylelint:src/fn.less')).toEqual([]);
+    expect(motion('web:source:stylelint:src/Fn.vue')).toEqual([]);
+    expect(motion('web:source:stylelint:src/fn.css')).toEqual([]);
   }, 60_000);
 });

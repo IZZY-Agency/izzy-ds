@@ -1,7 +1,8 @@
 // Vue single-file components (Plan 4 Task 5): `vue/compiler-sfc` parse, template AST walk.
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
-import { addClassExpr, addClassString, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, newScan, parseExpression, rootState, sitesOf, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { addClassExpr, addClassString, addStyleDeclarations, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, inStyleApplication, markDynamic, newScan, parseExpression, rootState, sitesOf, tagPath, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { attributeOffsets } from './entities.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
 export interface SfcBlock { content: string; lang?: string; loc: { start: { offset: number } } }
@@ -48,43 +49,127 @@ const ELEMENT = 1;
 const ATTRIBUTE = 6;
 const DIRECTIVE = 7;
 
-// Parses a directive expression and hands it over with the offset base of its first character.
-function expression(source: string, start: number, use: (n: Node, base: number) => void): void {
+// Parses a directive expression and hands it over with the offset base of its first character; `unread`, when it can't.
+function expression(source: string, start: number, use: (n: Node, base: number) => void, unread: () => void = () => {}): void {
   const n = parseExpression(source);
   if (n !== null) use(n, start - 1);
+  else unread();
+}
+
+// @vue/compiler-core ElementTypes: a plain element, as opposed to a component, a slot or a template
+const PLAIN_ELEMENT = 0;
+
+// A static attribute's value: where it starts in the file, after its quote, and where each of its decoded characters is
+// written there (PR #16 round 7, row 8: Vue decodes character references).
+function attributeValue(value: { content: string; loc: { source: string; start: { offset: number } } }) {
+  const quoted = /^["']/.test(value.loc.source) ? 1 : 0;
+  const start = value.loc.start.offset + quoted;
+  return { start, map: attributeOffsets(value.loc.source.slice(quoted, value.loc.source.length - quoted), value.content, start) };
+}
+
+/**
+ * Whether an element's class and style attributes are its own (PR #16 rounds 4 and 7): a plain element, never a component
+ * (which decides where they go and what joins them); no `v-bind="…"` object or dynamic `:[name]` binding, which may
+ * carry either; and no static class or style attribute written twice, one without a value included (round 7, row 4: Vue
+ * reports a duplicate attribute). A root element's fallthrough class and style come from each parent that uses the
+ * component: the rendered stage judges them.
+ */
+function ownAttributes(node: VueNode): boolean {
+  if (node.tagType !== PLAIN_ELEMENT) return false;
+  const props: VueNode[] = node.props ?? [];
+  if (props.some((p) => p.type === DIRECTIVE && p.name === 'bind' && (p.arg === undefined || p.arg === null || p.arg.isStatic !== true))) return false;
+  const written = props.filter((p) => p.type === ATTRIBUTE && (p.name === 'class' || p.name === 'style')).map((p) => p.name);
+  return new Set(written).size === written.length;
 }
 
 // A Vue template node: `type` is a @vue/compiler-core NodeTypes number.
 type VueNode = Omit<Node, 'type'> & { type: number };
 
-function walk(node: VueNode, scan: Scan, st: State): void {
+// Every element of a template, in source order, with a stack of its own (PR #16 round 7, row 15).
+function walk(root: VueNode, scan: Scan, state: State): void {
+  const stack: [VueNode, State][] = [[root, state]];
+  while (stack.length > 0) {
+    const [node, st] = stack.pop()!;
+    const next = visit(node, scan, st);
+    const children: unknown[] = node.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (typeof child === 'object' && child !== null) stack.push([child as VueNode, next]);
+    }
+  }
+}
+function visit(node: VueNode, scan: Scan, st: State): State {
   let next = st;
   if (node.type === ELEMENT) {
-    if (node.tag !== 'template') next = { ...st, tags: [...st.tags, node.tag] };
-    // an element's class and :class are one group: the classes it applies together
-    scan.group = node.loc.start.offset;
-    for (const prop of node.props ?? []) {
-      if (prop.type === ATTRIBUTE && prop.name === 'class' && prop.value) {
-        const quoted = /^["']/.test(prop.value.loc.source) ? 1 : 0;
-        addClassString(scan, prop.value.content, prop.value.loc.start.offset + quoted, next);
-      } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.exp?.type === 4 && prop.arg?.isStatic) {
-        const arg = prop.arg.content;
-        if (arg === 'class') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next));
-        else if (arg === 'style') expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next));
+    if (node.tag !== 'template') next = { ...st, path: tagPath(st.path, String(node.tag)), element: ownAttributes(node) };
+    const element = node.tag !== 'template' && next.element === true;
+    // an element's class and :class are one group: the classes it applies together; its static style and its :style
+    // bindings are one style application, the static one first (PR #16 rounds 3 and 4); stylelint judges the static
+    // one's values
+    inClassGroup(scan, node.loc.start.offset, () => inStyleApplication(scan, () => {
+      for (const prop of node.props ?? []) {
+        if (prop.type === ATTRIBUTE && prop.name === 'style' && prop.value) {
+          const { start, map } = attributeValue(prop.value);
+          if (map === null) {
+            if (scan.app !== undefined) scan.app.unknown = true; // no place in it can be trusted
+          } else {
+            addStyleDeclarations(scan, prop.value.content, start, next, { motionOnly: true, static: true }, (offset) => map.start(offset));
+          }
+        }
       }
-    }
-    delete scan.group;
+      for (const prop of node.props ?? []) {
+        if (prop.type === ATTRIBUTE && prop.name === 'class' && prop.value) {
+          const { start, map } = attributeValue(prop.value);
+          addClassString(scan, prop.value.content, start, next, {}, map === null ? undefined : (offset) => map.start(offset));
+        } else if (prop.type === DIRECTIVE && prop.name === 'bind' && prop.arg?.isStatic) {
+          const arg = prop.arg.content;
+          // a same-name shorthand (`:style`, `:class`) binds a name of that name: unknown (PR #16 round 5, row 3)
+          const unknownStyle = () => {
+            if (scan.app !== undefined) scan.app.unknown = true;
+          };
+          if (prop.exp?.type !== 4) {
+            if (arg === 'class') markDynamic(scan);
+            else if (arg === 'style') unknownStyle();
+          } else if (arg === 'class') {
+            expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addClassExpr(scan, n, base, next), () => markDynamic(scan));
+          } else if (arg === 'style') {
+            expression(prop.exp.content, prop.exp.loc.start.offset, (n, base) => addStyleExpr(scan, n, base, next), unknownStyle);
+          }
+        }
+      }
+    }, element), element);
   }
-  for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) walk(child as VueNode, scan, next);
+  return next;
 }
 
-// Names a template introduces (v-for aliases, v-slot / # / slot-scope parameters); they shadow script bindings.
-function templateNames(node: VueNode, out: Set<string>): void {
+// The alias part of a `v-for` (`(item, i)` of `(item, i) in items`): the text before its first ` in ` or ` of `. Found
+// with single-character boundaries (PR #16 round 6, row 15's audit): `/^([\s\S]*?)\s+(?:in|of)\s+/` backtracks over each
+// whitespace run, quadratic on a long one.
+export function forAliases(expression: string): string | null {
+  const m = /\s(?:in|of)\s/.exec(expression);
+  return m === null ? null : expression.slice(0, m.index).trimEnd();
+}
+
+// Names a template introduces (v-for aliases, v-slot / # / slot-scope parameters); they shadow script bindings. Read with
+// a stack of its own (PR #16 round 7, row 15).
+function templateNames(root: VueNode, out: Set<string>): void {
+  const stack: VueNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    names(node, out);
+    const children: unknown[] = node.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (typeof child === 'object' && child !== null) stack.push(child as VueNode);
+    }
+  }
+}
+function names(node: VueNode, out: Set<string>): void {
   if (node.type === ELEMENT) {
     for (const prop of node.props ?? []) {
       let source: string | null = null;
       if (prop.type === DIRECTIVE && prop.exp) {
-        if (prop.name === 'for') source = /^([\s\S]*?)\s+(?:in|of)\s+[\s\S]*$/.exec(prop.exp.content)?.[1] ?? null;
+        if (prop.name === 'for') source = forAliases(prop.exp.content);
         else if (prop.name === 'slot') source = prop.exp.content;
       } else if (prop.type === ATTRIBUTE && prop.name === 'slot-scope' && prop.value) {
         source = prop.value.content;
@@ -92,7 +177,6 @@ function templateNames(node: VueNode, out: Set<string>): void {
       if (source !== null) for (const name of boundNames(source)) out.add(name);
     }
   }
-  for (const child of node.children ?? []) if (typeof child === 'object' && child !== null) templateNames(child as VueNode, out);
 }
 
 /** The style sites of a parsed SFC, given its script blocks' programs (each with its offset in the file). */

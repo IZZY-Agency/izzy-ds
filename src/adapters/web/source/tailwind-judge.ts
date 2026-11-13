@@ -1,7 +1,8 @@
 // The Tailwind check, judge side (Plan 4 Task 22): each class candidate's compiled declarations judged with Task 3's
-// value rules, as the source stage judges a stylesheet, and reported on the class's file, line and column. Units:
-// web:source:tailwind:<file> (one per file in scope with a class), or one web:source:tailwind `error` (the entry
-// doesn't compile, tailwindcss is missing or outside its range) or `not-run` (no entry, or several).
+// value rules, and each static class list with the motion rules (unslop plan Task 4, tailwind-motion.ts), as the source
+// stage judges a stylesheet, and reported on the class's file, line and column. Units: web:source:tailwind:<file> (one
+// per file in scope with a class), or one web:source:tailwind `error` (the entry doesn't compile, tailwindcss is missing
+// or outside its range) or `not-run` (no entry, or several).
 import path from 'node:path';
 import valueParser from 'postcss-value-parser';
 import type { AdapterContext } from '../../../core/adapter.js';
@@ -15,6 +16,7 @@ import { loadSyntax, markupLocals } from './feeds.js';
 import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
 import { syntaxKindOf } from './stylelint-config.js';
+import { motionFailure } from './stylelint-rules.js';
 import { annotate, findSuppressions, suppressionsOf, type Suppression } from './suppressions.js';
 import { applySitesOf, mergedFacts, NoUtilitiesError, tailwindSession, type CompiledDecl, type OffScale, type TailwindBuild, type UnscannedDecl } from './tailwind-compile.js';
 import type { TailwindEntry } from './tailwind-entry.js';
@@ -23,6 +25,7 @@ import { readTailwindMap, webDistDir } from '../tokens/output.js';
 import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
+import { classMotion, NO_UTILITIES, repoUtilities, variantsOf, type RepoUtilities } from './tailwind-motion.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
@@ -103,8 +106,7 @@ function reportedAt(site: ClassSite, v: Violation, reported: readonly Finding[])
 // condition the utility adds itself (`@utility x { @media … { --tw-ease: … } }`, `&:hover`) stays one.
 const SELECTOR_CLASS = /\.((?:\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]|[\w-]|[^\x00-\x7f])+)/g;
 function compiledConditions(decl: CompiledDecl, token: string): string[] {
-  if (decl.context === '') return [];
-  return decl.context.split(' » ').map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
+  return decl.chain.map((part) => (part.startsWith('@') ? part : part.replace(SELECTOR_CLASS, (m, name: string) => (cssIdentName(name) === token ? '&' : m))));
 }
 // Whether a replacement applies wherever the consumer does: each of its conditions is one of the consumer's.
 function coveredBy(replacement: readonly string[], consumer: readonly string[]): boolean {
@@ -140,19 +142,6 @@ function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: 
   return ok;
 }
 
-// The variants of a class (`md:hover:` of `md:hover:p-px`), split at top-level colons.
-function variantsOf(token: string): string {
-  let depth = 0;
-  let cut = 0;
-  for (let i = 0; i < token.length; i++) {
-    const c = token[i];
-    if (c === '[' || c === '(') depth++;
-    else if (c === ']' || c === ')') depth--;
-    else if (c === ':' && depth === 0) cut = i + 1;
-  }
-  return token.slice(0, cut);
-}
-
 /**
  * Judges each class site's compiled declarations: the scope's index and feeds (the run's, merged with the build's) and
  * the file's locals, plus the build's theme definitions and the class's own custom properties. A Tailwind slot
@@ -165,9 +154,20 @@ export function judgeClasses(
   scope: Pick<ValueScope, 'index' | 'feeds' | 'prefix'>,
   locals: ValueScope['locals'] = new Map(),
   reported: readonly Finding[] = [],
+  utilities: RepoUtilities = NO_UTILITIES,
+  onMotionError: (message: string) => void = () => {},
 ): Finding[] {
   const declsOf = (site: ClassSite): readonly CompiledDecl[] =>
     build.byClass.get(site.token) ?? build.inline.find((i) => i.site.group === site.group && i.site.token === site.token)?.decls ?? [];
+  let ranks: Map<string, number> | undefined; // made once a list needs it
+  const rank = (token: string) => (ranks ??= new Map([...build.byClass.keys()].map((t, i) => [t, i]))).get(token) ?? -1;
+  // PR #16 round 6, row 2: a failure in the motion rules costs only their findings, never the run or the value rules
+  let motion = new Map<ClassSite, Finding[]>();
+  try {
+    motion = classMotion(sites, declsOf, rank, utilities, build.properties);
+  } catch (err) {
+    onMotionError(errorText(err));
+  }
   // PR #14 row 6: a slot a sibling fills makes a fallback dead only when both always apply together: the same group,
   // the same variant stack, and neither under a condition (`on && 'x'`, an object key, a cva/tv variant)
   const conditionsOf = (site: ClassSite) => `${site.group}\u0000${variantsOf(site.token)}`;
@@ -195,7 +195,8 @@ export function judgeClasses(
   const findings: Finding[] = [];
   for (const site of sites) {
     const decls = declsOf(site);
-    if (decls.length === 0) continue;
+    if (decls.length === 0) continue; // an off-scale class builds nothing here: its one finding is web/tailwind-off-scale
+    findings.push(...(motion.get(site) ?? []));
     const own = new Map<string, string[]>();
     for (const d of decls) if (d.property.startsWith('--')) own.set(d.property, [...(own.get(d.property) ?? []), d.value]);
     const seen = new Set<string>();
@@ -326,6 +327,7 @@ export interface PreparedTailwind {
   sitesOf: Map<string, ClassSite[]>;
   markersOf: Map<string, Suppression[]>;
   kit?: KitTokens; // the kit's theme variables' tokens (off-scale suggestions)
+  utilities?: RepoUtilities; // the repo's own @utility names: the motion rules skip a class they define (PR #16 round 4)
 }
 
 /**
@@ -353,11 +355,8 @@ export async function prepareTailwind(ctx: AdapterContext<WebOptions>, run: Omit
     const registryNames = new Set(ctx.registry.tokens.flatMap((t) => [t.names.web, ...t.aliases]).filter((n) => n.startsWith('--')));
     // the kit's Tailwind theme variables: the default scale is checked against them, a token's value orders them
     const { themeVars, kit } = await kitThemeOf(ctx);
-    return {
-      ...(await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars }))),
-      added,
-      kit,
-    };
+    const prepared = await prepareSites(ctx, run, scanned, sitesOf, markersOf, (candidates) => session.build(choice.entry, candidates, new Set(scanned.css), { outputs, registryNames, themeVars }));
+    return { ...prepared, added, kit, utilities: await utilitiesOf(ctx, texts, [choice.entry, ...scanned.css, ...(prepared.build?.resolved ?? [])]) };
   } catch (err) {
     if (err instanceof NoUtilitiesError) return { final: [unit('web:source:tailwind', 'not-run', [], err.message)], sitesOf, markersOf, added: [] };
     return { final: [unit('web:source:tailwind', 'error', [], errorText(err))], sitesOf, markersOf, added: [] };
@@ -409,6 +408,17 @@ async function prepareSites(
   return { build: built, sitesOf, markersOf };
 }
 
+// The repo's own `@utility` names (PR #16 round 4): in the entry, the run's stylesheets and every repo stylesheet the
+// build loads, which a class names in a second place.
+async function utilitiesOf(ctx: AdapterContext<WebOptions>, texts: ReadonlyMap<string, string>, files: readonly string[]): Promise<RepoUtilities> {
+  const read: string[] = [];
+  for (const file of new Set(files)) {
+    const text = texts.get(file) ?? (await readTextSafe(ctx.root, file).catch(() => ''));
+    if (text.includes('@utility')) read.push(text);
+  }
+  return repoUtilities(read);
+}
+
 /**
  * The kit's Tailwind theme variables (themes.json), which the default-scale check builds its suggestions from, and each
  * one's token: its name (a colour's role) and its value in the default permutation (the order).
@@ -452,20 +462,22 @@ export async function tailwindUnitsOf(
       continue;
     }
     let locals = new Map<string, string[]>();
+    let motionError: string | undefined;
     try {
       if (MARKUP_EXT.has(extOf(file))) locals = await markupLocals((await summaryOf(parses, file, texts.get(file) ?? (await readTextSafe(ctx.root, file)), project)).styleBlocks, project);
     } catch {
       // as the template unit: no locals
     }
     const findings = [
-      ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported),
+      ...judgeClasses(list, build, { index: scope.index, prefix: scope.prefix, feeds: scope.feeds }, locals, reported, prepared.utilities, (message) => (motionError = message)),
       ...list.flatMap((site) => {
         const off = build.offScale.get(site.token);
         return off === undefined ? [] : [offScaleFinding(site, off, prepared.kit ?? { value: () => undefined, name: () => undefined })];
       }),
     ].sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     const annotated = annotate(findings, new Map([[file, prepared.markersOf.get(file) ?? []]]));
-    units.push(unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated));
+    const done = unit(id, annotated.length > 0 ? 'fail' : 'pass', annotated);
+    units.push(motionError === undefined ? done : { ...done, detail: motionFailure(file, motionError, 'its classes') });
   }
   // round 3 row 3: a loaded repo stylesheet the run doesn't scan (not CSS by name, a generated glob the kit didn't
   // write) is judged here, at its own lines
