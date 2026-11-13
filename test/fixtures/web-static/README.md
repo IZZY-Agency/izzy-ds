@@ -5,6 +5,7 @@ Every file here is a test input (Plan 4 Task 11), not real data. Each rendered p
 - `serve.mjs`: a static server for `site/` on the port in `argv[2]`.
 - `site/izzy-ds/states/index.json`: the states-route gallery index (Button: default, disabled).
 - `site/<locale>/izzy-ds/states/Button/default`: pseudo text at `en-XA` (the hard-coded `Hard-coded test input`, a `translate="no"` span, the number 2026 and a bracket split across a tag); plain English at `en`.
+  - At `en`, the looping-animation inputs (Task 12): a badge with `animation: pulse 2s infinite` (looping, not a live region), a spinner looping inside `role="status"` (exempt) and an entrance that runs three iterations (finite).
 - `site/<locale>/izzy-ds/states/Button/disabled`: grey `#777` text on `#888` (low contrast, for axe).
 - `site/<locale>/list/`: pseudo text at `en-XA`.
 - `site/<locale>/unwired/`: plain English at every locale (never loads the pseudo locale).

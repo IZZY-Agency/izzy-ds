@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runBuild, ServerError, startServer, type Running } from '../../../src/adapters/web/rendered/server.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { tempDir } from '../../helpers/temp.js';
+import { withPortLock } from './helpers.js';
 
 // Test inputs: test/fixtures/web-static (a static server on a fixed port) and test/fixtures/web-server (two commands
 // that misbehave).
@@ -13,6 +14,7 @@ const staticDir = path.join(import.meta.dirname, '../../fixtures/web-static');
 const serverDir = path.join(import.meta.dirname, '../../fixtures/web-server');
 const URL_4391 = 'http://127.0.0.1:4391';
 const SERVE = ['node', 'serve.mjs', '4391'];
+const PORT_WAIT_MS = 900_000; // the lock may be held through a whole rendered run
 
 const alive = (pid: number): boolean => {
   try {
@@ -42,7 +44,8 @@ afterEach(async () => {
 });
 
 describe('startServer', () => {
-  it('waits for the first HTTP answer; stop() leaves no process', async () => {
+  // the fixed port's lock (helpers.ts): run-rendered.slow.test.ts starts the same fixture server on 4391
+  it('waits for the first HTTP answer; stop() leaves no process', () => withPortLock(4391, async () => {
     const s = await startServer(SERVE, staticDir, `${URL_4391}/izzy-ds/states/index.json`, 20000, {});
     running.push(s);
     expect(s.pid).not.toBeNull();
@@ -50,7 +53,7 @@ describe('startServer', () => {
     await s.stop();
     expect(alive(s.pid!)).toBe(false);
     await expect(fetch(`${URL_4391}/`)).rejects.toThrow();
-  });
+  }), PORT_WAIT_MS);
 
   it('a command that exits at once is a ServerError naming the command, the code and stderr, within 2 s', async () => {
     const t0 = Date.now();
@@ -72,15 +75,19 @@ describe('startServer', () => {
     expect(count('never-listens.mjs')).toBe(before);
   });
 
-  it('a second server on a port in use is refused before anything is spawned', async () => {
+  it('a second server on a port in use is refused before anything is spawned', () => withPortLock(4391, async () => {
     const first = await startServer(SERVE, staticDir, URL_4391, 20000, {});
     running.push(first);
-    const before = count('serve.mjs 4391');
-    const err = await startServer(SERVE, staticDir, URL_4391, 20000, {}).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ServerError);
-    expect((err as ServerError).message).toBe('http://127.0.0.1:4391 already in use');
-    expect(count('serve.mjs 4391')).toBe(before);
-  });
+    try {
+      const before = count('serve.mjs 4391');
+      const err = await startServer(SERVE, staticDir, URL_4391, 20000, {}).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ServerError);
+      expect((err as ServerError).message).toBe('http://127.0.0.1:4391 already in use');
+      expect(count('serve.mjs 4391')).toBe(before);
+    } finally {
+      await first.stop(); // inside the lock: the port is free before the next holder takes it
+    }
+  }), PORT_WAIT_MS);
 
   it('passes the env to the child', async () => {
     const dir = tempDir('izzy-server-env-');

@@ -1,0 +1,107 @@
+// The kit's Playwright suite (package export `izzy-ds/web/rendered`, built to dist/web/rendered.js). The kit spec
+// `.izzy-ds/web/rendered.spec.mjs` imports it and calls defineRenderedSuite(), which reads the plan runRendered wrote
+// (its absolute path in IZZY_DS_WEB_PLAN) and defines one Playwright test per unit. Each test renders its unit once,
+// runs the unit's checks on that one page visit and writes the outcome under the plan's root; a finding never fails
+// the test (runRendered judges the outcomes), only an error the test can't record does.
+//
+// `@playwright/test` is imported as the runner's own copy: this module runs only inside the runner izzy-ds starts with
+// cwd = <packageDir>, so the bare import resolves through <packageDir>/node_modules, the same install as the runner's
+// bin. `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
+import { existsSync, readFileSync } from 'node:fs';
+import { expect, test, type Browser, type Page, type TestInfo } from '@playwright/test';
+import { writeFileSafe } from '../../../core/safe-fs.js';
+import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
+import { appearanceAttributes } from '../tokens/appearance.js';
+import { collectTexts } from './collect-text.js';
+import { loopingAnimations } from './looping-animations.js';
+import { viewportFor } from './matrix.js';
+import { PLAN_ENV, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+
+// the ANSI colour codes Playwright's expect messages carry
+const ANSI = /\u001b\[[0-9;]*m/g;
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(ANSI, '');
+
+type AxeResult = NonNullable<UnitOutcome['axe']>[number];
+// An axe node's target: one selector per frame, and a selector list for a shadow tree.
+const targetText = (target: unknown): string =>
+  Array.isArray(target) ? target.map((t) => (Array.isArray(t) ? t.join(' >> ') : String(t))).join(' >>> ') : String(target);
+
+async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
+  const { default: AxeBuilder } = await import('@axe-core/playwright');
+  const results = await new AxeBuilder({ page }).withTags(tags).analyze();
+  return results.violations.flatMap((v) =>
+    v.nodes.map((n) => ({ rule: v.id, impact: (n.impact ?? v.impact ?? null) as string | null, target: targetText(n.target), help: v.help })),
+  );
+}
+
+async function visual(page: Page, unit: RenderUnit, testInfo: TestInfo, update: boolean): Promise<NonNullable<UnitOutcome['visual']>> {
+  const name = `${unit.screenshot}.png`;
+  const existed = existsSync(testInfo.snapshotPath(name, { kind: 'screenshot' }));
+  try {
+    await expect(page).toHaveScreenshot(name, { fullPage: true, animations: 'disabled' });
+    return { status: update ? 'updated' : 'match' };
+  } catch (err) {
+    const message = messageOf(err).split('\n').map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).join(' ');
+    return { status: existed ? 'diff' : 'missing', message };
+  }
+}
+
+// One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
+async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: TestInfo, update: boolean): Promise<UnitOutcome> {
+  const outcome: UnitOutcome = { id: unit.id };
+  const comparable = screenshotsComparable(process.platform);
+  const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
+  if (runs.length === 0) return outcome; // nothing to check here (a screenshot off linux, or impeccable's unit only)
+  const vp = viewportFor(unit.config);
+  const attrs = appearanceAttributes(unit.config.appearance);
+  const context = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    deviceScaleFactor: vp.deviceScaleFactor,
+    colorScheme: attrs['data-theme'],
+    contrast: attrs['data-contrast'] === 'more' ? 'more' : 'no-preference',
+    forcedColors: unit.forcedColors ? 'active' : 'none',
+    reducedMotion: 'reduce',
+    locale: unit.config.locale,
+  });
+  try {
+    const page = await context.newPage();
+    const response = await page.goto(unit.url);
+    if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
+    if (runs.includes('pseudo')) {
+      const items = await page.evaluate(collectTexts);
+      outcome.pseudo = { wired: pseudoPresent(items), hardCoded: hardCoded(items) };
+    }
+    if (runs.includes('visual')) outcome.visual = await visual(page, unit, testInfo, update);
+    if (runs.includes('motion')) {
+      const notes: string[] = [];
+      outcome.motion = await loopingAnimations(page, unit, notes);
+      if (notes.length > 0) outcome.motionNotes = notes;
+    }
+    return outcome;
+  } finally {
+    await context.close();
+  }
+}
+
+/** One Playwright test per plan unit; each writes `.izzy-ds/cache/web/results/<sha256(id)>.json` under the plan's root. */
+export function defineRenderedSuite(): void {
+  const planPath = process.env[PLAN_ENV];
+  if (planPath === undefined || planPath === '') throw new Error(`${PLAN_ENV} is not set: izzy-ds check starts this suite with its plan`);
+  const plan = JSON.parse(readFileSync(planPath, 'utf8')) as RenderPlan;
+  if (plan.v !== 1 || !Array.isArray(plan.units)) throw new Error(`${planPath} is not an izzy-ds render plan (v 1)`);
+  const update = process.env[UPDATE_ENV] === 'all';
+  for (const unit of plan.units) {
+    test(unit.id, async ({ browser }, testInfo) => {
+      if (unit.checks.includes('motion')) test.slow(); // the hover step visits every interactive element
+      let outcome: UnitOutcome;
+      try {
+        outcome = await render(browser, unit, plan, testInfo, update);
+      } catch (err) {
+        outcome = { id: unit.id, error: messageOf(err) };
+      }
+      await writeFileSafe(plan.root, resultFile(unit.id), `${JSON.stringify(outcome)}\n`);
+    });
+  }
+}

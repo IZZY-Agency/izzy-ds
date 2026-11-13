@@ -5,6 +5,15 @@
 <title>Button default</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/tokens.css">
+<style>
+  /* test input: the looping-animation inputs (Plan 4 Task 12) */
+  @keyframes pulse { from { opacity: 1 } to { opacity: .6 } }
+  @keyframes spin { to { rotate: 1turn } }
+  @keyframes enter { from { opacity: 0 } to { opacity: 1 } }
+  .badge { animation: pulse 2s infinite }
+  .spinner { display: inline-block; width: 8px; height: 8px; border: 2px solid currentColor; animation: spin 1s linear infinite }
+  .entrance { animation: enter .4s 3 }
+</style>
 <script>
   (function () {
     var q = new URLSearchParams(location.search), h = document.documentElement;
@@ -23,6 +32,9 @@
 <p>2026</p>
 <p>Hello <b>world</b></p>
 <button type="button">Send</button>
+<span class="badge">Badge</span>
+<div role="status"><span class="spinner"></span></div>
+<div class="entrance">Entrance</div>
 </main>
 </body>
 </html>

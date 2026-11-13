@@ -37,6 +37,18 @@ export default defineConfig([
     clean: false,
     treeshake: { moduleSideEffects: 'no-external' },
   },
+  // izzy-ds/web/rendered: the rendered stage's Playwright suite, which the kit spec imports inside the project's
+  // Playwright runner. The runner's @playwright/test and @axe-core/playwright are the project's, never bundled (both are
+  // devDependencies here, which tsdown would otherwise bundle); 'no-external' drops packages it imports only through
+  // unused code; clean false keeps the other dist/web outputs
+  {
+    ...shared,
+    entry: { rendered: 'src/adapters/web/rendered/suite.ts' },
+    outDir: 'dist/web',
+    clean: false,
+    deps: { neverBundle: ['@playwright/test', '@axe-core/playwright', 'playwright', 'playwright-core'] },
+    treeshake: { moduleSideEffects: 'no-external' },
+  },
   // izzy-ds/eslint/editor: the kit's flat config an editor's ESLint loads (top-level await). ESLint, the plugins and the
   // TSX parser are imported from the project, never bundled; clean false keeps the other dist/web outputs
   {
