@@ -81,7 +81,8 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     }
     return outcome;
   } finally {
-    await context.close();
+    // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
+    await context.close().catch(() => undefined);
   }
 }
 
@@ -101,6 +102,9 @@ export function defineRenderedSuite(): void {
       } catch (err) {
         outcome = { id: unit.id, error: messageOf(err) };
       }
+      // A test that timed out (or was interrupted) writes nothing: what its body caught afterwards is Playwright tearing
+      // the page down, and runRendered gives the unit the report's own error ("Test timeout of 30000ms exceeded.").
+      if (testInfo.status !== 'passed') return;
       await writeFileSafe(plan.root, resultFile(unit.id), `${JSON.stringify(outcome)}\n`);
     });
   }

@@ -19,6 +19,7 @@ import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../so
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
 import { entryUrl, galleryEntries, routeUrl, type GalleryEntry } from './gallery.js';
+import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
 import {
@@ -285,9 +286,12 @@ async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId:
     for (const u of units) byId.set(u.id, { error });
     return { byId, unit: plain(IMPECCABLE, 'error', error) };
   };
+  // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
+  const browser = await impeccableBrowserEnv(p.dir);
+  if ('error' in browser) return fail(browser.error);
   let out;
   try {
-    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))]);
+    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
   } catch (err) {
     return fail(errorText(err));
   }

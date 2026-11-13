@@ -324,9 +324,11 @@ interface Spawned {
 
 // spawn with an argv array and no shell, in its own process group (execFile drops `detached`), so a timeout kills
 // whatever the engine started too. The process is gone when this resolves.
-function spawnDetect(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<Spawned & { timedOut: boolean }> {
+function spawnDetect(
+  bin: string, args: string[], cwd: string, timeoutMs: number, env: Record<string, string> | undefined,
+): Promise<Spawned & { timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], ...(env === undefined ? {} : { env: { ...process.env, ...env } }) });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -390,10 +392,11 @@ export function targetBatches(targets: readonly string[], limit: { files: number
 // One detect pass over every target, one impeccable run per batch; the first batch that fails fails the pass.
 async function pass(
   bin: string, p: WebProject, targets: string[], extra: string[], timeoutMs: number, limit: { files: number; chars: number },
+  env: Record<string, string> | undefined,
 ): Promise<{ raw: ImpeccableFinding[]; error?: string }> {
   const raw: ImpeccableFinding[] = [];
   for (const batch of targetBatches(targets, limit)) {
-    const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...batch], p.root, timeoutMs);
+    const out = await spawnDetect(bin, ['detect', '--json', '--no-inline-ignores', ...extra, ...batch], p.root, timeoutMs, env);
     if (out.timedOut) return { raw: [], error: `impeccable timed out after ${timeoutMs / 1000} s` };
     if (out.code !== 0 && out.code !== 2) return { raw: [], error: tail(out.stderr, 20) || `impeccable exited with ${out.code}` };
     const found = parseFindings(out.stdout);
@@ -501,12 +504,14 @@ async function annotateInline(raw: ImpeccableFinding[], p: WebProject, sources: 
  * (IMPECCABLE_BATCH by default). The timeout applies to each run. `failed` names the targets it wasn't given (a linked
  * stylesheet or a DESIGN.md outside the repo), each with why. `opts.markers` gives a markup or script file's parsed
  * comments and `<style>` blocks, for its markers, and `opts.design` the run's DESIGN.md lookups (designLookups).
- * Throws ToolMissingError when the native engine isn't installed.
+ * `opts.env` is added to the engine's environment (the rendered stage's IMPECCABLE_BROWSER); without it the engine
+ * inherits izzy-ds's environment as it is. Throws ToolMissingError when the native engine isn't installed.
  */
 export async function runImpeccable(
   p: WebProject, targets: string[],
   opts: {
     timeoutMs?: number; batch?: { files: number; chars: number }; markers?: MarkerSourcesOf; design?: (target: string) => Promise<DesignLookup>;
+    env?: Record<string, string>;
   } = {},
 ): Promise<{ raw: ImpeccableFinding[]; error?: string; failed: { file: string; error: string }[] }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -531,7 +536,7 @@ export async function runImpeccable(
   const failed = refused.map(({ file, error }) => ({ file, error }));
   const given = targets.filter((t) => !refused.some((r) => r.abs === t));
 
-  const first = await pass(bin, p, given, [], timeoutMs, limit);
+  const first = await pass(bin, p, given, [], timeoutMs, limit, opts.env);
   if (first.error !== undefined) return { raw: [], error: first.error, failed };
   let raw = first.raw;
   if (config.designSystemOff !== null) raw = [...raw, designSystemDisabled(config.designSystemOff, p.root)];
@@ -539,9 +544,9 @@ export async function runImpeccable(
   const entries: ConfigEntry[] = [...config.ignoreFiles, ...config.ignoreRules, ...config.ignoreValues];
   const routing = config.extensions.filter((e): e is Extension & { at: EntryAt } => e.at !== undefined && reroutes(e));
   if (entries.length > 0 || routing.length > 0) {
-    const withConfig = await pass(bin, p, given, ['--no-design-system'], timeoutMs, limit);
+    const withConfig = await pass(bin, p, given, ['--no-design-system'], timeoutMs, limit, opts.env);
     if (withConfig.error !== undefined) return { raw: [], error: withConfig.error, failed };
-    const without = await pass(bin, p, given, ['--no-config'], timeoutMs, limit);
+    const without = await pass(bin, p, given, ['--no-config'], timeoutMs, limit, opts.env);
     if (without.error !== undefined) return { raw: [], error: without.error, failed };
     const hidden = await hiddenFindings(config, p, without.raw, withConfig.raw, new Set(raw.map(key)));
     const listed = [

@@ -6,6 +6,10 @@ export default {
   testMatch: 'rendered.spec.mjs',
   fullyParallel: true,
   retries: 0,
+  // Playwright's own default per-test timeout (30 s), written out: each unit is one test, so a page that never finishes
+  // loading ends as that unit's error ("Test timeout of 30000ms exceeded.") and the run goes on. A unit that runs the
+  // motion pass calls test.slow(), which triples it.
+  timeout: 30_000,
   snapshotPathTemplate: '{testDir}/screenshots/{arg}{ext}',
   outputDir: '../cache/web/test-results',
   reporter: [['json', { outputFile: '../cache/web/report.json' }]],

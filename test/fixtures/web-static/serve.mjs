@@ -9,6 +9,9 @@ const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.json'
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  // test input: a request this server accepts and never answers (the en-XA slow page's image), so that page never
+  // finishes loading; the request ends when the client gives up or the server stops
+  if (url.pathname === '/never-answers') return;
   let rel = decodeURIComponent(url.pathname);
   if (rel.endsWith('/')) rel += 'index.html';
   const file = path.join(root, rel);

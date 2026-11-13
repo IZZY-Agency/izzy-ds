@@ -1,8 +1,10 @@
 // The Playwright rendered pass (Plan 4 Task 12) on test/fixtures/web-static, whose pages are test inputs (its README
 // labels each one). Needs `npm run build` first: the kit's spec resolves `izzy-ds/web/rendered` to dist through the
 // package's self-reference (the fixture has no package.json). The fixture's server listens on its fixed port 4391.
+import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AdapterContext } from '../../../src/core/adapter.js';
 import { loadConfig } from '../../../src/core/config.js';
@@ -12,6 +14,7 @@ import type { CheckUnitResult, RenderConfig, Tier } from '../../../src/core/type
 import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
+import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
 import { runRendered, screenshotsComparable } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { acquirePortLock, answers, materializeKitFiles } from './helpers.js';
 
@@ -37,10 +40,32 @@ const unitOf = (results: CheckUnitResult[], id: string): CheckUnitResult => {
 };
 const show = (results: CheckUnitResult[]) => JSON.stringify(results.map((r) => [r.unit, r.outcome, r.detail]), null, 1);
 
+const routeId = (template: string, c: RenderConfig) => `web:rendered:route:${template}@${renderedUnitId('web', 'x', 'y', c).split('@')[1]}`;
+
+// What runs here: the processes whose command line holds `needle`, and the Chromium processes left without a parent.
+const commands = (): { pid: number; ppid: number; command: string }[] =>
+  execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }] : [];
+  });
+const running = (needle: string) => commands().filter((c) => c.command.includes(needle) && c.pid !== process.pid).map((c) => c.command);
+const orphanBrowsers = () =>
+  new Set(commands().filter((c) => c.ppid === 1 && /chrome-headless-shell|Chrome for Testing|chromium/i.test(c.command)).map((c) => c.pid));
+
+// impeccable's own browser lookup finds nothing in this file's runs, as on the Playwright CI image: no
+// IMPECCABLE_BROWSER, and the two variables impeccable 4.7.0 also honours name a missing file (test inputs). So its
+// URL scan works only with the browser the rendered stage hands it, Playwright's own.
+const LOOKUP = ['IMPECCABLE_BROWSER', 'CHROME_PATH', 'PUPPETEER_EXECUTABLE_PATH'] as const;
+const savedEnv = Object.fromEntries(LOOKUP.map((k) => [k, process.env[k]]));
+const MISSING_BROWSER = '/nonexistent/izzy-ds-test-input/chrome';
+
 let release: (() => void) | undefined;
 let pr: CheckUnitResult[]; // pr tier, scope.all: Button's states and both routes
 
 beforeAll(async () => {
+  delete process.env.IMPECCABLE_BROWSER;
+  process.env.CHROME_PATH = MISSING_BROWSER;
+  process.env.PUPPETEER_EXECUTABLE_PATH = MISSING_BROWSER;
   release = await acquirePortLock(PORT);
   if (await answers(BASE)) throw new Error(`${BASE} already answers: another process holds the fixture's port ${PORT}`);
   materializeKitFiles(root);
@@ -48,12 +73,34 @@ beforeAll(async () => {
 }, 900_000);
 afterAll(() => {
   release?.();
+  for (const k of LOOKUP) {
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
+  }
 });
 
 describe('runRendered on web-static (pr, scope.all)', () => {
   it('runs without a setup error', () => {
     expect(pr.filter((r) => r.outcome === 'error'), show(pr)).toEqual([]);
   });
+
+  it("impeccable ran with Playwright's browser: its findings sit on the projection units", () => {
+    expect(pr.some((r) => r.unit === 'web:rendered:impeccable'), show(pr)).toBe(false);
+    const u = unitOf(pr, renderedUnitId('web', 'Button', 'disabled', cfg('light', 'ltr', 'en'))); // the projection, fx/light
+    expect(u.findings.filter((f) => f.rule === 'web/impeccable/low-contrast').map((f) => f.render!.element), show([u])).toEqual(['p']);
+  });
+
+  it('impeccableBrowserEnv names the executable Playwright itself launches for headless chromium', async () => {
+    const server = await chromium.launchServer();
+    let launched: string;
+    try {
+      launched = server.process().spawnfile;
+    } finally {
+      await server.close();
+    }
+    expect(await impeccableBrowserEnv(root, process.env)).toEqual({ env: { IMPECCABLE_BROWSER: launched } });
+    expect(existsSync(launched)).toBe(true);
+  }, 120_000);
 
   it('axe fails Button/disabled', () => {
     const u = unitOf(pr, renderedUnitId('web', 'Button', 'disabled', DARK_EN));
@@ -176,6 +223,33 @@ describe('runRendered, other scopes and tiers', () => {
     expect(nightly.some((r) => r.unit.startsWith('web:rendered:route:'))).toBe(false);
     expect(await answers(BASE)).toBe(false);
   }, 900_000);
+
+  it("a page that never finishes loading is an error unit with Playwright's message; the run finishes, nothing is left", async () => {
+    const before = orphanBrowsers();
+    const ctx = await ctxOf('pr', { all: false, files: ['site/en/slow/index.html'], components: [] });
+    // test input: the fixture's slow route (README), which no config route lists
+    const results = await runRendered({ ...ctx, options: { ...ctx.options, rendered: { ...ctx.options.rendered!, routes: ['/{locale}/slow/'] } } });
+    for (const c of [DARK_PSEUDO_RTL, cfg('light', 'rtl', 'en-XA', 'largest'), cfg('dark', 'ltr', 'en-XA')]) {
+      const u = unitOf(results, routeId('/{locale}/slow/', c));
+      expect(u.outcome, show([u])).toBe('error');
+      expect(u.detail).toContain('Test timeout of 30000ms exceeded');
+      expect(u.findings).toEqual([]);
+    }
+    // the en page loads: its unit at the motion configuration passed
+    expect(unitOf(results, routeId('/{locale}/slow/', DARK_EN)).outcome, show(results)).toBe('pass');
+    expect(results.some((r) => r.unit === 'web:rendered:setup')).toBe(false);
+    // nothing listens on the port, no server or runner runs, and no browser was left without its parent
+    expect(await answers(BASE)).toBe(false);
+    expect(running(`serve.mjs ${PORT}`)).toEqual([]);
+    expect(running(path.join(root, '.izzy-ds/web/playwright.config.mjs'))).toEqual([]);
+    let left: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      left = [...orphanBrowsers()].filter((pid) => !before.has(pid));
+      if (left.length === 0) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(left).toEqual([]);
+  }, 600_000);
 
   it.runIf(process.platform === 'linux')('screenshots: missing first, written by an update run, then they match', async () => {
     const shots = path.join(root, '.izzy-ds/web/screenshots');
