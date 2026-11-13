@@ -155,6 +155,12 @@ const FAMILIES = {
   'vue: nested literal arrays, past the guard': ['classes', 'A.vue', (k) => `<template><i :class="${'['.repeat(k)}'p-[13px]'${']'.repeat(k)}"></i></template>\n`],
   // PR #16 round 9, row 7: a script block, whose nesting guard runs in every timed run
   'vue: long script block': ['tpl', 'A.vue', (k) => `<script setup>\n${range(k, (i) => `const r${i} = { a: [${i}, (${i})] };\n`)}</script>\n<template><p :style="{ transition: 'width 1s' }"></p></template>\n`],
+  // Hardening row 5: Vue's own v-for pattern is cubic on a long run of whitespace; izzy-ds refuses such a value before the
+  // compiler sees it (vue.ts longForValue), and screens every other v-for value in one pass
+  'vue: a v-for value of whitespace': ['tpl', 'A.vue', (k) => `<template><li v-for="a${' '.repeat(k)}x"></li></template>\n`],
+  'vue: many v-for values': ['tpl', 'A.vue', (k) => `<template>${'<li v-for="(item, i) in items" :key="i"></li>'.repeat(k)}</template>\n`],
+  'vue: many v-for values with long runs under the limit': ['tpl', 'A.vue', (k) => `<template>${`<li v-for="a${' '.repeat(250)}in items"></li>`.repeat(k)}</template>\n`],
+  'vue: many v-for attributes without a closing quote': ['tpl', 'A.vue', (k) => `<template><li v-for='${'<i v-for="a '.repeat(k)}</template>\n`],
   // Svelte
   'svelte: deep nesting': ['tpl', 'A.svelte', (k) => `${`<i class="${'a '.repeat(200)}" style="color: red">`.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: deeper than its parser reads': ['tpl', 'A.svelte', (k) => `${'<i class="a">'.repeat(k)}${'</i>'.repeat(k)}\n`],

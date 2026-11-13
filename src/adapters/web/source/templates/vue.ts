@@ -2,6 +2,7 @@
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import type { WebProject } from '../../project.js';
 import { addClassExpr, addClassString, addStyleDeclarations, addStyleExpr, boundNames, collectBindings, collectClassFns, inClassGroup, inStyleApplication, markDynamic, newScan, parseExpression, rootState, sitesOf, tagPath, walkJs, type ClassSink, type Node, type ScriptLang, type Scan, type State } from './jsx.js';
+import { lineOf, lineStarts } from '../lines.js';
 import { attributeOffsets } from './entities.js';
 import type { StyleBlock, StyleSite } from './index.js';
 
@@ -34,7 +35,89 @@ export function loadVue(p: WebProject): Promise<Sfc> {
 
 export const vueScriptLang = (lang: string | undefined): ScriptLang => (lang === 'ts' || lang === 'tsx' || lang === 'jsx' ? lang : 'js');
 
+// ---- Vue's own v-for pattern ----
+// @vue/compiler-core's `forAliasRE`, /([\s\S]*?)\s+(?:in|of)\s+(\S[\s\S]*)/, is unanchored with a lazy prefix and a
+// greedy `\s+`, so a v-for value with a long run of whitespace the pattern can't use takes cubic time (probed on 3.5.44:
+// 300 spaces 26 ms, 600 spaces 170 ms, 2,000 spaces 1.7 s, 8,000 spaces about 95 s). Vue decodes character references
+// in a value first, so `&#32;` is a space and counts as one here (any reference might be: it is enough that a run is
+// long). Every value is screened before the compiler sees it; one with a run past MAX_SPACE_RUN is refused. A real
+// v-for has a few spaces, at most the indentation of a wrapped line.
+
+/** The longest run of whitespace characters and character references a v-for value may hold. */
+export const MAX_FOR_SPACE_RUN = 256;
+// a character reference, as far as one can be one: `&name;` or `&#digits;` (bounded, so the sticky match is O(1))
+const REFERENCE = /&#?[0-9A-Za-z]{1,32};/y;
+const isSpace = (c: string) => /\s/.test(c);
+
+/** A v-for value too long or malformed for Vue's own pattern: an error unit, never a hang (hardening row 5). */
+export class VForError extends Error {
+  constructor(file: string, line: number) {
+    super(`${file}:${line}: v-for value too long or malformed to parse safely (a run of more than ${MAX_FOR_SPACE_RUN} whitespace characters or character references, on which Vue's own alias pattern takes cubic time); izzy-ds can't check this file`);
+    this.name = 'VForError';
+  }
+}
+
+const longestRun = (value: string): number => {
+  let run = 0;
+  let longest = 0;
+  for (let i = 0; i < value.length; ) {
+    const c = value[i]!;
+    if (c === '&') {
+      REFERENCE.lastIndex = i;
+      const m = REFERENCE.exec(value);
+      if (m !== null) {
+        run++;
+        i += m[0].length;
+      } else {
+        run = 0;
+        i++;
+      }
+    } else {
+      run = isSpace(c) ? run + 1 : 0;
+      i++;
+    }
+    if (run > longest) longest = run;
+  }
+  return longest;
+};
+
+/**
+ * The line of the first `v-for` attribute value (`v-for="…"`, with any modifier or argument: `v-for.x`, `v-for:a`) whose
+ * longest run of whitespace is past MAX_FOR_SPACE_RUN; null when none. One pass over the text, each value read once: an
+ * occurrence inside text that is no attribute may refuse a file that would parse, only when it too holds such a run.
+ */
+export function longForValue(text: string): number | null {
+  const closed = { '"': true, "'": true }; // whether a closing quote may still be ahead (a missing one is found once)
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf('v-for', from);
+    if (at === -1) return null;
+    from = at + 5;
+    const before = text[at - 1];
+    if (before !== undefined && !isSpace(before) && before !== '"' && before !== "'" && before !== '/') continue; // `data-v-for`, `:v-for`
+    let i = from;
+    if (text[i] === '.' || text[i] === ':') while (i < text.length && !isSpace(text[i]!) && !'=>/"\''.includes(text[i]!)) i++;
+    else if (text[i] !== undefined && !isSpace(text[i]!) && text[i] !== '=') continue; // `v-format`
+    while (i < text.length && isSpace(text[i]!)) i++;
+    if (text[i] !== '=') continue;
+    i++;
+    while (i < text.length && isSpace(text[i]!)) i++;
+    const quote = text[i];
+    if (quote !== '"' && quote !== "'") continue;
+    if (!closed[quote]) continue;
+    const end = text.indexOf(quote, i + 1);
+    if (end === -1) {
+      closed[quote] = false;
+      continue;
+    }
+    from = end + 1;
+    if (longestRun(text.slice(i + 1, end)) > MAX_FOR_SPACE_RUN) return lineOf(lineStarts(text), at);
+  }
+}
+
 export async function vueDescriptor(file: string, text: string, p: WebProject): Promise<Descriptor> {
+  const forLine = longForValue(text);
+  if (forLine !== null) throw new VForError(file, forLine);
   // the template's comments kept whatever NODE_ENV is (compiler-core keeps them only in its development build): they
   // carry inline markers
   return (await loadVue(p)).parse(text, { filename: file, templateParseOptions: { comments: true } }).descriptor;
