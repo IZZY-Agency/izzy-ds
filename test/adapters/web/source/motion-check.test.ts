@@ -474,7 +474,8 @@ describe('round 6: one block, as written', () => {
     const m = await leastOf(() => splitImportant(long).important, 5);
     logCost('motion: a trailing !important after 320 KB', m);
     expect(m.value).toBe(false);
-    // this Mac's median 0.5 ms: under the 20 ms floor (test/helpers/cpu.ts)
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 1 ms, this Mac's median 0.5: under the 20 ms floor
+    // (test/helpers/cpu.ts)
     expect(m.cpu).toBeLessThan(20);
   });
 });
@@ -804,7 +805,8 @@ describe('round 10: selectors read on CSS tokens', () => {
     const m = await leastOf(() => validSelector(input(40_000)));
     logCost('motion: escapes before comments, 200 KB', m);
     expect(m.value).toBe(true);
-    // this Mac's median 2 ms: under the 20 ms floor (test/helpers/cpu.ts)
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 5 ms, this Mac's median 2: under the 20 ms floor
+    // (test/helpers/cpu.ts)
     expect(m.cpu).toBeLessThan(20);
   });
 

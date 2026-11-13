@@ -518,7 +518,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       ]);
       logCost('templates: nested guards and deep conditional spreads', m);
       expect(m.value).toEqual([[], []]);
-      // this Mac's median 1 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 5 ms, this Mac's median 1: under the 20 ms floor
+      // (test/helpers/cpu.ts)
       expect(m.cpu).toBeLessThan(20);
     });
 
@@ -548,7 +549,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
       const m = await leastOf(() => motion('A.svelte', svelte));
       logCost('templates: a mixed Svelte style beside every UTF-16 code unit', m);
-      // this Mac's median 0.1 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 0 ms, this Mac's median 0.1: under the 20 ms floor
+      // (test/helpers/cpu.ts)
       expect(m.cpu).toBeLessThan(20);
       expect(at(m.value)).toEqual([['web/animated-layout-property', 1]]);
     });
@@ -596,8 +598,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
       const m = await leastOf(() => motion('A.tsx', `export const A = () => <div style={'transition-property: width; ${decls}'} />;\n`));
       logCost("templates: one element's style of 40,000 declarations", m);
-      // this Mac's median 160 ms, CI's about 417: the bound is about twice that (test/helpers/cpu.ts)
-      expect(m.cpu).toBeLessThan(850);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 508.8 ms, this Mac's median 160; the bound is 2.5 times
+      // that, rounded up (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(1280);
     }, 30_000); // four runs: over five times CI's wall median for them
   });
 
@@ -643,8 +646,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(found).toEqual([['web/animated-layout-property', 2]]);
       // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
       logCost('templates: 12,000 expressions beside a long digit run', { cpu, wall: ms });
-      // this Mac's median 25 ms, CI's about 66: the bound is about twice that (test/helpers/cpu.ts); the
-      // wall guard over five times CI's wall median
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 48 ms, this Mac's median 25; the bound, already over 2.5
+      // times that, stays (test/helpers/cpu.ts); the wall guard over five times CI's wall median
       expect(cpu).toBeLessThan(140);
       expect(ms).toBeLessThan(1000);
     }, 60_000);
@@ -672,7 +675,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       const m = await leastOf(() => forAliases(`a${' '.repeat(160_000)}x`), 5);
       logCost("templates: a v-for's aliases after 160 KB", m);
       expect(m.value).toBeNull();
-      // this Mac's median 0.05 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 0 ms, this Mac's median 0.05: under the 20 ms floor
+      // (test/helpers/cpu.ts)
       expect(m.cpu).toBeLessThan(20);
       expect(forAliases('(item, i)  in  items')).toBe('(item, i)');
       const vue = "<script setup>\nconst s = { transition: 'width 1s' };\n</script>\n<template>\n  <i v-for=\"s in items\" :style=\"s\" />\n</template>\n";
@@ -737,9 +741,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(out.sites).toBe(0);
       // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
       logCost('templates: 12,000 nested style attributes', { cpu: out.cpu, wall: out.ms });
-      // this Mac's median 17 ms, CI's about 43: the bound is about twice that (test/helpers/cpu.ts); the
-      // wall guard over five times CI's wall median
-      expect(out.cpu).toBeLessThan(90);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 47.7 ms, this Mac's median 17; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts); the wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(120);
       expect(out.ms).toBeLessThan(1000);
     }, 30_000);
 
@@ -756,8 +760,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
       const m = await leastOf(() => extractSites('A.svelte', input, project));
       logCost('templates: a Svelte style with an entity and 16,000 declarations', m);
-      // this Mac's median 12 ms, CI's about 32: the bound is about twice that (test/helpers/cpu.ts)
-      expect(m.cpu).toBeLessThan(65);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 45.9 ms, this Mac's median 12; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(120);
     });
 
     it('row 4: an attribute written without a value is present, with the value "": the first of a repeated pair', async () => {
@@ -888,7 +893,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
       const m = await leastOf(() => motion('A.tsx', input));
       logCost('templates: a run-time style template beside a 200 KB marker stem', m);
-      // this Mac's median 0.2 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 1 ms, this Mac's median 0.2: under the 20 ms floor
+      // (test/helpers/cpu.ts)
       expect(m.cpu).toBeLessThan(20);
       expect(at(m.value)).toEqual([['web/animated-layout-property', 2]]);
       // a template's own text that looks like a marker is static text
@@ -971,8 +977,8 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
         expect({ sites: out[k]!.sites, findings: out[k]!.findings }, k).toEqual({ sites: 1, findings: ['web/registry-only'] });
         // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
         logCost(`templates: shared style objects spread twice, ${k}`, { cpu: out[k]!.cpu, wall: out[k]!.ms });
-        // this Mac's median 0.3 ms: under the 20 ms floor (test/helpers/cpu.ts); the wall
-        // guard over five times CI's wall median
+        // CI's most in run 43504684526 (four jobs, 67a5bfa): 1 ms, this Mac's median 0.3: under the 20 ms floor
+        // (test/helpers/cpu.ts); the wall guard over five times CI's wall median
         expect(out[k]!.cpu, k).toBeLessThan(20);
         expect(out[k]!.ms, k).toBeLessThan(500);
       }
@@ -1070,9 +1076,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 12_001, sites: 12_001 });
       // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
       logCost('templates: a chain of 12,000 .concat calls', { cpu: out.cpu, wall: out.ms });
-      // this Mac's median 41 ms, CI's about 107: the bound is about twice that (test/helpers/cpu.ts); the
-      // wall guard over five times CI's wall median
-      expect(out.cpu).toBeLessThan(220);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 126.2 ms, this Mac's median 41; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts); the wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(320);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 
@@ -1128,9 +1134,9 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 1990 * 16 + 1, sites: 1990 * 16 + 1 });
       // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
       logCost('templates: 1,990 nested helper calls', { cpu: out.cpu, wall: out.ms });
-      // this Mac's median 19 ms, CI's about 50: the bound is about twice that (test/helpers/cpu.ts); the
-      // wall guard over five times CI's wall median
-      expect(out.cpu).toBeLessThan(100);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 54.2 ms, this Mac's median 19; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts); the wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(140);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 

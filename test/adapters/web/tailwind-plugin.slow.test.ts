@@ -38,8 +38,9 @@ describe('the Tailwind check, slow', () => {
   // runs. Most of it is the child's, which this thread's clock can't see, so the child reports its own: the test starts
   // it with test/helpers/child-cpu.mjs preloaded (NODE_OPTIONS), which writes the child's whole process CPU time before
   // each answer (the earlier comment's 450 ms, checked: about 330 ms here, every thread of the child, against this
-  // thread's 15). This Mac's median is 332 ms, CI's about 860 (test/helpers/cpu.ts): the bound is about twice that. The
-  // wall time is only a hang guard, over five times CI's wall median (about 560). Never raise either to pass.
+  // thread's 15). This Mac's median is 332 ms; CI's most in run 43504684526 (67a5bfa) was 415.5 ms, and the bound, set
+  // at about twice CI's estimated median, is over 2.5 times that, so it stays (test/helpers/cpu.ts). The wall time is
+  // only a hang guard, over five times CI's wall median (282.6 ms in that run). Never raise either to pass.
   it("keeps the scoped Tailwind check cheap: the least of three runs, in this thread's and the compile child's CPU time", async () => {
     const root = fixture('web-tailwind');
     const dir = tempDir('izzy-ds-test-child-cpu-');

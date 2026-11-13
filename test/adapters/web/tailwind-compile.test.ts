@@ -879,9 +879,10 @@ describe('motion rules on compiled Tailwind classes', () => {
     const m = await leastOf(() => motionIn(root));
     logCost('tailwind compile: sixteen self-referencing slot terms, the whole source run', m);
     expect(m.value.filter(([file]) => file === 'src/pages/slots.html')).toEqual([]);
-    // this Mac's median 25 ms, CI's about 64: the bound is about twice that (test/helpers/cpu.ts); the wall guard is
-    // far over five times CI's wall median (about 500 ms, the whole test's duration in five CI runs)
-    expect(m.cpu).toBeLessThan(130);
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 59.7 ms, this Mac's median 25; the bound is 2.5 times that,
+    // rounded up (test/helpers/cpu.ts); the wall guard is far over five times CI's wall median (about 500 ms, the whole
+    // test's duration in five CI runs)
+    expect(m.cpu).toBeLessThan(150);
     expect(m.wall).toBeLessThan(15_000);
   }, 60_000);
 
@@ -1207,9 +1208,9 @@ describe('motion rules on compiled Tailwind classes', () => {
       expect(out).toMatchObject({ sites: 12_000, first: '.a', second: '.a > .a' });
       // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
       logCost('tailwind compile: 12,000 nested @apply levels', { cpu: out.cpu, wall: out.ms });
-      // this Mac's median 20 ms, CI's about 53: the bound is about twice that (test/helpers/cpu.ts); the
-      // wall guard over five times CI's wall median
-      expect(out.cpu).toBeLessThan(110);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 83.5 ms, this Mac's median 20; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts); the wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(210);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 
@@ -1219,8 +1220,9 @@ describe('motion rules on compiled Tailwind classes', () => {
       const m = await leastOf(() => applySitesOf('A.css', root).length);
       logCost('tailwind compile: 16,000 sibling @apply rules', m);
       expect(m.value).toBe(16_000);
-      // this Mac's median 12 ms, CI's about 30: the bound is about twice that (test/helpers/cpu.ts)
-      expect(m.cpu).toBeLessThan(60);
+      // CI's most in run 43504684526 (four jobs, 67a5bfa): 28 ms, this Mac's median 12; the bound is 2.5 times that,
+      // rounded up (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(70);
     });
 
     const CLASSES = [

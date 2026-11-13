@@ -306,8 +306,9 @@ describe('class sites, round 11 follow-up', () => {
     const m = await leastOf(() => tsx(chain));
     logCost('class sites: a join of 4,000 helper calls', m);
     expect(m.value.length).toBe(4000);
-    // this Mac's median 22 ms, CI's about 58: the bound is about twice that (test/helpers/cpu.ts)
-    expect(m.cpu).toBeLessThan(120);
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 57.9 ms, this Mac's median 22; the bound is 2.5 times that,
+    // rounded up (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(150);
   });
 });
 

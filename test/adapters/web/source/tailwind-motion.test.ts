@@ -16,8 +16,9 @@ describe('classMotion', () => {
     // in this thread's CPU time, the least of three (PR #16 round 15, row 7: test/helpers/cpu.ts)
     const m = await leastOf(() => classMotion(sites, () => [decl], () => 0, NO_UTILITIES));
     logCost('tailwind motion: 40,000 classes of one list', m);
-    // this Mac's median 12 ms, CI's about 31: the bound is about twice that (test/helpers/cpu.ts)
-    expect(m.cpu).toBeLessThan(65);
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 44 ms, this Mac's median 12; the bound is 2.5 times that,
+    // rounded up (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(110);
     expect(m.value.size).toBe(0);
   });
 
@@ -49,8 +50,9 @@ describe('classMotion, round 10', () => {
     // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
     const m = await leastOf(() => classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES));
     logCost('tailwind motion: a 2,000-slot cycle', m);
-    // this Mac's median 5 ms, CI's about 13: the bound is about twice that (test/helpers/cpu.ts)
-    expect(m.cpu).toBeLessThan(25);
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 17.6 ms, this Mac's median 5; the bound is 2.5 times that,
+    // rounded up (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(50);
     expect([...m.value.values()].flat()).toEqual([]);
     // the same chain, open: the hop budget skips it
     decls.set(`[--s${n - 1}]`, [decl(`--s${n - 1}`, '1s')]);

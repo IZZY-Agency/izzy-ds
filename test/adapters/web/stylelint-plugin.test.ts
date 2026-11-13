@@ -325,8 +325,9 @@ describe('the motion rules, round 6', () => {
       for (const rule of MOTION) {
         const cpu = await own(code, [rule]);
         logCost(`stylelint plugin: ${rule} on a 160 KB value`, { cpu });
-        // this Mac's median 4 ms, CI's about 11: the bound is about twice that (test/helpers/cpu.ts)
-        expect(cpu, rule).toBeLessThan(25);
+        // CI's most in run 43504684526 (four jobs, 67a5bfa): 13 ms, this Mac's median 4; the bound is 2.5 times that,
+        // rounded up (test/helpers/cpu.ts)
+        expect(cpu, rule).toBeLessThan(40);
       }
     }
     // 8,000 nested blocks: linear work is 4 times the cost of 2,000; the per-declaration chain walk this replaced was 16
@@ -335,8 +336,9 @@ describe('the motion rules, round 6', () => {
     const quarter = await own(nest(2000), MOTION);
     const full = await own(nest(8000), MOTION);
     logCost('stylelint plugin: the motion rules on 2,000 and 8,000 nested blocks', { quarter, full });
-    // this Mac's median 53 ms, CI's about 137: the bound is about twice that (test/helpers/cpu.ts)
-    expect(full, `${Math.round(full)} ms at 8,000, ${Math.round(quarter)} ms at 2,000`).toBeLessThan(280);
+    // CI's most in run 43504684526 (four jobs, 67a5bfa): 202 ms, this Mac's median 53; the bound is 2.5 times that,
+    // rounded up (test/helpers/cpu.ts)
+    expect(full, `${Math.round(full)} ms at 8,000, ${Math.round(quarter)} ms at 2,000`).toBeLessThan(510);
     expect((await lint(nest(8000))).length).toBe(8000);
   }, 120_000);
 

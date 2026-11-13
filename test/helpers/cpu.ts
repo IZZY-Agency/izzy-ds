@@ -4,10 +4,11 @@
 // at five times CI's wall median or more. Each measure is logged, so CI's own numbers, and so the margin, can be read
 // off a green run.
 //
-// How each bound was set (2026-11-13): this Mac's median of three runs of the test file, each measure the least of three
-// after a warm run, at load 11 to 16; CI's median estimated as that times 2.6, the highest of four CI runs' median
-// CI/Mac ratio of the scaling families' thread CPU (1.66, 2.48, 2.61, 2.64, from the rows scaling.slow.test.ts prints); the
-// bound about twice CI's median, never under 20 ms, the scaling families' floor, below which a measure is mostly
+// How each bound was set (2026-11-13): first from this Mac's median of three runs of the test file, each measure the
+// least of three after a warm run, times 2.6 for CI (the highest of four CI runs' median CI/Mac ratio of the scaling
+// families' thread CPU), about twice that; then from CI's own cost lines (PR #16 round 15, row 14): every bound is at
+// least 2.5 times the most any of the four CI jobs measured in run 43504684526 (67a5bfa), rounded up to a multiple of 10,
+// and one already over that stays. Never under 20 ms, the scaling families' floor, below which a measure is mostly
 // noise (a GC pause, a timer tick) while the quadratic costs these tests guard against take seconds. A test whose
 // measure runs in this process has no wall assertion: its timeout is the hang guard.
 
