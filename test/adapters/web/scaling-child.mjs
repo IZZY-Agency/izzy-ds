@@ -82,6 +82,7 @@ const { catalogFindings } = await src('adapters/web/source/copy.ts');
 const { cssValueText } = await src('adapters/web/source/css-ident.ts');
 const { scalingLocateAll } = await src('adapters/web/source/stylelint-run.ts');
 const { lineStarts } = await src('adapters/web/source/lines.ts');
+const { loadSyntaxOf } = await src('adapters/web/source/stylelint-config.ts');
 const { fingerprintAll } = await src('check/baseline.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
@@ -281,6 +282,9 @@ const FAMILIES = {
   // declaration at the bottom of a deep nesting (its symbol is the whole chain of enclosing rules)
   'stylelint: a warning in every declaration': ['locate', 'a.css', (k) => '.a { padding: 13px; }\n'.repeat(k)],
   'stylelint: warnings deep in a nesting': ['locate', 'deep.css', (k) => `${'.a { margin: 1px; '.repeat(k)}padding: 13px;${' }'.repeat(k)}\n`],
+  // Hardening row 8: postcss-less's own `parse` is quadratic (its walk looks each node's source up in the whole text), so izzy-ds
+  // refuses a Less source past 128 Ki characters before it reaches it. The smaller size is read, the larger refused.
+  'less: a stylesheet past the parser\'s size limit': ['lessparse', 'a.less', (k) => '.a:hover { transition: all 1s; @v: 1s; }\n'.repeat(k)],
   // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
   'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };
@@ -361,6 +365,10 @@ async function prepare(kind, file, text) {
         for (const place of scalingLocateAll(parsed, warnings, text, starts).values()) n += place.symbol.length + place.snippet.length;
         return n;
       };
+    }
+    case 'lessparse': {
+      const syntax = await loadSyntaxOf(repo, 'less'); // the kit's Less syntax, postcss-less behind its size limit
+      return async () => syntax.parse(text, { from: path.join(repo, file) }).nodes.length;
     }
     case 'value':
       return async () => cssValueText(text).text.length;

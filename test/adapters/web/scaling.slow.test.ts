@@ -62,6 +62,7 @@ const FAMILIES = [
   'jsx: statements of operators without semicolons', 'jsx: operators ending lines of one statement', 'astro: a long chain in the frontmatter',
   'vue: a v-for value of whitespace', 'vue: many v-for values', 'vue: many v-for values with long runs under the limit',
   'vue: many v-for attributes without a closing quote',
+  "less: a stylesheet past the parser's size limit",
   'stylelint: a warning in every declaration', 'stylelint: warnings deep in a nesting',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
@@ -76,6 +77,7 @@ const REFUSED: Record<string, RegExp> = {
   'jsx: a long assignment chain': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
   'jsx: a long chain of arrow functions': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
   'astro: a long chain in the frontmatter': /^error: chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
+  "less: a stylesheet past the parser's size limit": /^error: .*a\.less is [\d,]+ characters, over izzy-ds's limit of 131,072: postcss-less looks each node's source up/,
   'jsx: deeper than oxc reads': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
   'jsx: nested literal arrays, past the guard': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
 };

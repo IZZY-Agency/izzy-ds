@@ -150,6 +150,37 @@ export function resolveOptional(dir: string, spec: string): string | null {
 // would stop the check: every syntax the kit parses with or hands stylelint passes `map: false`. A compiler's own map is
 // passed explicitly (`map: { prev }`, preprocessor-compile.ts), never through these.
 
+// postcss-less 6.0.0's `parse` walks the tree after parsing and, for each node, looks its source up in the whole text
+// (`input.css.lastIndexOf(node.source.input.css)`): quadratic, and its own (hardening row 8; our calls into it are one
+// `parse`). Measured by red/row8-less-cost.txt: 200 KB take 0.8 s of blocks, 1.2 s of variables, 1.8 s of mixin calls, and
+// the parser alone 12 to 30 ms. Past MAX_LESS_CHARS a Less source is refused before it reaches postcss-less, by the one
+// syntax every Less parse of izzy-ds goes through (its own calls, stylelint's customSyntax, and a markup file's
+// `<style lang="less">`); under it, the densest input measured (131,070 characters of `@a:1;`) parses in 0.9 s and an
+// ordinary one in 0.5 to 0.7 s.
+
+/** The most characters of Less source izzy-ds hands postcss-less: 128 Ki. */
+export const MAX_LESS_CHARS = 128 * 1024;
+
+/** A Less source too large for postcss-less's quadratic source lookup: an error unit, never a hang. */
+export class LessSizeError extends Error {
+  constructor(from: string | undefined, bytes: number) {
+    super(`${from === undefined ? 'a Less source' : `${from}`} is ${bytes.toLocaleString('en-US')} characters, over izzy-ds's limit of ${MAX_LESS_CHARS.toLocaleString('en-US')}: postcss-less looks each node's source up in the whole text, which takes quadratic time (about a second at 200 KB); izzy-ds can't check this file`);
+    this.name = 'LessSizeError';
+  }
+}
+
+/** `syntax`, refusing a Less source of more than MAX_LESS_CHARS characters (LessSizeError). */
+function withLessLimit(syntax: KitSyntax): KitSyntax {
+  return {
+    ...syntax,
+    parse: (css, opts) => {
+      const length = String(css).length;
+      if (length > MAX_LESS_CHARS) throw new LessSizeError(typeof opts?.from === 'string' ? opts.from : undefined, length);
+      return syntax.parse(css, opts);
+    },
+  };
+}
+
 /** `syntax`, parsing with `map: false` whatever the caller passes. */
 function withoutMaps(syntax: KitSyntax): KitSyntax {
   return { ...syntax, parse: (css, opts) => syntax.parse(css, { ...opts, map: false }) };
@@ -234,7 +265,7 @@ export async function loadSyntaxOf(dir: string, kind: SyntaxKind): Promise<KitSy
   if (kind !== 'html') {
     const syntax = await syntaxModule<KitSyntax>(dir, SYNTAX_PACKAGES[kind]);
     if (typeof syntax.parse !== 'function') throw new Error(`${SYNTAX_PACKAGES[kind]} has no parse function`);
-    return withoutMaps(syntax);
+    return withoutMaps(kind === 'less' ? withLessLimit(syntax) : syntax);
   }
   const factory = await syntaxModule<HtmlSyntaxFactory>(dir, SYNTAX_PACKAGES.html);
   if (typeof factory !== 'function') throw new Error(`${SYNTAX_PACKAGES.html} has no syntax factory as its default export`);
