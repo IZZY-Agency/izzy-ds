@@ -526,8 +526,9 @@ describe('round 6: the guard', () => {
 describe('round 7: one block, as written', () => {
   // The least of five runs of `run`, in ms of this thread's CPU time, after one warm-up run (PR #16 round 14, row 5).
   // CPU time, unlike wall time, never counts the time other test files held a shared runner's cores, and the warm-up
-  // leaves out the first run's compiling. CI's median for the 22,000-entry list is about 100 ms (this Mac's 45-52, times
-  // the 2.0 CI/Mac ratio of the scaling families' thread CPU in four CI runs); a single pass before round 7 took 16 s.
+  // leaves out the first run's compiling; a single pass of the 22,000-entry list before round 7 took 16 s. These tests
+  // logged no cost before round 15's row 14, so each bound is its 200 ms or this Mac's median times 2.6 (CI's estimate,
+  // test/helpers/cpu.ts) times 2.5, rounded up to a multiple of 10, whichever is more.
   const best = (run: () => void) => {
     const cpu = () => {
       const { user, system } = process.threadCpuUsage();
@@ -541,11 +542,14 @@ describe('round 7: one block, as written', () => {
     }));
   };
 
-  it('row 2: a transition list of 22,000 entries (198 KB) is judged in one pass, in under 200 ms of CPU time', () => {
+  it('row 2: a transition list of 22,000 entries (198 KB) is judged in one pass, in linear CPU time', () => {
     const decls: postcss.Declaration[] = [];
     postcss.parse(`.a{transition:${'width 0s,'.repeat(22_000)}width 0s}`).walkDecls((d) => void decls.push(d));
     let found: unknown[] = [];
-    expect(best(() => (found = stylesheetMotion(decls)))).toBeLessThan(200);
+    const cpu = best(() => (found = stylesheetMotion(decls)));
+    logCost('motion: a transition list of 22,000 entries', { cpu });
+    // this Mac's median 39 ms: 39 × 2.6 × 2.5 is 254, rounded up to 260
+    expect(cpu).toBeLessThan(260);
     expect(found).toEqual([]);
   });
 
@@ -591,8 +595,14 @@ describe('round 7: one block, as written', () => {
   });
 
   it('row 15: hoverIn counts the open :not()s in one pass, and variantKind reads a not- chain without recursing', () => {
-    expect(best(() => hoverContext([`${':not('.repeat(20_000)}${':hover'.repeat(20_000)}${')'.repeat(20_000)}`]))).toBeLessThan(200);
-    expect(best(() => hoverContext(['.a:hover', `${':not('.repeat(30_000)}${'&'.repeat(30_000)}${')'.repeat(30_000)}`]))).toBeLessThan(200);
+    const hovers = best(() => hoverContext([`${':not('.repeat(20_000)}${':hover'.repeat(20_000)}${')'.repeat(20_000)}`]));
+    logCost('motion: hoverContext, 20,000 open :not()s around :hover', { cpu: hovers });
+    // this Mac's median 17.5 ms: 17.5 × 2.6 × 2.5 is 114, under the 200 ms it keeps (the `best` comment above)
+    expect(hovers).toBeLessThan(200);
+    const nestings = best(() => hoverContext(['.a:hover', `${':not('.repeat(30_000)}${'&'.repeat(30_000)}${')'.repeat(30_000)}`]));
+    logCost('motion: hoverContext, 30,000 open :not()s around &', { cpu: nestings });
+    // this Mac's median 24.4 ms: 24.4 × 2.6 × 2.5 is 159, under the 200 ms it keeps (the `best` comment above)
+    expect(nestings).toBeLessThan(200);
     // a :not() closed before the hover no longer counts
     expect(hoverContext(['.a:not(.b):hover'])).toBe(true);
     expect(hoverContext([':not(:not(.b)):hover'])).toBe(true);
