@@ -27,7 +27,7 @@ const stateOf = (exportName: string): string => exportName.replace(/([a-z0-9])([
  * name and whose export name is the state; `docs` entries are ignored.
  */
 export function storybookEntries(index: unknown): GalleryEntry[] {
-  if (!isObject(index) || index.v !== 5 || !(isObject(index.entries) || Array.isArray(index.entries))) {
+  if (!isObject(index) || index.v !== 5 || !isObject(index.entries)) {
     throw new Error('Storybook index.json: expected { v: 5, entries }');
   }
   const out: GalleryEntry[] = [];

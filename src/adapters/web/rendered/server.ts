@@ -45,6 +45,16 @@ function launch(cmd: string[], cwd: string, env: Record<string, string>): Child 
   child.stderr!.setEncoding('utf8').on('data', (d: string) => {
     err = (err + d).slice(-STDERR_KEEP);
   });
+  // The moment the leader exits, its group id is still ours: sweep what it left behind now (the group still has a
+  // member), never later, when the id could belong to another process group.
+  child.once('exit', () => {
+    try {
+      process.kill(-child.pid!, 0);
+    } catch {
+      return;
+    }
+    group(child, 'SIGKILL');
+  });
   const exited = new Promise<number | null>((resolve) => {
     child.once('error', (e) => {
       err += `\n${e.message}`;
@@ -69,10 +79,7 @@ const group = (child: ChildProcess, signal: NodeJS.Signals): void => {
 
 // SIGTERM to the process group, SIGKILL after 5 s; resolves once the child has exited.
 async function terminate(c: Child): Promise<void> {
-  if (c.child.exitCode !== null || c.child.signalCode !== null) {
-    group(c.child, 'SIGKILL'); // the leader is gone; sweep what it left in the group
-    return;
-  }
+  if (c.child.exitCode !== null || c.child.signalCode !== null) return; // the leader is gone, and was swept on exit
   group(c.child, 'SIGTERM');
   const timer = setTimeout(() => group(c.child, 'SIGKILL'), KILL_AFTER_MS);
   try {
@@ -80,7 +87,6 @@ async function terminate(c: Child): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
-  group(c.child, 'SIGKILL'); // anything in the group that outlived the leader
 }
 
 const exitMessage = (cmd: string[], code: number | null, stderr: string): string => {
@@ -101,11 +107,10 @@ export async function runBuild(cmd: string[], cwd: string, env: Record<string, s
   const result = await Promise.race([c.exited, timedOut]);
   clearTimeout(timer);
   if (result === 'timeout') {
-    group(c.child, 'SIGKILL');
+    if (c.child.exitCode === null && c.child.signalCode === null) group(c.child, 'SIGKILL');
     await c.exited;
     throw new ServerError(cmd, `${cmd.join(' ')} did not finish within ${timeoutMs} ms`);
   }
-  group(c.child, 'SIGKILL'); // a build's stragglers
   if (result !== 0) throw new ServerError(cmd, exitMessage(cmd, result, c.stderr()));
 }
 
@@ -125,7 +130,6 @@ export async function startServer(cmd: string[], cwd: string, url: string, timeo
   for (;;) {
     if (exitedFirst) {
       const code = await c.exited;
-      group(c.child, 'SIGKILL');
       throw new ServerError(cmd, exitMessage(cmd, code, c.stderr()));
     }
     if (await answers(url)) {

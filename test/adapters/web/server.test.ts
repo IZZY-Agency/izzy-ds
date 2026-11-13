@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runBuild, ServerError, startServer, type Running } from '../../../src/adapters/web/rendered/server.js';
@@ -24,6 +25,17 @@ const alive = (pid: number): boolean => {
 const count = (needle: string): number =>
   execFileSync('ps', ['-axo', 'command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(needle)).length;
 
+// a port that is free now: bind port 0, read it, close
+const freePort = (): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address() as { port: number };
+      srv.close(() => resolve(port));
+    });
+  });
+
 const running: Running[] = [];
 afterEach(async () => {
   for (const r of running.splice(0)) await r.stop();
@@ -42,7 +54,7 @@ describe('startServer', () => {
 
   it('a command that exits at once is a ServerError naming the command, the code and stderr, within 2 s', async () => {
     const t0 = Date.now();
-    const err = await startServer(['node', 'exit-early.mjs'], serverDir, 'http://127.0.0.1:4392', 20000, {}).catch((e: unknown) => e);
+    const err = await startServer(['node', 'exit-early.mjs'], serverDir, `http://127.0.0.1:${await freePort()}`, 20000, {}).catch((e: unknown) => e);
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(err).toBeInstanceOf(ServerError);
     const e = err as ServerError;
@@ -54,7 +66,7 @@ describe('startServer', () => {
 
   it('a command that never listens is a ServerError at the timeout, and the child is gone', async () => {
     const before = count('never-listens.mjs');
-    const err = await startServer(['node', 'never-listens.mjs'], serverDir, 'http://127.0.0.1:4393', 1500, {}).catch((e: unknown) => e);
+    const err = await startServer(['node', 'never-listens.mjs'], serverDir, `http://127.0.0.1:${await freePort()}`, 1500, {}).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ServerError);
     expect((err as ServerError).message).toMatch(/1500 ms|1\.5 s/);
     expect(count('never-listens.mjs')).toBe(before);
@@ -74,11 +86,12 @@ describe('startServer', () => {
     const dir = tempDir('izzy-server-env-');
     writeFileSync(
       path.join(dir, 'env-server.mjs'),
-      "import { createServer } from 'node:http';\ncreateServer((q, r) => r.end(process.env.IZZY_TEST_ENV ?? '')).listen(4394, '127.0.0.1');\n",
+      "import { createServer } from 'node:http';\ncreateServer((q, r) => r.end(process.env.IZZY_TEST_ENV ?? '')).listen(Number(process.env.IZZY_TEST_PORT), '127.0.0.1');\n",
     );
-    const s = await startServer(['node', 'env-server.mjs'], dir, 'http://127.0.0.1:4394', 20000, { IZZY_TEST_ENV: 'hello' });
+    const port = await freePort();
+    const s = await startServer(['node', 'env-server.mjs'], dir, `http://127.0.0.1:${port}`, 20000, { IZZY_TEST_ENV: 'hello', IZZY_TEST_PORT: String(port) });
     running.push(s);
-    expect(await (await fetch('http://127.0.0.1:4394')).text()).toBe('hello');
+    expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe('hello');
   });
 });
 
@@ -115,6 +128,7 @@ describe('serveStatic', () => {
     expect(await (await fetch(`${s.url}/`)).text()).toBe('<p>root</p>');
     expect(await (await fetch(`${s.url}/a/`)).text()).toBe('<p>a</p>');
     expect((await fetch(`${s.url}/a/missing.html`)).status).toBe(404);
+    expect((await fetch(`${s.url}/a`)).status).toBe(404); // a directory without its trailing slash
     // fetch normalises '..', so send the raw path
     const raw = await new Promise<string>((resolve, reject) => {
       import('node:net').then(({ createConnection }) => {

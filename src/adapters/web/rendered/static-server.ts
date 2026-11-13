@@ -65,7 +65,7 @@ export async function serveStatic(dir: string): Promise<Running> {
         res.end(req.method === 'HEAD' ? undefined : body);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
-        const notFound = code === 'ENOENT' || code === 'ENOTDIR' || err instanceof UnsafePathError;
+        const notFound = code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || err instanceof UnsafePathError;
         res.writeHead(notFound ? 404 : 500).end(notFound ? 'not found' : 'error');
       }
     })();

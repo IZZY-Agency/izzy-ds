@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GallerySpec } from '../../../src/adapters/web/options.js';
 import { entryUrl, galleryEntries, routeUrl, storybookEntries } from '../../../src/adapters/web/rendered/gallery.js';
-import { serveStatic, } from '../../../src/adapters/web/rendered/static-server.js';
+import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
 import type { RenderConfig } from '../../../src/core/types.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -72,6 +72,10 @@ describe('storybookEntries', () => {
       { component: 'Button', state: 'disabled', storyId: 'components-button--disabled' },
       { component: 'Button', state: 'pseudo-long', storyId: 'components-button--pseudo-long' },
     ]);
+  });
+
+  it('refuses entries as an array: a v5 index has an object', () => {
+    expect(() => storybookEntries({ v: 5, entries: [{ id: 'a--b', title: 'A/B', exportName: 'B', type: 'story' }] })).toThrow(/v: 5/);
   });
 
   it('refuses another index version', () => {
