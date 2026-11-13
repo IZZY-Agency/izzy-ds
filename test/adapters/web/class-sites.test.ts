@@ -484,3 +484,33 @@ describe('class sites, round 15', () => {
     expect(await sites('export const A = () => <p className={"x" + cn(" p-[13px] ")} />;\n')).toEqual([]);
   });
 });
+
+// PR #16 round 15, row 13 (Codex medium on 52b2690..67a5bfa, a regression of row 2): a helper reached through an optional
+// call is one condition for its classes, as `cn && cn(…)` is: when `cn` is absent, nothing applies. Test inputs throughout.
+describe('class sites, round 15, row 13', () => {
+  const flags = async (text: string) => (await sitesOf('src/A.tsx', text)).map((x) => [x.token, x.conditional === true, x.motion !== undefined]);
+
+  it("row 13: an optional helper call's classes are conditional, with the same flags as `cn && cn(…)`", async () => {
+    // Codex's repro: the class was unconditional at 67a5bfa
+    const optional = await flags('export const A = ({ cn }) => <i className={clsx(cn?.("hover:scale-105"))} />;\n');
+    expect(optional.map(([, conditional]) => conditional)).toEqual([true]);
+    expect(optional).toEqual(await flags('export const A = ({ cn }) => <i className={clsx(cn && cn("hover:scale-105"))} />;\n'));
+    // a plain call is unconditional, as before
+    expect((await flags('export const A = ({ cn }) => <i className={clsx(cn("hover:scale-105"))} />;\n')).map(([, conditional]) => conditional)).toEqual([false]);
+    // in every mode: as the class expression itself, as an argument, in an array, as a bounded join operand, read by the walker
+    for (const text of [
+      'export const A = () => <i className={cn?.("p-[13px]")} />;\n',
+      'export const A = () => <i className={cn("a", [cn?.("p-[13px]")])} />;\n',
+      'export const A = () => <i className={"a " + cn?.("p-[13px]")} />;\n',
+      'const c = cn?.("p-[13px]");\n',
+    ]) expect((await flags(text)).filter(([token]) => token === 'p-[13px]').map(([, conditional]) => conditional), text).toEqual([true]);
+    // a nested plain call under an optional one is under its condition too
+    expect((await flags('const c = cn?.("a", cn("p-[13px]"));\n')).map(([, conditional]) => conditional)).toEqual([true, true]);
+  });
+
+  it("row 13: row 2's touching cases are unchanged: none gives a site", async () => {
+    for (const expr of ['"x" + cn(cn?.("p-[13px]"))', '"x" + cn?.(cn("p-[13px]"))', '"x" + cn([cn?.("p-[13px]")])', '"x" + tw`a ${cn?.("p-[13px]")}`']) {
+      expect(await flags(`const c = ${expr};\n`), expr).toEqual([]);
+    }
+  });
+});

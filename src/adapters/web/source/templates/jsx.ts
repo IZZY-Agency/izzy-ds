@@ -482,6 +482,14 @@ function helperOf(scan: Scan, n: Node): Node | null {
   if (call.type === 'TaggedTemplateExpression') return calleeName(scan, call.tag) !== null ? call : null;
   return null;
 }
+/**
+ * Whether a helper call is reached through an optional link (PR #16 round 15, row 13): `cn?.(…)`. When `cn` is absent the
+ * call gives nothing, so its classes apply only under that condition, as `cn && cn(…)`'s do: one level of condition,
+ * wherever the call is read (readClasses' call case, which every helper reaches, from helperOf's forms and from the walker
+ * alike). A helper's callee is a plain name (calleeName), so the call's own `?.` is the only link it can have: one through
+ * a member (`ui?.cn(…)`, `ui.cn?.(…)`) is no helper call, and stays dynamic.
+ */
+const optionalLink = (call: Node): boolean => call.optional === true;
 
 /**
  * Class strings in an expression: literals, template parts, branches, arrays, object keys and class-helper calls. Any
@@ -799,9 +807,11 @@ function readClasses(scan: Scan, root: ClassPart): void {
           // quadratic in the nesting); marked as it is read, and what this reading leaves unread under it, a template
           // literal's holes, the walker still reads (round 13, row 3)
           (scan.walkerSkips ??= new Set()).add(n);
-          // a helper call's tokens are one group, unless one is already open (a call inside a class attribute)
+          // a helper call's tokens are one group, unless one is already open (a call inside a class attribute); an optional
+          // one's are under one more condition (round 15, row 13: optionalLink)
           const own = group ?? n.start + base;
-          then((n.arguments as Node[]).map((arg) => child(arg, { mode: CONFIG_FNS.has(name) ? 'deep' : 'expr', group: own })));
+          const under = optionalLink(n) ? cond + 1 : cond;
+          then((n.arguments as Node[]).map((arg) => child(arg, { mode: CONFIG_FNS.has(name) ? 'deep' : 'expr', group: own, cond: under })));
           break;
         }
         case 'TaggedTemplateExpression':

@@ -725,6 +725,36 @@ describe('motion rules on compiled Tailwind classes', () => {
     ]);
   }, 60_000);
 
+  // PR #16 round 15, row 13 (Codex medium on 52b2690..67a5bfa, a regression of row 2): a helper reached through an optional
+  // call applies only when it is there, so its classes are conditional, as `cn && cn(…)`'s are, and give no motion finding.
+  it("round 15, row 13: an optional helper call's classes are conditional: no motion finding", async () => {
+    const root = copyOf((r) => {
+      write(r, 'src/components/Optional.tsx', [
+        '// test input: one case per line (PR #16 round 15, row 13)',
+        'export const O = ({ cn, ui }) => (',
+        '  <div>',
+        '    <i className={clsx(cn?.("hover:scale-105"))} />',
+        '    <i className={clsx(cn("hover:scale-105"))} />',
+        '    <i className={clsx(cn && cn("hover:scale-105"))} />',
+        '    <i className={cn?.("hover:scale-105")} />',
+        '    <i className={clsx(ui?.cn("hover:scale-105"))} />',
+        '    <i className={clsx(ui.cn?.("hover:scale-105"))} />',
+        '    <i className={cn?.("transition-all duration-300")} />',
+        '    <i className={cn && cn("transition-all duration-300")} />',
+        '    <i className={cn("transition-all duration-300")} />',
+        '  </div>',
+        ');',
+        '',
+      ].join('\n'));
+    });
+    // lines 4 and 7 gave web/hover-scale at 67a5bfa (none at 52b2690); only the plain calls, lines 5 and 12, are certain
+    const found = (await motionIn(root)).filter(([file]) => file === 'src/components/Optional.tsx');
+    expect(found, JSON.stringify(found)).toEqual([
+      ['src/components/Optional.tsx', 5, 'web/hover-scale', 'hover:scale-105'],
+      ['src/components/Optional.tsx', 12, 'web/transition-all', 'transition-all'],
+    ]);
+  }, 60_000);
+
   // PR #16 round 5 (Codex rows 1, 5-8, 18-20, 25; the confirm's 3-6 and 12). Test inputs throughout; each line of a
   // component is one case, so a finding's line names its case.
   describe('round 5: one class list, as written', () => {
