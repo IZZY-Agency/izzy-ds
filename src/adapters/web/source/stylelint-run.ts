@@ -92,14 +92,15 @@ interface Ancestry {
   params?: string;
 }
 
-// Enclosing rules and at-rules, outermost first.
+// Enclosing rules and at-rules, outermost first: collected innermost first with push and reversed once (an unshift per
+// level is quadratic in the depth).
 function chainOf(node: Ancestry | undefined): string[] {
   const chain: string[] = [];
   for (let n = node; n !== undefined; n = n.parent) {
-    if (n.type === 'rule') chain.unshift(squash(n.selector ?? ''));
-    else if (n.type === 'atrule') chain.unshift(squash(`@${n.name ?? ''} ${n.params ?? ''}`));
+    if (n.type === 'rule') chain.push(squash(n.selector ?? ''));
+    else if (n.type === 'atrule') chain.push(squash(`@${n.name ?? ''} ${n.params ?? ''}`));
   }
-  return chain;
+  return chain.reverse();
 }
 
 function rootOf(node: Ancestry): Root | undefined {
@@ -117,9 +118,21 @@ function attributeSymbol(root: Root, text: string, starts: readonly number[]): s
   return `${tags.at(-1)?.[1] ?? 'element'}[style]`;
 }
 
-function symbolOf(node: ChildNode, text: string, starts: readonly number[]): string {
-  const chain = chainOf(node.parent);
-  if (chain.length > 0) return chain.join(' > ');
+// A node's enclosing chain as text, with whether it has any part (a part can be empty text), made once per node: a file's
+// many warnings share their containers.
+type Chains = Map<Ancestry | undefined, { text: string; parts: number }>;
+function chainText(node: Ancestry | undefined, chains: Chains): { text: string; parts: number } {
+  let chain = chains.get(node);
+  if (chain === undefined) {
+    const parts = chainOf(node);
+    chains.set(node, (chain = { text: parts.join(' > '), parts: parts.length }));
+  }
+  return chain;
+}
+
+function symbolOf(node: ChildNode, text: string, starts: readonly number[], chains: Chains): string {
+  const chain = chainText(node.parent, chains);
+  if (chain.parts > 0) return chain.text;
   const root = rootOf(node);
   return (root && attributeSymbol(root, text, starts)) ?? '(root)';
 }
@@ -170,26 +183,118 @@ function atRuleSite(n: ChildNode, text?: string): string | null {
   return token !== null && applyTokens(n.params).includes(token) ? `@apply ${token}` : head;
 }
 
-// The declaration (or Less variable, mixin call, mixin or function signature, `@apply` or `@property`) a warning points
-// into, the innermost if several span it, for its symbol and snippet.
-function locate(parsed: Root | Document, w: stylelint.Warning, text: string, starts: readonly number[]): { symbol: string; snippet: string } {
-  const pos = { line: w.line, column: w.column };
-  let decl: ChildNode | undefined;
-  parsed.walk((n) => {
-    const site = n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null || atRuleSite(n) !== null;
-    if (isDefaultsAt(n, pos) || (site && spans(n, pos))) decl = n;
-  });
-  if (decl !== undefined) {
-    const node = decl as PreprocessorNode;
-    const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? atRuleSite(decl, message(w)) ?? decl.toString());
-    return { symbol: symbolOf(decl, text, starts), snippet };
+// A position as one number, in the order of (line, column): lines and columns are far below 2^32.
+const keyOf = (p: Pos) => p.line * 4294967296 + p.column;
+
+// A max-heap of walk indexes with each one's end position: the sweep's active set (lazy deletion; see sweepLast).
+class ActiveSet {
+  private readonly items: { index: number; end: number }[] = [];
+  push(index: number, end: number): void {
+    const items = this.items;
+    items.push({ index, end });
+    for (let i = items.length - 1; i > 0; ) {
+      const up = (i - 1) >> 1;
+      if (items[up]!.index >= items[i]!.index) break;
+      [items[up], items[i]] = [items[i]!, items[up]!];
+      i = up;
+    }
   }
-  let container: ChildNode | undefined;
+  /** The greatest index whose end is at or after `at`; entries ending before it are dropped, for good (queries only grow). */
+  top(at: number): number | null {
+    const items = this.items;
+    while (items.length > 0 && items[0]!.end < at) {
+      const last = items.pop()!;
+      if (items.length === 0) break;
+      items[0] = last;
+      for (let i = 0; ; ) {
+        const l = 2 * i + 1;
+        const r = l + 1;
+        let big = i;
+        if (l < items.length && items[l]!.index > items[big]!.index) big = l;
+        if (r < items.length && items[r]!.index > items[big]!.index) big = r;
+        if (big === i) break;
+        [items[big], items[i]] = [items[i]!, items[big]!];
+        i = big;
+      }
+    }
+    return items.length === 0 ? null : items[0]!.index;
+  }
+}
+
+// For each query position, the last node (greatest walk index) among the intervals that hold it, all positions as keys:
+// one sweep over the queries in order, the intervals entering by their start, in O((intervals + queries) log intervals).
+function sweepLast(intervals: { index: number; start: number; end: number }[], queries: number[]): (number | null)[] {
+  const byStart = [...intervals].sort((a, b) => a.start - b.start);
+  const order = queries.map((_, i) => i).sort((a, b) => queries[a]! - queries[b]!);
+  const active = new ActiveSet();
+  const out: (number | null)[] = queries.map(() => null);
+  let next = 0;
+  for (const q of order) {
+    const at = queries[q]!;
+    while (next < byStart.length && byStart[next]!.start <= at) {
+      active.push(byStart[next]!.index, byStart[next]!.end);
+      next++;
+    }
+    out[q] = active.top(at);
+  }
+  return out;
+}
+
+/**
+ * The declaration (or Less variable, mixin call, mixin or function signature, `@apply` or `@property`) each warning
+ * points into, the innermost if several span it, for its symbol and snippet; else the innermost enclosing rule's chain.
+ * One walk of the file and one sweep over its warnings, never a walk per warning (hardening row 4): the node chosen for a
+ * warning is the last in walk order of those that hold its position, as the walk-per-warning reading chose it.
+ */
+export function locateAll(parsed: Root | Document, warnings: readonly stylelint.Warning[], text: string, starts: readonly number[]): Map<stylelint.Warning, { symbol: string; snippet: string }> {
+  const sites: ChildNode[] = [];
+  const containers: ChildNode[] = [];
+  const siteSpans: { index: number; start: number; end: number }[] = [];
+  const containerSpans: { index: number; start: number; end: number }[] = [];
   parsed.walk((n) => {
-    if ((n.type === 'rule' || n.type === 'atrule') && spans(n, pos)) container = n;
+    const start = n.source?.start;
+    const end = n.source?.end;
+    if (start === undefined) return;
+    const site = n.type === 'decl' || isDefinition(n) || callOf(n as PreprocessorNode) !== null || atRuleSite(n) !== null;
+    const defaults = parameterDefaultsOf(n as PreprocessorNode).length > 0;
+    if (site || defaults) {
+      const index = sites.push(n) - 1;
+      // a definition with parameter defaults is also found by its start alone (where the plugin reports)
+      if (defaults) siteSpans.push({ index, start: keyOf(start), end: keyOf(start) });
+      if (site && end !== undefined) siteSpans.push({ index, start: keyOf(start), end: keyOf(end) });
+    }
+    if ((n.type === 'rule' || n.type === 'atrule') && end !== undefined) {
+      const index = containers.push(n) - 1;
+      containerSpans.push({ index, start: keyOf(start), end: keyOf(end) });
+    }
   });
-  const line = text.slice(starts[w.line - 1] ?? 0, starts[w.line] ?? text.length).trim();
-  return { symbol: container === undefined ? '(root)' : chainOf(container).join(' > '), snippet: line };
+  const at = warnings.map((w) => keyOf({ line: w.line, column: w.column }));
+  const found = sweepLast(siteSpans, at);
+  const missed = warnings.flatMap((_, i) => (found[i] === null ? [i] : []));
+  const enclosing = sweepLast(containerSpans, missed.map((i) => at[i]!));
+  const container = new Map(missed.map((i, k) => [i, enclosing[k]!]));
+  const chains: Chains = new Map();
+  const out = new Map<stylelint.Warning, { symbol: string; snippet: string }>();
+  warnings.forEach((w, i) => {
+    const pos = { line: w.line, column: w.column };
+    const hit = found[i];
+    if (hit !== null && hit !== undefined) {
+      const decl = sites[hit]!;
+      const node = decl as PreprocessorNode;
+      const snippet = isDefaultsAt(decl, pos) ? signatureOf(node) : (callOf(node)?.snippet ?? atRuleSite(decl, message(w)) ?? decl.toString());
+      out.set(w, { symbol: symbolOf(decl, text, starts, chains), snippet });
+      return;
+    }
+    const line = text.slice(starts[w.line - 1] ?? 0, starts[w.line] ?? text.length).trim();
+    const inner = container.get(i);
+    let symbol = '(root)';
+    if (inner !== null && inner !== undefined) {
+      const node = containers[inner]!;
+      symbol = chainText(node, chains).text;
+    }
+    out.set(w, { symbol, snippet: line });
+  });
+  return out;
 }
 
 // Block comments in a raw source part, skipping quoted strings: the `index` of each and its text without delimiters.
@@ -403,11 +508,13 @@ export async function runStylelint(p: WebProject, files: string[], opts: Styleli
       const reasons = [...new Set(failures.map((w) => (message(w).startsWith(named) ? message(w).slice(named.length) : message(w).slice(MOTION_FAILURE.length))))];
       notes.set(file, motionFailure(file, reasons.join('; ')));
     }
-    const own: Finding[] = result.warnings
+    const judged = result.warnings
       .filter((w) => !exempt(w) && !failures.includes(w))
-      .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0))
+      .sort((a, b) => a.line - b.line || a.column - b.column || (a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : 0));
+    const places = locateAll(parsed, judged, text, starts);
+    const own: Finding[] = judged
       .map((w) => {
-        const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...locate(parsed, w, text, starts) };
+        const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: message(w), file, line: w.line, ...places.get(w)! };
         const key = atKey(finding);
         if (!sourceAt.has(key)) sourceAt.set(key, new Set());
         sourceAt.get(key)!.add(w.column);
@@ -491,12 +598,13 @@ async function lintCompiled(
   if (problems.length > 0) return `${entry.label}: ${problems.join('\n')}`;
   const parsed = postcssParse(entry.css, { map: false });
   const cssStarts = lineStarts(entry.css);
+  const places = locateAll(parsed, result.warnings, entry.css, cssStarts);
   return result.warnings.flatMap((w) => {
     const at = entry.place(w.line, w.column);
     if (at === null) return []; // a generated file: exempt
     // a registry token's definition that comes from a partly exempt kit file, wherever the finding would be reported
     if (at.source !== undefined && tokens.files.has(at.source) && inTokenDefinition(parsed, w, tokens.names)) return [];
-    const { symbol, snippet } = locate(parsed, w, entry.css, cssStarts);
+    const { symbol, snippet } = places.get(w)!;
     const where = at.from === undefined ? `in the compiled CSS of ${entry.label}` : `in the compiled CSS of ${entry.label}, from ${at.from}`;
     const finding: Finding = { rule: ruleId(w.rule), scope: 'web', stage: 'source', message: `${message(w)} (${where})`, file: at.file, line: at.line, symbol, snippet };
     return [{ finding, column: at.column }];

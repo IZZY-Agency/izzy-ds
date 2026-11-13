@@ -57,6 +57,7 @@ const FAMILIES = [
   'catalog: deep nesting with long keys', 'catalog: wide catalogs', 'tailwind: repeated setters of one custom property',
   'jsx: helper template holes',
   'value: many function names', 'value: many escaped function names and url()s',
+  'stylelint: a warning in every declaration', 'stylelint: warnings deep in a nesting',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {

@@ -55,6 +55,10 @@ registerHooks({
     if (url.endsWith('/src/adapters/web/source/tailwind-compile.ts')) {
       return { format: 'module-typescript', source: `${readFileSync(fileURLToPath(url), 'utf8')}\nexport { split as scalingSplit, baselineOf as scalingBaseline };`, shortCircuit: true };
     }
+    // the stylelint run's own locating of warnings (locateAll; f146d77 has locate, one walk of the file per warning)
+    if (url.endsWith('/src/adapters/web/source/stylelint-run.ts')) {
+      return withExport(next(url, context), "export const scalingLocateAll = typeof locateAll === 'function' ? locateAll : (parsed, ws, text, starts) => new Map(ws.map((w) => [w, locate(parsed, w, text, starts)]));");
+    }
     // each framework compiler's cache, so the child can hand izzy-ds a memoised compiler
     if (/\/src\/adapters\/web\/source\/templates\/(?:astro|svelte|vue)\.ts$/.test(url)) return withExport(next(url, context), 'export { loaded as scalingLoaded };');
     return next(url, context);
@@ -76,6 +80,8 @@ const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapte
 const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
 const { catalogFindings } = await src('adapters/web/source/copy.ts');
 const { cssValueText } = await src('adapters/web/source/css-ident.ts');
+const { scalingLocateAll } = await src('adapters/web/source/stylelint-run.ts');
+const { lineStarts } = await src('adapters/web/source/lines.ts');
 const { fingerprintAll } = await src('check/baseline.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
@@ -250,6 +256,10 @@ const FAMILIES = {
   // Hardening row 3: cssValueText on a value of many function names (it sliced each name out of a rope of the whole text)
   'value: many function names': ['value', '', (k) => 'a(b) '.repeat(k)],
   'value: many escaped function names and url()s': ['value', '', (k) => 'r\\67 b(1) url(x) '.repeat(k)],
+  // Hardening row 4: the stylelint run's locating of its warnings: one in every declaration of a file, and 40 on the one
+  // declaration at the bottom of a deep nesting (its symbol is the whole chain of enclosing rules)
+  'stylelint: a warning in every declaration': ['locate', 'a.css', (k) => '.a { padding: 13px; }\n'.repeat(k)],
+  'stylelint: warnings deep in a nesting': ['locate', 'deep.css', (k) => `${'.a { margin: 1px; '.repeat(k)}padding: 13px;${' }'.repeat(k)}\n`],
   // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
   'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };
@@ -318,6 +328,19 @@ async function prepare(kind, file, text) {
     }
     case 'selector':
       return async () => (validSelector(text) ? 1 : 0);
+    case 'locate': {
+      const parsed = postcssParse(text); // postcss's parse, third-party, made once
+      const starts = lineStarts(text);
+      const decls = [];
+      parsed.walkDecls((d) => void decls.push(d));
+      const at = file.startsWith('deep') ? Array.from({ length: 40 }, () => decls.at(-1)) : decls;
+      const warnings = at.map((d) => ({ line: d.source.start.line, column: d.source.start.column, rule: 'izzy-ds/registry-only', text: 'm (izzy-ds/registry-only)', severity: 'error' }));
+      return async () => {
+        let n = 0;
+        for (const place of scalingLocateAll(parsed, warnings, text, starts).values()) n += place.symbol.length + place.snippet.length;
+        return n;
+      };
+    }
     case 'value':
       return async () => cssValueText(text).text.length;
     case 'keyframes':
