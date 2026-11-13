@@ -1,5 +1,7 @@
 // PR #16 round 8 (rows 1, 5 and 12): how deep a script or an Astro file nests, read before a native parser recurses over
 // it. Every text below is a test input.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { scriptNesting } from '../../../../src/adapters/web/source/templates/nesting.js';
 import { astroNesting } from '../../../../src/adapters/web/source/templates/astro.js';
@@ -89,5 +91,125 @@ describe('astroNesting', () => {
   it('closes raw text at a close tag in any case, which over-counts what the compiler nests', () => {
     expect(astroNesting(`<script>a</SCRIPT>${deep('i', 3000)}`)).toBe(3000);
     expect(astroNesting(`<style>a</STYLE>${deep('i', 3000)}`)).toBe(3000);
+  });
+});
+
+// Hardening row 6: oxc-parser 0.155.0 aborts the process on more than a nest of brackets (PR #16 round 8: 5,270 `(`, 4,477
+// `{a:` and about 18,000 nested JSX elements, all under the 2,000 bracket and element limit) and on a long chain of
+// operators, which has no bracket to count: probed in child processes of 256 MB, tsx (red/row6-oxc-limits.txt). Every
+// text below is a test input.
+describe('scriptShape: the longest chain of operators', async () => {
+  const { scriptShape, scriptRefusal, MAX_CHAIN, MAX_NESTING } = await import('../../../../src/adapters/web/source/templates/nesting.js');
+  const { parseScript } = await import('../../../../src/adapters/web/source/templates/jsx.js');
+  const { NestingError } = await import('../../../../src/adapters/web/source/templates/nesting.js');
+  const chain = (code: string, jsx = false) => scriptShape(code, jsx).chain;
+
+  // a light operator costs 1 (`+ - * / % & | ^ ~ ! >` and the keywords `as in instanceof typeof void delete keyof`), `=`, `?`
+  // and `:` 5, `new await yield else` 5, and a `<` after a name 10
+  it('weighs each operator character and operator keyword by how few of it oxc survives', () => {
+    expect(chain('x = a + b * c;')).toBe(7);
+    expect(chain('x = a === b;')).toBe(20);
+    expect(chain('x = a ?? b;')).toBe(15);
+    expect(chain('x = () => 1;')).toBe(11);
+    expect(chain('x = await new A();')).toBe(15);
+    expect(chain('x = a as T;')).toBe(6);
+    expect(chain('if (a) {} else if (b) {} else {}')).toBe(10);
+    expect(chain('type T = A<B>;')).toBe(5 + 10 + 1);
+    expect(chain('const t = a < b;')).toBe(5 + 10);
+  });
+
+  it('starts again at `;`, at `,` and at a bracket level of its own', () => {
+    expect(chain('a = 1; b = 2; c = 3;')).toBe(5);
+    expect(chain('f(a = 1, b = 2, c = 3);')).toBe(5);
+    expect(chain('x = [1, 2, 3].map((v) => v + 1);')).toBe(12); // the `=` here, and in the call's level the arrow's `=>` (6) and `+`
+    expect(chain(`const o = { ${'a: 1, '.repeat(5000)} };`)).toBe(10);
+    expect(chain(`f(${'a = 1; '.repeat(5000)})`)).toBe(5);
+  });
+
+  it('starts again at a line break that ends a statement, and goes on across one that does not', () => {
+    expect(chain(`${'x = y\n'.repeat(5000)}`)).toBe(5);
+    expect(chain(`${'const x = f(a)\n'.repeat(5000)}`)).toBe(5);
+    // an operator ends or begins the line, a `.` begins it, or a keyword continues the statement: the same statement
+    expect(chain('x = 1 +\n2 +\n3 +\n4;')).toBe(8);
+    expect(chain('x = 1\n+ 2\n+ 3\n+ 4;')).toBe(8);
+    expect(chain('x = a\n.b\n.c\n? d\n: e;')).toBe(15);
+    expect(chain('if (a) x = 1\nelse if (b) x = 2\nelse x = 3\n')).toBe(25);
+    expect(chain('x = a\nin b\ninstanceof C\nas D')).toBe(8);
+  });
+
+  it('never reads a string, template literal, comment or regular expression, or the text and tags of JSX', () => {
+    expect(chain(`x = "${'+='.repeat(9000)}";`)).toBe(5);
+    expect(chain(`x = '${'?:'.repeat(9000)}';`)).toBe(5);
+    expect(chain(`x = \`${'!!'.repeat(9000)}\`;`)).toBe(5);
+    expect(chain(`x = 1; /* ${'+'.repeat(9000)} */ // ${'+'.repeat(9000)}\n`)).toBe(5);
+    expect(chain(`x = /${'+'.repeat(9000)}/;`)).toBe(5);
+    expect(chain(`x = <p>${'a + b = c ? d : e '.repeat(900)}</p>;`, true)).toBe(5);
+    // markup that is no code (an Astro script's raw text): a `<` after `>` is no type argument
+    expect(chain('<i>'.repeat(6000))).toBe(6000);
+  });
+
+  // [name, the text of n of its repeats, the n at which oxc-parser 0.155.0 aborts (red/row6-oxc-limits.txt), the n just under
+  // the guard]
+  const SHAPES: [string, (n: number) => string, number, number][] = [
+    ['an assignment chain', (n) => `${'a='.repeat(n)}1;`, 16_861, 5_500],
+    ['a chain of arrow functions', (n) => `x = ${'()=>'.repeat(n)}1;`, 11_370, 4_500],
+    ['a chain of conditionals', (n) => `x = ${'a?b:'.repeat(n)}c;`, 12_468, 2_700],
+    ['a chain of unary operators', (n) => `x = ${'!'.repeat(n)}1;`, 58_587, 27_000],
+    ['a chain of binary operators', (n) => `x = 1${'+1'.repeat(n)};`, 58_587, 27_000],
+    ['a chain of string concatenations', (n) => `x = "a"${' + "a"'.repeat(n)};`, 58_587, 27_000],
+    ['a chain of type assertions', (n) => `x = a${' as b'.repeat(n)};`, 58_587, 27_000],
+    ['a chain of new', (n) => `x = ${'new '.repeat(n)}A;`, 21_009, 5_000],
+    ['a chain of await', (n) => `async function f() { x = ${'await '.repeat(n)}1; }`, 37_602, 5_000],
+    ['an else-if chain', (n) => `${'if (a) {} else '.repeat(n)}{}`, 26_377, 5_000],
+    ['nested type arguments', (n) => `type T = ${'A<'.repeat(n)}B${'>'.repeat(n)};`, 5_758, 2_500],
+  ];
+
+  it.each(SHAPES)('%s: at the abort it is refused, just under the guard it is not', (_name, make, dies, under) => {
+    expect(chain(make(dies)), 'at the abort').toBeGreaterThan(MAX_CHAIN);
+    expect(scriptRefusal(make(dies), false)).toEqual({ what: 'chained operators and keywords', limit: MAX_CHAIN });
+    expect(chain(make(under)), 'just under').toBeLessThanOrEqual(MAX_CHAIN);
+    expect(chain(make(under)), 'just under, close to the limit').toBeGreaterThan(MAX_CHAIN * 0.85);
+    expect(scriptRefusal(make(under), false)).toBeNull();
+  });
+
+  it.each(SHAPES)('%s: the aborting file is an error, the process survives, and a file just under the guard parses', (_name, make, dies, under) => {
+    expect(() => parseScript(make(dies), 'ts')).toThrow(NestingError);
+    expect(() => parseScript(make(dies), 'ts')).toThrow(/^chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/);
+    expect(parseScript(make(under), 'ts').program).toBeDefined();
+  });
+
+  it('reads the brackets and elements as before: the stated shapes are refused at the bracket limit', () => {
+    expect(scriptRefusal(`x = ${'('.repeat(MAX_NESTING + 1)}1${')'.repeat(MAX_NESTING + 1)};`, false)).toEqual({ what: 'brackets and elements', limit: MAX_NESTING });
+    expect(scriptRefusal(`x = ${'<i>'.repeat(MAX_NESTING + 1)}${'</i>'.repeat(MAX_NESTING + 1)};`, true)).toEqual({ what: 'brackets and elements', limit: MAX_NESTING });
+    expect(scriptRefusal(`x = ${'('.repeat(MAX_NESTING)}1${')'.repeat(MAX_NESTING)};`, false)).toBeNull();
+    expect(() => parseScript(`x = ${'['.repeat(5_400)}1${']'.repeat(5_400)};`, 'tsx')).toThrow(/^brackets and elements nest more than 2,000 deep/);
+    expect(() => parseScript(`x = ${'<i>'.repeat(18_100)}${'</i>'.repeat(18_100)};`, 'tsx')).toThrow(/^brackets and elements nest more than 2,000 deep/);
+    expect(parseScript(`x = ${'('.repeat(MAX_NESTING)}1${')'.repeat(MAX_NESTING)};`, 'tsx').program).toBeDefined();
+  });
+
+  it('reads every script of this repository, and a file of statements without semicolons, well inside the limit', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { readFileSync } = await import('node:fs');
+    const files = execFileSync('git', ['ls-files', 'src/**/*.ts', 'test/**/*.ts', 'test/**/*.mjs'], { encoding: 'utf8' }).trim().split('\n');
+    const longest = Math.max(...files.map((f) => scriptShape(readFileSync(f, 'utf8'), false).chain));
+    expect(longest).toBeLessThan(MAX_CHAIN / 4);
+    expect(chain(`${'const a = b + c * d\nlet e = f ? g : h\nexport default { i: j }\n'.repeat(20_000)}`)).toBeLessThan(60);
+  });
+
+  it("reads an Astro file's frontmatter and scripts too: the compiler aborts on a chain as oxc does", async () => {
+    const { astroShape, astroAst } = await import('../../../../src/adapters/web/source/templates/astro.js');
+    const { classifyProject } = await import('../../../../src/adapters/web/project.js');
+    const root = path.resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
+    const project = { ...classifyProject({}, {}), root, dir: root };
+    const front = (n: number) => `---\nx = ${'a='.repeat(n)}1;\n---\n<p class="a">x</p>\n`;
+    const script = (n: number) => `<p>x</p>\n<script>\nx = ${'()=>'.repeat(n)}1;\n</script>\n`;
+    expect(astroShape(front(30_000)).chain).toBeGreaterThan(MAX_CHAIN);
+    expect(astroShape(script(30_000)).chain).toBeGreaterThan(MAX_CHAIN);
+    expect(astroShape(front(5_500)).chain).toBeLessThanOrEqual(MAX_CHAIN);
+    expect(astroShape(script(4_500)).chain).toBeLessThanOrEqual(MAX_CHAIN);
+    for (const text of [front(30_000), script(30_000)]) {
+      await expect(astroAst(text, project)).rejects.toThrow(/^chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/);
+    }
+    await expect(astroAst(front(5_500), project)).resolves.toBeDefined();
   });
 });

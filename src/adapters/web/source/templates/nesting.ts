@@ -6,10 +6,22 @@
 /** The deepest nesting izzy-ds hands a native parser: well inside the depths they survive. */
 export const MAX_NESTING = 2000;
 
+/**
+ * The most a chain of operators may cost, in the units below (hardening row 6): `a=a=a=…`, `1+1+1+…`, `!!!!…`, `()=>()=>…`,
+ * `a?b:a?b:…`, `A<A<A<…`, `else if` chains and the like nest the tree as deep as brackets do, with no bracket to count.
+ * Probed on oxc-parser 0.155.0 (child processes, 256 MB, tsx; red/row6-oxc-limits.txt), the process aborts at 57,000 of
+ * `+1`, `!` or ` as b` (the cheapest, one unit each), 37,600 `await `, 26,400 `else `, 21,000 `new `, 16,900 `a=`, 11,400 `()=>`,
+ * 12,500 `a?b:` and 5,700 `A<`. A cost weighs each by how few of it the parser survives (WEIGHTS): the light operators one
+ * unit, `=`, `?`, `:` and the keywords above five, a `<` after a name ten (a type argument nests like a bracket). The limit is
+ * half the cheapest abort, so that this and the 2,000 brackets of MAX_NESTING together (38% of the stack) stay under it. A
+ * chain of 25,000 string joins, which a bundle holds, is read; one of 5,800 assignments is not.
+ */
+export const MAX_CHAIN = 28_000;
+
 /** A file too deeply nested for its parser: an error unit, never a crash. */
 export class NestingError extends Error {
-  constructor(what: string, parser: string) {
-    super(`${what} nest more than ${MAX_NESTING.toLocaleString('en-US')} deep, which ${parser} can't parse without crashing; izzy-ds can't check this file`);
+  constructor(what: string, parser: string, limit = MAX_NESTING) {
+    super(`${what} nest more than ${limit.toLocaleString('en-US')} deep, which ${parser} can't parse without crashing; izzy-ds can't check this file`);
     this.name = 'NestingError';
   }
 }
@@ -43,8 +55,53 @@ type Frame =
  *   bracket in the text counts until its element closes, closed only by the text's own.
  */
 export function scriptNesting(code: string, jsx: boolean): number {
+  return scriptShape(code, jsx).nesting;
+}
+
+// A chain's cost (MAX_CHAIN): what each operator character and operator keyword adds, by how few of it oxc survives.
+const LIGHT = 1;
+const HEAVY = 5;
+const OPERATOR_COST: Readonly<Record<string, number>> = {
+  '+': LIGHT, '-': LIGHT, '*': LIGHT, '/': LIGHT, '%': LIGHT, '&': LIGHT, '|': LIGHT, '^': LIGHT, '~': LIGHT, '!': LIGHT, '>': LIGHT,
+  '=': HEAVY, '?': HEAVY, ':': HEAVY,
+};
+// `<` after a name is a type argument or a comparison; after anything else (`>` of a tag, `(`) it is markup, which nests as
+// elements do and is counted there
+const TYPE_ARGUMENT_COST = 10;
+const WORD_COST: Readonly<Record<string, number>> = {
+  typeof: LIGHT, void: LIGHT, delete: LIGHT, as: LIGHT, satisfies: LIGHT, in: LIGHT, instanceof: LIGHT, keyof: LIGHT, extends: LIGHT,
+  new: HEAVY, await: HEAVY, yield: HEAVY, else: HEAVY,
+};
+// After one of these a new line goes on with the same statement (a keyword that takes an operand, or one that continues a
+// statement): a line break there is no statement boundary.
+const CONTINUES = new Set(['new', 'await', 'typeof', 'void', 'delete', 'yield', 'in', 'of', 'instanceof', 'as', 'satisfies', 'extends', 'implements', 'else', 'catch', 'finally', 'while', 'case', 'do', 'return', 'throw', 'import', 'export', 'default', 'from', 'keyof', 'readonly']);
+
+/**
+ * How a script nests (`nesting`, as scriptNesting counts it) and how long its longest chain of operators is (`chain`,
+ * MAX_CHAIN): in the same one pass. A chain's cost is counted per bracket level, as the sum over the levels open, and starts again
+ * at a `;`, a `,`, and at a line break that ends a statement: after a value, with a word or a literal next that is no
+ * keyword continuing a statement (so a line that begins or ends with an operator, or begins with `.`, goes on). It may
+ * count more than the tree is deep (`===` is three operators), never less on code a parser accepts.
+ */
+export function scriptShape(code: string, jsx: boolean): { nesting: number; chain: number } {
   let deepest = 0;
   let depth = 0; // every open bracket and element, in every frame
+  const ops: number[] = [0]; // the chain's units at each open bracket level, in every code frame
+  let chainTotal = 0;
+  let chainDeepest = 0;
+  const unit = (cost: number) => {
+    ops[ops.length - 1]! += cost;
+    chainTotal += cost;
+    if (chainTotal > chainDeepest) chainDeepest = chainTotal;
+  };
+  const restart = () => {
+    chainTotal -= ops[ops.length - 1]!;
+    ops[ops.length - 1] = 0;
+  };
+  const openLevel = () => ops.push(0);
+  const closeLevel = () => {
+    if (ops.length > 1) chainTotal -= ops.pop()!;
+  };
   const frames: Frame[] = [{ kind: 'code', brackets: [], expression: false, heads: [] }];
   let previous = ''; // the last significant token in code: a word, or one punctuation character
   let afterHead = false; // whether the last `)` closed a statement head (`if (…)`)
@@ -55,15 +112,17 @@ export function scriptNesting(code: string, jsx: boolean): number {
     if (isWordChar(previous[0])) return BEFORE_REGEX.has(previous);
     return true;
   };
-  const push = (into: string[], c: string) => {
+  const push = (into: string[], c: string, level = true) => {
     into.push(c);
     depth++;
     deepest = Math.max(deepest, depth);
+    if (level) openLevel();
   };
-  const pop = (from: string[], c: string): boolean => {
+  const pop = (from: string[], c: string, level = true): boolean => {
     if (from.length > 0 && CLOSER[from[from.length - 1]!] === c) {
       from.pop();
       depth--;
+      if (level) closeLevel();
       return true;
     }
     return false;
@@ -81,6 +140,7 @@ export function scriptNesting(code: string, jsx: boolean): number {
         i++;
       } else if (c === '$' && code[i + 1] === '{') {
         frames.push({ kind: 'code', brackets: [], expression: true, heads: [] });
+        openLevel();
         depth++;
         deepest = Math.max(deepest, depth);
         previous = '';
@@ -94,6 +154,7 @@ export function scriptNesting(code: string, jsx: boolean): number {
         i = end === -1 ? code.length : end + 1;
       } else if (c === '{') {
         frames.push({ kind: 'code', brackets: [], expression: true, heads: [] });
+        openLevel();
         depth++;
         deepest = Math.max(deepest, depth);
         previous = '';
@@ -114,6 +175,7 @@ export function scriptNesting(code: string, jsx: boolean): number {
     if (frame.kind === 'children') {
       if (c === '{') {
         frames.push({ kind: 'code', brackets: [], expression: true, heads: [] });
+        openLevel();
         depth++;
         deepest = Math.max(deepest, depth);
         previous = '';
@@ -138,10 +200,10 @@ export function scriptNesting(code: string, jsx: boolean): number {
         deepest = Math.max(deepest, depth);
         i = end;
       } else if (c === '(' || c === '[') {
-        push(frame.local, c);
+        push(frame.local, c, false);
         i++;
       } else if (c === ')' || c === ']') {
-        pop(frame.local, c);
+        pop(frame.local, c, false);
         i++;
       } else i++;
       continue;
@@ -184,6 +246,7 @@ export function scriptNesting(code: string, jsx: boolean): number {
     } else if (c === ')' || c === ']' || c === '}') {
       if (c === '}' && frame.expression && frame.brackets.length === 0) {
         frames.pop(); // the expression's own `}`
+        closeLevel();
         depth--;
         previous = 'x';
       } else {
@@ -205,11 +268,42 @@ export function scriptNesting(code: string, jsx: boolean): number {
       let end = i + 1;
       while (end < code.length && isWordChar(code[end])) end++;
       previous = code.slice(i, end);
+      const cost = WORD_COST[previous];
+      if (cost !== undefined && Object.hasOwn(WORD_COST, previous)) unit(cost);
       i = end;
+    } else if (c === '\n') {
+      // a line break after a value, before a word or a literal that continues no statement, ends the statement
+      if (endsValue(previous)) {
+        let next = i + 1;
+        while (next < code.length && /\s/.test(code[next]!)) next++;
+        let end = next;
+        while (end < code.length && isWordChar(code[end])) end++;
+        if (end > next && !CONTINUES.has(code.slice(next, end))) restart();
+        else if (end === next && (code[next] === '"' || code[next] === "'" || code[next] === '`')) restart();
+      }
+      i++;
     } else {
+      if (c === ';' || c === ',') restart();
+      else if (c === '<') {
+        if (isWordChar(previous[0]) && !CONTINUES.has(previous)) unit(TYPE_ARGUMENT_COST);
+      } else if (Object.hasOwn(OPERATOR_COST, c)) unit(OPERATOR_COST[c]!);
       if (!/\s/.test(c)) previous = c;
       i++;
     }
   }
-  return deepest;
+  return { nesting: deepest, chain: chainDeepest };
+}
+
+/** What a script is too deep in for oxc-parser (nesting or a chain), as NestingError says it; null when it is neither. */
+export function scriptRefusal(code: string, jsx: boolean): { what: string; limit: number } | null {
+  const { nesting, chain } = scriptShape(code, jsx);
+  if (nesting > MAX_NESTING) return { what: 'brackets and elements', limit: MAX_NESTING };
+  if (chain > MAX_CHAIN) return { what: 'chained operators and keywords', limit: MAX_CHAIN };
+  return null;
+}
+
+// Whether the last token ends a value (a word that is no keyword, a literal, a closing bracket): the place a statement may end.
+function endsValue(previous: string): boolean {
+  if (previous === ')' || previous === ']' || previous === '}' || previous === 'x') return true;
+  return isWordChar(previous[0]) && !CONTINUES.has(previous);
 }

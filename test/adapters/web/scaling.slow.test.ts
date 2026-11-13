@@ -57,6 +57,8 @@ const FAMILIES = [
   'catalog: deep nesting with long keys', 'catalog: wide catalogs', 'tailwind: repeated setters of one custom property',
   'jsx: helper template holes',
   'value: many function names', 'value: many escaped function names and url()s',
+  'jsx: a long assignment chain', 'jsx: a long chain of arrow functions', 'jsx: many statements of operators',
+  'jsx: statements of operators without semicolons', 'jsx: operators ending lines of one statement', 'astro: a long chain in the frontmatter',
   'vue: a v-for value of whitespace', 'vue: many v-for values', 'vue: many v-for values with long runs under the limit',
   'vue: many v-for attributes without a closing quote',
   'stylelint: a warning in every declaration', 'stylelint: warnings deep in a nesting',
@@ -68,6 +70,9 @@ const REFUSED: Record<string, RegExp> = {
   'astro: implicitly closed tags': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: uppercase void-name components': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'vue: a v-for value of whitespace': /^error: A\.vue:1: v-for value too long or malformed to parse safely/,
+  'jsx: a long assignment chain': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
+  'jsx: a long chain of arrow functions': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
+  'astro: a long chain in the frontmatter': /^error: chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'jsx: deeper than oxc reads': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
   'jsx: nested literal arrays, past the guard': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
 };

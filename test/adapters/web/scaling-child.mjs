@@ -142,6 +142,13 @@ const FAMILIES = {
   'jsx: mixed + and concat chain': ['classes', 'A.tsx', (k) => `export const A = () => <p className={("x"${' + " a"'.repeat(k)})${'.concat(" y")'.repeat(k)}} />;\n`],
   // PR #16 round 9, row 1: shared style objects, each spreading the one before twice (2^k paths to the first)
   'jsx: shared style objects': ['tpl', 'A.tsx', (k) => `const a0 = { transition: 'width 1s', padding: '13px' };\n${range(k, (i) => `const a${i + 1} = { ...a${i}, ...a${i} };\n`)}export const A = () => <><i style={a${k}} /><b style={{ ...a${k}, transition: 'all 1s' }} /></>;\n`],
+  // Hardening row 6: chains of operators, which nest oxc's tree as brackets do (it aborts the process at 16,900 `a=` and
+  // 11,248 `()=>`); one past 28,000 units of cost (nesting.ts MAX_CHAIN) is refused, ordinary code is read in linear time
+  'jsx: a long assignment chain': ['tpl', 'A.tsx', (k) => `x = ${'a='.repeat(k)}1;\n`],
+  'jsx: a long chain of arrow functions': ['tpl', 'A.tsx', (k) => `x = ${'()=>'.repeat(k)}1;\n`],
+  'jsx: many statements of operators': ['tpl', 'A.tsx', (k) => `${'x = a + b * c ? d : e;\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
+  'jsx: statements of operators without semicolons': ['tpl', 'A.tsx', (k) => `${'const a = b + c * d\nlet e = f ? g : h\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
+  'jsx: operators ending lines of one statement': ['tpl', 'A.tsx', (k) => `x = 1 +\n${'2 +\n'.repeat(Math.min(k, 5000))}3;\n${'y = a\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
   // Vue
   'vue: deep nesting': ['tpl', 'A.vue', (k) => `<template>${'<i class="a" style="color: red">'.repeat(k)}${'</i>'.repeat(k)}</template>\n`],
   'vue: implicitly closed tags': ['tpl', 'A.vue', (k) => `<template><ul>${'<li class="a" style="transition: width 1s">x'.repeat(k)}</ul></template>\n`],
@@ -184,6 +191,7 @@ const FAMILIES = {
   'astro: duplicate attributes': ['tpl', 'A.astro', (k) => `<p ${'class="a" style="transition: width 1s" '.repeat(k)}></p>\n`],
   'astro: long class list': ['classes', 'A.astro', (k) => `<p class="transition-all duration-300 ${'p-px rounded '.repeat(k)}"></p>\n`],
   'astro: many holes': ['classes', 'A.astro', (k) => `---\nconst a = 'x';\n---\n<p class={\`transition-all ${'p-px ${a} '.repeat(k)}\`}></p>\n`],
+  'astro: a long chain in the frontmatter': ['tpl', 'A.astro', (k) => `---\nx = ${'a='.repeat(k)}1;\n---\n<p class="a">x</p>\n`],
   // CSS, SCSS and Less, through the stylelint plugin's reading
   'css: deep nesting': ['css', 'a.css', (k) => `${'.a:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
   'css: many declarations': ['css', 'a.css', (k) => `.a { ${'color: red; '.repeat(k)}transition: width 1s; }\n`],

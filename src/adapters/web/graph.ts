@@ -12,7 +12,7 @@ import { readTextSafe, resolveInside, toRepoPath } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { classifyProject, readWebProject, type WebProject } from './project.js';
 import { htmlStylesheetLinks } from './source/templates/html.js';
-import { MAX_NESTING, scriptNesting } from './source/templates/nesting.js';
+import { scriptRefusal } from './source/templates/nesting.js';
 import { parseTemplate, scriptBlocksOf, styleBlocksOf } from './source/templates/index.js';
 
 export interface Imports { specifiers: string[]; globs: string[]; unknownDynamic: boolean }
@@ -235,7 +235,7 @@ const isGlobMember = (n: unknown): boolean =>
 
 function scanScript(code: string, lang: Lang, out: Imports): void {
   // a script nested deeper than oxc survives is one whose imports can't be read (PR #16 round 8: oxc aborts the process)
-  if (scriptNesting(code, lang === 'tsx' || lang === 'jsx') > MAX_NESTING) {
+  if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx') !== null) {
     out.unknownDynamic = true;
     return;
   }
