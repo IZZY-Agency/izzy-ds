@@ -900,7 +900,7 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
     return [{ text: display ?? span(), dynamic: true }, { text: written.text, dynamic: false, hole }];
   }
   const last = parts[parts.length - 1];
-  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false, written }];
+  if (last !== undefined && 'text' in last && UNITS.has(asciiLower(cssIdentName(last.text.trim())))) return [{ text: `1${last.text.trim()}`, dynamic: false, written }];
   return [{ text: span(), dynamic: true, written }];
 }
 

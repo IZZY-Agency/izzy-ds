@@ -56,6 +56,7 @@ const FAMILIES = [
   'jsx: nested helper calls', 'jsx: helpers in a touching join operand', 'jsx: nested template holes', 'jsx: touching helpers in touching template holes', 'css: long @layer names',
   'catalog: deep nesting with long keys', 'catalog: wide catalogs', 'tailwind: repeated setters of one custom property',
   'jsx: helper template holes',
+  'value: many function names', 'value: many escaped function names and url()s',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {

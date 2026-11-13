@@ -12,6 +12,7 @@ import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { tailwindVariableOf } from '../tokens/output.js';
 import { cssIdentName } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
 import { lineOf, lineStarts } from './lines.js';
@@ -66,7 +67,7 @@ export const EMPTY_STYLELINTIGNORE = 'templates/web/empty.stylelintignore';
 // `@apply`, the one class its snippet names (a variant's `:` is no property).
 const atKey = (f: Finding) => {
   const snippet = f.snippet ?? '';
-  const property = (snippet.startsWith('@apply ') || !snippet.includes(':') ? snippet : snippet.slice(0, snippet.indexOf(':'))).trim().toLowerCase();
+  const property = asciiLower((snippet.startsWith('@apply ') || !snippet.includes(':') ? snippet : snippet.slice(0, snippet.indexOf(':'))).trim());
   return `${f.rule}\0${f.file}\0${f.line}\0${property}`;
 };
 const ruleId = (rule: string) => (rule.startsWith('izzy-ds/') ? `web/${rule.slice('izzy-ds/'.length)}` : `web/stylelint/${rule}`);
@@ -162,7 +163,7 @@ const isDefaultsAt = (n: ChildNode, pos: Pos) =>
 function atRuleSite(n: ChildNode, text?: string): string | null {
   if (n.type !== 'atrule') return null;
   const property = registeredName(n as PreprocessorNode) !== null; // an escaped name included (`@prop\65rty`)
-  if (!property && n.name.toLowerCase() !== 'apply') return null;
+  if (!property && asciiLower(n.name) !== 'apply') return null;
   const token = text === undefined || property ? null : labelledClass(text);
   // the head as written: a name postcss ended at a backslash runs on into its params
   const head = `@${n.name}${property && n.raws.afterName === '' ? '' : ' '}${squash(n.params)}`;

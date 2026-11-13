@@ -6,6 +6,7 @@ import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import type { WebOptions } from '../options.js';
 import type { WebProject } from '../project.js';
+import { asciiLower } from './css-tokens.js';
 import { cssIdentName } from './css-ident.js';
 
 export type TailwindEntry = { entry: string } | { notRun: string } | null;
@@ -21,7 +22,7 @@ export function importsTailwind(css: string): boolean {
   }
   return root.nodes.some((n) => {
     if (n.type !== 'atrule') return false;
-    const name = cssIdentName(n.name).toLowerCase();
+    const name = asciiLower(cssIdentName(n.name));
     if (name === 'tailwind') return /^utilities\b/i.test(n.params.trim());
     if (name !== 'import') return false;
     const target = importTarget(n.params);

@@ -75,6 +75,7 @@ const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
 const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapters/web/source/motion-check.ts');
 const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
 const { catalogFindings } = await src('adapters/web/source/copy.ts');
+const { cssValueText } = await src('adapters/web/source/css-ident.ts');
 const { fingerprintAll } = await src('check/baseline.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
@@ -246,6 +247,9 @@ const FAMILIES = {
   'tailwind: one long @apply': ['apply', 'a.css', (k) => `.a:hover {\n  @apply transition-all duration-300 ${range(k, (i) => `p-[${i % 64}px] `)};\n}\n`],
   'tailwind: sibling @apply rules': ['apply', 'a.css', (k) => `.a:hover {\n${'  @apply p-px;\n'.repeat(k)}  @apply transition-all duration-300 scale-105;\n}\n`],
   'tailwind: nested @apply rules': ['apply', 'a.css', (k) => `${'.a{@apply p-px;'.repeat(k)}${'}'.repeat(k)}\n`],
+  // Hardening row 3: cssValueText on a value of many function names (it sliced each name out of a rope of the whole text)
+  'value: many function names': ['value', '', (k) => 'a(b) '.repeat(k)],
+  'value: many escaped function names and url()s': ['value', '', (k) => 'r\\67 b(1) url(x) '.repeat(k)],
   // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
   'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };
@@ -314,6 +318,8 @@ async function prepare(kind, file, text) {
     }
     case 'selector':
       return async () => (validSelector(text) ? 1 : 0);
+    case 'value':
+      return async () => cssValueText(text).text.length;
     case 'keyframes':
       return async () => (validKeyframeSelector(text) ? 1 : 0);
     case 'catalog': {

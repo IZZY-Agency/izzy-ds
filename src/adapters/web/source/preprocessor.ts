@@ -4,6 +4,7 @@
 import type { Container, Document } from 'postcss';
 import { groupsOf } from './constrained.js';
 import { cssAtRule, cssIdentEnd, cssIdentName } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 import { applyTokens, parseArbitrary } from './tailwind.js';
 import { feedKeysOf, propertyStem, variableUses, variableValue, type FeedKey } from './value-check.js';
 
@@ -253,14 +254,14 @@ export function propagateFeeds(feeds: Map<string, Set<FeedKey>>, aliases: Readon
 export function registeredName(node: PreprocessorNode | undefined): string | null {
   if (node?.type !== 'atrule') return null;
   const at = cssAtRule(node.name ?? '', node.params ?? '', node.raws?.afterName);
-  if (at.name.toLowerCase() !== 'property') return null;
+  if (asciiLower(at.name) !== 'property') return null;
   const params = at.params.trimStart();
   return cssIdentName(params.slice(0, cssIdentEnd(params, 0)));
 }
 
 /** An `@property` rule's `initial-value` descriptor: the registered name; null for any other node. */
 export const initialValueOf = (d: PreprocessorNode): string | null =>
-  d.type === 'decl' && cssIdentName(d.prop ?? '').toLowerCase() === 'initial-value' ? registeredName(d.parent) : null;
+  d.type === 'decl' && asciiLower(cssIdentName(d.prop ?? '')) === 'initial-value' ? registeredName(d.parent) : null;
 
 /** What a mixin's or function's own body uses in constrained properties: what its parameters feed. */
 export function bodyFeeds(node: PreprocessorNode): Map<string, Set<FeedKey>> {
@@ -273,7 +274,7 @@ export function bodyFeeds(node: PreprocessorNode): Map<string, Set<FeedKey>> {
 
 /** The declarations a Tailwind `@apply` makes: each arbitrary value or property among its classes. */
 export function applyDeclarations(node: PreprocessorNode): { token: string; prop: string; value: string }[] {
-  if (node.type !== 'atrule' || node.name?.toLowerCase() !== 'apply') return [];
+  if (node.type !== 'atrule' || asciiLower(node.name ?? '') !== 'apply') return [];
   return applyTokens(node.params ?? '').flatMap((token) => {
     const arb = parseArbitrary(token);
     return arb === null || arb.property === null ? [] : [{ token, prop: arb.property, value: arb.value }];

@@ -12,6 +12,7 @@ import { MARKUP_EXT, type WebProject } from '../project.js';
 import type { WebOptions } from '../options.js';
 import { groupsOf } from './constrained.js';
 import { cssIdentName, cssValueText } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 import { loadSyntax, markupLocals } from './feeds.js';
 import { generatedOf, narrow, readTexts, resolvedAdditions, runScope, summaryOf, withResolvedStylesheets, type ParseCache, type RunScope, type SourceFiles } from './files.js';
 import { COMPILE_TIMEOUT_SECONDS } from './preprocessor-compile.js';
@@ -31,6 +32,7 @@ export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+// a file's extension is path text, no CSS name: it folds with toLowerCase like every extension elsewhere in src/
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[] = [], detail?: string): CheckUnitResult => ({
   unit: id, scope: 'web', stage: 'source', outcome, findings, ...(detail === undefined ? {} : { detail }),
@@ -45,7 +47,7 @@ export { findTailwindEntry, type TailwindEntry } from './tailwind-entry.js';
 function slotRefs(value: string): string[] {
   const names: string[] = [];
   valueParser(value).walk((n) => {
-    if (n.type === 'function' && n.value.toLowerCase() === 'var' && n.nodes[0]?.type === 'word' && n.nodes[0].value.startsWith('--tw-')) names.push(n.nodes[0].value);
+    if (n.type === 'function' && asciiLower(n.value) === 'var' && n.nodes[0]?.type === 'word' && n.nodes[0].value.startsWith('--tw-')) names.push(n.nodes[0].value);
   });
   return names;
 }
@@ -56,7 +58,7 @@ function withoutDeadFallbacks(value: string, filled: ReadonlySet<string>): strin
   const parsed = valueParser(value);
   let changed = false;
   parsed.walk((n) => {
-    if (n.type !== 'function' || n.value.toLowerCase() !== 'var') return;
+    if (n.type !== 'function' || asciiLower(n.value) !== 'var') return;
     const name = n.nodes[0];
     if (name?.type === 'word' && filled.has(name.value) && n.nodes.length > 1) {
       n.nodes = [name];
@@ -82,7 +84,7 @@ function hintFor(token: string, decl: CompiledDecl, decls: readonly CompiledDecl
     return `Tailwind's transition utilities fall back to a default easing and duration: declare motion.easing.standard in your tokens (izzy-ds maps it to Tailwind's default easing), or give the same element ease-<token> and duration-(--${prefix}-motion-duration-<name>) beside transition-[<property>]`;
   }
   const modifier = /\/([^/\]]+)$/.exec(token)?.[1];
-  if (modifier !== undefined && v.text.toLowerCase().includes('color-mix(')) {
+  if (modifier !== undefined && asciiLower(v.text).includes('color-mix(')) {
     return `the /${modifier} opacity modifier mixes the colour in the browser: declare the translucent colour as its own token (an alpha token) and use that utility`;
   }
   return '';
@@ -127,11 +129,11 @@ const RESETS = new Set(['initial', 'inherit', 'unset', 'revert', 'revert-layer']
 function provenValue(value: string, index: ReadonlyMap<string, unknown>, theme: ReadonlyMap<string, string>, seen: ReadonlySet<string> = new Set()): boolean {
   // round 4 row 4: read as the browser reads it first (`\69nitial` is `initial`, `v\61r(` is `var(`)
   const text = cssValueText(value).text.trim();
-  if (text === '' || RESETS.has(cssIdentName(text).toLowerCase())) return false;
+  if (text === '' || RESETS.has(asciiLower(cssIdentName(text)))) return false;
   let ok = true;
   valueParser(text).walk((n) => {
-    if (n.type === 'word' && RESETS.has(cssIdentName(n.value).toLowerCase())) ok = false; // a reset anywhere in it: unproven
-    if (!ok || n.type !== 'function' || n.value.toLowerCase() !== 'var') return;
+    if (n.type === 'word' && RESETS.has(asciiLower(cssIdentName(n.value)))) ok = false; // a reset anywhere in it: unproven
+    if (!ok || n.type !== 'function' || asciiLower(n.value) !== 'var') return;
     const name = n.nodes[0]?.type === 'word' ? cssIdentName(n.nodes[0].value) : '';
     const comma = n.nodes.findIndex((x) => x.type === 'div' && x.value === ',');
     const fallback = comma === -1 ? null : valueParser.stringify(n.nodes.slice(comma + 1));
@@ -237,7 +239,7 @@ export function judgeClasses(
 function measure(value: string): { n: number; unit: 'px' | '' } | null {
   const text = value.replace(/\s+/g, ' ').trim();
   const m = /^(-?(?:\d+\.?\d*|\.\d+))(px|rem|em)?$/i.exec(text);
-  if (m !== null) return { n: Number(m[1]) * (m[2] !== undefined && m[2].toLowerCase() !== 'px' ? 16 : 1), unit: m[2] === undefined ? '' : 'px' };
+  if (m !== null) return { n: Number(m[1]) * (m[2] !== undefined && asciiLower(m[2]) !== 'px' ? 16 : 1), unit: m[2] === undefined ? '' : 'px' };
   const c = /^calc\((.+?)\s*\*\s*(.+)\)$/i.exec(text);
   if (c === null) return null;
   const a = measure(c[1]!);

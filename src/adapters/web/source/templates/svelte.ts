@@ -4,6 +4,7 @@ import valueParser from 'postcss-value-parser';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
+import { asciiLower } from '../css-tokens.js';
 import { attributeOffsets, decodeAsHtml, type OffsetMap } from './entities.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isMotionStyle, isNode, isStyleProperty, markDynamic, patternNames, newScan, resolveParts,
@@ -193,7 +194,7 @@ function mixedStyle(parts: Part[], maps: ReadonlyMap<Part, OffsetMap>, scan: Sca
       if (scan.app !== undefined) scan.app.unknown = true;
       continue;
     }
-    const property = n.prop.trim().toLowerCase();
+    const property = asciiLower(n.prop.trim());
     if (!isStyleProperty(property) && !isMotionStyle(property)) continue;
     const valueStart = from + n.prop.length + (n.raws.between ?? ':').length;
     const raw = (n.raws as { value?: { raw?: string } }).value?.raw ?? n.value;

@@ -6,6 +6,7 @@ import type { AdapterContext } from '../../core/adapter.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { WebOptions } from './options.js';
 import { CSS_EXT, MARKUP_EXT, SCRIPT_EXT, type WebProject } from './project.js';
+import { asciiLower } from './source/css-tokens.js';
 import { loadSyntax } from './source/feeds.js';
 import { tokenIndex, webProjectOf } from './source/files.js';
 import { syntaxKindOf } from './source/stylelint-config.js';
@@ -28,7 +29,7 @@ function classNames(token: string, into: Set<string>): void {
 // and the classes of each Tailwind `@apply`.
 function varsOf(root: Root | Document, into: Set<string>): void {
   root.walk((node) => {
-    if (node.type === 'atrule' && node.name.toLowerCase() === 'apply') {
+    if (node.type === 'atrule' && asciiLower(node.name) === 'apply') {
       for (const token of node.params.split(/\s+/)) if (token !== '' && token !== '!important') classNames(token, into);
       return;
     }

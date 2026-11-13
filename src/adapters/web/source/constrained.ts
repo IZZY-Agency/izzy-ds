@@ -1,5 +1,6 @@
 // The closed-token-set contract for CSS (Plan 4 Task 3): which properties take only registry tokens, and the
 // literals each group still allows. Shared by the registry stylelint rules, the strict-value config and the importer.
+import { asciiLower } from './css-tokens.js';
 
 // 'border-width' follows the brief's pattern for the border.width.* tokens (the brief's table had no row for them).
 export type Group = 'color' | 'space' | 'size' | 'radius' | 'typography' | 'shadow' | 'motion' | 'border-width';
@@ -27,7 +28,7 @@ const GROUP_PATTERNS: [Group, RegExp][] = [
 const VENDOR_PREFIX = /^-(webkit|moz|ms|o)-/;
 
 export function groupOf(property: string): Group | null {
-  const p = property.trim().toLowerCase().replace(VENDOR_PREFIX, '');
+  const p = asciiLower(property.trim()).replace(VENDOR_PREFIX, '');
   if (p.startsWith('--')) return null;
   for (const [group, re] of GROUP_PATTERNS) if (re.test(p)) return group;
   return null;
@@ -48,7 +49,7 @@ const COLOR_AND_WIDTH = new RegExp(`^(border(-${SIDES})?|outline)$`);
 export function groupsOf(property: string): Group[] {
   const group = groupOf(property);
   if (group === null) return [];
-  const p = property.trim().toLowerCase().replace(VENDOR_PREFIX, '');
+  const p = asciiLower(property.trim()).replace(VENDOR_PREFIX, '');
   return group === 'color' && COLOR_AND_WIDTH.test(p) ? ['color', 'border-width'] : [group];
 }
 
