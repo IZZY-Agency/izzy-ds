@@ -810,6 +810,15 @@ function readClasses(scan: Scan, root: ClassPart): void {
             then([child(n.quasi)]);
           } else dynamic();
           break;
+        case 'ChainExpression': {
+          // an optional helper call (`cn?.(…)`) is the call it holds here too (helperOf; PR #16 round 15, row 2): read as a
+          // call is, in this expression's group, so a touching helper's silent reading reaches it at any depth, as the
+          // joined mode and markTouching already did. Any other optional chain is dynamic, as before.
+          const helper = helperOf(scan, n);
+          if (helper !== null) then([child(helper)]);
+          else dynamic();
+          break;
+        }
         case 'Identifier':
           if (n.name !== 'undefined') dynamic();
           break;

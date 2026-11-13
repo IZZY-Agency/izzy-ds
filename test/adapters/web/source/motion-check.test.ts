@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import postcss from 'postcss';
 import { createRequire } from 'node:module';
+import { leastOf, logCost } from '../../../helpers/cpu.js';
 import { applyMixed, checkMotion, checkMotionBlock, guardOfChain, guardOfVariants, hoverContext, LAYOUT_PROPERTIES, OPEN_GUARD, preprocessorMixed, splitImportant, stylesheetMotion, validSelector, variantKind, type MotionContext } from '../../../../src/adapters/web/source/motion-check.js';
 
 const PLAIN: MotionContext = { hover: false, keyframes: false };
@@ -465,13 +466,16 @@ describe('round 6: one block, as written', () => {
     expect(checkMotion('--tw-scale-x', 'calc(105% * -2)', HOVER)).toEqual([]); // any other math stays unknown
   });
 
-  it('row 15: a trailing !important is read by one scan, however long the value', () => {
+  it('row 15: a trailing !important is read by one scan, however long the value', async () => {
     expect(splitImportant('width 1s ! IMPORTANT ')).toEqual({ value: 'width 1s', important: true });
     expect(splitImportant('width 1s !impor')).toEqual({ value: 'width 1s !impor', important: false });
     const long = `red${' '.repeat(160_000)}!${' '.repeat(160_000)}x`;
-    const start = performance.now();
-    expect(splitImportant(long).important).toBe(false);
-    expect(performance.now() - start).toBeLessThan(50);
+    // in this thread's CPU time, the least of five (round 15, row 7: test/helpers/cpu.ts)
+    const m = await leastOf(() => splitImportant(long).important, 5);
+    logCost('motion: a trailing !important after 320 KB', m);
+    expect(m.value).toBe(false);
+    // this Mac's median 0.5 ms: under the 20 ms floor (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(20);
   });
 });
 
@@ -793,15 +797,15 @@ describe('round 10: selectors read on CSS tokens', () => {
   const BOTH = '{ transition: width 1s; scale: 1.05 }';
   const both = ['web/animated-layout-property', 'web/hover-scale'];
 
-  it('row 2: escapes before comments are read in one linear pass: 200 KB well under the row-0 bound', () => {
-    const times: number[] = [];
-    for (const n of [10_000, 20_000, 40_000]) {
-      const input = `.${'\\'.repeat(n)}${'/**/'.repeat(n)}:hover`;
-      const start = performance.now();
-      expect(validSelector(input), String(n)).toBe(true);
-      times.push(performance.now() - start);
-    }
-    expect(times[2]).toBeLessThan(500);
+  it('row 2: escapes before comments are read in one linear pass: 200 KB well under the row-0 bound', async () => {
+    const input = (n: number) => `.${'\\'.repeat(n)}${'/**/'.repeat(n)}:hover`;
+    for (const n of [10_000, 20_000]) expect(validSelector(input(n)), String(n)).toBe(true);
+    // the 200 KB one in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+    const m = await leastOf(() => validSelector(input(40_000)));
+    logCost('motion: escapes before comments, 200 KB', m);
+    expect(m.value).toBe(true);
+    // this Mac's median 2 ms: under the 20 ms floor (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(20);
   });
 
   it('row 9: An+B is read on tokens, its identifiers decoded: `\\6e` is `n`', () => {
@@ -1242,5 +1246,103 @@ describe('round 14, row 7: @at-root as Sass resolves it', () => {
       expect(rules('scss', input), input).toEqual(want);
       expect(rules('css', compiled), `${input}, compiled: ${compiled}`).toEqual(want);
     }
+  });
+});
+
+// PR #16 round 15 (Codex xhigh on 980ada3..52b2690, its 1 and 3; the round-14 verification, rows 6 and 10; the round-14
+// confirm, its F2, F4 and F5): a block-less at-rule is read as a Less call in Less alone, a selector `@at-root` takes a
+// bare one's place, and Tailwind's `@apply` is read after postcss-less's flags. Each SCSS case is compiled with the
+// installed sass and its CSS read as the control; each Less one was compiled with the installed lessc. Test inputs
+// throughout.
+describe('round 15: dialects, @at-root nesting and @apply by their flags', () => {
+  const require = createRequire(import.meta.url);
+  const sass = require('sass') as { compileString: (source: string, options?: { logger?: unknown }) => { css: string }; Logger: { silent: unknown } };
+  const PARSERS = { css: postcss, scss: require('postcss-scss'), less: require('postcss-less') } as const;
+  const rules = (syntax: keyof typeof PARSERS, css: string) => {
+    const decls: postcss.Declaration[] = [];
+    (PARSERS[syntax].parse(css, { from: `a.${syntax}` }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    return stylesheetMotion(decls).map((f) => f.violation.rule);
+  };
+  // the source and what sass compiles it to give the same findings (`@debug` and `@warn` print nothing: a silent logger)
+  const sassAgrees = (input: string, want: string[]) => {
+    const compiled = sass.compileString(input, { logger: sass.Logger.silent }).css;
+    expect(rules('scss', input), input).toEqual(want);
+    expect(rules('css', compiled), `${input}, compiled: ${compiled}`).toEqual(want);
+  };
+
+  it("row 1: a Sass diagnostic written without a space is no Less call: the block's findings stay", () => {
+    // each gave none at 52b2690: `@debug(1)` was read as a Less detached-ruleset call (`@r();`) in every dialect
+    sassAgrees('.a { transition: all 1s; @debug(1); }', ['web/transition-all']);
+    sassAgrees('.a { transition: all 1s; @debug("x"); }', ['web/transition-all']);
+    sassAgrees('.a:hover { scale: 1.05; @warn("legacy"); }', ['web/hover-scale']);
+    sassAgrees('.a { transition: all 1s; @warn("legacy"); }', ['web/transition-all']);
+    sassAgrees('.a { transition: all 1s; @debug (1); }', ['web/transition-all']);
+    // in plain CSS it is an unknown statement a browser drops, read by its name as before round 14 (BLOCK_AT_RULES)
+    expect(rules('css', '.a { transition: all 1s; @debug("x"); }')).toEqual(['web/transition-all']);
+    expect(rules('css', '.a { transition: all 1s; @warn(1); }')).toEqual(['web/transition-all']);
+    // an unknown one still leaves the block to the rendered stage, in every dialect
+    for (const syntax of ['css', 'scss', 'less'] as const) expect(rules(syntax, '.a { transition: all 1s; @foo(1); }'), syntax).toEqual([]);
+    // in Less, a call is a call whatever its name (round 14, row 2): `@r();` and `@media();` call detached rulesets
+    expect(rules('less', '@r: { transition-duration: 0s } .a { transition: all 1s; @r(); }')).toEqual([]);
+    expect(rules('less', '@media: { transition-duration: 0s } .a { transition: all 1s; @media(); }')).toEqual([]);
+    expect(rules('less', '.media() { transition-duration: 0s } .a { transition: all 1s; .media(); }')).toEqual([]);
+    // postcss-less's mixin flag marks a Less call whatever the file is named (a stylelint `customSyntax` may give it a
+    // `.css` file): only Less sources have it
+    const decls: postcss.Declaration[] = [];
+    (PARSERS.less.parse('.media() { transition-duration: 0s } .a { transition: all 1s; .media(); }', { from: 'a.css' }) as postcss.Root).walkDecls((d) => void decls.push(d));
+    expect(stylesheetMotion(decls).map((f) => f.violation.rule)).toEqual([]);
+  });
+
+  it("row 3: a selector @at-root in a bare one takes the bare one's place, as sass nests it", () => {
+    const hover = ['web/hover-scale'];
+    // Codex's and the confirm's repros (sass: `.a:hover .b`, `.a:hover .c`); each gave none at 52b2690
+    sassAgrees('.a:hover { @at-root { @at-root & { .b { scale: 1.05 } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @at-root & { .c { scale: 1.05 } } } }', hover);
+    sassAgrees('.a { @at-root { @at-root .c:hover { .b { scale: 1.05 } } } }', hover);
+    sassAgrees('.a { @at-root { @at-root &:hover { .b { scale: 1.05 } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @at-root .x & { .b { scale: 1.05 } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @media (min-width: 1px) { @at-root & { .b { scale: 1.05 } } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @at-root & { .b { @at-root & { scale: 1.05 } } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @at-root & { scale: 1.05 } } }', hover);
+    // a selector without `&` starts from the root, and a negated parent stays negated
+    sassAgrees('.a:hover { @at-root { @at-root .c { .b { scale: 1.05 } } } }', []);
+    sassAgrees('.a:not(:hover) { @at-root { @at-root &:hover { .b { scale: 1.05 } } } }', []);
+    // a bare @at-root in a bare one is still pending: its first style rule decides
+    sassAgrees('.a:hover { @at-root { @at-root { .b { scale: 1.05 } } } }', []);
+    sassAgrees('.a:hover { @at-root { @at-root { & .b { scale: 1.05 } } } }', hover);
+    sassAgrees('.a:hover { @at-root { @at-root { & { .b { scale: 1.05 } } } } }', hover);
+    // and a bare one in a selector one is pending again
+    sassAgrees('.a:hover { @at-root { @at-root & { @at-root { .b { scale: 1.05 } } } } }', []);
+    sassAgrees('.a:hover { @at-root { @at-root & { @at-root { & .b { scale: 1.05 } } } } }', hover);
+    sassAgrees('.a:hover { @at-root { .x { @at-root & { .b { scale: 1.05 } } } } }', []);
+  });
+
+  it('row 10, a known limit: `@at-root (with: …)` and `(without: …)` stay unjudged, a safe miss', () => {
+    // sass emits `.a:hover { scale: 1.05 }`; the at-rules it keeps decide where its rules stand, which the source stage
+    // doesn't read (round 14's ruling), so it gives none: a missed finding, never a false one
+    expect(sass.compileString('.a:hover { @at-root (without: media) { & { scale: 1.05 } } }').css.replace(/\s+/g, ' ')).toBe('.a:hover { scale: 1.05; }');
+    expect(rules('scss', '.a:hover { @at-root (without: media) { & { scale: 1.05 } } }')).toEqual([]);
+    expect(rules('scss', '.a:hover { @at-root (with: rule) { & { scale: 1.05 } } }')).toEqual([]);
+  });
+
+  it("row 6: postcss-less gives a mixin call no block, so it is never a block's ancestor (postcss-less 6.0.0)", () => {
+    // every call form, a detached ruleset argument among them: the `mixin` at-rule has no nodes, so no guard reads it
+    const calls = ['.m();', '.m;', '.m() !important;', '#ns > .m();', '#ns.m();', '.m({ transition: all 1s });', '.m({ transition: all 1s })', '.media();', '@media();'];
+    for (const call of calls) {
+      const atRules: postcss.AtRule[] = [];
+      (PARSERS.less.parse(`.a { ${call} .c { transition: all 1s } }`) as postcss.Root).walkAtRules((a) => void atRules.push(a));
+      for (const a of atRules) expect(a.nodes, call).toBeUndefined();
+    }
+  });
+
+  it("row 12: a Less detached ruleset or mixin call named `apply` is no Tailwind @apply: it is read by its flags first", () => {
+    // lessc emits `.a { transition: all 1s; }`; it gave none at 52b2690
+    expect(rules('less', '.a { @apply: { color: red }; transition: all 1s; }')).toEqual(['web/transition-all']);
+    // a mixin call named `apply` still brings another place in (preprocessorMixed)
+    expect(rules('less', '.apply() { transition-duration: 0s } .a { .apply(); transition: all 1s; }')).toEqual([]);
+    // Tailwind's @apply beside a hand-written transition is still skipped, in CSS, SCSS and Less
+    for (const syntax of ['css', 'scss', 'less'] as const) expect(rules(syntax, '.a { @apply duration-0; transition: all 1s; }'), syntax).toEqual([]);
+    expect(applyMixed({ nodes: [{ type: 'atrule', name: 'apply', variable: true }, { type: 'decl', prop: 'transition' }] })).toBe(false);
+    expect(applyMixed({ nodes: [{ type: 'atrule', name: 'apply', mixin: true }, { type: 'decl', prop: 'transition' }] })).toBe(false);
   });
 });

@@ -507,7 +507,7 @@ export function stylesheetMotion<D extends MotionDeclNode>(decls: Iterable<D>): 
   }
   const out: { decl: D; quoted: D; violation: MotionViolation }[] = [];
   for (const [parent, block] of blocks) {
-    if (mixedBlock(parent as BlockNode)) continue;
+    if (mixedBlock(parent as BlockNode, memo)) continue;
     const guard = guardOfNode(parent as EnclosingNode, memo);
     if (!guard.judged) continue;
     const read = block.map((d) => ({ property: cssIdentName(d.prop), value: d.value, important: d.important === true }));
@@ -534,11 +534,13 @@ const isMotionKind = (property: string) => {
 /**
  * Whether a block holds an `@apply` and hand-written transition, scale, transform or `all` declarations (PR #16 rounds 4
  * and 6): what it applies may complete or override them, which only the rendered stage sees, so the motion rules skip
- * the block, its declarations and its `@apply` classes alike.
+ * the block, its declarations and its `@apply` classes alike. postcss-less's flags come before the name (round 15, row
+ * 12, by round 14 row 2's ruling): a Less detached ruleset named `apply` (`@apply: { … }`) is emitted only where it is
+ * called, and a mixin call named so (`.apply();`) is preprocessorMixed's, so neither is Tailwind's `@apply`.
  */
 export function applyMixed(block: BlockNode | undefined): boolean {
   const nodes = block?.nodes ?? [];
-  return nodes.some((n) => n.type === 'atrule' && atRuleName(n) === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
+  return nodes.some((n) => n.type === 'atrule' && n.variable !== true && n.mixin !== true && atRuleName(n) === 'apply') && nodes.some((n) => n.type === 'decl' && isMotionKind(n.prop ?? ''));
 }
 
 // The at-rules that can't add a declaration to the block holding them (PR #16 round 6, row 11): conditions and layers
@@ -554,7 +556,7 @@ const NESTED_PROPERTY = /^\s*[-\w]+\s*:\s*$/;
  * Less mixin or detached-ruleset call, a nested `@import`, a nested property in either form, an interpolated property
  * name) leaves the block to the rendered stage.
  */
-export function preprocessorMixed(block: BlockNode | undefined): boolean {
+export function preprocessorMixed(block: BlockNode | undefined, dialect: Dialect = 'css'): boolean {
   return (block?.nodes ?? []).some((n) => {
     if (n.type === 'comment') return false;
     if (n.type === 'decl') return n.isNested === true || /#\{|@\{/.test(n.prop ?? '');
@@ -562,13 +564,21 @@ export function preprocessorMixed(block: BlockNode | undefined): boolean {
     if (n.type !== 'atrule') return true;
     if (n.variable === true) return false; // a Less variable or detached ruleset definition, never applied here
     // a Less mixin call (`.media();`, which postcss-less gives the name `media`) or detached ruleset call (`@r();`) brings
-    // another place's declarations in, whatever its name says (PR #16 round 14, row 2): postcss-less's flag first
-    if (n.mixin === true || (n.nodes === undefined && n.raws?.afterName === '' && (n.params ?? '').startsWith('('))) return true;
+    // another place's declarations in, whatever its name says (PR #16 round 14, row 2): postcss-less's flag first, which
+    // only a Less source has (whatever its file is named). An at-rule merely written `@name(` is a call in Less alone
+    // (round 15, row 1): in SCSS and CSS it is judged by its name, so Sass's `@debug(1)` and `@warn("…")` are diagnostics,
+    // and an unknown one still leaves the block mixed.
+    if (n.mixin === true || (dialect === 'less' && n.nodes === undefined && n.raws?.afterName === '' && (n.params ?? '').startsWith('('))) return true;
     return !BLOCK_AT_RULES.has(atRuleName(n));
   });
 }
-/** Whether a block's motion depends on what another place adds to it (applyMixed, preprocessorMixed): it is skipped. */
-export const mixedBlock = (block: BlockNode | undefined): boolean => applyMixed(block) || preprocessorMixed(block);
+/**
+ * Whether a block's motion depends on what another place adds to it (applyMixed, preprocessorMixed): it is skipped. Its
+ * stylesheet's dialect is the one its guard reads (stateOfNode, from the root), through the reading's `memo`, so each
+ * block's is read once.
+ */
+export const mixedBlock = (block: BlockNode | undefined, memo: GuardMemo): boolean =>
+  applyMixed(block) || preprocessorMixed(block, block === undefined ? 'css' : stateOfNode(block as EnclosingNode, memo).dialect);
 
 /**
  * The motion rules a declaration breaks on its own, given where it stands: a block of that one declaration. `hole`, for
@@ -1046,7 +1056,6 @@ export interface EnclosingNode {
   raws?: { afterName?: string };
   source?: { lang?: string; input?: { file?: string } } | undefined; // a root's: its dialect (dialectOf)
   variable?: boolean; // postcss-less's: a Less variable or detached ruleset definition (`@media: { … }`)
-  mixin?: boolean; // postcss-less's: a Less mixin call
 }
 // A stylesheet's dialect (PR #16 round 10, row 14; round 12, row 3), from postcss-html's `lang` for a markup block or the file's extension: SCSS (`.scss`, `.sass`),
 // Less, or plain CSS. Its selector syntax is a preprocessor's for either preprocessor (`&-x` is a suffix in both).
@@ -1100,8 +1109,10 @@ const guardOfState = (g: GuardState): MotionGuard => ({
   hovered: g.at.hovered || g.sel.hovered,
 });
 
-// an at-rule's name decoded (`name`) and as written (`raw`), and postcss-less's flags on it (round 14, rows 2 and 3)
-type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string; raw?: string; variable?: boolean; mixin?: boolean };
+// an at-rule's name decoded (`name`) and as written (`raw`), and postcss-less's `variable` flag on it (round 14, rows 2
+// and 3). Its `mixin` flag is never on an ancestor (round 15, row 6): postcss-less 6.0.0 gives a mixin call no block, in
+// every form it parses (a detached ruleset argument is its params), so preprocessorMixed alone reads it.
+type Entry = { kind: 'rule'; selector: string } | { kind: 'atrule'; name: string; params: string; raw?: string; variable?: boolean };
 
 function withSelector(flags: { hovered: boolean; negated: boolean }, selector: string, relative = false, syntax: SelectorSyntax = 'css', keyframes = false): { hovered: boolean; negated: boolean } {
   if (/#\{|@\{/.test(selector)) return { hovered: flags.hovered, negated: true }; // a preprocessor's interpolation
@@ -1133,10 +1144,9 @@ function step(state: GuardState, entry: Entry): GuardState {
   const directive = entry.name;
   const raw = entry.raw ?? entry.name;
   const params = entry.params.trim();
-  // postcss-less's own flags before any name (round 14, row 2): a detached ruleset (`@media: { … }`) is emitted where it
-  // is called, a mixin call brings another place in; and Less mangles an escaped at-keyword (`@m\65 dia` becomes
-  // `@m \65 dia`), so one is unknown there (row 3)
-  if (entry.variable === true || entry.mixin === true) return { ...state, judged: false };
+  // postcss-less's own flag before any name (round 14, row 2): a detached ruleset (`@media: { … }`) is emitted where it
+  // is called; and Less mangles an escaped at-keyword (`@m\65 dia` becomes `@m \65 dia`), so one is unknown there (row 3)
+  if (entry.variable === true) return { ...state, judged: false };
   if (state.dialect === 'less' && raw.includes('\\')) return { ...state, judged: false };
   if (raw === 'variant') {
     const kind = variantKind(cssIdentName(params));
@@ -1161,9 +1171,11 @@ function step(state: GuardState, entry: Entry): GuardState {
     // Sass resolves its selector as a nested rule's (round 14, row 7, the installed sass probed): one holding `&` keeps the
     // parent's whole chain in its place, with its hover and negation (`.a:not(:hover) { @at-root &:hover { … } }` is
     // `.a:not(:hover):hover`, `.a:hover { @at-root & { … } }` is `.a:hover`), one without starts from the root (`.b`); a
-    // bare `@at-root` leaves that to each style rule in it (step's rule case)
+    // bare `@at-root` leaves that to each style rule in it (step's rule case), a bare one in a bare one too. One with a
+    // selector in a bare one takes its place (round 15, row 3: `.a:hover { @at-root { @at-root & { .b { … } } } }` is
+    // `.a:hover .b`): its selector is resolved, and the rules in it nest in it, so nothing is pending any more
     if (params === '') return { ...state, atRoot: true };
-    return { ...state, sel: withSelector(holdsNesting(params) ? state.sel : { hovered: false, negated: false }, params, false, state.syntax) };
+    return { ...state, atRoot: false, sel: withSelector(holdsNesting(params) ? state.sel : { hovered: false, negated: false }, params, false, state.syntax) };
   }
   if (KEYFRAMES_AT_RULES.has(name)) return { ...state, keyframes: true };
   if (CONDITION_AT_RULES.has(name)) return state;
@@ -1246,7 +1258,7 @@ function stateOfNode(node: EnclosingNode | undefined, guards: GuardMemo): GuardS
       // the at-keyword as written: postcss stops a name at an escape, which cssAtRule rejoins from the params
       const written = n.name ?? '';
       const raw = n.raws?.afterName === '' && (n.params ?? '').startsWith('\\') ? written + (n.params ?? '').slice(0, cssIdentEnd(n.params ?? '', 0)) : written;
-      state = step(state, { kind: 'atrule', name, params, raw, variable: n.variable === true, mixin: n.mixin === true });
+      state = step(state, { kind: 'atrule', name, params, raw, variable: n.variable === true });
     }
     guards.set(n, state);
   }

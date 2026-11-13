@@ -10,6 +10,7 @@ import { forAliases } from '../../../src/adapters/web/source/templates/vue.js';
 import {
   checkSites, classTokens, extractSites, scriptBlocks, styleBlocks, type StyleSite,
 } from '../../../src/adapters/web/source/templates/index.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const fixtures = path.join(repoRoot, 'test/fixtures/web-templates');
@@ -510,10 +511,15 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       for (let i = 29; i >= 0; i--) value = `(g${i} && ${value})`;
       const deep = (i: number) => `...(c${i}a ? (c${i}b ? (c${i}c ? { transitionDuration: '${i + 1}ms' } : null) : null) : null)`;
       const spreads = Array.from({ length: 40 }, (_, i) => deep(i)).join(', ');
-      const start = performance.now();
-      expect(await motion('A.tsx', `export const A = (p) => <i style={${value}} />;\n`)).toEqual([]);
-      expect(await motion('A.tsx', `export const A = (p) => <i style={{ transition: 'width 0s', ${spreads} }} />;\n`)).toEqual([]);
-      expect(performance.now() - start).toBeLessThan(1000);
+      // both, in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(async () => [
+        await motion('A.tsx', `export const A = (p) => <i style={${value}} />;\n`),
+        await motion('A.tsx', `export const A = (p) => <i style={{ transition: 'width 0s', ${spreads} }} />;\n`),
+      ]);
+      logCost('templates: nested guards and deep conditional spreads', m);
+      expect(m.value).toEqual([[], []]);
+      // this Mac's median 1 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(20);
     });
 
     it("a computed key, a name the scan can't read, a duplicated key", async () => {
@@ -539,10 +545,12 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       for (let c = 0; c <= 0xffff; c++) if (c < 0xd800 || c > 0xdfff) every += String.fromCharCode(c);
       for (let k = 0; k < 1024; k++) every += String.fromCodePoint(0x10000 + k * 1024 + k);
       const svelte = `<i style="transition: width 200ms; color: {c}"></i>\n<!-- ${every.replace(/-->/g, '')} -->\n`;
-      const start = performance.now();
-      const found = await motion('A.svelte', svelte);
-      expect(performance.now() - start).toBeLessThan(1000);
-      expect(at(found)).toEqual([['web/animated-layout-property', 1]]);
+      // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => motion('A.svelte', svelte));
+      logCost('templates: a mixed Svelte style beside every UTF-16 code unit', m);
+      // this Mac's median 0.1 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(20);
+      expect(at(m.value)).toEqual([['web/animated-layout-property', 1]]);
     });
 
     it("rows 4 and 24: a mixed Svelte style reads comments and a commented !important; a finding's snippet is the source", async () => {
@@ -585,10 +593,12 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
 
     it("row 23: one element's style of 40,000 declarations is judged fast", async () => {
       const decls = Array.from({ length: 40_000 }, (_, i) => `transition-duration: ${i}ms`).join('; ');
-      const start = performance.now();
-      await motion('A.tsx', `export const A = () => <div style={'transition-property: width; ${decls}'} />;\n`);
-      expect(performance.now() - start).toBeLessThan(2000);
-    });
+      // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => motion('A.tsx', `export const A = () => <div style={'transition-property: width; ${decls}'} />;\n`));
+      logCost("templates: one element's style of 40,000 declarations", m);
+      // this Mac's median 160 ms, CI's about 417: the bound is about twice that (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(850);
+    }, 30_000); // four runs: over five times CI's wall median for them
   });
 
   // PR #16 round 6 (Codex rows 1, 3 and 8; the confirm's 5 and 20). Test inputs throughout.
@@ -612,16 +622,32 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
         const project = { ...classifyProject({}, {}), root: repo, dir: repo };
         const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
         const input = '<!-- izzy-ds-hole-' + '1'.repeat(24000) + ' -->\\n<i style="transition: width 200ms; color: ' + '{c}'.repeat(12000) + '"></i>\\n';
-        const start = performance.now();
-        const found = t.checkSites(await t.extractSites('A.svelte', input, project), scope).map((f) => [f.rule, f.line]);
-        console.log(JSON.stringify({ ms: performance.now() - start, found }));
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // one warm run, then the least of three, in this thread's CPU and wall ms (round 15, row 7: test/helpers/cpu.ts)
+        const least = async (run) => {
+          let value = await run();
+          let best = { ms: Infinity, cpu: Infinity };
+          for (let i = 0; i < 3; i++) {
+            const [w, c] = [performance.now(), cpu()];
+            value = await run();
+            best = { ms: Math.min(best.ms, performance.now() - w), cpu: Math.min(best.cpu, cpu() - c) };
+          }
+          return { ...best, value };
+        };
+        const m = await least(async () => t.checkSites(await t.extractSites('A.svelte', input, project), scope).map((f) => [f.rule, f.line]));
+        console.log(JSON.stringify({ ms: m.ms, cpu: m.cpu, found: m.value }));
       `;
-      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 15_000 });
+      const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
       expect(child.status, child.stderr.slice(0, 400)).toBe(0);
-      const { ms, found } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; found: [string, number][] };
+      const { ms, cpu, found } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; cpu: number; found: [string, number][] };
       expect(found).toEqual([['web/animated-layout-property', 2]]);
+      // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+      logCost('templates: 12,000 expressions beside a long digit run', { cpu, wall: ms });
+      // this Mac's median 25 ms, CI's about 66: the bound is about twice that (test/helpers/cpu.ts); the
+      // wall guard over five times CI's wall median
+      expect(cpu).toBeLessThan(140);
       expect(ms).toBeLessThan(1000);
-    }, 30_000);
+    }, 60_000);
 
     it('row 8: a mixed Svelte style with entities reads them decoded', async () => {
       const found = await motion('A.svelte', '<i style="transition: width 1s; font-family: &quot;Arial&quot;; color: {c}"></i>\n');
@@ -642,9 +668,12 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     it("row 15's audit: a v-for's aliases are read in linear time, and still shadow a script binding", async () => {
       // Vue's own compiler-sfc parse of the same template runs a similar pattern (forAliasRE) and is far slower still:
       // that is the project's vue, upstream of the scan
-      const start = performance.now();
-      expect(forAliases(`a${' '.repeat(160_000)}x`)).toBeNull();
-      expect(performance.now() - start).toBeLessThan(100);
+      // in this thread's CPU time, the least of five (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => forAliases(`a${' '.repeat(160_000)}x`), 5);
+      logCost("templates: a v-for's aliases after 160 KB", m);
+      expect(m.value).toBeNull();
+      // this Mac's median 0.05 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(20);
       expect(forAliases('(item, i)  in  items')).toBe('(item, i)');
       const vue = "<script setup>\nconst s = { transition: 'width 1s' };\n</script>\n<template>\n  <i v-for=\"s in items\" :style=\"s\" />\n</template>\n";
       expect(await motion('A.vue', vue)).toEqual([]);
@@ -687,14 +716,30 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       return JSON.parse(child.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
     };
 
-    it("row 1: 12,000 nested style attributes finish in under 1 s in a 256 MB child: no element copies its ancestors' tags", () => {
+    it("row 1: 12,000 nested style attributes finish in linear time in a 256 MB child: no element copies its ancestors' tags", () => {
       const out = inChild(`
         const input = '<i style="">'.repeat(12000) + '</i>'.repeat(12000);
-        const start = performance.now();
-        const sites = await t.extractSites('A.html', input, project);
-        console.log(JSON.stringify({ ms: performance.now() - start, sites: sites.length }));
-      `);
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // one warm run, then the least of three, in this thread's CPU and wall ms (round 15, row 7: test/helpers/cpu.ts)
+        const least = async (run) => {
+          let value = await run();
+          let best = { ms: Infinity, cpu: Infinity };
+          for (let i = 0; i < 3; i++) {
+            const [w, c] = [performance.now(), cpu()];
+            value = await run();
+            best = { ms: Math.min(best.ms, performance.now() - w), cpu: Math.min(best.cpu, cpu() - c) };
+          }
+          return { ...best, value };
+        };
+        const m = await least(() => t.extractSites('A.html', input, project));
+        console.log(JSON.stringify({ ms: m.ms, cpu: m.cpu, sites: m.value.length }));
+      `) as { ms: number; cpu: number; sites: number };
       expect(out.sites).toBe(0);
+      // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+      logCost('templates: 12,000 nested style attributes', { cpu: out.cpu, wall: out.ms });
+      // this Mac's median 17 ms, CI's about 43: the bound is about twice that (test/helpers/cpu.ts); the
+      // wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(90);
       expect(out.ms).toBeLessThan(1000);
     }, 30_000);
 
@@ -705,16 +750,14 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       expect(vue.map((f) => f.symbol)).toEqual(['div>p>i']);
     });
 
-    it('row 3: a Svelte style holding an entity, with 16,000 declarations (160 KB), is read in under 300 ms', async () => {
+    it('row 3: a Svelte style holding an entity, with 16,000 declarations (160 KB), is read in linear time', async () => {
       await extractSites('A.svelte', '<i style="color:{c}"></i>', project); // the compiler loaded
       const input = `<i style="font-family: &quot;Arial&quot;;${'color:red;'.repeat(16_000)}opacity:{o}"></i>`;
-      const times: number[] = [];
-      for (let k = 0; k < 3; k++) {
-        const start = performance.now();
-        await extractSites('A.svelte', input, project);
-        times.push(performance.now() - start);
-      }
-      expect(Math.min(...times)).toBeLessThan(300);
+      // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => extractSites('A.svelte', input, project));
+      logCost('templates: a Svelte style with an entity and 16,000 declarations', m);
+      // this Mac's median 12 ms, CI's about 32: the bound is about twice that (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(65);
     });
 
     it('row 4: an attribute written without a value is present, with the value "": the first of a repeated pair', async () => {
@@ -842,10 +885,12 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
     it('row 4: a run-time style template is built with a fixed filler, never by searching the file for an absent marker', async () => {
       const input = `/* izzy-ds-hole${'-x'.repeat(100_000)} */\nexport const A = ({ d }) => <i style={{ transition: \`width \${d}ms\` }} />;\n`;
       await extractSites('A.tsx', 'export const B = () => <i />;\n', project); // oxc loaded
-      const start = performance.now();
-      const found = await motion('A.tsx', input);
-      expect(performance.now() - start).toBeLessThan(300);
-      expect(at(found)).toEqual([['web/animated-layout-property', 2]]);
+      // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => motion('A.tsx', input));
+      logCost('templates: a run-time style template beside a 200 KB marker stem', m);
+      // this Mac's median 0.2 ms: under the 20 ms floor (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(20);
+      expect(at(m.value)).toEqual([['web/animated-layout-property', 2]]);
       // a template's own text that looks like a marker is static text
       expect(at(await motion('A.tsx', 'export const A = ({ d }) => <i style={{ transition: `width izzy-ds-hole ${d}ms` }} />;\n'))).toEqual([['web/animated-layout-property', 1]]);
       // the filler is one code unit a template's own text can't hold: a lone U+DBFF written there (`\uDBFF`) is replaced
@@ -901,23 +946,34 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
       return JSON.parse(child.stdout.trim().split('\n').pop()!) as Record<string, unknown>;
     };
 
-    it('row 1: shared style objects spread twice over and over are read once each, in a 256 MB child, in under 500 ms', () => {
+    it('row 1: shared style objects spread twice over and over are read once each, in a 256 MB child, in linear time', () => {
       const out = inChild(`
         // a0's one declaration, then each object spreading the one before twice: 2^n paths to a0 at depth n
         const dag = (n) => "const a0 = { transition: 'width 1s' };\\n" + Array.from({ length: n }, (_, i) => 'const a' + (i + 1) + ' = {...a' + i + ',...a' + i + '};\\n').join('') + 'export const A = () => <i style={a' + n + '}/>;';
-        const run = async (n) => {
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // the scan and check of a fresh parse (a parse's scan is kept), the least of three in CPU and wall ms (round 15, row 7)
+        const once = async (n) => {
           const parsed = await t.parseTemplate('A.tsx', dag(n), project);
-          const start = performance.now();
+          const [start, c] = [performance.now(), cpu()];
           const sites = t.scanOf(parsed).sites;
           const findings = t.checkSites(sites, scope).map((f) => f.rule);
-          return { ms: performance.now() - start, sites: sites.length, findings };
+          return { ms: performance.now() - start, cpu: cpu() - c, sites: sites.length, findings };
+        };
+        const run = async (n) => {
+          const all = [await once(n), await once(n), await once(n)];
+          return { ...all[2], ms: Math.min(...all.map((r) => r.ms)), cpu: Math.min(...all.map((r) => r.cpu)) };
         };
         await run(1); // oxc loaded
         console.log(JSON.stringify({ d23: await run(23), d40: await run(40) }));
-      `) as Record<string, { ms: number; sites: number; findings: string[] }>;
+      `) as Record<string, { ms: number; cpu: number; sites: number; findings: string[] }>;
       for (const k of ['d23', 'd40']) {
         // as on origin/main: a0's declaration is one site, with its registry finding; the motion rules skip a shared object
         expect({ sites: out[k]!.sites, findings: out[k]!.findings }, k).toEqual({ sites: 1, findings: ['web/registry-only'] });
+        // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+        logCost(`templates: shared style objects spread twice, ${k}`, { cpu: out[k]!.cpu, wall: out[k]!.ms });
+        // this Mac's median 0.3 ms: under the 20 ms floor (test/helpers/cpu.ts); the wall
+        // guard over five times CI's wall median
+        expect(out[k]!.cpu, k).toBeLessThan(20);
         expect(out[k]!.ms, k).toBeLessThan(500);
       }
     }, 60_000);
@@ -992,15 +1048,31 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
         const { classifyProject } = await import(repo + '/src/adapters/web/project.ts');
         const project = { ...classifyProject({}, {}), root: repo, dir: repo };
         const input = 'export const A = () => <p className={"x"' + '.concat(" y")'.repeat(12000) + '} />;';
-        const start = performance.now();
-        const out = t.scanOf(await t.parseTemplate('A.tsx', input, project));
-        console.log(JSON.stringify({ classes: out.classes.length, sites: out.classSites.length, ms: performance.now() - start }));
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // one warm run, then the least of three, in this thread's CPU and wall ms (round 15, row 7: test/helpers/cpu.ts)
+        const least = async (run) => {
+          let value = await run();
+          let best = { ms: Infinity, cpu: Infinity };
+          for (let i = 0; i < 3; i++) {
+            const [w, c] = [performance.now(), cpu()];
+            value = await run();
+            best = { ms: Math.min(best.ms, performance.now() - w), cpu: Math.min(best.cpu, cpu() - c) };
+          }
+          return { ...best, value };
+        };
+        const m = await least(async () => t.scanOf(await t.parseTemplate('A.tsx', input, project)));
+        console.log(JSON.stringify({ classes: m.value.classes.length, sites: m.value.classSites.length, ms: m.ms, cpu: m.cpu }));
       `;
       const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
       expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
       expect(child.status, child.stderr.slice(0, 400)).toBe(0);
-      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number };
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number; cpu: number };
       expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 12_001, sites: 12_001 });
+      // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+      logCost('templates: a chain of 12,000 .concat calls', { cpu: out.cpu, wall: out.ms });
+      // this Mac's median 41 ms, CI's about 107: the bound is about twice that (test/helpers/cpu.ts); the
+      // wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(220);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 
@@ -1033,16 +1105,32 @@ describe('the motion rules on inline style sites (unslop plan Task 3)', () => {
         const project = { ...classifyProject({}, {}), root: repo, dir: repo };
         const item = 'cn("' + Array.from({ length: 16 }, (_, i) => 'c' + i).join(' ') + '",';
         const input = 'export const A = () => <p className={' + item.repeat(1990) + 'cn("p-[13px]")' + ')'.repeat(1990) + '} />;';
-        const start = performance.now();
-        const out = t.scanOf(await t.parseTemplate('A.tsx', input, project));
-        console.log(JSON.stringify({ classes: out.classes.length, sites: out.classSites.length, ms: performance.now() - start }));
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // one warm run, then the least of three, in this thread's CPU and wall ms (round 15, row 7: test/helpers/cpu.ts)
+        const least = async (run) => {
+          let value = await run();
+          let best = { ms: Infinity, cpu: Infinity };
+          for (let i = 0; i < 3; i++) {
+            const [w, c] = [performance.now(), cpu()];
+            value = await run();
+            best = { ms: Math.min(best.ms, performance.now() - w), cpu: Math.min(best.cpu, cpu() - c) };
+          }
+          return { ...best, value };
+        };
+        const m = await least(async () => t.scanOf(await t.parseTemplate('A.tsx', input, project)));
+        console.log(JSON.stringify({ classes: m.value.classes.length, sites: m.value.classSites.length, ms: m.ms, cpu: m.cpu }));
       `;
       const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
       // it ran out of heap: each nested helper was read again from the walker, and every reading added its tokens
       expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
       expect(child.status, child.stderr.slice(0, 400)).toBe(0);
-      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number };
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { classes: number; sites: number; ms: number; cpu: number };
       expect({ classes: out.classes, sites: out.sites }).toEqual({ classes: 1990 * 16 + 1, sites: 1990 * 16 + 1 });
+      // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+      logCost('templates: 1,990 nested helper calls', { cpu: out.cpu, wall: out.ms });
+      // this Mac's median 19 ms, CI's about 50: the bound is about twice that (test/helpers/cpu.ts); the
+      // wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(100);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 

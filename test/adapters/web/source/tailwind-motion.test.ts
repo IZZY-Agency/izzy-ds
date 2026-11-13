@@ -5,17 +5,20 @@ import { judgeClasses } from '../../../../src/adapters/web/source/tailwind-judge
 import { indexRegistry } from '../../../../src/core/registry.js';
 import type { CompiledDecl } from '../../../../src/adapters/web/source/tailwind-compile.js';
 import type { ClassSite } from '../../../../src/adapters/web/source/templates/index.js';
+import { leastOf, logCost } from '../../../helpers/cpu.js';
 
 describe('classMotion', () => {
-  it('judges 40,000 classes of one list in under 500 ms', () => {
+  it('judges 40,000 classes of one list in linear time', async () => {
     const sites: ClassSite[] = Array.from({ length: 40_000 }, (_, i) => ({
       file: 'A.tsx', line: 1, column: i + 1, symbol: 'A', token: `c${i}`, group: 't:0', motion: { list: 't:0', part: 0 },
     }));
     const decl: CompiledDecl = { property: 'color', value: 'red', important: false, context: '.c', chain: ['.c'] };
-    const start = performance.now();
-    const found = classMotion(sites, () => [decl], () => 0, NO_UTILITIES);
-    expect(performance.now() - start).toBeLessThan(500);
-    expect(found.size).toBe(0);
+    // in this thread's CPU time, the least of three (PR #16 round 15, row 7: test/helpers/cpu.ts)
+    const m = await leastOf(() => classMotion(sites, () => [decl], () => 0, NO_UTILITIES));
+    logCost('tailwind motion: 40,000 classes of one list', m);
+    // this Mac's median 12 ms, CI's about 31: the bound is about twice that (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(65);
+    expect(m.value.size).toBe(0);
   });
 
   // PR #16 round 6, row 2: a failure in the motion rules costs only their findings: the value rules still judge the file
@@ -34,7 +37,7 @@ describe('classMotion', () => {
 
 // PR #16 round 10, row 8: cycle detection reads every var() a slot's value names, fallbacks included, iteratively.
 describe('classMotion, round 10', () => {
-  it('a 2,000-slot chain whose fallbacks close a cycle is skipped, read in linear time', () => {
+  it('a 2,000-slot chain whose fallbacks close a cycle is skipped, read in linear time', async () => {
     const site = (token: string, column: number): ClassSite => ({ file: 'A.tsx', line: 1, column, symbol: 'A', token, group: 't:0', motion: { list: 't:0', part: 0 } });
     const decl = (property: string, value: string): CompiledDecl => ({ property, value, important: false, context: '.x', chain: ['.x'] });
     const n = 2000;
@@ -43,10 +46,12 @@ describe('classMotion, round 10', () => {
     for (let i = 0; i < n; i++) decls.set(`[--s${i}]`, [decl(`--s${i}`, i === n - 1 ? 'var(--none, var(--s0))' : `var(--s${i + 1}, 1s)`)]);
     const sites = [...decls.keys()].map((token, i) => site(token, i + 1));
     const ranks = new Map([...decls.keys()].map((token, i) => [token, i]));
-    const start = performance.now();
-    const found = classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES);
-    expect(performance.now() - start).toBeLessThan(500);
-    expect([...found.values()].flat()).toEqual([]);
+    // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+    const m = await leastOf(() => classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES));
+    logCost('tailwind motion: a 2,000-slot cycle', m);
+    // this Mac's median 5 ms, CI's about 13: the bound is about twice that (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(25);
+    expect([...m.value.values()].flat()).toEqual([]);
     // the same chain, open: the hop budget skips it
     decls.set(`[--s${n - 1}]`, [decl(`--s${n - 1}`, '1s')]);
     expect([...classMotion(sites, (s) => decls.get(s.token) ?? [], (token) => ranks.get(token) ?? -1, NO_UTILITIES).values()].flat()).toEqual([]);

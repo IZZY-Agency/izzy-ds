@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { tailwindUnits } from '../../../src/adapters/web/source/tailwind-judge.js';
 import { selectedClasses } from '../../../src/adapters/web/source/css-ident.js';
 import { tempDir } from '../../helpers/temp.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const fixture = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-tailwind'));
 const ALL: CheckScope = { all: true };
@@ -843,10 +844,15 @@ describe('motion rules on compiled Tailwind classes', () => {
   it('row 1: sixteen self-referencing slot terms finish fast, with no finding', async () => {
     const terms = Array.from({ length: 16 }, () => 'var(--tw-duration)').join('+');
     const root = copyOf((r) => write(r, 'src/pages/slots.html', `<p class="transition-all duration-[calc(${terms})]">test input</p>\n`));
-    const start = performance.now();
-    const found = await motionIn(root);
-    expect(found.filter(([file]) => file === 'src/pages/slots.html')).toEqual([]);
-    expect(performance.now() - start).toBeLessThan(15_000); // the whole source run; the motion rules alone are far under 1 s
+    // the whole source run, in this thread's CPU time, where the slot terms were expanded, the least of three (round 15,
+    // row 7: test/helpers/cpu.ts); its wall time is only a hang guard
+    const m = await leastOf(() => motionIn(root));
+    logCost('tailwind compile: sixteen self-referencing slot terms, the whole source run', m);
+    expect(m.value.filter(([file]) => file === 'src/pages/slots.html')).toEqual([]);
+    // this Mac's median 25 ms, CI's about 64: the bound is about twice that (test/helpers/cpu.ts); the wall guard is
+    // far over five times CI's wall median (about 500 ms, the whole test's duration in five CI runs)
+    expect(m.cpu).toBeLessThan(130);
+    expect(m.wall).toBeLessThan(15_000);
   }, 60_000);
 
   // PR #16 round 6 (Codex rows 2, 3, 6 and 7; the confirm's 9, 10, 12, 14 and 19). Test inputs throughout; each line of a
@@ -1134,7 +1140,7 @@ describe('motion rules on compiled Tailwind classes', () => {
   // PR #16 round 8 (Codex rows 2, 3, 7, 8 and 9). Test inputs throughout; each skipped case names the rendered rule that
   // reads it instead.
   describe('round 8: one class list, as written', () => {
-    it('row 2: nested @apply sites share their chain of selectors: 12,000 levels in a 256 MB child, in under 2 s', () => {
+    it('row 2: nested @apply sites share their chain of selectors: 12,000 levels in a 256 MB child, in linear time', () => {
       const script = `
         const { registerHooks, createRequire } = await import('node:module');
         const { existsSync } = await import('node:fs');
@@ -1148,30 +1154,43 @@ describe('motion rules on compiled Tailwind classes', () => {
         const repo = ${JSON.stringify(packageRoot())};
         const { applySitesOf } = await import(repo + '/src/adapters/web/source/tailwind-compile.ts');
         const root = createRequire(repo + '/package.json')('postcss').parse('.a{@apply p-px;'.repeat(12000) + '}'.repeat(12000));
-        const start = performance.now();
-        const sites = applySitesOf('A.css', root);
-        const ms = performance.now() - start;
-        console.log(JSON.stringify({ ms, sites: sites.length, first: sites[0].symbol, second: sites[1].symbol }));
+        const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+        // one warm run, then the least of three, in this thread's CPU and wall ms (round 15, row 7: test/helpers/cpu.ts)
+        const least = async (run) => {
+          let value = await run();
+          let best = { ms: Infinity, cpu: Infinity };
+          for (let i = 0; i < 3; i++) {
+            const [w, c] = [performance.now(), cpu()];
+            value = await run();
+            best = { ms: Math.min(best.ms, performance.now() - w), cpu: Math.min(best.cpu, cpu() - c) };
+          }
+          return { ...best, value };
+        };
+        const m = await least(() => applySitesOf('A.css', root));
+        const sites = m.value;
+        console.log(JSON.stringify({ ms: m.ms, cpu: m.cpu, sites: sites.length, first: sites[0].symbol, second: sites[1].symbol }));
       `;
       const child = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
       expect(child.signal, child.stderr.slice(0, 300)).toBeNull();
       expect(child.status, child.stderr.slice(0, 300)).toBe(0);
-      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; sites: number; first: string; second: string };
+      const out = JSON.parse(child.stdout.trim().split('\n').pop()!) as { ms: number; cpu: number; sites: number; first: string; second: string };
       expect(out).toMatchObject({ sites: 12_000, first: '.a', second: '.a > .a' });
+      // its cost in the child's own CPU time; the wall time only a hang guard (round 15, row 7: test/helpers/cpu.ts)
+      logCost('tailwind compile: 12,000 nested @apply levels', { cpu: out.cpu, wall: out.ms });
+      // this Mac's median 20 ms, CI's about 53: the bound is about twice that (test/helpers/cpu.ts); the
+      // wall guard over five times CI's wall median
+      expect(out.cpu).toBeLessThan(110);
       expect(out.ms).toBeLessThan(2000);
     }, 60_000);
 
-    it('row 3: sibling @apply rules read their block once: 16,000 of them (192 KB) in under 300 ms', () => {
+    it('row 3: sibling @apply rules read their block once: 16,000 of them (192 KB) in linear time', async () => {
       const root = postcss.parse(`.a{${'@apply p-px;'.repeat(16_000)}}`);
-      const times: number[] = [];
-      let count = 0;
-      for (let k = 0; k < 3; k++) {
-        const start = performance.now();
-        count = applySitesOf('A.css', root).length;
-        times.push(performance.now() - start);
-      }
-      expect(count).toBe(16_000);
-      expect(Math.min(...times)).toBeLessThan(300);
+      // in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+      const m = await leastOf(() => applySitesOf('A.css', root).length);
+      logCost('tailwind compile: 16,000 sibling @apply rules', m);
+      expect(m.value).toBe(16_000);
+      // this Mac's median 12 ms, CI's about 30: the bound is about twice that (test/helpers/cpu.ts)
+      expect(m.cpu).toBeLessThan(60);
     });
 
     const CLASSES = [

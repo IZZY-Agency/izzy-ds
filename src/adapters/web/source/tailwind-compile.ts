@@ -1145,7 +1145,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     // the block's guard (PR #16 round 6, row 10): its classes' variants join it in tailwind-motion, through one guard
     const guard = guardOfNode(block as EnclosingNode | undefined, guards);
     let isMixed = mixed.get(block);
-    if (isMixed === undefined) mixed.set(block, (isMixed = mixedBlock(block)));
+    if (isMixed === undefined) mixed.set(block, (isMixed = mixedBlock(block, guards)));
     const motion = isMixed ? {} : { motion: { list: `b:${at.line}:${at.column}`, part, guard } };
     for (const { token, line, column } of applyClassesOf(rule)) {
       if (!applyTokens(token).includes(token)) continue; // `!important`

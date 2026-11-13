@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { Registry } from '../../../src/core/registry.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { tempDir } from '../../helpers/temp.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const resolvePackage = createRequire(import.meta.url).resolve;
 
@@ -315,26 +316,29 @@ describe('the motion rules, round 6', () => {
     expect(await lint('.a { @media (width > 1px) { color: red } transition: width 1s }\n')).toEqual([['izzy-ds/animated-layout-property', 1]]);
   });
 
-  it("row 15 (the confirm's 7): a 160 KB value costs each rule under 200 ms; 8,000 nested blocks under 2 s", async () => {
-    // each rule's own cost: the lint with it, less the lint with none (stylelint's parse), so a loaded machine's share
-    // of both cancels out
-    const timed = async (code: string, rules: string[]) => {
-      const start = performance.now();
-      await stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules: Object.fromEntries(rules.map((r) => [r, true])) } });
-      return performance.now() - start;
-    };
+  it("row 15 (the confirm's 7): a 160 KB value costs each rule little; 8,000 nested blocks cost them linear time", async () => {
+    // each rule's own cost: the lint with it, less the lint with none (stylelint's parse), each in this thread's CPU time,
+    // the least of three (round 15, row 7: test/helpers/cpu.ts)
+    const lintWith = (code: string, rules: string[]) => stylelint.lint({ code, codeFilename: 'a.css', config: { plugins: [pluginPath()], rules: Object.fromEntries(rules.map((r) => [r, true])) } });
+    const own = async (code: string, rules: string[]) => (await leastOf(() => lintWith(code, rules))).cpu - (await leastOf(() => lintWith(code, []))).cpu;
     for (const code of [`.a { color: red${' '.repeat(160_000)}blue; }\n`, `.a { color: red${' '.repeat(80_000)}!${' '.repeat(80_000)}x; }\n`]) {
-      for (const rule of MOTION) expect((await timed(code, [rule])) - (await timed(code, [])), rule).toBeLessThan(200);
+      for (const rule of MOTION) {
+        const cpu = await own(code, [rule]);
+        logCost(`stylelint plugin: ${rule} on a 160 KB value`, { cpu });
+        // this Mac's median 4 ms, CI's about 11: the bound is about twice that (test/helpers/cpu.ts)
+        expect(cpu, rule).toBeLessThan(25);
+      }
     }
-    // 8,000 nested blocks under 2 s, or, on a machine loaded enough to slow everything, within 8 times the cost of 2,000
-    // (linear work is 4 times; the per-declaration chain walk this replaced was 16 times, 33 s at 8,000)
+    // 8,000 nested blocks: linear work is 4 times the cost of 2,000; the per-declaration chain walk this replaced was 16
+    // times (33 s at 8,000)
     const nest = (n: number) => '.a:hover { transition: all 1s; '.repeat(n) + '}'.repeat(n);
-    const own = async (code: string) => (await timed(code, MOTION)) - (await timed(code, []));
-    const quarter = await own(nest(2000));
-    const full = await own(nest(8000));
-    expect(full < 2000 || full < 8 * quarter + 300, `${Math.round(full)} ms at 8,000, ${Math.round(quarter)} ms at 2,000`).toBe(true);
+    const quarter = await own(nest(2000), MOTION);
+    const full = await own(nest(8000), MOTION);
+    logCost('stylelint plugin: the motion rules on 2,000 and 8,000 nested blocks', { quarter, full });
+    // this Mac's median 53 ms, CI's about 137: the bound is about twice that (test/helpers/cpu.ts)
+    expect(full, `${Math.round(full)} ms at 8,000, ${Math.round(quarter)} ms at 2,000`).toBeLessThan(280);
     expect((await lint(nest(8000))).length).toBe(8000);
-  }, 60_000);
+  }, 120_000);
 
   it("row 17: `&` inside :not() negates the parent's hover; @at-root's own selector decides it", async () => {
     // rendered web/hover-scale

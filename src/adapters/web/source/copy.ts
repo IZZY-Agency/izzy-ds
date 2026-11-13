@@ -193,27 +193,42 @@ const POINTER_TAIL = 80;
 // whole, each built from its parent's and one more token, so no long pointer is ever written out.
 type Pointer = { whole: string } | { head: string; tail: string; hash: string };
 
+// Whether a cut at `at` falls between a high and a low surrogate, the two halves of one character (PR #16 round 15, row
+// 11): such a cut moves one code unit outward, so the shown text keeps the whole character.
+const splitsPair = (text: string, at: number): boolean => {
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+};
 // The leading whole segments of `prefix` (a pointer's start) within POINTER_HEAD characters; a first segment longer than
 // that is cut, and the cut is marked.
 function headOf(prefix: string): string {
   if (prefix.length <= POINTER_HEAD) return prefix;
   const cut = prefix.lastIndexOf('/', POINTER_HEAD);
-  return cut > 0 ? prefix.slice(0, cut) : `${prefix.slice(0, POINTER_HEAD - 1)}…`;
+  if (cut > 0) return prefix.slice(0, cut);
+  const end = splitsPair(prefix, POINTER_HEAD - 1) ? POINTER_HEAD : POINTER_HEAD - 1;
+  return `${prefix.slice(0, end)}…`;
 }
 // The trailing whole segments of `suffix` (a pointer's end, from a `/`) within POINTER_TAIL characters; a last segment
 // longer than that keeps its end, and the cut is marked.
 function tailOf(suffix: string): string {
   if (suffix.length <= POINTER_TAIL) return suffix;
   const cut = suffix.indexOf('/', suffix.length - POINTER_TAIL);
-  return cut === -1 ? `/…${suffix.slice(2 - POINTER_TAIL)}` : suffix.slice(cut);
+  if (cut !== -1) return suffix.slice(cut);
+  const from = suffix.length - (POINTER_TAIL - 2);
+  return `/…${suffix.slice(splitsPair(suffix, from) ? from - 1 : from)}`;
 }
+// A level's hash, of a lossless encoding of its text (PR #16 round 15, row 4): sha256 reads a string as UTF-8, which
+// turns every lone surrogate into U+FFFD, so two keys that differ only in one (`\ud800`, `\ud801`) would share a hash;
+// JSON.stringify escapes each lone surrogate, and keeps every other text apart as it is.
+const levelHash = (text: string): string => sha256(JSON.stringify(text));
 function childPointer(p: Pointer, token: string): Pointer {
   if ('whole' in p) {
     if (p.whole.length + 1 + token.length <= POINTER_MAX) return { whole: `${p.whole}/${token}` };
     // the first level past the bound, whose whole pointer is a short one and this token: hashed once, whole
-    return { head: headOf(`${p.whole}/${token.slice(0, POINTER_HEAD)}`), tail: tailOf(`${p.whole}/${token}`), hash: sha256(`${p.whole}/${token}`) };
+    return { head: headOf(`${p.whole}/${token.slice(0, POINTER_HEAD)}`), tail: tailOf(`${p.whole}/${token}`), hash: levelHash(`${p.whole}/${token}`) };
   }
-  return { head: p.head, tail: tailOf(`${p.tail}/${token}`), hash: sha256(`${p.hash}/${token}`) };
+  return { head: p.head, tail: tailOf(`${p.tail}/${token}`), hash: levelHash(`${p.hash}/${token}`) };
 }
 // A pointer as a finding shows it (`shown`, its message's) and names it (`symbol`, its identity's).
 function pointerNames(p: Pointer): { shown: string; symbol: string } {

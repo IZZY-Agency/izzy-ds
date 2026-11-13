@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { checkSites, parseTemplate, scanOf } from '../../../src/adapters/web/source/templates/index.js';
 import { addClassExpr, inClassGroup, newScan, rootState, type RawClassSite } from '../../../src/adapters/web/source/templates/jsx.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 // the kit's own install serves the framework parsers (vue, svelte), as in templates.test.ts
@@ -301,9 +302,12 @@ describe('class sites, round 11 follow-up', () => {
 
   it('a join of a long chain of helper calls is read once: linear', async () => {
     const chain = Array.from({ length: 4000 }, (_, i) => `cn("c${i % 64}")`).join(' + " " + ');
-    const started = performance.now();
-    expect((await tsx(chain)).length).toBe(4000);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // its cost in this thread's CPU time, the least of three (round 15, row 7: test/helpers/cpu.ts)
+    const m = await leastOf(() => tsx(chain));
+    logCost('class sites: a join of 4,000 helper calls', m);
+    expect(m.value.length).toBe(4000);
+    // this Mac's median 22 ms, CI's about 58: the bound is about twice that (test/helpers/cpu.ts)
+    expect(m.cpu).toBeLessThan(120);
   });
 });
 
@@ -423,5 +427,60 @@ describe('class sites, round 14', () => {
     }
     // what is its own place under one is still read (row 1)
     expect(await sites('export const A = () => <p className={"x" + cn?.(items.map((i) => <b className="m-[7px]"/>))} />;')).toEqual(['m-[7px]']);
+  });
+});
+
+// PR #16 round 15 (Codex xhigh on 980ada3..52b2690, its 2; the round-14 confirm, its F1; the round-14 verification, its
+// M1c and its 60 join cases): every helper form is a helper in every mode of the class reader (helperOf), so a touching
+// helper's silent reading reaches each one at any depth. Test inputs throughout.
+describe('class sites, round 15', () => {
+  const sites = async (text: string) => (await sitesOf('src/A.tsx', text)).map((x) => x.token);
+
+  it('row 2: an optional or tagged helper buried in a touching helper gives no site, at any depth', async () => {
+    // each is `xp-[13px]`-like at run time; the optional-call forms each gave `p-[13px]` at 52b2690
+    for (const expr of [
+      '"x" + cn(cn?.("p-[13px]"))',
+      '"x" + cn(tw`p-[13px]`)',
+      '"x" + cn?.(cn("p-[13px]"))',
+      '"x" + cn([cn?.("p-[13px]")])',
+      '"x" + cn("a", { [cn?.("p-[13px]")]: c })',
+      '"x" + tw`a ${cn?.("p-[13px]")}`',
+      '"x" + cn(cn?.(cn?.(tw`p-[13px]`)))',
+      '"x" + cn(c ? cn?.("p-[13px]") : "")',
+    ]) {
+      expect(await sites(`const c = ${expr};\n`), expr).toEqual([]);
+      expect(await sites(`export const A = () => <p className={${expr}} />;\n`), `className={${expr}}`).toEqual([]);
+    }
+    // bounded, the same helpers keep their sites
+    expect(await sites('const c = "x " + cn(cn?.("p-[13px]"));\n')).toEqual(['p-[13px]']);
+    expect(await sites('export const A = () => <p className={"x " + cn(cn?.("p-[13px]"))} />;\n')).toEqual(['x', 'p-[13px]']);
+    expect(await sites('export const A = () => <p className={cn([cn?.("p-[13px]")])} />;\n')).toEqual(['p-[13px]']);
+    // what is its own place under one is still read (round 14, row 1)
+    expect(await sites('const c = "x" + cn(cn?.(items.map((i) => <b className="p-[13px]"/>)));\n')).toEqual(['p-[13px]']);
+    expect(await sites('const c = "x" + cn(cn?.(fn(cn("p-[13px]"))));\n')).toEqual(['p-[13px]']);
+  });
+
+  it("row 2: an optional helper call is read in its class expression's group, as a call is", async () => {
+    for (const helper of ['cn("p-[13px]")', 'cn?.("p-[13px]")']) {
+      const groups = (await sitesOf('src/A.tsx', `export const A = () => <p className={cn("a", ${helper})} />;`)).map((x) => x.group);
+      expect(new Set(groups).size, helper).toBe(1);
+    }
+  });
+
+  it("row 5: a template literal joined in a touching helper's result has its holes read with it (the verifier's M1c)", async () => {
+    // `"x" + cn("a " + ...)` is `xa p-[13px]` at run time: the helper's result touches `x`, so none of its sites count
+    expect(await sites('const c = "x" + cn("a " + `${cn("p-[13px]")}`);\n')).toEqual([]);
+    expect(await sites('const c = "x" + cn("a " + `b ${cn("p-[13px]")} c`);\n')).toEqual([]);
+    // a JSX element in such a hole is its own place, still read
+    expect(await sites('const c = "x" + cn("a " + `${g(<b className="p-[13px]"/>)}`);\n')).toEqual(['p-[13px]']);
+  });
+
+  it("row 9, pinned: a touching helper's own edge space doesn't bound it", async () => {
+    // tailwind-merge's `cn` (`twMerge(clsx(…))`) splits its classes and joins them again, which drops the helper's own
+    // edge whitespace: with tailwind-merge 3.7.0, `"x" + cn(" p-[13px]")` is `xp-[13px]` at run time (clsx alone would
+    // keep the space). A helper's own edge space can't be trusted, so its sites never count.
+    expect(await sites('const c = "x" + cn(" p-[13px]");\n')).toEqual([]);
+    expect(await sites('const c = cn("p-[13px] ") + "y";\n')).toEqual([]);
+    expect(await sites('export const A = () => <p className={"x" + cn(" p-[13px] ")} />;\n')).toEqual([]);
   });
 });

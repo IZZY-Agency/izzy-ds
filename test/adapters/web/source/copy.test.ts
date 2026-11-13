@@ -486,3 +486,57 @@ describe('copyUnits, round 14: bounded pointers', () => {
     ]);
   });
 });
+
+// PR #16 round 15 (Codex xhigh on 980ada3..52b2690, its 4; the round-14 confirm, its F3): a long pointer's identity is a
+// hash of a lossless encoding of each token, and its shown ends never split a surrogate pair. Test inputs throughout.
+describe('copyUnits, round 15: long pointers, losslessly', () => {
+  // the row 11 repro's pointer hash, as row 4's lossless encoding gives it (computed before row 11's fix moved the cut)
+  const HASH_R11 = 'sha256:92f1a883014723a4b85c9eb1e92ce2e39a4c7047a2cb3f03ce032907c4550e80';
+  const catalog = { file: 'en.json', locale: 'en', keep: [] };
+  const read = (x: unknown) => {
+    const text = JSON.stringify(x);
+    const findings = catalogFindings(catalog, text, JSON.parse(text));
+    return { findings, ids: fingerprintAll(findings) };
+  };
+
+  it('row 4: two long pointers that differ only in a lone surrogate are two identities', () => {
+    // Codex's repro: through UTF-8, `\ud800` and `\ud801` both became U+FFFD, so the two shared a symbol and fingerprint
+    const L = 'x'.repeat(100);
+    const catalogOf = (k: string) => ({ a: { [L]: { [k]: { [L]: { m: 'Hi!' } } } } });
+    const [a, b] = [read(catalogOf('\ud800')), read(catalogOf('\ud801'))];
+    expect(a.findings[0]!.symbol).not.toBe(b.findings[0]!.symbol);
+    expect(a.ids.get(a.findings[0]!)!.id).not.toBe(b.ids.get(b.findings[0]!)!.id);
+    // the same where the lone surrogate is a level after the first one past the bound, whose hash chains from its parent's,
+    // and is no longer in the shown tail
+    const deep = (k: string) => read({ x: { [L]: { [L]: { [k]: { [L]: { m: 'Hi!' } } } } } });
+    const [c, d] = [deep('\ud800'), deep('\ud801')];
+    expect(c.findings[0]!.symbol).not.toBe(d.findings[0]!.symbol);
+    expect(c.ids.get(c.findings[0]!)!.id).not.toBe(d.ids.get(d.findings[0]!)!.id);
+    // and at the first level past the bound, whose hash is of the whole pointer, in one catalog
+    const one = read({ [`${'k'.repeat(198)}\ud800`]: 'Hi!', [`${'k'.repeat(198)}\ud801`]: 'Yo!' });
+    expect(new Set(one.findings.map((f) => f.symbol)).size).toBe(2);
+    expect(new Set(one.findings.map((f) => one.ids.get(f)!.id)).size).toBe(2);
+  });
+
+  it("row 11: a shortened pointer's ends never split a surrogate pair; its identity is the hash of the whole", () => {
+    // the confirm's repro: the tail kept the last 78 code units, which began with the low half of the emoji
+    const { findings, ids } = read({ y: { [`${'c'.repeat(150)}😀${'d'.repeat(77)}`]: 'Yo!' } });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.symbol!.isWellFormed(), findings[0]!.symbol).toBe(true);
+    expect(findings[0]!.message.isWellFormed(), findings[0]!.message).toBe(true);
+    expect(findings[0]!.symbol!.replace(/sha256:[0-9a-f]{64}/, 'H')).toBe(`/y/…/…😀${'d'.repeat(77)} (H)`);
+    // its identity is the hash of the whole pointer, which moving the cut leaves as it was: the same hash as with the
+    // round-15 row 4 encoding and the cut where it was (only the shown text, and so the fingerprint, moves by one code unit)
+    expect(/\((sha256:[0-9a-f]{64})\)$/.exec(findings[0]!.symbol!)?.[1]).toBe(HASH_R11);
+    expect(ids.get(findings[0]!)!.identity).toMatchObject({ symbol: findings[0]!.symbol, occurrence: 0 });
+    // a head cut the same way: one long first segment, the emoji astride its 79th code unit
+    const head = read({ [`${'c'.repeat(77)}😀${'d'.repeat(150)}`]: { z: 'Hi!' } });
+    expect(head.findings[0]!.symbol!.isWellFormed(), head.findings[0]!.symbol).toBe(true);
+    expect(head.findings[0]!.message.isWellFormed()).toBe(true);
+    // a well-formed pointer is never cut into an ill-formed one, at every cut position
+    for (let n = 70; n < 85; n++) {
+      const at = read({ [`${'c'.repeat(n)}😀${'d'.repeat(250 - n)}`]: { z: 'Hi!' }, y: { [`${'c'.repeat(250 - n)}😀${'d'.repeat(n)}`]: 'Yo!' } });
+      for (const f of at.findings) expect(f.symbol!.isWellFormed() && f.message.isWellFormed(), `${n}: ${f.symbol}`).toBe(true);
+    }
+  });
+});
