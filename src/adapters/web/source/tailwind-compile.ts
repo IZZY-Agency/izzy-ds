@@ -19,7 +19,7 @@ import { inNodeModulesFolder } from '../../../check/git.js';
 import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
-import { cssAtRule, cssIdentName, selectedClasses } from './css-ident.js';
+import { cssAtRule, cssIdentName, isLessNonAtRule, selectedClasses } from './css-ident.js';
 import { asciiLower, hasVarFunction, soleKeyword, soleName, soleString } from './css-tokens.js';
 import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode, type GuardMemo } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
@@ -1135,7 +1135,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i] as Item['node'], chain: inner });
   }
   for (const { rule, chain } of atRules) {
-    if (asciiLower(cssIdentName(rule.name)) !== 'apply') continue;
+    if (isLessNonAtRule(rule as unknown as { mixin?: boolean; variable?: boolean; function?: boolean }) || asciiLower(cssIdentName(rule.name)) !== 'apply') continue;
     const start = rule.source?.start;
     if (start === undefined) continue;
     const block = rule.parent as (Container & BlockNode) | undefined;

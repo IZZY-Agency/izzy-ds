@@ -33,6 +33,7 @@ import { MARKUP_EXT, type WebProject } from '../project.js';
 import {
   compilerVersionIssue, importFromProject, requiredCompilers, resolveFromProject, ToolMissingError, toolPackage, ToolRefusedError, type CompilerName,
 } from '../tools.js';
+import { isLessNonAtRule } from './css-ident.js';
 import { loadSyntax } from './feeds.js';
 import { lineOf, lineStarts } from './lines.js';
 import { hasParamsBody, type PreprocessorNode } from './preprocessor.js';
@@ -319,8 +320,8 @@ interface Sheet {
 }
 
 // The quoted targets of an import at-rule: SCSS `@use` / `@forward` / `@import`, Less `@import (options) '…'`.
-function importTargets(node: PreprocessorNode, lang: 'scss' | 'less'): string[] {
-  if (node.type !== 'atrule') return [];
+export function importTargets(node: PreprocessorNode, lang: 'scss' | 'less'): string[] {
+  if (node.type !== 'atrule' || isLessNonAtRule(node)) return [];
   const names = lang === 'scss' ? ['use', 'forward', 'import'] : ['import'];
   if (!names.includes(node.name ?? '')) return [];
   const params = (node.params ?? '').replace(/^\s*\([^)]*\)/, '');

@@ -11,7 +11,7 @@ import type { Finding } from '../../../core/types.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, resolveFromProject } from '../tools.js';
 import { tailwindVariableOf } from '../tokens/output.js';
-import { cssIdentName } from './css-ident.js';
+import { cssIdentName, isLessNonAtRule } from './css-ident.js';
 import { asciiLower } from './css-tokens.js';
 import { loadSyntax } from './feeds.js';
 import { compileEntries, type CompiledEntry } from './preprocessor-compile.js';
@@ -161,7 +161,7 @@ const isDefaultsAt = (n: ChildNode, pos: Pos) =>
 // on one class (its message names it, classLabel) has `@apply <class>`: each raw class an `@apply` holds or expands
 // to is its own finding, with its own compiled dedupe key and baseline identity.
 function atRuleSite(n: ChildNode, text?: string): string | null {
-  if (n.type !== 'atrule') return null;
+  if (n.type !== 'atrule' || isLessNonAtRule(n as PreprocessorNode)) return null; // a Less call or variable is no @apply or @property
   const property = registeredName(n as PreprocessorNode) !== null; // an escaped name included (`@prop\65rty`)
   if (!property && asciiLower(n.name) !== 'apply') return null;
   const token = text === undefined || property ? null : labelledClass(text);

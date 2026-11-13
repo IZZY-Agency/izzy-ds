@@ -185,6 +185,15 @@ export function cssValueText(value: string): CssValueText {
 }
 
 /**
+ * Whether postcss-less read a node as something that is no CSS at-rule, whatever its name says: a mixin call (`.apply();`,
+ * `mixin: true`), a variable or detached ruleset (`@apply: { … }`, `variable: true`) or an `each(…)` call (`function:
+ * true`). lessc emits none of them as the at-rule of that name (PR #16 round 15, row 2: probed with lessc). Every read of
+ * an at-rule's name checks this first, so only a real at-rule, SCSS's or CSS's, is read as a directive.
+ */
+export const isLessNonAtRule = (n: { mixin?: boolean | undefined; variable?: boolean | undefined; function?: boolean | undefined }): boolean =>
+  n.mixin === true || n.variable === true || n.function === true;
+
+/**
  * An at-rule's name and params as the CSS tokenizer reads them, the name decoded. postcss ends an at-rule's name at a
  * backslash, so `@prop\65rty --x` comes as the name `prop` and the params `\65rty --x`, with nothing after the name; the
  * browser reads one at-keyword, `@property`. Then the name runs on through the params' leading identifier.
