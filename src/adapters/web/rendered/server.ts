@@ -1,0 +1,142 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+
+export interface Running {
+  url: string;
+  pid: number | null;
+  stop(): Promise<void>;
+}
+
+export class ServerError extends Error {
+  readonly command: string[];
+  constructor(command: string[], message: string) {
+    super(message);
+    this.name = 'ServerError';
+    this.command = command;
+  }
+}
+
+const POLL_MS = 250;
+const KILL_AFTER_MS = 5000;
+const STDERR_KEEP = 4000;
+
+const tail = (s: string, n: number) => s.split('\n').filter((l) => l.trim() !== '').slice(-n).join('\n');
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** True when anything answers an HTTP request at `url` (any status). */
+async function answers(url: string): Promise<boolean> {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(1000), redirect: 'manual' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface Child {
+  child: ChildProcess;
+  stderr: () => string;
+  exited: Promise<number | null>; // the exit code (null: killed by a signal), resolved once the process is gone
+}
+
+// argv array, no shell, its own process group (so a kill reaches whatever the command started), stdout ignored.
+function launch(cmd: string[], cwd: string, env: Record<string, string>): Child {
+  const child = spawn(cmd[0]!, cmd.slice(1), { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  child.stderr!.setEncoding('utf8').on('data', (d: string) => {
+    err = (err + d).slice(-STDERR_KEEP);
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('error', (e) => {
+      err += `\n${e.message}`;
+      resolve(1);
+    });
+    child.once('close', (code) => resolve(code));
+  });
+  return { child, stderr: () => err, exited };
+}
+
+const group = (child: ChildProcess, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-child.pid!, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
+};
+
+// SIGTERM to the process group, SIGKILL after 5 s; resolves once the child has exited.
+async function terminate(c: Child): Promise<void> {
+  if (c.child.exitCode !== null || c.child.signalCode !== null) {
+    group(c.child, 'SIGKILL'); // the leader is gone; sweep what it left in the group
+    return;
+  }
+  group(c.child, 'SIGTERM');
+  const timer = setTimeout(() => group(c.child, 'SIGKILL'), KILL_AFTER_MS);
+  try {
+    await c.exited;
+  } finally {
+    clearTimeout(timer);
+  }
+  group(c.child, 'SIGKILL'); // anything in the group that outlived the leader
+}
+
+const exitMessage = (cmd: string[], code: number | null, stderr: string): string => {
+  const lines = tail(stderr, 20);
+  return `${cmd.join(' ')} exited with code ${code ?? 'null (signal)'}${lines === '' ? '' : `:\n${lines}`}`;
+};
+
+/**
+ * Runs a build command to its end. A non-zero exit, or no exit within `timeoutMs`, is a ServerError (a timed-out
+ * build's process group is killed first).
+ */
+export async function runBuild(cmd: string[], cwd: string, env: Record<string, string>, timeoutMs: number): Promise<void> {
+  const c = launch(cmd, cwd, env);
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), timeoutMs);
+  });
+  const result = await Promise.race([c.exited, timedOut]);
+  clearTimeout(timer);
+  if (result === 'timeout') {
+    group(c.child, 'SIGKILL');
+    await c.exited;
+    throw new ServerError(cmd, `${cmd.join(' ')} did not finish within ${timeoutMs} ms`);
+  }
+  group(c.child, 'SIGKILL'); // a build's stragglers
+  if (result !== 0) throw new ServerError(cmd, exitMessage(cmd, result, c.stderr()));
+}
+
+/**
+ * Starts a server command and waits until `url` answers with any HTTP status. If something already answers there, it
+ * throws before spawning: a poll must never succeed against a server this call didn't start. The child exiting before
+ * the first answer, or no answer within `timeoutMs`, is a ServerError and the child's process group is gone.
+ */
+export async function startServer(cmd: string[], cwd: string, url: string, timeoutMs: number, env: Record<string, string>): Promise<Running> {
+  if (await answers(url)) throw new ServerError(cmd, `${url} already in use`);
+  const c = launch(cmd, cwd, env);
+  let exitedFirst = false;
+  void c.exited.then(() => {
+    exitedFirst = true;
+  });
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (exitedFirst) {
+      const code = await c.exited;
+      group(c.child, 'SIGKILL');
+      throw new ServerError(cmd, exitMessage(cmd, code, c.stderr()));
+    }
+    if (await answers(url)) {
+      if (exitedFirst) continue; // answered by something else while the child died: report the exit
+      break;
+    }
+    if (Date.now() >= deadline) {
+      await terminate(c);
+      throw new ServerError(cmd, `${cmd.join(' ')} did not answer at ${url} within ${timeoutMs} ms${c.stderr().trim() === '' ? '' : `:\n${tail(c.stderr(), 20)}`}`);
+    }
+    await Promise.race([sleep(POLL_MS), c.exited]);
+  }
+  return { url, pid: c.child.pid ?? null, stop: () => terminate(c) };
+}

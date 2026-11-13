@@ -1,0 +1,12 @@
+# web-static fixture
+
+Every file here is a test input (Plan 4 Task 11), not real data. Each rendered page carries the FAKE DATA banner.
+
+- `serve.mjs`: a static server for `site/` on the port in `argv[2]`.
+- `site/izzy-ds/states/index.json`: the states-route gallery index (Button: default, disabled).
+- `site/<locale>/izzy-ds/states/Button/default`: pseudo text at `en-XA` (the hard-coded `Hard-coded test input`, a `translate="no"` span, the number 2026 and a bracket split across a tag); plain English at `en`.
+- `site/<locale>/izzy-ds/states/Button/disabled`: grey `#777` text on `#888` (low contrast, for axe).
+- `site/<locale>/list/`: pseudo text at `en-XA`.
+- `site/<locale>/unwired/`: plain English at every locale (never loads the pseudo locale).
+- `site/tokens.css`: two theme variables. The inline script on each page copies `theme`, `brand` and `dir` from the query onto `<html>`.
+- `.izzy-ds/config.json`, `dist/registry.json`, `dist/css/themes.json`, `specs/components/button.md`: the project the pages belong to.
