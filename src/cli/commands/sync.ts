@@ -1,0 +1,82 @@
+// `izzy-ds sync` (spec §9.4, Plan 3 Task 9): plans mirroring the pinned home's verified artifact into this consumer,
+// and with --ref re-pinning it to another tag of the same home. Like every planning command it writes only
+// .izzy-ds/plan.json and .izzy-ds/plan.diff, after recording the plan's digest in this user's per-user record
+// (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here. Exit codes: 0 planned,
+// 1 planned with conflicts (apply refuses it until they are resolved), 2 any error: a refused home, a bad pin or config.
+import type { Command } from 'commander';
+import { GitError } from '../../check/git.js';
+import { ConfigError } from '../../core/config.js';
+import { UnsafePathError } from '../../core/safe-fs.js';
+import type { GitRunner } from '../../lifecycle/home/git.js';
+import { planSync } from '../../lifecycle/home/sync.js';
+import { recordPlan } from '../../lifecycle/plan/consent.js';
+import { escapeControls } from '../../lifecycle/plan/diff.js';
+import { OwnershipError } from '../../lifecycle/plan/ownership.js';
+import { writePlan } from '../../lifecycle/plan/plan-file.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
+import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+
+export interface SyncCliOptions {
+  ref?: string;
+}
+export interface SyncDeps {
+  git?: GitRunner;
+  pkgRoot?: string;
+}
+
+const line = (s: string) => escapeControls(s);
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function summary(plan: Plan): string[] {
+  const out: string[] = [];
+  if (plan.steps.length === 0 && plan.conflicts.length === 0) {
+    out.push('izzy-ds sync: the mounted home already matches the pin; nothing to apply');
+    for (const n of plan.notes) out.push(`  ${n}`);
+    return out;
+  }
+  out.push(`izzy-ds sync: planned ${plural(plan.steps.length, 'step')} in ${PLAN_PATH} (the diff is in ${PLAN_DIFF_PATH})`);
+  for (const s of plan.steps) {
+    if (s.kind === 'run') out.push(`  run ${s.command.join(' ')}`);
+    else if (s.kind === 'set-platform-config') out.push(`  set-platform-config ${s.platform}`);
+    else out.push(`  ${s.kind} ${s.path}${'confirm' in s && s.confirm === 'needs-confirmation' ? ' (replaces edited text: apply asks first)' : ''}`);
+  }
+  for (const n of plan.notes) out.push(`  note: ${n}`);
+  if (plan.conflicts.length > 0) {
+    out.push(`izzy-ds sync: ${plural(plan.conflicts.length, 'conflict')}; apply refuses this plan until they are resolved:`);
+    for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
+    return out;
+  }
+  for (const n of plan.next) out.push(`next: ${n}`);
+  return out;
+}
+
+export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps = {}): Promise<0 | 1 | 2> {
+  try {
+    const root = io.findRoot ? await io.findRoot() : io.root;
+    const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), date: io.today() }, deps);
+    // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
+    // sweep derives from the recorded digest (Task 3, round 8b)
+    await recordPlan(root, plan, io.env);
+    await writePlan(root, plan);
+    for (const l of summary(plan)) io.out(line(l));
+    return plan.conflicts.length > 0 ? 1 : 0;
+  } catch (e) {
+    if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {
+      io.err(line(`izzy-ds sync: ${e.message}`));
+      return 2;
+    }
+    throw e;
+  }
+}
+
+export function register(program: Command): void {
+  program
+    .command('sync')
+    .description("plan mirroring the pinned home's verified artifact into this consumer (writes only .izzy-ds/plan.json and plan.diff)")
+    .option('--ref <tag>', 'pin another tag of the same home (its commit and artifact digest are taken from the fetch)')
+    .exitOverride(exitCodeTwo)
+    .action(async (opts: SyncCliOptions, command: Command) => {
+      const io = processIO((command.optsWithGlobals() as { root?: string }).root);
+      process.exitCode = await syncCommand(opts, io);
+    });
+}

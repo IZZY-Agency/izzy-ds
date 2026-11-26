@@ -202,6 +202,60 @@ function git(root: string, args: readonly string[]): Promise<string> {
   });
 }
 
+/** What remoteGit returns: git's exit status, its stdout as bytes and its stderr as text. */
+export interface GitRun {
+  code: number;
+  stdout: Uint8Array;
+  stderr: string;
+}
+
+// The one output bound of a remote git call: a home's file is at most 16 MiB (Plan 3 Task 9), and ls-tree lists one tree.
+const REMOTE_MAX_BUFFER = 64 * 1024 * 1024;
+// A fetch from a remote that stops answering ends here rather than hanging the command.
+const REMOTE_TIMEOUT_MS = 10 * 60 * 1000;
+
+// The subcommand of a git argv: the first argument that isn't an option or the value of `-c` or `-C`.
+function subcommandOf(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c' || args[i] === '-C') i++;
+    else if (!args[i]!.startsWith('-')) return args[i]!;
+  }
+  return 'git';
+}
+
+/**
+ * The one git that reaches a remote: `izzy-ds sync` fetching a home's tag into a scratch bare repository it made, and
+ * listing a home's tags (Plan 3 Task 9). The same git, HARDENED flags and environment as every other call, with two
+ * changes: GIT_ALLOW_PROTOCOL allows exactly https and file (the caller also passes `-c protocol.https.allow=always -c
+ * protocol.file.allow=always`; the empty value every other call gets would refuse them), and the repository-selecting
+ * GIT_* variables are removed, so `-C <scratch>` is the repository git writes to whatever the environment selects.
+ * stdout stays bytes (a blob is read as it is); a non-zero exit is returned, not thrown. A GitError when git can't be
+ * run, its output passes REMOTE_MAX_BUFFER, or it runs past REMOTE_TIMEOUT_MS.
+ */
+export function remoteGit(args: readonly string[], opts: { cwd: string }): Promise<GitRun> {
+  return new Promise((resolve, reject) => {
+    let found: { bin: string; trusted: string[] };
+    try {
+      found = gitExecutable();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const base = gitOptions(opts.cwd, found.trusted, 'discover');
+    execFile(
+      found.bin,
+      [...HARDENED, ...args],
+      { cwd: opts.cwd, env: { ...base.env, GIT_ALLOW_PROTOCOL: 'file:https' }, encoding: 'buffer', maxBuffer: REMOTE_MAX_BUFFER, timeout: REMOTE_TIMEOUT_MS, windowsHide: true },
+      (err, stdout, stderr) => {
+        const errText = Buffer.from(stderr).toString('utf8');
+        if (err === null) return resolve({ code: 0, stdout: new Uint8Array(stdout), stderr: errText });
+        if (typeof err.code === 'number' && !err.killed) return resolve({ code: err.code, stdout: new Uint8Array(stdout), stderr: errText });
+        reject(failure([subcommandOf(args)], err.code, err.signal, errText, err.message));
+      },
+    );
+  });
+}
+
 /** `git` for a caller that can't wait (the web adapter's synchronous tool resolution): the same argv, options and errors. */
 function gitSync(root: string, args: readonly string[], mode: GitEnv = 'own'): string {
   try {
