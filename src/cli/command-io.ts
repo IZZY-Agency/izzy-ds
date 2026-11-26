@@ -9,7 +9,13 @@ export interface CommandIO {
   err(s: string): void;
   env: NodeJS.ProcessEnv;
   today(): string; // UTC YYYY-MM-DD
+  // the time now, a full UTC ISO 8601 string: a plan's createdAt, so two planning runs never share a digest (Plan 3, PR #21
+  // review); absent (Plan 2's test IO): the clock
+  now?(): string;
 }
+
+/** The planning time a command stamps on its plan: `io.now()`, or the clock's full UTC ISO 8601 time. */
+export const planningTime = (io: CommandIO): string => io.now?.() ?? new Date().toISOString();
 
 /** The process's IO; the root is found from the current folder, or is the global `--root` when given. */
 export function processIO(rootOption?: string): CommandIO {
@@ -20,6 +26,7 @@ export function processIO(rootOption?: string): CommandIO {
     err: (s) => void process.stderr.write(s),
     env: process.env,
     today: () => new Date().toISOString().slice(0, 10),
+    now: () => new Date().toISOString(),
   };
 }
 

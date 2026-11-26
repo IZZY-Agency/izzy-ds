@@ -2529,13 +2529,26 @@ async function journalEntry(root: string, plan: Plan, expected: readonly (Expect
   }
   const created: JournalEntry['created'] = [];
   const deleted: JournalEntry['deleted'] = [];
+  const left: [string, string | null][] = [];
   for (const [p, was] of Object.entries(plan.base)) {
     const now = digestOf(await readOrNull(root, p));
     if (was === null && now !== null) created.push({ path: p, digest: now });
     if (was !== null && now === null) deleted.push({ path: p, digest: was });
+    left.push([p, now]);
   }
   const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : []));
-  return { id: plan.digest, command: plan.command, phase: plan.phase, appliedAt, kitVersion: plan.kitVersion, edits, runs, created, deleted };
+  // fromEntries defines each key, so a path named __proto__ can't become a prototype
+  return { id: plan.digest, command: plan.command, phase: plan.phase, appliedAt, kitVersion: plan.kitVersion, edits, runs, created, deleted, left: Object.fromEntries(left) };
+}
+
+// Whether every path `entry`'s plan based still holds what that apply left (PR #21 review): a plan whose files were
+// reverted since (a remove, a checkout, a delete by hand) is no longer applied, whatever the journal lists. A path izzy-ds
+// can't read as a file (a folder, a link out of the repo) doesn't hold it.
+async function holdsWhatItLeft(root: string, entry: JournalEntry): Promise<boolean> {
+  for (const [p, left] of Object.entries(entry.left)) {
+    if ((await readOrNull(root, p).then(digestOf, () => undefined)) !== left) return false;
+  }
+  return true;
 }
 
 /**
@@ -2588,9 +2601,15 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // checks at write time can see what the plan check couldn't (a foreign dist/registry.json under a home config).
   if (plan.conflicts.length > 0) throw new PlanError('conflicts', `the plan lists ${plan.conflicts.length} conflict(s); resolve them and plan again`);
   let journal = await loadJournal(root);
-  if (journal.entries.some((e) => e.id === plan.digest)) {
+  const entry = journal.entries.find((e) => e.id === plan.digest);
+  if (entry !== undefined) {
     // a run killed in its clean-up (round 2, M-1); its copies only when this user's record still claims them (round 14, row 4)
     if (journal.pending === null) await cleanUpApplied(root, plan.digest, env, (await recordNow(root, env))?.id === plan.digest);
+    // applied only while its paths hold what that apply left (PR #21 review); a reverted one is never applied again under
+    // the same id either, since the journal names each apply once: planning again gives it its own digest
+    if (!(await holdsWhatItLeft(root, entry))) {
+      throw new PlanError('stale', `this plan was applied before (${plan.digest}), and its files no longer hold what that apply left; plan again`);
+    }
     return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
   }
   let record: PendingRecord | null = null;

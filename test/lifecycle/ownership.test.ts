@@ -53,6 +53,7 @@ function entry(over: Partial<JournalEntry> = {}): JournalEntry {
     runs: [],
     created: [],
     deleted: [],
+    left: {},
     ...over,
   };
 }

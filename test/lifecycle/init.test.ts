@@ -24,7 +24,8 @@ import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
-import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { backupPath } from '../../src/lifecycle/plan/paths.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
@@ -46,6 +47,7 @@ import { lifecycleStub } from './helpers/adapter-stub.js';
 import { fakeRunner } from './helpers/apply-fixture.js';
 
 const DATE = '2026-11-26'; // test input
+const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
 const OWNER = '@octo-org/design-system'; // test input
 const HOME_URL = 'vendor/home'; // test input: where the consumer keeps its copy of the fixture home
 const HOME_TAG = 'izzy-ds-home@0.1.0'; // test input
@@ -109,7 +111,7 @@ function repo(files: Record<string, string> = {}): Repo {
   for (const [p, t] of Object.entries({ 'package.json': PKG, 'package-lock.json': LOCK, ...files })) write(root, p, t);
   return { root, env: userEnv() };
 }
-const wire = (r: Repo, opts: Partial<Parameters<typeof planWire>[2]> = {}) => planWire(r.root, 'init', { date: DATE, ...opts }, { adapters: [], env: r.env }).then(seen);
+const wire = (r: Repo, opts: Partial<Parameters<typeof planWire>[2]> = {}) => planWire(r.root, 'init', { createdAt: PLANNED, ...opts }, { adapters: [], env: r.env }).then(seen);
 
 const stepPaths = (plan: Plan) => plan.steps.map((s) => (s.kind === 'run' ? `run:${s.command.join(' ')}` : s.kind === 'set-platform-config' ? `set:${s.platform}` : s.path));
 const create = (plan: Plan, p: string) => {
@@ -286,7 +288,7 @@ async function fixtureRepo(files: Record<string, string> = {}): Promise<Repo> {
   return { root, env: userEnv() };
 }
 const base = (over: Partial<SetupOptions> = {}): SetupOptions => ({
-  date: DATE,
+  createdAt: PLANNED,
   mode: 'init',
   role: 'both',
   locales: ['en', 'fr', 'ar'],
@@ -907,6 +909,68 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
 
     fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
     expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
+  });
+
+  // PR #21 review, area 2 P2: a plan's digest is its planning run's (the full time, io.now()), and a journal entry
+  // counts a plan as applied only while the plan's paths hold what that apply left
+  it('applies an init planned again the same day after its files were reverted, and never takes a reverted plan for applied', async () => {
+    const r = repo();
+    const at = (now: string) => Object.assign(io(r.root, r.env), { now: () => now }); // test inputs: two planning times
+    const applyWritten = async () => {
+      const plan = await readPlan(r.root);
+      return { plan, result: await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner }) };
+    };
+    expect(await initCommand({ agents: 'claude-code' }, at(`${DATE}T09:00:00.000Z`), { adapters: [] })).toBe(0);
+    const before = new Map<string, string | null>();
+    for (const p of Object.keys((await readPlan(r.root)).base)) before.set(p, exists(r.root, p) ? read(r.root, p) : null);
+    const first = await applyWritten();
+    expect(first.result.status).toBe('applied');
+    expect(first.plan.createdAt).toBe(`${DATE}T09:00:00.000Z`);
+    expect((await loadJournal(r.root)).entries.at(-1)?.appliedAt).toBe(DATE); // the journal keeps the date
+    // a remove-like revert (test input): every path the plan based is back to what it held before the apply; the journal stays
+    const revert = () => {
+      for (const [p, t] of before) if (t === null) fs.rmSync(path.join(r.root, p), { force: true });
+      else write(r.root, p, t);
+    };
+    revert();
+
+    // the same plan again: its entry is in the journal, but its paths no longer hold what that apply left
+    await writePlan(r.root, first.plan);
+    const err = await applyWritten().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('stale');
+    expect((err as Error).message).toContain('plan again');
+    expect(exists(r.root, 'AGENTS.md')).toBe(false);
+
+    // init planned again the same day is a new plan, and it applies
+    expect(await initCommand({ agents: 'claude-code' }, at(`${DATE}T09:05:00.000Z`), { adapters: [] })).toBe(0);
+    const second = await applyWritten();
+    expect(second.plan.digest).not.toBe(first.plan.digest);
+    expect(second.result.status).toBe('applied');
+    expect(exists(r.root, 'AGENTS.md')).toBe(true);
+    // and once it is applied, the same plan written again is already applied
+    await writePlan(r.root, second.plan);
+    expect((await applyWritten()).result.status).toBe('already-applied');
+  });
+
+  it('applies an init planned again the same day after a rollback kept the staging folder of the first', async () => {
+    const r = repo();
+    const at = (now: string) => Object.assign(io(r.root, r.env), { now: () => now }); // test inputs: two planning times
+    expect(await initCommand({ agents: 'claude-code' }, at(`${DATE}T09:00:00.000Z`), { adapters: [] })).toBe(0);
+    const first = await readPlan(r.root);
+    // the apply stops right after it began, the team edits package.json (test input), and --rollback keeps the team's version
+    await beginTransaction(r.root, first, r.env);
+    write(r.root, 'package.json', PKG.replace('"private": true', '"private": false'));
+    expect(await rollbackPending(r.root, r.env).catch((e: unknown) => e)).toBeInstanceOf(ApplyError);
+    expect(exists(r.root, backupPath(first.digest, '.izzy-ds/kept.txt'))).toBe(true);
+    write(r.root, 'package.json', PKG); // the team takes its edit back
+
+    expect(await initCommand({ agents: 'claude-code' }, at(`${DATE}T09:05:00.000Z`), { adapters: [] })).toBe(0);
+    const second = await readPlan(r.root);
+    expect(second.digest).not.toBe(first.digest);
+    const result = await applyPlan(r.root, { confirmedDigest: second.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+    expect(result.status).toBe('applied');
+    expect(exists(r.root, backupPath(first.digest, '.izzy-ds/kept.txt'))).toBe(true); // the kept versions stay the team's
   });
 
   // PR #21 review, area 3 P1: the digest, the base map and the ownership checks see only the steps the plan keeps

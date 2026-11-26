@@ -36,7 +36,7 @@ import { packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 
 export interface SetupOptions {
-  date: string;
+  createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
   mode: 'init' | 'adopt';
   role: Config['role'];
   locales: string[];
@@ -424,7 +424,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   ];
   const plan = await finalizePlan(
     root,
-    { command: opts.mode, phase: 'setup', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks },
+    { command: opts.mode, phase: 'setup', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks },
     pkgRoot,
     deps.env,
   );

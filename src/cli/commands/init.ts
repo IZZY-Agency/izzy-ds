@@ -28,7 +28,7 @@ import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
-import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, planningTime, processIO, type CommandIO } from '../command-io.js';
 
 export interface InitCliOptions {
   scaffold?: boolean;
@@ -134,7 +134,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
       plan = await planSetup(
         root,
         {
-          date: io.today(),
+          createdAt: planningTime(io),
           mode: 'init',
           role,
           locales,
@@ -158,7 +158,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
         root,
         'init',
         {
-          date: io.today(),
+          createdAt: planningTime(io),
           ...(opts.agents !== undefined ? { agents: listOf('--agents', opts.agents, AGENTS) } : {}),
           ...(opts.platforms !== undefined ? { platforms: listOf('--platforms', opts.platforms, PLATFORMS) } : {}),
           ...(packageDir !== undefined ? { packageDir } : {}),

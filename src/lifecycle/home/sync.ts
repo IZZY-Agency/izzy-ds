@@ -257,7 +257,7 @@ async function readOwners(root: string): Promise<string[]> {
  */
 export async function planSync(
   root: string,
-  opts: { ref?: string; date: string },
+  opts: { ref?: string; createdAt: string }, // createdAt: the planning run's time, a full UTC ISO 8601 string
   deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<Plan> {
   const config = await loadConfig(root);
@@ -288,7 +288,7 @@ export async function planSync(
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
   return finalizePlan(
     root,
-    { command: 'sync', phase: 'sync', createdAt: opts.date, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [`${cli} apply`], kitBlocks: sync.kitBlocks },
+    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [`${cli} apply`], kitBlocks: sync.kitBlocks },
     deps.pkgRoot,
     deps.env,
   );

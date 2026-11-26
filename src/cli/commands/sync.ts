@@ -14,7 +14,7 @@ import { escapeControls } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
-import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, planningTime, processIO, type CommandIO } from '../command-io.js';
 
 export interface SyncCliOptions {
   ref?: string;
@@ -54,7 +54,7 @@ export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: Syn
   try {
     const root = io.findRoot ? await io.findRoot() : io.root;
     // the same environment for the planning gates (finalizePlan) as for the record: one per-user folder
-    const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), date: io.today() }, { ...deps, env: io.env });
+    const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), createdAt: planningTime(io) }, { ...deps, env: io.env });
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);

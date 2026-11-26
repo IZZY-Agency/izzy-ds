@@ -3,7 +3,7 @@
 // interrupted apply resumes or rolls back (Task 3).
 import path from 'node:path';
 import { z } from 'zod';
-import { readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
 import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, directoryInTheWay, fileInTheWay, isDirectoryRead, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
@@ -28,6 +28,9 @@ export interface JournalEntry {
   runs: string[][];
   created: { path: string; digest: string }[];
   deleted: { path: string; digest: string }[];
+  // what each path the plan based (plan.base) held once the apply finished: its sha256, or null when absent. The plan
+  // counts as applied only while its paths still hold these (PR #21 review: a reverted plan is never taken for applied).
+  left: Record<string, string | null>;
 }
 // A transaction found only in repo content is never trusted to roll back: apply also keeps a per-user record keyed by
 // the repo's real path (pendingRecordPath, src/lifecycle/user-dir.ts) and only reports a journal `pending` without one.
@@ -67,6 +70,8 @@ export interface Journal {
 const repoPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
 const digest = z.string().regex(DIGEST_PATTERN, { message: 'must be sha256:<64 lowercase hex characters>' });
 const fileRecord = z.strictObject({ path: repoPath, digest });
+// a path a plan based (plan.base's keys, kit files included): any repo-relative POSIX path, as plan-file.ts takes
+const basePath = z.string().refine(isRepoPath, { message: 'must be a repo-relative POSIX path' });
 
 const schema = z.strictObject({
   version: z.literal(1),
@@ -81,6 +86,7 @@ const schema = z.strictObject({
       runs: z.array(z.array(z.string())),
       created: z.array(fileRecord),
       deleted: z.array(fileRecord),
+      left: z.record(basePath, digest.nullable()),
     }),
   ),
   pending: z

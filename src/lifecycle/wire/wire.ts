@@ -21,7 +21,7 @@ import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.
 import { skillSteps } from './skill.js';
 
 export interface WireOptions {
-  date: string;
+  createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
   agents?: AgentId[];
   platforms?: Platform[]; // accepted for the CLI's --platforms; the wire steps don't depend on platforms
   packageDir?: string; // config's when one exists, else this, else '.'
@@ -113,7 +113,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(
     root,
-    { command, phase: 'wire', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks, skip },
+    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks, skip },
     deps.pkgRoot,
     deps.env,
   );

@@ -37,6 +37,7 @@ import { readTree } from './helpers/tree.js';
 const HOME_URL = 'vendor/home'; // test input: where each consumer holds its copy of the fixture home
 const OWNER = '@octo-org/design-system'; // test input
 const DATE = '2026-11-26'; // test input
+const PLANNED = `${DATE}T09:00:00.000Z`; // test input: a planning run's time (plan.createdAt)
 const TAG = (v: string) => `izzy-ds-home@${v}`;
 const ROOT_COPIES = ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json'];
 const noTTY = { isTTY: false, confirm: async () => '' };
@@ -378,7 +379,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
   it('plans no step at all for a second sync of the same, already applied home', async () => {
     const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
     await synced(c, {}, true);
-    const again = await planSync(c.root, { date: DATE });
+    const again = await planSync(c.root, { createdAt: PLANNED });
     expect(again.steps).toEqual([]);
     expect(again.conflicts).toEqual([]);
   });
@@ -397,7 +398,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     for (const role of ['home', 'both']) {
       const root = tempDir('izzy-ds-home-role-');
       write(root, CONFIG_PATH, JSON.stringify({ version: 1, role, prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' } }));
-      await expect(planSync(root, { date: DATE })).rejects.toMatchObject({ name: 'PlanError', code: 'invalid', message: 'sync is for consumer repositories' });
+      await expect(planSync(root, { createdAt: PLANNED })).rejects.toMatchObject({ name: 'PlanError', code: 'invalid', message: 'sync is for consumer repositories' });
     }
   });
 
@@ -816,7 +817,7 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
         expect(fetched.warnings).toEqual([expect.stringContaining(scratch)]);
         unlock();
         // the plan carries the warning as a note, beside the steps it would have had anyway
-        const plan = await planSync(c.root, { date: DATE }, { git: locking, env: c.env });
+        const plan = await planSync(c.root, { createdAt: PLANNED }, { git: locking, env: c.env });
         expect(plan.notes).toContainEqual(expect.stringContaining(scratch));
         expect(plan.steps.length).toBeGreaterThan(0);
         unlock();

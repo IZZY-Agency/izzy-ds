@@ -35,7 +35,7 @@ export interface Plan {
   command: LifecycleCommand;
   phase: string;
   kitVersion: string;
-  createdAt: string;
+  createdAt: string; // the planning run's time, a full UTC ISO 8601 string: no two planning runs share a digest
   packageManager: PackageManager | null;
   packageDir: string;
   steps: ApplyStep[];

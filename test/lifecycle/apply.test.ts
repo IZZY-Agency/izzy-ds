@@ -141,8 +141,11 @@ describe('applyPlan', () => {
           { path: 'docs/notes.md', digest: sha256(notes) },
         ],
         deleted: [{ path: '.claude/skills/izzy-ds/old.md', digest: sha256('old playbook\n') }],
+        // what each path the plan based holds after the apply (PR #21 review): the deleted file's null among them
+        left: Object.fromEntries(Object.keys(plan.base).map((p) => [p, existsSync(path.join(root, p)) ? sha256(readFileSync(path.join(root, p))) : null])),
       },
     ]);
+    expect(journal.entries[0]!.left['.claude/skills/izzy-ds/old.md']).toBeNull();
     expect(await loadManifest(root)).toEqual({
       version: 1,
       kit: kitVersion(),

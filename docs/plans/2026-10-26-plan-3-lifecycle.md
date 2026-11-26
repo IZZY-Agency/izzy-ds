@@ -37,7 +37,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
 - **Test support.** Tests reuse Plan 2's `test/support/` (`makeRepo`, `removeRepo`, `writeRepoFile`, `fakeIO`, `stubAdapter`, `testConfig`) unchanged. Plan 2's `StubInit` can't set `detect`, `scan` or `installSteps`, so Plan 3 adds its own test helper `test/lifecycle/helpers/adapter-stub.ts` (Task 1), which wraps `stubAdapter`.
 - **Package reads.** Every Plan 3 function that reads the izzy-ds package's own files (`package.json`, `templates/`, `skills/`, `dist/`, `native-dist/`) takes an optional `pkgRoot` parameter defaulting to Plan 0's `packageRoot()`, and passes it on to what it calls (`finalizePlan`, `kitVersion`, `cliCommand`). A planner takes it in `deps`, `applyPlan` in `ApplyOptions`. Tests pass a temp package root made with `makeRepo` (a `package.json` with `"name": "izzy-ds"` and a test-input `version`, plus the files the test needs). The one function that reads the repo's *installed* copy, `computeTrustSnapshot`, keeps its own default (Task 17).
 - **Printed commands.** Every next-step command the CLI prints (what to run next, or how to fix a problem) names a pinned izzy-ds: `<packageDir>/node_modules/.bin/izzy-ds <cmd>` when that install is at the running version, and `npx izzy-ds@<exact kitVersion()> <cmd>` before it is. Output never contains an unversioned `npx izzy-ds`. That covers command output, plan `next` and `notes` lines, the adoption report, and hook and `doctor` messages. Task 2's `cliCommand` builds the prefix. The AGENTS.md block (Task 5) and the skill (Task 18) are fixed documentation: they write `npx izzy-ds <cmd>` as shorthand, and each says to run the form the CLI prints.
-- **Dates.** Every planner takes `date` (UTC `YYYY-MM-DD`) in its options, and the CLI passes `io.today()`. `finalizePlan` stores it as `Plan.createdAt`. `applyPlan` stamps `JournalEntry.appliedAt` from `ApplyOptions.today`, and `applyCommand` passes `io.today`.
+- **Dates.** Every planner takes `createdAt` in its options: the planning run's time, a full UTC ISO 8601 string, which the CLI passes as `planningTime(io)` (`io.now()`, a `CommandIO` clock beside `today()`, injectable in tests; the clock when an IO has none). `finalizePlan` stores it as `Plan.createdAt`, so two planning runs never share a digest (PR #21 review: a plan reverted, or rolled back, and planned again the same day is a new plan). `applyPlan` stamps `JournalEntry.appliedAt`, a UTC `YYYY-MM-DD` date, from `ApplyOptions.today`, and `applyCommand` passes `io.today`.
 - Each command file exports `<name>Command(opts, io: CommandIO, deps?) → Promise<0 | 1 | 2>` (Plan 2 `src/cli/command-io.ts`) and `register(program)`. `register` uses Plan 2's `exitOverride` pattern, so usage errors exit 2.
 - Every writing command (`init`, `adopt`, `sync`, `update`, `migrate`, `remove`) writes only `.izzy-ds/plan.json` and `.izzy-ds/plan.diff`, and changes nothing else (spec §9). There are two exceptions:
   - the read-only `adopt` scan writes only `.izzy-ds/adoption-report.md`
@@ -155,7 +155,7 @@ export interface Plan {
   digest: string;                          // sha256 of prettyJson(plan without digest)
 }
 export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
-  // createdAt: the planner's `date` option (UTC YYYY-MM-DD from io.today()), so the plan digest never depends on the wall clock
+  // createdAt: the planner's `createdAt` option (the planning run's full UTC ISO 8601 time, planningTime(io)), so no two planning runs share a digest
 export class PlanError extends Error {
   readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts' | 'run' | 'locked' | 'ownership';   // 'user-dir': Task 2's ensureUserStateDir; 'conflicts', 'run', 'locked', 'ownership': Task 3's applyPlan
   constructor(code: PlanError['code'], message: string);
@@ -297,6 +297,7 @@ export interface JournalEntry {
   command: LifecycleCommand; phase: string; appliedAt: string; kitVersion: string;
   edits: JournalEdit[]; runs: string[][];
   created: { path: string; digest: string }[]; deleted: { path: string; digest: string }[];
+  left: Record<string, string | null>; // each plan.base path's sha256 after the apply, or null (PR #21 review)
 }
 export interface PendingTransaction { id: string; startedAt: string; done: number[]; backups: Record<string, string | null>; rollingBack?: true }
   // rollingBack (Task 3, round 3, row 4): set durably before a rollback's first restore; a later apply finishes the rollback
@@ -933,7 +934,7 @@ Expected: FAIL.
    - A `missing` plan returns `{ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] }` when no transaction is pending, and throws `PlanError('missing')` (`plan.json is gone while an apply is pending; run izzy-ds apply --rollback`) when one is.
    - If `plan.kitVersion !== kitVersion(opts.pkgRoot)`, throw `PlanError('invalid')`. With no `opts.runner`, the runner is `createRunner(opts.pkgRoot)`.
    - A plan that lists conflicts is never partly applied: `applyPlan` refuses it before writing anything with `PlanError('conflicts', 'the plan lists <n> conflict(s); resolve them and plan again')`, and `applyCommand` refuses it with exit 2 without asking for consent. (Without this, a home `init` over a foreign `dist/registry.json` lists the conflict at plan time but fails mid-apply, once the config it creates makes the per-write check read the registry.)
-   - If a journal entry has `id === plan.digest`, return `'already-applied'`.
+   - If a journal entry has `id === plan.digest`, return `'already-applied'` while every path the plan based still holds what that apply left (the entry's `left`: each `plan.base` path's sha256 after the apply, or null); otherwise refuse with `PlanError('stale')` and `plan again` (PR #21 review: the journal names each apply once, and planning again gives a new digest).
    - If a pending transaction has a different id, throw `PlanError('pending')`.
 2. Re-run Task 2's `assertPlanAllowed(root, plan.command, plan.steps, journal)` (the same per-step walk `finalizePlan` uses, never a second one, so the two can't drift) and `assertRunAllowed` (with `plan.packageManager` and `plan.packageDir`) on every step, as defence in depth.
    - **Run steps execute repo code** (review I-2, the tool-trust ruling). An install runs the project's install scripts and package-manager config (`.npmrc`, `.pnpmfile.cjs`, `.yarnrc.yml`), as `npm install` would; these are trusted like the project's own build, and the plan diff lists every command. Content committed under `node_modules` is not trusted: before anything is written, `assertNoCommittedNodeModules` refuses every run step, `izzy-ds build` included, while git tracks any path with a `node_modules` segment anywhere in the repo (round 2, I-2: npm and Node walk ancestor folders, so a committed root `node_modules/.bin/husky` reaches a `web` packageDir; round 3: every run step executes code reached through the project's `node_modules`). The refusal (`PlanError('run')`) names the first tracked path, how many other folders are committed, and the way out: running the step by hand, or untracking the folder with the shared `untrackCommand` (round 4, row 4), then deleting it and reinstalling (round 5, row 5). Round 4, row 2: the listing is the shared `trackedNodeModulesSync` (`src/check/git.ts`), so a submodule whose `.gitmodules` entry was dropped, an embedded repository, and a superproject above an izzy-ds root that is a submodule all count, and a gitlink it can't list is refused; round 5, row 1: so does an enclosing work tree no gitlink names (X4, X5). The confirmation `applyCommand` shows for a plan with run steps adds `this plan runs <commands>; they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)`. Residual: outside a git work tree (a zip download) nothing counts as committed.
@@ -1629,7 +1630,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-`syncCommand` calls `planSync` with `date: io.today()`, then Task 2's `recordPlan(root, plan)` and only then `writePlan` (Task 3, round 8b: a stop part way through writing the plan leaves a temp name the sweep derives from the recorded digest), then prints the plan summary and the next step from `cliCommand`.
+`syncCommand` calls `planSync` with `createdAt: planningTime(io)`, then Task 2's `recordPlan(root, plan)` and only then `writePlan` (Task 3, round 8b: a stop part way through writing the plan leaves a temp name the sweep derives from the recorded digest), then prints the plan summary and the next step from `cliCommand`.
 
 - [ ] **Step 4: Run them to verify they pass**
 
@@ -2016,7 +2017,7 @@ izzy-ds settings, generated from `.izzy-ds/config.json` (change them there):
   - `init [--agents a,b] [--platforms p,q] [--package-dir <dir>]` calls `planWire`.
   - `init --scaffold --role <home|consumer|both> --locales <l,…> --source-locale <l> --a11y <AA|AAA> [--prefix] [--owners] [--home <url>#<ref>] [--outputs] [--package-dir <dir>]` calls `planSetup` with `mode: 'init'`.
   - `init --page` renders `PAGE_PATH` from `PROPOSAL_PATH`, with `detectPlatforms` (Task 4) as the page's platforms.
-  - Every planner gets `date: io.today()`.
+  - Every planner gets `createdAt: planningTime(io)`.
   - **Protected kit blocks** (Task 2, round 7: derive, don't trust). The draft carries `kitBlocks` with the kit's current text for each `PROTECTED_KIT_BLOCKS` pair it writes (`agentsBlock(pkgRoot)`, `@AGENTS.md`, `codeownersSteps`' block). A block the kit creates fresh, where no markers existed, needs no confirmation. One that replaces existing `izzy-ds` markers whose content isn't that text, such as team text a commit wrapped in markers, or text that only matches a manifest digest, becomes a step marked `confirm: 'needs-confirmation'`. Applying the plan then goes through `planConfirmation` and Task 16's `ConfirmDeps`:
     - on a terminal, `confirm('Type init to apply this plan: ')` must return `init`; any other answer returns 1 and writes nothing;
     - `--yes` skips the prompt;
@@ -2099,7 +2100,7 @@ git commit -m "feat(lifecycle): izzy-ds init wires agents and plans the project 
 export async function planLevelChange(root: string, change: { scope: Scope; to: Level; reason: string; date: string }, deps?: { pkgRoot?: string }): Promise<Plan>;
 ```
 
-- Each phase is one flag, and two phase flags return 2. Every planner gets `date: io.today()`, and every printed command goes through `cliCommand` (Global Constraints):
+- Each phase is one flag, and two phase flags return 2. Every planner gets `createdAt: planningTime(io)`, and every printed command goes through `cliCommand` (Global Constraints):
   - `adopt` alone: `runScan`, writes only `REPORT_PATH` (rendered with `cli` = `cliCommand(root, packageDir)`), and prints `Read .izzy-ds/adoption-report.md, then run <cli> adopt --propose` (spec §9.2 step 1).
   - `adopt --wire [--agents] [--platforms] [--package-dir]`: `planWire(root, 'adopt', …)`.
   - `adopt --propose`: `runScan`, then `clusterValues(scanMembers(scan))`, then `mergeProposal` with any existing proposal. It writes `PROPOSAL_PATH` and `PAGE_PATH` (rendered with `scan.platforms`, so the unmapped required names cover only those platforms' `size.target.<p>`) and prints the page's absolute path.
