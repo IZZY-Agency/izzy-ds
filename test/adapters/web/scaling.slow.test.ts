@@ -91,10 +91,10 @@ describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 2
     expect(child.signal, family).toBeNull();
     expect(child.status, `${family}: ${child.stderr.slice(0, 600)}`).toBe(0);
     type Run = { bytes: number; ms: number; wall: number; out: number | string };
-    const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number; gc: number } };
+    const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number; gc: number; harness: number } };
     const [small, large] = runs as [Run, Run];
     const ratio = large.ms / small.ms;
-    console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${(share.gc * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} | ${large.wall.toFixed(2)} |`);
+    console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${(share.gc * 100).toFixed(0)}% | ${(share.harness * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} | ${large.wall.toFixed(2)} |`);
     expect(large.ms, family).toBeLessThan(2000);
     expect(large.wall, family).toBeLessThan(5000);
     if (large.ms >= 20) expect(ratio, family).toBeLessThan(8);
@@ -102,6 +102,9 @@ describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 2
     const refused = REFUSED[family];
     if (refused === undefined) for (const run of runs) expect(typeof run.out, `${family}: ${String(run.out)}`).toBe('number');
     else expect(String(large.out), family).toMatch(refused);
+    // the instrument itself: a family's samples on this harness's own frames are code the profile could not map (round 3:
+    // Node 24's concurrently compiled OSR code put all of `value: many function names` on its arrow), never izzy-ds's 0%
+    expect(share.harness, `${family}: samples the profile put on the harness's own frames`).toBeLessThan(0.3);
     if (!NOT_OURS.has(family)) expect(share.inclusive, `${family}: its timed work in izzy-ds's code`).toBeGreaterThan(0.5);
   }, 300_000);
 });

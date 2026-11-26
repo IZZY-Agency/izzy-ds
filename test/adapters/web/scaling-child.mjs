@@ -13,6 +13,14 @@ import { Session } from 'node:inspector/promises';
 import { createRequire, registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import v8 from 'node:v8';
+
+// No concurrent on-stack replacement (web source hardening, round 3, the CI failure). On Node 24 (V8 13.6) a function whose
+// one call runs a long loop (cssValueText over 200 KB) runs it in OSR code compiled on a background thread, call after
+// call, and the CPU profile maps no sample in that code: it puts each one on the caller's frame, this file's. The family
+// `value: many function names` had 0% of its samples in src/ on CI, all on the `value` arrow; with OSR compiled on the main
+// thread (the same code, compiled synchronously) it has 90%, as on Node 22. Set before any of izzy-ds's code is compiled.
+v8.setFlagsFromString('--no-concurrent-osr');
 
 const repo = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
@@ -450,6 +458,7 @@ async function shareOf(run) {
   const { profile } = await session.post('Profiler.stop');
   session.disconnect();
   const ours = (node) => node.callFrame.url.includes('/src/');
+  const harness = (node) => node.callFrame.url === import.meta.url;
   const parent = new Map();
   for (const node of profile.nodes) for (const child of node.children ?? []) parent.set(child, node.id);
   const byId = new Map(profile.nodes.map((n) => [n.id, n]));
@@ -472,6 +481,7 @@ async function shareOf(run) {
   let mine = 0;
   let self = 0;
   let gc = 0;
+  let own = 0;
   for (const id of profile.samples) {
     const node = byId.get(id);
     if (node.callFrame.functionName === '(idle)' || node.callFrame.functionName === '(program)') continue;
@@ -482,8 +492,9 @@ async function shareOf(run) {
     total++;
     if (under(id)) mine++;
     if (ours(node)) self++;
+    if (harness(node)) own++;
   }
-  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), samples: total };
+  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), harness: total === 0 ? 0 : own / total, samples: total };
 }
 
 // Each framework compiler as izzy-ds loads it, its parse memoised (scalingParse), in izzy-ds's own cache of it.
