@@ -8,7 +8,7 @@ import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Adapter } from '../core/adapter.js';
-import { readTextSafe } from '../core/safe-fs.js';
+import { readTextCapped } from '../core/safe-fs.js';
 import type { PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { escapeControls } from './plan/diff.js';
@@ -97,11 +97,20 @@ async function linkedTo(root: string, dir: string): Promise<{ real: string; insi
   return { real: rel.split(path.sep).join('/'), inside: true };
 }
 
+// What detection reads (package.json, .yarnrc.yml) is read never past this (PR #21 review): a file past it reads as one
+// that can't be parsed, never whole.
+const DETECT_MAX = 1024 * 1024;
+async function boundedText(root: string, rel: string): Promise<string> {
+  const read = await readTextCapped(root, rel, DETECT_MAX);
+  if (read.tooLarge) throw new Error(`${rel} is larger than ${DETECT_MAX} bytes`);
+  return read.text;
+}
+
 // The `nodeLinker` a `.yarnrc.yml` sets: its value, undefined when the file doesn't set it, or null when the file can't
 // be read as YAML (then the linker can't be shown to be one that makes node_modules/izzy-ds).
 async function nodeLinkerIn(root: string, rel: string): Promise<unknown> {
   try {
-    const doc: unknown = parseYaml(await readTextSafe(root, rel));
+    const doc: unknown = parseYaml(await boundedText(root, rel));
     return doc !== null && typeof doc === 'object' && Object.hasOwn(doc, 'nodeLinker') ? (doc as Record<string, unknown>).nodeLinker : undefined;
   } catch {
     return null;
@@ -164,7 +173,7 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
 
   let field: string | null = null;
   try {
-    const pkg: unknown = JSON.parse(await readTextSafe(root, rel('package.json')));
+    const pkg: unknown = JSON.parse(await boundedText(root, rel('package.json')));
     const value = pkg !== null && typeof pkg === 'object' && Object.hasOwn(pkg, 'packageManager') ? (pkg as Record<string, unknown>).packageManager : undefined;
     if (typeof value === 'string') field = value;
   } catch {

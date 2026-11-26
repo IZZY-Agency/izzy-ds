@@ -9,7 +9,7 @@ import { generateAll, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
-import { readTextSafe } from '../core/safe-fs.js';
+import { readTextCapped, readTextSafe } from '../core/safe-fs.js';
 import type { PlanStep } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
@@ -30,7 +30,7 @@ import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type HookListing, type Plan } from './plan/types.js';
-import { hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { SKILL_DIRS } from './wire/skill.js';
 import { packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
@@ -69,6 +69,17 @@ const CONTRAST_NOTE = 'declare tokens/contrast.json pairs by hand';
 
 const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 const exists = (root: string, rel: string) => lstat(path.join(root, ...rel.split('/'))).then(() => true, (e: unknown) => !isMissing(e));
+
+// A hook host's text, read never past HOOK_HOST_MAX (PR #21 review): TOO_LARGE past it, null when absent.
+async function hookHostText(root: string, rel: string): Promise<string | null | typeof TOO_LARGE> {
+  try {
+    const read = await readTextCapped(root, rel, HOOK_HOST_MAX);
+    return read.tooLarge ? TOO_LARGE : read.text;
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
 
 async function diskText(root: string, rel: string): Promise<string | null> {
   try {
@@ -428,7 +439,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
-    const made = hookConfigStep(agent, await diskText(root, host), packageDir);
+    const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
     hooks.push(izzyHookListing(agent, packageDir));

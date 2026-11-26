@@ -177,6 +177,8 @@ describe('detectPackageManager', () => {
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': '{"packageManager":"pnpm@^10.0.0"}' }), pnpmMsg);
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': YARN_FIELD }), pnpmMsg);
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': 'not json' }), pnpmMsg);
+    // PR #21 review: a package.json past 1 MiB is never read whole, so its field can't be shown (test input: padding)
+    await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': `${PNPM_FIELD.trimEnd()}${' '.repeat(1024 * 1024)}\n` }), pnpmMsg);
     const yarnMsg = 'add "packageManager": "yarn@<exact version>" to package.json so CI installs that exact version through Corepack';
     await refused(await repo({ 'yarn.lock': '', 'package.json': '{}' }), yarnMsg);
   });

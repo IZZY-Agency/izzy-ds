@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../../src/lifecycle/plan/ownership.js';
-import { hookConfigStep, izzyHookListing, pluginHooksJson } from '../../src/lifecycle/wire/hooks.js';
+import { hookConfigStep, izzyHookListing, pluginHooksJson, TOO_LARGE } from '../../src/lifecycle/wire/hooks.js';
 import type { ApplyStep, Conflict } from '../../src/lifecycle/plan/types.js';
 import { measured } from '../helpers/cpu.js';
 
@@ -236,6 +236,14 @@ describe('hookConfigStep slot, cost and package directory', () => {
     const r = hookConfigStep('codex', text);
     expect(isConflict(r)).toBe(true);
     expect((r as Conflict).reason).toContain('too large');
+  });
+  // PR #21 review, area 3: the cap bounds the scan, so it comes first: a file past it that isn't JSON is refused as too
+  // large, never scanned (test input: 1 MiB and a byte of unclosed brackets)
+  it('refuses a file over 1 MiB before it scans it, and a host it was never handed whole (TOO_LARGE)', () => {
+    const r = hookConfigStep('codex', '['.repeat(1024 * 1024 + 1));
+    const tooLarge = 'cannot merge a file this large (too large to merge safely); add the izzy-ds hook entry by hand';
+    expect((r as Conflict).reason).toBe(tooLarge);
+    expect((hookConfigStep('claude-code', TOO_LARGE) as Conflict).reason).toBe(tooLarge);
   });
   it('still merges a file with a few kit handlers', () => {
     const handler = { type: 'command', command: 'node', args: [CLAUDE_ARGS[0], 'hook', '--agent', 'claude-code', '--source', 'project'] };

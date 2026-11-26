@@ -64,6 +64,10 @@ const SLOT_BASE = 'izzy-ds-merge-slot';
 // The strip runs one cut at a time over the whole text, so its cost is the cuts times the size: a file over this size, or
 // holding more kit handlers than any real one does, is left to be merged by hand.
 const MAX_TEXT = 1024 * 1024;
+/** The most a hook host is read (readTextCapped); a host past it is passed on as TOO_LARGE. */
+export const HOOK_HOST_MAX = MAX_TEXT;
+/** A hook host past HOOK_HOST_MAX, never read whole: hookConfigStep lists it as a conflict. */
+export const TOO_LARGE: unique symbol = Symbol('too large');
 const MAX_KIT_HANDLERS = 64;
 
 // How many kit handlers `value` holds anywhere, stopping once past the limit.
@@ -158,7 +162,7 @@ const invalid = (path: string, reason: string): Conflict => ({ path, reason: `${
  * Merges the izzy-ds hook group into `current` (the host's text, or null when absent) as a surgical text edit that
  * json-hook-strip removes exactly: every byte outside the edit stays as the team wrote it.
  */
-export function hookConfigStep(agent: HookAgent, current: string | null, packageDir = '.'): ApplyStep | Conflict {
+export function hookConfigStep(agent: HookAgent, current: string | null | typeof TOO_LARGE, packageDir = '.'): ApplyStep | Conflict {
   const path = HOSTS[agent];
   const group = groupFor(agent, packageDir);
   if (!(group['hooks'] as unknown[]).every((h) => isKitHookHandler(h))) {
@@ -176,12 +180,14 @@ export function hookConfigStep(agent: HookAgent, current: string | null, package
   if (current === null) {
     return step('', JSON.stringify({ hooks: { [EVENT]: [group] } }, null, 2) + '\n', [['hooks'], ['hooks', EVENT]]);
   }
+  // the cap comes before the scan it bounds (PR #21 review); the caller reads the host through readTextCapped, so a file
+  // past it is never read whole either (TOO_LARGE)
+  if (current === TOO_LARGE || current.length > MAX_TEXT) return invalid(path, 'cannot merge a file this large (too large to merge safely)');
   const read = readJsonSpans(current);
   if (!read.ok) {
     if (read.reason === 'not-json') return invalid(path, 'cannot merge a commented or invalid JSON file');
     return invalid(path, read.reason === 'duplicate-key' ? 'cannot merge a JSON file that repeats a key' : 'cannot merge a JSON file nested this deep');
   }
-  if (current.length > MAX_TEXT) return invalid(path, 'cannot merge a file this large (too large to merge safely)');
   if (countKitHandlers(JSON.parse(current)) > MAX_KIT_HANDLERS) return invalid(path, 'cannot merge a file holding this many izzy-ds hook entries (too large to merge safely)');
   const hooksAt = memberOf(read.tree, 'hooks');
   if (read.tree.kind !== 'object') return invalid(path, 'cannot merge a file whose top level is not an object');
