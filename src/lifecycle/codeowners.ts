@@ -13,7 +13,7 @@ import { BuildError } from '../build/build-error.js';
 import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
-import { UnsafePathError, readBytesSafe, readTextSafe, sha256 } from '../core/safe-fs.js';
+import { UnsafePathError, readBytesSafe, readTextCapped, readTextSafe, sha256 } from '../core/safe-fs.js';
 import type { Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
@@ -192,9 +192,9 @@ export function renderCodeownersBlock(input: {
  * that isn't an owner, or a file that can't be read, naming `command` to run again.
  */
 export async function readOwners(root: string, command: 'init' | 'sync'): Promise<string[]> {
-  let text: string;
+  let text: string | typeof OWNERS_TOO_LONG;
   try {
-    text = await readTextSafe(root, OWNERS_PATH);
+    text = await ownersText(root);
   } catch (err) {
     if (isMissing(err)) return [];
     if (err instanceof PlanError || err instanceof UnsafePathError) throw err;
@@ -202,6 +202,7 @@ export async function readOwners(root: string, command: 'init' | 'sync'): Promis
     if (typeof code !== 'string') throw err;
     throw new PlanError('invalid', `${OWNERS_PATH} can't be read (${code}); make it a readable plain file or folder, or remove it, then run ${command} again`);
   }
+  if (text === OWNERS_TOO_LONG) throw new PlanError('invalid', TOO_LONG_MESSAGE);
   try {
     return parseOwners(text);
   } catch (err) {
@@ -244,6 +245,16 @@ async function readUtf8Optional(root: string, rel: string): Promise<string | 'in
   } catch {
     return 'invalid';
   }
+}
+
+// OWNERS_PATH's text, read never past what MAX_OWNERS_CHARS allows (PR #21 review: a cloned repository's huge owners file
+// is never read whole): a UTF-16 unit takes at most 3 bytes of UTF-8 (an astral pair takes 4), so a file past 3 bytes a
+// character is past the character cap too. OWNERS_TOO_LONG past it; absence and read errors pass through.
+const OWNERS_TOO_LONG: unique symbol = Symbol('owners file too long');
+const TOO_LONG_MESSAGE = `${OWNERS_PATH}: the owners file is longer than ${MAX_OWNERS_CHARS} characters`;
+async function ownersText(root: string): Promise<string | typeof OWNERS_TOO_LONG> {
+  const read = await readTextCapped(root, OWNERS_PATH, (MAX_OWNERS_CHARS + 1) * 3);
+  return read.tooLarge ? OWNERS_TOO_LONG : read.text;
 }
 
 // The text at `rel`, or null when there is none.
@@ -406,11 +417,17 @@ export const codeownersGenerator: Generator = {
   name: GENERATOR,
   async generate(root, config) {
     if (config.role === 'consumer') return []; // defensive: build never runs this generator for a consumer
-    const ownersText = await readOptional(root, OWNERS_PATH);
-    if (ownersText === null) return [];
+    let text: string | typeof OWNERS_TOO_LONG;
+    try {
+      text = await ownersText(root);
+    } catch (err) {
+      if (isMissing(err)) return [];
+      throw err;
+    }
+    if (text === OWNERS_TOO_LONG) throw new BuildError(TOO_LONG_MESSAGE, { generator: GENERATOR, path: OWNERS_PATH });
     let owners: string[];
     try {
-      owners = parseOwners(ownersText);
+      owners = parseOwners(text);
     } catch (err) {
       if (!(err instanceof OwnersError)) throw err;
       throw new BuildError(`${OWNERS_PATH}:${err.line}: ${err.message}`, { generator: GENERATOR, path: OWNERS_PATH, cause: err });
