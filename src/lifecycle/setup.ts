@@ -384,6 +384,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     for (const s of sync.steps) if (s.kind === 'delete') notes.push(`${s.path} is not in the home's artifact; init leaves it, and ${cli} sync deletes it`);
     codeownersBlock = sync.steps.filter((s) => s.kind === 'managed-block');
     notes.push(...sync.notes);
+    notes.push(...(fetched.warnings ?? [])); // a scratch folder the fetch couldn't remove: named, as sync names it
     Object.assign(kitBlocks, sync.kitBlocks);
   } else {
     steps.push(...(await tokenSourceSteps(root, config, cli, notes)));

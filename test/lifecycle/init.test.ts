@@ -41,6 +41,8 @@ import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
+import { remoteGit } from '../../src/check/git.js';
+import type { GitRunner } from '../../src/lifecycle/home/git.js';
 import { fakeIO } from '../support/repo.js';
 import { testConfig } from '../support/fixtures.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
@@ -641,6 +643,36 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/dist/registry.json')), [STUB_STEP]))]);
     expect(registry).toBe(read(homeSrc, 'dist/registry.json'));
     expect(onDisk).toBe(false);
+  });
+});
+
+// PR #21 review, area 4: a scratch folder the home's fetch couldn't remove is named in the plan's notes, as sync does
+describe('a consumer setup whose fetch leaves its scratch folder', { timeout: SLOW }, () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('names the folder in a note, beside the steps it plans anyway', async () => {
+    const r = consumerRepo();
+    let scratch = '';
+    // test input: a folder the scratch repository can't empty (no write permission), made right after `init`
+    const locking: GitRunner = async (args, opts) => {
+      const out = await remoteGit(args, opts);
+      if (args.includes('init')) {
+        scratch = args.at(-1)!;
+        fs.mkdirSync(path.join(scratch, 'locked'));
+        fs.writeFileSync(path.join(scratch, 'locked', 'f'), 'x');
+        fs.chmodSync(path.join(scratch, 'locked'), 0o555);
+      }
+      return out;
+    };
+    try {
+      const plan = await planSetup(r.root, base(consumerOpts()), { adapters: [webStub()], git: locking, env: r.env }).then(seen);
+      expect(scratch).not.toBe('');
+      expect(plan.notes).toContainEqual(expect.stringContaining(scratch));
+      expect(stepPaths(plan)).toContain('.izzy-ds/home/dist/registry.json');
+    } finally {
+      if (scratch !== '') {
+        fs.chmodSync(path.join(scratch, 'locked'), 0o755);
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    }
   });
 });
 
