@@ -170,13 +170,71 @@ export class LessSizeError extends Error {
   }
 }
 
-/** `syntax`, refusing a Less source of more than MAX_LESS_CHARS characters (LessSizeError). */
-export function withLessLimit(syntax: KitSyntax): KitSyntax {
+// postcss-less's PARSER has a quadratic of its own too (round 2, row 11): a `//` comment with an unclosed quote in it before the end of
+// its line ("don't") makes the tokenizer read to the line's end as a string, and postcss-less retokenizes the whole rest of
+// the text with a new Input, copying it: time and memory O(comments x text). Measured (red/r2-row11-quoted.txt): 150 KB with
+// 5,769 such lines 0.65 s and 550 MB, 250 KB (14,000 lines) over 1 GB, 400 KB out of memory (process abort). Read as a count
+// of lines with an unclosed quote after a `//`, times the text's length, refused past MAX_LESS_RETOKENIZATION (300 MB, 0.4 s).
+
+/** The most (lines with an unclosed quote after a `//`) x (characters) a Less source may have: 5e8. */
+export const MAX_LESS_RETOKENIZATION = 5e8;
+
+/**
+ * The lines of `text` where a `//` is followed by a quote that does not close on the same line: the string token the tokenizer
+ * reads from it runs past the line's end, and postcss-less retokenizes the rest of the text there (nodes/inline-comment.js).
+ * A quote that closes on its line (`// "x"`, `url("http://x")`) makes no such token. One pass over the text: each line is
+ * walked once, a string skipped to its closing quote (a backslash escapes), so a long line of quotes costs its length.
+ */
+export function quotedCommentLines(text: string): number {
+  let count = 0;
+  for (let at = 0; at < text.length; ) {
+    let end = text.indexOf('\n', at);
+    if (end === -1) end = text.length;
+    let comment = false;
+    for (let i = at; i < end; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 0x2f && text.charCodeAt(i + 1) === 0x2f) {
+        comment = true;
+        i++;
+      } else if (c === 0x22 || c === 0x27) {
+        let close = i + 1;
+        while (close < end && text.charCodeAt(close) !== c) close += text.charCodeAt(close) === 0x5c ? 2 : 1;
+        if (close >= end) {
+          if (comment) count++; // unclosed on its line, after a `//`
+          break;
+        }
+        i = close;
+      }
+    }
+    at = end + 1;
+  }
+  return count;
+}
+
+/** A Less source whose quoted comments postcss-less would retokenize past MAX_LESS_RETOKENIZATION: an error unit, never an abort. */
+export class LessRetokenizationError extends Error {
+  constructor(from: string | undefined, lines: number, chars: number) {
+    super(`${from === undefined ? 'a Less source' : from} has ${lines.toLocaleString('en-US')} lines with an unclosed quote after a //, in ${chars.toLocaleString('en-US')} characters: postcss-less retokenizes and copies the rest of the text at each, which takes time and memory in proportion to their product (past ${MAX_LESS_RETOKENIZATION.toLocaleString('en-US')}, over 300 MB and half a second); izzy-ds can't check this file`);
+    this.name = 'LessRetokenizationError';
+  }
+}
+
+/**
+ * `syntax`, refusing a Less source with too many quoted comments for its length (LessRetokenizationError) and, when
+ * `maxChars` is given, one over that many characters (LessSizeError: postcss-less's own parse, quadratic).
+ */
+export function withLessLimit(syntax: KitSyntax, maxChars: number | null = MAX_LESS_CHARS): KitSyntax {
   return {
     ...syntax,
     parse: (css, opts) => {
-      const length = String(css).length;
-      if (length > MAX_LESS_CHARS) throw new LessSizeError(typeof opts?.from === 'string' ? opts.from : undefined, length);
+      const text = String(css);
+      const from = typeof opts?.from === 'string' ? opts.from : undefined;
+      if (maxChars !== null && text.length > maxChars) throw new LessSizeError(from, text.length);
+      // the count is cheap (one pass), and only a source long enough to matter is read
+      if (text.length > MAX_LESS_RETOKENIZATION / Math.max(1, text.length)) {
+        const lines = quotedCommentLines(text);
+        if (lines * text.length > MAX_LESS_RETOKENIZATION) throw new LessRetokenizationError(from, lines, text.length);
+      }
       return syntax.parse(css, opts);
     },
   };
@@ -226,7 +284,7 @@ async function linearLess(dir: string, syntax: KitSyntax): Promise<KitSyntax | n
     };
     const LessParser = await load<LessParserLike>(dir, 'postcss-less/lib/LessParser');
     const Input = await load<InputLike>(less.dir, 'postcss/lib/input');
-    return typeof LessParser === 'function' && typeof Input === 'function' ? linearLessSyntax(syntax, LessParser, Input) : null;
+    return typeof LessParser === 'function' && typeof Input === 'function' ? withLessLimit(linearLessSyntax(syntax, LessParser, Input), null) : null;
   } catch (err) {
     if (err instanceof ToolMissingError) return null;
     throw err;
