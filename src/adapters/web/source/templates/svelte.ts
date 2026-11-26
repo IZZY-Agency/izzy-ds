@@ -4,6 +4,8 @@ import valueParser from 'postcss-value-parser';
 import type { WebProject } from '../../project.js';
 import { importFromProject, ToolMissingError } from '../../tools.js';
 import { cssIdentName } from '../css-ident.js';
+import { lineOf, lineStarts } from '../lines.js';
+import { asciiLower } from '../css-tokens.js';
 import { attributeOffsets, decodeAsHtml, type OffsetMap } from './entities.js';
 import {
   addClassExpr, addClassString, addResolved, addStyleDeclarations, addStyleValue, collectBindings, collectClassFns, inClassGroup, inStyleApplication, isMotionStyle, isNode, isStyleProperty, markDynamic, patternNames, newScan, resolveParts,
@@ -34,7 +36,122 @@ export function loadSvelte(p: WebProject): Promise<SvelteCompiler> {
  * own table, whose `&NotEqualTilde;` is one code point where HTML's is two, read from Svelte's own parse of the reference
  * alone; HTML's (decodeAsHtml) when that parse has no text to give.
  */
+// ---- Svelte's own limits (hardening row 7) ----
+// Probed on svelte 5.57.2's `parse` (child processes of 256 MB, `modern: true`):
+// - nesting: its parser recurses over elements, blocks, `<style>` rules and a script's brackets, and throws a RangeError
+//   ("Maximum call stack size exceeded", or acorn's "Not enough stack space to parse input") from about 250 to 500 levels
+//   down (250 parse, 500 throw), by the stack left where it is called. Catchable, never a crash, but the reason says nothing:
+//   svelteParse names the file and the limit;
+// - attributes: `unique_names.includes(…)` over an element's attributes, quadratic: 4,000 take 89 ms, 8,000 464 ms, 16,000
+//   1.1 s, 32,000 6.7 s (the same for 32,000 class directives). An element with more than MAX_ATTRIBUTES is refused before
+//   Svelte reads it.
+
+/** The most attributes and directives one element may have: about a third of a second of Svelte's parse. */
+export const MAX_ATTRIBUTES = 10_000;
+
+/** A component Svelte's parser can't read within its limits: an error unit naming the file, never a hang or a bare RangeError. */
+export class SvelteLimitError extends Error {
+  constructor(file: string, what: string) {
+    super(`${file}: ${what}; izzy-ds can't check this file`);
+    this.name = 'SvelteLimitError';
+  }
+}
+
+const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
+const isLetter = (c: string | undefined) => c !== undefined && /[A-Za-z]/.test(c);
+
+// Where the `{…}` opening at `from` ends: after its matching `}`, strings, template literals and comments inside skipped.
+function bracesEnd(text: string, from: number): number {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"' || c === "'" || c === '`') {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+    } else if (c === '/' && text[i + 1] === '/') {
+      const end = text.indexOf('\n', i);
+      if (end === -1) return text.length;
+      i = end;
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      if (end === -1) return text.length;
+      i = end + 1;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+  }
+  return text.length;
+}
+
+/**
+ * The offset of the first element in a component with more than MAX_ATTRIBUTES attributes and directives, read in one pass:
+ * the text outside tags (its `{…}` skipped), comments and the raw text of `<script>` and `<style>` skipped, each tag's
+ * attributes counted (a name, with its value; a `{…}` spread or shorthand). An attribute value's `{…}` holds its own `>` and
+ * quotes. null when no element has that many.
+ */
+export function crowdedElement(text: string): number | null {
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i]!;
+    if (c === '{') {
+      i = bracesEnd(text, i);
+    } else if (c !== '<') {
+      i++;
+    } else if (text.startsWith('<!--', i)) {
+      const end = text.indexOf('-->', i + 4);
+      i = end === -1 ? n : end + 3;
+    } else if (!isLetter(text[i + 1])) {
+      i++;
+    } else {
+      const start = i;
+      let j = i + 1;
+      while (j < n && /[\w:.-]/.test(text[j]!)) j++;
+      const name = text.slice(i + 1, j); // as Svelte compares it: <STYLE> is a component, whose children are markup
+      let count = 0;
+      while (j < n && text[j] !== '>') {
+        const d = text[j]!;
+        if (isSpace(d) || d === '/') {
+          j++;
+        } else if (d === '{') {
+          count++;
+          j = bracesEnd(text, j);
+        } else {
+          count++;
+          const from = j;
+          while (j < n && !isSpace(text[j]) && !'=>/{'.includes(text[j]!)) j++;
+          if (j === from) j++; // never stand still
+          while (j < n && isSpace(text[j])) j++;
+          if (text[j] === '=') {
+            j++;
+            while (j < n && isSpace(text[j])) j++;
+            const q = text[j];
+            if (q === '"' || q === "'") {
+              for (j++; j < n && text[j] !== q; ) j = text[j] === '{' ? bracesEnd(text, j) : j + 1;
+              j++;
+            } else if (text[j] === '{') {
+              j = bracesEnd(text, j);
+            } else {
+              while (j < n && !isSpace(text[j]) && text[j] !== '>') j++;
+            }
+          }
+        }
+        if (count > MAX_ATTRIBUTES) return start;
+      }
+      i = j + 1;
+      if (name === 'script' || name === 'style') {
+        // raw text to the close Svelte looks for (1-parse/state/element.js), found in the text itself: no case folding, which
+        // changes the length of a string with an `İ` in it, and so every index after it (hardening round 3, finding 4)
+        const close = text.indexOf(`</${name}>`, i);
+        i = close === -1 ? n : close;
+      }
+    }
+  }
+  return null;
+}
+
 export async function svelteParse(file: string, text: string, p: WebProject): Promise<{ ast: Node; decode: (reference: string) => string }> {
+  // before the compiler is loaded: a refused file never waits for it (hardening round 3, finding 5)
+  const crowded = crowdedElement(text);
+  if (crowded !== null) throw new SvelteLimitError(file, `the element at line ${lineOf(lineStarts(text), crowded)} has more than ${MAX_ATTRIBUTES.toLocaleString('en-US')} attributes, on which Svelte's parser takes quadratic time`);
   const compiler = await loadSvelte(p);
   const decode = (reference: string): string => {
     try {
@@ -46,7 +163,15 @@ export async function svelteParse(file: string, text: string, p: WebProject): Pr
     }
     return decodeAsHtml(reference);
   };
-  return { ast: compiler.parse(text, { modern: true, filename: file }), decode };
+  try {
+    return { ast: compiler.parse(text, { modern: true, filename: file }), decode };
+  } catch (err) {
+    // Svelte's parser recurses: past a few hundred levels of nesting it runs out of stack (see the probe above)
+    if (err instanceof RangeError || (err instanceof Error && /Not enough stack space/.test(err.message))) {
+      throw new SvelteLimitError(file, "nested too deeply for Svelte's parser, which runs out of stack past a few hundred levels of elements, blocks, style rules or brackets");
+    }
+    throw err;
+  }
 }
 
 const ELEMENTS = new Set([
@@ -193,7 +318,7 @@ function mixedStyle(parts: Part[], maps: ReadonlyMap<Part, OffsetMap>, scan: Sca
       if (scan.app !== undefined) scan.app.unknown = true;
       continue;
     }
-    const property = n.prop.trim().toLowerCase();
+    const property = asciiLower(n.prop.trim());
     if (!isStyleProperty(property) && !isMotionStyle(property)) continue;
     const valueStart = from + n.prop.length + (n.raws.between ?? ':').length;
     const raw = (n.raws as { value?: { raw?: string } }).value?.raw ?? n.value;

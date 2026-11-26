@@ -19,7 +19,7 @@ import { inNodeModulesFolder } from '../../../check/git.js';
 import { coveringEntry, locatePackage, PackageReadRefused, projectBound, trustBoundary } from '../packages.js';
 import type { WebProject } from '../project.js';
 import { importFromProject, toolPackage, ToolMissingError, versionRangeIssue } from '../tools.js';
-import { cssAtRule, cssIdentName, selectedClasses } from './css-ident.js';
+import { cssAtRule, cssIdentName, isLessNonAtRule, selectedClasses } from './css-ident.js';
 import { asciiLower, hasVarFunction, soleKeyword, soleName, soleString } from './css-tokens.js';
 import { guardOfNode, mixedBlock, type BlockNode, type EnclosingNode, type GuardMemo } from './motion-check.js';
 import { addStyleFacts, emptyFacts, propagateFeeds, registeredName, type Alias, type Aliases, type PreprocessorNode, type StyleFacts } from './preprocessor.js';
@@ -110,7 +110,7 @@ export function importsTailwind(css: string): boolean {
   }
   return root.nodes.some((n) => {
     if (n.type !== 'atrule') return false;
-    const name = cssIdentName(n.name).toLowerCase();
+    const name = asciiLower(cssIdentName(n.name));
     if (name === 'tailwind') return /^utilities\b/i.test(n.params.trim());
     if (name !== 'import') return false;
     const target = /^(?:url\(\s*)?["']([^"']+)["']/.exec(n.params.trim())?.[1];
@@ -285,7 +285,7 @@ function guardSources(text: string, shown: string, guard: { total: number }): vo
     return; // Tailwind reports it
   }
   root.walkAtRules((rule: AtRule) => {
-    if (cssIdentName(rule.name).toLowerCase() !== 'source') return;
+    if (asciiLower(cssIdentName(rule.name)) !== 'source') return;
     const m = /^(not\s+)?inline\s*\(\s*(["'])([\s\S]*)\2\s*\)\s*$/i.exec(rule.params.trim());
     if (m === null) return;
     const where = `${shown}:${rule.source?.start?.line ?? 0}: @source ${m[1] === undefined ? '' : 'not '}inline(…)`;
@@ -328,7 +328,7 @@ function stripInline(abs: string, text: string, repoRoot: string, keep: string |
   // blanked, not removed: every other line keeps its number, so the source map still points where a rule is written
   let out = text;
   root.walkAtRules((rule: AtRule) => {
-    if (cssIdentName(rule.name).toLowerCase() !== 'source' || !/^inline\s*\(/i.test(rule.params.trim())) return;
+    if (asciiLower(cssIdentName(rule.name)) !== 'source' || !/^inline\s*\(/i.test(rule.params.trim())) return;
     const start = rule.source?.start;
     const end = rule.source?.end;
     if (start?.offset === undefined || end?.offset === undefined) return;
@@ -357,7 +357,7 @@ function contextOf(node: ChildNode): { context: string; chain: string[]; skipped
   for (let cur = node.parent as Container | undefined; cur !== undefined && cur.type !== 'root'; cur = cur.parent as Container | undefined) {
     if (cur.type === 'atrule') {
       const a = cur as AtRule;
-      const name = a.name.toLowerCase();
+      const name = asciiLower(a.name);
       if (name === 'property' || name === 'keyframes') skipped = true;
       if (name === 'layer') {
         if (SKIPPED_LAYERS.has(a.params.trim())) skipped = true;
@@ -417,7 +417,7 @@ function selectorClasses(css: string): Set<string> {
 const declKey = (d: Declaration, context: string) => `${context}|${d.prop}:${d.value}${d.important ? '!' : ''}`;
 const propOf = (prop: string) => {
   const name = cssIdentName(prop);
-  return name.startsWith('--') ? name : name.toLowerCase();
+  return name.startsWith('--') ? name : asciiLower(name);
 };
 
 interface Split {
@@ -735,7 +735,7 @@ export function blankResets(text: string): string {
   }
   let out = text;
   root.walkAtRules((rule: AtRule) => {
-    if (cssIdentName(rule.name).toLowerCase() !== 'theme') return;
+    if (asciiLower(cssIdentName(rule.name)) !== 'theme') return;
     rule.walkDecls((d) => {
       if (!/^--(?:[\w-]*-)?\*$/.test(d.prop)) return;
       const start = d.source?.start?.offset;
@@ -1135,7 +1135,7 @@ export function applySitesOf(file: string, parsed: Root | postcss.Document): Cla
     for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i] as Item['node'], chain: inner });
   }
   for (const { rule, chain } of atRules) {
-    if (cssIdentName(rule.name).toLowerCase() !== 'apply') continue;
+    if (isLessNonAtRule(rule as unknown as { mixin?: boolean; variable?: boolean; function?: boolean }) || asciiLower(cssIdentName(rule.name)) !== 'apply') continue;
     const start = rule.source?.start;
     if (start === undefined) continue;
     const block = rule.parent as (Container & BlockNode) | undefined;

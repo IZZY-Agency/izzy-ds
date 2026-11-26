@@ -5,7 +5,7 @@ import { importFromProject, resolveFromProject, ToolMissingError } from '../../t
 import { collectBindings, collectClassFns, isNode, newScan, rootState, sitesOf, walkJs, walkTree, type ClassSink, type Node, type ScriptLang } from './jsx.js';
 import type { StyleBlock, StyleSite } from './index.js';
 import path from 'node:path';
-import { MAX_NESTING, NestingError, scriptNesting } from './nesting.js';
+import { MAX_CHAIN, MAX_NESTING, NestingError, scriptShape } from './nesting.js';
 
 interface AstroCompiler {
   parse(input: string): { ast: Node };
@@ -58,7 +58,7 @@ const isNameChar = (c: string | undefined) => c !== undefined && /[\w:.\-$@]/.te
 // tag's attributes. `base`: how many elements were open when it began.
 type Frame =
   | { kind: 'markup'; base: number; owner?: string }
-  | { kind: 'code'; base: number; brackets: string[] }
+  | { kind: 'code'; base: number; brackets: string[]; from: number | null }
   | { kind: 'template' }
   | { kind: 'tag'; name: string; inCode: boolean };
 
@@ -79,21 +79,39 @@ type Frame =
  *   elements around them.
  */
 export function astroNesting(text: string): number {
+  return astroShape(text).nesting;
+}
+
+/**
+ * astroNesting, and the longest chain of operators in the frontmatter and the scripts (hardening row 6, MAX_CHAIN): the
+ * compiler aborts on a long one as oxc-parser does (probed on @astrojs/compiler-rs: 80,000 `a=` or `()=>`, never 20,000), and in
+ * each markup expression and attribute expression (round 2, row 12: the same abort, exit 139): the compiler parses each
+ * outermost `{…}` alone, so each is read alone, once, from its `{` to its own `}` (or the text's end), by scriptShape with
+ * `jsx`: the elements and expressions inside it are read there, and not again.
+ */
+export function astroShape(text: string): { nesting: number; chain: number } {
   let i = 0;
   let deepest = 0;
+  let chain = 0;
   const fence = /^\s*---/.exec(text);
   if (fence !== null) {
     const close = /\n---/g;
     close.lastIndex = fence[0].length;
     const end = close.exec(text);
     if (end !== null) {
-      deepest = scriptNesting(text.slice(fence[0].length, end.index), true);
+      const shape = scriptShape(text.slice(fence[0].length, end.index), true, true);
+      deepest = shape.nesting;
+      chain = shape.chain;
       const line = text.indexOf('\n', end.index + 4);
       i = line === -1 ? text.length : line; // past the closing fence's line
     }
   }
   const elements: string[] = [];
   let brackets = 0; // the brackets open in every expression
+  let openExpressions = 0; // the expressions open, in every frame
+  const measured = (frame: Frame, end: number) => {
+    if (frame.kind === 'code' && frame.from !== null) chain = Math.max(chain, scriptShape(text.slice(frame.from, end), true, true).chain);
+  };
   const frames: Frame[] = [{ kind: 'markup', base: 0 }];
   const nameAt = (at: number) => {
     let end = at;
@@ -111,8 +129,9 @@ export function astroNesting(text: string): number {
     i = at + 1 + name.length;
   };
   // an expression, an attribute expression or a template literal's `${…}`: code, itself one level
-  const openCode = () => {
-    frames.push({ kind: 'code', base: elements.length, brackets: [] });
+  const openCode = (from: number) => {
+    // only the outermost expression is measured: `from` is null in one inside another, which scriptShape reads as part of it
+    frames.push({ kind: 'code', base: elements.length, brackets: [], from: openExpressions++ === 0 ? from : null });
     brackets++;
     deepest = Math.max(deepest, elements.length + brackets);
   };
@@ -126,7 +145,11 @@ export function astroNesting(text: string): number {
       closing.lastIndex = i;
       const found = closing.exec(text);
       const end = found === null ? text.length : found.index;
-      if (name === 'script') deepest = Math.max(deepest, elements.length + 1 + brackets + scriptNesting(text.slice(i, end), false));
+      if (name === 'script') {
+        const shape = scriptShape(text.slice(i, end), false, true);
+        deepest = Math.max(deepest, elements.length + 1 + brackets + shape.nesting);
+        chain = Math.max(chain, shape.chain);
+      }
       i = end;
     } else if (inCode) {
       frames.push({ kind: 'markup', base: elements.length, owner: name });
@@ -137,7 +160,7 @@ export function astroNesting(text: string): number {
     const c = text[i]!;
     if (frame.kind === 'markup') {
       if (c === '{') {
-        openCode();
+        openCode(i + 1);
         i++;
       } else if (text.startsWith('<!--', i)) {
         const end = text.indexOf('-->', i + 4);
@@ -172,7 +195,7 @@ export function astroNesting(text: string): number {
         frames.push({ kind: 'template' });
         i++;
       } else if (c === '{') {
-        openCode();
+        openCode(i + 1);
         i++;
       } else {
         i++;
@@ -183,7 +206,7 @@ export function astroNesting(text: string): number {
         frames.pop();
         i++;
       } else if (c === '$' && text[i + 1] === '{') {
-        openCode();
+        openCode(i + 2);
         i += 2;
       } else {
         i++;
@@ -217,6 +240,8 @@ export function astroNesting(text: string): number {
         elements.length = frame.base; // an expression's own elements close inside it
         frames.pop();
         brackets--;
+        openExpressions--;
+        measured(frame, i - 1);
       }
     } else if (c === '<' && (isNameStart(text[i + 1]) || text[i + 1] === '>')) {
       begin(i, true);
@@ -224,12 +249,15 @@ export function astroNesting(text: string): number {
       i++;
     }
   }
-  return deepest;
+  for (const frame of frames) measured(frame, text.length); // an expression the text ends in
+  return { nesting: deepest, chain };
 }
 
 export async function astroAst(text: string, p: WebProject): Promise<Node> {
   const compiler = await loadAstro(p);
-  if (astroNesting(text) > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
+  const shape = astroShape(text);
+  if (shape.nesting > MAX_ASTRO_NESTING) throw new NestingError('elements and brackets', '@astrojs/compiler-rs');
+  if (shape.chain > MAX_CHAIN) throw new NestingError('chained operators and keywords', '@astrojs/compiler-rs', MAX_CHAIN);
   return compiler.parse(text).ast;
 }
 

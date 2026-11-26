@@ -13,6 +13,14 @@ import { Session } from 'node:inspector/promises';
 import { createRequire, registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import v8 from 'node:v8';
+
+// No concurrent on-stack replacement (web source hardening, round 3, the CI failure). On Node 24 (V8 13.6) a function whose
+// one call runs a long loop (cssValueText over 200 KB) runs it in OSR code compiled on a background thread, call after
+// call, and the CPU profile maps no sample in that code: it puts each one on the caller's frame, this file's. The family
+// `value: many function names` had 0% of its samples in src/ on CI, all on the `value` arrow; with OSR compiled on the main
+// thread (the same code, compiled synchronously) it has 90%, as on Node 22. Set before any of izzy-ds's code is compiled.
+v8.setFlagsFromString('--no-concurrent-osr');
 
 const repo = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
@@ -55,6 +63,10 @@ registerHooks({
     if (url.endsWith('/src/adapters/web/source/tailwind-compile.ts')) {
       return { format: 'module-typescript', source: `${readFileSync(fileURLToPath(url), 'utf8')}\nexport { split as scalingSplit, baselineOf as scalingBaseline };`, shortCircuit: true };
     }
+    // the stylelint run's own locating of warnings (locateAll; f146d77 has locate, one walk of the file per warning)
+    if (url.endsWith('/src/adapters/web/source/stylelint-run.ts')) {
+      return withExport(next(url, context), "export const scalingLocateAll = typeof locateAll === 'function' ? locateAll : (parsed, ws, text, starts) => new Map(ws.map((w) => [w, locate(parsed, w, text, starts)]));");
+    }
     // each framework compiler's cache, so the child can hand izzy-ds a memoised compiler
     if (/\/src\/adapters\/web\/source\/templates\/(?:astro|svelte|vue)\.ts$/.test(url)) return withExport(next(url, context), 'export { loaded as scalingLoaded };');
     return next(url, context);
@@ -75,6 +87,10 @@ const { motionOfRoot } = await src('adapters/web/source/stylelint-plugin.ts');
 const { scopePrelude, validKeyframeSelector, validSelector } = await src('adapters/web/source/motion-check.ts');
 const { joinKeepsTokens } = await src('adapters/web/source/css-tokens.ts');
 const { catalogFindings } = await src('adapters/web/source/copy.ts');
+const { cssValueText } = await src('adapters/web/source/css-ident.ts');
+const { scalingLocateAll } = await src('adapters/web/source/stylelint-run.ts');
+const { lineStarts } = await src('adapters/web/source/lines.ts');
+const { loadSyntaxOf } = await src('adapters/web/source/stylelint-config.ts');
 const { fingerprintAll } = await src('check/baseline.ts');
 const project = { ...classifyProject({}, {}), root: repo, dir: repo };
 const scope = { index: indexRegistry({ version: 1, prefix: 'izzy', tokens: [], generated: { web: [], ios: [], android: [] } }), feeds: new Map(), prefix: 'izzy' };
@@ -135,6 +151,13 @@ const FAMILIES = {
   'jsx: mixed + and concat chain': ['classes', 'A.tsx', (k) => `export const A = () => <p className={("x"${' + " a"'.repeat(k)})${'.concat(" y")'.repeat(k)}} />;\n`],
   // PR #16 round 9, row 1: shared style objects, each spreading the one before twice (2^k paths to the first)
   'jsx: shared style objects': ['tpl', 'A.tsx', (k) => `const a0 = { transition: 'width 1s', padding: '13px' };\n${range(k, (i) => `const a${i + 1} = { ...a${i}, ...a${i} };\n`)}export const A = () => <><i style={a${k}} /><b style={{ ...a${k}, transition: 'all 1s' }} /></>;\n`],
+  // Hardening row 6: chains of operators, which nest oxc's tree as brackets do (it aborts the process at 16,900 `a=` and
+  // 11,248 `()=>`); one past 28,000 units of cost (nesting.ts MAX_CHAIN) is refused, ordinary code is read in linear time
+  'jsx: a long assignment chain': ['tpl', 'A.tsx', (k) => `x = ${'a='.repeat(k)}1;\n`],
+  'jsx: a long chain of arrow functions': ['tpl', 'A.tsx', (k) => `x = ${'()=>'.repeat(k)}1;\n`],
+  'jsx: many statements of operators': ['tpl', 'A.tsx', (k) => `${'x = a + b * c ? d : e;\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
+  'jsx: statements of operators without semicolons': ['tpl', 'A.tsx', (k) => `${'const a = b + c * d\nlet e = f ? g : h\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
+  'jsx: operators ending lines of one statement': ['tpl', 'A.tsx', (k) => `x = 1 +\n${'2 +\n'.repeat(Math.min(k, 5000))}3;\n${'y = a\n'.repeat(k)}export const A = () => <p style={{ transition: 'width 1s' }} />;\n`],
   // Vue
   'vue: deep nesting': ['tpl', 'A.vue', (k) => `<template>${'<i class="a" style="color: red">'.repeat(k)}${'</i>'.repeat(k)}</template>\n`],
   'vue: implicitly closed tags': ['tpl', 'A.vue', (k) => `<template><ul>${'<li class="a" style="transition: width 1s">x'.repeat(k)}</ul></template>\n`],
@@ -148,11 +171,27 @@ const FAMILIES = {
   'vue: nested literal arrays, past the guard': ['classes', 'A.vue', (k) => `<template><i :class="${'['.repeat(k)}'p-[13px]'${']'.repeat(k)}"></i></template>\n`],
   // PR #16 round 9, row 7: a script block, whose nesting guard runs in every timed run
   'vue: long script block': ['tpl', 'A.vue', (k) => `<script setup>\n${range(k, (i) => `const r${i} = { a: [${i}, (${i})] };\n`)}</script>\n<template><p :style="{ transition: 'width 1s' }"></p></template>\n`],
+  // Hardening row 5: Vue's own v-for pattern is cubic on a long run of whitespace; izzy-ds refuses such a value before the
+  // compiler sees it (vue.ts longForValue), and screens every other v-for value in one pass
+  'vue: a v-for value of whitespace': ['tpl', 'A.vue', (k) => `<template><li v-for="a${' '.repeat(k)}x"></li></template>\n`],
+  // round 3, finding 6: a v-for value with no alias (quadratic in Vue's pattern), refused; and a long one with an alias, read
+  'vue: a v-for value with no alias': ['tpl', 'A.vue', (k) => `<template><li v-for="${'a '.repeat(k)}x"></li></template>\n`],
+  'vue: a long v-for value with an alias': ['tpl', 'A.vue', (k) => `<template><li v-for="x in [${'1, '.repeat(k)}2]" :class="x"></li></template>\n`],
+  'vue: many v-for values': ['tpl', 'A.vue', (k) => `<template>${'<li v-for="(item, i) in items" :key="i"></li>'.repeat(k)}</template>\n`],
+  'vue: many v-for values with long runs under the limit': ['tpl', 'A.vue', (k) => `<template>${`<li v-for="a${' '.repeat(250)}in items"></li>`.repeat(k)}</template>\n`],
+  'vue: many v-for attributes without a closing quote': ['tpl', 'A.vue', (k) => `<template><li v-for='${'<i v-for="a '.repeat(k)}</template>\n`],
   // Svelte
   'svelte: deep nesting': ['tpl', 'A.svelte', (k) => `${`<i class="${'a '.repeat(200)}" style="color: red">`.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: deeper than its parser reads': ['tpl', 'A.svelte', (k) => `${'<i class="a">'.repeat(k)}${'</i>'.repeat(k)}\n`],
   'svelte: implicitly closed tags': ['tpl', 'A.svelte', (k) => `<ul>${'<li class="a" style="transition: width 1s">x'.repeat(k)}</ul>\n`],
-  'svelte: many attributes': ['tpl', 'A.svelte', (k) => `<p class="transition-all" style="transition: width 1s" ${range(k, (i) => `data-a${i}="x" `)}></p>\n`],
+  // an element has at most 9,000 attributes here: Svelte's own check of them is quadratic, and izzy-ds refuses an element past
+  // 10,000 (hardening row 7; the families after this one)
+  'svelte: many attributes': ['tpl', 'A.svelte', (k) => `<p class="transition-all" style="transition: width 1s" ${range(Math.min(k, 9000), (i) => `data-a${i}="x" `)}></p>\n`],
+  'svelte: more attributes than Svelte reads': ['tpl', 'A.svelte', (k) => `<p ${range(k, (i) => `d${i} `)}></p>\n`],
+  'svelte: many elements of many attributes': ['tpl', 'A.svelte', (k) => `${`<p class="transition-all" ${range(500, (i) => `data-a${i}="x" `)}></p>\n`.repeat(k)}`],
+  'svelte: attributes holding braces and quotes': ['tpl', 'A.svelte', (k) => `<p ${range(Math.min(k, 9000), (i) => `t${i}="{a > ${i} ? '}' : "<"} x" `)}></p>\n`],
+  'svelte: many script tags': ['tpl', 'A.svelte', (k) => `${'<script>let a = 1;</script>\n'.repeat(k)}`],
+  'svelte: text expressions with braces and quotes': ['tpl', 'A.svelte', (k) => `<p>${"{a > b ? '}' : \"{\"} <i></i> ".repeat(k)}</p>\n`],
   'svelte: long class list': ['classes', 'A.svelte', (k) => `<p class="transition-all duration-300 ${'p-px rounded '.repeat(k)}"></p>\n`],
   'svelte: many holes in a class': ['classes', 'A.svelte', (k) => `<p class="transition-all ${'p-{a} q '.repeat(k)}"></p>\n`],
   'svelte: many holes in a style': ['tpl', 'A.svelte', (k) => `<p style="transition: width 1s; ${'color: {c}; '.repeat(k)}"></p>\n`],
@@ -171,6 +210,10 @@ const FAMILIES = {
   'astro: duplicate attributes': ['tpl', 'A.astro', (k) => `<p ${'class="a" style="transition: width 1s" '.repeat(k)}></p>\n`],
   'astro: long class list': ['classes', 'A.astro', (k) => `<p class="transition-all duration-300 ${'p-px rounded '.repeat(k)}"></p>\n`],
   'astro: many holes': ['classes', 'A.astro', (k) => `---\nconst a = 'x';\n---\n<p class={\`transition-all ${'p-px ${a} '.repeat(k)}\`}></p>\n`],
+  'astro: a long chain in the frontmatter': ['tpl', 'A.astro', (k) => `---\nx = ${'a='.repeat(k)}1;\n---\n<p class="a">x</p>\n`],
+  // Hardening round 2, row 12: the same chains in an expression of the markup
+  'astro: a long chain in a markup expression': ['tpl', 'A.astro', (k) => `<p class="a">{x = ${'a='.repeat(k)}1}</p>\n`],
+  'astro: a long chain in an attribute expression': ['tpl', 'A.astro', (k) => `<p class={x = ${'()=>'.repeat(k)}1}>x</p>\n`],
   // CSS, SCSS and Less, through the stylelint plugin's reading
   'css: deep nesting': ['css', 'a.css', (k) => `${'.a:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
   'css: many declarations': ['css', 'a.css', (k) => `.a { ${'color: red; '.repeat(k)}transition: width 1s; }\n`],
@@ -246,6 +289,19 @@ const FAMILIES = {
   'tailwind: one long @apply': ['apply', 'a.css', (k) => `.a:hover {\n  @apply transition-all duration-300 ${range(k, (i) => `p-[${i % 64}px] `)};\n}\n`],
   'tailwind: sibling @apply rules': ['apply', 'a.css', (k) => `.a:hover {\n${'  @apply p-px;\n'.repeat(k)}  @apply transition-all duration-300 scale-105;\n}\n`],
   'tailwind: nested @apply rules': ['apply', 'a.css', (k) => `${'.a{@apply p-px;'.repeat(k)}${'}'.repeat(k)}\n`],
+  // Hardening row 3: cssValueText on a value of many function names (it sliced each name out of a rope of the whole text)
+  'value: many function names': ['value', '', (k) => 'a(b) '.repeat(k)],
+  'value: many escaped function names and url()s': ['value', '', (k) => 'r\\67 b(1) url(x) '.repeat(k)],
+  // Hardening row 4: the stylelint run's locating of its warnings: one in every declaration of a file, and 40 on the one
+  // declaration at the bottom of a deep nesting (its symbol is the whole chain of enclosing rules)
+  'stylelint: a warning in every declaration': ['locate', 'a.css', (k) => '.a { padding: 13px; }\n'.repeat(k)],
+  'stylelint: warnings deep in a nesting': ['locate', 'deep.css', (k) => `${'.a { margin: 1px; '.repeat(k)}padding: 13px;${' }'.repeat(k)}\n`],
+  // Hardening row 8 and round 2, row 11: postcss-less's own `parse` is quadratic (its walk looks each node's source up in the
+  // whole text); the kit's syntax does that walk by arithmetic, so a Less source of any size parses in linear time.
+  'less: parse through the kit\'s syntax': ['lessparse', 'a.less', (k) => '.a:hover { transition: all 1s; @v: 1s; } // note\n'.repeat(k)],
+  // round 3, finding 3: a quoted comment makes postcss-less's parser retokenize the rest of the text, which it copies; the
+  // kit's parser reads it as a slice
+  'less: quoted comments through the kit\'s syntax': ['lessparse', 'a.less', (k) => "// don't\n.a { c: d; } // it's\n".repeat(k)],
   // PR #16 round 10, rows 6 and 7: a transition value of many var() references, read on tokens
   'tailwind: many var() references': ['classes', 'A.html', (k) => `<p class="[transition:all_${range(k, (i) => `var(--x${i % 64})_`)}1s] [--x0:0s]">x</p>`],
 };
@@ -314,6 +370,25 @@ async function prepare(kind, file, text) {
     }
     case 'selector':
       return async () => (validSelector(text) ? 1 : 0);
+    case 'locate': {
+      const parsed = postcssParse(text); // postcss's parse, third-party, made once
+      const starts = lineStarts(text);
+      const decls = [];
+      parsed.walkDecls((d) => void decls.push(d));
+      const at = file.startsWith('deep') ? Array.from({ length: 40 }, () => decls.at(-1)) : decls;
+      const warnings = at.map((d) => ({ line: d.source.start.line, column: d.source.start.column, rule: 'izzy-ds/registry-only', text: 'm (izzy-ds/registry-only)', severity: 'error' }));
+      return async () => {
+        let n = 0;
+        for (const place of scalingLocateAll(parsed, warnings, text, starts).values()) n += place.symbol.length + place.snippet.length;
+        return n;
+      };
+    }
+    case 'lessparse': {
+      const syntax = await loadSyntaxOf(repo, 'less'); // the kit's Less syntax: postcss-less's parser, read linearly
+      return async () => syntax.parse(text, { from: path.join(repo, file) }).nodes.length;
+    }
+    case 'value':
+      return async () => cssValueText(text).text.length;
     case 'keyframes':
       return async () => (validKeyframeSelector(text) ? 1 : 0);
     case 'catalog': {
@@ -389,6 +464,7 @@ async function shareOf(run) {
   const { profile } = await session.post('Profiler.stop');
   session.disconnect();
   const ours = (node) => node.callFrame.url.includes('/src/');
+  const harness = (node) => node.callFrame.url === import.meta.url;
   const parent = new Map();
   for (const node of profile.nodes) for (const child of node.children ?? []) parent.set(child, node.id);
   const byId = new Map(profile.nodes.map((n) => [n.id, n]));
@@ -411,6 +487,7 @@ async function shareOf(run) {
   let mine = 0;
   let self = 0;
   let gc = 0;
+  let own = 0;
   for (const id of profile.samples) {
     const node = byId.get(id);
     if (node.callFrame.functionName === '(idle)' || node.callFrame.functionName === '(program)') continue;
@@ -421,8 +498,9 @@ async function shareOf(run) {
     total++;
     if (under(id)) mine++;
     if (ours(node)) self++;
+    if (harness(node)) own++;
   }
-  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), samples: total };
+  return { inclusive: total === 0 ? 0 : mine / total, self: total === 0 ? 0 : self / total, gc: gc / Math.max(1, gc + total), harness: total === 0 ? 0 : own / total, samples: total };
 }
 
 // Each framework compiler as izzy-ds loads it, its parse memoised (scalingParse), in izzy-ds's own cache of it.

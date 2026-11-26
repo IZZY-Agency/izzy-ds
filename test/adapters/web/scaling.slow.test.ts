@@ -34,7 +34,8 @@ const FAMILIES = [
   'vue: entity-heavy attributes', 'vue: multi-code-point entities',
   'vue: template-literal styles beside a marker-like comment', 'vue: nested literal arrays, past the guard', 'vue: long script block',
   'svelte: deep nesting', 'svelte: deeper than its parser reads', 'svelte: implicitly closed tags',
-  'svelte: many attributes', 'svelte: long class list', 'svelte: many holes in a class',
+  'svelte: many attributes', 'svelte: more attributes than Svelte reads', 'svelte: many elements of many attributes',
+  'svelte: attributes holding braces and quotes', 'svelte: many script tags', 'svelte: text expressions with braces and quotes', 'svelte: long class list', 'svelte: many holes in a class',
   'svelte: many holes in a style', 'svelte: long attribute value', 'svelte: entity-heavy attributes',
   'svelte: multi-code-point entities', 'astro: deep nesting', 'astro: deeper than the compiler can parse',
   'astro: implicitly closed tags', 'astro: uppercase void-name components', 'astro: frontmatter type arguments', 'astro: many attributes',
@@ -56,13 +57,29 @@ const FAMILIES = [
   'jsx: nested helper calls', 'jsx: helpers in a touching join operand', 'jsx: nested template holes', 'jsx: touching helpers in touching template holes', 'css: long @layer names',
   'catalog: deep nesting with long keys', 'catalog: wide catalogs', 'tailwind: repeated setters of one custom property',
   'jsx: helper template holes',
+  'value: many function names', 'value: many escaped function names and url()s',
+  'jsx: a long assignment chain', 'jsx: a long chain of arrow functions', 'jsx: many statements of operators',
+  'jsx: statements of operators without semicolons', 'jsx: operators ending lines of one statement', 'astro: a long chain in the frontmatter', 'astro: a long chain in a markup expression', 'astro: a long chain in an attribute expression',
+  'vue: a v-for value of whitespace', 'vue: a v-for value with no alias', 'vue: a long v-for value with an alias', 'vue: many v-for values', 'vue: many v-for values with long runs under the limit',
+  'vue: many v-for attributes without a closing quote',
+  "less: parse through the kit's syntax", "less: quoted comments through the kit's syntax",
+  'stylelint: a warning in every declaration', 'stylelint: warnings deep in a nesting',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.
 const REFUSED: Record<string, RegExp> = {
-  'svelte: deeper than its parser reads': /^error: Maximum call stack size exceeded$/,
+  'svelte: deeper than its parser reads': /^error: A\.svelte: nested too deeply for Svelte's parser, which runs out of stack past a few hundred levels/,
+  'svelte: more attributes than Svelte reads': /^error: A\.svelte: the element at line 1 has more than 10,000 attributes, on which Svelte's parser takes quadratic time/,
+  'svelte: many script tags': /^error: A component can have a single top-level/,
   'astro: deeper than the compiler can parse': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: implicitly closed tags': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'astro: uppercase void-name components': /^error: elements and brackets nest more than 2,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
+  'vue: a v-for value of whitespace': /^error: A\.vue:1: v-for value too long or malformed to parse safely/,
+  'vue: a v-for value with no alias': /^error: A\.vue:1: v-for value too long or malformed to parse safely/,
+  'jsx: a long assignment chain': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
+  'jsx: a long chain of arrow functions': /^error: chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/,
+  'astro: a long chain in the frontmatter': /^error: chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
+  'astro: a long chain in a markup expression': /^error: chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
+  'astro: a long chain in an attribute expression': /^error: chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/,
   'jsx: deeper than oxc reads': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
   'jsx: nested literal arrays, past the guard': /^error: brackets and elements nest more than 2,000 deep, which oxc-parser can't parse without crashing/,
 };
@@ -75,10 +92,10 @@ describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 2
     expect(child.signal, family).toBeNull();
     expect(child.status, `${family}: ${child.stderr.slice(0, 600)}`).toBe(0);
     type Run = { bytes: number; ms: number; wall: number; out: number | string };
-    const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number; gc: number } };
+    const { runs, share } = JSON.parse(child.stdout.trim().split('\n').pop()!) as { runs: Run[]; share: { inclusive: number; self: number; gc: number; harness: number } };
     const [small, large] = runs as [Run, Run];
     const ratio = large.ms / small.ms;
-    console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${(share.gc * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} | ${large.wall.toFixed(2)} |`);
+    console.log(`| ${family} | ${small.bytes} | ${small.ms.toFixed(2)} | ${large.bytes} | ${large.ms.toFixed(2)} | ${ratio.toFixed(2)} | ${(share.inclusive * 100).toFixed(0)}% | ${(share.self * 100).toFixed(0)}% | ${(share.gc * 100).toFixed(0)}% | ${(share.harness * 100).toFixed(0)}% | ${String(large.out).slice(0, 48)} | ${large.wall.toFixed(2)} |`);
     expect(large.ms, family).toBeLessThan(2000);
     expect(large.wall, family).toBeLessThan(5000);
     if (large.ms >= 20) expect(ratio, family).toBeLessThan(8);
@@ -86,6 +103,9 @@ describe('rows 0 and 11: every motion code path scales sub-quadratically, in a 2
     const refused = REFUSED[family];
     if (refused === undefined) for (const run of runs) expect(typeof run.out, `${family}: ${String(run.out)}`).toBe('number');
     else expect(String(large.out), family).toMatch(refused);
+    // the instrument itself: a family's samples on this harness's own frames are code the profile could not map (round 3:
+    // Node 24's concurrently compiled OSR code put all of `value: many function names` on its arrow), never izzy-ds's 0%
+    expect(share.harness, `${family}: samples the profile put on the harness's own frames`).toBeLessThan(0.3);
     if (!NOT_OURS.has(family)) expect(share.inclusive, `${family}: its timed work in izzy-ds's code`).toBeGreaterThan(0.5);
   }, 300_000);
 });
