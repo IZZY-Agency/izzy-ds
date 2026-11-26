@@ -54,6 +54,10 @@ export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> &
     // the planner can't regenerate older versions: a protected kit block holding anything else is replaced only after
     // confirmation. Not part of the plan.
     kitBlocks?: Record<string, string>;
+    // Leaves out a kept step once every draft step is decided (the wire's re-run drops an install with nothing left to
+    // do, which can depend on what the rest of the plan keeps). finalizePlan asks it before the run allowlist, the
+    // ownership checks, `base` and the digest, so each of them sees the plan's final steps. Not part of the plan.
+    skip?: (step: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) => boolean;
   };
 
 export class PlanError extends Error {

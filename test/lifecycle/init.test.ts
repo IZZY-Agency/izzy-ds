@@ -908,4 +908,32 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
     expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
   });
+
+  // PR #21 review, area 3 P1: the digest, the base map and the ownership checks see only the steps the plan keeps
+  it('writes a plan whose digest covers the steps it keeps, so readPlan takes it and apply applies it', async () => {
+    const r = repo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL);
+    write(r.root, ...installedKit());
+    const runs = (plan: Plan) => stepPaths(plan).filter((p) => p.startsWith('run:'));
+    const applyWritten = async () => {
+      const plan = await readPlan(r.root); // recomputes the digest: a stale one is PlanError('tampered')
+      const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+      expect(result.status).toBe('applied');
+      return plan;
+    };
+
+    // the developer deleted the izzy-ds skill (test input): its files come back, the impeccable install is left out
+    fs.rmSync(path.join(r.root, '.claude/skills/izzy-ds'), { recursive: true });
+    expect(await initCommand({ agents: 'claude-code' }, io(r.root, r.env), { adapters: [] })).toBe(0);
+    const skill = await applyWritten();
+    expect(runs(skill)).toEqual(['run:npm install']);
+    expect(fileSteps(skill).length).toBeGreaterThan(0);
+    expect(Object.keys(skill.base).every((p) => p.startsWith('.claude/skills/izzy-ds/'))).toBe(true);
+
+    // impeccable's skill deleted (test input): only its install is left, izzy-ds's own is left out
+    fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
+    expect(await initCommand({ agents: 'claude-code' }, io(r.root, r.env), { adapters: [] })).toBe(0);
+    expect(runs(await applyWritten())).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
+  });
 });

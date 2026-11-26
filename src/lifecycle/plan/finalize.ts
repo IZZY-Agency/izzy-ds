@@ -406,6 +406,15 @@ async function buildPlan(
     }
   }
 
+  // the planner's skip (draft.skip) sees every decided step and conflict; what it leaves out is never checked, based
+  // or digested, so plan.json's digest covers exactly the steps it holds
+  const allConflicts = [...(draft.conflicts ?? []), ...conflicts];
+  const skip = draft.skip;
+  if (skip !== undefined) {
+    const decided = { steps: [...kept], conflicts: allConflicts };
+    kept.splice(0, kept.length, ...kept.filter((s) => !skip(s, decided)));
+  }
+
   // Every kept run step is on Task 3's allowlist, an adapter's included, so a bad one never reaches plan.json or the
   // diff; applyPlan checks it again before it runs.
   if (kept.some((s) => s.kind === 'run')) {
@@ -429,7 +438,7 @@ async function buildPlan(
     packageManager: draft.packageManager ?? null,
     packageDir,
     steps: kept,
-    conflicts: [...(draft.conflicts ?? []), ...conflicts],
+    conflicts: allConflicts,
     hooks: draft.hooks ?? [],
     notes: draft.notes ?? [],
     next: draft.next ?? [],

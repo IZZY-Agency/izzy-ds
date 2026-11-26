@@ -104,18 +104,19 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: '@AGENTS.md',
     [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
   };
-  const plan = await finalizePlan(
+  // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the
+  // package manager's install once every file step dropped and izzy-ds is installed at this version. finalizePlan asks
+  // this skip before it checks, bases and digests the steps, so plan.json holds the steps its digest covers.
+  const impeccableDone = (await installedImpeccableVersion(root)) !== null && (await everyFile(root, agents.map((a) => IMPECCABLE_SKILL_FILES[a])));
+  const installed = (await cliCommand(root, packageDir, deps.pkgRoot)) === localCli(packageDir);
+  const skip = (s: ApplyStep, decided: { steps: readonly ApplyStep[]; conflicts: readonly Conflict[] }) =>
+    (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
+  return finalizePlan(
     root,
-    { command, phase: 'wire', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks },
+    { command, phase: 'wire', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks, skip },
     deps.pkgRoot,
     deps.env,
   );
-  // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the
-  // package manager's install once every file step dropped and izzy-ds is installed at this version.
-  const impeccableDone = (await installedImpeccableVersion(root)) !== null && (await everyFile(root, agents.map((a) => IMPECCABLE_SKILL_FILES[a])));
-  const installDone =
-    !plan.steps.some((s) => s.kind !== 'run') && plan.conflicts.length === 0 && (await cliCommand(root, packageDir, deps.pkgRoot)) === localCli(packageDir);
-  return { ...plan, steps: plan.steps.filter((s) => !(s === impeccable.step && impeccableDone) && !(s === install && installDone)) };
 }
 
 async function everyFile(root: string, rels: readonly string[]): Promise<boolean> {
