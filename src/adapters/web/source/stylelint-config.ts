@@ -181,8 +181,12 @@ export class LessSizeError extends Error {
 // is the same to the byte and the parse linear. Where it can't be used (a postcss-less it hasn't verified), postcss-less's own
 // parse stays behind a limit of the characters it would copy (MAX_LESS_RETOKENIZATION).
 
-/** The most characters postcss-less's own parse may copy for quoted comments (lessRetokenizedChars): 1e9, about 1 GB. */
-export const MAX_LESS_RETOKENIZATION = 1e9;
+/**
+ * The most characters postcss-less's own parse may copy for quoted comments (lessRetokenizedChars): 4e8. Its memory binds
+ * first (r3/probes/less-fallback-cost-mac.txt, postcss-less 6.0.0's own parse): 2.7e8 copied, 424 MB of heap and 0.5 s;
+ * 4.8e8, 760 MB of heap, 1.3 GB resident and 1 s; 1.1e9, 1.7 GB of heap and 2.8 GB resident. At the limit about 1 GB.
+ */
+export const MAX_LESS_RETOKENIZATION = 4e8;
 
 /**
  * How many characters postcss-less's own parse copies for the quoted comments of `text`: for each line where a `//` comment
@@ -235,7 +239,7 @@ export function lessRetokenizedChars(text: string): { lines: number; chars: numb
 /** A Less source whose quoted comments postcss-less's own parse would copy past MAX_LESS_RETOKENIZATION: an error unit, never an abort. */
 export class LessRetokenizationError extends Error {
   constructor(from: string | undefined, lines: number, chars: number) {
-    super(`${from === undefined ? 'a Less source' : from} has ${lines.toLocaleString('en-US')} comments with a quote that closes on a later line, for which this postcss-less's own parse copies ${chars.toLocaleString('en-US')} characters of the rest of the text, kept in memory (past ${MAX_LESS_RETOKENIZATION.toLocaleString('en-US')}, about a gigabyte); izzy-ds can't check this file`);
+    super(`${from === undefined ? 'a Less source' : from} has ${lines.toLocaleString('en-US')} comments with a quote that closes on a later line, for which this postcss-less's own parse copies ${chars.toLocaleString('en-US')} characters of the rest of the text, kept in memory (past ${MAX_LESS_RETOKENIZATION.toLocaleString('en-US')}, about a gigabyte of memory); izzy-ds can't check this file`);
     this.name = 'LessRetokenizationError';
   }
 }

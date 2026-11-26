@@ -14,6 +14,7 @@ import { lessRetokenizedChars, linearLessSyntax, loadSyntaxOf, MAX_LESS_CHARS, M
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const require = createRequire(import.meta.url);
 const real = require('postcss-less') as KitSyntax;
+const postcssApi = require('postcss') as typeof import('postcss');
 // an Input's id is random
 const json = (root: unknown) => JSON.stringify(root).replace(/<input css [\w-]+>/g, '<input css>');
 const same = (text: string, from = '/repo/a.less') => {
@@ -178,6 +179,14 @@ describe('a postcss-less the linear parse is not verified on keeps its own parse
     const { chars } = lessRetokenizedChars(text);
     expect(chars).toBeGreaterThan(MAX_LESS_RETOKENIZATION);
     expect(() => limited.parse(text, { from: '/repo/a.less' })).toThrow(/^\/repo\/a\.less has [\d,]+ comments with a quote that closes on a later line, for which this postcss-less's own parse copies [\d,]+ characters of the rest of the text/);
+  });
+  it('refuses at the limit\'s edge: the copies of 3,700 two-comment units are over it, of 3,600 under it', () => {
+    const stub = withLessLimit({ ...real, parse: () => postcssApi.root() } as KitSyntax);
+    const unit = "// don't\n.a { c: d; } // it's\n";
+    expect(lessRetokenizedChars(unit.repeat(3_700)).chars).toBeGreaterThan(MAX_LESS_RETOKENIZATION);
+    expect(() => stub.parse(unit.repeat(3_700), { from: '/repo/a.less' })).toThrow(/comments with a quote that closes on a later line/);
+    expect(lessRetokenizedChars(unit.repeat(3_600)).chars).toBeLessThan(MAX_LESS_RETOKENIZATION);
+    expect(stub.parse(unit.repeat(3_600), { from: '/repo/a.less' }).type).toBe('root');
   });
   it('reads one under it, and a long source with none', () => {
     const limited = withLessLimit(real);
