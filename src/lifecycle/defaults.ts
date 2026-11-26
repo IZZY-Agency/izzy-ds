@@ -32,10 +32,15 @@ async function matching(root: string, globs: readonly string[]): Promise<string[
   return out;
 }
 
-/** The platform config `init` proposes for `p` at `level`: `generated` ['dist/**'], `gaps` [], and the globs that match. */
-export async function proposePlatformConfig(root: string, p: Platform, level: Level): Promise<PlatformConfig> {
-  const c = CANDIDATES[p];
-  const galleries = p === 'web' && (await isDirectory(path.join(root, STORYBOOK_DIR))) ? [...WEB_GALLERIES] : [];
+/**
+ * The platform config `init` proposes for `p` at `level`: `generated` ['dist/**'], `gaps` [], and the globs that match.
+ * Under a `packageDir` other than '.', the web candidates (`.storybook` included) are prefixed with it, since a
+ * monorepo's web app lives in its package folder; the ios and android candidates already start with `**`.
+ */
+export async function proposePlatformConfig(root: string, p: Platform, level: Level, packageDir = '.'): Promise<PlatformConfig> {
+  const under = (g: string) => (p === 'web' && packageDir !== '.' ? `${packageDir}/${g}` : g);
+  const c = { source: CANDIDATES[p].source.map(under), components: CANDIDATES[p].components.map(under), translations: CANDIDATES[p].translations.map(under) };
+  const galleries = p === 'web' && (await isDirectory(path.join(root, ...under(STORYBOOK_DIR).split('/')))) ? WEB_GALLERIES.map(under) : [];
   return {
     level,
     gaps: [],

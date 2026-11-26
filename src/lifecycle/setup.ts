@@ -4,6 +4,8 @@
 // configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { generators } from '../build/generators.js';
+import { generateAll, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
 import { packageRoot } from '../core/package-root.js';
@@ -11,11 +13,12 @@ import { readTextSafe } from '../core/safe-fs.js';
 import type { PlanStep } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
+import { loadExpectedCases } from '../tokens/expected-output.js';
 import { loadTokenSource } from '../tokens/resolve.js';
 import { contrastFile, expectedTestFile, writeTokenSource } from './adopt/dtcg.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { OWNERS_PATH, OwnersError, parseOwners } from './codeowners.js';
+import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners } from './codeowners.js';
 import { proposePlatformConfig } from './defaults.js';
 import { detectPlatforms } from './detect.js';
 import { foundationSteps } from './foundations.js';
@@ -143,13 +146,35 @@ async function existingSourceSteps(root: string, notes: string[]): Promise<Apply
   const pinned = roles.length > 0 ? roles : semanticColors;
   const steps: ApplyStep[] = [];
   if (needTests) {
-    const cases = source.set.permutations.map(({ input, tokens }) => ({
-      brand: input.brand,
-      appearance: input.appearance,
-      tokens: Object.fromEntries(pinned.flatMap((n) => (tokens.has(n) ? [[n, tokens.get(n)!.value]] : []))),
-    }));
-    const file = expectedTestFile(cases);
-    steps.push({ kind: 'create', path: file.path, contents: String(file.contents), owner: 'project' });
+    // a name another tokens/tests file already pins for that brand and appearance is left out: pinned twice, the strict
+    // check would fail right after init (compareExpected)
+    let existing;
+    try {
+      existing = await loadExpectedCases(root);
+    } catch (e) {
+      throw new PlanError('invalid', `the token tests in tokens/tests/ don't load: ${(e as Error).message}`);
+    }
+    const key = (brand: string, appearance: string) => `${brand}\u0000${appearance}`;
+    const taken = new Map<string, Set<string>>();
+    for (const c of existing) {
+      const k = key(c.brand, c.appearance);
+      if (!taken.has(k)) taken.set(k, new Set());
+      for (const n of Object.keys(c.tokens)) taken.get(k)!.add(n);
+    }
+    const cases = source.set.permutations
+      .map(({ input, tokens }) => {
+        const skip = taken.get(key(input.brand, input.appearance));
+        return {
+          brand: input.brand,
+          appearance: input.appearance,
+          tokens: Object.fromEntries(pinned.flatMap((n) => (tokens.has(n) && !skip?.has(n) ? [[n, tokens.get(n)!.value]] : []))),
+        };
+      })
+      .filter((c) => Object.keys(c.tokens).length > 0);
+    if (cases.length > 0) {
+      const file = expectedTestFile(cases);
+      steps.push({ kind: 'create', path: file.path, contents: String(file.contents), owner: 'project' });
+    }
   }
   if (needContrast) {
     const file = contrastFile(semanticColors);
@@ -171,6 +196,27 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
   const written = writeTokenSource(parseProposal(text), { prefix: config.prefix });
   notes.push(...written.notes);
   return written.files.map((f): ApplyStep => ({ kind: 'create', path: f.path, contents: String(f.contents), owner: 'project' }));
+}
+
+/**
+ * What the home's first `izzy-ds build` writes, named in its run step so the plan's diff shows it (Task 12 fix round 1:
+ * build outputs are generated, not journaled; Task 16 detaches them). The paths come from the generators themselves,
+ * run in memory on the planned config; CODEOWNERS is added when this plan creates the owners file that turns its
+ * generator on. When the token source is only planned (an approved proposal), the generators can't run yet, and the
+ * description names them instead.
+ */
+async function buildDescription(root: string, config: Config, ownersPlanned: boolean): Promise<string> {
+  let paths: string[];
+  try {
+    paths = (await generateAll(root, config)).map((f) => f.path);
+  } catch {
+    return `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators (their paths are known once the planned token source is written)`;
+  }
+  if (ownersPlanned) {
+    const at = await codeownersPath(root);
+    if (!paths.includes(at)) paths.push(at);
+  }
+  return `Build; it writes ${paths.join(', ')}`;
 }
 
 /** The setup plan (see the header). */
@@ -202,7 +248,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
   const chosen = [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
   const platforms: Partial<Record<Platform, PlatformConfig>> = {};
-  for (const p of chosen) platforms[p] = await proposePlatformConfig(root, p, level);
+  for (const p of chosen) platforms[p] = await proposePlatformConfig(root, p, level, packageDir);
   const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
   const draftConfig: Config = {
     version: 1,
@@ -303,7 +349,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
   }
   steps.push(...codeownersBlock);
-  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: 'Build the outputs, DESIGN.md frontmatter, sidecar, index, CODEOWNERS block and artifact' });
+  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners !== undefined && owners.length > 0) });
 
   const next = [
     ...(consumer

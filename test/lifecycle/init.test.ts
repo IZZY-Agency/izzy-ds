@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generators } from '../../src/build/generators.js';
-import { runBuild } from '../../src/build/run-build.js';
+import { generateAll, runBuild } from '../../src/build/run-build.js';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { initCommand } from '../../src/cli/commands/init.js';
 import { loadCompat } from '../../src/core/compat.js';
@@ -418,6 +418,8 @@ describe('planSetup', { timeout: SLOW }, () => {
     for (const f of expected.files) expect(create(plan, f.path).contents).toBe(f.contents);
     for (const n of expected.notes) expect(plan.notes).toContain(n);
     expect(expected.notes.length).toBeGreaterThan(0);
+    // the source is only planned, so the build step names the generators that will write
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringMatching(/the files of the .*tokens.* generators/) }));
   });
 
   it('hands planned files to the adapters before they exist on disk', async () => {
@@ -702,5 +704,60 @@ describe('a consumer with files the home no longer lists', { timeout: SLOW }, ()
     const plan = await setup(r, consumerOpts());
     expect(plan.steps.some((s) => s.kind === 'delete')).toBe(false);
     expect(plan.notes.some((n) => n.includes('.izzy-ds/home/stale.txt') && n.includes(' sync'))).toBe(true);
+  });
+});
+
+describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, () => {
+  it('leaves out every name another file already pins for that brand and appearance', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'tokens/tests/core.json'));
+    const source = await loadTokenSource(r.root);
+    const first = source.set.permutations[0]!;
+    // test input: a team's own tests file pinning color.text.default for the first permutation
+    const brand = { version: 1, cases: [{ brand: first.input.brand, appearance: first.input.appearance, tokens: { 'color.text.default': first.tokens.get('color.text.default')!.value } }] };
+    write(r.root, 'tokens/tests/brand.json', JSON.stringify(brand, null, 2) + '\n');
+    const plan = await setup(r);
+    const tests = create(plan, 'tokens/tests/core.json');
+    const planned = JSON.parse(tests.contents) as { cases: { brand: string; appearance: string; tokens: Record<string, unknown> }[] };
+    const same = planned.cases.find((c) => c.brand === first.input.brand && c.appearance === first.input.appearance);
+    expect(same === undefined || !('color.text.default' in same.tokens)).toBe(true);
+    expect(planned.cases.some((c) => 'color.text.default' in c.tokens)).toBe(source.set.permutations.length > 1);
+    write(r.root, tests.path, tests.contents);
+    const results = compareExpected(source.set, await loadExpectedCases(r.root));
+    expect(results.filter((u) => u.outcome !== 'pass')).toEqual([]);
+  });
+});
+
+describe('proposePlatformConfig under a package folder', () => {
+  it('prefixes the web candidates, .storybook included, with packageDir', async () => {
+    const r = repo({ 'web/src/locales/en.json': '{}\n', 'web/src/components/Button.tsx': 'export {};\n', 'web/.storybook/main.ts': 'export default {};\n', 'src/app.tsx': 'export {};\n' });
+    const web = await proposePlatformConfig(r.root, 'web', 'strict', 'web');
+    expect(web).toEqual(
+      expect.objectContaining({
+        source: ['web/src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}'],
+        components: ['web/src/components/**/*.{tsx,jsx,vue,svelte,astro}'],
+        galleries: ['web/src/**/<component>.stories.{ts,tsx,js,jsx}', 'web/.storybook/**'],
+        translations: ['web/src/locales/**/*.json'],
+      }),
+    );
+    expect(() => parseConfig(JSON.stringify({ ...testConfig({ outputs: ['web'] }), platforms: { web } }))).not.toThrow();
+  });
+});
+
+describe('what the run steps write', { timeout: SLOW }, () => {
+  it('the install step names the lockfile it rewrites', async () => {
+    expect((await wire(repo())).steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringContaining('package-lock.json') }));
+    const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    expect((await wire(w, { packageDir: 'web' })).steps.at(-1)).toEqual(expect.objectContaining({ description: expect.stringContaining('web/package-lock.json') }));
+  });
+
+  it('the build step names every path the generators write, and the CODEOWNERS file the planned owners turn on', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r);
+    const build = plan.steps.at(-1)!;
+    expect(build.kind).toBe('run');
+    const written = (await generateAll(r.root, createdConfig(plan))).map((f) => f.path);
+    expect(written.length).toBeGreaterThan(3);
+    for (const p of [...written, '.github/CODEOWNERS']) expect((build as { description: string }).description).toContain(p);
   });
 });

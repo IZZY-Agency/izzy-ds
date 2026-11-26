@@ -68,7 +68,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     );
   }
   const packageDir = configured ?? opts.packageDir ?? '.';
-  const { pm } = await packageInfo(root, packageDir);
+  const { pm, lockfile } = await packageInfo(root, packageDir);
   const agents = opts.agents ?? (await defaultAgents(root));
   const version = kitVersion(deps.pkgRoot);
   const impeccable = impeccableInstall(await loadCompat(), agents);
@@ -85,7 +85,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const dep = pkgJson === null ? { path: manifest, reason: `${manifest} is missing; izzy-ds installs as a pinned dev dependency, so create it first` } : devDependencyStep(pkgJson, version, packageDir);
   if ('kind' in dep) steps.push(dep);
   else conflicts.push(dep);
-  steps.push(installStep(pm, packageDir));
+  steps.push({ ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` });
 
   const cli = localCli(packageDir);
   const scaffold = packageDir === '.' ? `${cli} init --scaffold` : `${cli} init --scaffold --package-dir ${packageDir}`;
