@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../../core/safe-fs.js';
 import type { Finding, RenderConfig } from '../../../core/types.js';
+import { withHint } from '../../../check/hints.js';
 import { renderedUnitId } from '../../../check/units.js';
 import type { WebOptions } from '../options.js';
 import { terminateGroup } from '../process-guard.js';
@@ -652,7 +653,7 @@ export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
       const status = result.other.get(story.id);
       const tags = story.tags ?? [];
       const hint = status !== undefined ? `Vitest reports it ${status}, so addon-a11y didn't check it`
-        : `${tags.length === 0 ? 'index.json gives it no tags' : `its tags are ${tags.join(', ')}`}${tags.includes('test') ? '' : "; addon-vitest runs only stories tagged 'test' (a '!test' tag excludes one)"}`;
+        : withHint(tags.length === 0 ? 'index.json gives it no tags' : `its tags are ${tags.join(', ')}`, tags.includes('test') ? '' : "addon-vitest runs only stories tagged 'test' (a '!test' tag excludes one)");
       out.set(id, { error: `${input.why} has no result for story ${story.id}: ${hint}` });
       continue;
     }
