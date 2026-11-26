@@ -1,0 +1,152 @@
+// Read-only detection (Plan 3 Task 4): which agents and platforms a repo has, and which package manager installs in
+// its package directory. Nothing here writes; `init`, `adopt`, `update` and `remove` call detectPackageManager first,
+// so it is also the gate on `packageDir`, which later lands in hook and CI command text.
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type { Adapter } from '../core/adapter.js';
+import { readTextSafe } from '../core/safe-fs.js';
+import type { PackageManager } from '../core/seams.js';
+import type { Platform } from '../core/types.js';
+import { escapeControls } from './plan/diff.js';
+import type { AgentId } from './plan/types.js';
+
+const isDirectory = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
+const isFile = (p: string) => stat(p).then((s) => s.isFile(), () => false);
+
+/** The agents whose marker is in `root`, in a fixed order; [] when none is found. */
+export async function detectAgents(root: string): Promise<AgentId[]> {
+  const at = (rel: string) => path.join(root, rel);
+  const [claude, claudeMd, codex, agentsMd, cursor] = await Promise.all([
+    isDirectory(at('.claude')),
+    isFile(at('CLAUDE.md')),
+    isDirectory(at('.codex')),
+    isFile(at('AGENTS.md')),
+    isDirectory(at('.cursor')),
+  ]);
+  const found: AgentId[] = [];
+  if (claude || claudeMd) found.push('claude-code');
+  if (codex || agentsMd) found.push('codex');
+  if (cursor) found.push('cursor');
+  return found;
+}
+
+/** The platforms whose adapter detects the repo, in the adapters' order. */
+export async function detectPlatforms(root: string, adapters: readonly Adapter[]): Promise<Platform[]> {
+  const found: Platform[] = [];
+  for (const adapter of adapters) {
+    if (!found.includes(adapter.platform) && (await adapter.detect(root))) found.push(adapter.platform);
+  }
+  return found;
+}
+
+export class PackageManagerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PackageManagerError';
+  }
+}
+
+export interface PackageManagerInfo {
+  pm: PackageManager;
+  lockfile: string; // repo-relative
+  packageManagerField: string | null; // package.json's `packageManager`, when it is a string
+}
+
+const SEGMENT = /^[A-Za-z0-9._-]+$/;
+// What a pnpm or Yarn package.json must say for Corepack: the tool and an exact version, with its optional hash.
+const PACKAGE_MANAGER_FIELD = /^(pnpm|yarn)@\d+\.\d+\.\d+(\+sha\d+\.[0-9a-f]+)?$/;
+const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'] as const;
+
+// `.` or `/`-joined segments of letters, digits, `.`, `_` and `-`, none of them `.` or `..`. The first character is never
+// `-` either: the package manager would read `--prefix -x` as a flag, and the allowlist passes the directory as one.
+function safePackageDir(dir: string): boolean {
+  if (dir === '.') return true;
+  if (dir.startsWith('-')) return false;
+  return dir.split('/').every((s) => SEGMENT.test(s) && s !== '.' && s !== '..');
+}
+
+// `packageDir` as the file system resolves it, when that is not the way it is spelled (a symlinked folder, or a
+// symlink on the way): the repo-relative real path, or the absolute one when it leaves the repository. null when the
+// folder is the one spelled, or absent.
+async function linkedTo(root: string, dir: string): Promise<{ real: string; inside: boolean } | null> {
+  if (dir === '.') return null;
+  const base = await realpath(root);
+  const real = await realpath(path.join(base, ...dir.split('/'))).catch(() => null);
+  if (real === null || real === path.join(base, ...dir.split('/'))) return null;
+  const rel = path.relative(base, real);
+  if (rel === '') return { real: '.', inside: true };
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return { real, inside: false };
+  return { real: rel.split(path.sep).join('/'), inside: true };
+}
+
+async function yarnLinkerOk(root: string, rel: string): Promise<boolean> {
+  try {
+    const doc: unknown = parseYaml(await readTextSafe(root, rel));
+    const linker = doc !== null && typeof doc === 'object' && Object.hasOwn(doc, 'nodeLinker') ? (doc as Record<string, unknown>).nodeLinker : undefined;
+    return linker === 'node-modules' || linker === 'pnpm';
+  } catch {
+    return false; // unreadable or not YAML: the linker can't be shown to be one that makes node_modules/izzy-ds
+  }
+}
+
+/**
+ * The package manager of the package directory, by its lockfile (`package-lock.json` npm, `pnpm-lock.yaml` pnpm,
+ * `yarn.lock` Yarn: Berry when `.yarnrc.yml` is there, else classic). Reads only under `<root>/<packageDir>`. Throws
+ * PackageManagerError, with a message that names the way out, for an unsafe or linked packageDir, no lockfile, Bun,
+ * several lockfiles, Plug'n'Play and a pnpm or Yarn project without an exact `packageManager` field.
+ */
+export async function detectPackageManager(root: string, packageDir = '.'): Promise<PackageManagerInfo> {
+  if (!safePackageDir(packageDir)) {
+    throw new PackageManagerError(
+      `packageDir ${escapeControls(packageDir)} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`,
+    );
+  }
+  const linked = await linkedTo(root, packageDir);
+  if (linked !== null) {
+    throw new PackageManagerError(
+      linked.inside
+        ? `packageDir ${packageDir} is a symlink to ${escapeControls(linked.real)}; set packageDir to ${escapeControls(linked.real)}`
+        : `packageDir ${packageDir} is a symlink to ${escapeControls(linked.real)}, outside the repository`,
+    );
+  }
+  const rel = (name: string) => (packageDir === '.' ? name : `${packageDir}/${name}`);
+  const dir = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')));
+  const present: (typeof LOCKFILES)[number][] = [];
+  for (const name of LOCKFILES) if (await isFile(path.join(dir, name))) present.push(name);
+
+  if (present.includes('bun.lock') || present.includes('bun.lockb')) throw new PackageManagerError("Bun isn't supported in izzy-ds 0.1");
+  if (present.length === 0) {
+    throw new PackageManagerError(
+      'no lockfile found; izzy-ds installs as a pinned dev dependency, so create one first (npm install, pnpm install or yarn install)',
+    );
+  }
+  if (present.length > 1) throw new PackageManagerError(`several lockfiles found (${present.join(', ')}); keep the one your team uses`);
+  const lock = present[0]!;
+
+  let pm: PackageManager = lock === 'package-lock.json' ? 'npm' : 'pnpm';
+  if (lock === 'yarn.lock') {
+    pm = (await isFile(path.join(dir, '.yarnrc.yml'))) ? 'yarn-berry' : 'yarn-classic';
+    if (pm === 'yarn-berry' && !(await yarnLinkerOk(root, rel('.yarnrc.yml')))) {
+      throw new PackageManagerError("Yarn Plug'n'Play isn't supported in 0.1; set nodeLinker: node-modules (or pnpm) in .yarnrc.yml");
+    }
+  }
+
+  let field: string | null = null;
+  try {
+    const pkg: unknown = JSON.parse(await readTextSafe(root, rel('package.json')));
+    const value = pkg !== null && typeof pkg === 'object' && Object.hasOwn(pkg, 'packageManager') ? (pkg as Record<string, unknown>).packageManager : undefined;
+    if (typeof value === 'string') field = value;
+  } catch {
+    // no package.json, or one that isn't JSON: no field; only pnpm and Yarn need one
+  }
+  if (pm !== 'npm') {
+    const tool = pm === 'pnpm' ? 'pnpm' : 'yarn';
+    if (field === null || !PACKAGE_MANAGER_FIELD.test(field) || !field.startsWith(`${tool}@`)) {
+      throw new PackageManagerError(
+        `add "packageManager": "${tool}@<exact version>" to ${rel('package.json')} so CI installs that exact version through Corepack`,
+      );
+    }
+  }
+  return { pm, lockfile: rel(lock), packageManagerField: field };
+}
