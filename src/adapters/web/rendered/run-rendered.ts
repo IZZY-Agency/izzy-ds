@@ -91,7 +91,7 @@ export function planUnits(
   const units: RenderUnit[] = [];
   const entryUnit = (e: GalleryEntry, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = renderedUnitId('web', e.component, e.state, c);
-    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, forcedColors: false, screenshot: screenshotName(id, e.component, e.state, c) };
+    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, forcedColors: false, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
   };
   const routeUnit = (template: string, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
     const id = routeUnitId(template, c);

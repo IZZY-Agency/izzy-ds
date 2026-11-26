@@ -9,9 +9,10 @@ import type { TextItem } from '../pseudo/classify.js';
  * `meta[name=description]`. `script`, `style`, `template` and `noscript` are skipped, and so is any `translate="no"`
  * subtree (runtime data). Whitespace runs are collapsed and empty texts dropped. `where` is a tag + `:nth-of-type` path
  * from body (`body > main:nth-of-type(1) > p:nth-of-type(2)`), `attr:<name>@<path>` for an attribute, `title` and
- * `meta-description`.
+ * `meta-description`. `chrome` selects a gallery's own markup (Storybook's `.sb-wrapper` panels), skipped too, with the
+ * document title, which the gallery sets as well (Storybook writes the story id there).
  */
-export function collectTexts(): TextItem[] {
+export function collectTexts(chrome: string | null = null): TextItem[] {
   const SKIPPED = new Set(['script', 'style', 'template', 'noscript']);
   const ATTRIBUTES = ['aria-label', 'aria-description', 'alt', 'title', 'placeholder'];
   const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -32,6 +33,7 @@ export function collectTexts(): TextItem[] {
   };
   const visit = (el: Element): void => {
     if (SKIPPED.has(el.localName) || el.getAttribute('translate')?.trim().toLowerCase() === 'no') return;
+    if (chrome !== null && el.matches(chrome)) return;
     const where = pathOf(el);
     for (const name of ATTRIBUTES) attr(el, name, where);
     const type = el.getAttribute('type')?.trim().toLowerCase();
@@ -48,7 +50,7 @@ export function collectTexts(): TextItem[] {
   if (document.body !== null) visit(document.body);
   const out = [...texts, ...attrs];
   const title = clean(document.title);
-  if (title !== '') out.push({ kind: 'attr', text: title, where: 'title' });
+  if (title !== '' && chrome === null) out.push({ kind: 'attr', text: title, where: 'title' });
   const description = document.querySelector('meta[name="description" i]')?.getAttribute('content');
   if (description !== undefined && description !== null && clean(description) !== '') {
     out.push({ kind: 'attr', text: clean(description), where: 'meta-description' });

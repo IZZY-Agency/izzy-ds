@@ -388,7 +388,8 @@ export async function runStorybookA11y(
   // each story file's overrides, read once
   const overrides = new Map<string, StoryOverride[]>();
   for (const story of new Set(stories.map((s) => s.story.importPath))) {
-    overrides.set(story, storyA11yOverrides(await readTextSafe(dir, story)));
+    // Storybook writes './src/…'; the safe reader takes no '.' segment
+    overrides.set(story, storyA11yOverrides(await readTextSafe(dir, path.posix.normalize(story))));
   }
 
   for (const config of configs) {

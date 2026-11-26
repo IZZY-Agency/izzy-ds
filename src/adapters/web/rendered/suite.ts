@@ -1,21 +1,23 @@
 // The kit's Playwright suite (package export `izzy-ds/web/rendered`, built to dist/web/rendered.js). The kit spec
-// `.izzy-ds/web/rendered.spec.mjs` imports it and calls defineRenderedSuite(), which reads the plan runRendered wrote
-// (its absolute path in IZZY_DS_WEB_PLAN) and defines one Playwright test per unit. Each test renders its unit once,
+// `.izzy-ds/web/rendered.spec.mjs` imports it and calls defineRenderedSuite({ test, expect }), which reads the plan
+// runRendered wrote (its absolute path in IZZY_DS_WEB_PLAN) and defines one Playwright test per unit. Each test renders its unit once,
 // runs the unit's checks on that one page visit and writes the outcome under the plan's root; a finding never fails
 // the test (runRendered judges the outcomes), only an error the test can't record does.
 //
-// `@playwright/test` is imported as the runner's own copy: this module runs only inside the runner izzy-ds starts with
-// cwd = <packageDir>, so the bare import resolves through <packageDir>/node_modules, the same install as the runner's
-// bin. `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
+// `test` and `expect` are the runner's own copy of `@playwright/test`, handed in by the kit spec, which resolves it from
+// <packageDir> (the runner's cwd), the same install as the runner's bin. A bare import here would resolve from this
+// file's real path instead: under a linked izzy-ds (npm `file:`, npm link, a workspace) that is izzy-ds's own
+// checkout, a second Playwright, and its test() throws "Playwright Test did not expect test() to be called here".
+// `@axe-core/playwright` is loaded only for a unit that runs axe, never for a Storybook gallery's units.
 import { existsSync, readFileSync } from 'node:fs';
-import { expect, test, type Browser, type Page, type TestInfo } from '@playwright/test';
+import type { Browser, Page, TestInfo, expect as Expect, test as Test } from '@playwright/test';
 import { writeFileSafe } from '../../../core/safe-fs.js';
 import { hardCoded, pseudoPresent } from '../pseudo/classify.js';
 import { appearanceAttributes } from '../tokens/appearance.js';
 import { collectTexts } from './collect-text.js';
 import { loopingAnimations } from './looping-animations.js';
 import { viewportFor } from './matrix.js';
-import { PLAN_ENV, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
+import { PLAN_ENV, STORYBOOK_CHROME, resultFile, screenshotsComparable, UPDATE_ENV, type RenderPlan, type RenderUnit, type UnitOutcome } from './plan-file.js';
 
 // the ANSI colour codes Playwright's expect messages carry
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -34,9 +36,18 @@ async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
   );
 }
 
+/** The runner's `test` and `expect`, from `@playwright/test` as `<packageDir>` resolves it (the kit spec). */
+export interface RunnerPlaywright {
+  test: typeof Test;
+  expect: typeof Expect;
+}
+
+let expect: typeof Expect | null = null; // set by defineRenderedSuite; only the visual check needs it
+
 async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, update: boolean): Promise<NonNullable<UnitOutcome['visual']>> {
   const name = `${unit.screenshot}.png`;
   const existed = existsSync(testInfo.snapshotPath(name, { kind: 'screenshot' }));
+  if (expect === null) throw new Error("the visual check runs only inside defineRenderedSuite, with the runner's expect");
   try {
     await expect(page).toHaveScreenshot(name, { fullPage: true, animations: 'disabled' });
     return { status: update ? 'updated' : 'match' };
@@ -55,6 +66,24 @@ export function hoverDeadline(started: number, timeout: number): number {
 }
 
 /** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
+/**
+ * Waits until Storybook has rendered the story: its render phase (`__STORYBOOK_PREVIEW__.currentRender.phase`, Storybook
+ * 10's preview runtime) is `finished`, after the play function and `afterEach`. The body's `sb-show-main` class comes
+ * before React renders, so it proves nothing. A story that throws fails the unit with Storybook's own message.
+ */
+async function storyRendered(page: Page): Promise<void> {
+  const phase = await page.waitForFunction(() => {
+    const preview = (window as { __STORYBOOK_PREVIEW__?: { currentRender?: { phase?: string } } }).__STORYBOOK_PREVIEW__;
+    const now = preview?.currentRender?.phase;
+    if (document.body.classList.contains('sb-show-errordisplay')) return 'errored';
+    return now === 'finished' || now === 'errored' || now === 'aborted' ? now : false;
+  }, undefined, { polling: 50 }).then((h) => h.jsonValue());
+  if (phase !== 'finished') {
+    const message = await page.evaluate(() => document.getElementById('error-message')?.textContent?.trim() ?? '');
+    throw new Error(`Storybook didn't render the story (${phase})${message === '' ? '' : `: ${message}`}`);
+  }
+}
+
 export type SuiteTestInfo = Pick<TestInfo, 'timeout' | 'snapshotPath'>;
 
 // One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
@@ -78,10 +107,11 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     const page = await context.newPage();
     const response = await page.goto(unit.url);
     if (response !== null && response.status() >= 400) throw new Error(`${unit.url} answered HTTP ${response.status()}`);
+    if (unit.gallery === 'storybook') await storyRendered(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     if (runs.includes('axe')) outcome.axe = await axe(page, plan.a11yTags);
     if (runs.includes('pseudo')) {
-      const items = await page.evaluate(collectTexts);
+      const items = await page.evaluate(collectTexts, unit.gallery === 'storybook' ? STORYBOOK_CHROME : null);
       outcome.pseudo = { wired: pseudoPresent(items), hardCoded: hardCoded(items) };
     }
     if (runs.includes('visual')) outcome.visual = await visual(page, unit, testInfo, update);
@@ -115,7 +145,9 @@ export async function renderUnit(
 }
 
 /** One Playwright test per plan unit; each writes `.izzy-ds/cache/web/results/<sha256(id)>.json` under the plan's root. */
-export function defineRenderedSuite(): void {
+export function defineRenderedSuite(playwright: RunnerPlaywright): void {
+  const { test } = playwright;
+  expect = playwright.expect;
   const planPath = process.env[PLAN_ENV];
   if (planPath === undefined || planPath === '') throw new Error(`${PLAN_ENV} is not set: izzy-ds check starts this suite with its plan`);
   const plan = JSON.parse(readFileSync(planPath, 'utf8')) as RenderPlan;

@@ -11,6 +11,7 @@ void i18n.use(initReactI18next).init({
   fallbackLng: 'en',
   resources: { en: { translation: en }, 'en-XA': { translation: enXA } },
   interpolation: { escapeValue: false },
+  initAsync: false, // the resources are inline: initialise before the first story renders, never show a key
 });
 
 const preview: Preview = {

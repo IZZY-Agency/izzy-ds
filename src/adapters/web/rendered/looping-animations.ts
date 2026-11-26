@@ -10,7 +10,7 @@ import type { ElementHandle, JSHandle, Page } from '@playwright/test';
 import type { Finding, RenderConfig } from '../../../core/types.js';
 import { LAYOUT_PROPERTIES } from '../source/motion-check.js';
 import type { ThemesManifest } from '../tokens/output.js';
-import type { RenderUnit } from './plan-file.js';
+import { STORYBOOK_CHROME, type RenderUnit } from './plan-file.js';
 
 /**
  * The one configuration of a tier's matrix that runs the motion pass: the theme's default permutation (its brand and
@@ -39,7 +39,8 @@ interface MotionRead {
 }
 
 // In the page: running animations that loop forever, and every element's computed transitions.
-function readMotion(arg: { exempt: string; layout: string[] }): MotionRead {
+function readMotion(arg: { exempt: string; layout: string[]; chrome: string | null }): MotionRead {
+  const chrome = (el: Element): boolean => arg.chrome !== null && el.closest(arg.chrome) !== null;
   const pathOf = (el: Element): string => {
     if (!document.body.contains(el)) return el.localName;
     const parts: string[] = [];
@@ -60,7 +61,7 @@ function readMotion(arg: { exempt: string; layout: string[] }): MotionRead {
     if (!(effect instanceof KeyframeEffect) || a.playState !== 'running') continue;
     if (effect.getComputedTiming().iterations !== Infinity) continue;
     const target = effect.target;
-    if (target === null || target.closest(arg.exempt) !== null) continue;
+    if (target === null || target.closest(arg.exempt) !== null || chrome(target)) continue;
     const name = a instanceof CSSAnimation ? a.animationName : a.id !== '' ? a.id : '(script)';
     const selector = pathOf(target) + (effect.pseudoElement ?? '');
     const key = `${selector}\u0000${name}`;
@@ -71,6 +72,7 @@ function readMotion(arg: { exempt: string; layout: string[] }): MotionRead {
 
   const layout = new Set(arg.layout);
   for (const el of [document.body, ...Array.from(document.body.querySelectorAll('*'))]) {
+    if (chrome(el)) continue;
     const cs = getComputedStyle(el);
     const properties = cs.transitionProperty.split(',').map((p) => p.trim());
     const durations = cs.transitionDuration.split(',').map((d) => seconds(d.trim()));
@@ -168,7 +170,7 @@ export async function loopingAnimations(page: Page, unit: RenderUnit, details: s
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   try {
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    const read = await page.evaluate(readMotion, { exempt: EXEMPT, layout: [...LAYOUT_PROPERTIES] });
+    const read = await page.evaluate(readMotion, { exempt: EXEMPT, layout: [...LAYOUT_PROPERTIES], chrome: unit.gallery === 'storybook' ? STORYBOOK_CHROME : null });
     const findings: Finding[] = [
       ...read.loops.map(([sel, name]) => finding('web/looping-animation', sel,
         `"${sel}" loops "${name}" forever, but it isn't a live region or a progress indicator; stop it, or mark what it reports (role="status", aria-busy)`)),
