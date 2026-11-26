@@ -6,7 +6,6 @@
 // runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
 // unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly a '#forced-colors' unit; routes
 // split the same way. The server stops in a `finally`.
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 import type { AdapterContext } from '../../../core/adapter.js';
 import { readTextSafe, removeFileSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
@@ -15,7 +14,6 @@ import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
 import type { TextItem } from '../pseudo/classify.js';
-import { track } from '../process-guard.js';
 import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../source/impeccable-run.js';
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
@@ -29,6 +27,8 @@ import {
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
+import { previewEnforcesA11y, runStorybookA11y } from './storybook-a11y.js';
+import { ANSI, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
 
@@ -38,13 +38,11 @@ export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
 
 const SETUP = 'web:rendered:setup';
 const IMPECCABLE = 'web:rendered:impeccable';
+const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
 const NOT_LINUX = 'screenshots compare only on linux (the pinned CI image)';
 const NOT_WIRED = 'pseudo-locale not loaded on this page';
 const A11Y_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const A11Y_AAA = ['wcag2aaa', 'wcag21aaa'];
-// the ANSI colour codes in Playwright's report messages
-const ANSI = /\u001b\[[0-9;]*m/g;
-const STD_KEEP = 8000;
 const RUNNER_GRACE_MS = 10_000; // the runner's browsers close on its SIGTERM; SIGKILL after this
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -122,33 +120,6 @@ export function planUnits(
   }
   return { units, projection };
 }
-
-interface Spawned {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
-
-// argv array, no shell, its own process group; once the leader exits, whatever it left in its group is killed, and
-// izzy-ds being stopped ends it first, SIGTERM before SIGKILL so Playwright closes the browsers it leads (process-guard.ts).
-function spawnRunner(cmd: string[], cwd: string, env: Record<string, string>): Promise<Spawned> {
-  return new Promise((resolve) => {
-    const child = spawn(cmd[0]!, cmd.slice(1), { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    track(child, RUNNER_GRACE_MS);
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (d: string) => {
-      stdout = (stdout + d).slice(-STD_KEEP);
-    });
-    child.stderr.setEncoding('utf8').on('data', (d: string) => {
-      stderr = (stderr + d).slice(-STD_KEEP);
-    });
-    child.once('error', (err) => resolve({ code: null, stdout, stderr: `${stderr}\n${err.message}` }));
-    child.once('close', (code) => resolve({ code, stdout, stderr }));
-  });
-}
-
-const tail = (s: string, n: number) => s.replace(ANSI, '').split('\n').filter((l) => l.trim() !== '').slice(-n).join('\n');
 
 /** The Playwright json report's error for each test (by title), and its run-wide error, if any. */
 async function reportErrors(root: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
@@ -318,6 +289,52 @@ async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId:
   return impeccableByUnit(units, out, p.root);
 }
 
+// ---- Storybook accessibility (storybook-a11y.ts) ----
+
+/**
+ * Adds Storybook's accessibility findings to the component units they belong to. A story's unit that the Playwright pass
+ * made no unit for (a story has no axe check there) is made here, `pass` when its Vitest run was clean. An `error` unit keeps
+ * its error.
+ */
+export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, Finding[]>): CheckUnitResult[] {
+  const out = [...results];
+  for (const [unit, findings] of byUnit) {
+    const i = out.findIndex((r) => r.unit === unit);
+    if (i === -1) {
+      out.push({ unit, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
+      continue;
+    }
+    const r = out[i]!;
+    if (findings.length === 0 || r.outcome === 'error') continue;
+    out[i] = { ...r, outcome: 'fail', findings: [...r.findings, ...findings] };
+  }
+  return out;
+}
+
+/**
+ * The Vitest run of a Storybook gallery: its findings by unit, or the one unit that says why it didn't answer. Without
+ * `parameters.a11y.test = 'error'` in the project's preview, addon-a11y violations never reach CI, so the run is skipped
+ * (spec §7.2) and the other Storybook units still run.
+ */
+export async function storybookA11yAt(
+  ctx: AdapterContext<WebOptions>, p: WebProject, configs: RenderConfig[], entries: GalleryEntry[],
+): Promise<{ byUnit: Map<string, Finding[]>; unit: CheckUnitResult | null }> {
+  const gallery = ctx.options.rendered!.gallery;
+  const none = new Map<string, Finding[]>();
+  if (gallery.kind !== 'storybook') return { byUnit: none, unit: null };
+  try {
+    if (!(await previewEnforcesA11y(p.dir, gallery.configDir)).enforced) {
+      return {
+        byUnit: none,
+        unit: plain(STORYBOOK_A11Y, 'not-run', `${gallery.configDir}/preview.* doesn't set parameters.a11y.test = 'error', so addon-a11y violations never reach CI (spec §7.2)`),
+      };
+    }
+    return { byUnit: await runStorybookA11y(ctx, configs, entries), unit: null };
+  } catch (err) {
+    return { byUnit: none, unit: plain(STORYBOOK_A11Y, 'error', errorText(err)) };
+  }
+}
+
 // The project, as webToolVersions reads it: a package directory without a package.json has no traits, and its tools
 // still resolve from it.
 async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
@@ -360,7 +377,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
   let running: Running | null = null;
   try {
     const p = await projectOf(ctx);
-    const env = { IZZY_DS_PSEUDO: '1' };
+    const env = { IZZY_DS_PSEUDO: '1', ...(r.gallery.kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}) };
     if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
     let baseUrl: string;
     if (r.gallery.kind === 'storybook') {
@@ -383,12 +400,13 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const ran = await spawnRunner([process.execPath, runner, 'test', '-c', path.join(ctx.root, KIT_CONFIG)], p.dir, {
       [PLAN_ENV]: path.join(ctx.root, PLAN_FILE),
       [UPDATE_ENV]: mode.update ? 'all' : '',
-    });
+    }, RUNNER_GRACE_MS);
 
     const comparable = screenshotsComparable(process.platform);
     const report = await reportErrors(ctx.root);
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
+    const a11y = await storybookA11yAt(ctx, p, configs, entries);
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection);
 
@@ -402,7 +420,8 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable));
     }
     if (imp.unit !== null) results.push(imp.unit);
-    return results;
+    if (a11y.unit !== null) results.push(a11y.unit);
+    return mergeStorybookA11y(results, a11y.byUnit);
   } catch (err) {
     return [plain(SETUP, 'error', errorText(err))];
   } finally {

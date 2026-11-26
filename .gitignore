@@ -11,3 +11,4 @@ examples/**/build/
 **/.astro/
 examples/izzy/web/dist/
 test/fixtures/**/.izzy-ds/web/
+test/fixtures/**/storybook-static/

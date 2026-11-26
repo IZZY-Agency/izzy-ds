@@ -12,6 +12,7 @@
     "./stylelint/editor": "./dist/web/stylelint-editor.js",
     "./web/appearance": "./dist/web/appearance.js",
     "./web/rendered": "./dist/web/rendered.js",
+    "./web/storybook": "./dist/web/storybook.js",
     "./package.json": "./package.json"
   },
   "files": [
