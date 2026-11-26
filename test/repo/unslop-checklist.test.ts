@@ -14,10 +14,8 @@ const CHECKLIST = 'skills/izzy-ds/unslop.md';
 // Test inputs (test/fixtures/unslop/README.md): the smallest CSS and HTML each cited impeccable rule fires on.
 const PROBES = ['test/fixtures/unslop/probe.css', 'test/fixtures/unslop/probe.html'];
 
-// The one cited rule src/ doesn't have yet: Plan 4 Task 12 adds it to the rendered pass (W2).
-const RENDERED_W2 = 'web/looping-animation';
-// The rules this plan adds (Tasks 2-4, and Task 12's rendered one): the checklist tells the agent not to review them.
-const PLAN_RULES = ['web/copy-emoji', 'web/copy-exclamation', 'web/transition-all', 'web/animated-layout-property', 'web/hover-scale', RENDERED_W2];
+// The rules this plan adds (Tasks 2-4, and Plan 4 Task 12's rendered one): the checklist tells the agent not to review them.
+const PLAN_RULES = ['web/copy-emoji', 'web/copy-exclamation', 'web/transition-all', 'web/animated-layout-property', 'web/hover-scale', 'web/looping-animation'];
 
 // Markdown paragraphs: the blocks between blank lines, headings left out.
 const paragraphs = (md: string) => md.split(/\n[ \t]*\n/).map((b) => b.trim()).filter((b) => b !== '' && !b.startsWith('#'));
@@ -58,15 +56,14 @@ describe('the unslop review checklist', () => {
     expect(changes).toMatch(/^Changes:/);
   });
 
-  it(`cites only kit rules that exist in src/, except ${RENDERED_W2} (rendered, W2)`, () => {
+  it('cites only kit rules that exist in src/', () => {
     const ids = cited(read(CHECKLIST), KIT_CITE);
     expect(ids).toEqual(expect.arrayContaining(PLAN_RULES));
     const src = sourceText('src');
     // A platform's copy rule ids are composed from COPY_RULE (copy.ts: `web/${COPY_RULE[kind]}`), not written out.
     const composed = Object.values(COPY_RULE).map((rule) => `web/${rule}`);
     const exists = (id: string) => src.includes(`'${id}'`) || composed.includes(id);
-    expect(exists(RENDERED_W2), `${RENDERED_W2} is in src/ now: drop its exception`).toBe(false);
-    expect(ids.filter((id) => id !== RENDERED_W2 && !exists(id))).toEqual([]);
+    expect(ids.filter((id) => !exists(id))).toEqual([]);
   });
 
   // A fast test, in every CI job: the native engine scans both probes in tens of milliseconds. An engine that isn't

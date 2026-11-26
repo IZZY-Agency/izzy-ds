@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Button default</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/tokens.css">
+<style>
+  /* test input: the looping-animation inputs (Plan 4 Task 12) */
+  @keyframes pulse { from { opacity: 1 } to { opacity: .6 } }
+  @keyframes spin { to { rotate: 1turn } }
+  @keyframes enter { from { opacity: 0 } to { opacity: 1 } }
+  .badge { animation: pulse 2s infinite }
+  .spinner { display: inline-block; width: 8px; height: 8px; border: 2px solid currentColor; animation: spin 1s linear infinite }
+  .entrance { animation: enter .4s 3 }
+</style>
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search), h = document.documentElement;
+    if (q.get('theme')) h.setAttribute('data-theme', q.get('theme'));
+    if (q.get('brand')) h.setAttribute('data-brand', q.get('brand'));
+    if (q.get('dir')) h.setAttribute('dir', q.get('dir'));
+  })();
+</script>
+</head>
+<body>
+<div translate="no" style="background:#b00020;color:#fff;padding:4px 8px;font:700 14px/1.4 sans-serif">FAKE DATA — test input</div>
+<main>
+<h1>Hello world</h1>
+<p>Hard-coded test input</p>
+<p><span translate="no">EN</span></p>
+<p>2026</p>
+<p>Hello <b>world</b></p>
+<button type="button">Send</button>
+<span class="badge">Badge</span>
+<div role="status"><span class="spinner"></span></div>
+<div class="entrance">Entrance</div>
+</main>
+</body>
+</html>
