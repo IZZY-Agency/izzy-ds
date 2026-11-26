@@ -18,13 +18,13 @@ import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } fro
 import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
 import { devDependencyStep, installStep } from './deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
-import { skillSteps } from './skill.js';
+import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
   agents?: AgentId[];
-  platforms?: Platform[]; // accepted for the CLI's --platforms; the wire steps don't depend on platforms
+  platforms?: Platform[]; // the CLI's --platforms: no wire step depends on it; the printed scaffold line carries it into setup
   packageDir?: string; // config's when one exists, else this, else '.'
 }
 export interface WireDeps {
@@ -34,8 +34,17 @@ export interface WireDeps {
 }
 
 
-/** The detected agents, or claude-code and codex when none is found. */
+/**
+ * The agents a plan uses when none is named, one rule for the wire and setup (PR #21 review): those whose izzy-ds skill
+ * folder (SKILL_DIRS) the wire installed; in a repository with no wire yet, the detected ones; else claude-code and
+ * codex. The skill folders come first because the wire itself writes AGENTS.md, which detectAgents reads as Codex.
+ */
 export async function defaultAgents(root: string): Promise<AgentId[]> {
+  const wired: AgentId[] = [];
+  for (const agent of Object.keys(SKILL_DIRS) as AgentId[]) {
+    if (await lstat(path.join(root, ...SKILL_DIRS[agent].split('/'))).then((s) => s.isDirectory(), () => false)) wired.push(agent);
+  }
+  if (wired.length > 0) return wired;
   const found = await detectAgents(root);
   return found.length > 0 ? found : ['claude-code', 'codex'];
 }
@@ -93,8 +102,9 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   steps.push(install);
 
   const cli = localCli(packageDir);
-  // the wire's agent choice carries into setup: the scaffold line names it (setup's own default reads the skill folders)
-  const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}`;
+  // the wire's agent and platform choices carry into setup: the scaffold line names them (setup's own default is defaultAgents)
+  const platforms = opts.platforms === undefined ? '' : ` --platforms ${[...new Set(opts.platforms)].join(',')}`;
+  const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
   const next = [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,

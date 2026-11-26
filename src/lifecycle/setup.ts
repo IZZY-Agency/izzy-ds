@@ -33,8 +33,7 @@ import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type HookListing, type Plan } from './plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
-import { SKILL_DIRS } from './wire/skill.js';
-import { packageInfo } from './wire/wire.js';
+import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 import { isMissing } from './errno.js';
 
@@ -284,16 +283,6 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   );
 }
 
-// The agents whose izzy-ds skill folder the wire installed (SKILL_DIRS), never AGENTS.md (which the wire itself
-// writes, and detectAgents reads as Codex); claude-code and codex when none is there.
-async function wiredAgents(root: string): Promise<AgentId[]> {
-  const found: AgentId[] = [];
-  for (const agent of Object.keys(SKILL_DIRS) as AgentId[]) {
-    if (await lstat(path.join(root, ...SKILL_DIRS[agent].split('/'))).then((s) => s.isDirectory(), () => false)) found.push(agent);
-  }
-  return found.length > 0 ? found : ['claude-code', 'codex'];
-}
-
 // The config a first setup creates (a re-run plans from the one on disk and builds none): the chosen platforms' proposed
 // config, the prefix from --prefix or package.json's name, and a consumer's pin.
 async function draftConfigOf(
@@ -448,7 +437,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
 
   // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8)
-  const agents = opts.agents ?? (await wiredAgents(root));
+  const agents = opts.agents ?? (await defaultAgents(root)); // the wire's rule: the skill folders it installed
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';

@@ -949,6 +949,27 @@ describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => 
   });
 });
 
+// PR #21 review, area 3 (ruling 4): a plain init re-run takes its agents from what the wire installed, as setup does;
+// detection (which reads the wire's own AGENTS.md as Codex) is for a repository with no wire yet
+describe("a wire re-run's agents", { timeout: SLOW }, () => {
+  it('are the ones whose izzy-ds skill the wire installed: no codex step after a claude-code wire', async () => {
+    const r = repo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    expect(exists(r.root, 'AGENTS.md')).toBe(true);
+    const again = await wire(r);
+    expect(stepPaths(again).filter((p) => p.startsWith('.agents/'))).toEqual([]);
+    expect(again.next[2]).toContain('--agents claude-code ');
+    const runs = again.steps.flatMap((s) => (s.kind === 'run' ? [s.command.join(' ')] : []));
+    expect(runs.filter((c) => c.includes('codex'))).toEqual([]);
+  });
+
+  it('carries --platforms into the printed scaffold line, as --agents', async () => {
+    const plan = await wire(repo(), { agents: ['codex'], platforms: ['web', 'ios'] });
+    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios … (see the izzy-ds skill's init playbook).");
+    expect((await wire(repo(), { agents: ['codex'] })).next[2]).not.toContain('--platforms');
+  });
+});
+
 describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () => {
   it('plans nothing after an apply and says so, plans only a newly chosen agent, and refuses a contradicting option', async () => {
     const r = await fixtureRepo();
