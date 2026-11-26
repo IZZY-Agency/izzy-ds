@@ -5,10 +5,11 @@
 // A planning run writes only .izzy-ds/plan.json and .izzy-ds/plan.diff, after recording the plan's digest in this
 // user's per-user record (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here.
 // `--page` writes only under .izzy-ds/adoption/. Exit codes: 0 planned (or page written), 2 any error.
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { GitError } from '../../check/git.js';
+import { GitError, workTreeTop } from '../../check/git.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
@@ -22,6 +23,7 @@ import { cliCommand } from '../../lifecycle/package.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
+import { isDirectoryRead } from '../../lifecycle/plan/paths.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { planSetup } from '../../lifecycle/setup.js';
@@ -47,6 +49,7 @@ export interface InitDeps {
   adapters?: readonly Adapter[];
   git?: GitRunner;
   pkgRoot?: string;
+  explicitRoot?: boolean; // the global --root named io.root; otherwise it is the current folder
 }
 
 const line = (s: string): string => `${escapeControls(s)}\n`;
@@ -68,18 +71,41 @@ function required(flag: string, value: string | undefined): string {
   return value;
 }
 
-async function page(root: string, io: CommandIO, adapters: readonly Adapter[]): Promise<0> {
-  const proposal = parseProposal(await readTextSafe(root, PROPOSAL_PATH));
+const isAbsent = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '') || isDirectoryRead(e);
+
+async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined): Promise<0> {
+  let text: string;
+  try {
+    text = await readTextSafe(root, PROPOSAL_PATH);
+  } catch (e) {
+    if (!isAbsent(e)) throw e;
+    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await cliCommand(root, '.', pkgRoot)} init --page`);
+  }
+  const proposal = parseProposal(text);
   await writeFileSafe(root, PAGE_PATH, renderApprovalPage(proposal, await detectPlatforms(root, adapters)));
   io.out(line(`izzy-ds init: wrote ${PAGE_PATH}; open it with the developer to approve the brand, then save their choices to ${PROPOSAL_PATH}`));
   return 0;
+}
+
+// Without --root, init plans in the current folder: inside a git work tree that is only right at its top, where the
+// other commands look for the config (project-root.ts). Outside git, the current folder stands.
+async function assertWorkTreeTop(cwd: string): Promise<void> {
+  const top = await workTreeTop(cwd);
+  if (top === null) return;
+  let here: string;
+  try {
+    here = await realpath(cwd);
+  } catch {
+    here = path.resolve(cwd);
+  }
+  if (here !== top) throw new UsageError(`${here} is not the top of its git work tree (${top}); run init there, or name the project folder with --root <dir>`);
 }
 
 async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
     io.out(line(`izzy-ds init: these steps replace edited text, so apply asks first:`));
-    io.out(await renderPlanDiff(root, { ...plan, steps: marked }));
+    io.out(await renderPlanDiff(root, { ...plan, steps: marked, notes: [], hooks: [], conflicts: [], next: [] }));
   }
   for (const n of plan.notes) io.out(line(`note: ${n}`));
   for (const c of plan.conflicts) io.out(line(`conflict: ${c.path}: ${c.reason}`));
@@ -95,8 +121,9 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
   const adapters = deps.adapters ?? registeredAdapters;
   const root = io.root;
   try {
+    if (!deps.explicitRoot) await assertWorkTreeTop(root);
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
-    if (opts.page) return await page(root, io, adapters);
+    if (opts.page) return await page(root, io, adapters, deps.pkgRoot);
     const packageDir = opts.packageDir;
     let plan: Plan;
     if (opts.scaffold) {
@@ -183,6 +210,6 @@ export function register(program: Command): void {
     .action(async (opts: InitCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;
       const io = processIO(rootOption);
-      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) });
+      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) }, { explicitRoot: rootOption !== undefined });
     });
 }

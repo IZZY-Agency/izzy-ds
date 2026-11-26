@@ -9,7 +9,7 @@ import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { PackageManagerError, detectAgents, detectPackageManager } from '../detect.js';
 import { impeccableInstall } from '../impeccable.js';
-import { kitVersion, localCli } from '../package.js';
+import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { blockKey } from '../plan/manifest.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
@@ -60,7 +60,14 @@ async function configPackageDir(root: string): Promise<string | null> {
 
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
-  const packageDir = (await configPackageDir(root)) ?? opts.packageDir ?? '.';
+  const configured = await configPackageDir(root);
+  if (configured !== null && opts.packageDir !== undefined && opts.packageDir !== configured) {
+    throw new PlanError(
+      'invalid',
+      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; change it there through ${await cliCommand(root, configured, deps.pkgRoot)} update, or drop --package-dir`,
+    );
+  }
+  const packageDir = configured ?? opts.packageDir ?? '.';
   const { pm } = await packageInfo(root, packageDir);
   const agents = opts.agents ?? (await defaultAgents(root));
   const version = kitVersion(deps.pkgRoot);

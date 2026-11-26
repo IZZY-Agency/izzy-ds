@@ -10,7 +10,7 @@ import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { GitError, workTreeTop } from '../check/git.js';
 import { CONFIG_PATH, ConfigError, FILE_FIELD } from '../core/config.js';
-import { SET_UP_BY_HAND } from '../core/setup-guide.js';
+import { setUpWithInit } from '../core/setup-guide.js';
 
 const isFile = (file: string) => stat(file).then((s) => s.isFile(), () => false);
 const within = (dir: string, file: string) => {
@@ -40,5 +40,5 @@ export async function projectRoot(cwd: string, rootOption: string | undefined): 
     if (await isFile(path.join(dir, CONFIG_PATH))) return dir;
     if (dir === top || path.dirname(dir) === dir) break;
   }
-  throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found (searched ${searched.join(', ')}); izzy-ds init isn't built yet: ${SET_UP_BY_HAND}`);
+  throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found (searched ${searched.join(', ')}); ${await setUpWithInit(start)}`);
 }

@@ -87,7 +87,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
     if (s.kind === 'create') map.set(s.path, s.contents);
     else if (s.kind === 'integrate') map.set(s.path, s.after);
     else if (s.kind === 'managed-block') {
-      const current = map.has(s.path) ? map.get(s.path)! : ((await diskText(root, s.path).catch(() => null)) ?? '');
+      const current = map.has(s.path) ? map.get(s.path)! : ((await diskText(root, s.path)) ?? '');
       try {
         map.set(s.path, upsertBlock(current, s.path, s.marker, s.block));
       } catch (e) {
@@ -232,7 +232,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   let codeownersBlock: ApplyStep[] = [];
   if (fetched !== null) {
     const sync = await syncSteps(root, fetched, config, owners ?? []);
-    steps.push(...sync.steps.filter((s) => s.kind !== 'managed-block'));
+    // a first mirror only creates: what syncSteps would delete (a file an earlier mirror left) is sync's to remove
+    steps.push(...sync.steps.filter((s) => s.kind === 'create'));
+    for (const s of sync.steps) if (s.kind === 'delete') notes.push(`${s.path} is not in the home's artifact; init leaves it, and ${cli} sync deletes it`);
     codeownersBlock = sync.steps.filter((s) => s.kind === 'managed-block');
     notes.push(...sync.notes);
     Object.assign(kitBlocks, sync.kitBlocks);

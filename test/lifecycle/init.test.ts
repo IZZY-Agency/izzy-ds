@@ -14,7 +14,8 @@ import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../src/cor
 import type { InstallContext, PlanStep } from '../../src/core/seams.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { STANDARD_GROUPS, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
-import { clusterValues, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
+import { clusterValues, PAGE_PATH, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
+import { renderApprovalPage } from '../../src/lifecycle/adopt/page.js';
 import { writeTokenSource } from '../../src/lifecycle/adopt/dtcg.js';
 import { CI_WORKFLOW_PATH } from '../../src/lifecycle/ci/workflow.js';
 import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
@@ -216,6 +217,9 @@ describe('init confirmation of protected blocks', { timeout: SLOW }, () => {
     const out = io(r.root, r.env);
     expect(await initCommand({ agents: 'codex' }, out, { adapters: [] })).toBe(0);
     expect(out.stdout.join('')).toContain('these steps replace edited text');
+    // only the marked steps are rendered: the plan's notes, hooks, conflicts and next lines are not in that diff
+    expect(out.stdout.join('')).not.toContain('## After apply');
+    expect(out.stdout.join('')).not.toContain('## Hooks this plan installs');
     const plan = await readPlan(r.root);
     expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'AGENTS.md')).toEqual(expect.objectContaining({ confirm: 'needs-confirmation' }));
 
@@ -464,6 +468,13 @@ describe('plannedContents', () => {
     expect(map.has('BROKEN.md')).toBe(false);
     expect([...map.keys()].sort()).toEqual(['AGENTS.md', 'a.txt', 'b.json']);
   });
+
+  it('surfaces an unreadable managed-block host instead of planning over it', async () => {
+    const r = repo();
+    fs.mkdirSync(path.join(r.root, 'AGENTS.md')); // test input: a folder where the host file goes
+    const block: ApplyStep = { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'kit text (test input)' };
+    await expect(plannedContents(r.root, [block])).rejects.toThrow();
+  });
 });
 
 describe('proposePlatformConfig', () => {
@@ -628,5 +639,68 @@ describe('planSetup platforms', { timeout: SLOW }, () => {
     expect(Object.keys(createdConfig(plan).platforms)).toEqual(['web']);
     const chosen = await setup(await fixtureRepo(), { platforms: ['web'] }, [lifecycleStub('web', { detect: false, installSteps: () => [STUB_STEP] })]);
     expect(Object.keys(createdConfig(chosen).platforms)).toEqual(['web']);
+  });
+});
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------
+
+describe('init --page', { timeout: SLOW }, () => {
+  it('writes only the approval page, with the detected platforms', async () => {
+    const proposal = approvedProposal();
+    const r = repo({ [PROPOSAL_PATH]: JSON.stringify(proposal, null, 2) + '\n' });
+    const before = fs.readdirSync(path.join(r.root, '.izzy-ds'), { recursive: true }).map(String).sort();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [webStub()] })).toBe(0);
+    expect(read(r.root, PAGE_PATH)).toBe(renderApprovalPage(proposal, ['web']));
+    const after = fs.readdirSync(path.join(r.root, '.izzy-ds'), { recursive: true }).map(String).sort();
+    expect(after.filter((p) => !before.includes(p))).toEqual([path.relative('.izzy-ds', PAGE_PATH)]);
+  });
+
+  it('returns 2 naming the proposal when it is absent or a folder', async () => {
+    const r = repo();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run npx izzy-ds@${VERSION} init --page\n`);
+    fs.mkdirSync(path.join(r.root, PROPOSAL_PATH), { recursive: true }); // test input: a folder in the proposal's place
+    const dir = io(r.root, r.env);
+    expect(await initCommand({ page: true }, dir, { adapters: [] })).toBe(2);
+    expect(dir.stderr.join('')).toContain(`izzy-ds init: no ${PROPOSAL_PATH};`);
+  });
+});
+
+describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
+  it('refuses a subfolder without --root, naming --root; the top and a folder outside git plan', async () => {
+    const r = repo();
+    git(r.root, 'init', '-q');
+    const sub = path.join(r.root, 'app', 'src');
+    fs.mkdirSync(sub, { recursive: true });
+    const inSub = io(sub, r.env);
+    expect(await initCommand({}, inSub, { adapters: [] })).toBe(2);
+    expect(inSub.stderr.join('')).toContain('--root');
+    expect(exists(sub, '.izzy-ds')).toBe(false);
+    expect(await initCommand({}, io(sub, r.env), { adapters: [], explicitRoot: true }).catch(() => 'threw')).toBe(2); // no lockfile in app/src: planned there, as --root said
+    expect(await initCommand({}, io(r.root, r.env), { adapters: [] })).toBe(0);
+    const outside = repo();
+    expect(await initCommand({}, io(outside.root, outside.env), { adapters: [] })).toBe(0);
+  });
+});
+
+describe('planWire against an existing config', { timeout: SLOW }, () => {
+  it('refuses a --package-dir that contradicts the config, naming both values and update', async () => {
+    const r = repo({ [CONFIG_PATH]: JSON.stringify(testConfig({}), null, 2) + '\n', 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    const err = await wire(r, { packageDir: 'web' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*update/);
+    expect((await wire(r, { packageDir: '.' })).packageDir).toBe('.');
+  });
+});
+
+describe('a consumer with files the home no longer lists', { timeout: SLOW }, () => {
+  it('plans no delete and names sync in a note', async () => {
+    const r = consumerRepo();
+    write(r.root, '.izzy-ds/home/stale.txt', 'left from an earlier mirror (test input)\n');
+    const plan = await setup(r, consumerOpts());
+    expect(plan.steps.some((s) => s.kind === 'delete')).toBe(false);
+    expect(plan.notes.some((n) => n.includes('.izzy-ds/home/stale.txt') && n.includes(' sync'))).toBe(true);
   });
 });
