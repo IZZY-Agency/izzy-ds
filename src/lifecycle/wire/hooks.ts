@@ -1,0 +1,220 @@
+import { readJsonSpans, type JsonSpan } from '../json.js';
+import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../plan/ownership.js';
+import type { ApplyStep, Conflict, HookListing } from '../plan/types.js';
+
+type HookAgent = 'claude-code' | 'codex';
+
+const EVENT = 'PostToolUse';
+const TIMEOUT = 30;
+const STATUS = 'izzy-ds edit-tier check';
+const HOSTS: Record<HookAgent, string> = { 'claude-code': '.claude/settings.json', codex: '.codex/hooks.json' };
+const MATCHERS: Record<HookAgent, string> = { 'claude-code': 'Edit|Write', codex: 'apply_patch|Edit|Write' };
+const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}';
+
+const prefixOf = (packageDir: string): string => (packageDir === '.' || packageDir === '' ? '' : `${packageDir}/`);
+
+// The Claude Code handler in exec form: `node` with the script path in args, so no shell is involved.
+function claudeHandler(packageDir: string, source: 'project' | 'plugin'): Record<string, unknown> {
+  return {
+    type: 'command',
+    command: 'node',
+    args: [`${PROJECT_DIR}/${prefixOf(packageDir)}${IZZY_HOOK_MARKER}`, 'hook', '--agent', 'claude-code', '--source', source],
+    timeout: TIMEOUT,
+    statusMessage: STATUS,
+  };
+}
+
+// The Codex handler: a POSIX command for macOS and Linux, and a Windows one that needs no shell.
+function codexHandler(packageDir: string): Record<string, unknown> {
+  const script = `${prefixOf(packageDir)}${IZZY_HOOK_MARKER}`;
+  return {
+    type: 'command',
+    command: `F="$(git rev-parse --show-toplevel)/${script}"; [ ! -f "$F" ] || node "$F" hook --agent codex`,
+    commandWindows: `node ${script} hook --agent codex`,
+    timeout: TIMEOUT,
+    statusMessage: STATUS,
+  };
+}
+
+function handlerFor(agent: HookAgent, packageDir: string): Record<string, unknown> {
+  return agent === 'claude-code' ? claudeHandler(packageDir, 'project') : codexHandler(packageDir);
+}
+
+// One matcher group holding one handler: keys `matcher` and `hooks` only, the shape isKitHookHandler recognises.
+const groupFor = (agent: HookAgent, packageDir: string): Record<string, unknown> => ({ matcher: MATCHERS[agent], hooks: [handlerFor(agent, packageDir)] });
+
+/** What the izzy-ds hook entry for `agent` is, for the plan's hooks section (`command` is what runs). */
+export function izzyHookListing(agent: HookAgent, packageDir = '.'): HookListing {
+  const handler = handlerFor(agent, packageDir);
+  const command = agent === 'claude-code' ? ['node', ...(handler['args'] as string[])].join(' ') : (handler['command'] as string);
+  return { agent, owner: 'izzy-ds', file: HOSTS[agent], event: EVENT, matcher: MATCHERS[agent], command, timeout: TIMEOUT };
+}
+
+/** The Claude Code plugin's hooks/hooks.json: the same entry with the plugin source. */
+export function pluginHooksJson(): string {
+  const doc = {
+    description: 'izzy-ds edit-tier check for Swift and Kotlin files',
+    hooks: { [EVENT]: [{ matcher: MATCHERS['claude-code'], hooks: [claudeHandler('.', 'plugin')] }] },
+  };
+  return JSON.stringify(doc, null, 2) + '\n';
+}
+
+const KIT_GROUP_KEYS = new Set(['matcher', 'hooks']);
+const SLOT_BASE = 'izzy-ds-merge-slot';
+// The strip runs one cut at a time over the whole text, so its cost is the cuts times the size: a file over this size, or
+// holding more kit handlers than any real one does, is left to be merged by hand.
+const MAX_TEXT = 1024 * 1024;
+const MAX_KIT_HANDLERS = 64;
+
+// How many kit handlers `value` holds anywhere, stopping once past the limit.
+function countKitHandlers(value: unknown): number {
+  let n = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0 && n <= MAX_KIT_HANDLERS) {
+    const v = stack.pop();
+    if (Array.isArray(v)) stack.push(...(v as unknown[]));
+    else if (typeof v === 'object' && v !== null) {
+      if (isKitHookHandler(v)) n++;
+      else stack.push(...Object.values(v));
+    }
+  }
+  return n;
+}
+const memberOf = (span: JsonSpan, key: string): JsonSpan | undefined => (span.kind === 'object' ? span.members.find((m) => m.key === key)?.value : undefined);
+const parseAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice(span.start, span.end)) as unknown;
+const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n');
+
+// The leading whitespace of the line holding `pos`.
+function lineIndent(text: string, pos: number): string {
+  const from = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(from, pos))![0];
+}
+
+// `value` as JSON text: compact for a one-line context, else 2-space JSON whose lines after the first sit at `indent`.
+function render(value: unknown, multiline: boolean, indent: string, eol: string): string {
+  return multiline ? JSON.stringify(value, null, 2).split('\n').join(eol + indent) : JSON.stringify(value);
+}
+
+type Child = (multiline: boolean, indent: string, eol: string) => string;
+
+// `text` with a new last child in `container` (an array's element or an object's member), and nothing else changed.
+// After the last child: `,` plus the whitespace that separates the last two children (for the only child, the whitespace
+// before it). In an empty container: right after the opening bracket, with the container's own inside following, which
+// is what json-hook-strip gives back.
+function insertChild(text: string, container: JsonSpan, child: Child): string {
+  const eol = eolOf(text);
+  const kids =
+    container.kind === 'object'
+      ? container.members.map((m) => ({ start: m.start, end: m.value.end }))
+      : container.kind === 'array'
+        ? container.items.map((v) => ({ start: v.start, end: v.end }))
+        : [];
+  const open = container.start + 1;
+  if (kids.length === 0) {
+    const inside = text.slice(open, container.end - 1);
+    if (/[\r\n]/.test(inside)) {
+      const parent = lineIndent(text, container.start);
+      const indent = parent + (parent.startsWith('\t') ? '\t' : '  ');
+      return text.slice(0, open) + eol + indent + child(true, indent, eol) + text.slice(open);
+    }
+    return text.slice(0, open) + (inside === '' ? '' : ' ') + child(false, '', eol) + text.slice(open);
+  }
+  const last = kids[kids.length - 1]!;
+  const prev = kids[kids.length - 2];
+  const gap = prev ? text.slice(prev.end, last.start) : text.slice(open, last.start);
+  const white = prev ? gap.slice(gap.indexOf(',') + 1) : gap;
+  const multiline = /[\r\n]/.test(text.slice(container.start, container.end));
+  return text.slice(0, last.end) + ',' + white + child(multiline, lineIndent(text, last.start), eol) + text.slice(last.end);
+}
+
+const memberChild =
+  (key: string, value: unknown): Child =>
+  (multiline, indent, eol) =>
+    `${JSON.stringify(key)}: ${render(value, multiline, indent, eol)}`;
+const valueChild =
+  (value: unknown): Child =>
+  (multiline, indent, eol) =>
+    render(value, multiline, indent, eol);
+
+// A matcher group of izzy-ds handlers only (keys `matcher` and `hooks`), the first one in the event list.
+function findKitGroup(text: string, list: JsonSpan | undefined): JsonSpan | null {
+  if (list?.kind !== 'array') return null;
+  for (const item of list.items) {
+    if (item.kind !== 'object' || !item.members.every((m) => KIT_GROUP_KEYS.has(m.key))) continue;
+    const handlers = memberOf(item, 'hooks');
+    if (handlers?.kind === 'array' && handlers.items.length > 0 && handlers.items.every((h) => isKitHookHandler(parseAt(text, h)))) return item;
+  }
+  return null;
+}
+
+const eventList = (root: JsonSpan): JsonSpan | undefined => {
+  const hooks = memberOf(root, 'hooks');
+  return hooks === undefined ? undefined : memberOf(hooks, EVENT);
+};
+
+const invalid = (path: string, reason: string): Conflict => ({ path, reason: `${reason}; add the izzy-ds hook entry by hand` });
+
+/**
+ * Merges the izzy-ds hook group into `current` (the host's text, or null when absent) as a surgical text edit that
+ * json-hook-strip removes exactly: every byte outside the edit stays as the team wrote it.
+ */
+export function hookConfigStep(agent: HookAgent, current: string | null, packageDir = '.'): ApplyStep | Conflict {
+  const path = HOSTS[agent];
+  const group = groupFor(agent, packageDir);
+  if (!(group['hooks'] as unknown[]).every((h) => isKitHookHandler(h))) {
+    return { path, reason: `cannot write a hook entry for packageDir ${JSON.stringify(packageDir)}: its script path would not be recognised as izzy-ds's` };
+  }
+  const reverse = (created: string[][]) => ({ kind: 'json-hook-strip' as const, marker: IZZY_HOOK_MARKER, created });
+  const step = (before: string, after: string, created: string[][]): ApplyStep => ({
+    kind: 'integrate',
+    path,
+    before,
+    after,
+    description: `add the izzy-ds edit-tier hook to ${path}`,
+    reverse: reverse(created),
+  });
+  if (current === null) {
+    return step('', JSON.stringify({ hooks: { [EVENT]: [group] } }, null, 2) + '\n', [['hooks'], ['hooks', EVENT]]);
+  }
+  const read = readJsonSpans(current);
+  if (!read.ok) {
+    if (read.reason === 'not-json') return invalid(path, 'cannot merge a commented or invalid JSON file');
+    return invalid(path, read.reason === 'duplicate-key' ? 'cannot merge a JSON file that repeats a key' : 'cannot merge a JSON file nested this deep');
+  }
+  if (current.length > MAX_TEXT) return invalid(path, 'cannot merge a file this large (too large to merge safely)');
+  if (countKitHandlers(JSON.parse(current)) > MAX_KIT_HANDLERS) return invalid(path, 'cannot merge a file holding this many izzy-ds hook entries (too large to merge safely)');
+  const hooksAt = memberOf(read.tree, 'hooks');
+  if (read.tree.kind !== 'object') return invalid(path, 'cannot merge a file whose top level is not an object');
+  if (hooksAt !== undefined && hooksAt.kind !== 'object') return invalid(path, 'cannot merge a file whose "hooks" is not an object');
+  const listAt = eventList(read.tree);
+  if (listAt !== undefined && listAt.kind !== 'array') return invalid(path, `cannot merge a file whose "hooks.${EVENT}" is not a list`);
+
+  // An existing izzy-ds group in the event list is replaced where it stands. Every other izzy-ds handler goes the way
+  // the strip removes it, with the group held out of that by a placeholder.
+  const target = findKitGroup(current, listAt);
+  let SLOT = SLOT_BASE; // a placeholder the team's text does not contain, so no team element is mistaken for it
+  while (current.includes(SLOT)) SLOT += '_';
+  let text = current;
+  if (target !== null) text = current.slice(0, target.start) + JSON.stringify(SLOT) + current.slice(target.end);
+  const stripped = applyReversal(text, reverse([]));
+  if (stripped === null) return invalid(path, 'cannot merge this file');
+  text = stripped;
+  const tree = readJsonSpans(text);
+  if (!tree.ok) return invalid(path, 'cannot merge this file');
+  if (target !== null) {
+    const slot = eventList(tree.tree);
+    const at = slot?.kind === 'array' ? slot.items.find((i) => i.kind === 'string' && i.value === SLOT) : undefined;
+    if (at === undefined) return invalid(path, 'cannot merge this file');
+    const old = parseAt(current, target);
+    const oldText = current.slice(target.start, target.end);
+    const same = JSON.stringify(old) === JSON.stringify(group);
+    const fresh = same ? oldText : render(group, /[\r\n]/.test(oldText), lineIndent(text, at.start), eolOf(text));
+    return step(current, text.slice(0, at.start) + fresh + text.slice(at.end), []);
+  }
+  const root = tree.tree;
+  const hooks = memberOf(root, 'hooks');
+  const list = eventList(root);
+  if (list?.kind === 'array') return step(current, insertChild(text, list, valueChild(group)), []);
+  if (hooks?.kind === 'object') return step(current, insertChild(text, hooks, memberChild(EVENT, [group])), [['hooks', EVENT]]);
+  return step(current, insertChild(text, root, memberChild('hooks', { [EVENT]: [group] })), [['hooks'], ['hooks', EVENT]]);
+}
