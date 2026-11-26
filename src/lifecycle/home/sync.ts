@@ -5,19 +5,21 @@
 //     the sidecar and the tokens under .izzy-ds/home/);
 //   - a generated create of the same bytes at the repo root for PRODUCT.md, DESIGN.md and .impeccable/design.json, when
 //     the artifact lists them: impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file,
-//     and its skill reads PRODUCT.md and DESIGN.md from the root (a team's own file there is finalizePlan's `in the way`
-//     conflict, never overwritten);
-//   - a delete for every file under HOME_DIR the artifact doesn't list (never the mounted artifact), and for each root
+//     and its skill reads PRODUCT.md and DESIGN.md from the root (a team's own file in the way is left as it is: that
+//     create is left out of the plan with a note naming it, so the rest applies);
+//   - a delete for every file under HOME_DIR the artifact doesn't list (never the mounted artifact, nor the very file a
+//     listed spelling reaches on this disk), and for each root
 //     copy it no longer lists, but only while that copy equals the HOME_DIR one on disk, so a team's file is never deleted;
 //   - the CODEOWNERS block for the artifact's specs (codeownersSteps), whose kitBlocks go into the draft, so a block
 //     holding anything the kit didn't write is needs-confirmation;
 //   - in planSync only, the integrate on .izzy-ds/config.json that replaces the whole `home` pin.
+import type { BigIntStats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config, type HomePin } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
-import { readBytesSafe, readTextSafe, sha256 } from '../../core/safe-fs.js';
+import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { codeownersSteps, OWNERS_PATH, OwnersError, parseOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
@@ -33,6 +35,39 @@ const isMissing = (err: unknown) => {
   return code === 'ENOENT' || code === 'ENOTDIR';
 };
 
+/**
+ * The note for a root copy a project file is in the way of (one that exists, differs, and isn't the previous sync's copy,
+ * byte-equal to the HOME_DIR one): syncSteps leaves that create out, so the rest of the plan applies and the file stays.
+ */
+export const inTheWayNote = (p: string): string =>
+  `${p}: a project file is in the way of the home's copy, so sync leaves it as it is; the home's copy is in ${HOME_DIR}/${p} (move your content into the home to receive it here)`;
+
+// Whatever the file system refuses while sync reads the consumer's tree (EACCES, ELOOP, a name it can't decode, ...): a
+// PlanError naming the path and the error code, so sync exits 2 with it, never a stack trace. Its own refusals pass through.
+function readFailure(rel: string, err: unknown): unknown {
+  if (err instanceof PlanError || err instanceof UnsafePathError) return err;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (typeof code !== 'string') return err;
+  return new PlanError('invalid', `${rel} can't be read (${code}); make it a readable plain file or folder, or remove it, then run sync again`);
+}
+
+async function lstatOf(root: string, rel: string): Promise<BigIntStats | null> {
+  try {
+    return await lstat(path.join(root, ...rel.split('/')), { bigint: true });
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw readFailure(rel, err);
+  }
+}
+
+async function bytesOf(root: string, rel: string): Promise<Uint8Array> {
+  try {
+    return await readBytesSafe(root, rel);
+  } catch (err) {
+    throw readFailure(rel, err);
+  }
+}
+
 // The root copies (homeLayout({ role: 'both' })'s product, design and sidecar): PRODUCT.md, DESIGN.md, .impeccable/design.json.
 function rootCopies(): string[] {
   const both = homeLayout({ role: 'both' });
@@ -43,18 +78,19 @@ function rootCopies(): string[] {
 // entry a plain file or folder: a symlink or anything else there is refused, never followed (the mirror holds plain files).
 async function mirroredFiles(root: string): Promise<string[]> {
   for (const rel of [path.posix.dirname(HOME_DIR), HOME_DIR]) {
-    let st;
-    try {
-      st = await lstat(path.join(root, rel));
-    } catch (err) {
-      if (isMissing(err)) return [];
-      throw err;
-    }
+    const st = await lstatOf(root, rel);
+    if (st === null) return [];
     if (!st.isDirectory()) throw new PlanError('invalid', `${rel} is ${st.isSymbolicLink() ? 'a symlink' : 'not a folder'}; sync mirrors the home into a plain folder: remove it, then run sync again`);
   }
   const out: string[] = [];
   const walk = async (rel: string): Promise<void> => {
-    for (const d of await readdir(path.join(root, rel), { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = await readdir(path.join(root, ...rel.split('/')), { withFileTypes: true });
+    } catch (err) {
+      throw readFailure(rel, err);
+    }
+    for (const d of entries) {
       const child = `${rel}/${d.name}`;
       if (d.isDirectory()) await walk(child);
       else if (d.isFile()) out.push(child);
@@ -65,20 +101,29 @@ async function mirroredFiles(root: string): Promise<string[]> {
   return out.sort(byCodePoint);
 }
 
-// The bytes of `rel` when it is a plain file reached without a symlink on the way, else null.
-async function plainFile(root: string, rel: string): Promise<Uint8Array | null> {
+// What is at `rel`: nothing ('missing', a folder on the way missing too), the bytes of a plain file reached without a
+// symlink on the way, or 'other' (a link, a folder or anything else, at `rel` or on the way to it).
+async function entryAt(root: string, rel: string): Promise<Uint8Array | 'missing' | 'other'> {
   const parts = rel.split('/');
   for (let i = 1; i <= parts.length; i++) {
-    let st;
-    try {
-      st = await lstat(path.join(root, ...parts.slice(0, i)));
-    } catch (err) {
-      if (isMissing(err)) return null;
-      throw err;
-    }
-    if (i < parts.length ? !st.isDirectory() : !st.isFile()) return null;
+    const st = await lstatOf(root, parts.slice(0, i).join('/'));
+    if (st === null) return 'missing';
+    if (i < parts.length ? !st.isDirectory() : !st.isFile()) return 'other';
   }
-  return readBytesSafe(root, rel);
+  return bytesOf(root, rel);
+}
+
+// The bytes of `rel` when it is a plain file reached without a symlink on the way, else null.
+async function plainFile(root: string, rel: string): Promise<Uint8Array | null> {
+  const at = await entryAt(root, rel);
+  return typeof at === 'string' ? null : at;
+}
+
+// Whether `a` and `b` (under root) are one file on this disk: both exist and share device and inode. A case-insensitive
+// or normalization-insensitive disk reaches a leftover by the listed spelling; a case-sensitive one doesn't.
+async function sameFile(root: string, a: string, b: string): Promise<boolean> {
+  const [x, y] = [await lstatOf(root, a), await lstatOf(root, b)];
+  return x !== null && y !== null && x.dev === y.dev && x.ino === y.ino;
 }
 
 /**
@@ -103,16 +148,36 @@ export async function syncSteps(
 
   const mirror: ApplyStep[] = listed.map((p) => ({ kind: 'create', path: `${HOME_DIR}/${p}`, contents: contents(p), owner: 'generated' }));
   mirror.push({ kind: 'create', path: MOUNTED_ARTIFACT, contents: contents(ARTIFACT_PATH), owner: 'generated' });
-  const copies: ApplyStep[] = rootCopies()
-    .filter(listedHere)
-    .map((p) => ({ kind: 'create', path: p, contents: contents(p), owner: 'generated' }));
+  // A root copy is planned where nothing is, where the same bytes already are, or over the previous sync's copy (a plain
+  // file byte-equal to the HOME_DIR one on disk), as finalizePlan replaces it. A project file in the way (or a link or a
+  // folder) keeps its place: its create is left out with a note, so the mirror and the pin still apply (ruling, fix round 1).
+  const copies: ApplyStep[] = [];
+  const notes: string[] = [];
+  for (const p of rootCopies().filter(listedHere)) {
+    const want = contents(p);
+    const mine = await entryAt(root, p);
+    if (mine !== 'missing') {
+      const mounted = mine === 'other' ? null : await plainFile(root, `${HOME_DIR}/${p}`);
+      const replaceable = mine !== 'other' && (sha256(mine) === sha256(want) || (mounted !== null && sha256(mine) === sha256(mounted)));
+      if (!replaceable) {
+        notes.push(inTheWayNote(p));
+        continue;
+      }
+    }
+    copies.push({ kind: 'create', path: p, contents: want, owner: 'generated' });
+  }
 
-  // compared folded: on a case-insensitive disk a file the home renamed only in case is the listed one, not a leftover
-  const wanted = new Set([...listed.map((p) => fold(`${HOME_DIR}/${p}`)), fold(MOUNTED_ARTIFACT)]);
+  // A file under HOME_DIR the artifact doesn't list goes, unless it is the very file a listed spelling reaches on this disk
+  // (same device and inode): a case- or normalization-insensitive disk holds a home's case-only rename as one file, which
+  // the create rewrites; a case-sensitive one holds two, and the old one would be flagged by the home check forever.
+  const wanted = new Set([...listed.map((p) => `${HOME_DIR}/${p}`), MOUNTED_ARTIFACT]);
+  const byFold = new Map([...wanted].map((p) => [fold(p), p]));
   const drops: ApplyStep[] = [];
   for (const p of await mirroredFiles(root)) {
-    if (wanted.has(fold(p))) continue;
-    drops.push({ kind: 'delete', path: p, digest: sha256(await readBytesSafe(root, p)), description: `${p}: the home's artifact no longer lists it` });
+    if (wanted.has(p)) continue;
+    const twin = byFold.get(fold(p));
+    if (twin !== undefined && (await sameFile(root, p, twin))) continue;
+    drops.push({ kind: 'delete', path: p, digest: sha256(await bytesOf(root, p)), description: `${p}: the home's artifact no longer lists it` });
   }
   const copyDrops: ApplyStep[] = [];
   for (const p of rootCopies()) {
@@ -126,7 +191,7 @@ export async function syncSteps(
   const specsDir = homeLayout({ role: 'home' }).specs;
   const specFiles = listed.filter((p) => p.startsWith(`${specsDir}/`) && p.endsWith('.md')).map((p) => ({ path: `${HOME_DIR}/${p}`, text: contents(p) }));
   const block = await codeownersSteps(root, config, specFiles, owners);
-  return { steps: [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps], notes: block.notes, kitBlocks: block.kitBlocks };
+  return { steps: [...mirror, ...copies, ...drops, ...copyDrops, ...block.steps], notes: [...notes, ...block.notes], kitBlocks: block.kitBlocks };
 }
 
 const PIN_KEYS = ['url', 'ref', 'commit', 'digest'] as const;
@@ -173,7 +238,7 @@ async function readOwners(root: string): Promise<string[]> {
     text = await readTextSafe(root, OWNERS_PATH);
   } catch (err) {
     if (isMissing(err)) return [];
-    throw err;
+    throw readFailure(OWNERS_PATH, err);
   }
   try {
     return parseOwners(text);
@@ -187,14 +252,24 @@ async function readOwners(root: string): Promise<string[]> {
  * The sync plan for a consumer. Without `ref` it fetches the pinned ref, refuses a tag that moved off the pinned commit
  * and an artifact whose digest isn't the pinned one; with `ref` it takes that tag's commit and digest (the URL never
  * changes). Steps: syncSteps, then homePinStep, in one plan. The plan's notes name the home, the commit and the
- * artifact digest, then syncSteps' notes; its next step is `<cliCommand> apply`.
+ * artifact digest, then syncSteps' notes; its next step is `<cliCommand> apply`. `deps.env`: the environment whose
+ * per-user folder finalizePlan's pending-apply and lock checks read (the command's, as recordPlan gets it).
  */
-export async function planSync(root: string, opts: { ref?: string; date: string }, deps: { git?: GitRunner; pkgRoot?: string } = {}): Promise<Plan> {
+export async function planSync(
+  root: string,
+  opts: { ref?: string; date: string },
+  deps: { git?: GitRunner; pkgRoot?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<Plan> {
   const config = await loadConfig(root);
   if (config.role !== 'consumer') throw new PlanError('invalid', 'sync is for consumer repositories');
   const pin = config.home;
   if (pin === undefined) throw new PlanError('invalid', `${CONFIG_PATH} has no home pin, so there is nothing to sync`);
-  const configText = await readTextSafe(root, CONFIG_PATH);
+  let configText: string;
+  try {
+    configText = await readTextSafe(root, CONFIG_PATH);
+  } catch (err) {
+    throw readFailure(CONFIG_PATH, err);
+  }
   const ref = opts.ref ?? pin.ref;
   const fetched = await fetchHomeArtifact(root, { url: pin.url, ref }, { ...(opts.ref === undefined ? { expectCommit: pin.commit } : {}), ...(deps.git ? { git: deps.git } : {}) });
   if (opts.ref === undefined && fetched.digest !== pin.digest)
@@ -214,5 +289,6 @@ export async function planSync(root: string, opts: { ref?: string; date: string 
     root,
     { command: 'sync', phase: 'sync', createdAt: opts.date, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [`${cli} apply`], kitBlocks: sync.kitBlocks },
     deps.pkgRoot,
+    deps.env,
   );
 }

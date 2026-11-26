@@ -18,12 +18,13 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { ARTIFACT_PATH, homeArtifactCheck, parseArtifact, type HomeArtifact } from '../../src/lifecycle/home/artifact.js';
 import { fetchHomeArtifact, listHomeTags, parseHomeSpec, PROTOCOL_FLAGS, type GitRunner } from '../../src/lifecycle/home/git.js';
-import { homePinStep, planSync, syncSteps } from '../../src/lifecycle/home/sync.js';
+import { homePinStep, inTheWayNote, planSync, syncSteps } from '../../src/lifecycle/home/sync.js';
 import { prettyJson } from '../../src/lifecycle/json.js';
 import { cliCommand, kitVersion } from '../../src/lifecycle/package.js';
 import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey, MANIFEST_PATH } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
+import { withApplyLock } from '../../src/lifecycle/user-dir.js';
 import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { loadSpecs } from '../../src/spec/load.js';
 import { tempDir } from '../helpers/temp.js';
@@ -37,7 +38,6 @@ const OWNER = '@octo-org/design-system'; // test input
 const DATE = '2026-11-26'; // test input
 const TAG = (v: string) => `izzy-ds-home@${v}`;
 const ROOT_COPIES = ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json'];
-const IN_THE_WAY = "a project file is in the way of the home's copy; move its content into the home";
 const noTTY = { isTTY: false, confirm: async () => '' };
 
 interface Release {
@@ -254,24 +254,50 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     for (const p of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) expect(exists(c.root, p)).toBe(false);
   });
 
-  it("gives a team's own root DESIGN.md the in-the-way conflict, keeps every other step in the plan, and leaves the file", async () => {
+  it("leaves a team's own root DESIGN.md out of the plan with a note naming it, and applies every other step", async () => {
     const own = '# Our design notes (test input)\n';
     const c = consumer('0.1.0', { 'DESIGN.md': own });
     const clean = consumer();
     const planned = await sync(c);
-    expect(planned.code).toBe(1); // a plan with a conflict is a blocking finding
-    expect(planned.io.stdout.join('\n')).toContain(`DESIGN.md: ${IN_THE_WAY}`);
+    expect(planned.io.stderr).toEqual([]);
+    expect(planned.code).toBe(0);
+    expect(planned.io.stdout.join('\n')).toContain(`note: ${inTheWayNote('DESIGN.md')}`);
     const plan = await readPlan(c.root);
-    expect(plan.conflicts).toEqual([{ path: 'DESIGN.md', reason: IN_THE_WAY }]);
+    expect(plan.conflicts).toEqual([]);
+    expect(plan.notes).toContain(inTheWayNote('DESIGN.md'));
     expect((await sync(clean)).code).toBe(0);
     const cleanPlan = await readPlan(clean.root);
     expect(plan.steps).toEqual(cleanPlan.steps.filter((s) => !(s.kind === 'create' && s.path === 'DESIGN.md')));
 
-    const refused = await apply(c);
-    expect(refused.code).toBe(2);
-    expect(refused.io.stderr.join('')).toContain('conflict');
+    const applied = await apply(c);
+    expect(applied.io.stderr).toEqual([]);
+    expect(applied.code).toBe(0);
     expect(text(c.root, 'DESIGN.md')).toBe(own);
-    expect(exists(c.root, HOME_DIR)).toBe(false);
+    const v1 = rel('0.1.0');
+    for (const p of Object.keys(v1.artifact.files)) expect(bytes(c.root, `${HOME_DIR}/${p}`)).toEqual(v1.files[p]);
+    for (const p of ['PRODUCT.md', '.impeccable/design.json']) expect(bytes(c.root, p)).toEqual(v1.files[p]);
+    expect((await loadConfig(c.root)).home).toEqual(pinOf('0.1.0'));
+  });
+
+  it('replaces a root copy that is still the previous sync’s copy, and leaves one in the way as a link or a folder', async () => {
+    const c = consumer();
+    await synced(c);
+    // the previous sync's copy (byte-equal to the HOME_DIR one): replaced by the new release's
+    expect((await sync(c, { ref: TAG('0.2.0') })).code).toBe(0);
+    expect(pathsOf((await readPlan(c.root)).steps, 'create')).toContain('PRODUCT.md');
+    const d = consumer('0.1.0', { 'docs/design.md': '# ours (test input)\n' });
+    fs.mkdirSync(path.join(d.root, '.impeccable/design.json'), { recursive: true }); // test input: a folder in the way
+    if (process.platform !== 'win32') fs.symlinkSync('docs/design.md', path.join(d.root, 'DESIGN.md')); // test input: a link in the way
+    expect((await sync(d)).code).toBe(0);
+    const plan = await readPlan(d.root);
+    expect(plan.conflicts).toEqual([]);
+    const creates = pathsOf(plan.steps, 'create');
+    expect(creates).not.toContain('.impeccable/design.json');
+    expect(plan.notes).toContain(inTheWayNote('.impeccable/design.json'));
+    if (process.platform !== 'win32') {
+      expect(creates).not.toContain('DESIGN.md');
+      expect(plan.notes).toContain(inTheWayNote('DESIGN.md'));
+    }
   });
 
   it('sync --ref re-pins: only home.ref, home.commit and home.digest change in config.json, and the mirror follows', async () => {
@@ -356,6 +382,40 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(r.io.stderr.join('')).toContain(`${OWNERS_PATH}:1:`);
     expect(await readTree(c.root)).toEqual(before);
   });
+
+  // permissions don't stop root, so these run only as another user, on POSIX
+  const asUser = process.platform === 'win32' || process.getuid?.() === 0;
+  it.skipIf(asUser)('exits 2 naming the folder or file, with the error code, when the mounted home can’t be read', async () => {
+    const c = consumer();
+    await synced(c);
+    const folder = path.join(c.root, HOME_DIR, 'specs/patterns');
+    const leftover = `${HOME_DIR}/specs/leftover.md`;
+    write(c.root, leftover, '# left over (test input)\n');
+    fs.chmodSync(path.join(c.root, leftover), 0o000);
+    try {
+      let r = await sync(c);
+      expect(r.code).toBe(2);
+      expect(r.io.stderr.join('\n')).toContain(leftover);
+      expect(r.io.stderr.join('\n')).toContain('EACCES');
+      fs.chmodSync(path.join(c.root, leftover), 0o644);
+      fs.chmodSync(folder, 0o000);
+      r = await sync(c);
+      expect(r.code).toBe(2);
+      expect(r.io.stderr.join('\n')).toContain(`${HOME_DIR}/specs/patterns`);
+      expect(r.io.stderr.join('\n')).toContain('EACCES');
+    } finally {
+      fs.chmodSync(folder, 0o755);
+      fs.chmodSync(path.join(c.root, leftover), 0o644);
+    }
+  });
+
+  it("refuses to plan while this user's apply holds the repository's lock in the per-user folder the command was given", async () => {
+    const c = consumer();
+    const r = await withApplyLock(fs.realpathSync(c.root), c.env, () => sync(c));
+    expect(r.code).toBe(2);
+    expect(r.io.stderr.join('\n')).toMatch(/apply/);
+    expect(exists(c.root, '.izzy-ds/plan.json')).toBe(false);
+  });
 });
 
 describe('homePinStep', () => {
@@ -388,12 +448,14 @@ describe('homePinStep', () => {
 });
 
 describe('syncSteps', () => {
-  it('deletes a mounted file the artifact no longer lists, but never one the home renamed only in letter case', async () => {
+  it('deletes a mounted file the artifact no longer lists, and one the home renamed only in letter case unless this disk holds both names as one file', async () => {
     const root = tempDir('izzy-ds-consumer-');
     const pin: HomePin = { url: HOME_URL, ref: TAG('0.1.0'), commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
     write(root, CONFIG_PATH, consumerConfig(pin));
     write(root, `${HOME_DIR}/specs/Button.md`, SPEC); // the previous sync's name
     write(root, `${HOME_DIR}/specs/old.md`, '# old (test input)\n');
+    // the temp volume's own answer: does the lower-case spelling reach the file written as Button.md?
+    const caseInsensitive = exists(root, `${HOME_DIR}/specs/button.md`);
     const listed = { 'specs/button.md': sha256(SPEC) };
     const artifact = artifactText(listed);
     const fetched = {
@@ -406,8 +468,34 @@ describe('syncSteps', () => {
       ]),
     };
     const { steps } = await syncSteps(root, fetched, await loadConfig(root), []);
-    expect(pathsOf(steps, 'delete')).toEqual([`${HOME_DIR}/specs/old.md`]);
+    // on a case-sensitive disk Button.md is a second file the check would flag forever, so it goes
+    expect(pathsOf(steps, 'delete')).toEqual(caseInsensitive ? [`${HOME_DIR}/specs/old.md`] : [`${HOME_DIR}/specs/Button.md`, `${HOME_DIR}/specs/old.md`]);
     expect(pathsOf(steps, 'create')).toEqual([`${HOME_DIR}/specs/button.md`, `${HOME_DIR}/${ARTIFACT_PATH}`]);
+  });
+
+  it('deletes a leftover whose folded name matches a listed path that is another file on this disk', async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    const pin: HomePin = { url: HOME_URL, ref: TAG('0.1.0'), commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
+    write(root, CONFIG_PATH, consumerConfig(pin));
+    // test input: the listed name in NFC and a leftover in NFD; a disk that keeps both as two files gets the delete
+    const nfc = 'specs/café.md';
+    const nfd = 'specs/café.md';
+    write(root, `${HOME_DIR}/${nfd}`, '# old (test input)\n');
+    const sameFile = exists(root, `${HOME_DIR}/${nfc}`);
+    const body = Buffer.from('# new (test input)\n');
+    const artifact = artifactText({ [nfc]: sha256(body) });
+    const fetched = {
+      commit: 'c'.repeat(40),
+      digest: sha256(artifact),
+      artifact: parseArtifact(artifact),
+      files: new Map<string, Uint8Array>([
+        [nfc, body],
+        [ARTIFACT_PATH, Buffer.from(artifact)],
+      ]),
+    };
+    const on = fs.readdirSync(path.join(root, HOME_DIR, 'specs'))[0]!; // the name as this disk lists it
+    const { steps } = await syncSteps(root, fetched, await loadConfig(root), []);
+    expect(pathsOf(steps, 'delete')).toEqual(sameFile ? [] : [`${HOME_DIR}/specs/${on}`]);
   });
 
   it.skipIf(process.platform === 'win32')('refuses a symlink planted in the mounted home, naming it', async () => {

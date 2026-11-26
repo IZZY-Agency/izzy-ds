@@ -53,7 +53,8 @@ function summary(plan: Plan): string[] {
 export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps = {}): Promise<0 | 1 | 2> {
   try {
     const root = io.findRoot ? await io.findRoot() : io.root;
-    const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), date: io.today() }, deps);
+    // the same environment for the planning gates (finalizePlan) as for the record: one per-user folder
+    const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), date: io.today() }, { ...deps, env: io.env });
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
