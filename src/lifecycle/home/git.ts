@@ -21,6 +21,7 @@ import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
+import { withHint } from '../../check/hints.js';
 import { remoteGit, type RemoteGitOptions, type RemoteProtocol } from '../../check/git.js';
 import { isGitRef, isHomeUrl } from '../../core/config.js';
 import { resolveInside, sha256, UnsafePathError } from '../../core/safe-fs.js';
@@ -296,7 +297,7 @@ async function fetchInto(
   await must(git, [...protocolFlags(), ...base, 'init', '--bare', '-q', '--template=', tmp], local, `making a scratch repository for ${home}`);
   const scratch = (p?: RemoteProtocol) => [...protocolFlags(p), ...base, `--git-dir=${tmp}`];
   const reaching = [...scratch(protocol), '-c', `remote.${REMOTE}.url=${remote}`];
-  const where = protocol === 'file' ? "; set uploadpack.allowFilter=true in that repository's own config" : '';
+  const where = protocol === 'file' ? "set uploadpack.allowFilter=true in that repository's own config" : '';
 
   // 1. the tag's commit and its trees, no blob
   await must(
@@ -308,7 +309,10 @@ async function fetchInto(
   const afterTree = await folderBytes(tmp);
   if (afterTree > caps.maxTotalBytes)
     throw invalid(
-      `${home}: its server sent ${afterTree} bytes for the tag's commit and trees, past the ${caps.maxTotalBytes}-byte cap: it ignores --filter=blob:none and sends every file of the tree${where}; nothing was planned or written`,
+      withHint(
+        withHint(`${home}: its server sent ${afterTree} bytes for the tag's commit and trees, past the ${caps.maxTotalBytes}-byte cap: it ignores --filter=blob:none and sends every file of the tree`, where),
+        'nothing was planned or written',
+      ),
     );
   const commit = text(await must(git, [...scratch(), 'rev-parse', '--verify', `${HOME_REF}^{commit}`], local, `reading the commit of tag ${src.ref}`)).trim();
   if (!OID.test(commit)) throw invalid(`${home}: the tag doesn't name a commit`);
