@@ -3,6 +3,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir, tempNameFor } from '../../src/lifecycle/plan/paths.js';
@@ -249,7 +250,7 @@ describe.skipIf(process.platform === 'win32')('row 3: a per-user record alone ho
     await saveJournal(f.root, { version: 1, entries: [], pending: { id, startedAt: '2026-11-03', done: [], backups: {} } });
     renameSync(at(JOURNAL_PATH), at('docs/journal.json'));
     symlinkSync('../docs/journal.json', at(JOURNAL_PATH));
-    expect(message(await outcome(planned(f, draft('init', [editX]))))).toBe('an interrupted apply is pending; run izzy-ds apply --rollback');
+    expect(message(await outcome(planned(f, draft('init', [editX]))))).toBe(`an interrupted apply is pending; run npx izzy-ds@${kitVersion()} apply --rollback`);
   });
 });
 

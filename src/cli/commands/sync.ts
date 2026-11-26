@@ -26,8 +26,8 @@ export interface SyncDeps {
 
 
 // `cli`: the izzy-ds command this consumer runs (cliCommand); sync names the apply itself, as init does (Plan.next is what
-// to do after the plan is applied)
-function summary(plan: Plan, cli: string): string[] {
+// to do after the plan is applied). A plan with nothing to apply names no command, so it needs none.
+function summary(plan: Plan, cli?: string): string[] {
   const out: string[] = [];
   if (plan.steps.length === 0 && plan.conflicts.length === 0) {
     out.push('izzy-ds sync: the mounted home already matches the pin; nothing to apply');
@@ -46,7 +46,7 @@ function summary(plan: Plan, cli: string): string[] {
     for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
     return out;
   }
-  out.push(`next: ${cli} apply`);
+  if (cli !== undefined) out.push(`next: ${cli} apply`);
   for (const n of plan.next) out.push(`next: ${n}`);
   return out;
 }
