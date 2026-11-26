@@ -850,9 +850,13 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
     const r = await fixtureRepo();
     await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
     await applyWithFakeRunner(r, await setup(r, { agents: undefined }));
+    // a team edit after the apply (test input): another prefix, and the file re-indented
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...parseConfig(read(r.root, CONFIG_PATH)), prefix: 'teamprefix' }, null, 4) + '\n');
     const config = read(r.root, CONFIG_PATH);
 
-    const again = await setup(r, { agents: undefined });
+    let given: Config | undefined;
+    const again = await setup(r, { agents: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
+    expect(given?.prefix).toBe('teamprefix'); // the adapters get the config on disk
     expect(again.steps).toEqual([]);
     expect(again.conflicts).toEqual([]);
     const out = io(r.root, r.env);
