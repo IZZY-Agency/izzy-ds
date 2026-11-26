@@ -9,6 +9,7 @@ import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { HOME_DIR } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256 } from '../../core/safe-fs.js';
+import { workflowHygieneProblems } from '../ci/hygiene.js';
 import { prettyJson } from '../json.js';
 import { cliCommand, kitVersion } from '../package.js';
 import { assertNotApplying } from '../user-dir.js';
@@ -240,6 +241,11 @@ async function buildPlan(
         break;
 
       case 'create': {
+        // every generated workflow, an adapter's included, must meet the hygiene rules of spec §9.6
+        if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(step.path)) {
+          const problems = workflowHygieneProblems(step.contents);
+          if (problems.length > 0) throw new PlanError('invalid', `the workflow ${step.path} breaks the CI hygiene rules: ${problems.join('; ')}`);
+        }
         // a kit file goes only where no link redirects it (round 9, M-3): `.izzy-ds/android -> ../.github/workflows` would
         // land it in the workflows; the documented agent-folder links stay the exception (kitPathTrusted)
         if (step.owner === 'kit' && !virtual.has(step.path) && !(await kitPathTrusted(root, step.path))) {
