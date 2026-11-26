@@ -3,7 +3,8 @@
 // strings written into the temp repos. None is real.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkFreshness } from '../../src/build/freshness.js';
 import { runBuild } from '../../src/build/run-build.js';
 import { generators } from '../../src/build/generators.js';
 import { coreChecks } from '../../src/check/core-checks.js';
@@ -38,6 +39,7 @@ const extra: Generator[] = [];
 const dirs: string[] = [];
 
 beforeEach(async () => {
+  isolateGit(); // no GIT_* variable of a hook, no global config: the same on every machine
   root = await copyFixture('basic');
   dirs.push(root);
   config = await loadConfig(root);
@@ -47,6 +49,7 @@ beforeEach(async () => {
   generators.push(stubA, stubB);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const g of [stubA, stubB, ...extra]) {
     const i = generators.indexOf(g);
     if (i !== -1) generators.splice(i, 1);
@@ -127,6 +130,7 @@ describe('homeArtifactGenerator', () => {
   });
 
   it('keeps the committed sourceCommit when the files are equal, otherwise uses HEAD, or null outside git', async () => {
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(root)); // an enclosing repository can't be found
     const first = await generate();
     expect(first.sourceCommit).toBeNull(); // the temp folder is no git repository
     const kept = { ...first, sourceCommit: 'a'.repeat(40) };
@@ -139,10 +143,24 @@ describe('homeArtifactGenerator', () => {
   });
 
   it('records git rev-parse HEAD when the files changed inside a repository', async () => {
-    isolateGit();
     fs.rmSync(path.join(root, ARTIFACT_PATH), { force: true });
     initRepo(root);
     const head = git(root, 'rev-parse', 'HEAD').trim();
+    expect((await generate()).sourceCommit).toBe(head);
+  });
+
+  // review P3: a SHA-256 repository names a 64-hex commit; that is a commit too, not "no git"
+  it('records the 64-hex HEAD of a SHA-256 repository', async () => {
+    fs.rmSync(path.join(root, ARTIFACT_PATH), { force: true });
+    try {
+      git(root, 'init', '-q', '-b', 'main', '--object-format=sha256');
+    } catch {
+      return; // this git can't make a SHA-256 repository
+    }
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'init');
+    const head = git(root, 'rev-parse', 'HEAD').trim();
+    expect(head).toMatch(/^[0-9a-f]{64}$/);
     expect((await generate()).sourceCommit).toBe(head);
   });
 
@@ -155,6 +173,130 @@ describe('homeArtifactGenerator', () => {
     expect(() => parseArtifact(JSON.stringify({ ...artifact, files: { 'dist/a.json': 'sha256:zz' } }))).toThrow(ArtifactError);
     expect(() => parseArtifact(JSON.stringify({ ...artifact, extra: 1 }))).toThrow(ArtifactError);
     expect(() => parseArtifact('{"__proto__":{},"version":1}')).toThrow(ArtifactError);
+  });
+
+  // review P3: each refusal is tested from an otherwise valid artifact, so removing it breaks a test
+  it('refuses an inputsDigest that is not the digest of the files', async () => {
+    const artifact = await generate();
+    expect(() => parseArtifact(JSON.stringify({ ...artifact, inputsDigest: sha256('x') }))).toThrow(/inputsDigest/);
+  });
+
+  it('refuses a forbidden key inside files or tools in an otherwise valid artifact', async () => {
+    const text = prettyJson(await generate());
+    expect(() => parseArtifact(text)).not.toThrow();
+    for (const member of ['files', 'tools']) {
+      const poisoned = text.replace(`"${member}": {`, `"${member}": {\n  "__proto__": {},`);
+      expect(poisoned).not.toBe(text);
+      expect(() => parseArtifact(poisoned), member).toThrow(/forbidden key|not readable/);
+    }
+  });
+
+  it('refuses a repeated key in an otherwise valid artifact', async () => {
+    const text = prettyJson(await generate());
+    const repeated = text.replace('"kit":', '"kit": "other",\n  "kit":');
+    expect(repeated).not.toBe(text);
+    expect(() => parseArtifact(repeated)).toThrow(ArtifactError);
+  });
+
+  it('in a home repo, leaves out a generator whose roles include consumer (the consumer rebuilds it)', async () => {
+    const built: Generator = { name: 'consumer-built', roles: ['home', 'consumer'], generate: async () => [{ path: '.i18n/en-XA.json', contents: '{}\n' }] };
+    generators.push(built);
+    extra.push(built);
+    const artifact = await generate({ ...config, role: 'home' });
+    expect(Object.keys(artifact.files).some((p) => p.includes('en-XA'))).toBe(false);
+    expect(artifact.generators).not.toContain('consumer-built');
+    expect(artifact.generators).toEqual(expect.arrayContaining(['stub-a', 'stub-b']));
+  });
+
+  it('leaves a consumer-built generator out in a both repo too (never a dot path refusal)', async () => {
+    const built: Generator = { name: 'consumer-built', roles: ['home', 'consumer'], generate: async () => [{ path: 'dist/consumer-built.json', contents: '{}\n' }] };
+    generators.push(built);
+    extra.push(built);
+    const artifact = await generate();
+    expect(artifact.files['dist/consumer-built.json']).toBeUndefined();
+  });
+
+  // review P1: the registry on disk lists the orphans the build kept; the artifact hashes those bytes
+  it('hashes dist/registry.json as runBuild writes it, with an unowned orphan listed', async () => {
+    await runBuild(root, config, generators);
+    const registryPath = path.join(root, 'dist/registry.json');
+    const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8')) as { generated: { web: string[] } };
+    registry.generated.web.push('dist/css/legacy.css');
+    fs.writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\n`);
+    fs.mkdirSync(path.join(root, 'dist/css'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'dist/css/legacy.css'), '/* test input: no kit marker */\n');
+    const result = await runBuild(root, config, generators);
+    expect(result.unowned).toEqual(['dist/css/legacy.css']);
+    const onDisk = fs.readFileSync(registryPath);
+    expect((JSON.parse(onDisk.toString('utf8')) as { orphans?: string[] }).orphans).toEqual(['dist/css/legacy.css']);
+    const artifact = parseArtifact(fs.readFileSync(path.join(root, ARTIFACT_PATH), 'utf8'));
+    expect(artifact.files['dist/registry.json']).toBe(sha256(onDisk));
+    const fresh = (await checkFreshness(root, config, generators)).filter((u) => u.unit.endsWith('dist/registry.json') || u.unit.endsWith('dist/artifact.json'));
+    expect(fresh.map((u) => u.outcome)).toEqual(fresh.map(() => 'pass'));
+    expect(fresh).not.toHaveLength(0);
+  });
+
+  // review P2: inputs read from disk are regular, non-executable files at plain paths
+  describe.skipIf(process.platform === 'win32')('disk inputs', () => {
+    const refused = async (rel: string, why: RegExp) => {
+      const err = await homeArtifactGenerator.generate(root, config).catch((e: unknown) => e);
+      expect(err, rel).toBeInstanceOf(ArtifactError);
+      expect((err as ArtifactError).path).toBe(rel);
+      expect((err as ArtifactError).message).toContain(rel);
+      expect((err as ArtifactError).message).toMatch(why);
+    };
+
+    it('refuses a symlinked PRODUCT.md', async () => {
+      fs.writeFileSync(path.join(root, 'real-product.md'), '# Product (test input)\n');
+      fs.rmSync(path.join(root, 'PRODUCT.md'));
+      fs.symlinkSync('real-product.md', path.join(root, 'PRODUCT.md'));
+      await refused('PRODUCT.md', /symlink/);
+    });
+
+    it('refuses a symlinked token file', async () => {
+      const source = await loadTokenSource(root);
+      const rel = source.files.find((f) => f !== 'tokens/izzy-ds.resolver.json' && f.endsWith('.json'))!;
+      // the link stays inside the tokens folder, where the loader itself accepts it
+      fs.copyFileSync(path.join(root, rel), path.join(root, `${rel}.copy`));
+      fs.rmSync(path.join(root, rel));
+      fs.symlinkSync(`${path.basename(rel)}.copy`, path.join(root, rel));
+      await refused(rel, /symlink/);
+    });
+
+    it('refuses a symlinked spec, never leaving it silently out', async () => {
+      fs.writeFileSync(path.join(root, 'real-spec.md'), '# spec (test input)\n');
+      fs.symlinkSync('../real-spec.md', path.join(root, 'specs/linked.md'));
+      await refused('specs/linked.md', /symlink/);
+    });
+
+    it('refuses a symlinked specs folder', async () => {
+      fs.renameSync(path.join(root, 'specs'), path.join(root, 'real-specs'));
+      fs.symlinkSync('real-specs', path.join(root, 'specs'));
+      await refused('specs', /symlink/);
+    });
+
+    it('refuses a spec, a PRODUCT.md and a token file with an executable bit', async () => {
+      fs.chmodSync(path.join(root, 'specs/components/button.md'), 0o755);
+      await refused('specs/components/button.md', /executable/);
+      fs.chmodSync(path.join(root, 'specs/components/button.md'), 0o644);
+      fs.chmodSync(path.join(root, 'PRODUCT.md'), 0o744);
+      await refused('PRODUCT.md', /executable/);
+      fs.chmodSync(path.join(root, 'PRODUCT.md'), 0o644);
+      const rel = (await loadTokenSource(root)).files[0]!;
+      fs.chmodSync(path.join(root, rel), 0o700);
+      await refused(rel, /executable/);
+    });
+  });
+
+  // review P3: two paths a macOS or Windows consumer would hold as one
+  it('refuses two paths that differ only by case, naming both', async () => {
+    const clash: Generator = { name: 'clash', generate: async () => [{ path: 'Product.md', contents: 'x\n' }] };
+    generators.push(clash);
+    extra.push(clash);
+    const err = await homeArtifactGenerator.generate(root, config).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ArtifactError);
+    expect((err as ArtifactError).message).toContain('Product.md');
+    expect((err as ArtifactError).message).toContain('PRODUCT.md');
   });
 });
 
@@ -208,6 +350,61 @@ describe('homeArtifactCheck', () => {
 
   it('returns nothing for a home or both repo', async () => {
     expect(await homeArtifactCheck.run(ctxOf(config, root))).toEqual([]);
+    expect(await homeArtifactCheck.run(ctxOf({ ...config, role: 'home' }, root))).toEqual([]);
+  });
+
+  // review P2: a link on the way to a listed file is never a pass (sync can't restore it: writeFileSafe refuses a link)
+  describe.skipIf(process.platform === 'win32')('links in the mirror', () => {
+    it('errors for a listed file that is a symlink to a file with the same bytes', async () => {
+      fs.copyFileSync(at(`${HOME_DIR}/dist/stub-a.json`), at('same-bytes.json'));
+      fs.rmSync(at(`${HOME_DIR}/dist/stub-a.json`));
+      fs.symlinkSync('../../../same-bytes.json', at(`${HOME_DIR}/dist/stub-a.json`));
+      await failing(`${HOME_DIR}/dist/stub-a.json`);
+    });
+
+    it('errors for a root DESIGN.md that is a symlink to the mirrored one', async () => {
+      fs.rmSync(at('DESIGN.md'));
+      fs.symlinkSync(`${HOME_DIR}/DESIGN.md`, at('DESIGN.md'));
+      await failing('DESIGN.md');
+    });
+
+    it('errors for a root sidecar reached through a symlinked .impeccable folder', async () => {
+      fs.renameSync(at('.impeccable'), at('real-impeccable'));
+      fs.symlinkSync('real-impeccable', at('.impeccable'));
+      await failing('.impeccable/design.json');
+    });
+
+    it('errors for a home folder that is a symlink to a copy of the same files', async () => {
+      fs.renameSync(at(HOME_DIR), at('.izzy-ds-copy'));
+      fs.symlinkSync('../.izzy-ds-copy', at(HOME_DIR));
+      expect((await failing(HOME_DIR)).detail).toMatch(/^\.izzy-ds\/home is a symlink/); // the link itself is named
+    });
+
+    it('errors for a folder inside the home that is a symlink', async () => {
+      fs.renameSync(at(`${HOME_DIR}/dist`), at('dist-copy'));
+      fs.symlinkSync('../../dist-copy', at(`${HOME_DIR}/dist`));
+      expect((await failing(`${HOME_DIR}/dist`)).detail).toMatch(/^\.izzy-ds\/home\/dist is a symlink/);
+    });
+
+    it('errors for a mirrored artifact that is a symlink to a file with the same bytes', async () => {
+      fs.copyFileSync(at(`${HOME_DIR}/${ARTIFACT_PATH}`), at('artifact-copy.json'));
+      fs.rmSync(at(`${HOME_DIR}/${ARTIFACT_PATH}`));
+      fs.symlinkSync('../../../artifact-copy.json', at(`${HOME_DIR}/${ARTIFACT_PATH}`));
+      await failing(`${HOME_DIR}/${ARTIFACT_PATH}`);
+    });
+  });
+
+  // review P3: the unit keeps its name when the folder can't be listed
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports an unreadable folder under the one unit name', async () => {
+    fs.mkdirSync(at(`${HOME_DIR}/locked`));
+    fs.chmodSync(at(`${HOME_DIR}/locked`), 0o000);
+    try {
+      const units = await homeArtifactCheck.run(ctxOf());
+      expect(units).toHaveLength(1);
+      expect(units[0]).toMatchObject({ unit: 'core:freshness:home-artifact', outcome: 'error' });
+    } finally {
+      fs.chmodSync(at(`${HOME_DIR}/locked`), 0o755);
+    }
   });
 
   it('passes for a healthy mirror', async () => {

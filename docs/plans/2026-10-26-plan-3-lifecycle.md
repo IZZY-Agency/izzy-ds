@@ -1482,15 +1482,16 @@ export const homeArtifactCheck: CoreCheck;                   // name 'home-artif
   - no segment starting with `.`, except the exact path `.impeccable/design.json`
   - an extension in `ALLOWED_EXTENSIONS`
 - The **generator** returns `[]` for role `consumer`, a defensive guard that `build` never reaches (its `roles` is the default `['home']`). Otherwise:
-  1. Call `generateAll(root, config, generators.filter(g => g.name !== 'home-artifact' && g.name !== 'codeowners'))` in memory. This follows Plan 1's rule: never read another generator's file from disk. The outputs cover every platform in `config.outputs`, `dist/registry.json`, `DESIGN.md`, `.impeccable/design.json` and `specs/index.md`.
-  2. Add `loadTokenSource(root).files` (the canonical token inputs, per Plan 1), every `specs/**/*.md`, and `PRODUCT.md`, all from disk.
+  1. Call `generateAll(root, config, generators.filter(g => g.name !== 'home-artifact' && g.name !== 'codeowners' && !(g.roles ?? ['home']).includes('consumer')))` in memory. This follows Plan 1's rule: never read another generator's file from disk. A generator whose `roles` include `'consumer'` (such as the web pseudo-locale) stays out: the consumer rebuilds its files itself and Plan 1's freshness check covers them. The outputs cover every platform in `config.outputs`, `dist/registry.json`, `DESIGN.md`, `.impeccable/design.json` and `specs/index.md`.
+     The registry is hashed as `build` writes it, with the orphans step (`registryAsWritten` in `src/build/run-build.ts`, the one helper `runBuild`, `checkFreshness` and this generator share), so `files['dist/registry.json']` is the sha256 of the bytes on disk.
+  2. Add `loadTokenSource(root).files` (the canonical token inputs, per Plan 1), every `specs/**/*.md`, and `PRODUCT.md`, all from disk. Each is a regular file with no executable bit at a plain path: a symlink (also a symlinked `specs/` folder or an entry below it) or a non-regular entry is an `ArtifactError` naming the path.
   3. A disallowed path throws `ArtifactError`, naming the generator and the path.
   4. Hash every file. `dist/artifact.json` can't list its own hash, so it is never in `files`: `sync` mirrors it by name and the check verifies it against `config.home.digest` instead.
 - **`sourceCommit`:** reuse the committed `dist/artifact.json` value when its `files` equal the new map; otherwise use `git rev-parse HEAD`, or `null` outside git. A commit can't hold its own hash, and this keeps Plan 1's in-memory freshness rebuild stable.
 - The **check** runs for role `consumer` only, as the single unit `core:freshness:home-artifact`. The two consumer freshness checks don't overlap: Plan 1's `freshness` check covers only the outputs of generators whose `roles` include `'consumer'` (such as the web pseudo-locale), and this check covers `HOME_DIR/**` and the root copies.
   - The outcome is `error`, never baselineable, when:
     - `<HOME_DIR>/dist/artifact.json` is missing, or its sha256 differs from `config.home.digest`. This is the only check on that file.
-    - a listed file is missing or differs
+    - a listed file is missing or differs, or is reached through a symlink or a non-regular entry anywhere from `.izzy-ds` down (the same for the root copies)
     - `HOME_DIR` holds a file the artifact doesn't list, other than `dist/artifact.json`
     - one of the root copies that the artifact lists is missing at the repo root, or differs. The root copies are `homeLayout({ role: 'both' })`'s `product`, `design` and `sidecar` (`PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`).
   - The detail names up to 20 paths. Otherwise the outcome is `pass`.
