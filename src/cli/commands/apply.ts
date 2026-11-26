@@ -112,7 +112,6 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
     else if (result.status === 'already-applied') io.out(line('izzy-ds apply: this plan is already applied'));
     else {
       io.out(line(`izzy-ds apply: applied ${plural(result.applied, 'step')}`));
-      for (const c of result.conflicts) io.out(line(`  kept as it is: ${c.path}: ${c.reason}`));
       for (const n of result.next) io.out(line(n));
     }
     return 0;

@@ -116,7 +116,7 @@ describe('applyPlan', () => {
       return 0;
     });
     const result = await applyPlan(root, opts(plan, { runner: run.runner }));
-    expect(result).toEqual({ status: 'applied', applied: 5, conflicts: [], ran: [['npm', 'install']], next: ['test input: run the next command'] });
+    expect(result).toEqual({ status: 'applied', applied: 5, ran: [['npm', 'install']], next: ['test input: run the next command'] });
     expect(run.calls).toEqual([['npm', 'install']]);
     expect(seen).toEqual([true, true]);
 
@@ -159,7 +159,7 @@ describe('applyPlan', () => {
 
     // nothing left to apply; the same plan written again is already applied: nothing changes but the plan files, which
     // its clean-up removes again (round 2, M-1)
-    expect(await applyPlan(root, opts(plan))).toEqual({ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] });
+    expect(await applyPlan(root, opts(plan))).toEqual({ status: 'nothing-to-apply', applied: 0, ran: [], next: [] });
     const applied = await readTree(root);
     await writePlan(root, plan);
     expect((await applyPlan(root, opts(plan))).status).toBe('already-applied');
@@ -243,7 +243,7 @@ describe('applyPlan', () => {
   });
 
   it('with no plan.json: nothing to apply, or a named error while an apply is pending', async () => {
-    expect(await applyPlan(root, { confirmedDigest: '', consented: false, env })).toEqual({ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] });
+    expect(await applyPlan(root, { confirmedDigest: '', consented: false, env })).toEqual({ status: 'nothing-to-apply', applied: 0, ran: [], next: [] });
     const plan = await planned(draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
     await beginTransaction(root, plan, env);
     await rm(path.join(root, PLAN_PATH));

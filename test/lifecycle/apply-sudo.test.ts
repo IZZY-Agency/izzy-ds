@@ -170,7 +170,7 @@ function followAdopt(s: Setup, said: string, from = { uid, gid, home: s.g.home }
   expect(r.status, `${r.stderr}${r.stdout}`).toBe(0);
   return JSON.parse(r.stdout) as Out;
 }
-const appliedN = (n: number) => ({ ok: { status: 'applied', applied: n, conflicts: [], ran: [], next: [] } });
+const appliedN = (n: number) => ({ ok: { status: 'applied', applied: n, ran: [], next: [] } });
 
 describe.runIf(realSudo)('row 1(a): root never starts work in a repo another uid owns (a real sudo)', { timeout: 120_000 }, () => {
   for (const home of ['reset', 'kept'] as const) {

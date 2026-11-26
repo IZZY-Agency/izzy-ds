@@ -830,7 +830,7 @@ export interface ApplyOptions { runner?: CommandRunner; today?: () => string; pk
   // passed --yes; env: for the per-user records (tests set XDG_CONFIG_HOME)
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
-  applied: number; conflicts: Conflict[]; ran: string[][]; next: string[];
+  applied: number; ran: string[][]; next: string[]; // no conflicts: a plan with any is refused (PR #21 review)
 }
 export class ApplyError extends Error {
   readonly stepIndex: number | null; readonly restored: string[]; readonly ran: string[][];

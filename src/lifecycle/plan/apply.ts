@@ -69,7 +69,7 @@ import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProject
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
-import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Conflict, type Plan } from './types.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
 
@@ -82,10 +82,10 @@ export interface ApplyOptions {
   env?: NodeJS.ProcessEnv; // for the per-user records; tests set XDG_CONFIG_HOME
   note?: (s: string) => void; // round 14, row 4: what the run says besides its result (a staging folder no record claims)
 }
+// A plan with conflicts never applies (PlanError('conflicts')), so a result has none to list (PR #21 review)
 export interface ApplyResult {
   status: 'applied' | 'already-applied' | 'nothing-to-apply';
   applied: number;
-  conflicts: Conflict[];
   ran: string[][];
   next: string[];
 }
@@ -127,7 +127,7 @@ const text = (b: Bytes) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toS
 const bytes = (s: string): Bytes => Buffer.from(s, 'utf8');
 const digestOf = (b: Bytes | null) => (b === null ? null : sha256(b));
 const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.kind === 'set-platform-config' ? CONFIG_PATH : s.path);
-const nothing = (): ApplyResult => ({ status: 'nothing-to-apply', applied: 0, conflicts: [], ran: [], next: [] });
+const nothing = (): ApplyResult => ({ status: 'nothing-to-apply', applied: 0, ran: [], next: [] });
 const todayUTC = () => new Date().toISOString().slice(0, 10);
 
 async function readOrNull(root: string, p: string): Promise<Bytes | null> {
@@ -2658,7 +2658,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     if (!(await holdsWhatItLeft(root, entry))) {
       throw new PlanError('stale', `this plan was applied before (${plan.digest}), and its files no longer hold what that apply left; plan again`);
     }
-    return { status: 'already-applied', applied: 0, conflicts: [], ran: [], next: [] };
+    return { status: 'already-applied', applied: 0, ran: [], next: [] };
   }
   let record: PendingRecord | null = null;
   if (journal.pending !== null) {
@@ -2786,5 +2786,5 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   }
 
   await cleanUpApplied(root, plan.digest, env, true);
-  return { status: 'applied', applied: plan.steps.length - previouslyDone, conflicts: plan.conflicts, ran, next: plan.next };
+  return { status: 'applied', applied: plan.steps.length - previouslyDone, ran, next: plan.next };
 }
