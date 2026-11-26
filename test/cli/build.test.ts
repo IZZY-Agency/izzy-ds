@@ -11,6 +11,8 @@ import type { Generator } from '../../src/core/seams.js';
 import { createTokensGenerator } from '../../src/tokens/generator.js';
 import { fixtureAdapter } from '../fixtures/tokens/fixture-output.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 let root: string;
 beforeEach(async () => {
@@ -93,7 +95,7 @@ describe('izzy-ds build', () => {
     expect(code).toBe(2);
     expect(out).toEqual([]);
     expect(err).toEqual([
-      "izzy-ds build: .izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n",
+      `izzy-ds build: .izzy-ds/config.json not found; set the project up with npx izzy-ds@${VERSION} init\n`,
     ]);
   });
 

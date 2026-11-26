@@ -1,0 +1,911 @@
+// Plan 3 Task 12: `izzy-ds init` wires the agents (planWire), then plans the project setup (planSetup). Every repo,
+// package.json, lockfile, PRODUCT.md, owner, proposal and adapter stub here is a labelled test input; token sources
+// come from Plan 1's basic fixture (test/fixtures/tokens/basic), and a consumer's home is a real git repository made
+// from that fixture in a temp folder (nothing reaches the network). Commands run through fake runners.
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generators } from '../../src/build/generators.js';
+import { generateAll, runBuild } from '../../src/build/run-build.js';
+import { applyCommand } from '../../src/cli/commands/apply.js';
+import { initCommand } from '../../src/cli/commands/init.js';
+import { loadCompat } from '../../src/core/compat.js';
+import { CONFIG_PATH, loadConfig, parseConfig, type Config } from '../../src/core/config.js';
+import type { InstallContext, PlanStep } from '../../src/core/seams.js';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { STANDARD_GROUPS, STANDARD_TOKENS } from '../../src/core/standard-tokens.js';
+import { clusterValues, PAGE_PATH, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
+import { renderApprovalPage } from '../../src/lifecycle/adopt/page.js';
+import { writeTokenSource } from '../../src/lifecycle/adopt/dtcg.js';
+import { CI_WORKFLOW_PATH } from '../../src/lifecycle/ci/workflow.js';
+import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
+import { proposePlatformConfig } from '../../src/lifecycle/defaults.js';
+import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
+import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
+import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+import { applyPlan } from '../../src/lifecycle/plan/apply.js';
+import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
+import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { blockKey, loadManifest } from '../../src/lifecycle/plan/manifest.js';
+import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
+import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
+import { plannedContents, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
+import { localeDirection, productFactsBlock, PRODUCT_FACTS_MARKER } from '../../src/lifecycle/wire/product-facts.js';
+import { planWire } from '../../src/lifecycle/wire/wire.js';
+import { compareExpected, loadExpectedCases } from '../../src/tokens/expected-output.js';
+import { loadTokenSource } from '../../src/tokens/resolve.js';
+import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+import { git, isolateGit } from '../support/git.js';
+import { fakeIO } from '../support/repo.js';
+import { testConfig } from '../support/fixtures.js';
+import { lifecycleStub } from './helpers/adapter-stub.js';
+import { fakeRunner } from './helpers/apply-fixture.js';
+
+const DATE = '2026-11-26'; // test input
+const OWNER = '@octo-org/design-system'; // test input
+const HOME_URL = 'vendor/home'; // test input: where the consumer keeps its copy of the fixture home
+const HOME_TAG = 'izzy-ds-home@0.1.0'; // test input
+const VERSION = kitVersion();
+// test inputs: a package.json and an npm lockfile
+const PKG = JSON.stringify({ name: '@acme/Web-App', version: '1.0.0', private: true }, null, 2) + '\n';
+const LOCK = JSON.stringify({ name: 'web-app', lockfileVersion: 3, requires: true, packages: {} }, null, 2) + '\n';
+const PRODUCT = '# Product (test input)\n\nA fixture product for the init tests.\n';
+const UNPINNED = /npx izzy-ds(?!@\d)/;
+const SLOW = 60_000; // these tests plan (and some apply) whole plans; six other workers load this machine
+
+const write = (root: string, rel: string, data: string) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), data);
+};
+const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const exists = (root: string, rel: string) => fs.existsSync(path.join(root, rel));
+const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
+
+// Every printed line of a test is checked for an unversioned npx izzy-ds (Global Constraints, "Printed commands"). Only
+// the bodies of a plan diff's file patches are exempt: they quote file content, such as the AGENTS.md block, which is
+// fixed documentation allowed to write `npx izzy-ds <cmd>` as shorthand. A patch body runs from its `--- ` header to the
+// first line that isn't a patch line (' ', '+', '-', '@@', '\\'); the `## After apply` and `## Notes` items, the hook
+// lines, the descriptions and every `seen()` line are izzy-ds's own words and are always checked.
+const printed: string[] = [];
+function unpinnedLines(texts: readonly string[]): string[] {
+  const bad: string[] = [];
+  for (const text of texts) {
+    let inPatch = false;
+    for (const l of text.split('\n')) {
+      if (l.startsWith('--- ')) inPatch = true;
+      else if (!(inPatch && /^([ +\-\\]|@@)/.test(l))) inPatch = false;
+      if (!inPatch && UNPINNED.test(l)) bad.push(l);
+    }
+  }
+  return bad;
+}
+afterEach(() => {
+  expect(unpinnedLines(printed.splice(0))).toEqual([]);
+  vi.unstubAllEnvs();
+});
+const seen = (plan: Plan) => {
+  printed.push(...plan.next, ...plan.notes);
+  return plan;
+};
+const io = (root: string, env: NodeJS.ProcessEnv) => {
+  const f = fakeIO(root, env);
+  const out = f.out;
+  const err = f.err;
+  f.out = (s) => (printed.push(s), out(s));
+  f.err = (s) => (printed.push(s), err(s));
+  return f;
+};
+
+interface Repo {
+  root: string;
+  env: NodeJS.ProcessEnv;
+}
+function repo(files: Record<string, string> = {}): Repo {
+  const root = tempDir('izzy-ds-init-');
+  for (const [p, t] of Object.entries({ 'package.json': PKG, 'package-lock.json': LOCK, ...files })) write(root, p, t);
+  return { root, env: userEnv() };
+}
+const wire = (r: Repo, opts: Partial<Parameters<typeof planWire>[2]> = {}) => planWire(r.root, 'init', { date: DATE, ...opts }, { adapters: [], env: r.env }).then(seen);
+
+const stepPaths = (plan: Plan) => plan.steps.map((s) => (s.kind === 'run' ? `run:${s.command.join(' ')}` : s.kind === 'set-platform-config' ? `set:${s.platform}` : s.path));
+const create = (plan: Plan, p: string) => {
+  const s = plan.steps.find((x) => x.kind === 'create' && x.path === p);
+  if (s === undefined || s.kind !== 'create') throw new Error(`no create of ${p}`);
+  return s;
+};
+const createdConfig = (plan: Plan): Config => parseConfig(create(plan, CONFIG_PATH).contents);
+
+describe('the unversioned-npx guard', () => {
+  it('exempts only file-patch bodies', () => {
+    const diff = ['## Changes', '', '--- a/AGENTS.md', '+++ b/AGENTS.md', '@@ -0,0 +1 @@', '+run npx izzy-ds check (quoted doc)', ' npx izzy-ds build (context)', '', '## After apply', '- run npx izzy-ds apply'].join('\n');
+    expect(unpinnedLines([diff])).toEqual(['- run npx izzy-ds apply']);
+    expect(unpinnedLines(['--izzy-radius-control is already defined; run npx izzy-ds sync'])).toHaveLength(1);
+    expect(unpinnedLines([`## Notes\n- npx izzy-ds@${VERSION} apply`])).toEqual([]);
+  });
+});
+
+describe('planWire', { timeout: SLOW }, () => {
+  it('plans impeccable, the skill, the AGENTS.md block, .gitignore, the dev dependency and the install, in that order', async () => {
+    const r = repo();
+    const plan = await wire(r, { agents: ['claude-code', 'codex'] });
+    const impeccable = impeccableInstall(await loadCompat(), ['claude-code', 'codex']);
+    expect(plan.steps[0]).toEqual(impeccable.step);
+    expect(plan.phase).toBe('wire');
+    const kinds = plan.steps.map((s) => (s.kind === 'create' ? `create:${s.path.split('/').slice(0, 3).join('/')}` : stepPaths({ ...plan, steps: [s] })[0]));
+    const firstAgents = kinds.indexOf('AGENTS.md');
+    expect(kinds.slice(1, firstAgents).every((k) => k.startsWith('create:.claude/skills/izzy-ds') || k.startsWith('create:.agents/skills/izzy-ds'))).toBe(true);
+    expect(kinds.slice(firstAgents)).toEqual(['AGENTS.md', 'CLAUDE.md', '.gitignore', 'package.json', 'run:npm install']);
+    const dep = plan.steps.find((s) => s.kind === 'integrate' && s.path === 'package.json');
+    expect(dep?.kind === 'integrate' && JSON.parse(dep.after).devDependencies).toEqual({ 'izzy-ds': VERSION });
+    expect(plan.packageManager).toBe('npm');
+    expect(plan.packageDir).toBe('.');
+  });
+
+  it("lists impeccable's hooks and the three next lines with the local binary", async () => {
+    const plan = await wire(repo(), { agents: ['claude-code', 'codex'] });
+    expect(plan.hooks).toHaveLength(5);
+    expect(plan.hooks.every((h) => h.owner === 'impeccable')).toBe(true);
+    expect(plan.next).toEqual([
+      'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
+      'Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ./node_modules/.bin/izzy-ds init --page for the developer to approve.',
+      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex … (see the izzy-ds skill's init playbook).",
+    ]);
+  });
+
+  it('defaults to the detected agents, or claude-code and codex when none is found', async () => {
+    const none = await wire(repo());
+    expect(none.steps[0]).toEqual(impeccableInstall(await loadCompat(), ['claude-code', 'codex']).step);
+    const cursor = await wire(repo({ '.cursor/rules.md': '# rules (test input)\n' }));
+    expect(cursor.steps[0]).toEqual(impeccableInstall(await loadCompat(), ['cursor']).step);
+  });
+
+  it('puts the devDependency Conflict in plan.conflicts and still plans the install', async () => {
+    const pkg = JSON.stringify({ name: 'web-app', dependencies: { 'izzy-ds': '0.0.1' } }, null, 2) + '\n';
+    const plan = await wire(repo({ 'package.json': pkg }));
+    expect(plan.conflicts).toEqual([expect.objectContaining({ path: 'package.json', reason: expect.stringContaining('izzy-ds is under dependencies') })]);
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', 'install'] }));
+  });
+
+  it('installs with pnpm when the lockfile and packageManager field say so', async () => {
+    const pkg = JSON.stringify({ name: 'web-app', packageManager: 'pnpm@9.15.0' }, null, 2) + '\n';
+    const r = repo({ 'package.json': pkg, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" });
+    fs.rmSync(path.join(r.root, 'package-lock.json'));
+    const plan = await wire(r);
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['pnpm', 'install'] }));
+    expect(plan.packageManager).toBe('pnpm');
+  });
+
+  it('works under --package-dir web', async () => {
+    const r = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    fs.rmSync(path.join(r.root, 'package.json'));
+    fs.rmSync(path.join(r.root, 'package-lock.json'));
+    const plan = await wire(r, { packageDir: 'web' });
+    expect(plan.steps.find((s) => s.kind === 'integrate')).toEqual(expect.objectContaining({ path: 'web/package.json' }));
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
+    expect(plan.packageDir).toBe('web');
+    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex … (see the izzy-ds skill's init playbook).");
+  });
+
+  it('returns 2 without a lockfile, naming the way out, and writes nothing', async () => {
+    const r = repo();
+    fs.rmSync(path.join(r.root, 'package-lock.json'));
+    const out = io(r.root, r.env);
+    expect(await initCommand({}, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).toContain('izzy-ds init: no lockfile found; izzy-ds installs as a pinned dev dependency');
+    expect(exists(r.root, '.izzy-ds')).toBe(false);
+  });
+
+  it('applies with a fake runner, and the same plan written again is already applied', async () => {
+    const r = repo();
+    const plan = await wire(r, { agents: ['claude-code'] });
+    await recordPlan(r.root, plan, r.env);
+    await writePlan(r.root, plan);
+    const runner = fakeRunner();
+    const opts = { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner };
+    expect((await applyPlan(r.root, opts)).status).toBe('applied');
+    expect(runner.calls).toEqual([plan.steps[0]!.kind === 'run' ? plan.steps[0]!.command : [], ['npm', 'install']]);
+    await writePlan(r.root, plan);
+    expect((await applyPlan(r.root, opts)).status).toBe('already-applied');
+  });
+});
+
+describe('printed commands', { timeout: SLOW }, () => {
+  it('names npx izzy-ds@<version> before the install and the local binary once it is at this version', async () => {
+    const r = repo();
+    const first = io(r.root, r.env);
+    expect(await initCommand({}, first, { adapters: [] })).toBe(0);
+    expect(first.stdout.join('')).toContain(`after approval run npx izzy-ds@${VERSION} apply.`);
+
+    write(r.root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: VERSION }));
+    const second = io(r.root, r.env);
+    expect(await initCommand({}, second, { adapters: [] })).toBe(0);
+    expect(second.stdout.join('')).toContain('after approval run ./node_modules/.bin/izzy-ds apply.');
+    expect(second.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json \(\d+ steps, 0 conflicts\)\. Show \.izzy-ds\/plan\.diff to the developer;/);
+
+    const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK, 'web/node_modules/izzy-ds/package.json': JSON.stringify({ name: 'izzy-ds', version: VERSION }) });
+    const third = io(w.root, w.env);
+    expect(await initCommand({ packageDir: 'web' }, third, { adapters: [] })).toBe(0);
+    expect(third.stdout.join('')).toContain('after approval run web/node_modules/.bin/izzy-ds apply.');
+  });
+});
+
+describe('init confirmation of protected blocks', { timeout: SLOW }, () => {
+  const TEAM = '<!-- izzy-ds:begin izzy-ds -->\nOur own agent rules (test input).\n<!-- izzy-ds:end izzy-ds -->\n';
+
+  it('marks an AGENTS.md block holding team text needs-confirmation; apply without a terminal returns 2 and changes nothing', async () => {
+    const r = repo({ 'AGENTS.md': TEAM });
+    const out = io(r.root, r.env);
+    expect(await initCommand({ agents: 'codex' }, out, { adapters: [] })).toBe(0);
+    expect(out.stdout.join('')).toContain('these steps replace edited text');
+    // only the marked steps are rendered: the plan's notes, hooks, conflicts and next lines are not in that diff
+    expect(out.stdout.join('')).not.toContain('## After apply');
+    expect(out.stdout.join('')).not.toContain('## Hooks this plan installs');
+    const plan = await readPlan(r.root);
+    expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'AGENTS.md')).toEqual(expect.objectContaining({ confirm: 'needs-confirmation' }));
+
+    const runner = fakeRunner();
+    const noTTY = io(r.root, r.env);
+    expect(await applyCommand({}, noTTY, { confirm: { isTTY: false, confirm: async () => '' }, runner: runner.runner })).toBe(2);
+    expect(noTTY.stderr.join('')).toContain('izzy-ds init would replace edited text in AGENTS.md; review the diff and re-run with --yes');
+    expect(read(r.root, 'AGENTS.md')).toBe(TEAM);
+    expect(runner.calls).toEqual([]);
+
+    const tty = io(r.root, r.env);
+    expect(await applyCommand({}, tty, { confirm: { isTTY: true, confirm: async () => 'init' }, runner: runner.runner })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).not.toContain('Our own agent rules');
+  });
+
+  it('applies with --yes, and a fresh AGENTS.md block applies with no prompt', async () => {
+    const r = repo({ 'AGENTS.md': TEAM });
+    expect(await initCommand({ agents: 'codex' }, io(r.root, r.env), { adapters: [] })).toBe(0);
+    const yes = io(r.root, r.env);
+    expect(await applyCommand({ yes: true }, yes, { confirm: { isTTY: false, confirm: async () => '' }, runner: fakeRunner().runner })).toBe(0);
+    expect(read(r.root, 'AGENTS.md')).not.toContain('Our own agent rules');
+
+    const fresh = repo({ 'AGENTS.md': '# Agents (test input)\n' });
+    expect(await initCommand({ agents: 'codex' }, io(fresh.root, fresh.env), { adapters: [] })).toBe(0);
+    const asked: string[] = [];
+    const apply = io(fresh.root, fresh.env);
+    expect(await applyCommand({}, apply, { confirm: { isTTY: false, confirm: async (t) => (asked.push(t), '') }, runner: fakeRunner().runner })).toBe(0);
+    expect(asked).toEqual([]);
+    expect(read(fresh.root, 'AGENTS.md')).toMatch(/^# Agents \(test input\)\n\n<!-- izzy-ds:begin izzy-ds -->/);
+  });
+});
+
+// ---- planSetup ------------------------------------------------------------------------------------------------------
+
+// The basic token fixture, with its config deleted and a PRODUCT.md, a package.json and an npm lockfile written (test inputs).
+async function fixtureRepo(files: Record<string, string> = {}): Promise<Repo> {
+  const root = await copyFixture('basic');
+  fs.rmSync(path.join(root, CONFIG_PATH));
+  for (const [p, t] of Object.entries({ 'PRODUCT.md': PRODUCT, 'package.json': PKG, 'package-lock.json': LOCK, ...files })) write(root, p, t);
+  return { root, env: userEnv() };
+}
+const base = (over: Partial<SetupOptions> = {}): SetupOptions => ({
+  date: DATE,
+  mode: 'init',
+  role: 'both',
+  locales: ['en', 'fr', 'ar'],
+  sourceLocale: 'en',
+  a11y: 'AA',
+  owners: [OWNER],
+  ...over,
+});
+const STUB_STEP: PlanStep = { kind: 'create', path: 'src/izzy-ds/web-setup.txt', contents: 'web setup (test input)\n', owner: 'kit' };
+const webStub = (installSteps: (ctx: InstallContext) => PlanStep[] | Error = () => [STUB_STEP]) => lifecycleStub('web', { detect: true, installSteps });
+const setup = (r: Repo, over: Partial<SetupOptions> = {}, adapters = [webStub()]) => planSetup(r.root, base(over), { adapters, env: r.env }).then(seen);
+
+describe('planSetup', { timeout: SLOW }, () => {
+  it('requires PRODUCT.md in a home or both repository', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'PRODUCT.md'));
+    const err = await setup(r).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('invalid');
+    expect((err as PlanError).message).toContain('run /impeccable init first');
+  });
+
+  it('plans the config, templates, install steps, workflow, owners, hooks, product facts and the build on the fixture source', async () => {
+    const r = await fixtureRepo();
+    let ctx: InstallContext | undefined;
+    const plan = await setup(r, {}, [webStub((c) => ((ctx = c), [STUB_STEP]))]);
+    const config = createdConfig(plan);
+    expect(config.core.level).toBe('strict');
+    expect(Object.values(config.platforms).map((p) => p.level)).toEqual(['strict']);
+    expect(config.outputs).toEqual(['web']);
+    expect(config.prefix).toBe('webapp');
+    expect(config.packageDir).toBe('.');
+    const paths = stepPaths(plan);
+    expect(paths).not.toContain('tokens/tests/core.json');
+    expect(paths).not.toContain('tokens/contrast.json');
+    for (const file of ['component.md', 'pattern.md']) {
+      expect(create(plan, `.izzy-ds/templates/specs/${file}`)).toEqual(expect.objectContaining({ owner: 'kit', source: `templates/specs/${file}` }));
+    }
+    expect(paths).toContain(STUB_STEP.path);
+    expect(paths).toContain(CI_WORKFLOW_PATH);
+    expect(create(plan, OWNERS_PATH).contents).toBe(`${OWNER}\n`);
+    expect(paths).toContain('.claude/settings.json');
+    expect(paths).toContain('.codex/hooks.json');
+    expect(plan.hooks.map((h) => h.agent)).toEqual(['claude-code', 'codex']);
+    expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path === 'PRODUCT.md')).toEqual(
+      expect.objectContaining({ marker: PRODUCT_FACTS_MARKER, block: productFactsBlock(config) }),
+    );
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['izzy-ds', 'build'] }));
+    expect(ctx?.packageManager).toBe('npm');
+    expect(ctx?.mode).toBe('init');
+    expect(plan.phase).toBe('setup');
+    expect(plan.next[0]).toMatch(/^Draft the decisions in specs\/foundations\/\*\.md/);
+    expect(plan.next).toContain(`Ask the developer to run npx izzy-ds@${VERSION} trust in a terminal.`);
+  });
+
+  it('plans tokens/tests/core.json and tokens/contrast.json from the loaded source when they are absent', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'tokens/tests/core.json'));
+    fs.rmSync(path.join(r.root, 'tokens/contrast.json'));
+    const plan = await setup(r);
+    const tests = create(plan, 'tokens/tests/core.json');
+    const contrast = create(plan, 'tokens/contrast.json');
+    write(r.root, tests.path, tests.contents);
+    write(r.root, contrast.path, contrast.contents);
+    const source = await loadTokenSource(r.root);
+    const cases = await loadExpectedCases(r.root);
+    expect(cases).toHaveLength(source.set.permutations.length);
+    expect(compareExpected(source.set, cases).every((u) => u.outcome === 'pass')).toBe(true);
+    expect(JSON.parse(contrast.contents).pairs).toContainEqual({ foreground: 'color.text.default', background: 'color.surface.default', use: 'body' });
+  });
+
+  it('plans only the hooks of the chosen agents', async () => {
+    const plan = await setup(await fixtureRepo(), { agents: ['claude-code'] });
+    expect(plan.steps.filter((s) => s.kind === 'integrate' && /hooks|settings/.test(s.path)).map((s) => (s as { path: string }).path)).toEqual(['.claude/settings.json']);
+    expect(plan.hooks.map((h) => h.agent)).toEqual(['claude-code']);
+  });
+
+  it('returns 2 for an owner that is not one, naming it', async () => {
+    const r = await fixtureRepo();
+    const out = io(r.root, r.env);
+    const code = await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: 'octo' }, out, { adapters: [webStub()] });
+    expect(code).toBe(2);
+    expect(out.stderr.join('')).toContain('"octo"');
+    expect(exists(r.root, '.izzy-ds/plan.json')).toBe(false);
+  });
+
+  it('scaffolds the seven foundations from the standard tokens, never with a value', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r);
+    const files = Object.fromEntries(FOUNDATIONS.map((f) => [f, create(plan, `specs/foundations/${f}.md`)]));
+    for (const f of FOUNDATIONS) expect(files[f]!.owner).toBe('project');
+    const text = (f: string) => files[f]!.contents;
+    const entryLines = (f: string) => text(f).split('\n').filter((l) => l.startsWith('- '));
+    for (const t of STANDARD_TOKENS.filter((x) => x.name.startsWith('color.'))) expect(text('color')).toContain(`- \`${t.name}\` (color, `);
+    for (const t of STANDARD_TOKENS.filter((x) => x.platform === undefined || x.platform === 'web')) {
+      expect(FOUNDATIONS.filter((f) => entryLines(f).some((l) => l.startsWith(`- \`${t.name}\` `)))).toHaveLength(1);
+    }
+    expect(text('elevation')).toContain("No standard tokens for this foundation; list the project's own here.");
+    for (const g of STANDARD_GROUPS) {
+      const named = `\`${g.prefix}${g.separator}*\``;
+      expect(FOUNDATIONS.filter((f) => text(f).includes(named))).toHaveLength(1);
+      expect(FOUNDATIONS.some((f) => entryLines(f).some((l) => l.includes(named)))).toBe(false);
+    }
+    expect(text('spacing')).toContain('`space.inline.*`');
+    expect(text('motion')).toContain('`motion.duration.*`');
+    expect(text('typography')).toContain('`typography.body-*`');
+    expect(text('accessibility')).toContain('`size.target.web`');
+    expect(text('accessibility')).not.toContain('size.target.ios');
+    expect(text('color')).toContain('- `color.text.default` (color, required): ');
+    expect(text('color')).toContain('## Decisions');
+
+    const kept = await fixtureRepo({ 'specs/foundations/color.md': '# Color (test input)\n' });
+    expect(stepPaths(await setup(kept))).not.toContain('specs/foundations/color.md');
+  });
+
+  it('writes packageDir and folds a set-platform-config patch into the created config', async () => {
+    const r = await fixtureRepo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK, 'web/src/app.tsx': 'export {};\n' });
+    fs.rmSync(path.join(r.root, 'package.json'));
+    fs.rmSync(path.join(r.root, 'package-lock.json'));
+    const patch: PlanStep = { kind: 'set-platform-config', platform: 'web', patch: { translations: ['src/locales/*.json'] } };
+    const plan = await setup(r, { packageDir: 'web', prefix: 'acme' }, [webStub(() => [patch, STUB_STEP])]);
+    expect(createdConfig(plan).packageDir).toBe('web');
+    expect(create(plan, CONFIG_PATH).contents).toContain('"packageDir": "web"');
+    expect(createdConfig(plan).platforms.web?.translations).toEqual(['src/locales/*.json']);
+    expect(createdConfig(plan).platforms.web?.source).toEqual(['web/src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']);
+    expect(plan.steps.some((s) => s.kind === 'set-platform-config')).toBe(false);
+    expect(plan.steps.find((s) => s.kind === 'run' && s.command[0] === 'izzy-ds')).toBeDefined();
+  });
+
+  it('returns 2 naming the platform when an installer throws', async () => {
+    const r = await fixtureRepo();
+    const ios = lifecycleStub('ios', { detect: true, installSteps: () => new Error('no Xcode project found') });
+    const out = io(r.root, r.env);
+    expect(await initCommand({ scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA' }, out, { adapters: [ios] })).toBe(2);
+    expect(out.stderr.join('')).toBe('izzy-ds init: ios: no Xcode project found\n');
+  });
+
+  it('sets every level to observe for adopt', async () => {
+    const plan = await setup(await fixtureRepo(), { mode: 'adopt' });
+    const config = createdConfig(plan);
+    expect([config.core.level, ...Object.values(config.platforms).map((p) => p.level)]).toEqual(['observe', 'observe']);
+  });
+
+  it('throws with guidance with no tokens and no proposal, and plans writeTokenSource files from an approved proposal', async () => {
+    const empty = repo({ 'PRODUCT.md': PRODUCT });
+    const err = await setup(empty).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as Error).message).toContain(`no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}`);
+
+    const proposal = approvedProposal();
+    const r = repo({ 'PRODUCT.md': PRODUCT, [PROPOSAL_PATH]: JSON.stringify(proposal, null, 2) + '\n' });
+    const plan = await setup(r, { prefix: 'izzy' });
+    const expected = writeTokenSource(proposal, { prefix: 'izzy' });
+    for (const f of expected.files) expect(create(plan, f.path).contents).toBe(f.contents);
+    for (const n of expected.notes) expect(plan.notes).toContain(n);
+    expect(expected.notes.length).toBeGreaterThan(0);
+    // the source is only planned, so the build step names the generators that will write
+    expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringMatching(/the files of the .*tokens.* generators/) }));
+  });
+
+  it('hands planned files to the adapters before they exist on disk', async () => {
+    const proposal = approvedProposal();
+    const r = repo({ 'PRODUCT.md': PRODUCT, [PROPOSAL_PATH]: JSON.stringify(proposal, null, 2) + '\n' });
+    const seenBy: { files: ReadonlyMap<string, string>; onDisk: boolean }[] = [];
+    const first = webStub((ctx) => (seenBy.push({ files: ctx.plannedFiles, onDisk: exists(r.root, RESOLVER_PATH) }), [STUB_STEP]));
+    const second = lifecycleStub('ios', { detect: true, installSteps: (ctx) => (seenBy.push({ files: ctx.plannedFiles, onDisk: false }), []) });
+    await setup(r, { prefix: 'izzy' }, [first, second]);
+    const resolver = writeTokenSource(proposal, { prefix: 'izzy' }).files.find((f) => f.path === RESOLVER_PATH)!;
+    expect(seenBy[0]!.files.get(RESOLVER_PATH)).toBe(resolver.contents);
+    expect(seenBy[0]!.onDisk).toBe(false);
+    expect(seenBy[1]!.files.get(STUB_STEP.path)).toBe((STUB_STEP as { contents: string }).contents);
+  });
+});
+
+// An approved proposal (test input built from IZZY's real colours, spec §10, as in dtcg.test.ts), with a web alias
+// named like a generated web name so writeTokenSource notes it.
+function approvedProposal(): Proposal {
+  const web = (type: ProposalMember['type'], value: string, name: string): ProposalMember => ({ type, value, name, file: 'src/styles.css', platform: 'web' });
+  const p = clusterValues([
+    web('color', '#101219', '--color-ink'),
+    web('color', '#ffffff', '--color-card'),
+    web('color', '#f5c542', '--color-amber'),
+    web('dimension', '6px', '--izzy-radius-control'),
+  ]);
+  p.name = 'IZZY';
+  p.brand = 'izzy';
+  for (const c of p.clusters) c.approved = true;
+  p.appearances = { light: { 'color.text.default': 'palette.ink', 'color.surface.default': 'palette.card', 'color.action.primary': 'palette.amber' } };
+  return p;
+}
+
+describe('plannedContents', () => {
+  it('maps a create, an integrate and a managed block, and leaves out a block over unbalanced markers', async () => {
+    const r = repo({ 'AGENTS.md': '# Agents (test input)\n', 'BROKEN.md': '<!-- izzy-ds:begin izzy-ds -->\nno end (test input)\n' });
+    const steps: ApplyStep[] = [
+      { kind: 'create', path: 'a.txt', contents: 'a (test input)\n', owner: 'project' },
+      { kind: 'integrate', path: 'b.json', before: '', after: '{}\n', description: 'test input' },
+      { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'kit text (test input)' },
+      { kind: 'managed-block', path: 'BROKEN.md', marker: 'izzy-ds', block: 'kit text (test input)' },
+      { kind: 'run', command: ['npm', 'install'], description: 'test input' },
+    ];
+    const map = await plannedContents(r.root, steps);
+    expect(map.get('a.txt')).toBe('a (test input)\n');
+    expect(map.get('b.json')).toBe('{}\n');
+    expect(map.get('AGENTS.md')).toBe(upsertBlock('# Agents (test input)\n', 'AGENTS.md', 'izzy-ds', 'kit text (test input)'));
+    expect(map.has('BROKEN.md')).toBe(false);
+    expect([...map.keys()].sort()).toEqual(['AGENTS.md', 'a.txt', 'b.json']);
+  });
+
+  it('surfaces an unreadable managed-block host instead of planning over it', async () => {
+    const r = repo();
+    fs.mkdirSync(path.join(r.root, 'AGENTS.md')); // test input: a folder where the host file goes
+    const block: ApplyStep = { kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'kit text (test input)' };
+    await expect(plannedContents(r.root, [block])).rejects.toThrow();
+  });
+});
+
+describe('proposePlatformConfig', () => {
+  it('proposes only globs that match, and the Storybook galleries only with .storybook/', async () => {
+    const r = repo({ 'src/locales/en.json': '{}\n', 'src/app.tsx': 'export {};\n' });
+    const plain = await proposePlatformConfig(r.root, 'web', 'strict');
+    expect(plain).toEqual({
+      level: 'strict',
+      gaps: [],
+      source: ['src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}'],
+      generated: ['dist/**'],
+      components: [],
+      galleries: [],
+      translations: ['src/locales/**/*.json'],
+    });
+    write(r.root, '.storybook/main.ts', 'export default {};\n');
+    write(r.root, 'src/components/Button.stories.tsx', 'export {};\n');
+    const sb = await proposePlatformConfig(r.root, 'web', 'strict');
+    expect(sb.galleries).toEqual(['src/**/<component>.stories.{ts,tsx,js,jsx}', '.storybook/**']);
+    expect(() => parseConfig(JSON.stringify({ ...testConfig({ outputs: ['web'] }), platforms: { web: sb } }))).not.toThrow();
+  });
+});
+
+describe('product facts', () => {
+  it('reads ar and he as right-to-left and fr as left-to-right', () => {
+    expect(localeDirection('ar')).toBe('rtl');
+    expect(localeDirection('he')).toBe('rtl');
+    expect(localeDirection('fr')).toBe('ltr');
+    expect(productFactsBlock(testConfig({ locales: ['en', 'fr', 'ar'], sourceLocale: 'en' }))).toBe(
+      [
+        'izzy-ds settings, generated from `.izzy-ds/config.json` (change them there):',
+        '',
+        '- Accessibility: WCAG 2.2 AA',
+        '- Locales: en, fr, ar (source: en)',
+        '- Right-to-left locales: ar',
+      ].join('\n'),
+    );
+  });
+});
+
+describe('initCommand flags', () => {
+  it('returns 2 for --scaffold without --locales, naming the flag', async () => {
+    const r = await fixtureRepo();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ scaffold: true, role: 'both', sourceLocale: 'en', a11y: 'AA' }, out, { adapters: [webStub()] })).toBe(2);
+    expect(out.stderr.join('')).toContain('--locales');
+  });
+});
+
+// ---- a consumer -----------------------------------------------------------------------------------------------------
+
+let homeSrc: string;
+let homeCommit: string;
+let homeDigest: string;
+beforeAll(async () => {
+  isolateGit();
+  try {
+    homeSrc = await copyFixture('basic');
+    fs.cpSync(path.resolve('test/fixtures/specs'), path.join(homeSrc, 'specs'), { recursive: true });
+    write(homeSrc, 'PRODUCT.md', '# Product (test input)\n\nA fixture home for the init tests.\n');
+    await runBuild(homeSrc, await loadConfig(homeSrc), generators);
+    git(homeSrc, 'init', '-q', '-b', 'main');
+    git(homeSrc, 'add', '-A');
+    git(homeSrc, 'commit', '-q', '-m', 'release 0.1.0 (test input)');
+    git(homeSrc, 'tag', HOME_TAG);
+    homeCommit = git(homeSrc, 'rev-parse', 'HEAD').trim();
+    homeDigest = sha256(fs.readFileSync(path.join(homeSrc, ARTIFACT_PATH)));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 120_000);
+beforeEach(() => isolateGit());
+
+function consumerRepo(): Repo {
+  const r = repo();
+  fs.cpSync(homeSrc, path.join(r.root, HOME_URL), { recursive: true });
+  return r;
+}
+const consumerOpts = (over: Partial<SetupOptions> = {}) => ({ role: 'consumer' as const, home: `${HOME_URL}#${HOME_TAG}`, owners: undefined, prefix: 'acme', ...over });
+
+describe('planSetup for a consumer', { timeout: SLOW }, () => {
+  it('plans the mirror and the root copies before the install steps, pins the fetched home and builds nothing', async () => {
+    const r = consumerRepo();
+    const plan = await setup(r, consumerOpts());
+    const config = createdConfig(plan);
+    expect(config.outputs).toEqual([]);
+    expect(config.home).toEqual({ url: HOME_URL, ref: HOME_TAG, commit: homeCommit, digest: homeDigest });
+    const paths = stepPaths(plan);
+    const registry = paths.indexOf('.izzy-ds/home/dist/registry.json');
+    expect(registry).toBeGreaterThan(0);
+    expect(paths).toContain('PRODUCT.md');
+    expect(registry).toBeLessThan(paths.indexOf(STUB_STEP.path));
+    expect(plan.steps.some((s) => s.kind === 'managed-block' && s.path === 'PRODUCT.md')).toBe(false);
+    expect(plan.steps.some((s) => s.kind === 'run')).toBe(false);
+    expect(plan.steps.some((s) => s.kind === 'integrate' && s.path === CONFIG_PATH)).toBe(false);
+    expect(paths.some((p) => p.startsWith('specs/foundations/'))).toBe(false);
+    expect(plan.next[0]).toMatch(/^Ask the developer to run/);
+  });
+
+  it('keeps a config that parses at every step of the plan', async () => {
+    const r = consumerRepo();
+    const plan = await setup(r, consumerOpts());
+    for (let i = 1; i <= plan.steps.length; i++) {
+      const text = (await plannedContents(r.root, plan.steps.slice(0, i))).get(CONFIG_PATH);
+      expect(text).toBeDefined();
+      expect(() => parseConfig(text!)).not.toThrow();
+    }
+  });
+
+  it('notes the missing owners, or plans the CODEOWNERS block after the install steps', async () => {
+    const none = await setup(consumerRepo(), consumerOpts());
+    expect(stepPaths(none).some((p) => p.endsWith('CODEOWNERS'))).toBe(false);
+    expect(none.notes).toContain(NO_OWNERS_NOTE);
+    const owned = await setup(consumerRepo(), consumerOpts({ owners: [OWNER] }));
+    const paths = stepPaths(owned);
+    const block = paths.findIndex((p) => p.endsWith('CODEOWNERS'));
+    expect(block).toBeGreaterThan(paths.indexOf(STUB_STEP.path));
+    expect(owned.steps[block]).toEqual(expect.objectContaining({ kind: 'managed-block', marker: 'izzy-ds' }));
+  });
+
+  it("hands the consumer's planned mirror to the adapters before it exists on disk", async () => {
+    const r = consumerRepo();
+    let registry: string | undefined;
+    let onDisk = true;
+    await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/dist/registry.json')), [STUB_STEP]))]);
+    expect(registry).toBe(read(homeSrc, 'dist/registry.json'));
+    expect(onDisk).toBe(false);
+  });
+});
+
+// ---- the whole flow, applied ----------------------------------------------------------------------------------------
+
+describe('init applied with the real apply engine', () => {
+  it('writes every file the wire and setup plans list', async () => {
+    const r = await fixtureRepo();
+    const check = async (plan: Plan) => {
+      // each host's text before the apply, so a managed block is compared with the exact upsert, not its first line
+      const before = new Map<string, string>();
+      const absent = new Set<string>();
+      for (const s of plan.steps) {
+        if (s.kind !== 'managed-block' || before.has(s.path)) continue;
+        if (!exists(r.root, s.path)) absent.add(s.path);
+        before.set(s.path, absent.has(s.path) ? '' : read(r.root, s.path));
+      }
+      await recordPlan(r.root, plan, r.env);
+      await writePlan(r.root, plan);
+      const runner = fakeRunner();
+      const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner });
+      expect(result.status).toBe('applied');
+      expect(runner.calls).toEqual(plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : [])));
+      const expected = new Map(before);
+      for (const s of plan.steps) {
+        if (s.kind === 'create') expect(read(r.root, s.path)).toBe(s.contents);
+        else if (s.kind === 'integrate') {
+          expect(read(r.root, s.path)).toBe(s.after);
+          expect(s.reverse).toBeDefined(); // remove reverts it
+        } else if (s.kind === 'managed-block') expected.set(s.path, upsertBlock(expected.get(s.path)!, s.path, s.marker, s.block));
+      }
+      for (const [p, text] of expected) expect(read(r.root, p)).toBe(text);
+      // the journal entry lists every kept step: integrates in `edits` (with their reverse), runs in `runs`, and every path
+      // a step brought into being (a create, a new block host, an integrate from '') in `created`; the manifest records
+      // every block written
+      const entry = (await loadJournal(r.root)).entries.find((e) => e.id === plan.digest);
+      expect(entry).toBeDefined();
+      const created = entry!.created.map((c) => c.path);
+      const edited = entry!.edits.map((e) => e.path);
+      const blocks = (await loadManifest(r.root)).blocks;
+      for (const s of plan.steps) {
+        if (s.kind === 'create') expect(created).toContain(s.path);
+        else if (s.kind === 'integrate') {
+          expect(edited).toContain(s.path);
+          if (s.before === '') expect(created).toContain(s.path);
+        } else if (s.kind === 'managed-block') {
+          expect(Object.keys(blocks)).toContain(blockKey(s.path, s.marker));
+          if (absent.has(s.path)) expect(created).toContain(s.path);
+        }
+      }
+      for (const e of entry!.edits) if (plan.steps.some((s) => s.kind === 'integrate' && s.path === e.path)) expect(e.reverse).toBeDefined();
+      expect(entry!.runs).toEqual(plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : [])));
+    };
+    await check(await wire(r, { agents: ['claude-code', 'codex'] }));
+    const setupPlan = await setup(r, { agents: ['claude-code', 'codex'] });
+    await check(setupPlan);
+    expect(parseConfig(read(r.root, CONFIG_PATH)).role).toBe('both');
+    for (const f of FOUNDATIONS) expect(exists(r.root, `specs/foundations/${f}.md`)).toBe(true);
+    expect(sha256(read(r.root, CONFIG_PATH))).toBe(sha256(create(setupPlan, CONFIG_PATH).contents));
+  }, SLOW);
+});
+
+describe('planSetup platforms', { timeout: SLOW }, () => {
+  it('plans the detected platforms by default, and --platforms overrides detection', async () => {
+    const undetected = lifecycleStub('ios', { detect: false, installSteps: () => new Error('not chosen (test input)') });
+    const plan = await setup(await fixtureRepo(), {}, [webStub(), undetected]);
+    expect(Object.keys(createdConfig(plan).platforms)).toEqual(['web']);
+    const chosen = await setup(await fixtureRepo(), { platforms: ['web'] }, [lifecycleStub('web', { detect: false, installSteps: () => [STUB_STEP] })]);
+    expect(Object.keys(createdConfig(chosen).platforms)).toEqual(['web']);
+  });
+});
+
+// ---- fix round 1 ----------------------------------------------------------------------------------------------------
+
+describe('init --page', { timeout: SLOW }, () => {
+  it('writes only the approval page, with the detected platforms', async () => {
+    const proposal = approvedProposal();
+    const r = repo({ [PROPOSAL_PATH]: JSON.stringify(proposal, null, 2) + '\n' });
+    const before = fs.readdirSync(path.join(r.root, '.izzy-ds'), { recursive: true }).map(String).sort();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [webStub()] })).toBe(0);
+    expect(read(r.root, PAGE_PATH)).toBe(renderApprovalPage(proposal, ['web']));
+    const after = fs.readdirSync(path.join(r.root, '.izzy-ds'), { recursive: true }).map(String).sort();
+    expect(after.filter((p) => !before.includes(p))).toEqual([path.relative('.izzy-ds', PAGE_PATH)]);
+  });
+
+  it('returns 2 naming the proposal when it is absent or a folder', async () => {
+    const r = repo();
+    const out = io(r.root, r.env);
+    expect(await initCommand({ page: true }, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run npx izzy-ds@${VERSION} init --page\n`);
+    fs.mkdirSync(path.join(r.root, PROPOSAL_PATH), { recursive: true }); // test input: a folder in the proposal's place
+    const dir = io(r.root, r.env);
+    expect(await initCommand({ page: true }, dir, { adapters: [] })).toBe(2);
+    expect(dir.stderr.join('')).toContain(`izzy-ds init: no ${PROPOSAL_PATH};`);
+  });
+});
+
+describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
+  it('refuses a subfolder without --root, naming --root; the top and a folder outside git plan', async () => {
+    const r = repo();
+    git(r.root, 'init', '-q');
+    const sub = path.join(r.root, 'app', 'src');
+    fs.mkdirSync(sub, { recursive: true });
+    const inSub = io(sub, r.env);
+    expect(await initCommand({}, inSub, { adapters: [] })).toBe(2);
+    expect(inSub.stderr.join('')).toContain('--root');
+    expect(exists(sub, '.izzy-ds')).toBe(false);
+    expect(await initCommand({}, io(sub, r.env), { adapters: [], explicitRoot: true }).catch(() => 'threw')).toBe(2); // no lockfile in app/src: planned there, as --root said
+    expect(await initCommand({}, io(r.root, r.env), { adapters: [] })).toBe(0);
+    const outside = repo();
+    expect(await initCommand({}, io(outside.root, outside.env), { adapters: [] })).toBe(0);
+  });
+});
+
+describe('planWire against an existing config', { timeout: SLOW }, () => {
+  it('refuses a --package-dir that contradicts the config, naming both values and update', async () => {
+    const r = repo({ [CONFIG_PATH]: JSON.stringify(testConfig({}), null, 2) + '\n', 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    const err = await wire(r, { packageDir: 'web' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*update/);
+    expect((await wire(r, { packageDir: '.' })).packageDir).toBe('.');
+  });
+});
+
+describe('a consumer with files the home no longer lists', { timeout: SLOW }, () => {
+  it('plans no delete and names sync in a note', async () => {
+    const r = consumerRepo();
+    write(r.root, '.izzy-ds/home/stale.txt', 'left from an earlier mirror (test input)\n');
+    const plan = await setup(r, consumerOpts());
+    expect(plan.steps.some((s) => s.kind === 'delete')).toBe(false);
+    expect(plan.notes.some((n) => n.includes('.izzy-ds/home/stale.txt') && n.includes(' sync'))).toBe(true);
+  });
+});
+
+describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, () => {
+  it('leaves out every name another file already pins for that brand and appearance', async () => {
+    const r = await fixtureRepo();
+    fs.rmSync(path.join(r.root, 'tokens/tests/core.json'));
+    const source = await loadTokenSource(r.root);
+    const first = source.set.permutations[0]!;
+    // test input: a team's own tests file pinning color.text.default for the first permutation
+    const brand = { version: 1, cases: [{ brand: first.input.brand, appearance: first.input.appearance, tokens: { 'color.text.default': first.tokens.get('color.text.default')!.value } }] };
+    write(r.root, 'tokens/tests/brand.json', JSON.stringify(brand, null, 2) + '\n');
+    const plan = await setup(r);
+    const tests = create(plan, 'tokens/tests/core.json');
+    const planned = JSON.parse(tests.contents) as { cases: { brand: string; appearance: string; tokens: Record<string, unknown> }[] };
+    const same = planned.cases.find((c) => c.brand === first.input.brand && c.appearance === first.input.appearance);
+    expect(same === undefined || !('color.text.default' in same.tokens)).toBe(true);
+    expect(planned.cases.some((c) => 'color.text.default' in c.tokens)).toBe(source.set.permutations.length > 1);
+    write(r.root, tests.path, tests.contents);
+    const results = compareExpected(source.set, await loadExpectedCases(r.root));
+    expect(results.filter((u) => u.outcome !== 'pass')).toEqual([]);
+  });
+});
+
+describe('proposePlatformConfig under a package folder', () => {
+  it('prefixes the web candidates, .storybook included, with packageDir', async () => {
+    const r = repo({ 'web/src/locales/en.json': '{}\n', 'web/src/components/Button.tsx': 'export {};\n', 'web/.storybook/main.ts': 'export default {};\n', 'src/app.tsx': 'export {};\n' });
+    const web = await proposePlatformConfig(r.root, 'web', 'strict', 'web');
+    expect(web).toEqual(
+      expect.objectContaining({
+        source: ['web/src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}'],
+        components: ['web/src/components/**/*.{tsx,jsx,vue,svelte,astro}'],
+        galleries: ['web/src/**/<component>.stories.{ts,tsx,js,jsx}', 'web/.storybook/**'],
+        translations: ['web/src/locales/**/*.json'],
+      }),
+    );
+    expect(() => parseConfig(JSON.stringify({ ...testConfig({ outputs: ['web'] }), platforms: { web } }))).not.toThrow();
+  });
+});
+
+describe('what the run steps write', { timeout: SLOW }, () => {
+  it('the install step names the lockfile it rewrites', async () => {
+    expect((await wire(repo())).steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', description: expect.stringContaining('package-lock.json') }));
+    const w = repo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    expect((await wire(w, { packageDir: 'web' })).steps.at(-1)).toEqual(expect.objectContaining({ description: expect.stringContaining('web/package-lock.json') }));
+  });
+
+  it('the build step names every path the generators write, and the CODEOWNERS file the planned owners turn on', async () => {
+    const r = await fixtureRepo();
+    const plan = await setup(r);
+    const build = plan.steps.at(-1)!;
+    expect(build.kind).toBe('run');
+    const written = (await generateAll(r.root, createdConfig(plan))).map((f) => f.path);
+    expect(written.length).toBeGreaterThan(3);
+    for (const p of [...written, '.github/CODEOWNERS']) expect((build as { description: string }).description).toContain(p);
+  });
+});
+
+// Applies a plan with the real apply engine and a fake runner (no command runs).
+async function applyWithFakeRunner(r: Repo, plan: Plan): Promise<void> {
+  await recordPlan(r.root, plan, r.env);
+  await writePlan(r.root, plan);
+  const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+  expect(result.status).toBe('applied');
+}
+const fileSteps = (plan: Plan) => stepPaths(plan).filter((p) => !p.startsWith('run:'));
+// test inputs: what the two installs would have left, for the re-run rules (impeccable's skill, izzy-ds at this version)
+const IMPECCABLE_SKILL = '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n';
+const installedKit = (dir = '.') => [`${dir === '.' ? '' : `${dir}/`}node_modules/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: VERSION })] as const;
+
+describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => {
+  it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
+    const r = await fixtureRepo();
+    const wired = await wire(r, { agents: ['claude-code'] });
+    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code … (see the izzy-ds skill's init playbook).");
+    await applyWithFakeRunner(r, wired);
+    expect(exists(r.root, 'AGENTS.md')).toBe(true); // the wire wrote AGENTS.md, which detectAgents would read as Codex
+    const plan = await setup(r, { agents: undefined });
+    expect(stepPaths(plan)).toContain('.claude/settings.json');
+    expect(stepPaths(plan)).not.toContain('.codex/hooks.json');
+    expect(plan.hooks.map((h) => h.agent)).toEqual(['claude-code']);
+  });
+});
+
+describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () => {
+  it('plans nothing after an apply and says so, plans only a newly chosen agent, and refuses a contradicting option', async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }));
+    // a team edit after the apply (test input): another prefix, and the file re-indented
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...parseConfig(read(r.root, CONFIG_PATH)), prefix: 'teamprefix' }, null, 4) + '\n');
+    const config = read(r.root, CONFIG_PATH);
+
+    let given: Config | undefined;
+    const again = await setup(r, { agents: undefined }, [webStub((ctx) => ((given = ctx.config), [STUB_STEP]))]);
+    expect(given?.prefix).toBe('teamprefix'); // the adapters get the config on disk
+    expect(again.steps).toEqual([]);
+    expect(again.conflicts).toEqual([]);
+    const out = io(r.root, r.env);
+    const flags = { scaffold: true, role: 'both', locales: 'en,fr,ar', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(0);
+    expect(out.stdout.join('')).toContain('izzy-ds init: the setup is already in place; nothing to apply');
+    expect(out.stdout.join('')).not.toContain('Plan written');
+
+    const codex = await setup(r, { agents: ['claude-code', 'codex'] });
+    expect(fileSteps(codex)).toEqual(['.codex/hooks.json']);
+    expect(codex.conflicts).toEqual([]);
+
+    for (const [over, flag, given, onDisk] of [
+      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"'],
+      [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"'],
+      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."'],
+    ] as const) {
+      const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
+      expect((err as Error).message).toContain(' update');
+    }
+    expect(read(r.root, CONFIG_PATH)).toBe(config);
+  });
+});
+
+describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
+  it('leaves out the installs that are done, and prints that the repository is already wired when nothing is left', async () => {
+    const r = repo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    const runs = (plan: Plan) => stepPaths(plan).filter((p) => p.startsWith('run:'));
+
+    const neither = await wire(r, { agents: ['claude-code'] });
+    expect(fileSteps(neither)).toEqual([]);
+    expect(runs(neither)).toHaveLength(2); // impeccable and izzy-ds are not installed yet (the fake runner ran neither)
+
+    write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL);
+    expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual(['run:npm install']);
+    // a newly chosen agent whose impeccable skill isn't there still gets the impeccable install
+    expect(runs(await wire(r, { agents: ['claude-code', 'codex'] }))[0]).toMatch(/^run:npx impeccable@/);
+
+    write(r.root, ...installedKit());
+    expect(await wire(r, { agents: ['claude-code'] })).toEqual(expect.objectContaining({ steps: [], conflicts: [] }));
+    const out = io(r.root, r.env);
+    expect(await initCommand({ agents: 'claude-code' }, out, { adapters: [] })).toBe(0);
+    expect(out.stdout.join('')).toContain('izzy-ds init: this repository is already wired; nothing to apply');
+    expect(out.stdout.join('')).not.toContain('Plan written');
+
+    fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
+    expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
+  });
+});

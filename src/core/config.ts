@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { isRepoPath, readTextSafe } from './safe-fs.js';
-import { SET_UP_BY_HAND } from './setup-guide.js';
+import { setUpWithInit } from './setup-guide.js';
 import type { Gap, Level, Platform, Scope, ScopePolicy } from './types.js';
 
 export const CONFIG_PATH = '.izzy-ds/config.json';
@@ -286,7 +286,7 @@ export async function loadConfig(root: string): Promise<Config> {
     text = await readTextSafe(root, CONFIG_PATH);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; izzy-ds init isn't built yet: ${SET_UP_BY_HAND}`);
+      throw new ConfigError(FILE_FIELD, `${CONFIG_PATH} not found; ${await setUpWithInit(root)}`);
     }
     throw err;
   }

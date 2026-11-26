@@ -9,8 +9,10 @@ import { projectRoot } from '../../src/cli/project-root.js';
 import { GitError } from '../../src/check/git.js';
 import { ConfigError } from '../../src/core/config.js';
 import { tempDir } from '../helpers/temp.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
-const GUIDE = "izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)";
+const GUIDE = `set the project up with npx izzy-ds@${VERSION} init`;
 let tmp: string;
 beforeEach(() => {
   tmp = realpathSync(tempDir('izzy-ds-root-'));

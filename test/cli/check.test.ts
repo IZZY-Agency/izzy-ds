@@ -24,6 +24,8 @@ import { git, initRepo, isolateGit } from '../support/git.js';
 import { fakeIO, makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { stubAdapter, type StubAdapter } from '../support/stub-adapter.js';
 import { tempDir } from '../helpers/temp.js';
+import { kitVersion } from '../../src/lifecycle/package.js';
+const VERSION = kitVersion(); // the kit's own version, named by the missing-config message
 
 // The real runCheck, wrapped so a test can see whether the command reached it and what it returned.
 vi.mock(import('../../src/check/run.js'), async (importOriginal) => {
@@ -696,7 +698,7 @@ describe('input errors', () => {
     const root = await tracked({});
     const r = await check(root);
     expect(r.code).toBe(2);
-    expect(r.err).toBe(".izzy-ds/config.json not found; izzy-ds init isn't built yet: set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)\n");
+    expect(r.err).toBe(`.izzy-ds/config.json not found; set the project up with npx izzy-ds@${VERSION} init\n`);
   });
 
   it("an invalid baseline → 2, and err is exactly one line 'baseline error at <field>: …'", async () => {

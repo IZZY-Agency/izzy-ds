@@ -1,0 +1,434 @@
+// `izzy-ds init --scaffold` (and Task 13's `adopt` setup): the project setup plan, spec §9.1 step 4 and §9.2 (Plan 3
+// Task 12). It plans, in order: the config (with a consumer's home pin), the token source (or a consumer's mirror),
+// the spec templates and foundations, the adapters' install steps, the core workflow, the owners file, the izzy-ds hook
+// configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { generators } from '../build/generators.js';
+import { generateAll, runsFor } from '../build/run-build.js';
+import type { Adapter } from '../core/adapter.js';
+import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
+import { packageRoot } from '../core/package-root.js';
+import { readTextSafe } from '../core/safe-fs.js';
+import type { PlanStep } from '../core/seams.js';
+import type { Platform } from '../core/types.js';
+import { RESOLVER_PATH } from '../tokens/resolver.js';
+import { loadExpectedCases } from '../tokens/expected-output.js';
+import { loadTokenSource } from '../tokens/resolve.js';
+import { contrastFile, expectedTestFile, writeTokenSource } from './adopt/dtcg.js';
+import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
+import { ciWorkflowStep } from './ci/workflow.js';
+import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners } from './codeowners.js';
+import { proposePlatformConfig } from './defaults.js';
+import { detectPlatforms } from './detect.js';
+import { foundationSteps } from './foundations.js';
+import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
+import { syncSteps } from './home/sync.js';
+import { cliCommand } from './package.js';
+import { BlockError, upsertBlock } from './plan/blocks.js';
+import { finalizePlan } from './plan/finalize.js';
+import { blockKey } from './plan/manifest.js';
+import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
+import { PlanError, type AgentId, type ApplyStep, type Conflict, type HookListing, type Plan } from './plan/types.js';
+import { hookConfigStep, izzyHookListing } from './wire/hooks.js';
+import { SKILL_DIRS } from './wire/skill.js';
+import { packageInfo } from './wire/wire.js';
+import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
+
+export interface SetupOptions {
+  date: string;
+  mode: 'init' | 'adopt';
+  role: Config['role'];
+  locales: string[];
+  sourceLocale: string;
+  a11y: 'AA' | 'AAA';
+  prefix?: string;
+  owners?: string[];
+  home?: string;
+  outputs?: Platform[];
+  agents?: AgentId[];
+  platforms?: Platform[];
+  packageDir?: string; // written to config.packageDir; default '.'
+}
+export interface SetupDeps {
+  adapters: readonly Adapter[];
+  git?: GitRunner;
+  pkgRoot?: string;
+  env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
+}
+
+const SPEC_TEMPLATES = ['component.md', 'pattern.md'] as const;
+const TEMPLATES_AT = '.izzy-ds/templates/specs';
+// The colour roles a generated tokens/tests/core.json pins (Task 11's writeTokenSource: every semantic colour when none)
+const PINNED_ROLES = new Set(['text', 'surface', 'action', 'focus']);
+const HOOK_AGENTS = ['claude-code', 'codex'] as const;
+const BUILD: readonly string[] = ['izzy-ds', 'build'];
+const EXPECTED_PATH = 'tokens/tests/core.json';
+const CONTRAST_PATH = 'tokens/contrast.json';
+const CONTRAST_NOTE = 'declare tokens/contrast.json pairs by hand';
+
+const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+const exists = (root: string, rel: string) => lstat(path.join(root, ...rel.split('/'))).then(() => true, (e: unknown) => !isMissing(e));
+
+async function diskText(root: string, rel: string): Promise<string | null> {
+  try {
+    return await readTextSafe(root, rel);
+  } catch (e) {
+    if (isMissing(e)) return null;
+    throw e;
+  }
+}
+
+/**
+ * The contents each path would have after `steps`, replayed in order: a `create` gives its contents, an `integrate` its
+ * `after`, a `managed-block` the upsert of its block into the map's text for the path (else the disk's, else ''); a
+ * `BlockError` leaves the path out, for finalizePlan to report. `delete`, `run` and `set-platform-config` add nothing.
+ * Only a managed block's host is read from disk. It fills Plan 0's InstallContext.plannedFiles.
+ */
+export async function plannedContents(root: string, steps: readonly ApplyStep[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  for (const s of steps) {
+    if (s.kind === 'create') map.set(s.path, s.contents);
+    else if (s.kind === 'integrate') map.set(s.path, s.after);
+    else if (s.kind === 'managed-block') {
+      const current = map.has(s.path) ? map.get(s.path)! : ((await diskText(root, s.path)) ?? '');
+      try {
+        map.set(s.path, upsertBlock(current, s.path, s.marker, s.block));
+      } catch (e) {
+        if (!(e instanceof BlockError)) throw e;
+        map.delete(s.path);
+      }
+    }
+  }
+  return map;
+}
+
+// `<packageDir>/package.json`'s name without its scope, lowercased, with every non-alphanumeric removed.
+async function defaultPrefix(root: string, packageDir: string): Promise<string> {
+  const rel = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
+  let name: unknown;
+  try {
+    name = (JSON.parse((await diskText(root, rel)) ?? 'null') as { name?: unknown } | null)?.name;
+  } catch {
+    name = undefined;
+  }
+  const prefix = typeof name === 'string' ? name.replace(/^@[^/]*\//, '').toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  if (!/^[a-z][a-z0-9]*$/.test(prefix)) {
+    throw new PlanError('invalid', `can't derive a token prefix from the name in ${rel}; pass --prefix <a lowercase letter, then letters and digits>`);
+  }
+  return prefix;
+}
+
+const configText = (c: Config): string => JSON.stringify(c, null, 2) + '\n';
+
+function parsedConfig(text: string): Config {
+  try {
+    return parseConfig(text);
+  } catch (e) {
+    if (e instanceof ConfigError) throw new PlanError('invalid', `the config init would write isn't valid: ${e.message}`);
+    throw e;
+  }
+}
+
+// tokens/tests/core.json and tokens/contrast.json for an existing token source, where they are absent.
+async function existingSourceSteps(root: string, notes: string[]): Promise<ApplyStep[]> {
+  const needTests = !(await exists(root, EXPECTED_PATH));
+  const needContrast = !(await exists(root, CONTRAST_PATH));
+  if (!needTests && !needContrast) return [];
+  let source;
+  try {
+    source = await loadTokenSource(root);
+  } catch (e) {
+    throw new PlanError('invalid', `the token source in tokens/ doesn't load: ${(e as Error).message}`);
+  }
+  const first = source.set.permutations[0];
+  const semanticColors = first === undefined ? [] : [...first.tokens.values()].filter((t) => t.tier === 'semantic' && t.type === 'color').map((t) => t.name).sort();
+  const roles = semanticColors.filter((n) => PINNED_ROLES.has(n.split('.')[1] ?? ''));
+  const pinned = roles.length > 0 ? roles : semanticColors;
+  const steps: ApplyStep[] = [];
+  if (needTests) {
+    // a name another tokens/tests file already pins for that brand and appearance is left out: pinned twice, the strict
+    // check would fail right after init (compareExpected)
+    let existing;
+    try {
+      existing = await loadExpectedCases(root);
+    } catch (e) {
+      throw new PlanError('invalid', `the token tests in tokens/tests/ don't load: ${(e as Error).message}`);
+    }
+    const key = (brand: string, appearance: string) => `${brand}\u0000${appearance}`;
+    const taken = new Map<string, Set<string>>();
+    for (const c of existing) {
+      const k = key(c.brand, c.appearance);
+      if (!taken.has(k)) taken.set(k, new Set());
+      for (const n of Object.keys(c.tokens)) taken.get(k)!.add(n);
+    }
+    const cases = source.set.permutations
+      .map(({ input, tokens }) => {
+        const skip = taken.get(key(input.brand, input.appearance));
+        return {
+          brand: input.brand,
+          appearance: input.appearance,
+          tokens: Object.fromEntries(pinned.flatMap((n) => (tokens.has(n) && !skip?.has(n) ? [[n, tokens.get(n)!.value]] : []))),
+        };
+      })
+      .filter((c) => Object.keys(c.tokens).length > 0);
+    if (cases.length > 0) {
+      const file = expectedTestFile(cases);
+      steps.push({ kind: 'create', path: file.path, contents: String(file.contents), owner: 'project' });
+    }
+  }
+  if (needContrast) {
+    const file = contrastFile(semanticColors);
+    if (file === null) notes.push(CONTRAST_NOTE);
+    else steps.push({ kind: 'create', path: file.path, contents: String(file.contents), owner: 'project' });
+  }
+  return steps;
+}
+
+async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[]): Promise<ApplyStep[]> {
+  if (await exists(root, RESOLVER_PATH)) return existingSourceSteps(root, notes);
+  const text = await diskText(root, PROPOSAL_PATH);
+  if (text === null) {
+    throw new PlanError(
+      'invalid',
+      `no token source: keep an existing tokens/ source (${RESOLVER_PATH}), or write ${PROPOSAL_PATH}, run ${cli} init --page for the developer to approve it, then run init --scaffold again`,
+    );
+  }
+  const written = writeTokenSource(parseProposal(text), { prefix: config.prefix });
+  notes.push(...written.notes);
+  return written.files.map((f): ApplyStep => ({ kind: 'create', path: f.path, contents: String(f.contents), owner: 'project' }));
+}
+
+/**
+ * What the home's first `izzy-ds build` writes, named in its run step so the plan's diff shows it (Task 12 fix round 1:
+ * build outputs are generated, not journaled; Task 16 detaches them). The paths come from the generators themselves,
+ * run in memory on the planned config; CODEOWNERS is added when this plan creates the owners file that turns its
+ * generator on. When the token source is only planned (an approved proposal), the generators can't run yet, and the
+ * description names them instead.
+ */
+async function buildDescription(root: string, config: Config, ownersPlanned: boolean): Promise<string> {
+  let paths: string[];
+  try {
+    paths = (await generateAll(root, config)).map((f) => f.path);
+  } catch {
+    return `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators (their paths are known once the planned token source is written)`;
+  }
+  if (ownersPlanned) {
+    const at = await codeownersPath(root);
+    if (!paths.includes(at)) paths.push(at);
+  }
+  return `Build; it writes ${paths.join(', ')}`;
+}
+
+// The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
+// doesn't parse is left to finalizePlan, which reports the create over it as a conflict.
+async function configOnDisk(root: string): Promise<Config | null> {
+  const text = await diskText(root, CONFIG_PATH);
+  if (text === null) return null;
+  try {
+    return parseConfig(text);
+  } catch (e) {
+    if (e instanceof ConfigError) return null;
+    throw e;
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+
+// A re-run's explicit options must agree with the config on disk: init never edits a config it didn't just create, so
+// a different value is the config's to change, through `update`.
+function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
+  const differs: [flag: string, given: string, current: string][] = [];
+  const check = (flag: string, given: string | undefined, current: string, same = given === current) => {
+    if (given !== undefined && !same) differs.push([flag, given, current]);
+  };
+  check('--role', opts.role, onDisk.role);
+  check('--locales', opts.locales.join(','), onDisk.locales.join(','));
+  check('--source-locale', opts.sourceLocale, onDisk.sourceLocale);
+  check('--a11y', opts.a11y, onDisk.a11yLevel);
+  check('--package-dir', opts.packageDir, onDisk.packageDir);
+  check('--prefix', opts.prefix, onDisk.prefix);
+  const configured = Object.keys(onDisk.platforms);
+  check('--platforms', opts.platforms?.join(','), configured.join(','), opts.platforms === undefined || sameSet(opts.platforms, configured));
+  check('--outputs', opts.outputs?.join(','), onDisk.outputs.join(','), (opts.outputs ?? []).every((o) => onDisk.outputs.includes(o)));
+  const home = onDisk.home === undefined ? '' : `${onDisk.home.url}#${onDisk.home.ref}`;
+  check('--home', opts.home, home);
+  if (differs.length === 0) return;
+  const [flag, given, current] = differs[0]!;
+  throw new PlanError(
+    'invalid',
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so change the config with ${cli} update, then run init --scaffold again`,
+  );
+}
+
+// The agents whose izzy-ds skill folder the wire installed (SKILL_DIRS), never AGENTS.md (which the wire itself
+// writes, and detectAgents reads as Codex); claude-code and codex when none is there.
+async function wiredAgents(root: string): Promise<AgentId[]> {
+  const found: AgentId[] = [];
+  for (const agent of Object.keys(SKILL_DIRS) as AgentId[]) {
+    if (await lstat(path.join(root, ...SKILL_DIRS[agent].split('/'))).then((s) => s.isDirectory(), () => false)) found.push(agent);
+  }
+  return found.length > 0 ? found : ['claude-code', 'codex'];
+}
+
+/** The setup plan (see the header). */
+export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
+  const pkgRoot = deps.pkgRoot ?? packageRoot();
+  const consumer = opts.role === 'consumer';
+  if (!consumer && !(await exists(root, PRODUCT_PATH))) {
+    throw new PlanError('invalid', `${PRODUCT_PATH} is missing; run /impeccable init first`);
+  }
+  // a re-run plans from the config on disk: no config create, and its options must agree with that config
+  const onDisk = await configOnDisk(root);
+  if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
+  const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
+  const { pm } = await packageInfo(root, packageDir);
+  let owners: string[] | undefined;
+  if (opts.owners !== undefined) {
+    try {
+      owners = parseOwners(opts.owners.join('\n'));
+    } catch (e) {
+      if (e instanceof OwnersError) throw new PlanError('invalid', `--owners: ${e.message}`);
+      throw e;
+    }
+  }
+  const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
+  if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
+  if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
+  const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
+  const fetched = homeSpec === null ? null : await fetchHomeArtifact(root, homeSpec, deps.git ? { git: deps.git } : {});
+  const cli = await cliCommand(root, packageDir, pkgRoot);
+
+  // 1. the config, parsed at every step: a consumer's pin is in it from the start
+  const level = opts.mode === 'init' ? 'strict' : 'observe';
+  // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
+  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  const platforms: Partial<Record<Platform, PlatformConfig>> = {};
+  for (const p of chosen) platforms[p] = await proposePlatformConfig(root, p, level, packageDir);
+  const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
+  const draftConfig: Config = {
+    version: 1,
+    role: opts.role,
+    prefix: opts.prefix ?? (await defaultPrefix(root, packageDir)),
+    sourceLocale: opts.sourceLocale,
+    locales: opts.locales,
+    a11yLevel: opts.a11y,
+    core: { level, gaps: [] },
+    platforms,
+    outputs: consumer ? [] : [...new Set([...chosen, ...(opts.outputs ?? [])])],
+    outputOptions: {},
+    packageDir,
+    globalStyles: [],
+    ...(home ? { home } : {}),
+    levelChanges: [],
+  };
+  let config = onDisk ?? parsedConfig(configText(draftConfig));
+  const configStep = { kind: 'create' as const, path: CONFIG_PATH, contents: configText(draftConfig), owner: 'project' as const };
+  const steps: ApplyStep[] = onDisk === null ? [configStep] : [];
+  const notes: string[] = [];
+  const conflicts: Conflict[] = [];
+  const hooks: HookListing[] = [];
+  const kitBlocks: Record<string, string> = {};
+
+  // 2. the token source, or a consumer's mirror and root copies (before the adapters, so they see them planned)
+  let codeownersBlock: ApplyStep[] = [];
+  if (fetched !== null) {
+    const sync = await syncSteps(root, fetched, config, owners ?? []);
+    // a first mirror only creates: what syncSteps would delete (a file an earlier mirror left) is sync's to remove
+    steps.push(...sync.steps.filter((s) => s.kind === 'create'));
+    for (const s of sync.steps) if (s.kind === 'delete') notes.push(`${s.path} is not in the home's artifact; init leaves it, and ${cli} sync deletes it`);
+    codeownersBlock = sync.steps.filter((s) => s.kind === 'managed-block');
+    notes.push(...sync.notes);
+    Object.assign(kitBlocks, sync.kitBlocks);
+  } else {
+    steps.push(...(await tokenSourceSteps(root, config, cli, notes)));
+  }
+
+  // 3. the spec templates, and a home's foundations scaffold
+  for (const file of SPEC_TEMPLATES) {
+    const source = `templates/specs/${file}`;
+    steps.push({ kind: 'create', path: `${TEMPLATES_AT}/${file}`, contents: await readTextSafe(pkgRoot, source), owner: 'kit', source });
+  }
+  if (!consumer) steps.push(...(await foundationSteps(root, config, pkgRoot)));
+
+  // 4. the adapters' install steps; their config patches are folded into step 1's config
+  for (const p of chosen) {
+    const adapter = deps.adapters.find((a) => a.platform === p);
+    if (adapter === undefined) throw new PlanError('invalid', `${p}: izzy-ds has no adapter for this platform`);
+    let planned: PlanStep[];
+    try {
+      planned = await adapter.installSteps({ root, config, mode: opts.mode, packageManager: pm, plannedFiles: await plannedContents(root, steps) });
+    } catch (e) {
+      if (e instanceof Error) throw new PlanError('invalid', `${p}: ${e.message}`);
+      throw e;
+    }
+    for (const s of planned) {
+      if (s.kind !== 'set-platform-config') {
+        steps.push(s);
+        continue;
+      }
+      if (s.patch.options !== undefined) {
+        const target = deps.adapters.find((a) => a.platform === s.platform);
+        const checked = target?.optionsSchema.safeParse(s.patch.options);
+        if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
+      }
+      if (onDisk !== null) {
+        steps.push(s); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
+        continue;
+      }
+      try {
+        configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
+      } catch (e) {
+        if (e instanceof PlatformPatchError) throw new PlanError('invalid', `${p}: ${e.message}`);
+        throw e;
+      }
+      config = parsedConfig(configStep.contents);
+    }
+  }
+
+  // 5. the core workflow; 6. the owners file
+  steps.push(ciWorkflowStep(pm, packageDir));
+  if (owners !== undefined && owners.length > 0) {
+    steps.push({ kind: 'create', path: OWNERS_PATH, contents: owners.map((o) => `${o}\n`).join(''), owner: 'project' });
+  }
+
+  // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8)
+  const agents = opts.agents ?? (await wiredAgents(root));
+  for (const agent of HOOK_AGENTS) {
+    if (!agents.includes(agent)) continue;
+    const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
+    const made = hookConfigStep(agent, await diskText(root, host), packageDir);
+    if ('kind' in made) steps.push(made);
+    else conflicts.push(made);
+    hooks.push(izzyHookListing(agent, packageDir));
+  }
+
+  // 8. a home's product facts; 9. a consumer's CODEOWNERS block; 10. a home's first build
+  if (!consumer) {
+    steps.push(productFactsStep(config));
+    kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
+  }
+  steps.push(...codeownersBlock);
+  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners !== undefined && owners.length > 0) });
+
+  const next = [
+    ...(consumer
+      ? []
+      : [
+          'Draft the decisions in specs/foundations/*.md (color, typography, spacing, motion, elevation, accessibility, i18n) with the developer. Each file names the standard tokens it covers; their values are designed with the developer, never filled in by izzy-ds.',
+        ]),
+    `Ask the developer to run ${cli} trust in a terminal.`,
+    'In Codex, open /hooks and approve the izzy-ds and impeccable hooks.',
+    'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
+    'Build Button through the full loop on every platform (new-component playbook).',
+  ];
+  const plan = await finalizePlan(
+    root,
+    { command: opts.mode, phase: 'setup', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks },
+    pkgRoot,
+    deps.env,
+  );
+  // a re-run where every file step dropped: nothing changed, so there is nothing to build either
+  if (plan.conflicts.length === 0 && !plan.steps.some((s) => s.kind !== 'run')) return { ...plan, steps: [] };
+  return plan;
+}
