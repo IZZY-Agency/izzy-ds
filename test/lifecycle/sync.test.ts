@@ -3,6 +3,7 @@
 // Every home here is a real git repository made in a temp folder from labelled test inputs (the basic token fixture,
 // the fixture specs and the PRODUCT.md written below), placed inside the consumer so the pin's URL is a relative path:
 // nothing reaches the network. Owners, team files, planted blocks and hostile trees are test inputs too.
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ import { loadRegistry } from '../../src/core/registry.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { ARTIFACT_PATH, homeArtifactCheck, parseArtifact, type HomeArtifact } from '../../src/lifecycle/home/artifact.js';
-import { fetchHomeArtifact, hasLazyFetchFix, listHomeTags, parseHomeSpec, protocolFlags, type GitRunner } from '../../src/lifecycle/home/git.js';
+import { fetchHomeArtifact, hasLazyFetchFix, listHomeTags, MAX_HOME_FILES, MAX_HOME_TOTAL_BYTES, parseHomeSpec, protocolFlags, type GitRunner } from '../../src/lifecycle/home/git.js';
 import { homePinStep, inTheWayNote, planSync, syncSteps } from '../../src/lifecycle/home/sync.js';
 import { prettyJson } from '../../src/lifecycle/json.js';
 import { cliCommand, kitVersion } from '../../src/lifecycle/package.js';
@@ -650,9 +651,23 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
       expect(args).not.toContain('checkout');
       expect(args).not.toContain('-C');
     });
-    const remote = calls.filter((a) => a.includes('fetch') || a.includes('ls-remote'));
-    expect(remote.length).toBeGreaterThanOrEqual(2);
-    for (const args of remote) expect(args[args.indexOf('--') + 1]).toMatch(/vendor[/\\]home$/);
+    // ls-remote takes the URL after `--`; a fetch names the scratch repository's remote after `--`, its URL a -c value
+    const listing = calls.filter((a) => a.includes('ls-remote'));
+    expect(listing).toHaveLength(1);
+    expect(listing[0]![listing[0]!.indexOf('--') + 1]).toMatch(/vendor[/\\]home$/);
+    const fetches = calls.filter((a) => a.includes('fetch'));
+    expect(fetches.length).toBeGreaterThanOrEqual(1);
+    for (const args of fetches) {
+      expect(args[args.indexOf('--') + 1]).toBe('izzy-home');
+      expect(args[args.findIndex((a) => a.startsWith('remote.izzy-home.url=')) - 1]).toBe('-c');
+      expect(args.find((a) => a.startsWith('remote.izzy-home.url='))).toMatch(/^remote\.izzy-home\.url=.*vendor[/\\]home$/);
+    }
+    // the tag's commit and trees only (--filter=blob:none), the tree without sizes, and every blob through cat-file --batch
+    expect(fetches[0]).toEqual(expect.arrayContaining(['--filter=blob:none', '--depth=1', '--no-tags']));
+    expect(calls.find((a) => a.includes('ls-tree'))).not.toContain('-l');
+    const catFiles = calls.filter((a) => a.includes('cat-file'));
+    expect(catFiles.every((a) => a.includes('--batch') || a.includes('--batch-check'))).toBe(true);
+    expect(catFiles.filter((a) => a.includes('--batch'))).toHaveLength(2); // dist/artifact.json, then every listed file at once
     // a local home is fetched only by a git with upload-pack's lazy-fetch fix: the version is asked first
     expect(calls[0]).toEqual([...protocolFlags(), '--version']);
     const init = calls.find((a) => a.includes('init'))!;
@@ -818,6 +833,15 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
     },
   );
 
+  it("reports git's fatal line, not a warning printed before it", async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    // test input: what a git that warns, then fails, prints
+    const failing: GitRunner = async () => ({ code: 128, stdout: new Uint8Array(), stderr: 'warning: filtering not recognized by server, ignoring\nfatal: the real reason (test input)\n' });
+    await expect(fetchHomeArtifact(root, { url: 'https://example.invalid/home.git', ref: TAG('0.1.0') }, { git: failing })).rejects.toThrow(
+      'failed: fatal: the real reason (test input)',
+    );
+  });
+
   it('refuses an http or file URL before running git', async () => {
     const root = tempDir('izzy-ds-consumer-');
     const calls: string[][] = [];
@@ -950,5 +974,114 @@ describe('hostile homes', { timeout: 60_000 }, () => {
     const config = JSON.parse(text(c.root, CONFIG_PATH)) as { home: HomePin };
     write(c.root, CONFIG_PATH, consumerConfig({ ...config.home, digest: rel('0.2.0').digest }));
     await refuses(c, rel('0.1.0').digest, rel('0.2.0').digest);
+  });
+});
+
+// ---- what a fetch may cost (fix round 1): the caps are parameters, so these use small ones ----
+
+const scratchOf = (args: string[]) => args.find((a) => a.startsWith('--git-dir='))?.slice('--git-dir='.length);
+const KIB = 1024;
+
+describe('fetch bounds', { timeout: 60_000 }, () => {
+  it('has a 32 MiB total cap and a 10,000-file cap by default', () => {
+    expect(MAX_HOME_TOTAL_BYTES).toBe(32 * 1024 * 1024);
+    expect(MAX_HOME_FILES).toBe(10_000);
+  });
+
+  it('refuses when a server that ignores --filter=blob:none fills the scratch folder past the cap, and fetches only the listed blobs from one that honours it', async () => {
+    const big = randomBytes(200 * KIB); // test input: incompressible bytes the artifact doesn't list
+    const c = hostileConsumer(
+      [
+        { path: 'specs/button.md', mode: '100644', bytes: SPEC },
+        { path: 'assets/big.bin', mode: '100644', bytes: big },
+      ],
+      { 'specs/button.md': sha256(SPEC) },
+    );
+    const home = path.join(c.root, HOME_URL);
+    // a local home's upload-pack reads only its own config, where uploadpack.allowFilter is off by default
+    const ignored = fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 64 * KIB });
+    await expect(ignored).rejects.toThrow(/--filter=blob:none/);
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 64 * KIB })).rejects.toThrow(/65536/);
+
+    git(home, 'config', 'uploadpack.allowFilter', 'true'); // test input: the home's own config allows filters
+    const calls: { args: string[]; input?: string }[] = [];
+    const recording: GitRunner = (args, opts) => {
+      calls.push({ args: [...args], ...(opts.input ? { input: Buffer.from(opts.input).toString('utf8') } : {}) });
+      return remoteGit(args, opts);
+    };
+    const fetched = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 64 * KIB, git: recording });
+    expect(Buffer.from(fetched.files.get('specs/button.md')!)).toEqual(SPEC);
+    const wanted = calls.filter((x) => x.args.includes('fetch') && x.args.includes('--stdin')).map((x) => x.input ?? '');
+    const specOid = git(home, 'rev-parse', `${TAG('0.1.0')}:specs/button.md`).trim();
+    const artifactOid = git(home, 'rev-parse', `${TAG('0.1.0')}:${ARTIFACT_PATH}`).trim();
+    const assetOid = git(home, 'rev-parse', `${TAG('0.1.0')}:assets/big.bin`).trim();
+    expect(wanted.join('')).toContain(specOid);
+    expect(wanted.join('')).toContain(artifactOid);
+    expect(wanted.join('')).not.toContain(assetOid);
+  });
+
+  it('refuses a server that sends more than the listed blobs, by the scratch folder’s size after the fetch', async () => {
+    const c = hostileConsumer([{ path: 'specs/button.md', mode: '100644', bytes: SPEC }], { 'specs/button.md': sha256(SPEC) });
+    git(path.join(c.root, HOME_URL), 'config', 'uploadpack.allowFilter', 'true'); // test input
+    // test input: a runner that stands for a server sending 200 KiB more than the ids it was asked for
+    const flooding: GitRunner = async (args, opts) => {
+      const r = await remoteGit(args, opts);
+      const at = scratchOf(args);
+      if (args.includes('--stdin') && at !== undefined) fs.writeFileSync(path.join(at, 'objects', 'pack', 'extra.pack'), randomBytes(200 * KIB));
+      return r;
+    };
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 64 * KIB, git: flooding })).rejects.toThrow(/more than/);
+  });
+
+  it('refuses an artifact that lists more files than the cap, naming the count, before it fetches any of them', async () => {
+    const c = consumer();
+    const count = Object.keys(rel('0.1.0').artifact.files).length;
+    const calls: string[][] = [];
+    const recording: GitRunner = (args, opts) => {
+      calls.push([...args]);
+      return remoteGit(args, opts);
+    };
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxFiles: 2, git: recording })).rejects.toThrow(`lists ${count} files`);
+    expect(calls.filter((a) => a.includes('--batch'))).toHaveLength(1); // dist/artifact.json alone
+  });
+
+  it('refuses listed files past the total cap together, naming the file that passes it', async () => {
+    const page = Buffer.from(`${'# a line of a long spec (test input)\n'.repeat(800)}`); // ~30 KiB that compresses well
+    const entries = ['a', 'b', 'c'].map((n) => ({ path: `specs/${n}.md`, mode: '100644', bytes: page }));
+    const c = hostileConsumer(entries, Object.fromEntries(entries.map((e) => [e.path, sha256(page)])));
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 64 * KIB })).rejects.toThrow(/specs\/c\.md .*65536 bytes together/);
+    // under the cap the same home is fetched
+    expect((await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { maxTotalBytes: 128 * KIB })).files.size).toBe(4);
+  });
+
+  it('refuses a tree that holds a path twice', async () => {
+    const c = consumer();
+    // test input: a runner that stands for a tree listing dist/artifact.json twice
+    const twice: GitRunner = async (args, opts) => {
+      const r = await remoteGit(args, opts);
+      if (!args.includes('ls-tree')) return r;
+      const records = Buffer.from(r.stdout).toString('latin1').split('\0');
+      const artifact = records.find((x) => x.endsWith(`\t${ARTIFACT_PATH}`))!;
+      return { ...r, stdout: Buffer.from(`${artifact}\0${Buffer.from(r.stdout).toString('latin1')}`, 'latin1') };
+    };
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: twice })).rejects.toThrow(`${ARTIFACT_PATH} is in the home's tree twice`);
+  });
+
+  it('refuses a blob cat-file --batch reads at another length than batch-check gave', async () => {
+    const c = consumer();
+    // test input: a runner that stands for a reader returning one byte more for the first blob of the listed files
+    const longer: GitRunner = async (args, opts) => {
+      const r = await remoteGit(args, opts);
+      const input = opts.input === undefined ? '' : Buffer.from(opts.input).toString('utf8');
+      if (!args.includes('--batch') || input.split('\n').filter(Boolean).length < 2) return r;
+      const out = Buffer.from(r.stdout);
+      const nl = out.indexOf(0x0a);
+      const [oid, type, size] = out.subarray(0, nl).toString('latin1').split(' ');
+      const grown = Number(size) + 1;
+      const body = out.subarray(nl + 1, nl + 1 + Number(size));
+      const rest = out.subarray(nl + 1 + Number(size));
+      return { ...r, stdout: Buffer.concat([Buffer.from(`${oid} ${type} ${grown}\n`), body, Buffer.from('x'), rest]) };
+    };
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: longer })).rejects.toThrow(/read as \d+ bytes/);
   });
 });

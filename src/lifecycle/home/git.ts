@@ -17,7 +17,7 @@
 // refuses), and every call on it turns automatic maintenance off (`-c maintenance.auto=false -c gc.auto=0`, and the
 // fetch's --no-auto-maintenance), so no detached `git maintenance` writes into it while it is read or removed. It is
 // removed with retries; a removal that still fails is a warning naming the folder, never the outcome.
-import { mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
@@ -89,15 +89,32 @@ async function assertLazyFetchFix(git: GitRunner, root: string, url: string): Pr
 const protocolOf = (url: string): RemoteProtocol => (url.startsWith('https://') ? 'https' : 'file');
 /** The largest file a home artifact may hold (dist/artifact.json included). */
 export const MAX_HOME_FILE_BYTES = 16 * 1024 * 1024;
-/** The most all of a home's mirrored files may hold together, so a home can't fill the memory of the run reading it. */
-export const MAX_HOME_TOTAL_BYTES = 256 * 1024 * 1024;
+/**
+ * The most a home's mirrored files (dist/artifact.json included) may hold together, and the most its scratch folder may
+ * hold after the fetch of the tag's commit and trees. Every mirrored byte becomes a plan step's text, written into
+ * plan.json and plan.diff and hashed again, so this is what a plan can hold (fix round 1: 256 MiB could pass V8's
+ * longest string once escaped).
+ */
+export const MAX_HOME_TOTAL_BYTES = 32 * 1024 * 1024;
+/** The most files a home artifact may list: each is a plan step, and a mirror walk, of its own. */
+export const MAX_HOME_FILES = 10_000;
+// What git's pack and index add around the blobs a fetch stores, beyond MAX_HOME_TOTAL_BYTES: a fixed part, and some bytes
+// per object (a pack entry's header, the index's id, CRC and offset, the reverse index's position).
+const PACK_SLACK_BYTES = 64 * 1024;
+const PACK_SLACK_PER_OBJECT = 64;
+// The scratch repository's name for the home: a promisor remote needs a name (git registers it when a filtered fetch
+// first runs, and refuses one that starts with '/', which a local home's path does), so the URL goes in `-c
+// remote.izzy-home.url=<url>` on each call that reaches it, never on disk and never as an argument git could read as an
+// option.
+const REMOTE = 'izzy-home';
 
 const HOME_REF = 'refs/izzy/home';
 const TAG_PREFIX = 'refs/tags/izzy-ds-home@';
 const TAG_PATTERN = `${TAG_PREFIX}*`;
 const REF_RULE = /^[A-Za-z0-9][A-Za-z0-9._@/+-]*$/;
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const TREE_HEAD = /^(\d{6}) ([a-z]+) ([0-9a-f]{40}(?:[0-9a-f]{24})?) +(-|\d+)$/;
+const TREE_HEAD = /^(\d{6}) ([a-z]+) ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/;
+const CHECK_LINE = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (?:missing|([a-z]+) (\d+))$/;
 
 const defaultRunner: GitRunner = (args, opts) => remoteGit(args, opts);
 const invalid = (message: string) => new PlanError('invalid', message);
@@ -145,10 +162,12 @@ async function remoteOf(root: string, url: string): Promise<string> {
   }
 }
 
-// git's first stderr line, as one printable line: the remote's text is never printed raw.
+// git's first `fatal:` or `error:` line (a warning, such as a server ignoring a filter, can come first), else its first
+// line, as one printable line: the remote's text is never printed raw.
 function firstLine(stderr: string): string {
-  const line = stderr.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
-  return line.trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 400);
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+  const line = lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? '';
+  return line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 400);
 }
 
 async function must(git: GitRunner, args: string[], opts: RemoteGitOptions, what: string): Promise<Uint8Array> {
@@ -174,11 +193,11 @@ interface TreeEntry {
   mode: string;
   type: string;
   oid: string;
-  size: number; // -1 for a submodule entry, which has no size
 }
 
-// `git ls-tree -r -z -l` output: `<mode> <type> <oid> <size>\t<path>\0` per entry. A name that isn't UTF-8 can't be
-// listed by an artifact (parseArtifact takes JSON text), so it is left out; a name the tree holds twice is refused.
+// `git ls-tree -r -z` output: `<mode> <type> <oid>\t<path>\0` per entry (no sizes: the filtered fetch holds no blobs yet).
+// A name that isn't UTF-8 can't be listed by an artifact (parseArtifact takes JSON text), so it is left out; a name the
+// tree holds twice is refused.
 function parseTree(out: Uint8Array, home: string): Map<string, TreeEntry> {
   const tree = new Map<string, TreeEntry>();
   let start = 0;
@@ -192,85 +211,61 @@ function parseTree(out: Uint8Array, home: string): Map<string, TreeEntry> {
     const name = utf8OrNull(record.subarray(tab + 1));
     if (name === null) continue;
     if (tree.has(name)) throw invalid(`${home}: ${name} is in the home's tree twice`);
-    tree.set(name, { mode: m[1]!, type: m[2]!, oid: m[3]!, size: m[4] === '-' ? -1 : Number(m[4]) });
+    tree.set(name, { mode: m[1]!, type: m[2]!, oid: m[3]! });
   }
   return tree;
+}
+
+// The size of everything under `dir` (its files' lengths), read without following a link.
+async function folderBytes(dir: string): Promise<number> {
+  let total = 0;
+  for (const d of await readdir(dir, { withFileTypes: true })) {
+    const at = path.join(dir, d.name);
+    if (d.isDirectory()) total += await folderBytes(at);
+    else total += (await lstat(at)).size;
+  }
+  return total;
+}
+
+interface FetchCaps {
+  maxFiles: number;
+  maxTotalBytes: number;
 }
 
 /**
  * Fetches the tag `src.ref` of the home at `src.url` into a scratch bare repository and returns its verified artifact.
  * `expectCommit`: the pinned commit; a tag that names another one now is refused (`tag <ref> moved: pinned <a>, now
  * <b>`). Every refusal is a PlanError('invalid') naming the path; a git that can't run is a GitError.
+ *
+ * What it fetches is bounded (fix round 1): the tag's commit and trees only (`--filter=blob:none`), then exactly the
+ * blobs of dist/artifact.json and of the files it lists, at most `maxFiles` (MAX_HOME_FILES) of them, each at most
+ * MAX_HOME_FILE_BYTES and all together at most `maxTotalBytes` (MAX_HOME_TOTAL_BYTES; a larger value is taken as that),
+ * every size checked with `cat-file --batch-check` before one `cat-file --batch` reads them. A server that ignores the
+ * filter (a local home's upload-pack reads only that repository's own config, where uploadpack.allowFilter is off by
+ * default) sends every blob of the tree: the scratch folder is measured after each fetch and the home refused once it
+ * passes the cap.
  */
-export async function fetchHomeArtifact(root: string, src: HomeSource, opts: { expectCommit?: string; git?: GitRunner } = {}): Promise<FetchedArtifact> {
+export async function fetchHomeArtifact(
+  root: string,
+  src: HomeSource,
+  opts: { expectCommit?: string; git?: GitRunner; maxFiles?: number; maxTotalBytes?: number } = {},
+): Promise<FetchedArtifact> {
   assertHomeUrl(src.url);
   assertHomeRef(src.ref);
   const git = opts.git ?? defaultRunner;
   const protocol = protocolOf(src.url);
   if (protocol === 'file') await assertLazyFetchFix(git, root, src.url);
   const remote = await remoteOf(root, src.url);
+  const caps: FetchCaps = {
+    maxFiles: Math.min(opts.maxFiles ?? MAX_HOME_FILES, MAX_HOME_FILES),
+    maxTotalBytes: Math.min(opts.maxTotalBytes ?? MAX_HOME_TOTAL_BYTES, MAX_HOME_TOTAL_BYTES),
+  };
   const home = `the home ${src.url}#${src.ref}`;
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'izzy-ds-home-'));
   const warnings: string[] = [];
   let failure: unknown = null;
   try {
-    // core.hooksPath names a folder that doesn't exist: no hook of the user's global configuration runs either; and no
-    // automatic maintenance runs on (or after) any call
-    const base = ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
-    const local = { cwd: tmp };
-    await must(git, [...protocolFlags(), ...base, 'init', '--bare', '-q', '--template=', tmp], local, `making a scratch repository for ${home}`);
-    const scratch = (p?: RemoteProtocol) => [...protocolFlags(p), ...base, `--git-dir=${tmp}`];
-    await must(
-      git,
-      [...scratch(protocol), 'fetch', '--no-auto-maintenance', '--depth=1', '--no-tags', '--', remote, `refs/tags/${src.ref}:${HOME_REF}`],
-      { cwd: tmp, protocol },
-      `fetching tag ${src.ref} of ${src.url}`,
-    );
-    const commit = text(await must(git, [...scratch(), 'rev-parse', '--verify', `${HOME_REF}^{commit}`], local, `reading the commit of tag ${src.ref}`)).trim();
-    if (!OID.test(commit)) throw invalid(`${home}: the tag doesn't name a commit`);
-    if (opts.expectCommit !== undefined && commit !== opts.expectCommit) throw invalid(`tag ${src.ref} moved: pinned ${opts.expectCommit}, now ${commit}`);
-    const tree = parseTree(await must(git, [...scratch(), 'ls-tree', '-r', '-z', '-l', '--full-tree', commit], local, `listing ${home}`), home);
-
-    const refused = (p: string, why: string) => invalid(`${home} (commit ${commit}): ${p} ${why}; nothing was planned or written`);
-    let total = 0;
-    const read = async (p: string): Promise<Uint8Array> => {
-      const entry = tree.get(p);
-      if (entry === undefined) throw refused(p, "is listed but isn't in the home's tree");
-      if (entry.mode === '120000') throw refused(p, 'is a symlink; a home artifact holds plain files only');
-      if (entry.mode === '160000') throw refused(p, 'is a submodule entry; a home artifact holds plain files only');
-      if (entry.mode === '100755') throw refused(p, 'is committed executable (mode 100755); a home artifact holds data files only (mode 100644)');
-      if (entry.mode !== '100644' || entry.type !== 'blob') throw refused(p, `is a ${entry.type} of mode ${entry.mode}; a home artifact holds mode 100644 files only`);
-      if (entry.size > MAX_HOME_FILE_BYTES) throw refused(p, `is ${entry.size} bytes; a home file is at most 16 MiB`);
-      total += entry.size;
-      if (total > MAX_HOME_TOTAL_BYTES) throw refused(p, `takes the home's files past ${MAX_HOME_TOTAL_BYTES / 1024 / 1024} MiB together`);
-      const bytes = await must(git, [...scratch(), 'cat-file', 'blob', entry.oid], local, `reading ${p} of ${home}`);
-      if (bytes.length !== entry.size) throw refused(p, `read as ${bytes.length} bytes, not the ${entry.size} the tree lists`);
-      if (utf8OrNull(bytes) === null) throw refused(p, "isn't UTF-8 text; a home artifact holds text files only");
-      return bytes;
-    };
-
-    const artifactBytes = await read(ARTIFACT_PATH);
-    let artifact: HomeArtifact;
-    try {
-      artifact = parseArtifact(text(artifactBytes));
-    } catch (err) {
-      if (err instanceof ArtifactError) throw invalid(`${home} (commit ${commit}): ${err.message}; nothing was planned or written`);
-      throw err;
-    }
-    const files = new Map<string, Uint8Array>();
-    // two listed paths a case-insensitive disk would take for one (or for the artifact) can't both be mirrored
-    const folded = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
-    for (const p of Object.keys(artifact.files).sort(byCodePoint)) {
-      const clash = folded.get(fold(p));
-      if (clash !== undefined) throw refused(p, `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both`);
-      folded.set(fold(p), p);
-      const bytes = await read(p);
-      const digest = sha256(bytes);
-      if (digest !== artifact.files[p]) throw refused(p, `doesn't match its digest in ${ARTIFACT_PATH}: listed ${artifact.files[p]}, the home holds ${digest}`);
-      files.set(p, bytes);
-    }
-    files.set(ARTIFACT_PATH, artifactBytes);
-    return { commit, digest: sha256(artifactBytes), artifact, files, warnings }; // `warnings`: filled in `finally`
+    return { ...(await fetchInto(tmp, git, remote, protocol, src, home, caps, opts.expectCommit)), warnings }; // `warnings`: filled in `finally`
   } catch (err) {
     failure = err;
     throw err;
@@ -281,6 +276,158 @@ export async function fetchHomeArtifact(root: string, src: HomeSource, opts: { e
       if (failure instanceof Error) failure.message = `${failure.message} (also: ${left})`; // the refusal stays first
     }
   }
+}
+
+// fetchHomeArtifact's work in the scratch folder `tmp`.
+async function fetchInto(
+  tmp: string,
+  git: GitRunner,
+  remote: string,
+  protocol: RemoteProtocol,
+  src: HomeSource,
+  home: string,
+  caps: FetchCaps,
+  expectCommit: string | undefined,
+): Promise<FetchedArtifact> {
+  // core.hooksPath names a folder that doesn't exist: no hook of the user's global configuration runs either; and no
+  // automatic maintenance runs on (or after) any call
+  const base = ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
+  const local = { cwd: tmp };
+  await must(git, [...protocolFlags(), ...base, 'init', '--bare', '-q', '--template=', tmp], local, `making a scratch repository for ${home}`);
+  const scratch = (p?: RemoteProtocol) => [...protocolFlags(p), ...base, `--git-dir=${tmp}`];
+  const reaching = [...scratch(protocol), '-c', `remote.${REMOTE}.url=${remote}`];
+  const where = protocol === 'file' ? "; set uploadpack.allowFilter=true in that repository's own config" : '';
+
+  // 1. the tag's commit and its trees, no blob
+  await must(
+    git,
+    [...reaching, 'fetch', '--no-auto-maintenance', '--filter=blob:none', '--depth=1', '--no-tags', '--', REMOTE, `refs/tags/${src.ref}:${HOME_REF}`],
+    { cwd: tmp, protocol },
+    `fetching tag ${src.ref} of ${src.url}`,
+  );
+  const afterTree = await folderBytes(tmp);
+  if (afterTree > caps.maxTotalBytes)
+    throw invalid(
+      `${home}: its server sent ${afterTree} bytes for the tag's commit and trees, past the ${caps.maxTotalBytes}-byte cap: it ignores --filter=blob:none and sends every file of the tree${where}; nothing was planned or written`,
+    );
+  const commit = text(await must(git, [...scratch(), 'rev-parse', '--verify', `${HOME_REF}^{commit}`], local, `reading the commit of tag ${src.ref}`)).trim();
+  if (!OID.test(commit)) throw invalid(`${home}: the tag doesn't name a commit`);
+  if (expectCommit !== undefined && commit !== expectCommit) throw invalid(`tag ${src.ref} moved: pinned ${expectCommit}, now ${commit}`);
+  const tree = parseTree(await must(git, [...scratch(), 'ls-tree', '-r', '-z', '--full-tree', commit], local, `listing ${home}`), home);
+
+  const refused = (p: string, why: string) => invalid(`${home} (commit ${commit}): ${p} ${why}; nothing was planned or written`);
+  // a listed path must be a mode 100644 blob of the tree
+  const entryOf = (p: string): TreeEntry => {
+    const entry = tree.get(p);
+    if (entry === undefined) throw refused(p, "is listed but isn't in the home's tree");
+    if (entry.mode === '120000') throw refused(p, 'is a symlink; a home artifact holds plain files only');
+    if (entry.mode === '160000') throw refused(p, 'is a submodule entry; a home artifact holds plain files only');
+    if (entry.mode === '100755') throw refused(p, 'is committed executable (mode 100755); a home artifact holds data files only (mode 100644)');
+    if (entry.mode !== '100644' || entry.type !== 'blob') throw refused(p, `is a ${entry.type} of mode ${entry.mode}; a home artifact holds mode 100644 files only`);
+    return entry;
+  };
+
+  let total = 0;
+  let fetched = 0;
+  // 2. exactly the blobs of `paths`: those the scratch repository lacks are fetched by id; every size is checked before
+  // one cat-file --batch reads them all
+  const blobs = async (paths: readonly string[]): Promise<Map<string, Uint8Array>> => {
+    const oidOf = new Map(paths.map((p) => [p, entryOf(p).oid]));
+    const ids = [...new Set(oidOf.values())];
+    const input = Buffer.from(`${ids.join('\n')}\n`);
+    let sizes = await batchCheck(git, scratch(), local, input, home);
+    const missing = ids.filter((id) => !sizes.has(id));
+    if (missing.length > 0) {
+      fetched += missing.length;
+      await must(
+        git,
+        [...reaching, '-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--no-auto-maintenance', '--no-tags', '--no-write-fetch-head', '--recurse-submodules=no', '--filter=blob:none', '--stdin', '--', REMOTE],
+        { cwd: tmp, protocol, input: Buffer.from(`${missing.join('\n')}\n`) },
+        `fetching the files ${ARTIFACT_PATH} lists from ${src.url}`,
+      );
+      const now = await folderBytes(tmp);
+      if (now > afterTree + caps.maxTotalBytes + PACK_SLACK_BYTES + PACK_SLACK_PER_OBJECT * fetched)
+        throw invalid(`${home}: its server sent ${now - afterTree} bytes for the files asked for, more than the ${caps.maxTotalBytes}-byte cap allows; nothing was planned or written`);
+      sizes = await batchCheck(git, scratch(), local, input, home);
+    }
+    for (const p of paths) {
+      const found = sizes.get(oidOf.get(p)!);
+      if (found === undefined) throw refused(p, "wasn't sent by the home's server");
+      if (found.type !== 'blob') throw refused(p, `is a ${found.type}, not a file`);
+      if (found.size > MAX_HOME_FILE_BYTES) throw refused(p, `is ${found.size} bytes; a home file is at most 16 MiB`);
+      total += found.size;
+      if (total > caps.maxTotalBytes) throw refused(p, `takes the home's files past ${caps.maxTotalBytes} bytes together`);
+    }
+    const read = readBatch(await must(git, [...scratch(), 'cat-file', '--batch'], { cwd: tmp, input }, `reading the files of ${home}`), ids, sizes);
+    const out = new Map<string, Uint8Array>();
+    for (const p of paths) {
+      const bytes = read.get(oidOf.get(p)!);
+      const want = sizes.get(oidOf.get(p)!)!.size;
+      if (bytes === undefined || bytes.length !== want) throw refused(p, `read as ${bytes?.length ?? 0} bytes, not the ${want} git listed`);
+      if (utf8OrNull(bytes) === null) throw refused(p, "isn't UTF-8 text; a home artifact holds text files only");
+      out.set(p, bytes);
+    }
+    return out;
+  };
+
+  const artifactBytes = (await blobs([ARTIFACT_PATH])).get(ARTIFACT_PATH)!;
+  let artifact: HomeArtifact;
+  try {
+    artifact = parseArtifact(text(artifactBytes));
+  } catch (err) {
+    if (err instanceof ArtifactError) throw invalid(`${home} (commit ${commit}): ${err.message}; nothing was planned or written`);
+    throw err;
+  }
+  const listed = Object.keys(artifact.files).sort(byCodePoint);
+  if (listed.length > caps.maxFiles)
+    throw invalid(`${home} (commit ${commit}): ${ARTIFACT_PATH} lists ${listed.length} files; a home artifact lists at most ${caps.maxFiles}; nothing was planned or written`);
+  // two listed paths a case-insensitive disk would take for one (or for the artifact) can't both be mirrored
+  const folded = new Map<string, string>([[fold(ARTIFACT_PATH), ARTIFACT_PATH]]);
+  for (const p of listed) {
+    const clash = folded.get(fold(p));
+    if (clash !== undefined) throw refused(p, `and ${clash} differ only in letter case or Unicode form, so a case-insensitive disk can't hold both`);
+    folded.set(fold(p), p);
+    entryOf(p); // every mode is checked before any blob is fetched
+  }
+  const files = await blobs(listed);
+  for (const p of listed) {
+    const digest = sha256(files.get(p)!);
+    if (digest !== artifact.files[p]) throw refused(p, `doesn't match its digest in ${ARTIFACT_PATH}: listed ${artifact.files[p]}, the home holds ${digest}`);
+  }
+  files.set(ARTIFACT_PATH, artifactBytes);
+  return { commit, digest: sha256(artifactBytes), artifact, files };
+}
+
+// `cat-file --batch-check` of the ids in `input`: each present object's type and size (a missing one is left out).
+async function batchCheck(git: GitRunner, scratch: string[], local: { cwd: string }, input: Uint8Array, home: string): Promise<Map<string, { type: string; size: number }>> {
+  const out = text(await must(git, [...scratch, 'cat-file', '--batch-check'], { ...local, input }, `checking the files of ${home}`));
+  const sizes = new Map<string, { type: string; size: number }>();
+  for (const line of out.split('\n')) {
+    if (line === '') continue;
+    const m = CHECK_LINE.exec(line);
+    if (m === null) throw invalid(`${home}: git cat-file printed a line izzy-ds can't read`);
+    if (m[2] !== undefined) sizes.set(m[1]!, { type: m[2], size: Number(m[3]) });
+  }
+  return sizes;
+}
+
+// `cat-file --batch` output for `ids`, in order: `<oid> <type> <size>\n<bytes>\n` each. A header that isn't the id asked
+// for, with the type and size batch-check gave, ends the read: what follows it can't be trusted.
+function readBatch(out: Uint8Array, ids: readonly string[], sizes: ReadonlyMap<string, { type: string; size: number }>): Map<string, Uint8Array> {
+  const read = new Map<string, Uint8Array>();
+  let at = 0;
+  for (const id of ids) {
+    const nl = out.indexOf(0x0a, at);
+    if (nl === -1) break;
+    const header = Buffer.from(out.subarray(at, nl)).toString('latin1').split(' ');
+    const want = sizes.get(id)!;
+    const size = Number(header[2]);
+    if (header[0] !== id || header[1] !== want.type || !Number.isSafeInteger(size)) break;
+    read.set(id, out.subarray(nl + 1, Math.min(out.length, nl + 1 + size)));
+    if (size !== want.size) break;
+    at = nl + 1 + size + 1;
+  }
+  return read;
 }
 
 // Removes the scratch folder, retrying a busy one (EBUSY, ENOTEMPTY, EPERM: a git child or a scanner still holding it):
