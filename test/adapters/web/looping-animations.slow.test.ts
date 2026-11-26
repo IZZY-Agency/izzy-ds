@@ -177,11 +177,15 @@ describe('loopingAnimations', () => {
   }, 120_000);
 
   it('skips the hover pass in a context whose (hover: hover) does not match (hasTouch)', async () => {
-    const page = await pageWith('', `${BANNER}<button type="button" class="hover:scale-105">Grow</button>`, { hasTouch: true });
+    // test input: a plain :hover rule, outside any @media (hover: hover), which a real hover would apply
+    const page = await pageWith('<style>.plain:hover { scale: 1.05 }</style>',
+      `${BANNER}<button type="button" class="hover:scale-105">Grow</button><button type="button" class="plain">Plain</button>`, { hasTouch: true });
     try {
       expect(await page.evaluate(() => matchMedia('(hover: hover)').matches)).toBe(false);
-      const findings = await loopingAnimations(page, unit, []);
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
       expect(byRule(findings, 'web/hover-scale')).toEqual([]);
+      expect(details).toEqual(["hover scale: not checked: the page doesn't match (hover: hover)"]);
     } finally {
       await closePage(page);
     }
@@ -231,6 +235,100 @@ describe('loopingAnimations', () => {
       expect(details).toHaveLength(1);
       expect(details[0]).toContain('body > dialog:nth-of-type(1)');
       expect(details[0]).toMatch(/parking point/);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  // Round 2, row 1: only what the hover causes is judged (test inputs, each page with the FAKE DATA banner).
+  it('a scroll listener that shrinks a sticky logo gives no finding (both readings share one scroll position)', async () => {
+    const page = await pageWith(
+      `<style>header { position: sticky; top: 0; background: #fff } .logo { display: inline-block } body.scrolled .logo { scale: .8 }
+        .low { position: absolute; top: 2400px; left: 8px } main { height: 3000px }</style>`,
+      `<header><span class="logo">Logo</span></header>${BANNER}<main><a href="#low" class="low">Low link</a><a href="#top">Top link</a></main>
+<script>addEventListener('scroll', () => document.body.classList.toggle('scrolled', scrollY > 0));</script>`,
+    );
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      expect(byRule(findings, 'web/hover-scale'), JSON.stringify(details)).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  it('an IntersectionObserver reveal gives no finding (the target is brought into view before its unhovered reading)', async () => {
+    const page = await pageWith(
+      `<style>.reveal { display: inline-block; scale: .5 } .reveal.in { scale: 1 } .low { margin-top: 2400px }</style>`,
+      `${BANNER}<a href="#top">Top link</a><div class="low"><span class="reveal">Reveal</span><a href="#low">Low link</a></div>
+<script>new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) e.target.classList.add('in'); }).observe(document.querySelector('.reveal'));</script>`,
+    );
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      expect(byRule(findings, 'web/hover-scale'), JSON.stringify(details)).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  it('an element a timer grows steadily gives no finding, and is listed as changing scale on its own', async () => {
+    const page = await pageWith('', `${BANNER}<span id="grow" style="display: inline-block">Grows</span><a href="#a">Link</a>
+<script>let s = 1; setInterval(() => { s += 0.005; document.getElementById('grow').style.scale = String(s); }, 5);</script>`);
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      expect(byRule(findings, 'web/hover-scale')).toEqual([]);
+      expect(details).toEqual(['hover scale: "body > span:nth-of-type(1)" not judged: it changes scale on its own (between two parked readings with no hover between them)']);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  it("a scale the hover sets and the unhover doesn't undo gives no finding (the reading after the park decides)", async () => {
+    // test input: a script that grows the element on the first mouseenter of any link, for good
+    const page = await pageWith('', `${BANNER}<span id="grow" style="display: inline-block">Grows</span><a href="#a">Link</a>
+<script>document.querySelector('a').addEventListener('mouseenter', () => { document.getElementById('grow').style.scale = '1.5'; });</script>`);
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      expect(byRule(findings, 'web/hover-scale'), JSON.stringify(details)).toEqual([]);
+      expect(details).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  // Round 2, row 8: every hover has its timeout, and a hover that covers the parking point stops the step.
+  it("a button an overlay covers is listed as not judged within the hover timeout; the corner isn't covered", async () => {
+    const page = await pageWith(
+      `<style>.cover { position: fixed; left: 0; top: 100px; width: 400px; height: 60px; background: #eee } .shut:hover, .open:hover { scale: 1.05 }</style>`,
+      `${BANNER}<div style="height: 110px"></div><button type="button" class="shut">Covered</button><div class="cover"></div>
+<div style="height: 120px"></div><button type="button" class="open">Open</button>`,
+    );
+    try {
+      const details: string[] = [];
+      const t0 = Date.now();
+      const findings = await loopingAnimations(page, unit, details);
+      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(byRule(findings, 'web/hover-scale').map((f) => f.render!.element)).toEqual(['body > button:nth-of-type(2)']);
+      expect(details).toHaveLength(1);
+      expect(details[0]).toMatch(/^hover scale: "body > button:nth-of-type\(1\)" not judged: it couldn't be hovered within 1000 ms/);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  it('a button whose hover opens a modal is not judged, and the parking-point reason is given', async () => {
+    const page = await pageWith('<style>.opens:hover { scale: 1.05 }</style>',
+      `${BANNER}<button type="button" class="opens">Opens</button><dialog id="d"><p>Modal</p></dialog>
+<script>document.querySelector('.opens').addEventListener('mouseenter', () => document.getElementById('d').showModal());</script>`);
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      expect(byRule(findings, 'web/hover-scale')).toEqual([]);
+      expect(details).toHaveLength(1);
+      expect(details[0]).toMatch(/parking point \(0, 0\) is covered by "body > dialog:nth-of-type\(1\)"/);
     } finally {
       await closePage(page);
     }

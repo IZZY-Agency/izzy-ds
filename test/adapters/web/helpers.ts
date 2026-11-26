@@ -22,6 +22,12 @@ export function materializeKitFiles(root: string, packageDir = '.'): string[] {
   return written;
 }
 
+/**
+ * How long a waiter waits for the port lock, and the timeout of the tests that take it (the lock may be held through a
+ * whole rendered run): a waiter never gives up before the test it belongs to does.
+ */
+export const PORT_WAIT_MS = 900_000;
+
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -45,7 +51,7 @@ const mtimeOf = (p: string): number => {
  * (its config's baseUrl): each takes the lock around the time it holds the port, so neither sees the other's server.
  * The lock is a directory (mkdir is atomic) holding the owner's pid; a lock whose owner is gone is taken over.
  */
-export async function withPortLock<T>(port: number, fn: () => Promise<T>, waitMs = 600_000): Promise<T> {
+export async function withPortLock<T>(port: number, fn: () => Promise<T>, waitMs = PORT_WAIT_MS): Promise<T> {
   const release = await acquirePortLock(port, waitMs);
   try {
     return await fn();
@@ -55,7 +61,7 @@ export async function withPortLock<T>(port: number, fn: () => Promise<T>, waitMs
 }
 
 /** Takes the lock `withPortLock` describes and returns its release, for a lock held from a beforeAll to an afterAll. */
-export async function acquirePortLock(port: number, waitMs = 600_000): Promise<() => void> {
+export async function acquirePortLock(port: number, waitMs = PORT_WAIT_MS): Promise<() => void> {
   const dir = path.join(tmpdir(), `izzy-ds-test-port-${port}.lock`);
   const deadline = Date.now() + waitMs;
   for (;;) {

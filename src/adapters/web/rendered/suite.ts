@@ -34,7 +34,7 @@ async function axe(page: Page, tags: string[]): Promise<AxeResult[]> {
   );
 }
 
-async function visual(page: Page, unit: RenderUnit, testInfo: TestInfo, update: boolean): Promise<NonNullable<UnitOutcome['visual']>> {
+async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, update: boolean): Promise<NonNullable<UnitOutcome['visual']>> {
   const name = `${unit.screenshot}.png`;
   const existed = existsSync(testInfo.snapshotPath(name, { kind: 'screenshot' }));
   try {
@@ -46,8 +46,11 @@ async function visual(page: Page, unit: RenderUnit, testInfo: TestInfo, update: 
   }
 }
 
+/** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
+export type SuiteTestInfo = Pick<TestInfo, 'timeout' | 'snapshotPath'>;
+
 // One unit: a context in its configuration (reduced motion, as every check but the motion pass wants), one page visit.
-async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: TestInfo, update: boolean): Promise<UnitOutcome> {
+async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number): Promise<UnitOutcome> {
   const outcome: UnitOutcome = { id: unit.id };
   const comparable = screenshotsComparable(process.platform);
   const runs = unit.checks.filter((c) => c !== 'visual' || comparable);
@@ -76,13 +79,30 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
     if (runs.includes('visual')) outcome.visual = await visual(page, unit, testInfo, update);
     if (runs.includes('motion')) {
       const notes: string[] = [];
-      outcome.motion = await loopingAnimations(page, unit, notes);
+      // the hover step has half the test's timeout, counted from the test's start: what the other checks used is gone
+      // from it, and the unit keeps the results above when the step stops at its budget
+      outcome.motion = await loopingAnimations(page, unit, notes, started + testInfo.timeout / 2);
       if (notes.length > 0) outcome.motionNotes = notes;
     }
     return outcome;
   } finally {
     // after a timeout Playwright has closed the page already: a failed close never hides the error that ended the unit
     await context.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Renders one unit and records its outcome: the checks' results, or `{ id, error }` for whatever stopped the unit (the page
+ * answered HTTP >= 400, a navigation failed). `started` is when the test began (`Date.now()`), the start of the time
+ * the hover step may use.
+ */
+export async function renderUnit(
+  browser: Browser, unit: RenderUnit, plan: RenderPlan, testInfo: SuiteTestInfo, update: boolean, started: number,
+): Promise<UnitOutcome> {
+  try {
+    return await render(browser, unit, plan, testInfo, update, started);
+  } catch (err) {
+    return { id: unit.id, error: messageOf(err) };
   }
 }
 
@@ -95,13 +115,9 @@ export function defineRenderedSuite(): void {
   const update = process.env[UPDATE_ENV] === 'all';
   for (const unit of plan.units) {
     test(unit.id, async ({ browser }, testInfo) => {
+      const started = Date.now();
       if (unit.checks.includes('motion')) test.slow(); // the hover step visits every interactive element
-      let outcome: UnitOutcome;
-      try {
-        outcome = await render(browser, unit, plan, testInfo, update);
-      } catch (err) {
-        outcome = { id: unit.id, error: messageOf(err) };
-      }
+      const outcome = await renderUnit(browser, unit, plan, testInfo, update, started);
       // A test that timed out (or was interrupted) writes nothing: what its body caught afterwards is Playwright tearing
       // the page down, and runRendered gives the unit the report's own error ("Test timeout of 30000ms exceeded.").
       if (testInfo.status !== 'passed') return;

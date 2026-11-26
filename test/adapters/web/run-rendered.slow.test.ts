@@ -1,7 +1,7 @@
 // The Playwright rendered pass (Plan 4 Task 12) on test/fixtures/web-static, whose pages are test inputs (its README
 // labels each one). Needs `npm run build` first: the kit's spec resolves `izzy-ds/web/rendered` to dist through the
 // package's self-reference (the fixture has no package.json). The fixture's server listens on its fixed port 4391.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
@@ -16,7 +16,8 @@ import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { impeccableBrowserEnv } from '../../../src/adapters/web/rendered/impeccable-browser.js';
 import { runRendered, screenshotsComparable } from '../../../src/adapters/web/rendered/run-rendered.js';
-import { acquirePortLock, answers, materializeKitFiles } from './helpers.js';
+import { tempDir } from '../../helpers/temp.js';
+import { acquirePortLock, answers, materializeKitFiles, PORT_WAIT_MS } from './helpers.js';
 
 const root = realpathSync(path.join(import.meta.dirname, '../../fixtures/web-static'));
 const PORT = 4391;
@@ -48,6 +49,14 @@ const commands = (): { pid: number; ppid: number; command: string }[] =>
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }] : [];
   });
+const pgidOf = (pid: number): number | null => {
+  try {
+    const out = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return out === '' ? null : Number(out);
+  } catch {
+    return null; // gone
+  }
+};
 const running = (needle: string) => commands().filter((c) => c.command.includes(needle) && c.pid !== process.pid).map((c) => c.command);
 const orphanBrowsers = () =>
   new Set(commands().filter((c) => c.ppid === 1 && /chrome-headless-shell|Chrome for Testing|chromium/i.test(c.command)).map((c) => c.pid));
@@ -66,11 +75,11 @@ beforeAll(async () => {
   delete process.env.IMPECCABLE_BROWSER;
   process.env.CHROME_PATH = MISSING_BROWSER;
   process.env.PUPPETEER_EXECUTABLE_PATH = MISSING_BROWSER;
-  release = await acquirePortLock(PORT);
+  release = await acquirePortLock(PORT, PORT_WAIT_MS);
   if (await answers(BASE)) throw new Error(`${BASE} already answers: another process holds the fixture's port ${PORT}`);
   materializeKitFiles(root);
   pr = await runRendered(await ctxOf('pr', { all: true }));
-}, 900_000);
+}, PORT_WAIT_MS);
 afterAll(() => {
   release?.();
   for (const k of LOOKUP) {
@@ -98,7 +107,9 @@ describe('runRendered on web-static (pr, scope.all)', () => {
     } finally {
       await server.close();
     }
-    expect(await impeccableBrowserEnv(root, process.env)).toEqual({ env: { IMPECCABLE_BROWSER: launched } });
+    expect(await impeccableBrowserEnv(root, process.env)).toEqual({
+      env: { IMPECCABLE_BROWSER: launched, PUPPETEER_DANGEROUS_NO_SANDBOX: 'true' },
+    });
     expect(existsSync(launched)).toBe(true);
   }, 120_000);
 
@@ -250,6 +261,63 @@ describe('runRendered, other scopes and tiers', () => {
     }
     expect(left).toEqual([]);
   }, 600_000);
+
+  // Round 2, row 3. A stop signal reaches izzy-ds only: the runner, the server and the browsers lead their own process
+  // groups. The child's TMPDIR is a fresh folder, so the browsers of this run are the ones whose command line holds it
+  // (their --user-data-dir); the runner's group is read while it runs; the server is the one with this run's marker.
+  // Stopped when the runner has just started (before any browser, so only the runner's own tracking ends it), and with a
+  // browser up (so the runner's SIGTERM closes the browsers it leads).
+  it.each(['runner', 'browser'] as const)("a stop signal, once the %s is up, ends the stage's processes: nothing answers on the port, no runner, server or browser of the run is left", async (upTo) => {
+    const tmp = tempDir('izzy-ds-rendered-stop-');
+    const marker = `izzy-ds-test-input-${process.pid}-${Date.now()}`;
+    const planFile = path.join(root, '.izzy-ds/cache/web/plan.json');
+    rmSync(planFile, { force: true });
+    const configPath = path.join(root, '.izzy-ds/web/playwright.config.mjs');
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'rendered-child.mjs'), root, marker], {
+      env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.once('exit', (code, signal) => r({ code, signal })));
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const ps = () => commands().map((c) => ({ ...c, pgid: pgidOf(c.pid) }));
+    let runnerGroup: number | null = null;
+    const ofRun = () => ps().filter((c) => c.pid !== process.pid && c.pid !== child.pid &&
+      (c.command.includes(marker) || c.command.includes(tmp) || (runnerGroup !== null && c.pgid === runnerGroup)));
+    try {
+      // until plan.json exists, the runner runs and a browser of this run is up
+      for (let i = 0; i < 240; i++) {
+        const runner = existsSync(planFile) ? commands().find((c) => c.command.includes(configPath) && c.pid !== process.pid) : undefined;
+        if (runner !== undefined) runnerGroup = pgidOf(runner.pid);
+        if (runnerGroup !== null && (upTo === 'runner' || commands().some((c) => c.command.includes(tmp) && /headless-shell|Chrome/.test(c.command)))) break;
+        await sleep(250);
+      }
+      expect(runnerGroup, stderr).not.toBeNull();
+      expect(commands().some((c) => c.command.includes(marker)), 'the server of this run is up').toBe(true);
+      child.kill('SIGINT');
+      const end = await Promise.race([exited, sleep(30_000).then(() => null)]);
+      expect(end, 'izzy-ds stopped within 30 s').not.toBeNull();
+      expect(end!.signal).toBe('SIGINT'); // the signal re-raised once its processes are gone
+      // izzy-ds re-raises the signal only once its processes are gone: a moment for the kernel to reap the browsers' helpers
+      let left = ofRun();
+      for (let i = 0; i < 10 && left.length > 0; i++) {
+        await sleep(300);
+        left = ofRun();
+      }
+      expect(left.map((c) => c.command)).toEqual([]);
+      expect(await answers(BASE)).toBe(false);
+    } finally {
+      // whatever a failure left: this run's processes only
+      child.kill('SIGKILL');
+      for (const c of ofRun()) {
+        try {
+          process.kill(c.pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  }, 300_000);
 
   it.runIf(process.platform === 'linux')('screenshots: missing first, written by an update run, then they match', async () => {
     const shots = path.join(root, '.izzy-ds/web/screenshots');

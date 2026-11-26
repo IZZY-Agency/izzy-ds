@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { track } from '../process-guard.js';
 
 export interface Running {
   url: string;
@@ -45,16 +46,9 @@ function launch(cmd: string[], cwd: string, env: Record<string, string>): Child 
   child.stderr!.setEncoding('utf8').on('data', (d: string) => {
     err = (err + d).slice(-STDERR_KEEP);
   });
-  // The moment the leader exits, its group id is still ours: sweep what it left behind now (the group still has a
-  // member), never later, when the id could belong to another process group.
-  child.once('exit', () => {
-    try {
-      process.kill(-child.pid!, 0);
-    } catch {
-      return;
-    }
-    group(child, 'SIGKILL');
-  });
+  // The moment the leader exits, what it left in its group is swept (while the group still has a member, its id is still
+  // ours), and while it runs, izzy-ds being stopped ends it first (process-guard.ts).
+  track(child, KILL_AFTER_MS);
   const exited = new Promise<number | null>((resolve) => {
     child.once('error', (e) => {
       err += `\n${e.message}`;

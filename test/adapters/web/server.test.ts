@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runBuild, ServerError, startServer, type Running } from '../../../src/adapters/web/rendered/server.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import { tempDir } from '../../helpers/temp.js';
-import { withPortLock } from './helpers.js';
+import { PORT_WAIT_MS, withPortLock } from './helpers.js';
 
 // Test inputs: test/fixtures/web-static (a static server on a fixed port) and test/fixtures/web-server (two commands
 // that misbehave).
@@ -14,7 +14,6 @@ const staticDir = path.join(import.meta.dirname, '../../fixtures/web-static');
 const serverDir = path.join(import.meta.dirname, '../../fixtures/web-server');
 const URL_4391 = 'http://127.0.0.1:4391';
 const SERVE = ['node', 'serve.mjs', '4391'];
-const PORT_WAIT_MS = 900_000; // the lock may be held through a whole rendered run
 
 const alive = (pid: number): boolean => {
   try {
@@ -53,7 +52,7 @@ describe('startServer', () => {
     await s.stop();
     expect(alive(s.pid!)).toBe(false);
     await expect(fetch(`${URL_4391}/`)).rejects.toThrow();
-  }), PORT_WAIT_MS);
+  }, PORT_WAIT_MS), PORT_WAIT_MS);
 
   it('a command that exits at once is a ServerError naming the command, the code and stderr, within 2 s', async () => {
     const t0 = Date.now();
@@ -87,7 +86,7 @@ describe('startServer', () => {
     } finally {
       await first.stop(); // inside the lock: the port is free before the next holder takes it
     }
-  }), PORT_WAIT_MS);
+  }, PORT_WAIT_MS), PORT_WAIT_MS);
 
   it('passes the env to the child', async () => {
     const dir = tempDir('izzy-server-env-');

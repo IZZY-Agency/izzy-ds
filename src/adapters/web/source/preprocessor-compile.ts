@@ -28,6 +28,7 @@ import { Input, type Document, type Root } from 'postcss';
 import { packageRoot } from '../../../core/package-root.js';
 import { readTextSafe } from '../../../core/safe-fs.js';
 import { findPackage, PackageReadRefused } from '../packages.js';
+import { signalGroup, track } from '../process-guard.js';
 import { reportRefusal } from '../tool-guard.js';
 import { MARKUP_EXT, type WebProject } from '../project.js';
 import {
@@ -807,61 +808,13 @@ export function compileChildPath(): string {
   return path.join(packageRoot(), 'dist/web/compile-child.js');
 }
 
-// The live children. Each leads its own process group (`detached`), which a terminal's Ctrl-C doesn't reach, and a
-// child stuck in a compile never sees its IPC channel close: so while any lives, izzy-ds exiting or being stopped by a
-// signal kills their groups first, then lets the signal do what it would have done.
-const live = new Set<ChildProcess>();
-const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-// The children whose group was killed once they had exited: izzy-ds no longer owns that id, which may be reused.
-const released = new WeakSet<ChildProcess>();
-// Kills a child's process group: the child and anything it started (sass-embedded's compiler). A leader that has
-// exited still names its group while anything it started runs in it (the kernel doesn't reuse a live group's id), so
-// only a released group is left alone.
-const killGroup = (child: ChildProcess) => {
-  if (child.pid === undefined || released.has(child)) return;
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch {
-    child.kill('SIGKILL'); // no group left: at most the child itself
-  }
-};
-const killLive = () => {
-  for (const child of live) killGroup(child);
-};
-const onStopSignal = (signal: NodeJS.Signals) => {
-  killLive();
-  stopGuarding();
-  process.kill(process.pid, signal); // with izzy-ds's listener gone: the default action, or another listener's
-};
-let guarding = false;
-function stopGuarding() {
-  if (!guarding) return;
-  guarding = false;
-  process.off('exit', killLive);
-  for (const signal of STOP_SIGNALS) process.off(signal, onStopSignal);
-}
-function track(child: ChildProcess) {
-  live.add(child);
-  if (!guarding) {
-    guarding = true;
-    process.on('exit', killLive);
-    for (const signal of STOP_SIGNALS) process.on(signal, onStopSignal);
-  }
-  const untrack = () => {
-    if (live.delete(child) && live.size === 0) stopGuarding();
-  };
-  // Registered before any other exit listener: whatever ended the child (a crash, a kill, its own exit), its group goes
-  // first, so a subprocess it started can't outlive it (PR #13 round 2 row 7); then the group is released, and only
-  // then is the child untracked and its compile settled.
-  child.once('exit', () => {
-    killGroup(child);
-    released.add(child);
-    untrack();
-  });
-  child.on('error', () => {
-    if (child.pid === undefined) untrack(); // it never started, so no exit follows
-  });
-}
+// The live children are tracked by the shared stop-signal guard (../process-guard.ts): each leads its own process group
+// (`detached`), which a terminal's Ctrl-C doesn't reach, and a child stuck in a compile never sees its IPC channel
+// close; so while any lives, izzy-ds exiting or being stopped by a signal kills their groups first (no grace: SIGKILL at
+// once), then lets the signal do what it would have done. Whatever ends a child, its group goes first, so a subprocess it
+// started can't outlive it (PR #13 round 2 row 7).
+// Kills a child's process group: the child and anything it started (sass-embedded's compiler).
+const killGroup = (child: ChildProcess) => signalGroup(child, 'SIGKILL');
 
 /** What a child's failures say: `label` names what was being done (the file, the entry). */
 export interface ChildMessages {

@@ -15,6 +15,7 @@ import { renderedUnitId } from '../../../check/units.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
 import { classifyProject, readWebProject, type WebProject } from '../project.js';
 import type { TextItem } from '../pseudo/classify.js';
+import { track } from '../process-guard.js';
 import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../source/impeccable-run.js';
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
@@ -44,6 +45,7 @@ const A11Y_AAA = ['wcag2aaa', 'wcag21aaa'];
 // the ANSI colour codes in Playwright's report messages
 const ANSI = /\u001b\[[0-9;]*m/g;
 const STD_KEEP = 8000;
+const RUNNER_GRACE_MS = 10_000; // the runner's browsers close on its SIGTERM; SIGKILL after this
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const plain = (unit: string, outcome: CheckUnitResult['outcome'], detail: string): CheckUnitResult => ({
@@ -75,7 +77,7 @@ function parseThemes(text: string, file: string): ThemesManifest {
 }
 
 /** The plan's units: one per entry or route and configuration, a forced-colours unit per entry at nightly. */
-function planUnits(
+export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
 ): { units: RenderUnit[]; projection: RenderConfig } {
   const r = ctx.options.rendered!;
@@ -127,10 +129,12 @@ interface Spawned {
   stderr: string;
 }
 
-// argv array, no shell, its own process group; once the leader exits, whatever it left in its group is killed.
+// argv array, no shell, its own process group; once the leader exits, whatever it left in its group is killed, and
+// izzy-ds being stopped ends it first, SIGTERM before SIGKILL so Playwright closes the browsers it leads (process-guard.ts).
 function spawnRunner(cmd: string[], cwd: string, env: Record<string, string>): Promise<Spawned> {
   return new Promise((resolve) => {
     const child = spawn(cmd[0]!, cmd.slice(1), { cwd, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    track(child, RUNNER_GRACE_MS);
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (d: string) => {
@@ -138,18 +142,6 @@ function spawnRunner(cmd: string[], cwd: string, env: Record<string, string>): P
     });
     child.stderr.setEncoding('utf8').on('data', (d: string) => {
       stderr = (stderr + d).slice(-STD_KEEP);
-    });
-    child.once('exit', () => {
-      try {
-        process.kill(-child.pid!, 0); // the group still has a member, so its id is still this group's
-      } catch {
-        return;
-      }
-      try {
-        process.kill(-child.pid!, 'SIGKILL');
-      } catch {
-        // gone in between
-      }
     });
     child.once('error', (err) => resolve({ code: null, stdout, stderr: `${stderr}\n${err.message}` }));
     child.once('close', (code) => resolve({ code, stdout, stderr }));
@@ -227,9 +219,9 @@ const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
   snippet: t.text, render: renderOf(u, t.where),
 });
 
-type Impeccable = { findings: Finding[] } | { error: string };
+export type Impeccable = { findings: Finding[] } | { error: string };
 
-function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean): CheckUnitResult[] {
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean): CheckUnitResult[] {
   const out: CheckUnitResult[] = [];
   const carried = u.checks.filter((c) => c !== 'visual');
   if (carried.length > 0 || imp !== undefined) {
@@ -279,33 +271,51 @@ function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined,
 
 // ---- impeccable at the projection ----
 
-async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
+/** What `runImpeccable` returns, as `impeccableByUnit` reads it. */
+export interface ImpeccableOut {
+  raw?: ImpeccableFinding[];
+  error?: string;
+  failed?: { file: string; error: string }[];
+}
+
+/**
+ * Maps impeccable's run to the units whose URL it scanned: each unit's findings, or, when the run failed (an error, a URL
+ * it couldn't scan, a finding for a URL no unit asked for), the same error on each of them and one
+ * `web:rendered:impeccable` error unit.
+ */
+export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: string): { byId: Map<string, Impeccable>; unit: CheckUnitResult | null } {
   const byId = new Map<string, Impeccable>();
   if (units.length === 0) return { byId, unit: null };
   const fail = (error: string) => {
     for (const u of units) byId.set(u.id, { error });
     return { byId, unit: plain(IMPECCABLE, 'error', error) };
   };
-  // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
-  const browser = await impeccableBrowserEnv(p.dir);
-  if ('error' in browser) return fail(browser.error);
-  let out;
-  try {
-    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
-  } catch (err) {
-    return fail(errorText(err));
-  }
   if (out.error !== undefined) return fail(out.error);
-  if (out.failed.length > 0) return fail(out.failed.map((f) => `${f.file}: ${f.error}`).join('; '));
+  const failed = out.failed ?? [];
+  if (failed.length > 0) return fail(failed.map((f) => `${f.file}: ${f.error}`).join('; '));
   const byUrl = new Map<string, ImpeccableFinding[]>();
-  for (const f of promote(out.raw)) byUrl.set(f.file, [...(byUrl.get(f.file) ?? []), f]);
+  for (const f of promote(out.raw ?? [])) byUrl.set(f.file, [...(byUrl.get(f.file) ?? []), f]);
   for (const u of units) {
     const raw = byUrl.get(u.url) ?? [];
     byUrl.delete(u.url);
-    byId.set(u.id, { findings: raw.map((f) => toFinding(f, p.root, renderOf(u, f.selector))) });
+    byId.set(u.id, { findings: raw.map((f) => toFinding(f, root, renderOf(u, f.selector))) });
   }
   if (byUrl.size > 0) return fail(`impeccable reported findings for ${[...byUrl.keys()].join(', ')}, which no rendered unit asked for`);
   return { byId, unit: null };
+}
+
+async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
+  if (units.length === 0) return { byId: new Map(), unit: null };
+  // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
+  const browser = await impeccableBrowserEnv(p.dir);
+  if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
+  let out: ImpeccableOut;
+  try {
+    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
+  } catch (err) {
+    out = { error: errorText(err) };
+  }
+  return impeccableByUnit(units, out, p.root);
 }
 
 // The project, as webToolVersions reads it: a package directory without a package.json has no traits, and its tools
