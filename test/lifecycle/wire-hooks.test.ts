@@ -231,6 +231,16 @@ describe('hookConfigStep slot, cost and package directory', () => {
     expect((run.value as Conflict).path).toBe('.claude/settings.json');
     expect(run.cpu).toBeLessThan(500);
   });
+  // PR #21 review, area 3: the count walks a host under the cap one element at a time, never spreading a whole list or
+  // object into a call, which throws past V8's argument limit
+  it('merges or gives a Conflict, never a throw, for a host under 1 MiB made of one flat list or one wide object', () => {
+    const flat = JSON.stringify({ x: Array.from({ length: 500_000 }, () => 0) }); // test input: 1 MB, one flat list
+    const wide = JSON.stringify({ x: Object.fromEntries(Array.from({ length: 110_000 }, (_, i) => [i.toString(36), 0])) }); // test input: one wide object
+    for (const text of [flat, wide]) {
+      expect(text.length).toBeLessThanOrEqual(1024 * 1024);
+      for (const agent of ['claude-code', 'codex'] as const) expect(() => hookConfigStep(agent, text)).not.toThrow();
+    }
+  });
   it('gives a Conflict for a file over 1 MiB', () => {
     const text = JSON.stringify({ note: 'x'.repeat(1024 * 1024 + 1) });
     const r = hookConfigStep('codex', text);

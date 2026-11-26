@@ -76,10 +76,11 @@ function countKitHandlers(value: unknown): number {
   const stack: unknown[] = [value];
   while (stack.length > 0 && n <= MAX_KIT_HANDLERS) {
     const v = stack.pop();
-    if (Array.isArray(v)) stack.push(...(v as unknown[]));
+    // one element at a time: spreading a whole list or object into push throws past V8's argument limit (PR #21 review)
+    if (Array.isArray(v)) for (const e of v as unknown[]) stack.push(e);
     else if (typeof v === 'object' && v !== null) {
       if (isKitHookHandler(v)) n++;
-      else stack.push(...Object.values(v));
+      else for (const e of Object.values(v)) stack.push(e);
     }
   }
   return n;
