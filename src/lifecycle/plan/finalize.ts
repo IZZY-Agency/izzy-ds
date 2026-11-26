@@ -217,14 +217,20 @@ async function buildPlan(
 
   await ownershipNow(); // a broken registry fails every plan, not only plans with steps
   const kept: ApplyStep[] = [];
+  const keptDraft = new Set<ApplyStep>(); // the draft steps kept (a managed block is kept as a copy)
   const conflicts: Conflict[] = [];
   const blocksWritten = new Set<string>(); // block keys an earlier kept step of this plan wrote
   const knownFile = (p: string) => (Object.hasOwn(manifest.files, p) ? manifest.files[p] : undefined);
   const knownBlock = (k: string) => (Object.hasOwn(manifest.blocks, k) ? manifest.blocks[k] : undefined);
 
+  // the planner's skip (draft.skip), asked before a step enters the virtual tree (fix 2b)
+  const skipped = (step: ApplyStep) => draft.skip !== undefined && draft.skip(step, { steps: [...kept], conflicts: [...(draft.conflicts ?? []), ...conflicts] });
   for (const step of draft.steps ?? []) {
     const own = await ownershipNow();
-    const keep = () => kept.push(step);
+    const keep = (as: ApplyStep = step) => {
+      kept.push(as);
+      keptDraft.add(step);
+    };
     const conflict = (p: string, reason: string) => conflicts.push({ path: p, reason });
     if (step.kind !== 'run' && step.kind !== 'set-platform-config' && !isProjectEditPath(step.path)) {
       assertAllowed(command, step, own, journal); // refuses with rule 'repo-path' before anything is read
@@ -237,6 +243,7 @@ async function buildPlan(
 
     switch (step.kind) {
       case 'run':
+        if (skipped(step)) break;
         keep();
         break;
 
@@ -254,6 +261,7 @@ async function buildPlan(
         }
         const digest = await currentDigest(step.path);
         if (digest === null) {
+          if (skipped(step)) break;
           keep();
           virtual.set(step.path, step.contents);
           break;
@@ -267,6 +275,7 @@ async function buildPlan(
           (command === 'sync' && step.path.startsWith(`${HOME_DIR}/`)) || // sync's own mirror
           (command === 'sync' && rootCopy && digest === (await onDisk(`${HOME_DIR}/${step.path}`))?.digest); // the previous sync's copy
         if (replaces) {
+          if (skipped(step)) break;
           keep();
           virtual.set(step.path, step.contents);
         } else if (recorded !== undefined) {
@@ -294,6 +303,7 @@ async function buildPlan(
           break;
         }
         if (sameJson(merged, text)) break; // the patch changes nothing
+        if (skipped(step)) break;
         keep();
         virtual.set(CONFIG_PATH, merged);
         break;
@@ -306,6 +316,7 @@ async function buildPlan(
           break;
         }
         if (step.before === step.after) break;
+        if (skipped(step)) break;
         keep();
         virtual.set(step.path, step.after === '' ? null : step.after); // an empty after removes the file (Task 3)
         break;
@@ -361,7 +372,8 @@ async function buildPlan(
           break;
         }
         if (next === text) break;
-        kept.push({ ...step, ...(needsConfirmation ? { confirm: 'needs-confirmation' as const } : {}), ...(expected !== undefined ? { expect: expected } : {}) });
+        if (skipped(step)) break;
+        keep({ ...step, ...(needsConfirmation ? { confirm: 'needs-confirmation' as const } : {}), ...(expected !== undefined ? { expect: expected } : {}) });
         virtual.set(step.path, next);
         blocksWritten.add(key);
         break;
@@ -386,6 +398,7 @@ async function buildPlan(
           conflict(step.path, "holds content izzy-ds didn't write; kept");
           break;
         }
+        if (skipped(step)) break;
         keep();
         virtual.set(step.path, null);
         break;
@@ -406,14 +419,24 @@ async function buildPlan(
     }
   }
 
-  // the planner's skip (draft.skip) sees every decided step and conflict; what it leaves out is never checked, based
-  // or digested, so plan.json's digest covers exactly the steps it holds
+  // no file step left and no conflict: the run steps draft.runsNeedFileSteps names go too (fix 2b), before the
+  // checks, `base` and the digest, so plan.json's digest covers exactly the steps it holds
   const allConflicts = [...(draft.conflicts ?? []), ...conflicts];
-  const skip = draft.skip;
-  if (skip !== undefined) {
-    const decided = { steps: [...kept], conflicts: allConflicts };
-    kept.splice(0, kept.length, ...kept.filter((s) => !skip(s, decided)));
+  const needFiles = draft.runsNeedFileSteps;
+  if (needFiles !== undefined && needFiles !== false && allConflicts.length === 0 && kept.every((s) => s.kind === 'run')) {
+    const drops = (s: ApplyStep) => needFiles === true || needFiles(s);
+    for (let i = kept.length - 1; i >= 0; i--) {
+      if (drops(kept[i]!)) {
+        keptDraft.delete(kept[i]!); // a run step is kept as its draft object
+        kept.splice(i, 1);
+      }
+    }
   }
+  // a hook is listed only while the plan keeps the step that installs it (fix 2b)
+  const keptPaths = new Set(kept.flatMap((s) => (s.kind === 'run' ? [] : [stepPath(s)!])));
+  const hooks = (draft.hooks ?? [])
+    .filter(({ installedBy }) => installedBy === undefined || (typeof installedBy === 'string' ? keptPaths.has(installedBy) : keptDraft.has(installedBy)))
+    .map(({ installedBy: _, ...listing }) => listing);
 
   // Every kept run step is on Task 3's allowlist, an adapter's included, so a bad one never reaches plan.json or the
   // diff; applyPlan checks it again before it runs.
@@ -439,7 +462,7 @@ async function buildPlan(
     packageDir,
     steps: kept,
     conflicts: allConflicts,
-    hooks: draft.hooks ?? [],
+    hooks,
     notes: draft.notes ?? [],
     next: draft.next ?? [],
     base: Object.fromEntries(base), // defines each key, so a path named __proto__ can't become a prototype

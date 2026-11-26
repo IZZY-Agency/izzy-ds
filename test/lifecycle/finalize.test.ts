@@ -985,3 +985,87 @@ describe('round 9: remove and kit creates (M-2, M-3)', () => {
     expect(skill.steps).toHaveLength(1);
   });
 });
+
+// PR #21 Opus pass, area 1 (fix 2b, rulings 2 and 3): skip is asked before a step enters the virtual tree; hooks are
+// listed only while the step that installs them is kept; runsNeedFileSteps drops run steps when no file step is left.
+describe('fix 2b: skip, runsNeedFileSteps and hook listings', () => {
+  let root = '';
+  beforeEach(async () => {
+    root = await makeRepo({});
+  });
+  afterEach(async () => {
+    await removeRepo(root);
+  });
+  const INSTALL: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
+  const listing = { agent: 'codex' as const, owner: 'izzy-ds' as const, file: '.codex/hooks.json', event: 'PostToolUse', matcher: null, command: 'node x', timeout: 30 };
+
+  it('plans later steps without the contents of a skipped step', async () => {
+    const first: ApplyStep = { kind: 'create', path: 'notes.md', contents: 'A\n', owner: 'project' };
+    const second: ApplyStep = { kind: 'create', path: 'notes.md', contents: 'A\n', owner: 'project' };
+    const seen: number[] = [];
+    const plan = await finalizePlan(
+      root,
+      draft('init', [first, second], {
+        skip: (s, decided) => {
+          seen.push(decided.steps.length);
+          return s === first;
+        },
+      }),
+    );
+    // the second create is planned against an absent file, so it is kept, not dropped as identical to the first
+    expect(plan.steps).toEqual([second]);
+    expect(plan.base).toEqual({ 'notes.md': null });
+    expect(seen).toEqual([0, 0]); // asked for each step about to be kept, with the steps kept before it
+  });
+
+  it('runsNeedFileSteps: no file step left and no conflict, so no run step either', async () => {
+    await writeRepoFile(root, 'same.md', 'same\n');
+    const same: ApplyStep = { kind: 'create', path: 'same.md', contents: 'same\n', owner: 'project' };
+    const none = await finalizePlan(root, draft('init', [same, INSTALL], { packageManager: 'npm', runsNeedFileSteps: true }));
+    expect(none.steps).toEqual([]);
+    const { digest, ...body } = none;
+    expect(planDigest(body)).toBe(digest);
+    // without the option the run step stays
+    expect((await finalizePlan(root, draft('init', [same, INSTALL], { packageManager: 'npm' }))).steps).toEqual([INSTALL]);
+    // a kept file step or a conflict keeps the run step
+    const fresh: ApplyStep = { kind: 'create', path: 'fresh.md', contents: 'f\n', owner: 'project' };
+    expect((await finalizePlan(root, draft('init', [fresh, INSTALL], { packageManager: 'npm', runsNeedFileSteps: true }))).steps).toEqual([fresh, INSTALL]);
+    const clash: ApplyStep = { kind: 'create', path: 'same.md', contents: 'other\n', owner: 'project' };
+    expect((await finalizePlan(root, draft('init', [clash, INSTALL], { packageManager: 'npm', runsNeedFileSteps: true }))).steps).toEqual([INSTALL]);
+    expect((await finalizePlan(root, draft('init', [INSTALL], { packageManager: 'npm', runsNeedFileSteps: true, conflicts: [{ path: 'x.md', reason: 'r' }] }))).steps).toEqual([INSTALL]);
+    // the predicate form drops only the run steps it names
+    const other: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install again' };
+    const picked = await finalizePlan(root, draft('init', [same, INSTALL, other], { packageManager: 'npm', runsNeedFileSteps: (s) => s === INSTALL }));
+    expect(picked.steps).toEqual([other]);
+  });
+
+  it('lists a hook only while the step that installs it is kept', async () => {
+    const after = '{\n  "hooks": {}\n}\n';
+    const hooks = [{ ...listing, installedBy: '.codex/hooks.json' }];
+    const kept = await finalizePlan(root, draft('init', [{ kind: 'integrate', path: '.codex/hooks.json', before: '', after, description: 'hook' }], { hooks }));
+    expect(kept.hooks).toEqual([listing]); // installedBy is not part of the plan
+    // the host turned into a conflict
+    await writeRepoFile(root, '.codex/hooks.json', '{ // team\n}\n');
+    const conflict = await finalizePlan(root, draft('init', [{ kind: 'integrate', path: '.codex/hooks.json', before: '', after, description: 'hook' }], { hooks }));
+    expect(conflict.conflicts).toHaveLength(1);
+    expect(conflict.hooks).toEqual([]);
+    // dropped as identical
+    await writeRepoFile(root, '.codex/hooks.json', after);
+    const same = await finalizePlan(root, draft('init', [{ kind: 'integrate', path: '.codex/hooks.json', before: after, after, description: 'hook' }], { hooks }));
+    expect(same.hooks).toEqual([]);
+    // the host's step left out of the draft
+    expect((await finalizePlan(root, draft('init', [], { hooks }))).hooks).toEqual([]);
+  });
+
+  it('lists a run step hook only while that run step is kept', async () => {
+    const hooks = [{ ...listing, owner: 'impeccable' as const, installedBy: INSTALL }];
+    const kept = await finalizePlan(root, draft('init', [INSTALL], { packageManager: 'npm', hooks }));
+    expect(kept.hooks).toEqual([{ ...listing, owner: 'impeccable' }]);
+    const skipped = await finalizePlan(root, draft('init', [INSTALL], { packageManager: 'npm', hooks, skip: (s) => s === INSTALL }));
+    expect(skipped.hooks).toEqual([]);
+    // left out by runsNeedFileSteps
+    const unneeded = await finalizePlan(root, draft('init', [INSTALL], { packageManager: 'npm', hooks, runsNeedFileSteps: true }));
+    expect(unneeded.steps).toEqual([]);
+    expect(unneeded.hooks).toEqual([]);
+  });
+});
