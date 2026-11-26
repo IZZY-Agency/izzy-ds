@@ -22,14 +22,15 @@ import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { cliCommand } from '../../lifecycle/package.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
-import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { isDirectoryRead } from '../../lifecycle/plan/paths.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
-import { exitCodeTwo, planningTime, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
+import { isMissing } from '../../lifecycle/errno.js';
 
 export interface InitCliOptions {
   scaffold?: boolean;
@@ -53,7 +54,6 @@ export interface InitDeps {
   explicitRoot?: boolean; // the global --root named io.root; otherwise it is the current folder
 }
 
-const line = (s: string): string => `${escapeControls(s)}\n`;
 const ROLES = ['home', 'consumer', 'both'] as const;
 const A11Y = ['AA', 'AAA'] as const;
 const PLATFORMS: readonly Platform[] = ['web', 'ios', 'android'];
@@ -72,7 +72,7 @@ function required(flag: string, value: string | undefined): string {
   return value;
 }
 
-const isAbsent = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '') || isDirectoryRead(e);
+const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
 
 async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined): Promise<0> {
   let text: string;

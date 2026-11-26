@@ -70,6 +70,7 @@ import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
+import { codeOf, isMissing } from '../errno.js';
 
 export const STAGING_DIR = STAGING_ROOT; // '.izzy-ds/staging'
 
@@ -120,8 +121,6 @@ interface Context {
   runner: CommandRunner;
 }
 
-const codeOf = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code ?? '';
-const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes(codeOf(e));
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const text = (b: Bytes) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
 const bytes = (s: string): Bytes => Buffer.from(s, 'utf8');

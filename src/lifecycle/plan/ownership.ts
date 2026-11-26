@@ -17,6 +17,7 @@ import { loadManifest, type KitManifest } from './manifest.js';
 import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, isAgentConfigPath, isKitAuthoredPath, isLineKind, isProjectEditPath, isStatePath, isWatchedPath, protectedKind, type ProtectedKind } from './paths.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
+import { codeOf, isMissing } from '../errno.js';
 
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership {
@@ -123,7 +124,6 @@ function isProtectedProjectPath(p: string): boolean {
  */
 export type AgentLinks = readonly { readonly path: string; readonly real: string }[];
 
-const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
 // Past these, links multiply (`dK/.claude -> ..` in every folder) or a link reaches a huge tree: planning stops with a
 // named error (round 6, R5-3; round 7, M-2).
 const MAX_AGENT_LINKS = 10_000;
@@ -325,7 +325,6 @@ function makeOwnership(config: Config | null, manifest: KitManifest, registryPat
   return own;
 }
 
-const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 // The config file's text, or null when there is none.
 async function configTextOnDisk(root: string): Promise<string | null> {

@@ -34,6 +34,7 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { SKILL_DIRS } from './wire/skill.js';
 import { packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
+import { isMissing } from './errno.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -67,7 +68,6 @@ const EXPECTED_PATH = 'tokens/tests/core.json';
 const CONTRAST_PATH = 'tokens/contrast.json';
 const CONTRAST_NOTE = 'declare tokens/contrast.json pairs by hand';
 
-const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 const exists = (root: string, rel: string) => lstat(path.join(root, ...rel.split('/'))).then(() => true, (e: unknown) => !isMissing(e));
 
 // A hook host's text, read never past HOOK_HOST_MAX (PR #21 review): TOO_LARGE past it, null when absent.

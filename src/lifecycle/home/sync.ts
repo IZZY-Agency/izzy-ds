@@ -28,13 +28,10 @@ import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH } from './artifact.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { assertPackageDir } from '../detect.js';
+import { isMissing } from '../errno.js';
 
 const MOUNTED_ARTIFACT = `${HOME_DIR}/${ARTIFACT_PATH}`;
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const isMissing = (err: unknown) => {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-};
 
 /**
  * The note for a root copy a project file is in the way of (one that exists, differs, and isn't the previous sync's copy,

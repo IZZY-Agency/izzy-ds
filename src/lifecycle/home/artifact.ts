@@ -20,6 +20,7 @@ import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { findPoisonedKey, prettyJson, readJsonSource } from '../json.js';
 import { kitVersion } from '../package.js';
+import { codeOf, isMissing } from '../errno.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
@@ -88,8 +89,6 @@ export function parseArtifact(json: string): HomeArtifact {
 }
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
-const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
 
 type Seen =
   | { kind: 'missing' }
@@ -339,7 +338,7 @@ export const homeArtifactCheck: CoreCheck = {
     } catch (err) {
       // Whatever the file system refuses (a folder that can't be listed, a loop, a name too long) keeps this unit's name.
       const why = codeOf(err);
-      return refuse(`the mounted home can't be checked${typeof why === 'string' ? ` (${why})` : ''}; make ${HOME_DIR} readable plain files, then run sync`);
+      return refuse(`the mounted home can't be checked${why !== '' ? ` (${why})` : ''}; make ${HOME_DIR} readable plain files, then run sync`);
     }
   },
 };

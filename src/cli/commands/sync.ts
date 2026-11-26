@@ -10,11 +10,10 @@ import { UnsafePathError } from '../../core/safe-fs.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { planSync } from '../../lifecycle/home/sync.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
-import { escapeControls } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from '../../lifecycle/plan/types.js';
-import { exitCodeTwo, planningTime, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, line, planningTime, plural, processIO, type CommandIO } from '../command-io.js';
 
 export interface SyncCliOptions {
   ref?: string;
@@ -24,8 +23,6 @@ export interface SyncDeps {
   pkgRoot?: string;
 }
 
-const line = (s: string) => escapeControls(s);
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function summary(plan: Plan): string[] {
   const out: string[] = [];

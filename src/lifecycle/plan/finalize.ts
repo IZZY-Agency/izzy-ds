@@ -23,6 +23,7 @@ import { planBodySchema, planDigest, planShapeProblem } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
+import { isMissing } from '../errno.js';
 
 interface DiskFile {
   text: string;
@@ -31,7 +32,6 @@ interface DiskFile {
 }
 
 const SYMLINK = 'is a symlink; izzy-ds never writes through one';
-const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 const FOREIGN_REGISTRY = "dist/registry.json is in the way and isn't izzy-ds's";
 const NOT_KIT_BLOCK = "isn't izzy-ds's own block; kept";
 const KIT_THROUGH_LINK = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';

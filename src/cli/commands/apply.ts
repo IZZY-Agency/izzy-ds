@@ -9,12 +9,12 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
-import { escapeControls, renderPlanDiff } from '../../lifecycle/plan/diff.js';
+import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { readPlan } from '../../lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../lifecycle/plan/run.js';
 import { PlanError, type Plan } from '../../lifecycle/plan/types.js';
-import { exitCodeTwo, processIO, type CommandIO } from '../command-io.js';
+import { exitCodeTwo, line, plural, processIO, type CommandIO } from '../command-io.js';
 
 export interface ApplyCliOptions {
   yes?: boolean;
@@ -48,8 +48,6 @@ export function terminalConfirm(): ConfirmDeps {
 }
 
 // Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
-const line = (s: string): string => `${escapeControls(s)}\n`;
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
 
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {

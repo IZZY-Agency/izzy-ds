@@ -19,6 +19,7 @@ import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from '.
 import { devDependencyStep, installStep } from './deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
 import { skillSteps } from './skill.js';
+import { isMissing } from '../errno.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -32,7 +33,6 @@ export interface WireDeps {
   env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
 }
 
-const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 /** The detected agents, or claude-code and codex when none is found. */
 export async function defaultAgents(root: string): Promise<AgentId[]> {

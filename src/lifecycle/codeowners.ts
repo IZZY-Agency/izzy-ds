@@ -21,6 +21,7 @@ import { parseSpec } from '../spec/parse.js';
 import { BlockError, findBlock, upsertBlock } from './plan/blocks.js';
 import { blockKey } from './plan/manifest.js';
 import { PlanError, type ApplyStep } from './plan/types.js';
+import { isMissing } from './errno.js';
 
 /** Project-owned: one owner per line; '#' starts a comment. */
 export const OWNERS_PATH = '.izzy-ds/codeowners';
@@ -184,10 +185,6 @@ export function renderCodeownersBlock(input: {
   return `${DIGEST_PREFIX}${digestOf(body)}\n${body}\n`;
 }
 
-const isMissing = (err: unknown) => {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-};
 
 /**
  * The owners OWNERS_PATH lists (parseOwners), [] when it is absent: what sync and a consumer's init plan the CODEOWNERS

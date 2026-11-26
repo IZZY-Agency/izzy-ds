@@ -1,5 +1,6 @@
 import type { CommanderError } from 'commander';
 import { projectRoot } from './project-root.js';
+import { escapeControls } from '../lifecycle/plan/diff.js';
 
 export interface CommandIO {
   root: string;
@@ -29,6 +30,11 @@ export function processIO(rootOption?: string): CommandIO {
     now: () => new Date().toISOString(),
   };
 }
+
+/** One line of command output: control characters escaped (escapeControls), then a line break. */
+export const line = (s: string): string => `${escapeControls(s)}\n`;
+/** `<n> <word>`, with an `s` unless n is 1. */
+export const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** The .exitOverride callback: usage errors exit 2, --help exits 0. */
 export function exitCodeTwo(err: CommanderError): never {

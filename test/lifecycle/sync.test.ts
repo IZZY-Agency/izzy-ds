@@ -389,6 +389,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     const planned = await sync(c);
     expect(planned.code).toBe(0);
     const out = planned.io.stdout.join('\n');
+    expect(planned.io.stdout.every((s) => s.endsWith('\n'))).toBe(true); // PR #21 review: one line per line, as init and apply print
     expect(out).toContain(`${await cliCommand(c.root, '.')} apply`);
     expect(out).not.toMatch(/npx izzy-ds(?!@\d)/);
     expect((await readPlan(c.root)).next).toEqual([`${await cliCommand(c.root, '.')} apply`]);

@@ -60,7 +60,7 @@ Globs use `node:path` `matchesGlob` (stable since Node 22.20.0, the engines floo
   - `timeout-minutes` on every job
 - Inside those workflows `CI` is set, so `requires: 'ci-environment'` units must run (Plan 0 `evaluate`). The hook and `doctor` run outside CI and report `evaluation.skippedLocally` as information only.
 - git runs with argument arrays, never through a shell, with `-c protocol.allow=never -c protocol.https.allow=always -c protocol.file.allow=always` and `GIT_TERMINAL_PROMPT=0`. A URL or ref that starts with `-` is refused.
-- **Package root.** Plan 0's `config.packageDir` (default `.`) is the directory holding `package.json`, the lockfile and `node_modules/izzy-ds`. Lockfile detection, every install, the `devDependencies` edit, the hook entries, the trust snapshot and `pinnedInstallProblem` all work under it. Before a config exists (`init`, `adopt --wire`) it comes from `--package-dir`, default `.`. Adapters never install `izzy-ds` themselves; Plan 3's devDependency step does.
+- **Package root.** Plan 0's `config.packageDir` (default `.`) is the directory holding `package.json`, the lockfile and `node_modules/izzy-ds`. One rule for the lifecycle commands (PR #21 review): `init`, `sync` and every later lifecycle command gate packageDir through detect's `safePackageDir` (`assertPackageDir`, or `detectPackageManager`) before they use it; the config schema and the CI workflow renderer accept more (any `isRepoPath`), and `localCli` shell-quotes a path outside `[A-Za-z0-9@+._/-]` anyway, through the one `shellWord` (`src/lifecycle/shell.ts`). Lockfile detection, every install, the `devDependencies` edit, the hook entries, the trust snapshot and `pinnedInstallProblem` all work under it. Before a config exists (`init`, `adopt --wire`) it comes from `--package-dir`, default `.`. Adapters never install `izzy-ds` themselves; Plan 3's devDependency step does.
 - **Package managers.** npm, pnpm and Yarn are supported, detected by lockfile in `packageDir`: `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`. Yarn is Berry when `.yarnrc.yml` exists, else classic. The same detection drives install steps, `update`'s dependency edits and the generated CI templates, and it fills Plan 0's `InstallContext.packageManager` for every adapter's `installSteps`. A plan error is raised for:
   - no lockfile
   - more than one lockfile
@@ -155,6 +155,8 @@ export interface Plan {
   digest: string;                          // sha256 of prettyJson(plan without digest)
 }
 export type PlanDraft = Pick<Plan, 'command' | 'phase' | 'createdAt'> & Partial<Pick<Plan, 'packageManager' | 'packageDir' | 'steps' | 'conflicts' | 'hooks' | 'notes' | 'next'>>;
+  // & { kitBlocks?; skip?: (step, decided: { steps; conflicts }) => boolean }: `skip` leaves out a kept step once every draft
+  // step is decided (the wire's re-run installs), before the run allowlist, the ownership checks, `base` and the digest (PR #21 review)
   // createdAt: the planner's `createdAt` option (the planning run's full UTC ISO 8601 time, planningTime(io)), so no two planning runs share a digest
 export class PlanError extends Error {
   readonly code: 'missing' | 'invalid' | 'tampered' | 'stale' | 'pending' | 'user-dir' | 'conflicts' | 'run' | 'locked' | 'ownership';   // 'user-dir': Task 2's ensureUserStateDir; 'conflicts', 'run', 'locked', 'ownership': Task 3's applyPlan

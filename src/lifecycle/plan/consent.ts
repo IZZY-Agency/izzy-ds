@@ -13,6 +13,7 @@ import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
 import { DIGEST_PATTERN } from './paths.js';
 import { PlanError, type ApplyStep, type Plan } from './types.js';
+import { isMissing } from '../errno.js';
 
 // Plans kept per repo: enough for a few planning runs between applies.
 const KEPT_PER_REPO = 20;
@@ -22,7 +23,6 @@ const recordSchema = z.strictObject({
   digests: z.array(z.string().regex(DIGEST_PATTERN)).max(KEPT_PER_REPO),
 });
 
-const codeOf = (e: unknown) => (e as NodeJS.ErrnoException).code ?? '';
 // A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
 const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
@@ -36,7 +36,7 @@ async function recordedDigests(dir: string, realRoot: string, env: NodeJS.Proces
   try {
     text = await readTextSafe(dir, path.basename(file));
   } catch (e) {
-    if (['ENOENT', 'ENOTDIR'].includes(codeOf(e))) return [];
+    if (isMissing(e)) return [];
     throw e;
   }
   try {
@@ -127,7 +127,7 @@ export async function applyConfirmation(root: string, plan: Plan, opts: { isTTY:
       try {
         text = await readTextSafe(root, step.path);
       } catch (e) {
-        if (['ENOENT', 'ENOTDIR'].includes(codeOf(e))) continue;
+        if (isMissing(e)) continue;
         throw e;
       }
       let found: ReturnType<typeof findBlock>;

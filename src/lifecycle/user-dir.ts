@@ -16,6 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
+import { isMissing } from './errno.js';
 
 /**
  * `$XDG_CONFIG_HOME/izzy-ds` when that is set to an absolute path (on every OS); otherwise `%APPDATA%\izzy-ds` on
@@ -307,7 +308,7 @@ export async function userStateDirIfAny(
   const dir = userStateDir(env, platform);
   await mayUse(env, platform, uid);
   const st = await lstat(dir).catch((e: unknown) => {
-    if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return null;
+    if (isMissing(e)) return null;
     throw e;
   });
   if (st === null) return null;
@@ -463,7 +464,7 @@ export async function checkUserStateFile(
   try {
     st = await lstat(file);
   } catch (e) {
-    if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return 'absent';
+    if (isMissing(e)) return 'absent';
     throw e;
   }
   const refuse = (reason: string) => new PlanError('user-dir', `${file} is ${reason}; delete it and re-run`);
