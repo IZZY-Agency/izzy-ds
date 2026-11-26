@@ -6,11 +6,10 @@
 // user's per-user record (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here.
 // `--page` writes only under .izzy-ds/adoption/. Exit codes, as sync's: 0 planned (or nothing to apply, or the page
 // written), 1 planned with conflicts (apply refuses it until they are resolved), 2 any error.
-import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { adapters as registeredAdapters } from '../../adapters/index.js';
-import { GitError, workTreeTop } from '../../check/git.js';
+import { GitError } from '../../check/git.js';
 import type { Adapter } from '../../core/adapter.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError, readTextSafe, writeFileSafe } from '../../core/safe-fs.js';
@@ -27,6 +26,7 @@ import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { isDirectoryRead } from '../../lifecycle/plan/paths.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type AgentId, type Plan } from '../../lifecycle/plan/types.js';
+import { assertRepoTop } from '../../lifecycle/repo-top.js';
 import { planSetup } from '../../lifecycle/setup.js';
 import { planWire } from '../../lifecycle/wire/wire.js';
 import { exitCodeTwo, line, planningTime, processIO, type CommandIO } from '../command-io.js';
@@ -51,7 +51,6 @@ export interface InitDeps {
   adapters?: readonly Adapter[];
   git?: GitRunner;
   pkgRoot?: string;
-  explicitRoot?: boolean; // the global --root named io.root; otherwise it is the current folder
 }
 
 const ROLES = ['home', 'consumer', 'both'] as const;
@@ -88,20 +87,6 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
   return 0;
 }
 
-// Without --root, init plans in the current folder: inside a git work tree that is only right at its top, where the
-// other commands look for the config (project-root.ts). Outside git, the current folder stands.
-async function assertWorkTreeTop(cwd: string): Promise<void> {
-  const top = await workTreeTop(cwd);
-  if (top === null) return;
-  let here: string;
-  try {
-    here = await realpath(cwd);
-  } catch {
-    here = path.resolve(cwd);
-  }
-  if (here !== top) throw new UsageError(`${here} is not the top of its git work tree (${top}); run init there, or name the project folder with --root <dir>`);
-}
-
 async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
@@ -129,7 +114,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
   const adapters = deps.adapters ?? registeredAdapters;
   const root = io.root;
   try {
-    if (!deps.explicitRoot) await assertWorkTreeTop(root);
+    await assertRepoTop(root); // with or without --root (ruling 1); the planners check it too, for adopt
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
     if (opts.page) return await page(root, io, adapters, deps.pkgRoot);
     const packageDir = opts.packageDir;
@@ -224,6 +209,6 @@ export function register(program: Command): void {
     .action(async (opts: InitCliOptions, command: Command) => {
       const rootOption = (command.optsWithGlobals() as { root?: string }).root;
       const io = processIO(rootOption);
-      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) }, { explicitRoot: rootOption !== undefined });
+      process.exitCode = await initCommand(opts, rootOption === undefined ? io : { ...io, root: path.resolve(rootOption) });
     });
 }

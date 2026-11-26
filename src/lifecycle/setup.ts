@@ -23,6 +23,7 @@ import { ciWorkflowStep } from './ci/workflow.js';
 import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners, readOwners } from './codeowners.js';
 import { proposePlatformConfig } from './defaults.js';
 import { assertPackageDir, detectPlatforms } from './detect.js';
+import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
 import { syncSteps } from './home/sync.js';
@@ -312,6 +313,7 @@ async function draftConfigOf(
 
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
+  await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const pkgRoot = deps.pkgRoot ?? packageRoot();
   const consumer = opts.role === 'consumer';
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {

@@ -814,20 +814,47 @@ describe('init --page', { timeout: SLOW }, () => {
   });
 });
 
+// PR #21 review, area 3 (ruling 1): in 0.1 init needs the izzy-ds root at the top of its git repository, where GitHub
+// reads the CI workflow and CODEOWNERS; a monorepo names its package with --package-dir. build, check and sync still
+// work in a nested project.
 describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
-  it('refuses a subfolder without --root, naming --root; the top and a folder outside git plan', async () => {
+  const belowTop = (here: string, top: string) =>
+    `${here} is below the top of its git repository (${top}); in izzy-ds 0.1 init needs the izzy-ds root at the repository's top, where GitHub reads the CI workflow and CODEOWNERS: run init there, and name a package below it with --package-dir <dir>`;
+
+  it('refuses a subfolder, with or without --root, naming --package-dir; the top and a folder outside git plan', async () => {
     const r = repo();
     git(r.root, 'init', '-q');
     const sub = path.join(r.root, 'app', 'src');
     fs.mkdirSync(sub, { recursive: true });
+    const [here, top] = [fs.realpathSync(sub), fs.realpathSync(r.root)];
+    // the current folder and a --root (io.root either way) alike
     const inSub = io(sub, r.env);
     expect(await initCommand({}, inSub, { adapters: [] })).toBe(2);
-    expect(inSub.stderr.join('')).toContain('--root');
+    expect(inSub.stderr.join('')).toBe(`izzy-ds init: ${belowTop(here, top)}\n`);
     expect(exists(sub, '.izzy-ds')).toBe(false);
-    expect(await initCommand({}, io(sub, r.env), { adapters: [], explicitRoot: true }).catch(() => 'threw')).toBe(2); // no lockfile in app/src: planned there, as --root said
     expect(await initCommand({}, io(r.root, r.env), { adapters: [] })).toBe(0);
     const outside = repo();
     expect(await initCommand({}, io(outside.root, outside.env), { adapters: [] })).toBe(0);
+  });
+
+  it('refuses init --scaffold with --root at a subfolder of a git repository, and writes nothing', async () => {
+    const r = repo();
+    git(r.root, 'init', '-q');
+    const app = await fixtureRepo(); // test input: a whole project, placed below the repository's top
+    const sub = path.join(r.root, 'apps', 'ds');
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.cpSync(app.root, sub, { recursive: true });
+    const out = io(sub, r.env);
+    const flags = { scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(2);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: ${belowTop(fs.realpathSync(sub), fs.realpathSync(r.root))}\n`);
+    expect(exists(sub, '.izzy-ds/plan.json')).toBe(false);
+    // the planners refuse it themselves (adopt plans through them too)
+    for (const plan of [() => planSetup(sub, base(), { adapters: [webStub()], env: r.env }), () => planWire(sub, 'init', { createdAt: PLANNED }, { adapters: [], env: r.env })]) {
+      const err = await plan().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as Error).message).toContain('--package-dir <dir>');
+    }
   });
 });
 
