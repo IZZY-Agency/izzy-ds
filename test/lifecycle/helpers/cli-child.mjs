@@ -1,0 +1,25 @@
+// Test-only `izzy-ds` for the follow helper (helpers/follow.ts, Task 3, round 17): the CLI's `izzy-ds apply`, as a process,
+// from the sources (applyCommand with the process's own IO: the folder it runs in is the repo, its environment is the
+// run's). It serves `apply`, `apply --yes`, `apply --rollback` and `apply --rollback --adopt`, the commands a way out names;
+// anything else exits 2. Its run steps run nothing (a test input). Run with --experimental-transform-types; the hook maps
+// `.js` imports to `.ts` files.
+import { register } from 'node:module';
+
+register(new URL('./ts-resolve.mjs', import.meta.url));
+const { applyCommand } = await import(new URL('../../../src/cli/commands/apply.ts', import.meta.url).href);
+
+const args = process.argv.slice(2);
+const known = new Set(['--yes', '--rollback', '--adopt']);
+if (args[0] !== 'apply' || args.slice(1).some((a) => !known.has(a))) {
+  process.stderr.write(`izzy-ds (test): only apply [--yes] [--rollback [--adopt]] is served here, not ${args.join(' ')}\n`);
+  process.exit(2);
+}
+const io = {
+  root: process.cwd(),
+  env: process.env,
+  out: (s) => void process.stdout.write(s),
+  err: (s) => void process.stderr.write(s),
+  today: () => '2026-11-13',
+};
+const runner = async () => ({ code: 0, stderr: '' }); // test input: no command is run
+process.exitCode = await applyCommand({ yes: args.includes('--yes'), rollback: args.includes('--rollback'), adopt: args.includes('--adopt') }, io, { runner });

@@ -1,0 +1,164 @@
+// Task 3, round 17 (task-3-round17.md, "the invariant behind rows 1 and 2"): every way out izzy-ds prints is one that can
+// finish, for the user who reads it. The follow helper, built from the round-16 re-review's follow.mjs: it runs a command,
+// takes the way out the output prints, runs that, exactly as printed, through `sh -c`, and so on, until a run prints no
+// way out to follow. It fails on a repeated message (a run sent back to the run that sent it there) or after `max` hops (6).
+// What it follows, the first in the text:
+// - `run <command>`, where the command is `izzy-ds apply --rollback`, with `--adopt` or not, after `sudo …` and/or
+//   `env XDG_CONFIG_HOME=…` when printed;
+// - `(sudo chown -R …)` and `(chmod u+rwx …)`: run as printed, then the command the message names next (`then run …`), or
+//   the same command again (`then run the command again`);
+// - `run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid <n> owns`: the same command again, with XDG_CONFIG_HOME set
+//   to a fresh folder that uid owns (`fresh`);
+// - `<path> is …; delete it and re-run` (and `remove the link, then re-run`, `remove it, then re-run`, `move it away, then
+//   re-run the command`, `replace it with a folder of your own, then re-run the command`): done as a person would, on that
+//   path only (rm, mv aside, or a new folder of the follower's), then the same command again. A live lock's "delete <lock>"
+//   is conditional on no run going, and is never followed.
+// `izzy-ds` is the CLI's apply from the sources (cli-child.mjs, on PATH in a bin folder of the test's), or, where `sudo`
+// resets PATH, whatever `izzy-ds` the system has (the container's). A printed `sudo` is run only with `sudo: true` (the
+// container, as a real sudo); elsewhere the walk ends there (`sudo`). Every value it gets is a test input.
+import { spawn } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tempDir } from '../../helpers/temp.js';
+
+export interface Hop {
+  cmd: string;
+  code: number | null;
+  out: string; // stdout then stderr, trimmed
+}
+export interface Followed {
+  hops: Hop[];
+  // finished: the last run printed nothing to follow; loop: a message came back; max: more hops than allowed; sudo: a
+  // printed sudo this walk may not run; uid: a way out to run as another uid with no command for it (`as uid <n>`)
+  end: 'finished' | 'loop' | 'max' | 'sudo' | 'uid';
+  messages: string[];
+}
+export interface FollowOptions {
+  env: NodeJS.ProcessEnv; // the follower's environment (its XDG_CONFIG_HOME, HOME)
+  max?: number;
+  sudo?: boolean; // a printed `sudo …` may be run
+  sudoHome?: 'reset' | 'kept'; // with sudo: HOME as sudo resets it (the default) or kept (--preserve-env=HOME)
+  as?: { uid: number; gid: number }; // the follower's uid (the container's developer), spawned as that uid
+  fresh?: (uid: number) => string; // a fresh folder that uid owns, for the XDG_CONFIG_HOME a refusal asks for
+}
+
+const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli-child.mjs');
+const shq = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
+// made when the test file loads (outside any test), so it lasts until the file's last test (helpers/temp.ts)
+const bin = (() => {
+  const dir = tempDir('izzy-ds-bin-');
+  const file = path.join(dir, 'izzy-ds');
+  writeFileSync(file, `#!/bin/sh\nexec ${shq(process.execPath)} --experimental-transform-types --no-warnings ${shq(child)} "$@"\n`);
+  chmodSync(file, 0o755);
+  chmodSync(dir, 0o755); // the follower may be another uid than this process (the container's developer, followed by root)
+  return dir;
+})();
+/** A folder holding `izzy-ds`: the CLI's apply from the sources (cli-child.mjs). */
+export const izzyBin = (): string => bin;
+
+function sh(repo: string, cmd: string, o: FollowOptions): Promise<Hop> {
+  const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
+  return new Promise((resolve) => {
+    const p = spawn('sh', ['-c', cmd], { cwd: repo, env, ...(o.as ? { uid: o.as.uid, gid: o.as.gid } : {}) });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    p.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+    p.on('close', (code) => resolve({ cmd, code, out: `${out}${err}`.trim() }));
+  });
+}
+
+const RUN = /\brun ((?:sudo [^;]*?|env [^;]*?)?izzy-ds apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)/g;
+const AS_UID = /\brun izzy-ds apply --rollback(?: --adopt)? as uid \d+/;
+const CHOWN = /\((sudo chown -R [^)]*)\)/;
+const CHMOD = /\((chmod u\+rwx [^)]*)\)/;
+const XDG = /\brun izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid (\d+) owns/;
+const HAND = /(?:^|\n)(?:izzy-ds apply: )?(\S+) (?:is|has|was left) [^\n]*?(delete it and re-run|remove the link, then re-run|remove it, then re-run|move it away, then re-run the command|replace it with a folder of your own, then re-run the command)/;
+const handFix = (p: string, what: string): string => {
+  const q = shq(p);
+  if (what.startsWith('move it away')) return `mv -- ${q} ${shq(`${p}.moved-away`)}`;
+  if (what.startsWith('replace it')) return `rm -f -- ${q} && mkdir -m 700 -- ${q}`;
+  return `if [ -d ${q} ] && [ ! -L ${q} ]; then rm -r -- ${q}; else rm -f -- ${q}; fi`;
+};
+
+// The way out the output prints first: its kind, where it is, and what it says.
+type Way = { at: number; kind: 'run'; cmd: string } | { at: number; kind: 'fix'; fix: string } | { at: number; kind: 'xdg'; uid: number } | { at: number; kind: 'uid' };
+function firstWay(out: string): Way | null {
+  const ways: Way[] = [];
+  RUN.lastIndex = 0;
+  const run = RUN.exec(out);
+  if (run !== null) ways.push({ at: run.index, kind: 'run', cmd: run[1]! });
+  const asUid = AS_UID.exec(out);
+  if (asUid !== null) ways.push({ at: asUid.index, kind: 'uid' });
+  for (const re of [CHOWN, CHMOD]) {
+    const m = re.exec(out);
+    if (m !== null) ways.push({ at: m.index, kind: 'fix', fix: m[1]! });
+  }
+  const xdg = XDG.exec(out);
+  if (xdg !== null) ways.push({ at: xdg.index, kind: 'xdg', uid: Number(xdg[1]) });
+  const hand = HAND.exec(out);
+  if (hand !== null) ways.push({ at: hand.index, kind: 'fix', fix: handFix(hand[1]!, hand[2]!) });
+  // `as uid` starts where its `run` does: it wins
+  ways.sort((a, b) => a.at - b.at || (a.kind === 'uid' ? -1 : b.kind === 'uid' ? 1 : 0));
+  return ways[0] ?? null;
+}
+// The command the message names after a fix: `then run <command>`, or the same command again.
+function afterFix(out: string, at: number, last: string): string {
+  RUN.lastIndex = at;
+  const next = RUN.exec(out);
+  if (next !== null && !/then run the command again/.test(out.slice(at, next.index))) return next[1]!;
+  return last;
+}
+const withXdg = (cmd: string, dir: string) =>
+  /env XDG_CONFIG_HOME=\S+ /.test(cmd) ? cmd.replace(/env XDG_CONFIG_HOME=\S+ /, `env XDG_CONFIG_HOME=${shq(dir)} `) : cmd.replace(/izzy-ds apply/, `env XDG_CONFIG_HOME=${shq(dir)} izzy-ds apply`);
+const sudoAs = (cmd: string, o: FollowOptions) => (o.sudoHome === 'kept' ? cmd.replace(/^sudo /, 'sudo --preserve-env=HOME ') : cmd);
+
+/** Follows the ways out from `first`, run in `repo`. */
+export async function followWays(repo: string, first: string, o: FollowOptions): Promise<Followed> {
+  const max = o.max ?? 6;
+  const hops: Hop[] = [];
+  const seen = new Set<string>();
+  const messages: string[] = [];
+  let cmd = first;
+  for (let n = 0; n < max; n++) {
+    if (/^sudo\b/.test(cmd) && o.sudo !== true) return { hops, end: 'sudo', messages };
+    const hop = await sh(repo, sudoAs(cmd, o), o);
+    hops.push({ ...hop, cmd });
+    messages.push(hop.out);
+    if (seen.has(hop.out)) return { hops, end: 'loop', messages };
+    seen.add(hop.out);
+    const way = firstWay(hop.out);
+    if (way === null) return { hops, end: 'finished', messages };
+    if (way.kind === 'uid') return { hops, end: 'uid', messages };
+    if (way.kind === 'run') cmd = way.cmd;
+    else if (way.kind === 'xdg') {
+      if (o.fresh === undefined) return { hops, end: 'finished', messages };
+      cmd = withXdg(cmd, o.fresh(way.uid));
+    } else {
+      if (/^sudo\b/.test(way.fix) && o.sudo !== true) return { hops, end: 'sudo', messages };
+      const fix = await sh(repo, way.fix, o);
+      hops.push({ cmd: way.fix, code: fix.code, out: fix.out });
+      cmd = afterFix(hop.out, way.at, cmd);
+    }
+  }
+  return { hops, end: 'max', messages };
+}
+
+/**
+ * A run stopped in this test process holds its locks with this process's pid, which a child process sees alive. As after a
+ * kill, every lock in the per-user folder `stateDir` gets an owner whose process is gone (a pid no system hands out), so
+ * the next run takes it over, as it would a killed run's.
+ */
+export function locksOfStoppedRun(stateDir: string): void {
+  if (!existsSync(stateDir)) return;
+  for (const name of readdirSync(stateDir)) {
+    const owner = path.join(stateDir, name, 'owner.json');
+    if (!name.includes('.lock') || !existsSync(owner)) continue;
+    const o = JSON.parse(readFileSync(owner, 'utf8')) as Record<string, unknown>;
+    writeFileSync(owner, `${JSON.stringify({ ...o, pid: 2_147_483_646 })}\n`);
+  }
+}
+
+/** The hops as one text, for a failing expectation's message. */
+export const transcript = (f: Followed) => f.hops.map((h, i) => `HOP ${i + 1} $ ${h.cmd}\n  exit ${h.code}\n  ${h.out.replace(/\n/g, '\n  ')}`).join('\n') + `\nEND ${f.end}`;

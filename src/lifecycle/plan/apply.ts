@@ -49,6 +49,7 @@ import {
   foreignOwned,
   mayUse,
   ownershipRefusal,
+  applyLockPath,
   pendingRecordPath,
   shellWord,
   userNameOf,
@@ -143,6 +144,7 @@ async function readOrNull(root: string, p: string): Promise<Bytes | null> {
 // 'pending.json', in the folder ensureUserStateDir(env) returns
 const recordFile = (env: NodeJS.ProcessEnv) => path.basename(pendingRecordPath(env));
 const digestSchema = z.string().regex(DIGEST_PATTERN);
+const keptSchema = z.strictObject({ path: z.string(), why: z.string().nullable(), copy: z.string().nullable(), note: z.string().optional() });
 const transactionSchema = z.strictObject({
   id: digestSchema,
   startedAt: z.string(),
@@ -176,9 +178,16 @@ const transactionSchema = z.strictObject({
   // Round 11, row 3: set once a rollback has done its restores, before it clears the journal: every path or folder it kept,
   // with its reason and its copy. Its clean-up is under way until the record is dropped, its last step; a stop before that
   // is finished by the next --rollback, which reports this list again, and no apply starts a transaction over it.
-  kept: z.array(z.strictObject({ path: z.string(), why: z.string().nullable(), copy: z.string().nullable(), note: z.string().optional() })).optional(),
+  kept: z.array(keptSchema).optional(),
   // Round 12, row 3: set by a rollback with no journal `pending` (lost, or never saved), before its first restore.
   rollingBack: z.literal(true).optional(),
+  // Round 17, rows 1 and 8: set by --adopt (or --rollback) over a transaction whose steps izzy-ds can't tie to the journal's
+  // `pending`: nothing was restored, and this is what it said, the list of copies it kept. Written before the journal's
+  // `pending` is ended, as a rollback's kept list is, so a stop after it is finished by the next --rollback, which says it again.
+  listed: z.string().optional(),
+  // Round 17, row 2: another transaction this user's record held for this repo, which the journal didn't name, when --adopt
+  // took the journal's over: its staging folder, kept and never swept, reported with the rollback's kept list.
+  displaced: z.array(keptSchema).optional(),
   // Round 16: taken over by `izzy-ds apply --rollback --adopt` (adoptPending), from staging's copy of the steps: no folder
   // identities came with it (another machine's, or lost with the record), so its rollback writes nothing through a link
   // anywhere on a path, and removes a folder the apply created only while it is an empty folder
@@ -243,14 +252,20 @@ function recordLost(pending: PendingTransaction): PlanError {
 }
 
 // The per-user record of the journal's pending transaction, or PlanError('pending') when this machine never started it.
+// Round 17, row 8: a journal whose backups aren't the recorded ones names --rollback, which lists each copy, keeps the folder
+// and ends the pending transaction (keepUntied), as for a transaction with no steps izzy-ds can trust; never steps by hand.
 async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
+  const record = await recordMatching(root, pending, env);
+  if (record === 'mismatch') throw new PlanError('tampered', `${JOURNAL_PATH}: ${BACKUPS_DIFFER}; run izzy-ds apply --rollback`);
+  return record;
+}
+const BACKUPS_DIFFER = "the pending transaction's backups aren't the ones izzy-ds recorded when it began";
+// The same, with `mismatch` for a record whose backups aren't the journal's (the caller lists and keeps the copies).
+async function recordMatching(root: string, pending: PendingTransaction, env: NodeJS.ProcessEnv): Promise<PendingRecord | 'mismatch'> {
   const dir = await ensureUserStateDir(env);
   const record = (await readRecords(dir, env)).get(await realpath(root));
   if (record === undefined || record.id !== pending.id) throw recordLost(pending);
-  if (prettyJson(record.backups) !== prettyJson(pending.backups)) {
-    throw new PlanError('tampered', `${JOURNAL_PATH}: the pending transaction's backups aren't the ones izzy-ds recorded when it began; restore them by hand`);
-  }
-  return record;
+  return prettyJson(record.backups) === prettyJson(pending.backups) ? record : 'mismatch';
 }
 
 // Two identities name the same folder: the same device, inode and link-ness. Birth time is never compared here (round 8,
@@ -553,7 +568,7 @@ type Decision =
   | { kind: 'me' }
   | { kind: 'lost'; why: string }
   | { kind: 'unreadable'; folder: string }
-  | { kind: 'other'; reachable: boolean; why: string };
+  | { kind: 'other'; reachable: boolean; why: string; unread?: true };
 async function ownerOf(root: string, owner: Owner, me: Me, id: string, ownHolds: boolean, env: NodeJS.ProcessEnv, ownError?: Error): Promise<Decision> {
   if (ownHolds) return { kind: 'me' };
   if (owner.stateDir === undefined) return owner.uid === me.uid ? { kind: 'lost', why: '' } : { kind: 'other', reachable: true, why: '' };
@@ -567,7 +582,10 @@ async function ownerOf(root: string, owner: Owner, me: Me, id: string, ownHolds:
   const goneWhy = now === 'missing' ? MISSING : ANOTHER;
   if (owner.uid !== me.uid) {
     if (gone) return { kind: 'other', reachable: false, why: goneWhy };
-    if (now === 'denied') return { kind: 'other', reachable: true, why: '' };
+    // round 17, row 3: a folder this run can't look into is never answered as reachable: whether its record still holds the
+    // transaction can't be told from here, so the refusal names both ways out, the run as its owner and --adopt as the uid
+    // that can take it over (`unread`)
+    if (now === 'denied') return { kind: 'other', reachable: false, unread: true, why: `, which uid ${me.uid} can't read` };
     const refused = await refusedFor(dir, owner.uid);
     return refused === null ? { kind: 'other', reachable: true, why: '' } : { kind: 'other', reachable: false, why: mayNotUse(owner.uid, refused) };
   }
@@ -682,6 +700,32 @@ const selfPrefix = async (me: Me, env: NodeJS.ProcessEnv) => (await asOwner({ ui
 // --adopt with no prefix: whoever follows it takes the transaction over as their own uid, which its checks then decide (under
 // sudo, root's rule (a) would refuse it in a repo the developer owns, so `sudo` is never put in front of it)
 const ADOPT_WAY = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
+// Round 17, row 3: a way out names the uid that can finish it. A transaction root began in a checkout root's rule (a) lets it
+// work in (the top folder and `.izzy-ds` root's) is taken over by root, so the --adopt way out printed to another uid, or to
+// root under sudo, runs it as root, with root's recorded folder (as the run-as-owner way out does, whether sudo keeps HOME
+// or resets it); anywhere else, whoever follows it takes it over as their own uid.
+async function adoptWay(root: string, owner: Owner | undefined, me: Me, env: NodeJS.ProcessEnv): Promise<string> {
+  const prefix = await adoptPrefix(root, owner, me, env);
+  if (prefix === '') return ADOPT_WAY;
+  const dir = owner?.stateDir;
+  const xdg = dir !== undefined && (await refusedFor(dir, 0)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} ` : '';
+  return `if that run, container or machine is gone for good, run ${prefix}${xdg}izzy-ds apply --rollback --adopt`;
+}
+async function adoptPrefix(root: string, owner: Owner | undefined, me: Me, env: NodeJS.ProcessEnv): Promise<string> {
+  if (owner?.uid !== 0 || process.platform === 'win32') return '';
+  if (me.uid === 0 && !(env.SUDO_UID !== undefined && env.SUDO_UID !== '0')) return ''; // root itself, not under sudo
+  return (await rootMayWork(root)) ? 'sudo ' : '';
+}
+// Rule (a), read only: root may start work here (the top folder and `.izzy-ds` are root's, or `.izzy-ds` is absent).
+async function rootMayWork(root: string): Promise<boolean> {
+  const realRoot = await realpath(root).catch(() => null);
+  if (realRoot === null) return false;
+  for (const p of [realRoot, path.join(realRoot, '.izzy-ds')]) {
+    const st = await lstat(p).catch(() => null);
+    if (st !== null && st.uid !== 0) return false;
+  }
+  return true;
+}
 // The copies a staging folder holds, read only and never through a link: each regular file under it, but in its own
 // `.izzy-ds` folder, as the path it is a copy of.
 async function copiesIn(realRoot: string, id: string): Promise<Record<string, string>> {
@@ -708,17 +752,18 @@ async function asOwner(owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<st
   if (process.platform === 'linux' && owner.gid !== undefined) return `sudo setpriv --reuid=${owner.uid} --regid=${owner.gid} --clear-groups `;
   return null;
 }
-async function refusalOf(subject: Subject, id: string, owner: Owner, decision: Exclude<Decision, { kind: 'me' }>, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
+async function refusalOf(root: string, subject: Subject, id: string, owner: Owner, decision: Exclude<Decision, { kind: 'me' }>, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
   const self = await selfPrefix(me, env);
   if (decision.kind === 'unreadable') {
+    const adopt = (await adoptWay(root, owner, me, env)).replace(/^if that run, container or machine is gone for good, /, '');
     return new PlanError(
       'pending',
       `${headOf(subject, id, owner, `, which uid ${me.uid} can't read (${decision.folder} can't be entered)`)}make it readable again (chmod u+rwx ` +
-        `${shellWord(decision.folder)}), then run ${self}izzy-ds apply --rollback; or, if that folder is gone for good, run izzy-ds apply --rollback --adopt`,
+        `${shellWord(decision.folder)}), then run ${self}izzy-ds apply --rollback; or, if that folder is gone for good, ${adopt}`,
     );
   }
   const head = headOf(subject, id, owner, decision.why);
-  if (decision.kind === 'lost' || !decision.reachable) return new PlanError('pending', `${head}${ELSEWHERE}; ${ADOPT_WAY}`);
+  if (decision.kind === 'lost' || (!decision.reachable && decision.unread !== true)) return new PlanError('pending', `${head}${ELSEWHERE}; ${await adoptWay(root, owner, me, env)}`);
   const dir = owner.stateDir;
   const as = await asOwner(owner, me, env);
   const xdg = dir === undefined ? '' : `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} `;
@@ -726,6 +771,8 @@ async function refusalOf(subject: Subject, id: string, owner: Owner, decision: E
     as === null
       ? `run izzy-ds apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
       : `run ${as}${xdg}izzy-ds apply --rollback`;
+  // round 17, row 3: a recorded folder this run can't read may no longer hold the record: --adopt too, as the uid that can
+  if (decision.unread === true) return new PlanError('pending', `${head}${run}; ${ELSEWHERE}; ${await adoptWay(root, owner, me, env)}`);
   return new PlanError('pending', `${head}${run}; ${ELSEWHERE}`);
 }
 // Round 14, row 7: another uid's state this run can't read (a umask of 077 when it was written, before row 7's modes).
@@ -796,7 +843,7 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
 // - null: none. A staging folder that is kept, or of a plan the journal lists as applied, holds nothing pending; one with no
 //   owner.json never blocks (the sweep names it, with --adopt).
 type Pending =
-  | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner }
+  | { other: PlanError; decision?: Exclude<Decision, { kind: 'me' }>; id?: string; owner?: Owner; subject?: 'journal' | 'staging' }
   | { mine: string; held: 'journal' }
   | { mine: string; held: 'record'; marked: boolean };
 async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pending | null> {
@@ -811,13 +858,13 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pendin
     if (me !== null && pending.uid !== undefined) {
       const owner = ownerFromPending(pending);
       const decision = await ownerOf(root, owner, me, pending.id, record?.id === pending.id, env, own.error);
-      if (decision.kind !== 'me') return { other: await refusalOf({ journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner };
+      if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal' };
     }
     return { mine: pending.id, held: 'journal' };
   }
   const applied = (id: string) => journal?.entries.some((e) => e.id === id) === true;
   // round 14, row 5: this run's own record outranks any owner.json: the transaction it holds is this run's
-  if (record !== null && !applied(record.id)) return { mine: record.id, held: 'record', marked: record.kept !== undefined || record.rollingBack === true };
+  if (record !== null && !applied(record.id)) return { mine: record.id, held: 'record', marked: isMarked(record) };
   if (me === null) return null;
   const realRoot = await realpath(root).catch(() => null);
   if (realRoot === null || !(await realFolder(realRoot, '.izzy-ds')) || !(await realFolder(realRoot, STAGING_ROOT))) return null;
@@ -829,10 +876,14 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pendin
     if ('unreadable' in owner) return { other: await notReadable(stagingDir(id), owner.unreadable, me, env) };
     // row 1: this run's record doesn't hold it (it would have been `mine` above), so it is never this run's
     const decision = await ownerOf(root, owner, me, id, false, env, own.error);
-    if (decision.kind !== 'me') return { other: await refusalOf({ staging: id }, id, owner, decision, me, env), decision, id, owner };
+    if (decision.kind !== 'me') return { other: await refusalOf(root, { staging: id }, id, owner, decision, me, env), decision, id, owner, subject: 'staging' };
   }
   return null;
 }
+
+// A record whose rollback is under way: marked rolling back, its kept list recorded, or (round 17, row 1) its copies listed
+// and kept because its steps couldn't be tied to the journal's `pending`. --rollback finishes it; no apply starts over it.
+const isMarked = (r: PendingRecord) => r.kept !== undefined || r.rollingBack === true || r.listed !== undefined;
 
 // Rounds 12 and 13, row 1: who may run here, decided before anything is written (the lock included).
 // (b) A transaction belongs to the uid that began it, from the per-user folder it recorded. Any other run that finds it
@@ -1022,7 +1073,7 @@ async function removeStagingDir(root: string, id: string): Promise<void> {
 // 14, row 7: a copy keeps the mode of the file it copies (`mode`), whatever the umask; owner.json, which holds paths and
 // uids and no team content, is 0644 and its folders 0755 (stateModes). Round 15, row 5: the file's mode is set before it is
 // renamed into place (writeFileSafe's `mode`), so it never has another one, the manifest's copy included.
-async function writeCopy(root: string, id: string, p: string, data: Bytes, mode?: number | 'state'): Promise<string> {
+async function writeCopy(root: string, id: string, p: string, data: Bytes, mode?: number | 'state', temp?: string): Promise<string> {
   const copy = backupPath(id, p);
   await assertStagingReal(root, id);
   const realRoot = await resolveInside(root, '.');
@@ -1037,7 +1088,7 @@ async function writeCopy(root: string, id: string, p: string, data: Bytes, mode?
     }
   }
   const bits = process.platform === 'win32' ? undefined : mode === 'state' ? 0o644 : mode;
-  await writeFileSafe(root, copy, data, bits === undefined ? {} : { mode: bits });
+  await writeFileSafe(root, copy, data, { ...(bits === undefined ? {} : { mode: bits }), ...(temp === undefined ? {} : { temp }) });
   if (mode === 'state') await stateModes(root, copy);
   await ownPathLikeFolder(root, copy); // round 13, row 5: and the folders it made on the way
   return copy;
@@ -1076,6 +1127,10 @@ const stepsJson = (r: PendingRecord) =>
     results: r.results ?? {},
     modes: r.modes ?? {},
   });
+// Writes staging's copy of the steps for `r` (at begin, and round 17, row 4, whenever results are recorded): 0644 on its
+// temp file before the rename, under the temp name derived for it, never through a link (writeCopy).
+const writeSteps = (root: string, r: PendingRecord) =>
+  writeCopy(root, r.id, '.izzy-ds/transaction.json', bytes(stepsJson(r)), 'state', tempNameFor(r.id, 'file', stepsFile(r.id)));
 // The record --adopt takes over from staging's copy of the steps, or null when there is none it can trust: absent, not a
 // regular file, not JSON, another digest's, or naming a copy other than this transaction's own for a path.
 async function readSteps(root: string, id: string): Promise<PendingRecord | null> {
@@ -1094,6 +1149,46 @@ async function readSteps(root: string, id: string): Promise<PendingRecord | null
   } catch {
     return null;
   }
+}
+
+// Round 17, row 5: why another uid could have written staging's copy of the steps, or null when none could. The staging
+// folder, the transaction's `<hex>` folder, its `.izzy-ds` and transaction.json must each be this uid's own, never a link, and
+// not writable by its group or by every uid unless sticky (izzy-ds makes them 0755 and 0644, round 14, row 7). Such a folder
+// is listed, never adopted; no way out offers a chown that would make it adoptable. Reads only (lstat).
+async function stagingUnsafe(root: string, id: string): Promise<string | null> {
+  const uid = process.getuid?.();
+  if (uid === undefined || process.platform === 'win32') return null;
+  const realRoot = await resolveInside(root, '.');
+  for (const rel of [STAGING_ROOT, stagingDir(id), backupPath(id, '.izzy-ds'), stepsFile(id)]) {
+    const st = await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null);
+    if (st === null) continue;
+    if (st.isSymbolicLink()) return `${rel} is a link`;
+    if (st.uid !== uid) return `${rel} belongs to uid ${st.uid}`;
+    if ((st.mode & 0o022) !== 0 && !(st.isDirectory() && (st.mode & 0o1000) !== 0)) {
+      return `${rel} can be written by ${(st.mode & 0o002) !== 0 ? 'any uid' : 'its group'}${st.isDirectory() ? " and isn't sticky" : ''}`;
+    }
+  }
+  return null;
+}
+// Round 17, row 4: the owner's own rollback, from its record, also counts the states staging's copy of the steps lists for a
+// path the record lists, when that copy is izzy-ds's own (readSteps), in a folder no other uid could have written, and of
+// this transaction (its backups the record's): a stop between recordResults' two writes leaves the copy one state ahead of
+// the record, and that state is the apply's own.
+async function stepsResults(root: string, record: PendingRecord): Promise<PendingRecord> {
+  if (record.adopted === true || record.results === undefined) return record;
+  if ((await stagingUnsafe(root, record.id).catch(() => 'unknown')) !== null) return record;
+  const steps = await readSteps(root, record.id);
+  if (steps === null || prettyJson(steps.backups) !== prettyJson(record.backups)) return record;
+  const results = { ...record.results };
+  let more = false;
+  for (const [p, states] of Object.entries(record.results)) {
+    const ahead = (steps.results?.[p] ?? []).filter((d) => !states.includes(d));
+    if (ahead.length > 0) {
+      results[p] = [...states, ...ahead];
+      more = true;
+    }
+  }
+  return more ? { ...record, results } : record;
 }
 
 // Round 14, row 7: `abs` given `mode` (permission bits) when it is this user's and has other bits: one chmod, only then.
@@ -1320,6 +1415,8 @@ interface Kept {
   // round 12, rows 2 and 8: for a path with no usable copy, what became of it (gone, changed, or never made)
   note?: string;
 }
+// Round 17, row 5: why an adopted record leaves a path it lists no state for.
+const NOT_LISTED = "staging's copy of the steps lists no state the apply left it in";
 // Every state the apply itself left `p` in (`results`), or undefined for a record from before round 8.
 const resultsOf = (record: PendingRecord, p: string): (string | null)[] | undefined =>
   record.results !== undefined && Object.hasOwn(record.results, p) ? record.results[p] : undefined;
@@ -1348,6 +1445,11 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
   const decide = (p: string, data: Bytes | null, current: Bytes | null): 'done' | 'act' => {
     if (digestOf(current) === digestOf(data)) return 'done';
     const results = resultsOf(record, p);
+    // round 17, row 5: an adopted record acts only on states its `results` list; a path it lists none for is kept and listed
+    if (results === undefined && record.adopted === true) {
+      kept.push({ path: p, why: NOT_LISTED, copy: copyOf(p, data) });
+      return 'done';
+    }
     if (results === undefined || results.includes(digestOf(current))) return 'act';
     if (afterStop) {
       kept.push({ path: p, why: null, copy: copyOf(p, data) });
@@ -1372,7 +1474,8 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
     if (now !== null && before !== undefined && now.digest === before) return;
     const results = resultsOf(record, p);
     const team = now !== null && results !== undefined && !results.includes(now.digest);
-    if (afterStop) kept.push(team ? { path: p, why: null, copy: null, note: missing } : { path: p, why: missing, copy: null });
+    if (afterStop && results === undefined && record.adopted === true) kept.push({ path: p, why: NOT_LISTED, copy: null, note: missing });
+    else if (afterStop) kept.push(team ? { path: p, why: null, copy: null, note: missing } : { path: p, why: missing, copy: null });
     else left.push(`${p}: ${missing}`);
   };
   const put = async (p: string, c: Copy, before: string | null | undefined) => {
@@ -1457,6 +1560,7 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
 // row 2). A record already marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): its restores
 // are done, so only the clean-up is finished, and the list it recorded is the one reported.
 async function rollBack(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv, afterStop: boolean): Promise<Restored> {
+  if (record.listed !== undefined) throw await finishListed(root, record, journal, env); // round 17, row 1: nothing to restore
   if (record.kept !== undefined) return finishCleanUp(root, record, journal, env, { restored: [], left: [], kept: record.kept });
   // durably marked first (round 3, row 4): a run killed during the restores leaves a journal a later apply or --rollback
   // finishes rolling back, never one it resumes as if the restored steps were still done
@@ -1476,6 +1580,7 @@ async function rollBack(root: string, record: PendingRecord, journal: Journal, e
     if (afterStop) outcome.kept.push({ path: rel, why, copy: null });
     else outcome.left.push(`${rel}: ${why}; izzy-ds left it as it is`);
   }
+  if (afterStop) outcome.kept.push(...(record.displaced ?? [])); // round 17, row 2: kept and reported, never swept
   if (outcome.left.length > 0) return outcome;
   return finishCleanUp(root, await markRolledBack(root, record, env, outcome.kept), journal, env, outcome);
 }
@@ -1569,8 +1674,9 @@ const keptList = (id: string, kept: readonly Kept[]) =>
   (kept.some((k) => k.copy !== null) ? `. Delete ${stagingDir(id)} once you no longer need it.` : '.');
 // kept.txt, the note in a kept staging folder: every kept item as the rollback listed it, created-file conflicts and kept
 // folders included (round 11, row 3), one per line.
+const KEPT_BY_ROLLBACK = 'izzy-ds left these as they are when it rolled back an apply that had stopped';
 const keptNote = (id: string, kept: readonly Kept[]) =>
-  `izzy-ds left these as they are when it rolled back an apply that had stopped; delete ${stagingDir(id)} once you no longer need the versions from before the apply\n` +
+  `${KEPT_BY_ROLLBACK}; delete ${stagingDir(id)} once you no longer need the versions from before the apply\n` +
   kept.map((k) => `- ${keptLine(k)}\n`).join('');
 
 // Round 14, row 4: what a run says besides its result, each once: a staging folder no record of this user's claims. The
@@ -1581,6 +1687,18 @@ function noteOnce(s: string): void {
   if (sink === undefined || sink.seen.has(s)) return;
   sink.seen.add(s);
   sink.note?.(s);
+}
+// Round 17, row 5: one this run may not mark kept (another uid's folder, or one on a link) has no way out: --adopt lists it,
+// never takes it over, and couldn't mark it, so naming --adopt would send every run back to it.
+const unclaimedForeign = (id: string) =>
+  `${stagingDir(id)} holds copies from an apply that no record of this user's claims, in a folder this user can't mark kept; izzy-ds never takes it over or deletes it`;
+async function unclaimedNote(root: string, id: string): Promise<string> {
+  try {
+    await assertStagingReal(root, id);
+  } catch (e) {
+    return messageOf(e); // a link or a file: never read through, and its own way out (remove it)
+  }
+  return (await canKeep(root, id)) ? unclaimed(id) : unclaimedForeign(id);
 }
 // Round 16: never an invitation to delete a staging folder that holds copies; --adopt is its way out.
 const unclaimed = (id: string) =>
@@ -1622,7 +1740,7 @@ async function sweepState(root: string, keep: string | null, ids: readonly strin
     }
     const owner = await readOwner(root, id);
     if (owner !== null && ('unreadable' in owner || me === null || (await ownerOf(root, owner, me, id, false, env)).kind !== 'me')) others.add(id);
-    else noteOnce(unclaimed(id));
+    else noteOnce(await unclaimedNote(root, id));
   }
   const swept = new Set([...ids, ...(await plansMadeHere(root, env))].filter((id) => !others.has(id)));
   for (const id of swept) await sweepTemps(id);
@@ -1752,7 +1870,11 @@ async function assertResumable(root: string, plan: Plan, expected: readonly (Exp
 }
 
 // Adds states the apply itself left paths in to `results` (round 8, row 2), in the per-user record, synced, before the
-// state is written (record before write, as for folders): only when one isn't recorded yet.
+// state is written (record before write, as for folders): only when one isn't recorded yet. Round 17, row 4: staging's copy
+// of the steps gets the same results, in the same order, written first (0644 before its rename, under its derived temp
+// name), then the record: a stop between the two leaves the copy holding every state the record holds and one more, which
+// --adopt reads as it is and the owner's own rollback reads through stepsResults, so the apply's own change never looks
+// like a team edit, whichever copy a later rollback reads.
 async function recordResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, states: Iterable<[string, string | null]>): Promise<PendingRecord> {
   const added: Record<string, (string | null)[]> = {};
   for (const [p, now] of states) {
@@ -1761,6 +1883,7 @@ async function recordResults(root: string, record: PendingRecord, env: NodeJS.Pr
   }
   if (Object.keys(added).length === 0) return record;
   const next: PendingRecord = { ...record, results: { ...(record.results ?? {}), ...added } };
+  await writeSteps(root, next);
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === record.id) all.set(realRoot, next);
   });
@@ -1840,10 +1963,15 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
   // a fresh transaction never starts over a rollback stopped in its clean-up (round 11, row 3)
   const leftover = await recordNow(root, env);
-  if (leftover?.kept !== undefined || leftover?.rollingBack === true) throw rollbackUnfinished(leftover.id);
-  // the versions a rollback kept are the team's to delete, never written over by this plan's copies (round 8, row 2)
+  if (leftover !== null && isMarked(leftover)) throw rollbackUnfinished(leftover.id);
+  // the versions a rollback kept are the team's to delete, never written over by this plan's copies (round 8, row 2). Round
+  // 17, row 7: a folder --adopt listed and kept, with no rollback, is named as that
   if (await isKept(root, plan.digest)) {
-    throw new PlanError('invalid', `${stagingDir(plan.digest)} holds the versions from before an earlier apply of this plan, which a rollback kept; delete it once you no longer need them, then apply again`);
+    const note = await readTextSafe(root, keptMarker(plan.digest)).catch(() => '');
+    const what = note.startsWith(KEPT_BY_ROLLBACK)
+      ? 'holds the versions from before an earlier apply of this plan, which a rollback kept'
+      : "holds the copies from before an earlier apply of this plan that izzy-ds couldn't roll back, so it listed them and kept the folder (kept.txt says why)";
+    throw new PlanError('invalid', `${stagingDir(plan.digest)} ${what}; delete it once you no longer need them, then apply again`);
   }
   // temp files an earlier run left (round 2, M-1); no staging folder: none is this run's yet (round 14, row 4)
   await sweepState(root, null, [], env);
@@ -1919,7 +2047,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     await writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state');
   }
   // round 16: staging's copy of the steps, before any step, so --adopt (and this owner, its journal lost) can roll it back
-  await writeCopy(root, plan.digest, '.izzy-ds/transaction.json', bytes(stepsJson(record)), 'state');
+  await writeSteps(root, record);
   for (const [p, copy] of backups) if (copy !== null) await writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p));
   if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH));
   await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
@@ -1955,7 +2083,12 @@ export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = pro
 }
 async function rollbackRun(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
-  return withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+  const restored = await withApplyLock(await realpath(root), env, () => rollbackLocked(root, env));
+  // round 17: a run that finished its own transaction says what is still pending here, with its way out (another
+  // transaction's staging folder, its record lost), so the person is never left with a finished run and a pending one unsaid
+  const left = await pendingHere(root, env).catch(() => null);
+  if (left !== null && 'other' in left) noteOnce(left.other.message);
+  return restored;
 }
 
 /**
@@ -1963,57 +2096,260 @@ async function rollbackRun(root: string, env: NodeJS.ProcessEnv): Promise<string
  * record no longer holding it, its folder gone, replaced or refused), or its starter can't be reached here (`other`
  * unreachable: a container's root on Docker Desktop, another machine), or its record can't be read (`unreadable`). Before
  * any write: what is pending, as rule 1(b) decides it (a starter that can be reached finishes it itself: that refusal is
- * given again); no live run holding the lock in the recorded folder, where it can be read, nor this run's; root's rule (a),
- * with no exception; mayUse on this run's own per-user folder; round 11's ownership pre-check. Then it takes the transaction
- * over: the record staging's copy of the steps holds (readSteps) is written into this run's own record, and the rollback
- * runs as any --rollback (rollbackLocked, under this run's lock): team edits kept and listed, no link followed, a missing or
- * changed copy kept and listed, the kept list recorded before the journal is cleared. With no copy of the steps it can trust,
- * nothing is restored: each copy is named with its path, and the staging folder is left. Already this run's: the rollback,
- * as it is. Nothing pending: as --rollback. The restored paths.
+ * given again; round 17, row 3: so does a transaction root began where rule (a) lets root work, which root takes over); no
+ * live run holding the lock in the recorded folder, where its uid may use it (round 17, row 9: one this run can't check
+ * refuses, naming the folder and the uid that can read it), nor this run's; root's rule (a), with no exception; mayUse on
+ * this run's own per-user folder; round 11's ownership pre-check before a takeover.
+ *
+ * Round 17, row 5: it takes over only staging's copy of the steps that is tied to a run: izzy-ds's own (readSteps), of the
+ * journal's `pending` (its id and backups exactly the journal's), in a folder no other uid could have written. That copy is
+ * written into this run's own record, which takes the transaction over (round 17, row 2: a record of another transaction
+ * the journal doesn't name is displaced, its staging folder kept and reported), and the rollback runs as any --rollback
+ * (rollbackLocked, under this run's lock): team edits kept and listed, no link followed, a missing or changed copy kept and
+ * listed, a path the copy lists no state for kept and listed, the kept list recorded before the journal is cleared.
+ * Anything else is listed, never taken over (rows 1, 5 and 8): each copy named with its path, the folder marked kept where
+ * this run may write in it, and the journal's `pending` ended (keepUntied); a staging folder the journal doesn't name is
+ * listed and kept the same way (listUntied). Round 17, row 6: under the lock, what is pending is read again, and a
+ * transaction another run finished meanwhile is said so, with nothing written. Already this run's: the rollback, as it is.
+ * Nothing pending: as --rollback. The restored paths.
  */
 export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void } = {}): Promise<string[]> {
   return notes.run({ seen: new Set(), note: opts.note }, async () => {
     const found = await pendingHere(root, env);
-    let id: string | null;
+    const me = await whoAmI(env);
+    let target: { ids: string[]; journal: boolean; owner?: Owner | undefined };
     if (found !== null && 'mine' in found) {
       // this run's own, unless the journal's `pending` records no starter (from before round 13) and no record holds it
       if (found.held === 'record' || (await recordHere(root, env)).record?.id === found.mine) return rollbackRun(root, env);
-      id = found.mine;
+      target = { ids: [found.mine], journal: found.held === 'journal' };
     } else if (found !== null) {
       const d = found.decision;
       if (d === undefined || found.id === undefined || (d.kind === 'other' && d.reachable)) throw found.other; // its starter can finish it
-      id = found.id;
-    } else id = await unclaimedStaging(root);
-    if (id === null) return rollbackRun(root, env);
-    const realRoot = await realpath(root);
-    // no live run of its starter holds the lock in the recorded folder, where that folder is one its uid may use (row 3:
-    // nothing in a folder mayUse refuses is ever named) and can be read
-    const theirs = found !== null && 'other' in found ? found : null;
-    const owner = theirs?.owner;
-    if (owner?.stateDir !== undefined && theirs?.decision?.kind !== 'unreadable' && (await refusedFor(owner.stateDir, owner.uid)) === null) {
-      await assertNotApplying(realRoot, { XDG_CONFIG_HOME: path.dirname(owner.stateDir) });
+      // round 17, row 3: root's transaction in a checkout rule (a) lets root work in is root's to take over (its way out says so)
+      if (me !== null && me.uid !== 0 && found.owner?.uid === 0 && (await rootMayWork(root))) throw found.other;
+      target = { ids: [found.id], journal: found.subject === 'journal', owner: found.owner };
+    } else {
+      const ids = await unclaimedStagings(root);
+      if (ids.length === 0) return rollbackRun(root, env);
+      target = { ids, journal: false };
     }
+    const realRoot = await realpath(root);
+    // no live run of its starter holds the lock in the recorded folder, where that folder is one its uid may use (round 16,
+    // row 3: nothing in a folder mayUse refuses is ever named); round 17, row 9: one this run can't look into refuses
+    const owner = target.owner;
+    if (owner?.stateDir !== undefined && (await refusedFor(owner.stateDir, owner.uid)) === null) await recordedLockFree(realRoot, { ...owner, stateDir: owner.stateDir }, me, env);
     await assertNotApplying(realRoot, env);
     const uid = process.platform === 'win32' ? undefined : process.getuid?.();
-    if (uid !== undefined) await assertMayWrite(root, env, uid);
-    const taken = id;
+    const takeover = target.journal && 'record' in (await tiedSteps(root, target.ids[0]!));
+    if (uid !== undefined) {
+      // a takeover writes the repo: everything it writes must be this user's (round 11); a listing only ends the journal's
+      // `pending` and marks the folder kept, under the gate of row 1 (the lock, mayUse, root's rule), and never names a chown
+      if (takeover) await assertMayWrite(root, env, uid);
+      else {
+        await assertRootMayStart(realRoot, env, uid);
+        await mayUse(env, process.platform, uid);
+      }
+    }
     return withApplyLock(realRoot, env, async () => {
-      const record = await readSteps(root, taken);
-      if (record === null) throw await noSteps(root, taken);
-      await updateRecords(root, env, (all, key) => {
-        const there = all.get(key);
-        if (there !== undefined && there.id !== taken) throw new PlanError('pending', `this user's izzy-ds records another apply here (${there.id}); run izzy-ds apply --rollback, then --adopt again`);
-        all.set(key, record);
-      });
-      return rollbackLocked(root, env);
+      await assertStateFilesReal(root);
+      const journal = await loadJournal(root);
+      if (target.journal) {
+        const id = target.ids[0]!;
+        // row 6: another run finished it meanwhile (its own --adopt, or its owner's --rollback): nothing is written
+        if (journal.pending?.id !== id) return finishedMeanwhile([id]);
+        if ((await recordNow(root, env))?.id === id) return rollbackLocked(root, env); // this user's own by now
+        const steps = await tiedSteps(root, id);
+        if (!('record' in steps)) throw await keepUntied(root, env, journal, steps.why);
+        if (uid !== undefined && !takeover) await assertOwnState(root, env); // tied by now: round 11's pre-check too
+        const displaced = await displace(root, env, id);
+        const record: PendingRecord = { ...steps.record, ...(displaced === null ? {} : { displaced: [displaced] }) };
+        await updateRecords(root, env, (all, key) => void all.set(key, record));
+        return rollbackLocked(root, env);
+      }
+      const still: string[] = [];
+      for (const id of target.ids) if (await listable(root, journal, id, env)) still.push(id);
+      if (still.length === 0) return finishedMeanwhile(target.ids);
+      throw await listUntied(root, still, target.ids.length === 1 && owner !== undefined ? STAGING_ONLY : UNCLAIMED_ONLY);
     });
   });
 }
-// The one staging folder no record and no owner.json claims (not kept, not of an applied plan), for --adopt with nothing
-// else pending; null when there is none. More than one is refused, naming them: izzy-ds can't tell which to take over.
-async function unclaimedStaging(root: string): Promise<string | null> {
-  const realRoot = await realpath(root);
-  if (!(await realFolder(realRoot, '.izzy-ds')) || !(await realFolder(realRoot, STAGING_ROOT))) return null;
+
+// Round 17, row 6: what --adopt says when, under the lock, it finds the transaction no longer pending: another run (its own
+// --adopt, or its owner's --rollback) finished it meanwhile, so it writes nothing.
+function finishedMeanwhile(ids: readonly string[]): string[] {
+  for (const id of ids) noteOnce(`another izzy-ds run finished the apply ${id} meanwhile; nothing was changed`);
+  return [];
+}
+// Round 17, row 5: staging's copy of the steps that --adopt may take over for the journal's `pending` transaction `id`: in a
+// folder no other uid could have written, izzy-ds's own (readSteps), and tied to the journal (its backups exactly the
+// journal's `pending.backups`); otherwise why not, as the listing says it.
+async function tiedSteps(root: string, id: string): Promise<{ record: PendingRecord } | { why: string }> {
+  const pending = (await loadJournal(root).catch(() => null))?.pending ?? null;
+  if (pending === null || pending.id !== id) return { why: STAGING_ONLY };
+  const unsafe = await stagingUnsafe(root, id);
+  if (unsafe !== null) return { why: `in a folder another uid could have written (${unsafe})` };
+  const record = await readSteps(root, id);
+  if (record === null) return { why: NO_STEPS };
+  if (prettyJson(record.backups) !== prettyJson(pending.backups)) return { why: "whose record of its steps doesn't match the journal's" };
+  return { record };
+}
+const NO_STEPS = 'but no record of its steps';
+const STAGING_ONLY = "that the journal doesn't record as pending";
+const UNCLAIMED_ONLY = "that no record of this user's claims and the journal doesn't record as pending";
+// Round 17, row 9: the recorded folder's lock, checked before --adopt takes anything over: a live run there refuses; a lock
+// this run can't look at (the folder, or the lock's owner record, can't be read) refuses too, naming the folder and the uid
+// that can read it.
+async function recordedLockFree(realRoot: string, owner: Owner & { stateDir: string }, me: Me | null, env: NodeJS.ProcessEnv): Promise<void> {
+  const xdg = { XDG_CONFIG_HOME: path.dirname(owner.stateDir) };
+  const lock = applyLockPath(realRoot, xdg);
+  const st = await lstat(lock).then(
+    (s) => s,
+    (e: unknown) => codeOf(e),
+  );
+  let checked = typeof st !== 'string' || st === 'ENOENT' || st === 'ENOTDIR';
+  if (typeof st !== 'string' && st.isDirectory()) {
+    const inside = await lstat(path.join(lock, 'owner.json')).then(
+      () => null,
+      (e: unknown) => codeOf(e),
+    );
+    if (inside !== null && inside !== 'ENOENT') checked = false;
+  }
+  if (!checked) throw await lockUnchecked(owner, me, env);
+  await assertNotApplying(realRoot, xdg);
+}
+async function lockUnchecked(owner: Owner & { stateDir: string }, me: Me | null, env: NodeJS.ProcessEnv): Promise<PlanError> {
+  const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
+  const head =
+    `izzy-ds can't tell whether a run of ${who} holds this repo's apply lock in ${owner.stateDir}, which uid ${me?.uid ?? '?'} can't read, ` +
+    'so it took nothing over and nothing was changed: ';
+  if (me !== null && owner.uid === me.uid) {
+    return new PlanError('pending', `${head}make it readable again (chmod u+rwx ${shellWord(await blockedOn(owner.stateDir))}), then run ${await selfPrefix(me, env)}izzy-ds apply --rollback`);
+  }
+  const as = me === null ? null : await asOwner(owner, me, env);
+  const xdg = shellWord(path.dirname(owner.stateDir));
+  return new PlanError(
+    'pending',
+    `${head}${as === null ? `run izzy-ds apply --rollback --adopt as uid ${owner.uid}, with XDG_CONFIG_HOME=${xdg}` : `run ${as}env XDG_CONFIG_HOME=${xdg} izzy-ds apply --rollback --adopt`}`,
+  );
+}
+// Whether this run may mark a staging folder kept: a real folder (no link on its way), and its `<hex>` folder and that
+// folder's `.izzy-ds` this uid's own (root may write in any, and gives what it writes the folder's owner).
+async function canKeep(root: string, id: string): Promise<boolean> {
+  const uid = process.platform === 'win32' ? undefined : process.getuid?.();
+  try {
+    await assertStagingReal(root, id);
+  } catch {
+    return false;
+  }
+  const realRoot = await resolveInside(root, '.');
+  for (const rel of [stagingDir(id), backupPath(id, '.izzy-ds')]) {
+    const st = await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null);
+    if (st === null) {
+      if (rel === stagingDir(id)) return false;
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory() || (uid !== undefined && uid !== 0 && st.uid !== uid)) return false;
+  }
+  return true;
+}
+async function markKept(root: string, id: string, text: string): Promise<void> {
+  await writeFileSafe(root, keptMarker(id), `${text}\n`, { temp: tempNameFor(id, 'file', keptMarker(id)) });
+  await ownPathLikeFolder(root, keptMarker(id));
+}
+// The copies a staging folder holds, as a listing says them.
+async function copyList(root: string, id: string): Promise<string> {
+  const copies = Object.entries(await copiesIn(await resolveInside(root, '.'), id)).map(([p, c]) => `${c} is ${p}'s version from before the apply`);
+  return copies.length === 0 ? 'it holds none' : copies.join('; ');
+}
+// Round 17, row 2: this user's record of another transaction for this repo, which the journal doesn't name, when --adopt
+// takes the journal's over. The journal is the repo's truth, one pending transaction at a time, so that one is moved to the
+// kept list: its staging folder is marked kept where this run may write in it (never deleted; and no record claims it, so no
+// run sweeps it), and it is reported with what --adopt keeps. Null when the record holds no other.
+async function displace(root: string, env: NodeJS.ProcessEnv, taken: string): Promise<Kept | null> {
+  const there = await recordNow(root, env);
+  if (there === null || there.id === taken) return null;
+  const folder = stagingDir(there.id);
+  const exists = await stagingExists(root, there.id);
+  const why =
+    `this user's izzy-ds recorded another apply here (${there.id}), which the journal doesn't name, so izzy-ds took over the journal's (${taken}) ` +
+    (exists ? 'and keeps this folder, never deleting it' : "and this folder isn't here");
+  if (exists && !(await isKept(root, there.id)) && (await canKeep(root, there.id))) await markKept(root, there.id, `${folder}: ${why}`);
+  return { path: folder, why, copy: null };
+}
+// Rounds 17, rows 1 and 8: the journal's `pending` transaction, with no copy of its steps --adopt may take over (none, not
+// izzy-ds's, not tied to the journal, in a folder another uid could have written), or a journal whose backups aren't the
+// recorded ones. Under the gate (the lock, mayUse, root's rule): nothing is restored; each copy is named with its path, or,
+// with the staging folder gone, each path the journal's `pending.backups` lists (nothing is made again); the folder is
+// marked kept where this run may write in it (kept.txt, the same text), so it is never swept; then, as a rollback's kept
+// list, the listing is written to this run's own record (`listed`), the journal's `pending` ended, and the record dropped
+// (finishListed): a stop anywhere in that is finished by the next --rollback, which says the same. A staging folder that is
+// a link or a file names its own way out first (remove it), with nothing written.
+async function keepUntied(root: string, env: NodeJS.ProcessEnv, journal: Journal, why: string): Promise<PlanError> {
+  const pending = journal.pending!;
+  const id = pending.id;
+  await assertStagingReal(root, id);
+  const exists = await stagingExists(root, id);
+  const displaced = await displace(root, env, id);
+  let text: string;
+  if (!exists) {
+    text =
+      `the copies izzy-ds made before the apply (${id}) are gone (${stagingDir(id)} isn't here), so izzy-ds can't tell these files from team edits, and ` +
+      `restored nothing: ${Object.keys(pending.backups).sort().join(', ')}; izzy-ds no longer counts it as pending`;
+  } else {
+    const head = `${stagingDir(id)} holds copies from an apply (${id}) ${why}, so izzy-ds can't tell these files from team edits, and restored nothing: ${await copyList(root, id)}; `;
+    if (await canKeep(root, id)) {
+      text = `${head}izzy-ds keeps this folder, never deletes it, and no longer counts it as pending`;
+      await markKept(root, id, text);
+    } else text = `${head}izzy-ds never takes this folder over or deletes it, and no longer counts the apply as pending`;
+  }
+  if (displaced !== null) text = `${text}. ${keptLine(displaced)}`;
+  const record: PendingRecord = { id, startedAt: pending.startedAt, backups: pending.backups, base: {}, listed: text };
+  await updateRecords(root, env, (all, key) => void all.set(key, record));
+  return finishListed(root, record, journal, env);
+}
+// The end of a listing (round 17, row 1), once its text is in the record: the journal's `pending` ended, then the record
+// dropped. Nothing is swept: the folder is kept, or isn't this run's to remove.
+async function finishListed(root: string, record: PendingRecord, journal: Journal, env: NodeJS.ProcessEnv): Promise<PlanError> {
+  if (journal.pending?.id === record.id) await writeJournal(root, { ...journal, pending: null }, record.id);
+  await updateRecords(root, env, (all, realRoot) => {
+    if (all.get(realRoot)?.id === record.id) all.delete(realRoot);
+  });
+  return new PlanError('pending', record.listed ?? '');
+}
+// Round 17, row 5: staging folders the journal doesn't name as pending (an owner.json's, its record lost, or one no record or
+// owner.json claims) are listed, never taken over: each copy named with its path, and each folder marked kept where this run
+// may write in it, so it no longer counts as pending; a folder another uid could have written gets no mark, and nothing in it
+// is touched.
+async function listUntied(root: string, ids: readonly string[], why: string): Promise<PlanError> {
+  const said: string[] = [];
+  for (const id of ids) {
+    try {
+      await assertStagingReal(root, id); // a link or a file is never read through: its own way out
+    } catch (e) {
+      said.push(messageOf(e));
+      continue;
+    }
+    const head = `${stagingDir(id)} holds copies from an apply (${id}) ${why}, so izzy-ds can't tie them to the run that made them, and restored nothing: ${await copyList(root, id)}; `;
+    if (await canKeep(root, id)) {
+      const text = `${head}izzy-ds keeps this folder, never deletes it, and no longer counts it as pending`;
+      await markKept(root, id, text);
+      said.push(text);
+    } else said.push(`${head}izzy-ds never takes this folder over or deletes it`);
+  }
+  return new PlanError('pending', said.join('. '));
+}
+// A staging folder --adopt lists is still there to list: a real folder, not kept, of no applied plan, and held by no record
+// of this user's (row 6: another run may have listed it, or its owner rolled it back, meanwhile).
+async function listable(root: string, journal: Journal, id: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (journal.pending !== null || journal.entries.some((e) => e.id === id)) return false;
+  if (!(await stagingExists(root, id)) || (await isKept(root, id))) return false;
+  return (await recordNow(root, env))?.id !== id;
+}
+// Every staging folder no record and no owner.json claims (not kept, not of an applied plan), for --adopt with nothing else
+// pending: each is listed, never taken over (round 17, row 5).
+async function unclaimedStagings(root: string): Promise<string[]> {
+  const realRoot = await realpath(root).catch(() => null);
+  if (realRoot === null || !(await realFolder(realRoot, '.izzy-ds')) || !(await realFolder(realRoot, STAGING_ROOT))) return [];
   const journal = await loadJournal(root).catch(() => null);
   const found: string[] = [];
   for (const name of (await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])).sort()) {
@@ -2021,25 +2357,7 @@ async function unclaimedStaging(root: string): Promise<string | null> {
     if (!DIGEST_PATTERN.test(id) || journal?.entries.some((e) => e.id === id) === true || (await isKept(root, id))) continue;
     if ((await readOwner(root, id)) === null) found.push(id);
   }
-  if (found.length > 1) {
-    throw new PlanError('pending', `${found.map(stagingDir).join(', ')} each hold copies from an apply no record of this user's claims; izzy-ds takes over one only when it is the only one, so nothing was changed`);
-  }
-  return found[0] ?? null;
-}
-// Round 16: staging holds copies but no copy of the steps izzy-ds can trust (lost with the journal, or from before round 16):
-// nothing is restored, each copy is named with the path it belongs to, and the folder is never swept. It is marked kept
-// (kept.txt, with the same list and no invitation to delete it), so it no longer blocks every run with a way out that can't
-// finish; its copies stay for the team.
-async function noSteps(root: string, id: string): Promise<PlanError> {
-  const realRoot = await resolveInside(root, '.');
-  const copies = Object.entries(await copiesIn(realRoot, id)).map(([p, c]) => `${c} is ${p}'s version from before the apply`);
-  const said =
-    `${stagingDir(id)} holds copies from an apply (${id}) but no record of its steps, so izzy-ds can't tell these files from team edits, and restored nothing: ` +
-    `${copies.length === 0 ? 'it holds none' : copies.join('; ')}; izzy-ds keeps this folder, never deletes it, and no longer counts it as pending`;
-  await assertStagingReal(root, id);
-  await writeFileSafe(root, keptMarker(id), `${said}\n`, { temp: tempNameFor(id, 'file', keptMarker(id)) });
-  await ownPathLikeFolder(root, keptMarker(id));
-  return new PlanError('pending', said);
+  return found;
 }
 
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
@@ -2056,8 +2374,9 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // A record marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): rollBack finishes that
     // clean-up and the list is reported again, whether or not its staging folder was swept yet.
     const record = await ownRecord(root, env);
-    if (record !== null && (record.kept !== undefined || record.rollingBack === true || (!journal.entries.some((e) => e.id === record.id) && (await stagingExists(root, record.id))))) {
-      return finishedAfterStop(root, record, await rollBack(root, record, journal, env, true));
+    if (record !== null && (isMarked(record) || (!journal.entries.some((e) => e.id === record.id) && (await stagingExists(root, record.id))))) {
+      const known = await stepsResults(root, record); // round 17, row 4
+      return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
     }
     await sweepState(root, null, record === null ? [] : [record.id], env);
     // always through the record lock, so a dead run's lock and its leftovers there are swept too (round 2, M-1)
@@ -2066,7 +2385,10 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     });
     return [];
   }
-  const record = await recordOf(root, journal.pending, env);
+  const matched = await recordMatching(root, journal.pending, env);
+  // round 17, row 8: a journal whose backups aren't the recorded ones: its copies listed and kept, and the pending ended
+  if (matched === 'mismatch') throw await keepUntied(root, env, journal, "whose backups in the journal aren't the ones izzy-ds recorded when it began");
+  const record = await stepsResults(root, matched); // round 17, row 4: a state staging's copy recorded first counts too
   return finishedAfterStop(root, record, await rollBack(root, record, journal, env, true));
 }
 
@@ -2151,7 +2473,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const stopped = await recordNow(root, env);
   if (stopped !== null) {
     const now = await loadJournal(root);
-    if (now.pending === null && !now.entries.some((e) => e.id === stopped.id)) throw stopped.kept !== undefined || stopped.rollingBack === true ? rollbackUnfinished(stopped.id) : stoppedApply(stopped.id);
+    if (now.pending === null && !now.entries.some((e) => e.id === stopped.id)) throw isMarked(stopped) ? rollbackUnfinished(stopped.id) : stoppedApply(stopped.id);
   }
   let plan: Plan;
   try {
@@ -2183,6 +2505,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   let record: PendingRecord | null = null;
   if (journal.pending !== null) {
     record = await recordOf(root, journal.pending, env);
+    if (record.listed !== undefined) throw rollbackUnfinished(record.id); // round 17, row 1: --rollback ends it
     if (journal.pending.id !== plan.digest) {
       throw new PlanError('pending', `an apply of another plan is pending (${journal.pending.id}); run izzy-ds apply --rollback, then plan again`);
     }
@@ -2190,6 +2513,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     // row 3, always has its journal marked rolling back first, or no `pending` at all)
     if (journal.pending.rollingBack === true) {
       // after a stop: the team may have changed files since; it always finishes, keeping what it can't safely undo
+      record = await stepsResults(root, record); // round 17, row 4
       const outcome = await rollBack(root, record, journal, env, true);
       const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;
       const kept = outcome.kept.length === 0 ? '' : `. ${keptList(record.id, await presentKept(root, record, outcome.kept))}`;

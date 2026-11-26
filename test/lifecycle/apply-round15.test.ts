@@ -284,20 +284,21 @@ describe.skipIf(!posix)('row 4 (N-2): --adopt puts the manifest back too, and re
 
 // Round 16 changes this one too: from a staging folder alone, --adopt takes the transaction over from staging's copy of the
 // steps (an owner.json from before round 15 records no copies, and none is needed); with no copy of the steps, see
-// apply-round16.test.ts (nothing restored, each copy listed, the folder never swept).
+// apply-round16.test.ts (nothing restored, each copy listed, the folder never swept). Round 17, row 5 changes it again: with
+// the journal lost, no `pending` ties staging's copy of the steps to a run, so --adopt lists the copies and keeps the folder,
+// restoring nothing (apply-round17.test.ts); with the journal there, it restores both files.
 describe.skipIf(!posix)('row 4: from a staging folder alone, --adopt restores what it holds', () => {
-  it("an owner.json from before round 15 (it records no copies), the journal lost and the per-user folder lost: --adopt restores both files", async () => {
+  it("an owner.json from before round 15 (it records no copies), the per-user folder lost: --adopt restores both files", async () => {
     const A = { XDG_CONFIG_HOME: path.join(f.home, 'a') };
     const plan = await stoppedTwoSteps(A);
     const id = plan.digest;
-    rmSync(at(JOURNAL_PATH));
     const file = at(backupPath(id, '.izzy-ds/owner.json'));
     const { backups: _b, folders: _f, manifest: _m, ...older } = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     writeFileSync(file, JSON.stringify(older, null, 2));
     const dir = stateOf(A);
     rmSync(path.join(f.home, 'a'), { recursive: true });
     const said = message(await outcome(rollbackPending(f.root, A)));
-    expect(said).toBe(`${stagingDir(id)} holds an apply in progress (${id}) that uid ${me} began, with its record in ${dir}${MISSING}; izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${LOST_WAYS}`);
+    expect(said).toBe(`${JOURNAL_PATH} records an apply in progress (${id}) that uid ${me} began, with its record in ${dir}${MISSING}; izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${LOST_WAYS}`);
     expect(sorted(await adoptPending(f.root, A))).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect([read('docs/x.md'), read('docs/new/a.md'), existsSync(at('docs/new')), existsSync(at('.izzy-ds/staging'))]).toEqual(['x\n', null, false, false]);
   });
@@ -370,7 +371,8 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
         ? `run sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`
         : `run izzy-ds apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     const said = message(await outcome(rollbackPending(f.root, otherEnv())));
-    expect(said).toBe(`${head(plan.digest, 4242, dir, '')}${way}; ${ELSEWHERE}`);
+    // round 17, row 3: a folder this run can't read is never answered as reachable; --adopt is named too
+    expect(said).toBe(`${head(plan.digest, 4242, dir, `, which uid ${me} can't read`)}${way}; ${ELSEWHERE}; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt`);
     expect(said).not.toContain(`sudo -u ${shellWord(userInfo().username)}`);
   });
 

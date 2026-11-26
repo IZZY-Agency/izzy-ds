@@ -520,14 +520,22 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     await follow([lost(plan, NO_LONGER)], []);
   });
 
-  it("the journal's backups aren't the recorded ones: restore them by hand", async () => {
-    await base();
-    const was = read(JOURNAL_PATH);
-    const journal = JSON.parse(was) as { pending: { backups: Record<string, string | null> } };
+  // Round 17, row 8 changes this one: no way out is ever "by hand". The journal's backups aren't the recorded ones, so izzy-ds
+  // can't tell the copies from team edits: --rollback lists each copy with its path, keeps the folder and ends the pending
+  // transaction (row 1's case), restoring nothing; the copy stays, and nothing is pending after it.
+  it("the journal's backups aren't the recorded ones: --rollback lists each copy, keeps the folder and ends the pending transaction", async () => {
+    const plan = await base();
+    const journal = JSON.parse(read(JOURNAL_PATH)) as { pending: { backups: Record<string, string | null> } };
     journal.pending.backups['docs/x.md'] = null;
     writeFileSync(at(JOURNAL_PATH), JSON.stringify(journal));
-    const message = `${JOURNAL_PATH}: the pending transaction's backups aren't the ones izzy-ds recorded when it began; restore them by hand`;
-    await follow([{ message, fix: () => writeFileSync(at(JOURNAL_PATH), was) }], ['docs/x.md']);
+    expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
+      `${stagingDir(plan.digest)} holds copies from an apply (${plan.digest}) whose backups in the journal aren't the ones izzy-ds recorded when it began, so izzy-ds ` +
+        `can't tell these files from team edits, and restored nothing: ${backupPath(plan.digest, 'docs/x.md')} is docs/x.md's version from before the apply; izzy-ds ` +
+        'keeps this folder, never deletes it, and no longer counts it as pending',
+    );
+    expect([read('docs/x.md'), read(backupPath(plan.digest, 'docs/x.md'))]).toEqual(['x2\n', 'x\n']);
+    expect(await pending()).toBeNull();
+    expect(await rollbackPending(f.root, f.env)).toEqual([]);
   });
 
   // Round 12, row 2 changes these: after a stop, --rollback never refuses over a copy, so the "restore by hand" ways out are

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { stagingDir } from '../../src/lifecycle/plan/paths.js';
@@ -186,7 +187,7 @@ const sameState = (s: Scenario, tree: Record<string, string>) =>
   );
 
 // The expected points at STRIDE 1 (the self-check asserts the exact count): they only size each test's limit.
-const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200 };
+const POINTS = { clean: 533, failing: 600, rollback: 140, kept: 260, adopt: 200, runStep: 300 };
 
 describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
   for (const recover of ['rollback', 'apply'] as const) {
@@ -336,6 +337,103 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
     if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
     expect(r.failures.join('\n')).toBe('');
   }, limit(POINTS.adopt));
+
+  // Round 17, row 4: a run step that rewrites a journaled file (the apply's own change, `npm reformatted`), the apply killed at
+  // every call, then recovered as a person does: --adopt with the record removed (staging's copy of the steps is all there
+  // is), or the owner's --rollback from its record. transaction.json gets every result before the record does, so once either
+  // copy holds the run step's state, the change is the apply's own and is reverted, whichever copy the rollback reads. Killed
+  // after the command but before either copy recorded its state, the change is kept as a conflict, listed with its copy
+  // (the class a kill while the command runs leaves, round 9). A begin killed before its journal save, the record removed,
+  // leaves a staging folder no `pending` ties to a run: listed and kept, never taken over (row 5).
+  const runSteps: ApplyStep[] = [
+    { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' },
+    { kind: 'run', command: ['npm', 'install'], description: 'install' },
+    { kind: 'create', path: 'docs/y.md', contents: 'y\n', owner: 'project' },
+  ];
+  const REFORMATTED = 'x2\nnpm reformatted\n';
+  async function runStepScenario(mine: Own): Promise<Scenario> {
+    const f = await fixture(mine);
+    await writeRepoFile(f.root, 'docs/x.md', 'x\n');
+    const plan = await planned(f, draft('init', runSteps, { packageManager: 'npm' }));
+    return { f, plan, original: await readTree(f.root) };
+  }
+  const rewriting = (s: Scenario) =>
+    fakeRunner(() => {
+      writeFileSync(path.join(s.f.root, 'docs/x.md'), REFORMATTED); // the apply's own run step rewrites a journaled file
+      return 0;
+    }).runner;
+  for (const recover of ['--adopt, the record removed', "the owner's --rollback"] as const) {
+    it(`row 4: an apply whose run step rewrites a journaled file, killed at any point, then ${recover}: the step's change is the apply's own once recorded`, async () => {
+      const mine = own;
+      const applyRef = await runStepScenario(mine);
+      await applyPlan(applyRef.f.root, applyOpts(applyRef.f, applyRef.plan, { runner: rewriting(applyRef) }));
+      const reference = await readTree(applyRef.f.root);
+      await drop(mine, applyRef.f);
+      const classes = { reverted: 0, applied: 0, unrecorded: 0, untied: 0 };
+      const state = sha256(REFORMATTED);
+      const r = await sweep(
+        mine,
+        `the run-step apply, then ${recover}`,
+        () => runStepScenario(mine),
+        (s) => applyPlan(s.f.root, applyOpts(s.f, s.plan, { runner: rewriting(s) })),
+        async (s, point) => {
+          const failures: string[] = [];
+          const at = (rel: string) => path.join(s.f.root, rel);
+          const journal = await loadJournal(s.f.root);
+          const applied = journal.entries.some((e) => e.id === s.plan.digest);
+          const stepsFile = at(`${stagingDir(s.plan.digest)}/.izzy-ds/transaction.json`);
+          const steps = existsSync(stepsFile) ? (JSON.parse(readFileSync(stepsFile, 'utf8')) as { results: Record<string, (string | null)[]>; backups: Record<string, unknown> }) : null;
+          // row 5: a genuine transaction.json has a state for every path it may touch, and the manifest, at every point
+          for (const p of steps === null ? [] : [...Object.keys(steps.backups), '.izzy-ds/manifest.json']) {
+            if (!(steps!.results[p]?.length ?? 0)) failures.push(`${point}: transaction.json lists no state for ${p}`);
+          }
+          const record = recordOfRepo(s) as { results?: Record<string, (string | null)[]> } | undefined;
+          const stepsHas = steps?.results['docs/x.md']?.includes(state) === true;
+          const recordHas = record?.results?.['docs/x.md']?.includes(state) === true;
+          // the order of the two writes: staging's copy first, so the record never holds a state the copy doesn't
+          if (recordHas && !stepsHas && !applied) failures.push(`${point}: the record holds the run step's state, staging's copy of the steps doesn't`);
+          const recorded = stepsHas || (recover !== '--adopt, the record removed' && recordHas);
+          const changed = readFileSync(at('docs/x.md'), 'utf8') === REFORMATTED;
+          const pendingBefore = journal.pending;
+          if (recover === '--adopt, the record removed' && existsSync(pendingRecordPath(s.f.env))) rmSync(pendingRecordPath(s.f.env));
+          const said: string[] = [];
+          const first = await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e);
+          said.push(messageOf(first));
+          if (first instanceof Error && first.message.endsWith('run izzy-ds apply --rollback --adopt')) said.push(messageOf(await adoptPending(s.f.root, s.f.env).catch((e: unknown) => e)));
+          const tree = await readTree(s.f.root);
+          const docs = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([p]) => p.startsWith('docs/')));
+          if (applied) {
+            classes.applied += 1;
+            if (JSON.stringify(docs(tree)) !== JSON.stringify(docs(reference))) failures.push(`${point}: applied, but the files aren't the applied ones`);
+            return failures;
+          }
+          if (pendingBefore === null && recover === '--adopt, the record removed') {
+            // a begin killed before its journal save: nothing was changed; the folder, if any, is listed and kept
+            classes.untied += 1;
+            if (JSON.stringify(docs(tree)) !== JSON.stringify(docs(s.original))) failures.push(`${point}: begun only, but the files changed`);
+            return failures;
+          }
+          if (changed && !recorded) {
+            classes.unrecorded += 1;
+            if (tree['docs/x.md'] !== REFORMATTED || !said.some((m) => m.includes('docs/x.md: changed since the apply stopped; izzy-ds kept your version. The version from before the apply is '))) {
+              failures.push(`${point}: the unrecorded run-step change isn't kept and listed with its copy (${said.join(' | ')})`);
+            }
+            return failures;
+          }
+          classes.reverted += 1;
+          if (JSON.stringify(docs(tree)) !== JSON.stringify(docs(s.original))) failures.push(`${point}: the files aren't as before (${said.join(' | ')})`);
+          for (const d of await debris(s)) failures.push(`${point}: left ${d}`);
+          return failures;
+        },
+        Math.max(1, Math.floor(STRIDE / 3)),
+      );
+      if (STRIDE === 1) console.info(`kill sweep, row 4 (${recover}): ${JSON.stringify(classes)}`);
+      expect(r.ops).toBeGreaterThan(20);
+      if (STRIDE === 1) expect(r.points).toBe(2 * r.ops - r.rejected);
+      expect(classes.reverted).toBeGreaterThan(0);
+      expect(r.failures.join('\n')).toBe('');
+    }, limit(POINTS.runStep));
+  }
 
   // Round 11, row 3 (M-1): a run stopped after four steps, then the team edits a created file (a conflict with no copy) and
   // a begin-time file (a conflict with its copy), puts a link to its own folder where the apply made docs/lnk, and makes

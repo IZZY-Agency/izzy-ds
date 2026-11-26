@@ -256,15 +256,19 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
     reopen();
     reopen = () => undefined;
   });
-  const head = (id: string, owner: number, dir: string) =>
-    `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}; izzy-ds finishes a transaction only as the uid ` +
+  const head = (id: string, owner: number, dir: string, why = '') =>
+    `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid ` +
     'that began it, from that record, so nothing was changed: ';
+  // Round 17, row 3 changes these two: a recorded folder this run can't look into is never answered as reachable, since its
+  // record may be gone: the refusal says so, and names both ways out, the run as its owner and --adopt
+  const UNREAD = `, which uid ${process.getuid?.()} can't read`;
+  const ADOPT_TOO = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
   // Round 15, row 6 changes this: the name is the one this machine has for the recorded uid, never the recorded one (uid 1 is
   // `daemon` on macOS, Debian and Ubuntu), so a journal naming "o'brien" for it still gets `sudo -u daemon`
   it('a named user: sudo -u <the name this machine has for the uid>, never the recorded name', async () => {
     const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 1, dir)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
+      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}; ${ADOPT_TOO}`,
     );
   });
   it("round 16, row 3: a recorded folder that uid may not use (this test's own, uid 1's journal): finish it there, or --adopt", async () => {
@@ -283,7 +287,7 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
     const { plan, dir } = await foreign({ uid: 98765, gid: 98765 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 98765, dir)}run izzy-ds apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}`,
+      `${head(plan.digest, 98765, dir, UNREAD)}run izzy-ds apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ${ADOPT_TOO}`,
     );
   });
   it('N-4: its own uid, another folder, under sudo from another uid (SUDO_UID): sudo -u <its name> stays', async () => {
