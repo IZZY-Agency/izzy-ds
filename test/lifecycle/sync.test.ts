@@ -401,8 +401,12 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
       const c = consumer();
       const config = JSON.parse(fs.readFileSync(path.join(c.root, CONFIG_PATH), 'utf8')) as Record<string, unknown>;
       write(c.root, CONFIG_PATH, JSON.stringify({ ...config, packageDir: dir }, null, 2) + '\n'); // test input
-      fs.mkdirSync(path.join(c.root, dir, 'node_modules/izzy-ds'), { recursive: true }); // izzy-ds there at this version
-      write(c.root, `${dir}/node_modules/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: kitVersion() }));
+      // izzy-ds there at this version, so only the name is refused; Windows can't hold a name with '|' at all (the gate
+      // reads only the name, so the refusal is the same there)
+      if (!(process.platform === 'win32' && dir.includes('|'))) {
+        fs.mkdirSync(path.join(c.root, dir, 'node_modules/izzy-ds'), { recursive: true });
+        write(c.root, `${dir}/node_modules/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: kitVersion() }));
+      }
       const planned = await sync(c);
       expect(planned.code).toBe(2);
       expect(planned.io.stderr.join('')).toContain(`must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-' (in ${CONFIG_PATH})`);
