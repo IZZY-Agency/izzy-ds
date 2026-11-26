@@ -37,9 +37,10 @@ const NOT_KIT_BLOCK = "isn't izzy-ds's own block; kept";
 const KIT_THROUGH_LINK = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';
 // The commands that write regenerated kit blocks, and so confirm before replacing text the kit can't regenerate.
 export const CONFIRMING: ReadonlySet<string> = new Set(['init', 'adopt', 'sync', 'update']);
-// remove's conflict for a kit block that isn't this version's text (round 8, R7-6): it names the way out.
-const staleBlock = (version: string) =>
-  `this block isn't the text izzy-ds ${version} writes; run izzy-ds update (or build / sync) first, then remove — or remove the block by hand`;
+// remove's conflict for a kit block that isn't this version's text (round 8, R7-6): it names the way out, each command
+// through `cli` (cliCommand's pinned izzy-ds, fix 2b)
+const staleBlock = (version: string, cli: string) =>
+  `this block isn't the text izzy-ds ${version} writes; run ${cli} update (or ${cli} build / ${cli} sync) first, then ${cli} remove — or remove the block by hand`;
 // A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
 const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
@@ -69,15 +70,15 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
   await assertMayPlan(root, env);
   await assertNotApplying(await realpath(root), env); // never a plan from a tree an apply is changing (Task 3 review I-4)
   const journal = await loadJournal(root);
-  // one read through a link at .izzy-ds or the journal, which assertMayPlan never reads through: still nothing is
-  // planned over its `pending` (apply --rollback names the link)
-  if (journal.pending) throw new PlanError('pending', 'an interrupted apply is pending; run izzy-ds apply --rollback');
   const version = kitVersion(pkgRoot);
   const packageDir = draft.packageDir ?? '.';
+  const cli = () => cliCommand(root, packageDir, pkgRoot); // a packageDir that isn't a contained path gives the npx form
+  // one read through a link at .izzy-ds or the journal, which assertMayPlan never reads through: still nothing is
+  // planned over its `pending` (apply --rollback names the link)
+  if (journal.pending) throw new PlanError('pending', `an interrupted apply is pending; run ${await cli()} apply --rollback`);
   if (packageDir !== '.' && !isRepoPath(packageDir)) {
     throw new PlanError('invalid', `packageDir ${JSON.stringify(packageDir)} must be "." or a repo-relative POSIX directory`);
   }
-  const cli = () => cliCommand(root, packageDir, pkgRoot);
 
   // A broken config fails closed, with the way out.
   let diskConfig: string | null = null;
@@ -99,7 +100,7 @@ export async function finalizePlan(root: string, draft: PlanDraft, pkgRoot?: str
 
   let plan: Omit<Plan, 'digest'>;
   try {
-    plan = await buildPlan(root, draft, version, packageDir, journal, homeOnDisk);
+    plan = await buildPlan(root, draft, version, packageDir, journal, homeOnDisk, await cli());
   } catch (e) {
     if (e instanceof RegistryError) throw new PlanError('invalid', `${e.message}; run ${await cli()} build to rewrite it, then plan again`);
     if (e instanceof ConfigError) throw new PlanError('invalid', `the plan's ${CONFIG_PATH} is not valid: ${e.message}`);
@@ -121,9 +122,10 @@ export type Confirmation =
  * Whether applying `plan` needs confirmation. Every `remove` plan does (Task 2's accepted residual); an `init`, `adopt`,
  * `sync` or `update` plan does when a step is marked `needs-confirmation` (a regenerated kit block holding text the kit
  * can't regenerate). `yes`
- * (`--yes`) skips the prompt, on a terminal too; with neither a terminal nor `yes` it refuses with exit 2.
+ * (`--yes`) skips the prompt, on a terminal too; with neither a terminal nor `yes` it refuses with exit 2. `cli` is
+ * the izzy-ds prefix the refusal names (cliCommand's, fix 2b).
  */
-export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolean }): Confirmation {
+export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolean; cli: string }): Confirmation {
   return confirmationFor(plan, (st) => st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation', opts);
 }
 
@@ -131,19 +133,19 @@ export function planConfirmation(plan: Plan, opts: { isTTY: boolean; yes: boolea
  * planConfirmation with the steps that need consent chosen by `needs` (applyConfirmation adds the marks it re-derives
  * from the disk).
  */
-export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean }): Confirmation {
+export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean; cli: string }): Confirmation {
   const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
   let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
   let refusal = '';
   if (plan.command === 'remove') {
     ask = { kind: 'ask', paths: paths(plan.steps), prompt: 'Type remove to apply this plan: ', answer: 'remove' };
-    refusal = 'a remove plan needs confirmation: run izzy-ds apply in a terminal, or pass --yes after reading the plan diff';
+    refusal = `a remove plan needs confirmation: run ${opts.cli} apply in a terminal, or ${opts.cli} apply --yes after reading the plan diff`;
   } else if (plan.command === 'init' || plan.command === 'adopt' || plan.command === 'sync' || plan.command === 'update') {
     const command = plan.command;
     const marked = plan.steps.filter(needs);
     if (marked.length > 0) {
       ask = { kind: 'ask', paths: paths(marked), prompt: `Type ${command} to apply this plan: `, answer: command };
-      refusal = `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes`;
+      refusal = `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
     }
   }
   if (ask === null || opts.yes) return { kind: 'none' };
@@ -157,6 +159,7 @@ async function buildPlan(
   packageDir: string,
   journal: Awaited<ReturnType<typeof loadJournal>>,
   homeOnDisk: boolean,
+  cli: string,
 ): Promise<Omit<Plan, 'digest'>> {
   const manifest = await loadManifest(root);
   const command = draft.command;
@@ -346,7 +349,7 @@ async function buildPlan(
             }
             const expected = draft.kitBlocks !== undefined && Object.hasOwn(draft.kitBlocks, key) ? draft.kitBlocks[key] : undefined;
             if (expected === undefined || asFound(expected) !== found.content) {
-              conflict(step.path, staleBlock(version));
+              conflict(step.path, staleBlock(version, cli));
               break;
             }
           } else if (found && CONFIRMING.has(command) && isRegeneratedKitBlock(step.path, step.marker)) {

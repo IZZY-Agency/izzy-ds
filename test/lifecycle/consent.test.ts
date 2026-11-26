@@ -1,6 +1,7 @@
 import { chmod, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { kitVersion } from '../../src/lifecycle/package.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, recordPlan } from '../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
@@ -93,7 +94,12 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false }, env)).toEqual({
       kind: 'refuse',
       exitCode: 2,
-      message: 'izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes',
+      message: `izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: npx izzy-ds@${kitVersion()} apply --yes`,
+    });
+    // fix 2b, ruling 5: the command is cliCommand's, the local install once it is at the running version
+    await writeRepoFile(root, 'node_modules/izzy-ds/package.json', JSON.stringify({ name: 'izzy-ds', version: kitVersion() })); // test input
+    expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: false }, env)).toMatchObject({
+      message: 'izzy-ds update would replace edited text in AGENTS.md; review the diff and re-run with --yes: ./node_modules/.bin/izzy-ds apply --yes',
     });
     expect(await applyConfirmation(root, unmarked, { isTTY: true, yes: false }, env)).toMatchObject({ kind: 'ask', answer: 'update' });
     expect(await applyConfirmation(root, unmarked, { isTTY: false, yes: true }, env)).toEqual({ kind: 'none' });
