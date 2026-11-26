@@ -38,7 +38,7 @@ function summary(plan: Plan): string[] {
   for (const s of plan.steps) {
     if (s.kind === 'run') out.push(`  run ${s.command.join(' ')}`);
     else if (s.kind === 'set-platform-config') out.push(`  set-platform-config ${s.platform}`);
-    else out.push(`  ${s.kind} ${s.path}${'confirm' in s && s.confirm === 'needs-confirmation' ? ' (replaces edited text: apply asks first)' : ''}`);
+    else out.push(`  ${s.kind} ${s.path}${'confirm' in s && s.confirm === 'needs-confirmation' ? ' (apply asks first)' : ''}`);
   }
   for (const n of plan.notes) out.push(`  note: ${n}`);
   if (plan.conflicts.length > 0) {

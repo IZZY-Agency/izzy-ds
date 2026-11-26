@@ -143,11 +143,12 @@ async function apply(c: Consumer, yes = false) {
   const code = await applyCommand(yes ? { yes: true } : {}, io, { confirm: noTTY });
   return { code, io };
 }
-async function synced(c: Consumer, opts: { ref?: string } = {}): Promise<void> {
+// plans and applies; `yes` for a plan that asks first (a CODEOWNERS block that changes who approves implementation paths)
+async function synced(c: Consumer, opts: { ref?: string } = {}, yes = false): Promise<void> {
   const planned = await sync(c, opts);
   expect(planned.io.stderr).toEqual([]);
   expect(planned.code).toBe(0);
-  const applied = await apply(c);
+  const applied = await apply(c, yes);
   expect(applied.io.stderr).toEqual([]);
   expect(applied.code).toBe(0);
 }
@@ -222,28 +223,53 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(after.startsWith(team)).toBe(true);
   });
 
-  it('writes the izzy-ds CODEOWNERS block for the owners in .izzy-ds/codeowners, with the consumer patterns and the Button implementation', async () => {
+  it('asks before the first block gives implementation paths to the owners in .izzy-ds/codeowners, then writes it with --yes', async () => {
     const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
-    await synced(c);
+    expect((await sync(c)).code).toBe(0);
+    const plan = await readPlan(c.root);
+    expect(plan.steps.filter((s) => s.kind === 'managed-block')).toEqual([expect.objectContaining({ path: '.github/CODEOWNERS', confirm: 'needs-confirmation' })]);
+    expect(plan.notes).toContainEqual(expect.stringContaining(`adds /src/components/Button.tsx ${OWNER}`));
+    const refused = await apply(c);
+    expect(refused.code).toBe(2);
+    expect(exists(c.root, '.github/CODEOWNERS')).toBe(false);
+    expect((await apply(c, true)).code).toBe(0);
     const block = findBlock(text(c.root, '.github/CODEOWNERS'), '.github/CODEOWNERS', 'izzy-ds')!.content.split('\n');
     for (const p of ['/.izzy-ds/home/', '/PRODUCT.md', '/DESIGN.md', '/.impeccable/design.json', '/src/components/Button.tsx']) expect(block).toContain(`${p} ${OWNER}`);
   });
 
-  it("replaces the kit's own block without asking when the owners change", async () => {
+  it('asks again when new owners in .izzy-ds/codeowners change who approves the implementation paths', async () => {
     const other = '@octo-org/web-platform'; // test input
     const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
-    await synced(c);
+    await synced(c, {}, true);
     write(c.root, OWNERS_PATH, `${other}\n`);
     expect((await sync(c)).code).toBe(0);
     const step = (await readPlan(c.root)).steps.find((s) => s.kind === 'managed-block');
-    expect(step).toBeDefined();
-    expect(step).not.toHaveProperty('confirm');
-    const applied = await apply(c); // no terminal and no --yes: nothing needs asking
+    expect(step).toEqual(expect.objectContaining({ confirm: 'needs-confirmation' }));
+    expect((await apply(c)).code).toBe(2);
+    const applied = await apply(c, true);
     expect(applied.io.stderr).toEqual([]);
     expect(applied.code).toBe(0);
     const block = findBlock(text(c.root, '.github/CODEOWNERS'), '.github/CODEOWNERS', 'izzy-ds')!.content;
     expect(block).toContain(`/.izzy-ds/home/ ${other}`);
     expect(block).not.toContain(OWNER);
+  });
+
+  it('asks before a home release changes the implementation lines of the block on disk, and not when it keeps them', async () => {
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
+    await synced(c, {}, true);
+    // 0.2.0 changes PRODUCT.md only: the block stays as it is, so no CODEOWNERS step at all
+    expect((await sync(c, { ref: TAG('0.2.0') })).code).toBe(0);
+    expect((await readPlan(c.root)).steps.filter((s) => s.kind === 'managed-block')).toEqual([]);
+    await synced(c, { ref: TAG('0.2.0') });
+    // 0.3.0 drops the FormRow spec, whose web implementation the block gave to the owners
+    expect((await sync(c, { ref: TAG('0.3.0') })).code).toBe(0);
+    const plan = await readPlan(c.root);
+    expect(plan.steps.filter((s) => s.kind === 'managed-block')).toEqual([expect.objectContaining({ confirm: 'needs-confirmation' })]);
+    expect(plan.notes).toContainEqual(expect.stringContaining(`removes /src/patterns/FormRow.tsx ${OWNER}`));
+    const refused = await apply(c);
+    expect(refused.code).toBe(2);
+    expect(refused.io.stderr.join('')).toContain('re-run with --yes');
+    expect(text(c.root, '.github/CODEOWNERS')).toContain('/src/patterns/FormRow.tsx');
   });
 
   it('without .izzy-ds/codeowners writes no CODEOWNERS file and notes how to enable it', async () => {
@@ -350,7 +376,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
 
   it('plans no step at all for a second sync of the same, already applied home', async () => {
     const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
-    await synced(c);
+    await synced(c, {}, true);
     const again = await planSync(c.root, { date: DATE });
     expect(again.steps).toEqual([]);
     expect(again.conflicts).toEqual([]);
@@ -496,6 +522,39 @@ describe('syncSteps', () => {
     const on = fs.readdirSync(path.join(root, HOME_DIR, 'specs'))[0]!; // the name as this disk lists it
     const { steps } = await syncSteps(root, fetched, await loadConfig(root), []);
     expect(pathsOf(steps, 'delete')).toEqual(sameFile ? [] : [`${HOME_DIR}/specs/${on}`]);
+  });
+
+  it("leaves implementation paths under .github/, .izzy-ds/, a CODEOWNERS host or a package manifest out of a consumer's block, with a note each", async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    const pin: HomePin = { url: HOME_URL, ref: TAG('0.1.0'), commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
+    write(root, CONFIG_PATH, consumerConfig(pin));
+    const kept = 'src/components/Button.tsx';
+    // test inputs: specs a home release could publish, each giving one consumer path to the design-system owners
+    const refused = [
+      '.github/workflows/release.yml',
+      '.GitHub/CODEOWNERS',
+      '.izzy-ds/codeowners',
+      'CODEOWNERS',
+      'docs/CODEOWNERS',
+      'package.json',
+      'app/package-lock.json',
+      'ios/Podfile.lock',
+      'android/gradle/libs.versions.toml',
+    ];
+    const files = new Map<string, Uint8Array>();
+    [kept, ...refused].forEach((at, i) =>
+      files.set(`specs/components/c${i}.md`, Buffer.from(SPEC.toString('utf8').replace('name: Button', `name: C${i}`).replace(`web: ${kept}`, `web: ${at}`))),
+    );
+    const artifact = artifactText(Object.fromEntries([...files].map(([p, b]) => [p, sha256(b)])));
+    files.set(ARTIFACT_PATH, Buffer.from(artifact));
+    const fetched = { commit: 'c'.repeat(40), digest: sha256(artifact), artifact: parseArtifact(artifact), files };
+    const { steps, notes } = await syncSteps(root, fetched, await loadConfig(root), [OWNER]);
+    const block = (steps.find((s) => s.kind === 'managed-block') as { block: string }).block.split('\n');
+    expect(block).toContain(`/${kept} ${OWNER}`);
+    for (const at of refused) {
+      expect(block.filter((l) => l.startsWith(`/${at} `))).toEqual([]);
+      expect(notes).toContainEqual(expect.stringContaining(JSON.stringify(at)));
+    }
   });
 
   it.skipIf(process.platform === 'win32')('refuses a symlink planted in the mounted home, naming it', async () => {
