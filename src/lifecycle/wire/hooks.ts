@@ -60,7 +60,26 @@ export function pluginHooksJson(): string {
 }
 
 const KIT_GROUP_KEYS = new Set(['matcher', 'hooks']);
-const SLOT = 'izzy-ds-merge-slot';
+const SLOT_BASE = 'izzy-ds-merge-slot';
+// The strip runs one cut at a time over the whole text, so its cost is the cuts times the size: a file over this size, or
+// holding more kit handlers than any real one does, is left to be merged by hand.
+const MAX_TEXT = 1024 * 1024;
+const MAX_KIT_HANDLERS = 64;
+
+// How many kit handlers `value` holds anywhere, stopping once past the limit.
+function countKitHandlers(value: unknown): number {
+  let n = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0 && n <= MAX_KIT_HANDLERS) {
+    const v = stack.pop();
+    if (Array.isArray(v)) stack.push(...(v as unknown[]));
+    else if (typeof v === 'object' && v !== null) {
+      if (isKitHookHandler(v)) n++;
+      else stack.push(...Object.values(v));
+    }
+  }
+  return n;
+}
 const memberOf = (span: JsonSpan, key: string): JsonSpan | undefined => (span.kind === 'object' ? span.members.find((m) => m.key === key)?.value : undefined);
 const parseAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice(span.start, span.end)) as unknown;
 const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n');
@@ -142,6 +161,9 @@ const invalid = (path: string, reason: string): Conflict => ({ path, reason: `${
 export function hookConfigStep(agent: HookAgent, current: string | null, packageDir = '.'): ApplyStep | Conflict {
   const path = HOSTS[agent];
   const group = groupFor(agent, packageDir);
+  if (!(group['hooks'] as unknown[]).every((h) => isKitHookHandler(h))) {
+    return { path, reason: `cannot write a hook entry for packageDir ${JSON.stringify(packageDir)}: its script path would not be recognised as izzy-ds's` };
+  }
   const reverse = (created: string[][]) => ({ kind: 'json-hook-strip' as const, marker: IZZY_HOOK_MARKER, created });
   const step = (before: string, after: string, created: string[][]): ApplyStep => ({
     kind: 'integrate',
@@ -159,6 +181,8 @@ export function hookConfigStep(agent: HookAgent, current: string | null, package
     if (read.reason === 'not-json') return invalid(path, 'cannot merge a commented or invalid JSON file');
     return invalid(path, read.reason === 'duplicate-key' ? 'cannot merge a JSON file that repeats a key' : 'cannot merge a JSON file nested this deep');
   }
+  if (current.length > MAX_TEXT) return invalid(path, 'cannot merge a file this large (too large to merge safely)');
+  if (countKitHandlers(JSON.parse(current)) > MAX_KIT_HANDLERS) return invalid(path, 'cannot merge a file holding this many izzy-ds hook entries (too large to merge safely)');
   const hooksAt = memberOf(read.tree, 'hooks');
   if (read.tree.kind !== 'object') return invalid(path, 'cannot merge a file whose top level is not an object');
   if (hooksAt !== undefined && hooksAt.kind !== 'object') return invalid(path, 'cannot merge a file whose "hooks" is not an object');
@@ -168,6 +192,8 @@ export function hookConfigStep(agent: HookAgent, current: string | null, package
   // An existing izzy-ds group in the event list is replaced where it stands. Every other izzy-ds handler goes the way
   // the strip removes it, with the group held out of that by a placeholder.
   const target = findKitGroup(current, listAt);
+  let SLOT = SLOT_BASE; // a placeholder the team's text does not contain, so no team element is mistaken for it
+  while (current.includes(SLOT)) SLOT += '_';
   let text = current;
   if (target !== null) text = current.slice(0, target.start) + JSON.stringify(SLOT) + current.slice(target.end);
   const stripped = applyReversal(text, reverse([]));

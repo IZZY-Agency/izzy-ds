@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../../src/lifecycle/plan/ownership.js';
 import { hookConfigStep, izzyHookListing, pluginHooksJson } from '../../src/lifecycle/wire/hooks.js';
 import type { ApplyStep, Conflict } from '../../src/lifecycle/plan/types.js';
+import { measured } from '../helpers/cpu.js';
 
 // Every file text below is a test input.
 type Merge = Extract<ApplyStep, { kind: 'integrate' }>;
@@ -184,6 +185,78 @@ describe('init then remove gives back the file byte for byte', () => {
   });
 });
 
+describe('hookConfigStep replace and insert keep every other byte', () => {
+  const GROUP_JSON = JSON.stringify(CLAUDE_GROUP);
+  const oldGroup = { ...CLAUDE_GROUP, hooks: [{ ...CLAUDE_GROUP.hooks[0]!, timeout: 10 }] };
+  const team = '{ "matcher": "Bash", "hooks": [] }';
+  it('keeps a kit group the team laid out differently, byte for byte', () => {
+    const indent = ' '.repeat(12);
+    const laid = JSON.stringify(CLAUDE_GROUP, null, 4).split('\n').join('\n' + indent);
+    const before = `{\n    "a":   1.0,\n    "hooks": {\n        "PostToolUse": [\n${indent}${laid},\n${indent}${team}\n        ]\n    }\n}\n`;
+    const step = merged('claude-code', before);
+    expect(step.after).toBe(before);
+  });
+  it('replaces only the old group, on one line', () => {
+    const before = `{ "a": 1.0, "hooks": { "PostToolUse": [ ${JSON.stringify(oldGroup)} , ${team} ] } }`;
+    const step = merged('claude-code', before);
+    expect(step.after).toBe(`{ "a": 1.0, "hooks": { "PostToolUse": [ ${GROUP_JSON} , ${team} ] } }`);
+  });
+  it('replaces only the old group, over lines at its indent', () => {
+    const indent = '      ';
+    const old = JSON.stringify(oldGroup, null, 2).split('\n').join('\n' + indent);
+    const fresh = JSON.stringify(CLAUDE_GROUP, null, 2).split('\n').join('\n' + indent);
+    const mk = (g: string) => `{\n  "a": 1.0,\n  "hooks": {\n    "PostToolUse": [\n${indent}${team},\n${indent}${g}\n    ]\n  }\n}\n`;
+    expect(merged('claude-code', mk(old)).after).toBe(mk(fresh));
+  });
+  it('inserts into a multi-line list at the indent of the element before it', () => {
+    const indent = '      ';
+    const before = `{\n  "hooks": {\n    "PostToolUse": [\n${indent}${team}\n    ]\n  }\n}\n`;
+    const group = JSON.stringify(CLAUDE_GROUP, null, 2).split('\n').join('\n' + indent);
+    expect(merged('claude-code', before).after).toBe(`{\n  "hooks": {\n    "PostToolUse": [\n${indent}${team},\n${indent}${group}\n    ]\n  }\n}\n`);
+  });
+});
+
+describe('hookConfigStep slot, cost and package directory', () => {
+  it('replaces the kit group even when the team has a string equal to the old placeholder', () => {
+    // a test input: the string the first version of the merge used as its placeholder
+    const text = JSON.stringify({ hooks: { PostToolUse: ['izzy-ds-merge-slot', { matcher: 'Edit', hooks: [{ type: 'command', command: 'node', args: CLAUDE_ARGS }] }] } });
+    const step = merged('claude-code', text);
+    expect(JSON.parse(step.after)).toEqual({ hooks: { PostToolUse: ['izzy-ds-merge-slot', CLAUDE_GROUP] } });
+  });
+  it('gives a Conflict, quickly, for a file holding many kit handlers', async () => {
+    const handler = { type: 'command', command: 'node', args: [CLAUDE_ARGS[0], 'hook', '--agent', 'claude-code', '--source', 'project'] };
+    const text = JSON.stringify({ hooks: { Stop: Array.from({ length: 1500 }, (_, i) => ({ matcher: `m${i}`, hooks: [handler] })) } });
+    const run = await measured(() => hookConfigStep('claude-code', text));
+    expect(isConflict(run.value)).toBe(true);
+    expect((run.value as Conflict).path).toBe('.claude/settings.json');
+    expect(run.cpu).toBeLessThan(500);
+  });
+  it('gives a Conflict for a file over 1 MiB', () => {
+    const text = JSON.stringify({ note: 'x'.repeat(1024 * 1024 + 1) });
+    const r = hookConfigStep('codex', text);
+    expect(isConflict(r)).toBe(true);
+    expect((r as Conflict).reason).toContain('too large');
+  });
+  it('still merges a file with a few kit handlers', () => {
+    const handler = { type: 'command', command: 'node', args: [CLAUDE_ARGS[0], 'hook', '--agent', 'claude-code', '--source', 'project'] };
+    const text = JSON.stringify({ hooks: { Stop: [{ hooks: [handler] }, { hooks: [handler] }] } });
+    expect(kitHandlers(merged('claude-code', text).after)).toHaveLength(1);
+  });
+  for (const dir of ['my app', 'web/', '../up', '/abs', 'a b/c']) {
+    for (const agent of ['claude-code', 'codex'] as const) {
+      it(`${agent}: refuses the package directory ${JSON.stringify(dir)} and names it`, () => {
+        const r = hookConfigStep(agent, null, dir);
+        expect(isConflict(r)).toBe(true);
+        expect((r as Conflict).reason).toContain('packageDir');
+        expect((r as Conflict).reason).toContain(JSON.stringify(dir));
+      });
+    }
+  }
+  it('accepts a plain nested package directory', () => {
+    expect(isConflict(hookConfigStep('claude-code', null, 'apps/web'))).toBe(false);
+  });
+});
+
 describe('izzyHookListing', () => {
   it('lists what the merge writes, with the command line as it runs', () => {
     expect(izzyHookListing('claude-code')).toEqual({
@@ -209,11 +282,17 @@ describe('pluginHooksJson', () => {
   it('is the Claude Code entry with the plugin source', () => {
     const text = pluginHooksJson();
     expect(text.endsWith('\n')).toBe(true);
-    const doc = JSON.parse(text) as { description: string; hooks: { PostToolUse: { matcher: string; hooks: { args: string[] }[] }[] } };
-    expect(doc.description).toBe('izzy-ds edit-tier check for Swift and Kotlin files');
-    expect(doc.hooks.PostToolUse).toHaveLength(1);
-    expect(doc.hooks.PostToolUse[0]!.matcher).toBe('Edit|Write');
-    expect(doc.hooks.PostToolUse[0]!.hooks[0]!.args).toEqual([...CLAUDE_ARGS.slice(0, 5), 'plugin']);
+    expect(JSON.parse(text)).toEqual({
+      description: 'izzy-ds edit-tier check for Swift and Kotlin files',
+      hooks: {
+        PostToolUse: [
+          {
+            matcher: 'Edit|Write',
+            hooks: [{ type: 'command', command: 'node', args: [...CLAUDE_ARGS.slice(0, 5), 'plugin'], timeout: 30, statusMessage: 'izzy-ds edit-tier check' }],
+          },
+        ],
+      },
+    });
     expect(text).not.toMatch(/npx|@latest/);
   });
 });

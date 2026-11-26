@@ -7,6 +7,7 @@ import { readTextSafe } from '../../src/core/safe-fs.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from '../../src/lifecycle/wire/agents.js';
 import { SKILL_DIRS, skillSteps } from '../../src/lifecycle/wire/skill.js';
 import { PROTECTED_KIT_BLOCKS } from '../../src/lifecycle/plan/ownership.js';
+import { KIT_SKILL_DIRS } from '../../src/lifecycle/plan/paths.js';
 
 // The temp package roots and their files below are test inputs.
 async function fakePackage(files: Record<string, string>): Promise<string> {
@@ -61,6 +62,9 @@ describe('skillSteps', () => {
       expect(steps).toContainEqual({ kind: 'create', path: `${dir}/SKILL.md`, contents: '---\nname: izzy-ds\n---\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' });
       expect(steps).toContainEqual({ kind: 'create', path: `${dir}/playbooks/init.md`, contents: 'init playbook\n', owner: 'kit', source: 'skills/izzy-ds/playbooks/init.md' });
     }
+  });
+  it('plans into exactly the folders the ownership checks protect as the kit skill folders', () => {
+    expect([...Object.values(SKILL_DIRS)].sort()).toEqual([...KIT_SKILL_DIRS].sort());
   });
   it('copies the real skill folder, SKILL.md and unslop.md', async () => {
     const steps = await skillSteps(['cursor']);
