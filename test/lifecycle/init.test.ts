@@ -826,7 +826,7 @@ describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
     git(r.root, 'init', '-q');
     const sub = path.join(r.root, 'app', 'src');
     fs.mkdirSync(sub, { recursive: true });
-    const [here, top] = [fs.realpathSync(sub), fs.realpathSync(r.root)];
+    const [here, top] = [fs.realpathSync.native(sub), fs.realpathSync.native(r.root)];
     // the current folder and a --root (io.root either way) alike
     const inSub = io(sub, r.env);
     expect(await initCommand({}, inSub, { adapters: [] })).toBe(2);
@@ -847,7 +847,7 @@ describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
     const out = io(sub, r.env);
     const flags = { scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
     expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(2);
-    expect(out.stderr.join('')).toBe(`izzy-ds init: ${belowTop(fs.realpathSync(sub), fs.realpathSync(r.root))}\n`);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: ${belowTop(fs.realpathSync.native(sub), fs.realpathSync.native(r.root))}\n`);
     expect(exists(sub, '.izzy-ds/plan.json')).toBe(false);
     // the planners refuse it themselves (adopt plans through them too)
     for (const plan of [() => planSetup(sub, base(), { adapters: [webStub()], env: r.env }), () => planWire(sub, 'init', { createdAt: PLANNED }, { adapters: [], env: r.env })]) {

@@ -53,7 +53,7 @@ describe('cli exit codes', () => {
 
   // PR #21 review (ruling 2): the commands a plan's hooks, next lines and messages name are registered before they are
   // built. `hook` runs on every agent edit, so it exits 0 and prints nothing; the others exit 2 saying so.
-  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', () => {
+  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', { timeout: 60_000 }, () => { // 17 CLI starts: a hang guard, a shared CI runner takes over 5 s
     for (const args of [['hook', '--agent', 'claude-code', '--source', 'project'], ['hook', '--agent', 'codex'], ['hook']]) {
       const hook = run(...args);
       expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });

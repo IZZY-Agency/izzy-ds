@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -35,5 +36,25 @@ describe('.github/workflows/ci.yml', () => {
     expect(runs).toContain('npm run typecheck');
     expect(runs).toContain('npm run build');
     expect(runs).not.toContain('npm test');
+  });
+});
+
+// The Windows leg's suites resolve paths the way the product does. The JS realpathSync keeps a Windows 8.3 short name
+// (C:\Users\RUNNER~1), the native one the product uses gives the long name, so a test comparing the two spellings fails
+// only on Windows (PR #21, twice).
+describe('the suites the Windows leg runs', () => {
+  it('resolve real paths with realpathSync.native, as the product does', () => {
+    const found: string[] = [];
+    for (const dir of ['test/core', 'test/lifecycle', 'test/cli'])
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !/\.(ts|mts|mjs)$/.test(entry.name)) continue;
+        const file = path.join(entry.parentPath, entry.name);
+        readFileSync(file, 'utf8')
+          .split('\n')
+          .forEach((line, i) => {
+            if (/\brealpathSync\(/.test(line)) found.push(`${file}:${i + 1}`);
+          });
+      }
+    expect(found).toEqual([]);
   });
 });
