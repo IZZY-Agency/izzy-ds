@@ -3,10 +3,14 @@
 // design-system paths. `build` regenerates it in a home (codeownersGenerator); `sync`, and a consumer's init or
 // adopt --home, plan it (codeownersSteps). An existing block is replaced only while it is the kit's own
 // (isKitCodeownersBlock, round 8, R7-3; fix round 1: the block carries its own digest): a team line someone wrapped in the
-// kit's markers is never dropped silently.
+// kit's markers is never dropped silently. In a consumer the implementation paths come from the home's specs, so a home
+// release must never silently change who approves the consumer's files (Task 9 fix round 1): paths under .github/ or
+// .izzy-ds/, a CODEOWNERS host and package manifests are left out with a note, and a block whose implementation lines
+// differ from the block on disk is needs-confirmation.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
+import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
 import { readBytesSafe, readTextSafe, sha256 } from '../core/safe-fs.js';
@@ -81,16 +85,70 @@ function pattern(p: string): string {
   return `/${p.replace(/ /g, '\\ ')}`;
 }
 
-/** An implementation path the block leaves out because CODEOWNERS can't match it literally. */
+/**
+ * An implementation path the block leaves out: CODEOWNERS can't match it literally (`reason` absent), or, in a consumer,
+ * it is a path whose approvers stay the project's own choice (`reason: 'protected'`, consumerProtected).
+ */
 export interface SkippedImplementation {
   spec: string; // the spec's name
   platform: Platform;
   path: string;
+  reason?: 'protected';
 }
 
 /** The note (and block comment, without '# ') for a skipped implementation path. */
 export function skippedNote(s: SkippedImplementation): string {
-  return `izzy-ds left ${s.spec} implementations.${s.platform} ${JSON.stringify(s.path)} out of CODEOWNERS: a pattern can't hold * ? [ ] ! # or \\`;
+  const why =
+    s.reason === 'protected'
+      ? "in a consumer, who approves .github/, .izzy-ds/, a CODEOWNERS file or a package manifest stays the project's own choice, never a home release's"
+      : "a pattern can't hold * ? [ ] ! # or \\";
+  return `izzy-ds left ${s.spec} implementations.${s.platform} ${JSON.stringify(s.path)} out of CODEOWNERS: ${why}`;
+}
+
+// Package manifests and lockfiles of the kit's platforms (web, iOS, Android), by file name at any depth: who approves a
+// change to what a consumer installs is never a home release's choice.
+const PACKAGE_MANIFESTS = new Set(
+  [
+    'package.json',
+    'package-lock.json',
+    'npm-shrinkwrap.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'yarn.lock',
+    'bun.lock',
+    'bun.lockb',
+    'Package.swift',
+    'Package.resolved',
+    'Podfile',
+    'Podfile.lock',
+    'Cartfile',
+    'Cartfile.resolved',
+    'build.gradle',
+    'build.gradle.kts',
+    'settings.gradle',
+    'settings.gradle.kts',
+  ].map(fold),
+);
+const CODEOWNERS_HOSTS = new Set(CODEOWNERS_CANDIDATES.map(fold));
+
+/**
+ * True for an implementation path a consumer's block never gives to the design-system owners (Task 9 fix round 1): under
+ * `.github/` (workflows, review policy) or `.izzy-ds/` (the kit's state and the mirror), a CODEOWNERS host
+ * (CODEOWNERS_CANDIDATES), or a package manifest or lockfile (PACKAGE_MANIFESTS, and gradle/libs.versions.toml), at any
+ * depth. Letter case and Unicode form ignored, a leading '/' or './' too.
+ */
+export function consumerProtected(p: string): boolean {
+  const f = fold(p).replace(/^(?:\.?\/)+/, '');
+  const under = (dir: string) => f === dir || f.startsWith(`${dir}/`);
+  const name = f.slice(f.lastIndexOf('/') + 1);
+  return (
+    under('.github') ||
+    under('.izzy-ds') ||
+    CODEOWNERS_HOSTS.has(f) ||
+    PACKAGE_MANIFESTS.has(name) ||
+    f === 'gradle/libs.versions.toml' ||
+    f.endsWith('/gradle/libs.versions.toml')
+  );
 }
 
 function patterns(implementations: readonly string[], consumer: boolean): string[] {
@@ -177,16 +235,19 @@ async function readOptional(root: string, rel: string): Promise<string | null> {
   }
 }
 
-// The implementation paths of the platforms the config lists, and those CODEOWNERS can't hold (skipped).
+// The implementation paths of the platforms the config lists, and those the block leaves out (skipped): what CODEOWNERS
+// can't hold, and in a consumer what consumerProtected keeps the project's own.
 function implementationsOf(config: Config, specs: readonly Spec[]): { implementations: string[]; skipped: SkippedImplementation[] } {
   const platforms = Object.keys(config.platforms) as Platform[];
+  const consumer = config.role === 'consumer';
   const implementations: string[] = [];
   const skipped: SkippedImplementation[] = [];
   for (const s of specs)
     for (const p of platforms) {
       const at = s.implementations[p];
       if (at === undefined) continue;
-      if (UNRENDERABLE.test(at)) skipped.push({ spec: s.name, platform: p, path: at });
+      if (consumer && consumerProtected(at)) skipped.push({ spec: s.name, platform: p, path: at, reason: 'protected' });
+      else if (UNRENDERABLE.test(at)) skipped.push({ spec: s.name, platform: p, path: at });
       else implementations.push(at);
     }
   skipped.sort((a, b) => compare(a.spec, b.spec) || compare(a.platform, b.platform) || compare(a.path, b.path));
@@ -229,6 +290,34 @@ function isKitBlock(content: string, config: Config, specs: readonly Spec[], own
   return content.split('\n').every((l) => l.trim() === '' || allowed.has(l));
 }
 
+// The fixed patterns the kit writes for either role; every other pattern line of a block is an implementation line.
+const FIXED_PATTERNS = new Set([...HOME_PATTERNS, ...CONSUMER_PATTERNS]);
+// A line's pattern: up to the first space that isn't escaped as '\ '.
+const PATTERN = /^((?:\\ |\S)+)/;
+
+/**
+ * The implementation lines of a block's text: each line, trimmed, that isn't blank or a comment and whose pattern isn't
+ * one of the kit's fixed patterns. A team line someone put in the block counts too: it is a line that gives a path owners.
+ */
+function implementationLines(content: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of content.split('\n')) {
+    const l = raw.trim();
+    if (l === '' || l.startsWith('#')) continue;
+    const pattern = PATTERN.exec(l)?.[1];
+    if (pattern !== undefined && !FIXED_PATTERNS.has(pattern)) out.add(l);
+  }
+  return out;
+}
+
+const MAX_LISTED_LINES = 10;
+// `verb` and up to MAX_LISTED_LINES of `lines`, sorted, then how many more
+function listed(verb: string, lines: readonly string[]): string[] {
+  const sorted = [...lines].sort(compare);
+  const shown = sorted.slice(0, MAX_LISTED_LINES).map((l) => `${verb} ${l}`);
+  return sorted.length > MAX_LISTED_LINES ? [...shown, `and ${sorted.length - MAX_LISTED_LINES} more`] : shown;
+}
+
 /**
  * True when `content` (a found block's text) starts with the digest line and the lines after it match that digest
  * (fix round 1), or, for a block without one, when every line of it is `<pattern> <owners>`, with <pattern> one of the kit's
@@ -260,17 +349,29 @@ export async function codeownersSteps(
   // text; not changed').
   const text = await readUtf8Optional(root, at);
   let expected = block;
+  let onDisk = new Set<string>();
   if (text !== null && text !== 'invalid') {
     try {
       const found = findBlock(text, at, CODEOWNERS_MARKER);
       if (found && isKitBlock(found.content, config, specs, owners)) expected = found.content;
+      if (found) onDisk = implementationLines(found.content);
     } catch (err) {
       if (!(err instanceof BlockError)) throw err; // broken markers: finalizePlan reports the conflict
     }
   }
+  // Who approves an implementation path changes only with the developer's consent (Task 9 fix round 1): a block whose
+  // implementation lines differ from the block on disk (none there yet included) is needs-confirmation, and a note lists
+  // the lines it adds and removes. A home release's new or dropped spec, or new owners in OWNERS_PATH, both ask.
+  const now = implementationLines(block);
+  const adds = [...now].filter((l) => !onDisk.has(l));
+  const removes = [...onDisk].filter((l) => !now.has(l));
+  const changes = adds.length > 0 || removes.length > 0;
+  const change = changes
+    ? [`${at}: the izzy-ds block changes who approves implementation paths, so apply asks first: ${[...listed('adds', adds), ...listed('removes', removes)].join('; ')}`]
+    : [];
   return {
-    steps: [{ kind: 'managed-block', path: at, marker: CODEOWNERS_MARKER, block }],
-    notes: implementationsOf(config, specs).skipped.map(skippedNote),
+    steps: [{ kind: 'managed-block', path: at, marker: CODEOWNERS_MARKER, block, ...(changes ? { confirm: 'needs-confirmation' as const } : {}) }],
+    notes: [...implementationsOf(config, specs).skipped.map(skippedNote), ...change],
     kitBlocks: { [blockKey(at, CODEOWNERS_MARKER)]: expected },
   };
 }

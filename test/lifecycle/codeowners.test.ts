@@ -152,8 +152,9 @@ describe('codeownersSteps', () => {
     ];
     const out = await codeownersSteps(root, consumerConfig(), specFiles, [OWNER]);
     const want = block([...HOME_LINES, ...CONSUMER_EXTRA, '/src/components/Button.tsx']);
-    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want }]);
-    expect(out.notes).toEqual([]);
+    // no block on disk yet: the first one gives the Button implementation to the owners, so apply asks (Task 9 fix round 1)
+    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want, confirm: 'needs-confirmation' }]);
+    expect(out.notes).toEqual([`.github/CODEOWNERS: the izzy-ds block changes who approves implementation paths, so apply asks first: adds /src/components/Button.tsx ${OWNER}`]);
     expect(out.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: want });
   });
   it('writes no block with no owners, and notes how to enable it', async () => {
@@ -192,9 +193,23 @@ describe('codeownersSteps', () => {
     const config = testConfig({ role: 'consumer', outputs: [], home: HOME_PIN, platforms: { ...WEB, android: { level: 'strict', source: ['designsystem/**/*.kt'] } } });
     const out = await codeownersSteps(await repo({}), config, [{ path: '.izzy-ds/home/specs/components/button.md', text }], [OWNER]);
     const skipped = { spec: 'Button', platform: 'web' as const, path: 'src/*' };
-    expect(out.notes).toEqual([skippedNote(skipped)]);
-    const want = signed(`${lines([...HOME_LINES, ...CONSUMER_EXTRA, '/designsystem/src/main/kotlin/designsystem/Button.kt'])}# ${skippedNote(skipped)}\n`);
-    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want }]);
+    const kotlin = '/designsystem/src/main/kotlin/designsystem/Button.kt';
+    expect(out.notes).toEqual([skippedNote(skipped), `.github/CODEOWNERS: the izzy-ds block changes who approves implementation paths, so apply asks first: adds ${kotlin} ${OWNER}`]);
+    const want = signed(`${lines([...HOME_LINES, ...CONSUMER_EXTRA, kotlin])}# ${skippedNote(skipped)}\n`);
+    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want, confirm: 'needs-confirmation' }]);
+  });
+  it("doesn't ask when the block changes but its implementation lines stay those on disk", async () => {
+    const config = consumerConfig();
+    const button = await readFile(BUTTON, 'utf8');
+    // on disk: the kit's signed block for Button; the new one adds only a comment for a spec whose path it can't hold
+    const before = renderCodeownersBlock({ owners: [OWNER], implementations: ['src/components/Button.tsx'], consumer: true });
+    const root = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', before) });
+    const globbed = button.replace('name: Button', 'name: Globbed').replace('web: src/components/Button.tsx', 'web: src/*'); // test input
+    const out = await codeownersSteps(root, config, [{ path: '.izzy-ds/home/specs/components/button.md', text: button }, { path: '.izzy-ds/home/specs/components/globbed.md', text: globbed }], [OWNER]);
+    expect(out.steps).toHaveLength(1);
+    expect(out.steps[0]!.kind === 'managed-block' && out.steps[0]!.block).not.toBe(before);
+    expect(out.steps[0]).not.toHaveProperty('confirm');
+    expect(out.notes).toEqual([skippedNote({ spec: 'Globbed', platform: 'web', path: 'src/*' })]);
   });
   it('targets a root CODEOWNERS when that is the only one', async () => {
     const out = await codeownersSteps(await repo({ CODEOWNERS: TEAM }), consumerConfig(), [], [OWNER]);
