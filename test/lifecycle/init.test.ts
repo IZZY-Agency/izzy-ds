@@ -22,6 +22,7 @@ import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { proposePlatformConfig } from '../../src/lifecycle/defaults.js';
 import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
+import { inTheWayNote } from '../../src/lifecycle/home/sync.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
@@ -643,6 +644,18 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/dist/registry.json')), [STUB_STEP]))]);
     expect(registry).toBe(read(homeSrc, 'dist/registry.json'));
     expect(onDisk).toBe(false);
+  });
+});
+
+// PR #21 review, area 4: a note syncSteps writes names the command that ran
+describe("a consumer setup's notes", { timeout: SLOW }, () => {
+  it('name init, not sync, for a team file in the way of a root copy', async () => {
+    const r = consumerRepo();
+    write(r.root, 'DESIGN.md', '# our design (test input)\n');
+    const plan = await setup(r, consumerOpts());
+    expect(plan.notes).toContain(inTheWayNote('DESIGN.md', 'init'));
+    expect(inTheWayNote('DESIGN.md', 'init')).toContain('so init leaves it as it is');
+    expect(plan.notes.join('\n')).not.toContain('sync leaves it');
   });
 });
 

@@ -378,7 +378,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   let codeownersBlock: ApplyStep[] = [];
   if (fetched !== null) {
     // with no --owners, the owners file's, as sync plans them (PR #21 review)
-    const sync = await syncSteps(root, fetched, config, owners ?? (await readOwners(root, 'init')));
+    const sync = await syncSteps(root, fetched, config, owners ?? (await readOwners(root, 'init')), opts.mode);
     // a first mirror only creates: what syncSteps would delete (a file an earlier mirror left) is sync's to remove
     steps.push(...sync.steps.filter((s) => s.kind === 'create'));
     for (const s of sync.steps) if (s.kind === 'delete') notes.push(`${s.path} is not in the home's artifact; init leaves it, and ${cli} sync deletes it`);

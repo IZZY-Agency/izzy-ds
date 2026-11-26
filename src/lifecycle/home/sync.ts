@@ -33,12 +33,15 @@ import { isMissing } from '../errno.js';
 const MOUNTED_ARTIFACT = `${HOME_DIR}/${ARTIFACT_PATH}`;
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
+/** The commands that plan syncSteps: their notes name the one that ran (PR #21 review). */
+export type SyncingCommand = 'sync' | 'init' | 'adopt';
+
 /**
  * The note for a root copy a project file is in the way of (one that exists, differs, and isn't the previous sync's copy,
  * byte-equal to the HOME_DIR one): syncSteps leaves that create out, so the rest of the plan applies and the file stays.
  */
-export const inTheWayNote = (p: string): string =>
-  `${p}: a project file is in the way of the home's copy, so sync leaves it as it is; the home's copy is in ${HOME_DIR}/${p} (move your content into the home to receive it here)`;
+export const inTheWayNote = (p: string, command: SyncingCommand = 'sync'): string =>
+  `${p}: a project file is in the way of the home's copy, so ${command} leaves it as it is; the home's copy is in ${HOME_DIR}/${p} (move your content into the home to receive it here)`;
 
 // Whatever the file system refuses while sync reads the consumer's tree (EACCES, ELOOP, a name it can't decode, ...): a
 // PlanError naming the path and the error code, so sync exits 2 with it, never a stack trace. Its own refusals pass through.
@@ -127,6 +130,7 @@ async function sameFile(root: string, a: string, b: string): Promise<boolean> {
 /**
  * The mirror, the root copies, the deletes and the CODEOWNERS block for `fetched` (see the header), never the pin.
  * `owners`: readOwners (parseOwners of OWNERS_PATH, or []; then no block, and codeownersSteps' note). `kitBlocks` go into the draft.
+ * `command`: the command that plans it, named in its notes.
  * Serves `sync` and a consumer's `init` / `adopt --home` (Task 12), which write the pin into the config they create.
  */
 export async function syncSteps(
@@ -134,6 +138,7 @@ export async function syncSteps(
   fetched: FetchedArtifact,
   config: Config,
   owners: string[],
+  command: SyncingCommand = 'sync',
 ): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }> {
   const listed = Object.keys(fetched.artifact.files).sort(byCodePoint);
   const contents = (p: string): string => {
@@ -158,7 +163,7 @@ export async function syncSteps(
       const mounted = mine === 'other' ? null : await plainFile(root, `${HOME_DIR}/${p}`);
       const replaceable = mine !== 'other' && (sha256(mine) === sha256(want) || (mounted !== null && sha256(mine) === sha256(mounted)));
       if (!replaceable) {
-        notes.push(inTheWayNote(p));
+        notes.push(inTheWayNote(p, command));
         continue;
       }
     }
