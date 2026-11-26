@@ -307,6 +307,20 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect((await loadConfig(c.root)).home).toEqual(pinOf('0.1.0'));
   });
 
+  // PR #21 review, area 4: a sync with nothing to apply leaves the pending plan (init's, or another sync's) as it is
+  it('writes no plan when the mounted home already matches the pin, so a pending plan survives', async () => {
+    const c = consumer();
+    await synced(c);
+    expect((await sync(c, { ref: TAG('0.2.0') })).code).toBe(0); // a pending plan, not applied
+    const pending = fs.readFileSync(path.join(c.root, '.izzy-ds/plan.json'), 'utf8');
+    const diff = fs.readFileSync(path.join(c.root, '.izzy-ds/plan.diff'), 'utf8');
+    const noop = await sync(c);
+    expect(noop.code).toBe(0);
+    expect(noop.io.stdout.join('')).toContain('the mounted home already matches the pin; nothing to apply');
+    expect(fs.readFileSync(path.join(c.root, '.izzy-ds/plan.json'), 'utf8')).toBe(pending);
+    expect(fs.readFileSync(path.join(c.root, '.izzy-ds/plan.diff'), 'utf8')).toBe(diff);
+  });
+
   it('replaces a root copy that is still the previous sync’s copy, and leaves one in the way as a link or a folder', async () => {
     const c = consumer();
     await synced(c);
