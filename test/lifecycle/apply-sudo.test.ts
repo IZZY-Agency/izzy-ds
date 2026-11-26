@@ -523,7 +523,10 @@ describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with r
     const files = ['journal.json', 'plan.diff', 'plan.json'].map((f) => path.join(state, f));
     expect(r).toEqual({
       error:
-        `${staging} holds a folder another uid owns that no record of yours claims (${hex}: uid 0); izzy-ds never takes it over. ` +
+        // PR #21 Opus review, finding 3: the record can't be read, so the folder is never called unclaimed
+        `${staging} holds a folder another uid owns (${hex}: uid 0) that izzy-ds can't yet match to a record of yours, because ${s.dir} isn't yours; ` +
+        `keep it: it may hold the only copies of your files from before an apply. It is left out of the chown below; ` +
+        `once that is done, run the command again and izzy-ds will tell whether your record claims it. ` +
         `${[s.dir, state, ...files, staging, made].join(', ')} are owned by another user (uid 0), as a run under sudo leaves them; ` +
         `izzy-ds changes only what you own: make them yours (sudo chown ${uid} ${state} ${staging} && sudo chown -R ${uid} ${[s.dir, ...files, made].join(' ')}), then run the command again`,
     });
@@ -1406,9 +1409,34 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     await finishedWithin(t, 3, s);
     const chowns = t.messages.flatMap((m) => [...m.matchAll(/\((sudo chown [^)]*)\)/g)].map((x) => x[1]!));
     expect(chowns, transcript(t)).toEqual([`sudo chown ${uid} ${staging}`]); // root's staging alone, never -R over the planted folder
-    expect(t.messages[0], transcript(t)).toContain(`holds a folder another uid owns that no record of yours claims (${path.join(staging, hex)}: uid 1001); izzy-ds never takes it over`);
+    expect(t.messages[0], transcript(t)).toContain(`holds a folder another uid owns that no record of yours claims (${path.join(staging, hex)}: uid 1001); izzy-ds leaves it out of the chown below and never takes it over`);
     expect(lstatSync(path.join(staging, hex)).uid).toBe(1001); // never taken over
     expect(run(s, 'plan', { steps: [editX] }).ok).toMatch(/^sha256:/); // alone, it never blocks planning
+  });
+
+  // PR #21 Opus review, finding 2: another uid's staging at 0700, which the developer can't list, holding a forged
+  // transaction.json: never named in a chown -R (that would make the forged folder the developer's, so adoptable). It is
+  // chowned alone; the next run lists it and leaves the planted folder out, and the walk finishes
+  it("PR #21 finding 2: another uid's staging the developer can't list is chowned alone, never -R; the walk finishes", async () => {
+    const s = setup();
+    const state = path.join(s.g.root, '.izzy-ds');
+    const staging = path.join(state, 'staging');
+    const hex = 'f'.repeat(64);
+    mkdirSync(path.join(staging, hex, '.izzy-ds'), { recursive: true });
+    const forged = { version: 1, id: `sha256:${hex}`, startedAt: '2026-11-26T00:00:00.000Z', backups: { 'docs/x.md': null }, base: { 'docs/x.md': null }, manifest: null, folders: [], kit: [], journal: null, results: {}, modes: {} };
+    writeFileSync(path.join(staging, hex, '.izzy-ds', 'transaction.json'), JSON.stringify(forged)); // test input: forged
+    chown(state, `${uid}:${gid}`);
+    chown(staging, '1001:1001'); // -R: staging and all it holds another uid's
+    chmodSync(staging, 0o700);
+    for (const p of [path.dirname(s.g.root), s.g.root, state]) chmodSync(p, 0o755);
+    const t = await followAs(s, 'izzy-ds apply --rollback', s.g.home);
+    await finishedWithin(t, 3, s);
+    const chowns = t.messages.flatMap((m) => [...m.matchAll(/\((sudo chown [^)]*)\)/g)].map((x) => x[1]!));
+    expect(chowns, transcript(t)).toEqual([`sudo chown ${uid} ${staging}`]);
+    expect(chowns.some((c) => / -R /.test(c) && c.includes(staging)), transcript(t)).toBe(false);
+    expect(t.messages[0], transcript(t)).toContain(`${staging} belongs to uid 1001 and izzy-ds can't list it yet, so it can't tell which folders in it are yours; the chown below takes that folder alone, never what it holds.`);
+    expect(lstatSync(path.join(staging, hex)).uid).toBe(1001); // the forged folder is never taken over
+    expect(lstatSync(path.join(staging, hex, '.izzy-ds', 'transaction.json')).uid).toBe(1001);
   });
 
   it("finding 4: under sudo -u other, other's lost transaction names other's own --adopt; the walk from the developer's --rollback takes 3 runs, never a plain --adopt", async () => {

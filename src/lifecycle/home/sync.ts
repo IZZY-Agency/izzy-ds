@@ -22,7 +22,6 @@ import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { codeownersSteps, OWNERS_PATH, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
-import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH } from './artifact.js';
@@ -233,7 +232,8 @@ export function homePinStep(configText: string, pin: HomePin): ApplyStep {
  * The sync plan for a consumer. Without `ref` it fetches the pinned ref, refuses a tag that moved off the pinned commit
  * and an artifact whose digest isn't the pinned one; with `ref` it takes that tag's commit and digest (the URL never
  * changes). Steps: syncSteps, then homePinStep, in one plan. The plan's notes name the home, the commit and the
- * artifact digest, then syncSteps' notes; its next step is `<cliCommand> apply`. `deps.env`: the environment whose
+ * artifact digest, then syncSteps' notes; nothing is left to do once it is applied, so its next is empty (Plan.next is what
+ * to do after the plan is applied; the sync command names the apply itself). `deps.env`: the environment whose
  * per-user folder finalizePlan's pending-apply and lock checks read (the command's, as recordPlan gets it).
  */
 export async function planSync(
@@ -267,10 +267,9 @@ export async function planSync(
     ...sync.notes,
     ...(fetched.warnings ?? []), // a scratch folder the fetch couldn't remove: named, never the outcome
   ];
-  const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
   return finalizePlan(
     root,
-    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [`${cli} apply`], kitBlocks: sync.kitBlocks },
+    { command: 'sync', phase: 'sync', createdAt: opts.createdAt, packageDir: config.packageDir, steps: [...sync.steps, pinStep], notes, next: [], kitBlocks: sync.kitBlocks },
     deps.pkgRoot,
     deps.env,
   );

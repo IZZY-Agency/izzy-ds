@@ -392,7 +392,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(planned.io.stdout.every((s) => s.endsWith('\n'))).toBe(true); // PR #21 review: one line per line, as init and apply print
     expect(out).toContain(`${await cliCommand(c.root, '.')} apply`);
     expect(out).not.toMatch(/npx izzy-ds(?!@\d)/);
-    expect((await readPlan(c.root)).next).toEqual([`${await cliCommand(c.root, '.')} apply`]);
+    expect((await readPlan(c.root)).next).toEqual([]); // Plan.next is what to do after the plan is applied: nothing for sync
   });
 
   // PR #21 review, area 3: sync gates the config's packageDir as init does, before it reaches a printed command

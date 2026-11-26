@@ -9,6 +9,7 @@ import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { planSync } from '../../lifecycle/home/sync.js';
+import { cliCommand } from '../../lifecycle/package.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
@@ -24,7 +25,9 @@ export interface SyncDeps {
 }
 
 
-function summary(plan: Plan): string[] {
+// `cli`: the izzy-ds command this consumer runs (cliCommand); sync names the apply itself, as init does (Plan.next is what
+// to do after the plan is applied)
+function summary(plan: Plan, cli: string): string[] {
   const out: string[] = [];
   if (plan.steps.length === 0 && plan.conflicts.length === 0) {
     out.push('izzy-ds sync: the mounted home already matches the pin; nothing to apply');
@@ -43,6 +46,7 @@ function summary(plan: Plan): string[] {
     for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
     return out;
   }
+  out.push(`next: ${cli} apply`);
   for (const n of plan.next) out.push(`next: ${n}`);
   return out;
 }
@@ -56,7 +60,7 @@ export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: Syn
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
     await writePlan(root, plan);
-    for (const l of summary(plan)) io.out(line(l));
+    for (const l of summary(plan, await cliCommand(root, plan.packageDir, deps.pkgRoot))) io.out(line(l));
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {

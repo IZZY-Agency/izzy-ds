@@ -181,12 +181,63 @@ describe.skipIf(!posix)("PR #21 review: a staging folder no record of this user'
     const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     const message = (err as Error).message;
-    expect(message.startsWith(`${staging} holds a folder another uid owns that no record of yours claims (${planted}: uid ${owner}); izzy-ds never takes it over. `)).toBe(true);
+    // PR #21 Opus review, finding 3: this user's record was read and doesn't claim it
+    expect(message.startsWith(`${staging} holds a folder another uid owns that no record of yours claims (${planted}: uid ${owner}); izzy-ds leaves it out of the chown below and never takes it over. `), message).toBe(true);
     const chown = /\((sudo chown [^)]*)\)/.exec(message)?.[1] ?? '';
     expect(chown.startsWith(`sudo chown ${me} ${state} ${staging} && sudo chown -R ${me} `)).toBe(true);
     expect(chown).toContain(path.join(state, 'plan.diff'));
     expect(chown).not.toContain(hex); // what the planted folder holds stays as it is
     expect(message).toMatch(/, then run the command again$/);
+  });
+
+  // PR #21 Opus review, finding 3: with the per-user folder another uid's, the record can't be read, so the folder is never
+  // called unclaimed: it may be the developer's own transaction (row 2), holding the only copies from before an apply
+  it("with this user's record unreadable, says the folder can't yet be matched to a record, must be kept, and is left out of the chown", async () => {
+    const owner = process.getuid!();
+    const me = owner + 1; // test input: the user running izzy-ds
+    const hex = 'c'.repeat(64);
+    mkdirSync(at(`.izzy-ds/staging/${hex}/.izzy-ds`), { recursive: true });
+    writeFileSync(at(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`), '{}\n');
+    const dir = userStateDir(f.env);
+    mkdirSync(dir, { recursive: true }); // the owner's, so not the user's: its record can't be read
+    const state = path.join(realpathSync.native(f.root), '.izzy-ds');
+    const staging = path.join(state, 'staging');
+    const planted = path.join(staging, hex);
+    const message = ((await assertOwnState(f.root, f.env, me).catch((e: unknown) => e)) as Error).message;
+    expect(message.startsWith(
+      `${staging} holds a folder another uid owns (${planted}: uid ${owner}) that izzy-ds can't yet match to a record of yours, because ${dir} isn't yours; ` +
+        `keep it: it may hold the only copies of your files from before an apply. It is left out of the chown below; ` +
+        `once that is done, run the command again and izzy-ds will tell whether your record claims it. `,
+    ), message).toBe(true);
+    expect(message).not.toContain('no record of yours claims');
+    expect(/\((sudo chown [^)]*)\)/.exec(message)?.[1] ?? '').not.toContain(hex);
+  });
+
+  // PR #21 Opus review, finding 2: a staging folder another uid owns that this run can't list (mode 000 here; another uid's
+  // 0700 in the container) may hold a planted folder, so it is never in a chown -R: it is named alone, and once it can be
+  // listed the next run applies the planted/claimed split
+  it("names another uid's staging it can't list alone, never in a chown -R; listable, the planted folder in it is left out", async () => {
+    const owner = process.getuid!();
+    const me = owner + 1; // test input: the user running izzy-ds
+    const hex = 'c'.repeat(64);
+    mkdirSync(at(`.izzy-ds/staging/${hex}/.izzy-ds`), { recursive: true });
+    writeFileSync(at(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`), '{}\n'); // test input: a forged transaction
+    writeFileSync(at('.izzy-ds/plan.diff'), 'a diff (test input)\n');
+    const state = path.join(realpathSync.native(f.root), '.izzy-ds');
+    const staging = path.join(state, 'staging');
+    chmodSync(staging, 0o000);
+    reopen.push(() => chmodSync(staging, 0o755));
+    const message = ((await assertOwnState(f.root, f.env, me).catch((e: unknown) => e)) as Error).message;
+    expect(message.startsWith(`${staging} belongs to uid ${owner} and izzy-ds can't list it yet, so it can't tell which folders in it are yours; the chown below takes that folder alone, never what it holds. `), message).toBe(true);
+    const chown = /\((sudo chown [^)]*)\)/.exec(message)?.[1] ?? '';
+    expect(chown.startsWith(`sudo chown ${me} ${state} ${staging} && sudo chown -R ${me} `), chown).toBe(true);
+    expect(chown.split(' && ')[1]).not.toContain(staging);
+    expect(chown).toContain(path.join(state, 'plan.diff'));
+
+    chmodSync(staging, 0o755); // as the plain chown leaves it: listable
+    const next = ((await assertOwnState(f.root, f.env, me).catch((e: unknown) => e)) as Error).message;
+    expect(next).toContain(`(${path.join(staging, hex)}: uid ${owner})`);
+    expect(/\((sudo chown [^)]*)\)/.exec(next)?.[1] ?? '').not.toContain(hex);
   });
 
   it('keeps the one chown -R of .izzy-ds when no staging folder holds what another uid owns', async () => {

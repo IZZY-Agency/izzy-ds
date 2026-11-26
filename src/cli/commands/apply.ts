@@ -3,8 +3,11 @@
 // plan.json) and asked through ConfirmDeps; the digest of the plan it showed is what applyPlan applies. `--rollback`
 // undoes an interrupted apply from its staged copies. Exit codes: 0 applied (or nothing to do), 1 the developer
 // declined, 2 any error: a refused, stale, tampered or failed plan, or consent needed without a terminal.
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
+import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
@@ -48,7 +51,23 @@ export function terminalConfirm(): ConfirmDeps {
 }
 
 // Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
+const STATE_DIR = '.izzy-ds';
 const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
+
+// The project root apply works in (PR #21 review): found as sync finds it (the walk up to .izzy-ds/config.json, or the
+// global --root), so the plan a planning command wrote from a subfolder is the one applied. With no config to find, the
+// current folder is the root when it holds a .izzy-ds folder: init's first plan creates the config, and an interrupted
+// apply that was creating it (its journal there, or lost with only its staging folder left) is still finished there by
+// --rollback, as every way out printed for it says.
+async function applyRoot(io: CommandIO): Promise<string> {
+  if (!io.findRoot) return io.root;
+  try {
+    return await io.findRoot();
+  } catch (e) {
+    if (e instanceof ConfigError && (await lstat(path.join(io.root, STATE_DIR)).then((st) => st.isDirectory(), () => false))) return io.root;
+    throw e;
+  }
+}
 
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
   // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
@@ -58,8 +77,9 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       io.err(line('izzy-ds apply: --adopt goes with --rollback (izzy-ds apply --rollback --adopt)'));
       return 2;
     }
+    const root = await applyRoot(io);
     if (opts.rollback) {
-      const restored = opts.adopt ? await adoptPending(io.root, io.env, { note }) : await rollbackPending(io.root, io.env, { note });
+      const restored = opts.adopt ? await adoptPending(root, io.env, { note }) : await rollbackPending(root, io.env, { note });
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       return 0;
@@ -67,10 +87,10 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
 
     // the transaction gate first (Task 3, round 14, row 2): another run's pending transaction, and what this run may write,
     // are decided before consent and before anything is made, the per-user folder included
-    await assertApplyMayStart(io.root, io.env);
+    await assertApplyMayStart(root, io.env);
     let plan: Plan | null = null;
     try {
-      plan = await readPlan(io.root);
+      plan = await readPlan(root);
     } catch (e) {
       if (!(e instanceof PlanError && e.code === 'missing')) throw e; // applyPlan says what a missing plan means
     }
@@ -78,13 +98,13 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
     // a plan with conflicts is refused by applyPlan whatever the answer, so nobody is asked about it
     if (plan !== null && plan.conflicts.length === 0) {
       const confirm = deps.confirm ?? terminalConfirm();
-      const needed = await applyConfirmation(io.root, plan, { isTTY: confirm.isTTY, yes: consented }, io.env);
+      const needed = await applyConfirmation(root, plan, { isTTY: confirm.isTTY, yes: consented }, io.env);
       if (needed.kind === 'refuse') {
         io.err(line(`izzy-ds apply: ${needed.message}`));
         return needed.exitCode;
       }
       if (needed.kind === 'ask') {
-        io.out(await renderPlanDiff(io.root, plan)); // re-rendered from the plan, never read from plan.diff
+        io.out(await renderPlanDiff(root, plan)); // re-rendered from the plan, never read from plan.diff
         const runs = plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command.join(' ')] : []));
         // what run steps execute besides the command itself (the tool-trust ruling, review I-2)
         if (runs.length > 0) io.out(line(`this plan runs ${runs.join(', ')}; ${RUNS_EXECUTE}`));
@@ -97,7 +117,7 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       }
     }
 
-    const result = await applyPlan(io.root, {
+    const result = await applyPlan(root, {
       confirmedDigest: plan?.digest ?? '',
       consented,
       env: io.env,
@@ -118,7 +138,7 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
       io.err(line(`izzy-ds apply: ${e.message}`));
       return 2;
     }
-    if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError) {
+    if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {
       io.err(line(`izzy-ds apply: ${e.message}`));
       return 2;
     }
@@ -134,7 +154,7 @@ export function register(program: Command): void {
     .option('--rollback', 'undo an interrupted apply from the copies it staged')
     .option('--adopt', "with --rollback: take over an interrupted apply whose record is lost or out of reach, then roll it back")
     .exitOverride(exitCodeTwo)
-    .action(async (opts: ApplyCliOptions) => {
-      process.exitCode = await applyCommand(opts, processIO());
+    .action(async (opts: ApplyCliOptions, command: Command) => {
+      process.exitCode = await applyCommand(opts, processIO((command.optsWithGlobals() as { root?: string }).root));
     });
 }
