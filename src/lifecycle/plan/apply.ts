@@ -2124,6 +2124,49 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
   // plan saw them: --rollback restores nothing and finishes). Then who begins it (round 13, row 1(a); round 14, row 3: with
   // its name and gid) in owner.json, before any copy, then the copies, then the journal's `pending`, the same owner in it.
+  try {
+    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt);
+  } catch (e) {
+    if (e instanceof PlanError || e instanceof ApplyError) throw e;
+    throw await beginFailed(root, plan.digest, env, e);
+  }
+}
+
+// PR #21 review: a plain I/O failure while the transaction begins (ENOSPC or EDQUOT on a copy, EROFS, EACCES) changed nothing
+// in the repo: begin writes only the per-user record, staging and, last, the journal's `pending`. While that `pending` isn't
+// saved, the run undoes its own begin (its staging folder, then its record), so nothing is left pending and the plan can
+// be applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
+async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown): Promise<ApplyError> {
+  const failed = `starting the apply failed: ${messageOf(e)}; nothing in the repo was changed`;
+  const none = { stepIndex: null, restored: [], ran: [] };
+  try {
+    if ((await loadJournal(root)).pending?.id !== id) {
+      await removeStagingDir(root, id);
+      await updateRecords(root, env, (all, realRoot) => {
+        if (all.get(realRoot)?.id === id) all.delete(realRoot);
+      });
+      return new ApplyError(`${failed} and nothing is pending: fix what made it fail, then apply the plan again`, none);
+    }
+  } catch {
+    // the undo failed too: the rollback finishes it
+  }
+  return new ApplyError(`${failed}; run izzy-ds apply --rollback`, none);
+}
+
+// startTransaction's writes, in order: the per-user record, owner.json, the steps copy, the copies, then the journal's
+// `pending`.
+async function begin(
+  root: string,
+  plan: Plan,
+  env: NodeJS.ProcessEnv,
+  journal: Journal,
+  record: PendingRecord,
+  backups: [string, string | null][],
+  initial: Map<string, Bytes | null>,
+  modes: Map<string, number>,
+  manifest: Bytes | null,
+  startedAt: string,
+): Promise<void> {
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
   // round 15, row 3: with the per-user folder's identity now that its record is in it
   const me = await whoAmI(env);
