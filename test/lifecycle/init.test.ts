@@ -172,6 +172,16 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', 'install'] }));
   });
 
+  // PR #21 review, area 4: a plan apply will refuse is not a success, as sync's exit code already says
+  it('returns 1 for a plan with conflicts, and still writes it with its conflicts listed', async () => {
+    const pkg = JSON.stringify({ name: 'web-app', dependencies: { 'izzy-ds': '0.0.1' } }, null, 2) + '\n';
+    const r = repo({ 'package.json': pkg });
+    const out = io(r.root, r.env);
+    expect(await initCommand({ agents: 'claude-code' }, out, { adapters: [] })).toBe(1);
+    expect((await readPlan(r.root)).conflicts).toEqual([expect.objectContaining({ path: 'package.json' })]);
+    expect(out.stdout.join('')).toMatch(/Plan written to \.izzy-ds\/plan\.json \(\d+ steps, 1 conflicts?\)/);
+  });
+
   it('installs with pnpm when the lockfile and packageManager field say so', async () => {
     const pkg = JSON.stringify({ name: 'web-app', packageManager: 'pnpm@9.15.0' }, null, 2) + '\n';
     const r = repo({ 'package.json': pkg, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" });

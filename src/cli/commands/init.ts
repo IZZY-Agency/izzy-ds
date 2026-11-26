@@ -4,7 +4,8 @@
 // - `init --page` renders the adoption approval page from .izzy-ds/adoption/proposal.json.
 // A planning run writes only .izzy-ds/plan.json and .izzy-ds/plan.diff, after recording the plan's digest in this
 // user's per-user record (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here.
-// `--page` writes only under .izzy-ds/adoption/. Exit codes: 0 planned (or page written), 2 any error.
+// `--page` writes only under .izzy-ds/adoption/. Exit codes, as sync's: 0 planned (or nothing to apply, or the page
+// written), 1 planned with conflicts (apply refuses it until they are resolved), 2 any error.
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -177,7 +178,7 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
     await recordPlan(root, plan, io.env);
     await writePlan(root, plan);
     await report(root, io, plan, deps.pkgRoot);
-    return 0;
+    return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (
       e instanceof UsageError ||
