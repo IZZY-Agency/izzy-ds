@@ -13,7 +13,7 @@ import { BuildError } from '../build/build-error.js';
 import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
-import { UnsafePathError, readBytesSafe, readTextCapped, readTextSafe, sha256 } from '../core/safe-fs.js';
+import { UnsafePathError, readBytesSafe, readTextCapped, sha256 } from '../core/safe-fs.js';
 import type { Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
@@ -22,6 +22,7 @@ import { BlockError, findBlock, upsertBlock } from './plan/blocks.js';
 import { blockKey } from './plan/manifest.js';
 import { PlanError, type ApplyStep } from './plan/types.js';
 import { isMissing } from './errno.js';
+import { utf8OrNull } from './home/git.js';
 
 /** Project-owned: one owner per line; '#' starts a comment. */
 export const OWNERS_PATH = '.izzy-ds/codeowners';
@@ -240,11 +241,7 @@ async function readUtf8Optional(root: string, rel: string): Promise<string | 'in
     if (isMissing(err)) return null;
     throw err;
   }
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return 'invalid';
-  }
+  return utf8OrNull(bytes) ?? 'invalid';
 }
 
 // OWNERS_PATH's text, read never past what MAX_OWNERS_CHARS allows (PR #21 review: a cloned repository's huge owners file

@@ -21,6 +21,7 @@ import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
 import { renderRegistry } from '../tokens/registry-build.js';
 import { BuildError } from './build-error.js';
 import { generators } from './generators.js';
+import { byCodePoint } from '../core/order.js';
 
 export { BuildError } from './build-error.js';
 
@@ -30,8 +31,6 @@ const q = (s: string) => JSON.stringify(s);
 const OUTPUT_DIR = 'dist';
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
-// UTF-8 byte order is code-point order (never localeCompare).
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 // The entry itself (never what a symlink points to), or null when it doesn't exist. Bigint, so (dev, ino) is exact.
 async function entry(root: string, rel: string) {

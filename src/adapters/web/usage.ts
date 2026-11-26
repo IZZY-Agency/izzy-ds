@@ -13,10 +13,9 @@ import { tokenIndex, webProjectOf } from './source/files.js';
 import { syntaxKindOf } from './source/stylelint-config.js';
 import { parseArbitrary, parseTemplate, scanOf, styleBlocksOf, themeCandidates, type StyleBlock } from './source/templates/index.js';
 import { variableRefs } from './source/value-check.js';
+import { byCodePoint } from '../../core/order.js';
 
 const VAR = /var\(\s*(--[A-Za-z0-9_-]+)/g;
-// UTF-8 byte order is code point order.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // The names a class token could read: the Tailwind theme variables of a named value, and the var()s of an arbitrary
 // value (`p-[var(--x)]`, `text-(--x)`).

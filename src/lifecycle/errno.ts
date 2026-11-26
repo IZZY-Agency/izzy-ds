@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises';
 import { readTextSafe } from '../core/safe-fs.js';
 
 // The errno helpers the lifecycle modules share (PR #21 review: one definition, null-safe, since anything may be thrown).
@@ -23,3 +24,6 @@ export async function readTextOptional(root: string, rel: string): Promise<strin
     throw e;
   }
 }
+
+/** Whether anything (a link counts as itself) is at `abs`: false only when a lookup finds nothing there (isMissing). */
+export const pathExists = (abs: string): Promise<boolean> => lstat(abs).then(() => true, (e: unknown) => !isMissing(e));

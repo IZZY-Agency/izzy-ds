@@ -15,9 +15,8 @@ import type { Config } from '../../../core/config.js';
 import { isRepoPath, readTextSafe, resolveInside, sha256 } from '../../../core/safe-fs.js';
 import type { CheckUnitResult, Finding } from '../../../core/types.js';
 import { pseudoLocaleOf, type WebOptions } from '../options.js';
+import { byCodePoint } from '../../../core/order.js';
 
-// UTF-8 byte order is code point order.
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 // normalised: the options allow `src/./i18n` and `src//i18n`, which scope.files and stored paths never spell
 const inPackage = (config: Config, rel: string) => path.posix.normalize(config.packageDir === '.' ? rel : path.posix.join(config.packageDir, rel));

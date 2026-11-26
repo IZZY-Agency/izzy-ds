@@ -14,6 +14,7 @@ import { findPoisonedKey } from '../json.js';
 import { PlanError } from '../plan/types.js';
 import type { ScanResult } from './scan.js';
 import { dimensionPx, dtcgValue, fontFamilies, oklabOf, parseColor, srgbHex } from './values.js';
+import { byCodeUnit } from '../../core/order.js';
 
 export const PROPOSAL_PATH = '.izzy-ds/adoption/proposal.json';
 export const PAGE_PATH = '.izzy-ds/adoption/proposal.html';
@@ -91,7 +92,6 @@ const DTCG_TYPES = [
 export type DtcgTypesComplete = NoneMissing<Exclude<DtcgType, (typeof DTCG_TYPES)[number]>>;
 
 const DEFAULT_COLOR_RADIUS = 0.02; // a starting value for the proposal, not a perceptual claim
-const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Every scanned value as a member, fields copied as they are: the platform sections in order, then DESIGN.md. */
 export function scanMembers(scan: ScanResult): ProposalMember[] {
@@ -222,7 +222,7 @@ interface Keyed {
 function mostFrequent(values: readonly string[]): string {
   const counts = new Map<string, number>();
   for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1] || byCodePoint(a[0], b[0]))[0]![0];
+  return [...counts].sort((a, b) => b[1] - a[1] || byCodeUnit(a[0], b[0]))[0]![0];
 }
 
 /** The raw value that stands for a cluster: its most frequent member value (trimmed), the lowest in code point on a tie. */
@@ -252,7 +252,7 @@ function clusterColors(members: readonly ProposalMember[], radius: number, unpar
     }
     distinct.set(raw, { count: 1, members: [m], lab: oklabOf(c) });
   }
-  const order = [...distinct].sort((a, b) => b[1].count - a[1].count || byCodePoint(a[0], b[0]));
+  const order = [...distinct].sort((a, b) => b[1].count - a[1].count || byCodeUnit(a[0], b[0]));
   const distance = differenceEuclidean('oklab', [1, 1, 1, 1]);
   const grid = new Map<string, number[]>();
   const clusters: { lab: ReturnType<typeof oklabOf>; values: string[] }[] = [];
@@ -360,7 +360,7 @@ export function clusterValues(values: ProposalMember[], opts: { colorRadius?: nu
   }
 
   const rank = (s: ProposalSection) => PROPOSAL_SECTIONS.indexOf(s);
-  clusters.sort((a, b) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodePoint(a.id, b.id));
+  clusters.sort((a, b) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodeUnit(a.id, b.id));
   unparsed.sort((a, b) => position.get(a)! - position.get(b)!);
   return { version: 1, name: null, brand: null, clusters, unparsed, appearances: {} };
 }
@@ -388,7 +388,7 @@ export function unmappedRequired(p: Proposal, platforms: readonly Platform[]): s
   return requiredStandardTokens([...platforms])
     .filter((t) => (t.type === 'color' ? !colors.has(t.name) : !named.has(t.name)))
     .map((t) => t.name)
-    .sort(byCodePoint);
+    .sort(byCodeUnit);
 }
 
 /** A standard token's purpose, for the page. */

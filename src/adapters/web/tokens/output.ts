@@ -21,6 +21,7 @@ import { groupOf } from '../source/constrained.js';
 import { webOutputOptionsSchema, type WebOutputOptions } from '../options.js';
 import { appearanceAxes } from './appearance.js';
 import { cssValue } from './values.js';
+import { byCodePoint } from '../../../core/order.js';
 
 export const WEB_OUT = 'dist/css'; // tokens.css, tailwind.css (when outputOptions.web.tailwind), themes.json
 
@@ -345,7 +346,6 @@ function outputOptionsOf(config: Config): WebOutputOptions {
   throw new ConfigError(['outputOptions', 'web', ...issue.path.map(String)].join('.'), issue.message);
 }
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /**
  * The Tailwind theme variable the generator writes for `token` (themes.json `tailwind`, and its definition in

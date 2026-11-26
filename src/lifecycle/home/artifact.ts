@@ -22,6 +22,7 @@ import { findPoisonedKey, prettyJson, readJsonSource } from '../json.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
+import { byCodePoint } from '../../core/order.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
@@ -89,7 +90,6 @@ export function parseArtifact(json: string): HomeArtifact {
   return artifact;
 }
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 type Seen =
   | { kind: 'missing' }

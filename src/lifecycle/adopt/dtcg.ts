@@ -15,6 +15,7 @@ import { isKitAuthoredPath } from '../plan/paths.js';
 import { PlanError } from '../plan/types.js';
 import { representativeValue, type Proposal, type ProposalCluster } from './proposal.js';
 import { dtcgValue } from './values.js';
+import { byCodeUnit } from '../../core/order.js';
 
 export const TOKENS_LAYOUT: {
   foundation: 'tokens/foundation/imported.tokens.json';
@@ -29,8 +30,16 @@ export const TOKENS_LAYOUT: {
 const BRAND_NAME = /^[a-z][a-z0-9-]*$/; // a resolver context name (Plan 1)
 const ALIAS_NAME = /^--[A-Za-z0-9_-]+$/; // Plan 1's aliases.json key
 const PINNED_ROLES = new Set(['text', 'surface', 'action', 'focus']);
+/** The semantic colours tokens/tests/core.json pins: the text, surface, action and focus ones, or every one when none is. */
+export function pinnedNames(semanticNames: readonly string[]): string[] {
+  const roles = semanticNames.filter((n) => PINNED_ROLES.has(n.split('.')[1] ?? ''));
+  return roles.length > 0 ? roles : [...semanticNames];
+}
+/** The note when no contrast pair can be derived. */
+export const CONTRAST_NOTE = 'declare tokens/contrast.json pairs by hand';
+/** The pinned expected output a token source gets (Plan 1's tokens/tests). */
+export const EXPECTED_PATH = `${EXPECTED_DIR}/core.json`;
 const q = (s: string) => JSON.stringify(s);
-const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const tokensRelative = (p: string) => p.slice('tokens/'.length); // a resolver $ref is relative to tokens/ (spec §9.6)
 
 const active = (p: Proposal) => p.clusters.filter((c) => c.approved && !c.skip);
@@ -96,7 +105,7 @@ export function assertApproved(p: Proposal): void {
   }
   for (const token of semantic) own(token, 'the appearances');
   for (const a of mapped) {
-    const missing = [...semantic].filter((t) => !Object.hasOwn(p.appearances[a]!, t)).sort(byCodePoint);
+    const missing = [...semantic].filter((t) => !Object.hasOwn(p.appearances[a]!, t)).sort(byCodeUnit);
     if (missing.length > 0 && Object.keys(p.appearances[a]!).length > 0)
       problems.push(`appearance ${a} lacks ${missing.map(q).join(', ')}, which another appearance maps; a semantic token must exist in every appearance`);
   }
@@ -129,7 +138,7 @@ const tierExtension = (tier: string) => ({ [TOKEN_EXTENSION]: { tier } });
 
 /** tokens/tests/core.json (Plan 1 expected output) holding these cases. */
 export function expectedTestFile(cases: { brand: string; appearance: string; tokens: Record<string, unknown> }[]): GeneratedFile {
-  return { path: `${EXPECTED_DIR}/core.json`, contents: prettyJson({ version: 1, cases }) };
+  return { path: EXPECTED_PATH, contents: prettyJson({ version: 1, cases }) };
 }
 
 /**
@@ -137,7 +146,7 @@ export function expectedTestFile(cases: { brand: string; appearance: string; tok
  * every `color.text.on-<z>` on every `color.<z>.<w>`. Null when no pair can be derived.
  */
 export function contrastFile(semanticColors: string[]): GeneratedFile | null {
-  const names = [...new Set(semanticColors)].sort(byCodePoint);
+  const names = [...new Set(semanticColors)].sort(byCodeUnit);
   const pairs: ContrastPair[] = [];
   for (const fg of names) {
     if (!fg.startsWith('color.text.')) continue;
@@ -163,7 +172,7 @@ export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): {
   const slotValue = new Map<string, DtcgColor>(colors.map((c) => [c.proposedName!, dtcgValue('color', representativeValue(c)) as DtcgColor]));
   const mapped = mappedAppearances(p);
   const defaultA = defaultAppearance(mapped);
-  const semanticNames = Object.keys(p.appearances[defaultA]!).sort(byCodePoint);
+  const semanticNames = Object.keys(p.appearances[defaultA]!).sort(byCodeUnit);
   const notes: string[] = [];
 
   const brandDoc: Record<string, unknown> = { palette: { $type: 'color', $extensions: tierExtension('primitive') } };
@@ -245,16 +254,14 @@ export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): {
   }
 
   // Pinned values: the text, surface, action and focus colours (every semantic colour when there are none), per case.
-  const pinnedNames = semanticNames.some((n) => PINNED_ROLES.has(n.split('.')[1] ?? ''))
-    ? semanticNames.filter((n) => PINNED_ROLES.has(n.split('.')[1] ?? ''))
-    : semanticNames;
+  const pinned = pinnedNames(semanticNames);
   const cases = mapped.map((a) => ({
     brand,
     appearance: a,
-    tokens: Object.fromEntries(pinnedNames.map((n) => [n, toHex(slotValue.get(p.appearances[a]![n]!)!)])),
+    tokens: Object.fromEntries(pinned.map((n) => [n, toHex(slotValue.get(p.appearances[a]![n]!)!)])),
   }));
   const contrast = contrastFile(semanticNames);
-  if (contrast === null) notes.push('declare tokens/contrast.json pairs by hand');
+  if (contrast === null) notes.push(CONTRAST_NOTE);
 
   const files: GeneratedFile[] = [
     { path: RESOLVER_PATH, contents: prettyJson(resolver) },

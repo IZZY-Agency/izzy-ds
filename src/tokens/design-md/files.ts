@@ -10,14 +10,13 @@ import { yamlScalar } from '../../core/escape.js';
 import { plainNumber, type DesignMdFrontmatter, type DesignMdTypography, type Projection } from './projection.js';
 
 import { DesignMdError } from './errors.js';
+import { byCodePoint } from '../../core/order.js';
 
 export { DesignMdError } from './errors.js';
 
 const q = yamlScalar;
 const TYPOGRAPHY_KEYS = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing'] as const;
 
-// UTF-8 byte order is code-point order (never localeCompare).
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** The DESIGN.md frontmatter block, `---\n … ---\n`. Every scalar is a quoted string: design.md reads numbers only from strings. */
 export function renderFrontmatter(fm: DesignMdFrontmatter): string {

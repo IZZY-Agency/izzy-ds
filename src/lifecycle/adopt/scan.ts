@@ -17,6 +17,7 @@ import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
+import { byCodePoint } from '../../core/order.js';
 
 export const REPORT_PATH = '.izzy-ds/adoption-report.md';
 
@@ -215,7 +216,6 @@ function safeInline(s: string): string {
   return markdownInline(s.replace(UNSAFE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`));
 }
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 // An inline code span holding `s` verbatim: fenced by one more backtick than its longest run.
 function codeSpan(s: string): string {

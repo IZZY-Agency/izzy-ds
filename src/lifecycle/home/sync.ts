@@ -21,7 +21,7 @@ import { fold } from '../../check/files.js';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config, type HomePin } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
-import { codeownersSteps, OWNERS_PATH, readOwners } from '../codeowners.js';
+import { codeownersSteps, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
@@ -30,9 +30,9 @@ import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
+import { byCodePoint } from '../../core/order.js';
 
 const MOUNTED_ARTIFACT = `${HOME_DIR}/${ARTIFACT_PATH}`;
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** The commands that plan syncSteps: their notes name the one that ran (PR #21 review). */
 export type SyncingCommand = 'sync' | 'init' | 'adopt';

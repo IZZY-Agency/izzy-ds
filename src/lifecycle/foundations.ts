@@ -1,7 +1,6 @@
 // The foundations scaffold (spec §6.1, §9.1 step 4; Plan 3 Task 12): one project-owned specs/foundations/<f>.md per
 // foundation, from the package's templates/foundations/<f>.md, naming the standard tokens (Plan 0) the foundation
 // covers. It never carries a value: the values are designed with the developer and written in the token source.
-import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../core/config.js';
 import { markdownInline } from '../core/escape.js';
@@ -10,7 +9,7 @@ import { readTextSafe } from '../core/safe-fs.js';
 import { STANDARD_GROUPS, STANDARD_TOKENS, type StandardGroup, type StandardToken } from '../core/standard-tokens.js';
 import type { Platform } from '../core/types.js';
 import type { ApplyStep } from './plan/types.js';
-import { isMissing } from './errno.js';
+import { pathExists } from './errno.js';
 
 export const FOUNDATIONS = ['color', 'typography', 'spacing', 'motion', 'elevation', 'accessibility', 'i18n'] as const; // spec §6.1
 export type Foundation = (typeof FOUNDATIONS)[number];
@@ -68,7 +67,6 @@ export function renderFoundation(template: string, f: Foundation, outputs: reado
   return [...all.slice(0, at), ...lines, ...all.slice(at + 1)].join(eol);
 }
 
-const exists = (abs: string) => lstat(abs).then(() => true, (e: unknown) => !isMissing(e));
 
 /**
  * A project-owned `create` of specs/foundations/<f>.md for each foundation whose file is absent; an existing file (or
@@ -78,7 +76,7 @@ export async function foundationSteps(root: string, config: Config, pkgRoot: str
   const steps: ApplyStep[] = [];
   for (const f of FOUNDATIONS) {
     const rel = `${FOUNDATIONS_DIR}/${f}.md`;
-    if (await exists(path.join(root, ...rel.split('/')))) continue;
+    if (await pathExists(path.join(root, ...rel.split('/')))) continue;
     const template = await readTextSafe(pkgRoot, `${TEMPLATE_DIR}/${f}.md`);
     steps.push({ kind: 'create', path: rel, contents: renderFoundation(template, f, config.outputs), owner: 'project' });
   }

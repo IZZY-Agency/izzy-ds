@@ -27,11 +27,11 @@ import postcss from 'postcss';
 import { checkCustomProperty, checkDeclaration, type ValueScope, type Violation } from './value-check.js';
 import { withHint } from '../../../check/hints.js';
 import { classMotion, NO_UTILITIES, repoUtilities, variantsOf, type RepoUtilities } from './tailwind-motion.js';
+import { byCodePoint } from '../../../core/order.js';
 
 export const TAILWIND_RULE = 'web/tailwind-utility-value';
 export const OFF_SCALE_RULE = 'web/tailwind-off-scale';
 
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 // a file's extension is path text, no CSS name: it folds with toLowerCase like every extension elsewhere in src/
 const extOf = (file: string) => path.posix.extname(file).toLowerCase();
 const unit = (id: string, outcome: CheckUnitResult['outcome'], findings: Finding[] = [], detail?: string): CheckUnitResult => ({

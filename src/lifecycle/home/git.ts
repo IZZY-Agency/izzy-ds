@@ -27,6 +27,7 @@ import { isGitRef, isHomeUrl } from '../../core/config.js';
 import { resolveInside, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { PlanError } from '../plan/types.js';
 import { ARTIFACT_PATH, ArtifactError, parseArtifact, type HomeArtifact } from './artifact.js';
+import { byCodePoint } from '../../core/order.js';
 
 export interface HomeSource {
   url: string;
@@ -119,7 +120,6 @@ const CHECK_LINE = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) (?:missing|([a-z]+) (\d+))$
 
 const defaultRunner: GitRunner = (args, opts) => remoteGit(args, opts);
 const invalid = (message: string) => new PlanError('invalid', message);
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 /** PlanError('invalid') unless `url` is HomePin.url's rule (Plan 0) and, as a path, relative with no '..' segment. */
 export function assertHomeUrl(url: string): void {

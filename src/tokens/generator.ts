@@ -23,6 +23,7 @@ import { projectDesignMd, type Projection } from './design-md/projection.js';
 import { buildRegistry, renderRegistry } from './registry-build.js';
 import { loadTokenSource, type TokenSource } from './resolve.js';
 import { tokenToolIssues } from './tool-versions.js';
+import { byCodePoint } from '../core/order.js';
 
 export type TokenOutputAdapter = Pick<Adapter, 'platform' | 'outputOptionsSchema' | 'tokenOutput'>;
 
@@ -34,8 +35,6 @@ const OWN_PATHS = new Set([ALIASES_CSS_PATH, REGISTRY_PATH]);
 const q = (s: string) => JSON.stringify(s);
 const codeOf = (err: unknown): unknown => (err as NodeJS.ErrnoException | null)?.code;
 const isMissing = (err: unknown) => codeOf(err) === 'ENOENT' || codeOf(err) === 'ENOTDIR';
-// UTF-8 byte order is code-point order (never localeCompare).
-const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 
 const describeIssue = (i: CompatIssue) => `${i.tool} is ${i.installed ?? 'not installed'}, expected ${i.expected}`;
 

@@ -16,7 +16,6 @@ const repoPath = z.string().refine(isRepoPath, { message: 'must be a repo-relati
 // every path a step names is a project-edit path; a kit create's is also kit-authored (Task 2's paths.ts)
 const stepPath = z.string().refine(isProjectEditPath, { message: 'must be a repo-relative path izzy-ds may edit (no aliasing name)' });
 const platform = z.enum(['web', 'ios', 'android']);
-const level = z.enum(['observe', 'baseline', 'strict']);
 const globList = z.array(z.string());
 
 // Shared with the journal (journal.ts), whose edits carry the same reversals.

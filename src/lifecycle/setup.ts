@@ -2,7 +2,6 @@
 // Task 12). It plans, in order: the config (with a consumer's home pin), the token source (or a consumer's mirror),
 // the spec templates and foundations, the adapters' install steps, the core workflow, the owners file, the izzy-ds hook
 // configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
-import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
@@ -17,7 +16,8 @@ import type { Platform } from '../core/types.js';
 import { RESOLVER_PATH } from '../tokens/resolver.js';
 import { loadExpectedCases } from '../tokens/expected-output.js';
 import { loadTokenSource } from '../tokens/resolve.js';
-import { contrastFile, expectedTestFile, writeTokenSource } from './adopt/dtcg.js';
+import { CONTRAST_NOTE, EXPECTED_PATH, contrastFile, expectedTestFile, pinnedNames, writeTokenSource } from './adopt/dtcg.js';
+import { CONTRAST_PATH } from '../tokens/contrast.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners, readOwners } from './codeowners.js';
@@ -36,7 +36,7 @@ import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook,
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
-import { isMissing, readTextOptional } from './errno.js';
+import { isMissing, pathExists, readTextOptional } from './errno.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -62,15 +62,10 @@ export interface SetupDeps {
 
 const SPEC_TEMPLATES = ['component.md', 'pattern.md'] as const;
 const TEMPLATES_AT = '.izzy-ds/templates/specs';
-// The colour roles a generated tokens/tests/core.json pins (Task 11's writeTokenSource: every semantic colour when none)
-const PINNED_ROLES = new Set(['text', 'surface', 'action', 'focus']);
 const HOOK_AGENTS = ['claude-code', 'codex'] as const;
 const BUILD: readonly string[] = ['izzy-ds', 'build'];
-const EXPECTED_PATH = 'tokens/tests/core.json';
-const CONTRAST_PATH = 'tokens/contrast.json';
-const CONTRAST_NOTE = 'declare tokens/contrast.json pairs by hand';
 
-const exists = (root: string, rel: string) => lstat(path.join(root, ...rel.split('/'))).then(() => true, (e: unknown) => !isMissing(e));
+const exists = (root: string, rel: string) => pathExists(path.join(root, ...rel.split('/')));
 
 // A hook host's text, read never past HOOK_HOST_MAX (PR #21 review): TOO_LARGE past it, null when absent.
 async function hookHostText(root: string, rel: string): Promise<string | null | typeof TOO_LARGE> {
@@ -147,8 +142,7 @@ async function existingSourceSteps(root: string, notes: string[]): Promise<Apply
   }
   const first = source.set.permutations[0];
   const semanticColors = first === undefined ? [] : [...first.tokens.values()].filter((t) => t.tier === 'semantic' && t.type === 'color').map((t) => t.name).sort();
-  const roles = semanticColors.filter((n) => PINNED_ROLES.has(n.split('.')[1] ?? ''));
-  const pinned = roles.length > 0 ? roles : semanticColors;
+  const pinned = pinnedNames(semanticColors); // the roles writeTokenSource pins (Task 11), one rule for both
   const steps: ApplyStep[] = [];
   if (needTests) {
     // a name another tokens/tests file already pins for that brand and appearance is left out: pinned twice, the strict
