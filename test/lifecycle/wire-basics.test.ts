@@ -169,6 +169,20 @@ describe('detectPackageManager', () => {
     await refused(await repo({ 'yarn.lock': '', '.yarnrc.yml': '', 'package.json': YARN_FIELD }), msg);
   });
 
+  // PR #21 review: a .yarnrc.yml that can't be read whole is named as such, never taken for Plug'n'Play
+  it('refuses a .yarnrc.yml past 1 MiB, or one that links out of the repository, naming the file and why', async () => {
+    const yarnrc = `nodeLinker: node-modules\n${'#'.repeat(1024 * 1024)}\n`; // test input: a valid linker, then a long comment
+    await refused(await repo({ 'yarn.lock': '', '.yarnrc.yml': yarnrc, 'package.json': YARN_FIELD }), '.yarnrc.yml is larger than 1 MiB, the most izzy-ds reads of it; make it smaller');
+    if (process.platform !== 'win32') {
+      const outside = await repo({ 'yarnrc.yml': 'nodeLinker: node-modules\n' }); // test input: a folder outside the repository
+      const root = await repo({ 'yarn.lock': '', 'package.json': YARN_FIELD });
+      await symlink(path.join(outside, 'yarnrc.yml'), path.join(root, '.yarnrc.yml'));
+      const err = await detectPackageManager(root).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(PackageManagerError);
+      expect((err as Error).message).toMatch(/^\.yarnrc\.yml can't be read \(.+\); make it a plain file inside the repository$/);
+    }
+  });
+
   it('refuses pnpm or Yarn without an exact packageManager field of its own kind', async () => {
     const pnpmMsg = 'add "packageManager": "pnpm@<exact version>" to package.json so CI installs that exact version through Corepack';
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': '{"name":"site"}' }), pnpmMsg);
@@ -177,8 +191,12 @@ describe('detectPackageManager', () => {
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': '{"packageManager":"pnpm@^10.0.0"}' }), pnpmMsg);
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': YARN_FIELD }), pnpmMsg);
     await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': 'not json' }), pnpmMsg);
-    // PR #21 review: a package.json past 1 MiB is never read whole, so its field can't be shown (test input: padding)
-    await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': `${PNPM_FIELD.trimEnd()}${' '.repeat(1024 * 1024)}\n` }), pnpmMsg);
+    // PR #21 review: a package.json past 1 MiB is never read whole; the refusal names the size, never a missing field,
+    // whatever the file holds (test input: a valid field, then padding)
+    const big = (pkg: string) => `${pkg.trimEnd()}${' '.repeat(1024 * 1024)}\n`;
+    const tooBig = 'package.json is larger than 1 MiB, the most izzy-ds reads of it; make it smaller';
+    await refused(await repo({ 'pnpm-lock.yaml': '', 'package.json': big(PNPM_FIELD) }), tooBig);
+    await refused(await repo({ 'package-lock.json': '{}', 'package.json': big('{"name":"site"}') }), tooBig);
     const yarnMsg = 'add "packageManager": "yarn@<exact version>" to package.json so CI installs that exact version through Corepack';
     await refused(await repo({ 'yarn.lock': '', 'package.json': '{}' }), yarnMsg);
   });

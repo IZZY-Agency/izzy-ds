@@ -9,7 +9,7 @@ import { loadCompat } from '../../core/compat.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
-import { PackageManagerError, assertPackageDir, detectAgents, detectPackageManager } from '../detect.js';
+import { PackageManagerError, assertPackageDir, boundedText, detectAgents, detectPackageManager } from '../detect.js';
 import { IMPECCABLE_SKILL_FILES, impeccableInstall, installedImpeccableVersion } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
@@ -81,8 +81,9 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let pkgJson: string | null = null;
   try {
-    pkgJson = await readTextSafe(root, manifest);
+    pkgJson = await boundedText(root, manifest); // detect's cap holds for the whole init (PR #21 review)
   } catch (e) {
+    if (e instanceof PackageManagerError) throw new PlanError('invalid', e.message);
     if (!isMissing(e)) throw e;
   }
   const dep = pkgJson === null ? { path: manifest, reason: `${manifest} is missing; izzy-ds installs as a pinned dev dependency, so create it first` } : devDependencyStep(pkgJson, version, packageDir);
