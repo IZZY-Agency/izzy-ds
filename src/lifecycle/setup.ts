@@ -4,6 +4,7 @@
 // configs, the product-facts block, a consumer's CODEOWNERS block and a home's first build. Nothing is written here.
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { BuildError } from '../build/build-error.js';
 import { generators } from '../build/generators.js';
 import { withHint } from '../check/hints.js';
 import { generateAll, runsFor } from '../build/run-build.js';
@@ -218,12 +219,20 @@ async function tokenSourceSteps(root: string, config: Config, cli: string, notes
  * generator on. When the token source is only planned (an approved proposal), the generators can't run yet, and the
  * description names them instead.
  */
-async function buildDescription(root: string, config: Config, ownersPlanned: boolean): Promise<string> {
+async function buildDescription(root: string, config: Config, ownersPlanned: boolean, conflicts: Conflict[]): Promise<string> {
+  const named = `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators`;
   let paths: string[];
   try {
     paths = (await generateAll(root, config)).map((f) => f.path);
-  } catch {
-    return `Build; it writes the files of the ${generators.filter((g) => runsFor(g, config.role)).map((g) => g.name).join(', ')} generators (their paths are known once the planned token source is written)`;
+  } catch (e) {
+    if (!(await exists(root, RESOLVER_PATH))) return `${named} (their paths are known once the planned token source is written)`;
+    // the token source is on disk, so the build fails for a real reason, which planning reports before apply (PR #21
+    // review): a BuildError is a conflict on its path, anything else a refusal of the plan
+    if (e instanceof BuildError) {
+      conflicts.push({ path: e.path ?? RESOLVER_PATH, reason: `${e.message} (the setup plan's build step would fail)` });
+      return named;
+    }
+    throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (ownersPlanned) {
     const at = await codeownersPath(root);
@@ -455,7 +464,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     kitBlocks[blockKey(PRODUCT_PATH, PRODUCT_FACTS_MARKER)] = productFactsBlock(config);
   }
   steps.push(...codeownersBlock);
-  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners !== undefined && owners.length > 0) });
+  if (!consumer) steps.push({ kind: 'run', command: [...BUILD], description: await buildDescription(root, config, owners !== undefined && owners.length > 0, conflicts) });
 
   const next = [
     ...(consumer

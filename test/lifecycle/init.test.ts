@@ -843,6 +843,22 @@ describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, 
   });
 });
 
+// PR #21 review, area 4: with the token source on disk, a build the plan already knows will fail is a conflict, never
+// hidden behind the description for a token source that is only planned
+describe('a home setup whose first build would fail', { timeout: SLOW }, () => {
+  it("is a conflict naming the build's refusal, and the description names the generators only for a planned source", async () => {
+    const planted = upsertBlock('# team owners (test input)\n* @octo-org/everyone\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security\n'); // test input
+    const r = await fixtureRepo({ [OWNERS_PATH]: `${OWNER}\n`, '.github/CODEOWNERS': planted });
+    const plan = await setup(r);
+    expect(plan.conflicts).toContainEqual({
+      path: '.github/CODEOWNERS',
+      reason: ".github/CODEOWNERS: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again (the setup plan's build step would fail)",
+    });
+    const build = plan.steps.find((s) => s.kind === 'run');
+    expect(build === undefined || !build.description.includes('their paths are known once the planned token source is written')).toBe(true);
+  });
+});
+
 describe('proposePlatformConfig under a package folder', () => {
   it('prefixes the web candidates, .storybook included, with packageDir', async () => {
     const r = repo({ 'web/src/locales/en.json': '{}\n', 'web/src/components/Button.tsx': 'export {};\n', 'web/.storybook/main.ts': 'export default {};\n', 'src/app.tsx': 'export {};\n' });
