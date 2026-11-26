@@ -116,7 +116,7 @@ describe('storyA11yOverrides', () => {
     ].join('\n');
     expect(storyA11yOverrides(text).map((o) => [o.exportName, o.marker])).toEqual([
       ['A', 'storybook a11y.test todo'],
-      [undefined, 'storybook a11y.test off'], // outside any export: the whole file
+      ['B', 'storybook a11y.test off'], // `B.parameters = …` covers story B (round 2: it covered the whole file)
     ]);
   });
 
@@ -324,10 +324,11 @@ describe('storyIndex and failedStories', () => {
     expect([...byTitle.failed.keys()]).toEqual(['components-button--muted']);
   });
 
-  it('does not count a todo, skipped or passed test as failed', () => {
+  it('does not count a todo, skipped or passed test as failed, nor a skipped one as checked (round 2)', () => {
     const r = failedStories(report([{ status: 'passed', title: 'Default', meta: { storyId: 'components-button--default' } }, { status: 'skipped', title: 'Muted', meta: { storyId: 'components-button--muted' } }], 'passed'), index, '/work/app');
     expect(r.failed.size).toBe(0);
-    expect(r.ran.size).toBe(2);
+    expect([...r.ran]).toEqual(['components-button--default']);
+    expect([...r.other]).toEqual([['components-button--muted', 'skipped']]);
   });
 
   it("throws for a report it can't trust: a file that failed to load, a failed test that is no story, not a report", () => {
@@ -372,8 +373,8 @@ describe('the project must enforce addon-a11y', () => {
   }
 
   it('reads .storybook/preview.* for parameters.a11y.test = error', async () => {
-    expect(await previewEnforcesA11y(pkg("export default { parameters: { a11y: { test: 'error' } } };"), '.storybook')).toEqual({ enforced: true, file: '.storybook/preview.tsx' });
-    expect(await previewEnforcesA11y(pkg("export default { parameters: { a11y: { test: 'todo' } } };"), '.storybook')).toEqual({ enforced: false, file: '.storybook/preview.tsx' });
+    expect(await previewEnforcesA11y(pkg("export default { parameters: { a11y: { test: 'error' } } };"), '.storybook')).toMatchObject({ enforced: true, file: '.storybook/preview.tsx' });
+    expect(await previewEnforcesA11y(pkg("export default { parameters: { a11y: { test: 'todo' } } };"), '.storybook')).toMatchObject({ enforced: false, file: '.storybook/preview.tsx' });
     expect(await previewEnforcesA11y(pkg(null), '.storybook')).toEqual({ enforced: false, file: null });
   });
 
@@ -382,9 +383,10 @@ describe('the project must enforce addon-a11y', () => {
     const options = webOptionsSchema.parse({ rendered: { gallery: { kind: 'storybook', configDir: '.storybook', staticDir: 'storybook-static' }, build: null, serve: null, baseUrl: null, routes: [] } });
     const ctx = { root: dir, config: { packageDir: '.' }, options } as unknown as AdapterContext<WebOptions>;
     const config: RenderConfig = { brand: 'fx', appearance: 'light', direction: 'ltr', textSize: 'default', locale: 'en' };
-    const { byUnit, unit } = await storybookA11yAt(ctx, { dir } as never, [config], [{ component: 'Button', state: 'default', storyId: 'components-button--default' }]);
+    const { byUnit, units } = await storybookA11yAt(ctx, { dir } as never, [config], [{ component: 'Button', state: 'default', storyId: 'components-button--default' }]);
     expect(byUnit.size).toBe(0);
-    expect(unit).toMatchObject({
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({
       unit: 'web:rendered:storybook-a11y', outcome: 'not-run', scope: 'web', stage: 'rendered',
       detail: ".storybook/preview.* doesn't set parameters.a11y.test = 'error', so addon-a11y violations never reach CI (spec §7.2)",
     });

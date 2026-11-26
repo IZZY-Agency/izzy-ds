@@ -92,26 +92,37 @@ function* parametersObjects(root: Node): Generator<Node> {
 
 /** A `Suppression` that also names the story export it covers, the override's own line and its source text. */
 export interface StoryOverride extends Suppression {
-  exportName?: string; // absent for a meta-level override: it covers every story of the file
+  exportName?: string; // absent for a file-level override (the meta, a helper object): it covers every story of the file
   line: number; // the override's line
   text: string; // the override as written, e.g. `test: 'todo'`
 }
 
 const REASON = /^\s*izzy-ds:[ \t]*(.*?)\s*$/;
+/** The marker of a value the parser can't read, so it can't tell whether it hides a violation. */
+export const UNANALYSABLE = 'storybook a11y unanalysable';
 
 /**
- * The overrides that would hide an addon-a11y violation, in source order: `a11y.test` `'todo'` or `'off'`,
- * `a11y.disable: true` and a `config.rules` entry with `enabled: false` (one override per rule), each under `parameters`.
- * One in a story's `export` covers that story (from/to are its export's lines); one anywhere else (the default-export
- * meta, a `Story.parameters = …` assignment) covers the whole file. The reason is spec §7.5's form for tools without
- * their own reason syntax: a `// izzy-ds: <reason>` comment on the override's line, or alone on the line above.
- * Throws for text that isn't TSX or TS.
+ * The overrides that would hide an addon-a11y violation, in source order, each a `Suppression` that needs a reason:
+ * - `a11y.test` `'todo'` or `'off'`, `a11y.disable: true`, a `config.rules` entry with `enabled: false` (one per rule) or
+ *   with any setting besides `id` and `enabled`, `a11y.options`, `a11y.context`, any other `a11y` or `a11y.config` key,
+ *   and `globals.a11y` (`manual`);
+ * - `storybook a11y unanalysable: <what>` for a value that is not a plain literal where an override could hide: a
+ *   `parameters`, `a11y`, `config`, `rules` or `globals` value that is an identifier, a call or a member; a spread or a
+ *   computed key in them; an `a11y.test`, `disable`, rule `id` or `enabled` that is not a literal; a story that spreads,
+ *   or is, an object that is no story of this file, or that a call other than CSF factories' `meta.story()` builds.
+ * A story that spreads, or is, another story of the file (`{ ...Primary, args }`) inherits that story's overrides. One in a
+ * story's declarator covers that story (from/to are the declarator's lines); one in `X.parameters = …` covers story X;
+ * one anywhere else (the meta, a helper object) covers the whole file. The reason is spec §7.5's form for tools without
+ * their own reason syntax: a `// izzy-ds: <reason>` comment within the override's lines, or alone on the line above.
+ * With `preview`, an `a11y.options` that only sets `runOnly` to a list of tags is no override: the WCAG-level check
+ * (`projectA11yTags`) reads it. Throws for text that isn't TSX or TS.
  */
-export function storyA11yOverrides(text: string): StoryOverride[] {
+export function storyA11yOverrides(text: string, opts: { preview?: boolean } = {}): StoryOverride[] {
   const { program, comments } = parseAny(text);
   const starts = lineStarts(text);
   const fileLines = starts.length;
   const lineAt = (offset: number) => lineOf(starts, offset);
+  const lastLine = (n: Node) => lineAt(Math.max(n.start, n.end - 1));
 
   const reasons = new Map<number, { reason: string; alone: boolean }>();
   for (const c of comments) {
@@ -121,46 +132,306 @@ export function storyA11yOverrides(text: string): StoryOverride[] {
     const line = lineAt(c.start);
     reasons.set(line, { reason: m[1]!, alone: text.slice(starts[line - 1]!, c.start).trim() === '' });
   }
-  const reasonFor = (line: number): string | undefined => {
-    const same = reasons.get(line);
-    if (same !== undefined) return same.reason;
-    const above = reasons.get(line - 1);
+  const reasonFor = (from: number, to: number): string | undefined => {
+    for (let l = from; l <= to; l++) {
+      const r = reasons.get(l);
+      if (r !== undefined) return r.reason;
+    }
+    const above = reasons.get(from - 1);
     return above?.alone === true ? above.reason : undefined;
   };
 
-  const out: StoryOverride[] = [];
-  const add = (statement: Node, exportName: string | undefined, marker: string, rules: '*' | string[], at: Node) => {
+  // the top-level declarations: which names are exported stories, and each one's initialiser
+  const declared = new Map<string, Node | null>();
+  const exported = new Set<string>();
+  for (const statement of program.body as Node[]) {
+    const isExport = statement.type === 'ExportNamedDeclaration';
+    const decl = isExport ? (statement.declaration as Node | null) : statement;
+    if (decl?.type === 'VariableDeclaration') {
+      for (const d of decl.declarations as Node[]) {
+        if (d.id?.type !== 'Identifier') continue;
+        declared.set(d.id.name as string, unwrap(d.init as Node | null));
+        if (isExport) exported.add(d.id.name as string);
+      }
+    } else if (decl?.type === 'FunctionDeclaration' && decl.id?.type === 'Identifier') {
+      declared.set(decl.id.name as string, null);
+      if (isExport) exported.add(decl.id.name as string);
+    } else if (decl?.type === 'ClassDeclaration' && decl.id?.type === 'Identifier') {
+      declared.set(decl.id.name as string, null);
+    }
+    if (isExport) {
+      for (const s of (statement.specifiers as Node[] | undefined) ?? []) {
+        const name = (s.exported as Node | undefined)?.name ?? (s.exported as Node | undefined)?.value;
+        if (typeof name === 'string') exported.add(name);
+      }
+    }
+  }
+  for (const s of program.body as Node[]) {
+    if (s.type !== 'ImportDeclaration') continue;
+    for (const spec of s.specifiers as Node[]) if (spec.local?.type === 'Identifier') declared.set(spec.local.name as string, null);
+  }
+
+  type Where = { exportName: string | undefined; span: { from: number; to: number } };
+  const fileWide: Where = { exportName: undefined, span: { from: 1, to: fileLines } };
+  const own = new Map<string, StoryOverride[]>(); // per exported story, before inheritance
+  const inherits = new Map<string, Set<string>>(); // story -> the stories it spreads or is
+  const fileLevel: StoryOverride[] = [];
+
+  const add = (w: Where, marker: string, rules: '*' | string[], at: Node) => {
     const line = lineAt(at.start);
-    const reason = reasonFor(line);
-    const span = exportName === undefined ? { from: 1, to: fileLines } : { from: lineAt(statement.start), to: lineAt(Math.max(statement.start, statement.end - 1)) };
-    out.push({ marker, rules, ...span, ...(exportName === undefined ? {} : { exportName }), line, text: text.slice(at.start, at.end), ...(reason === undefined ? {} : { reason }) });
+    const reason = reasonFor(line, lastLine(at));
+    const o: StoryOverride = { marker, rules, ...w.span, ...(w.exportName === undefined ? {} : { exportName: w.exportName }), line, text: text.slice(at.start, at.end), ...(reason === undefined ? {} : { reason }) };
+    if (w.exportName === undefined) fileLevel.push(o);
+    else own.set(w.exportName, [...(own.get(w.exportName) ?? []), o]);
+  };
+  const opaque = (w: Where, what: string, at: Node) => add(w, `${UNANALYSABLE}: ${what}`, '*', at);
+  const isObj = (n: Node | null): n is Node & { type: 'ObjectExpression' } => n !== null && n.type === 'ObjectExpression';
+  const isBool = (n: Node | null) => isTrue(n) || isFalse(n);
+  // A string key, a literal computed key (`['a11y']`) included; null for a key that is computed from a value.
+  const keyOf = (p: Node): string | null => {
+    if (p.computed === true) return stringOf(unwrap(p.key as Node));
+    return keyName(p);
+  };
+  // each property of a literal object, a spread or a computed key from a value reported as unanalysable
+  const members = (w: Where, obj: Node, where: string): { key: string; prop: Node }[] => {
+    const out: { key: string; prop: Node }[] = [];
+    for (const p of obj.properties as Node[]) {
+      if (p.type !== 'Property') {
+        opaque(w, `a spread in ${where}`, p);
+        continue;
+      }
+      const key = keyOf(p);
+      if (key === null) opaque(w, `a computed key in ${where}`, p);
+      else out.push({ key, prop: p });
+    }
+    return out;
+  };
+
+  const rulesOf = (w: Where, v: Node | null, at: Node) => {
+    if (v === null || v.type !== 'ArrayExpression') return opaque(w, 'a11y.config.rules is not a literal list', at);
+    for (const el of v.elements as (Node | null)[]) {
+      if (el === null) continue;
+      const rule = unwrap(el);
+      if (rule === null || el.type === 'SpreadElement' || !isObj(rule)) {
+        opaque(w, 'an a11y.config.rules entry is not a literal object', el);
+        continue;
+      }
+      const m = members(w, rule, 'an a11y.config.rules entry');
+      const id = m.find((x) => x.key === 'id');
+      const idValue = id === undefined ? null : stringOf(valueOf(id.prop));
+      if (idValue === null) {
+        opaque(w, 'an a11y.config.rules entry has no literal id', rule);
+        continue;
+      }
+      const enabled = m.find((x) => x.key === 'enabled');
+      const enabledValue = enabled === undefined ? null : valueOf(enabled.prop);
+      if (enabled !== undefined && !isBool(enabledValue)) opaque(w, `a11y rule ${idValue}'s enabled is not a literal`, enabled.prop);
+      else if (enabled !== undefined && isFalse(enabledValue)) add(w, `storybook a11y rule ${idValue} disabled`, [idValue], rule);
+      else if (m.some((x) => x.key !== 'id' && x.key !== 'enabled')) add(w, `storybook a11y rule ${idValue} configured`, [idValue], rule);
+    }
+  };
+  const configOf = (w: Where, v: Node | null, at: Node) => {
+    if (!isObj(v)) return opaque(w, 'a11y.config is not a literal object', at);
+    for (const { key, prop } of members(w, v, 'a11y.config')) {
+      if (key === 'rules') rulesOf(w, valueOf(prop), prop);
+      else add(w, `storybook a11y.config.${key}`, '*', prop);
+    }
+  };
+  // `{ runOnly: [tags] }` or `{ runOnly: { type: 'tag', values: [tags] } }`, and nothing else
+  const tagsOnly = (v: Node | null): boolean => {
+    if (!isObj(v) || (v.properties as Node[]).length !== 1) return false;
+    const p = (v.properties as Node[])[0]!;
+    return p.type === 'Property' && keyOf(p) === 'runOnly' && runOnlyTags(valueOf(p)) !== null;
+  };
+  const a11yOf = (w: Where, v: Node | null, at: Node) => {
+    if (!isObj(v)) return opaque(w, 'parameters.a11y is not a literal object', at);
+    for (const { key, prop } of members(w, v, 'parameters.a11y')) {
+      const value = valueOf(prop);
+      if (key === 'test') {
+        const mode = stringOf(value);
+        if (mode === null) opaque(w, 'a11y.test is not a literal', prop);
+        else if (mode === 'todo' || mode === 'off') add(w, `storybook a11y.test ${mode}`, '*', prop);
+      } else if (key === 'disable') {
+        if (!isBool(value)) opaque(w, 'a11y.disable is not a literal', prop);
+        else if (isTrue(value)) add(w, 'storybook a11y.disable', '*', prop);
+      } else if (key === 'config') configOf(w, value, prop);
+      else if (key === 'options' && opts.preview === true && tagsOnly(value)) continue;
+      else add(w, `storybook a11y.${key}`, '*', prop);
+    }
+  };
+  const parametersOf = (w: Where, v: Node | null, at: Node) => {
+    if (!isObj(v)) return opaque(w, 'parameters is not a literal object', at);
+    for (const { key, prop } of members(w, v, 'parameters')) if (key === 'a11y') a11yOf(w, valueOf(prop), prop);
+  };
+  const globalsOf = (w: Where, v: Node | null, at: Node) => {
+    if (!isObj(v)) return opaque(w, 'globals is not a literal object', at);
+    for (const { key, prop } of members(w, v, 'globals')) if (key === 'a11y') add(w, 'storybook globals.a11y', '*', prop);
+  };
+
+  // A story's own object (CSF 3), CSF factories' `meta.story({ … })`, or another story by name.
+  // `spreadsOnly`: a local helper object a story spreads, whose parameters the file-level walk already reports
+  const storyOf = (w: Where & { exportName: string }, init: Node | null, at: Node, spreadsOnly = false, seen = new Set<Node>()) => {
+    if (init === null || seen.has(init)) return;
+    seen.add(init);
+    if (init.type === 'Identifier') {
+      if (exported.has(init.name as string)) inherits.set(w.exportName, new Set([...(inherits.get(w.exportName) ?? []), init.name as string]));
+      else if (!declared.has(init.name as string) || declared.get(init.name as string) === null) opaque(w, `the story is ${init.name as string}, which this file doesn't declare`, at);
+      else storyOf(w, declared.get(init.name as string)!, at, true, seen);
+      return;
+    }
+    if (init.type === 'CallExpression') {
+      const callee = unwrap(init.callee as Node);
+      const factory = callee?.type === 'MemberExpression' && callee.computed !== true && (callee.property as Node)?.name === 'story';
+      if (!factory) return opaque(w, 'the story is built by a call', at);
+      for (const arg of init.arguments as Node[]) {
+        const a = unwrap(arg);
+        if (isObj(a)) storyOf(w, a, at, spreadsOnly, seen);
+        else opaque(w, "a meta.story() argument is not a literal object", arg);
+      }
+      return;
+    }
+    if (!isObj(init)) return; // a CSF 2 function: its parameters come by assignment
+    for (const p of init.properties as Node[]) {
+      if (p.type === 'SpreadElement') {
+        const arg = unwrap(p.argument as Node);
+        if (arg?.type === 'Identifier' && exported.has(arg.name as string)) {
+          inherits.set(w.exportName, new Set([...(inherits.get(w.exportName) ?? []), arg.name as string]));
+        } else if (arg?.type === 'Identifier' && declared.get(arg.name as string)?.type === 'ObjectExpression') {
+          storyOf(w, declared.get(arg.name as string)!, p, true, seen);
+        } else opaque(w, 'the story spreads an object this file does not declare', p);
+        continue;
+      }
+      if (p.type !== 'Property') continue;
+      const key = keyOf(p);
+      if (key === null) opaque(w, 'a computed key in the story', p);
+      else if (spreadsOnly) continue;
+      else if (key === 'parameters') parametersOf(w, valueOf(p), p);
+      else if (key === 'globals') globalsOf(w, valueOf(p), p);
+    }
+  };
+
+  // `X.parameters = …`, `X.parameters.a11y = …`, `X.globals = …`, and anything deeper
+  const assignment = (n: Node) => {
+    const chain: string[] = [];
+    let cur: Node | null = n.left as Node;
+    while (cur?.type === 'MemberExpression') {
+      const prop = cur.computed === true ? stringOf(unwrap(cur.property as Node)) : (cur.property as Node)?.name as string | undefined;
+      chain.unshift(prop ?? '\0computed');
+      cur = unwrap(cur.object as Node);
+    }
+    const i = chain.findIndex((k) => k === 'parameters' || k === 'globals' || k === '\0computed');
+    if (i === -1) return;
+    const story = i === 0 && cur?.type === 'Identifier' && exported.has(cur.name as string) ? cur.name as string : undefined;
+    const w: Where = story === undefined ? fileWide : { exportName: story, span: { from: lineAt(n.start), to: lastLine(n) } };
+    const right = unwrap(n.right as Node);
+    const path = chain.slice(i).join('.');
+    if (path === 'parameters') parametersOf(w, right, n);
+    else if (path === 'parameters.a11y') a11yOf(w, right, n);
+    else if (path === 'globals') globalsOf(w, right, n);
+    else if (chain[i] === 'parameters' || chain[i] === 'globals') {
+      if (path.startsWith('parameters.a11y.') || path === 'globals.a11y' || path.startsWith('globals.a11y.') || chain.includes('\0computed')) {
+        opaque(w, `an assignment to ${path.replace('\0computed', '[…]')}`, n);
+      }
+    } else opaque(w, 'an assignment through a computed key', n);
+  };
+
+  // `export default meta`: the meta is that declaration
+  const metaStatement = (program.body as Node[]).find((s) => s.type === 'ExportDefaultDeclaration');
+  const metaName = unwrap(metaStatement?.declaration as Node | null)?.type === 'Identifier' ? unwrap(metaStatement!.declaration as Node)!.name as string : undefined;
+  const spans = new Map<string, { from: number; to: number }>();
+  const walk = (n: Node) => {
+    for (const x of nodes(n)) {
+      if (x.type === 'AssignmentExpression' && x.left?.type === 'MemberExpression') assignment(x);
+      else if (x.type === 'Property' && keyOf(x) === 'parameters') parametersOf(fileWide, valueOf(x), x);
+      else if (x.type === 'Property' && keyOf(x) === 'globals') globalsOf(fileWide, valueOf(x), x);
+    }
   };
 
   for (const statement of program.body as Node[]) {
     const decl = statement.type === 'ExportNamedDeclaration' ? (statement.declaration as Node | null) : null;
-    const exportName = decl?.type === 'VariableDeclaration' ? ((decl.declarations as Node[])[0]?.id as Node | undefined)?.name as string | undefined
-      : decl?.type === 'FunctionDeclaration' ? (decl.id as Node | null)?.name as string | undefined : undefined;
-    for (const parameters of parametersObjects(statement)) {
-      const a11y = valueOf(propOf(parameters, 'a11y'));
-      if (a11y === null || a11y.type !== 'ObjectExpression') continue;
-      const test = propOf(a11y, 'test');
-      const mode = stringOf(valueOf(test));
-      if (test !== null && (mode === 'todo' || mode === 'off')) add(statement, exportName, `storybook a11y.test ${mode}`, '*', test);
-      const disable = propOf(a11y, 'disable');
-      if (disable !== null && isTrue(valueOf(disable))) add(statement, exportName, 'storybook a11y.disable', '*', disable);
-      const rules = valueOf(propOf(valueOf(propOf(a11y, 'config')), 'rules'));
-      if (rules?.type === 'ArrayExpression') {
-        for (const el of rules.elements as (Node | null)[]) {
-          const rule = unwrap(el);
-          const id = stringOf(valueOf(propOf(rule, 'id')));
-          if (rule !== null && id !== null && isFalse(valueOf(propOf(rule, 'enabled')))) {
-            add(statement, exportName, `storybook a11y rule ${id} disabled`, [id], rule);
-          }
-        }
+    if (decl?.type === 'VariableDeclaration') {
+      for (const d of decl.declarations as Node[]) {
+        if (d.id?.type !== 'Identifier') continue;
+        const w = { exportName: d.id.name as string, span: { from: lineAt(d.start), to: lastLine(d) } };
+        spans.set(w.exportName, w.span);
+        storyOf(w, unwrap(d.init as Node | null), d);
       }
+      continue;
+    }
+    if (decl?.type === 'FunctionDeclaration' && decl.id?.type === 'Identifier') {
+      spans.set(decl.id.name as string, { from: lineAt(decl.start), to: lastLine(decl) });
+      continue;
+    }
+    if (statement.type === 'VariableDeclaration' && metaName !== undefined) {
+      for (const d of statement.declarations as Node[]) {
+        if (d.id?.type === 'Identifier' && d.id.name === metaName) storyOf({ exportName: '\0meta', span: fileWide.span }, unwrap(d.init as Node | null), d);
+        else walk(d);
+      }
+      continue;
+    }
+    if (statement.type === 'ExportDefaultDeclaration') {
+      const meta = unwrap(statement.declaration as Node);
+      if (meta?.type === 'Identifier') continue; // `export default meta`: its declaration is read below
+      // the meta covers the file; read as a story's object, with the file as its scope (`preview.meta({ … })`,
+      // `definePreview({ … })`: the object arguments)
+      const w = { exportName: '\0meta', span: fileWide.span };
+      if (isObj(meta)) storyOf(w, meta, statement);
+      else if (meta?.type === 'CallExpression') for (const a of meta.arguments as Node[]) (isObj(unwrap(a)) ? storyOf(w, unwrap(a), a) : walk(a));
+      else if (meta !== null) walk(meta);
+      continue;
+    }
+    // anything else: its parameters and globals, wherever they are, and every assignment to them
+    walk(statement);
+  }
+  // the meta's overrides cover the file
+  for (const o of own.get('\0meta') ?? []) {
+    const { exportName: _drop, ...rest } = o;
+    void _drop;
+    fileLevel.push({ ...rest, from: 1, to: fileLines });
+  }
+  own.delete('\0meta');
+
+  // a story that spreads or is another story inherits its overrides, with its own export name and span
+  const resolved = (name: string, seen: Set<string>): StoryOverride[] => {
+    if (seen.has(name)) return [];
+    seen.add(name);
+    const mine = own.get(name) ?? [];
+    const inherited = [...(inherits.get(name) ?? [])].flatMap((other) => resolved(other, seen));
+    return [...mine, ...inherited];
+  };
+  const out: StoryOverride[] = [...fileLevel];
+  for (const name of new Set([...own.keys(), ...inherits.keys()])) {
+    const span = spans.get(name);
+    for (const o of resolved(name, new Set())) {
+      out.push(o.exportName === name ? o : { ...o, exportName: name, ...(span === undefined ? {} : { from: span.from, to: span.to }) });
     }
   }
-  return out.sort((a, b) => a.line - b.line);
+  return out.sort((a, b) => a.line - b.line || (a.exportName ?? '').localeCompare(b.exportName ?? ''));
+}
+
+/**
+ * The tags of an axe `runOnly` written as a literal: `['wcag2a', …]`, `{ type: 'tag', values: [...] }` (or `'tags'`).
+ * Null for anything else (rules, a value the parser can't read).
+ */
+function runOnlyTags(v: Node | null): string[] | null {
+  const list = (a: Node | null): string[] | null => {
+    if (a === null || a.type !== 'ArrayExpression') return null;
+    const out: string[] = [];
+    for (const el of a.elements as (Node | null)[]) {
+      const s = stringOf(unwrap(el));
+      if (s === null) return null;
+      out.push(s);
+    }
+    return out;
+  };
+  if (v === null) return null;
+  if (v.type === 'ArrayExpression') return list(v);
+  const single = stringOf(v);
+  if (single !== null) return [single];
+  if (v.type !== 'ObjectExpression') return null;
+  const type = stringOf(valueOf(propOf(v, 'type')));
+  if (type !== 'tag' && type !== 'tags') return null;
+  return list(valueOf(propOf(v, 'values')));
 }
 
 /**
@@ -191,6 +462,7 @@ export interface StorybookVitestInput {
   config: RenderConfig;
   viewport: { width: number; height: number };
   modules: { storybookTest: string; playwright: string }; // absolute paths from resolveFromProject(<packageDir>, …)
+  forcedColors?: boolean; // the browser context emulates forced colours (Playwright's `forcedColors: 'active'`)
   // The project's own Vite config (absolute), when it has one: the project extends it, as Storybook's Vitest recipe has it
   // extend the app's, so the framework plugin the project adds (React's, with the dependencies it pre-bundles) applies.
   viteConfig?: string;
@@ -224,7 +496,7 @@ export function storybookVitestConfig(input: StorybookVitestInput): string {
     '        ],',
     '        test: {',
     `          name: ${q(input.project)},`,
-    `          browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: 'chromium', viewport: { width: ${viewport.width}, height: ${viewport.height} } }] },`,
+    `          browser: { enabled: true, headless: true, provider: playwright(${input.forcedColors === true ? "{ contextOptions: { forcedColors: 'active' } }" : ''}), instances: [{ browser: 'chromium', viewport: { width: ${viewport.width}, height: ${viewport.height} } }] },`,
     '        },',
     '      },',
     '    ],',
@@ -236,12 +508,13 @@ export function storybookVitestConfig(input: StorybookVitestInput): string {
 
 // ---- Vitest's report ----
 
-/** A story of Storybook's `index.json`: where it is written and what Vitest calls it. */
+/** A story of Storybook's `index.json`: where it is written, what Vitest calls it, and its tags. */
 export interface StoryIndexEntry {
   id: string;
   name: string;
   importPath: string; // './src/components/Button.stories.tsx', relative to the package directory
   exportName?: string;
+  tags?: string[];
 }
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -255,7 +528,8 @@ export function storyIndex(index: unknown): StoryIndexEntry[] {
     if (typeof e.id !== 'string' || typeof e.name !== 'string' || typeof e.importPath !== 'string') {
       throw new Error(`Storybook index.json: a story entry has no id, name and importPath: ${JSON.stringify(e)}`);
     }
-    out.push({ id: e.id, name: e.name, importPath: e.importPath, ...(typeof e.exportName === 'string' ? { exportName: e.exportName } : {}) });
+    const tags = Array.isArray(e.tags) ? e.tags.filter((t): t is string => typeof t === 'string') : undefined;
+    out.push({ id: e.id, name: e.name, importPath: e.importPath, ...(typeof e.exportName === 'string' ? { exportName: e.exportName } : {}), ...(tags === undefined ? {} : { tags }) });
   }
   return out;
 }
@@ -276,44 +550,180 @@ export function failureLines(failureMessages: string[]): string[] {
   return [first ?? 'the story test failed'];
 }
 
+/** What one Vitest run says of the stories: the failed ones with `failureLines`, the ones it checked, and any other status. */
+export interface StoryRuns {
+  failed: Map<string, string[]>;
+  ran: Set<string>; // passed or failed: addon-a11y checked the story
+  other: Map<string, string>; // skipped, pending, todo, disabled: no check ran
+}
+
+const firstLine = (m: unknown) => (typeof m === 'string' && m !== '' ? m.replace(ANSI, '').split('\n')[0]! : 'no message');
+
 /**
- * The stories Vitest's JSON report says failed, with `failureLines` of each, and the ids of every story it has a result for.
- * A story is the one named by the result's `meta.storyId`, else by the file's import path and the test's title. Throws for
- * a report it can't trust: not a Vitest JSON report, a file that failed to load (no test ran in it), or a failed test that
- * names no story of the index.
+ * The stories Vitest's JSON report says failed, with `failureLines` of each, and the ids of every story it checked: a
+ * story counts as checked only when its test `passed` or `failed`. A story is the one named by the result's
+ * `meta.storyId`, else by the file's import path and the test's title. Throws for a report it can't trust: not a Vitest
+ * JSON report, a file that failed (to load, or in a hook) with no story test failing in it, a failed test that names no
+ * story of the index, or a run that failed (`exitCode` 1, `success: false`, failed suites or tests) with no story test
+ * failing to explain it.
  */
-export function failedStories(report: unknown, index: StoryIndexEntry[], dir: string): { failed: Map<string, string[]>; ran: Set<string> } {
+export function failedStories(report: unknown, index: StoryIndexEntry[], dir: string, exitCode?: number | null): StoryRuns {
   if (!isObject(report) || !Array.isArray(report.testResults)) throw new Error("not a Vitest JSON report (no 'testResults')");
   const byId = new Map(index.map((e) => [e.id, e]));
   const byPath = new Map(index.map((e) => [`${path.resolve(dir, e.importPath)}\0${e.name}`, e]));
   const failed = new Map<string, string[]>();
   const ran = new Set<string>();
+  const other = new Map<string, string>();
+  let failedTests = 0;
   for (const file of report.testResults as unknown[]) {
     if (!isObject(file)) continue;
     const name = typeof file.name === 'string' ? file.name : '(unnamed file)';
     const assertions = Array.isArray(file.assertionResults) ? (file.assertionResults as unknown[]) : [];
-    if (file.status === 'failed' && assertions.length === 0) {
-      throw new Error(`${name} failed before any story test ran: ${typeof file.message === 'string' && file.message !== '' ? file.message.replace(ANSI, '').split('\n')[0] : 'no message'}`);
-    }
+    if (file.status === 'failed' && assertions.length === 0) throw new Error(`${name} failed before any story test ran: ${firstLine(file.message)}`);
+    let failedHere = 0;
     for (const a of assertions) {
       if (!isObject(a)) continue;
       const meta = isObject(a.meta) ? a.meta : {};
       const story = (typeof meta.storyId === 'string' ? byId.get(meta.storyId) : undefined) ??
         (typeof a.title === 'string' ? byPath.get(`${name}\0${a.title}`) : undefined);
+      if (a.status === 'failed') failedHere++;
       if (story === undefined) {
         if (a.status === 'failed') throw new Error(`Vitest reports a failed test ${JSON.stringify(a.title)} in ${name} that is no story of Storybook's index.json`);
         continue;
       }
-      ran.add(story.id);
+      if (a.status === 'passed' || a.status === 'failed') {
+        ran.add(story.id);
+        other.delete(story.id);
+      } else if (!ran.has(story.id)) other.set(story.id, typeof a.status === 'string' ? a.status : 'without a status');
       if (a.status === 'failed') failed.set(story.id, failureLines(Array.isArray(a.failureMessages) ? (a.failureMessages as string[]) : []));
     }
+    if (file.status === 'failed' && failedHere === 0) throw new Error(`${name} failed, but none of its story tests did: ${firstLine(file.message)}`);
+    failedTests += failedHere;
   }
-  return { failed, ran };
+  if (failedTests === 0) {
+    const why = [
+      ...(exitCode === 1 ? ['it exited with 1'] : []),
+      ...(report.success === false ? ['its report says success: false'] : []),
+      ...(typeof report.numFailedTestSuites === 'number' && report.numFailedTestSuites > 0 ? [`${report.numFailedTestSuites} suites failed`] : []),
+      ...(typeof report.numFailedTests === 'number' && report.numFailedTests > 0 ? [`${report.numFailedTests} tests failed`] : []),
+    ];
+    if (why.length > 0) throw new Error(`the run failed (${why.join(', ')}), but no story test failed to explain it`);
+  }
+  return { failed, ran, other };
+}
+
+// ---- the findings of one run ----
+
+/** A component unit's part of the Storybook pass: its findings, or why the pass can't say (an error). */
+export type StoryA11yResult = { findings: Finding[] } | { error: string };
+
+export interface StoryRunInput {
+  stories: { entry: GalleryEntry; story: StoryIndexEntry }[];
+  result: StoryRuns;
+  overrides: ReadonlyMap<string, StoryOverride[]>; // by the story's importPath
+  preview: { file: string; overrides: StoryOverride[] } | null; // the preview's own overrides cover every story
+  config: RenderConfig;
+  forcedColors: boolean; // the nightly pass under forced colours: the '#forced-colors' units
+  fileOf: (story: StoryIndexEntry) => string; // the story file, repo-relative
+  why: string; // the run, for messages
+}
+
+/** The unit id of a story in one run, the forced-colours one at nightly. */
+export const storyUnitId = (entry: GalleryEntry, config: RenderConfig, forcedColors: boolean) =>
+  renderedUnitId('web', entry.component, entry.state, config, forcedColors ? 'forced-colors' : undefined);
+
+/**
+ * Each story's unit in one Vitest run: `web/storybook-a11y` for each violation of a story whose test failed, and
+ * `web/storybook-a11y-override` for each override that covers it (its file's, by export name; every one of the file when
+ * the index gives no export name; and the preview's). A story Vitest didn't check (no result, or a status other than
+ * passed and failed) is that unit's error, naming its tags. Throws when two stories map to one unit: neither may hide the
+ * other's findings.
+ */
+export function storyUnits(input: StoryRunInput): Map<string, StoryA11yResult> {
+  const { config, forcedColors, result } = input;
+  const out = new Map<string, StoryA11yResult>();
+  const from = new Map<string, string>();
+  for (const { entry, story } of input.stories) {
+    const id = storyUnitId(entry, config, forcedColors);
+    const before = from.get(id);
+    if (before !== undefined) throw new Error(`stories ${before} and ${story.id} both map to unit ${id}; give one another title or export name`);
+    from.set(id, story.id);
+    if (!result.ran.has(story.id)) {
+      const status = result.other.get(story.id);
+      const tags = story.tags ?? [];
+      const hint = status !== undefined ? `Vitest reports it ${status}, so addon-a11y didn't check it`
+        : `${tags.length === 0 ? 'index.json gives it no tags' : `its tags are ${tags.join(', ')}`}${tags.includes('test') ? '' : "; addon-vitest runs only stories tagged 'test' (a '!test' tag excludes one)"}`;
+      out.set(id, { error: `${input.why} has no result for story ${story.id}: ${hint}` });
+      continue;
+    }
+    const render = (): NonNullable<Finding['render']> => ({ component: entry.component, state: entry.state, config, ...(forcedColors ? { check: 'forced-colors' } : {}) });
+    const findings: Finding[] = [];
+    for (const line of result.failed.get(story.id) ?? []) {
+      findings.push({
+        rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', file: input.fileOf(story), snippet: line, render: render(),
+        message: `addon-a11y reports a violation in this story${forcedColors ? ' under forced colours' : ''}, with parameters.a11y.test set to 'error': ${line}`,
+      });
+    }
+    const covering = [
+      ...(input.overrides.get(story.importPath) ?? []).filter((o) => o.exportName === undefined || story.exportName === undefined || o.exportName === story.exportName)
+        .map((o) => ({ o, file: input.fileOf(story) })),
+      ...(input.preview?.overrides ?? []).map((o) => ({ o, file: input.preview!.file })),
+    ];
+    for (const { o, file } of covering) {
+      findings.push({
+        rule: 'web/storybook-a11y-override', scope: 'web', stage: 'rendered', file, line: o.line, snippet: o.text, render: render(),
+        message: `${o.marker}: this override can keep addon-a11y's violations out of CI, so it needs a reason (a \`// izzy-ds: <reason>\` comment within it or on the line above)`,
+        suppression: { marker: o.marker, ...(o.reason === undefined ? {} : { reason: o.reason }) },
+      });
+    }
+    out.set(id, { findings });
+  }
+  return out;
+}
+
+// ---- the WCAG level ----
+
+/**
+ * The axe tags `.storybook/preview.*` has addon-a11y run: the tags of `parameters.a11y.options.runOnly` as a literal,
+ * `'default'` without a `runOnly` (axe's default rules), or null when the parser can't tell (a value that isn't a plain
+ * literal, a `runOnly` of rules).
+ */
+export function projectA11yTags(previewText: string): string[] | 'default' | null {
+  let program: Node;
+  try {
+    program = parseAny(previewText).program;
+  } catch {
+    return null;
+  }
+  for (const parameters of parametersObjects(program)) {
+    const a11yProp = propOf(parameters, 'a11y');
+    if (a11yProp === null) continue;
+    const a11y = valueOf(a11yProp);
+    if (a11y === null || a11y.type !== 'ObjectExpression') return null;
+    const options = propOf(a11y, 'options');
+    if (options === null) return (a11y.properties as Node[]).some((p) => p.type !== 'Property') ? null : 'default';
+    const o = valueOf(options);
+    if (o === null || o.type !== 'ObjectExpression' || (o.properties as Node[]).some((p) => p.type !== 'Property')) return null;
+    const runOnly = propOf(o, 'runOnly');
+    return runOnly === null ? 'default' : runOnlyTags(valueOf(runOnly));
+  }
+  return 'default';
+}
+
+/**
+ * The plan's WCAG tags addon-a11y doesn't run, given the preview's `projectA11yTags` and the tags axe's default rules
+ * cover: the missing ones, or null when the preview can't tell.
+ */
+export function uncheckedTags(tags: string[] | 'default' | null, planTags: readonly string[], axeDefault: readonly string[]): string[] | null {
+  if (tags === null) return null;
+  const covered = new Set(tags === 'default' ? axeDefault : tags);
+  return planTags.filter((t) => !covered.has(t));
 }
 
 // ---- the run ----
 
 const RUN_TIMEOUT_MS = 600_000; // one rendering's Vitest run
+const PASS_TIMEOUT_MS = 1_800_000; // the whole pass, every rendering's run together
 const RUN_GRACE_MS = 10_000; // Vitest closes its browser on SIGTERM; SIGKILL after this
 const VITE_CONFIGS = ['vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs', 'vite.config.cts', 'vite.config.cjs'];
 
@@ -343,26 +753,44 @@ const PREVIEWS = ['preview.tsx', 'preview.ts', 'preview.jsx', 'preview.js', 'pre
 
 /**
  * Whether the project's `.storybook/preview.*` sets `parameters.a11y.test = 'error'` (`projectA11yEnforced`), with the
- * file it read. With none, addon-a11y violations never reach CI, and the Vitest run is skipped (spec §7.2).
+ * file it read and its text. With none, addon-a11y violations never reach CI, and the Vitest run is skipped (spec §7.2).
  */
-export async function previewEnforcesA11y(packageDir: string, configDir: string): Promise<{ enforced: boolean; file: string | null }> {
+export async function previewEnforcesA11y(packageDir: string, configDir: string): Promise<{ enforced: boolean; file: string | null; text?: string }> {
   const found = await existingFile(packageDir, PREVIEWS.map((n) => `${configDir}/${n}`));
   if (found === null) return { enforced: false, file: null };
-  return { enforced: projectA11yEnforced(await readTextSafe(packageDir, found)), file: found };
+  const text = await readTextSafe(packageDir, found);
+  return { enforced: projectA11yEnforced(text), file: found, text };
 }
 
 /**
- * Runs Storybook's Vitest plugin once per rendering and reports, keyed by component unit id, the findings of each story it
- * covers: `web/storybook-a11y` for each violation of a story whose test failed, and `web/storybook-a11y-override` for each
- * override in its story file (the one place a `todo` or `off` leaves a trace, since addon-a11y gives CI no output then).
- * An id maps to an empty list for a story that ran clean. Throws (the caller's `web:rendered:storybook-a11y` error unit)
- * for what the run can't answer: a missing tool, a Vitest run that fails to start, times out or writes no report.
+ * A story file of index.json (`importPath`, relative to the package directory, `./` and `../` included) as a path relative
+ * to the repo root, where it must be: a monorepo's stories may sit outside the package directory.
+ */
+export async function storyFile(root: string, dir: string, importPath: string): Promise<string> {
+  const rel = toRepoPath(root, path.resolve(dir, importPath));
+  await resolveInside(root, rel);
+  return rel;
+}
+
+export interface StorybookA11yOptions {
+  forcedColors?: RenderConfig; // nightly: one more run, under forced colours, at this rendering
+  limits?: { runMs: number; passMs: number }; // tests only
+}
+
+/**
+ * Runs Storybook's Vitest plugin once per rendering (and, at nightly, once under forced colours) and reports, keyed by
+ * component unit id, each story's `storyUnits`. A run that fails (doesn't start, times out, writes no report or one it
+ * can't trust), or one the pass's shared deadline leaves no time for, is the error of each of its units. Throws (the
+ * caller's `web:rendered:storybook-a11y` error unit) for what stops every run: a missing tool or index, a story file it
+ * can't read.
  */
 export async function runStorybookA11y(
-  ctx: AdapterContext<WebOptions>, configs: RenderConfig[], entries: GalleryEntry[],
-): Promise<Map<string, Finding[]>> {
+  ctx: AdapterContext<WebOptions>, configs: RenderConfig[], entries: GalleryEntry[], opts: StorybookA11yOptions = {},
+): Promise<Map<string, StoryA11yResult>> {
   const gallery = ctx.options.rendered?.gallery;
   if (gallery === undefined || gallery.kind !== 'storybook') throw new Error('the Storybook accessibility run needs a storybook gallery');
+  const { runMs, passMs } = opts.limits ?? { runMs: RUN_TIMEOUT_MS, passMs: PASS_TIMEOUT_MS };
+  const deadline = Date.now() + passMs;
   const dir = await resolveInside(ctx.root, ctx.config.packageDir);
   const configDir = await resolveInside(dir, gallery.configDir);
   const index = storyIndex(JSON.parse(await readTextSafe(dir, `${gallery.staticDir}/index.json`)) as unknown);
@@ -373,8 +801,9 @@ export async function runStorybookA11y(
     if (story === undefined) throw new Error(`Storybook's index.json has no story ${entry.storyId}`);
     return [{ entry, story }];
   });
-  const out = new Map<string, Finding[]>();
-  if (stories.length === 0 || configs.length === 0) return out;
+  const out = new Map<string, StoryA11yResult>();
+  const runs = [...configs.map((config) => ({ config, forcedColors: false })), ...(opts.forcedColors === undefined ? [] : [{ config: opts.forcedColors, forcedColors: true }])];
+  if (stories.length === 0 || runs.length === 0) return out;
 
   const modules = {
     storybookTest: specifier(resolveFromProject(dir, '@storybook/addon-vitest/vitest-plugin')),
@@ -383,24 +812,46 @@ export async function runStorybookA11y(
   const vitest = await binOf(dir, 'vitest');
   const viteConfig = await existingFile(dir, VITE_CONFIGS);
   const viteConfigPath = viteConfig === null ? undefined : await resolveInside(dir, viteConfig);
-  const fileOf = (story: StoryIndexEntry) => toRepoPath(ctx.root, path.resolve(dir, story.importPath));
-
-  // each story file's overrides, read once
+  const files = new Map<string, string>(); // importPath -> repo-relative
   const overrides = new Map<string, StoryOverride[]>();
-  for (const story of new Set(stories.map((s) => s.story.importPath))) {
-    // Storybook writes './src/…'; the safe reader takes no '.' segment
-    overrides.set(story, storyA11yOverrides(await readTextSafe(dir, path.posix.normalize(story))));
+  for (const importPath of new Set(stories.map((s) => s.story.importPath))) {
+    const file = await storyFile(ctx.root, dir, importPath);
+    files.set(importPath, file);
+    overrides.set(importPath, storyA11yOverrides(await readTextSafe(ctx.root, file)));
   }
+  const fileOf = (story: StoryIndexEntry) => files.get(story.importPath)!;
+  const previewFound = await previewEnforcesA11y(dir, gallery.configDir);
+  const preview = previewFound.file === null || previewFound.text === undefined ? null
+    : { file: toRepoPath(ctx.root, path.join(dir, previewFound.file)), overrides: storyA11yOverrides(previewFound.text, { preview: true }) };
 
-  for (const config of configs) {
-    const key = configKey(config);
+  const set = (results: Map<string, StoryA11yResult>) => {
+    for (const [id, r] of results) {
+      if (out.has(id)) throw new Error(`two stories map to unit ${id}`);
+      out.set(id, r);
+    }
+  };
+  const failAll = (forcedColors: boolean, config: RenderConfig, error: string) => {
+    const results = new Map<string, StoryA11yResult>();
+    for (const { entry } of stories) results.set(storyUnitId(entry, config, forcedColors), { error });
+    set(results);
+  };
+
+  for (const { config, forcedColors } of runs) {
+    const key = `${configKey(config)}${forcedColors ? '-forced-colors' : ''}`;
+    const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)}${forcedColors ? ', forced colours' : ''})`;
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      failAll(forcedColors, config, `${why} didn't start: the Storybook pass ran out of its ${passMs / 1000} s`);
+      continue;
+    }
     const configFile = `.izzy-ds/cache/web/vitest.${key}.config.mjs`;
     const reportFile = `.izzy-ds/cache/web/vitest.${key}.json`;
     await removeFileSafe(ctx.root, reportFile); // never a stale report for this run
     await writeFileSafe(ctx.root, configFile, storybookVitestConfig({
-      root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules,
+      root: dir, configDir, project: `izzy-ds-${key}`, config, viewport: viewportFor(config), modules, forcedColors,
       ...(viteConfigPath === undefined ? {} : { viteConfig: viteConfigPath }),
     }));
+    const limit = Math.min(runMs, left);
     let timedOut = false;
     let timer: NodeJS.Timeout | undefined;
     const ran = await spawnRunner(
@@ -412,46 +863,32 @@ export async function runStorybookA11y(
         timer = setTimeout(() => {
           timedOut = true;
           void terminateGroup(child, RUN_GRACE_MS);
-        }, RUN_TIMEOUT_MS);
+        }, limit);
       },
     ).finally(() => clearTimeout(timer));
-    const why = `Storybook's Vitest run (${renderedUnitId('web', 'x', 'y', config).slice('web:rendered:x/y@'.length)})`;
-    if (timedOut) throw new Error(`${why} didn't finish in ${RUN_TIMEOUT_MS / 1000} s`);
-    if (ran.code !== 0 && ran.code !== 1) {
-      throw new Error(`${why} exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 8) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 8)}`}`);
-    }
-    let report: unknown;
     try {
-      report = JSON.parse(await readTextSafe(ctx.root, reportFile));
-    } catch (err) {
-      throw new Error(`${why} wrote no readable report${tail(ran.stderr || ran.stdout, 6) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 6)}`} (${errorText(err)})`, { cause: err });
-    }
-    let result: ReturnType<typeof failedStories>;
-    try {
-      result = failedStories(report, index, dir);
-    } catch (err) {
-      throw new Error(`${why}: ${errorText(err)}`, { cause: err });
-    }
-
-    for (const { entry, story } of stories) {
-      if (!result.ran.has(story.id)) throw new Error(`${why} has no result for story ${story.id}`);
-      const render = (check?: string): NonNullable<Finding['render']> => ({ component: entry.component, state: entry.state, config, ...(check === undefined ? {} : { check }) });
-      const findings: Finding[] = [];
-      for (const line of result.failed.get(story.id) ?? []) {
-        findings.push({
-          rule: 'web/storybook-a11y', scope: 'web', stage: 'rendered', file: fileOf(story), snippet: line, render: render(),
-          message: `addon-a11y reports a violation in this story, with parameters.a11y.test set to 'error': ${line}`,
-        });
+      if (timedOut) {
+        throw new Error(limit < runMs ? `${why} was stopped at the Storybook pass's deadline (${passMs / 1000} s for every run)` : `${why} didn't finish in ${runMs / 1000} s`);
       }
-      for (const o of overrides.get(story.importPath) ?? []) {
-        if (o.exportName !== undefined && o.exportName !== story.exportName) continue;
-        findings.push({
-          rule: 'web/storybook-a11y-override', scope: 'web', stage: 'rendered', file: fileOf(story), line: o.line, snippet: o.text, render: render(),
-          message: `${o.marker}: this override keeps addon-a11y's violations out of CI, so it needs a reason (a \`// izzy-ds: <reason>\` comment on this line or the line above)`,
-          suppression: { marker: o.marker, ...(o.reason === undefined ? {} : { reason: o.reason }) },
-        });
+      if (ran.code !== 0 && ran.code !== 1) {
+        throw new Error(`${why} exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 8) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 8)}`}`);
       }
-      out.set(renderedUnitId('web', entry.component, entry.state, config), findings);
+      let report: unknown;
+      try {
+        report = JSON.parse(await readTextSafe(ctx.root, reportFile));
+      } catch (err) {
+        throw new Error(`${why} wrote no readable report${tail(ran.stderr || ran.stdout, 6) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 6)}`} (${errorText(err)})`, { cause: err });
+      }
+      let result: StoryRuns;
+      try {
+        result = failedStories(report, index, dir, ran.code);
+      } catch (err) {
+        throw new Error(`${why}: ${errorText(err)}${tail(ran.stderr, 4) === '' ? '' : `: ${tail(ran.stderr, 4)}`}`, { cause: err });
+      }
+      set(storyUnits({ stories, result, overrides, preview, config, forcedColors, fileOf, why }));
+    } catch (err) {
+      if (/both map to unit|two stories map to unit/.test(errorText(err))) throw err;
+      failAll(forcedColors, config, errorText(err));
     }
   }
   return out;

@@ -15,7 +15,7 @@ import type { CheckUnitResult, RenderConfig, Tier } from '../../../src/core/type
 import { renderedUnitId } from '../../../src/check/units.js';
 import { loadSpecs } from '../../../src/spec/load.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
-import { runRendered } from '../../../src/adapters/web/rendered/run-rendered.js';
+import { runRendered, storybookA11yAt } from '../../../src/adapters/web/rendered/run-rendered.js';
 import { materializeKitFiles } from './helpers.js';
 
 const SLOW = process.env.IZZY_DS_SLOW_TESTS === '1';
@@ -123,5 +123,27 @@ describe.skipIf(!SLOW)('runRendered on web-react, a Storybook gallery (pr, scope
     expect(u.detail ?? '', show([u])).not.toContain('pseudo-locale not loaded on this page');
     expect(u.findings.some((f) => (f.snippet ?? '').includes('FAKE DATA'))).toBe(false);
     expect(unitOf(pr, renderedUnitId('web', 'Button', 'default', DARK_EN)).outcome).not.toBe('error');
+  });
+});
+
+// Round 2 (finding 6): at nightly, addon-a11y runs once more with Playwright's forced-colours emulation, and at AA the
+// fixture's preview (axe's default rules) leaves no WCAG tag of the plan out.
+describe.skipIf(!SLOW)('the Storybook pass under forced colours, and the WCAG level (round 2)', () => {
+  it('makes a forced-colours unit per story from a real Vitest run, and no level note at AA', async () => {
+    const ctx = await ctxOf('nightly', { all: true });
+    const entries = ['default', 'muted', 'disabled'].map((state) => ({ component: 'Button', state, storyId: `components-button--${state}` }));
+    const { byUnit, units } = await storybookA11yAt(ctx, { dir: root } as never, [], entries, { forcedColors: DARK_EN });
+    expect(units, JSON.stringify(units)).toEqual([]);
+    const ids = entries.map((e) => renderedUnitId('web', 'Button', e.state, DARK_EN, 'forced-colors'));
+    expect([...byUnit.keys()].sort()).toEqual([...ids].sort());
+    for (const id of ids) expect(byUnit.get(id), JSON.stringify(byUnit.get(id))).not.toHaveProperty('error');
+    const disabled = byUnit.get(ids[2]!) as { findings: { rule: string; render?: { check?: string } }[] };
+    expect(disabled.findings.map((f) => [f.rule, f.render?.check])).toEqual([['web/storybook-a11y-override', 'forced-colors']]);
+    console.log('forced-colours outcome per story:', JSON.stringify([...byUnit].map(([id, r]) => [id.split('@')[0], 'findings' in r ? r.findings.map((f) => f.rule) : r])));
+    expect(running(path.join(root, '.izzy-ds/cache/web/vitest.'))).toEqual([]);
+  }, 300_000);
+
+  it('reports no wcag-level note in the pr run', () => {
+    expect(pr.some((r) => r.unit === 'web:rendered:storybook-a11y:wcag-level'), show(pr)).toBe(false);
   });
 });

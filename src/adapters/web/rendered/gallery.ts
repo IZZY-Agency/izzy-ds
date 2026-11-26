@@ -88,3 +88,23 @@ export function routeUrl(template: string, baseUrl: string, c: RenderConfig): st
   const query = `brand=${enc(c.brand)}&theme=${enc(c.appearance)}&dir=${enc(c.direction)}`;
   return `${baseUrl}${path}${path.includes('?') ? '&' : '?'}${query}`;
 }
+
+/**
+ * The entries that give a component and state no other entry gives, and those that share one (`Forms/Button` and
+ * `Marketing/Button`, each with `Primary`). A unit id holds only the component and the state, so two entries there would
+ * write each other's results: the caller makes each shared one an error, never an overwrite.
+ */
+export function splitCollisions(entries: GalleryEntry[]): { unique: GalleryEntry[]; collided: { component: string; state: string; entries: GalleryEntry[] }[] } {
+  const by = new Map<string, GalleryEntry[]>();
+  for (const e of entries) {
+    const k = `${e.component}\0${e.state}`;
+    by.set(k, [...(by.get(k) ?? []), e]);
+  }
+  const unique: GalleryEntry[] = [];
+  const collided: { component: string; state: string; entries: GalleryEntry[] }[] = [];
+  for (const same of by.values()) {
+    if (same.length === 1) unique.push(same[0]!);
+    else collided.push({ component: same[0]!.component, state: same[0]!.state, entries: same });
+  }
+  return { unique, collided };
+}

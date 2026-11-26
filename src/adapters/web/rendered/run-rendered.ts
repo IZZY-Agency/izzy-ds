@@ -17,7 +17,7 @@ import type { TextItem } from '../pseudo/classify.js';
 import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../source/impeccable-run.js';
 import { binOf } from '../tools.js';
 import { webDistDir, type ThemesManifest } from '../tokens/output.js';
-import { entryUrl, galleryEntries, routeUrl, type GalleryEntry } from './gallery.js';
+import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
 import { impeccableBrowserEnv } from './impeccable-browser.js';
 import { loopingAnimationConfig } from './looping-animations.js';
 import { renderMatrix } from './matrix.js';
@@ -27,7 +27,7 @@ import {
 } from './plan-file.js';
 import { runBuild, startServer, type Running } from './server.js';
 import { serveStatic } from './static-server.js';
-import { previewEnforcesA11y, runStorybookA11y } from './storybook-a11y.js';
+import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
 import { ANSI, spawnRunner, tail } from './spawn-runner.js';
 
 export { screenshotsComparable };
@@ -39,6 +39,7 @@ export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
 const SETUP = 'web:rendered:setup';
 const IMPECCABLE = 'web:rendered:impeccable';
 const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
+const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
 const NOT_LINUX = 'screenshots compare only on linux (the pinned CI image)';
 const NOT_WIRED = 'pseudo-locale not loaded on this page';
 const A11Y_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -74,6 +75,10 @@ function parseThemes(text: string, file: string): ThemesManifest {
   return t as ThemesManifest;
 }
 
+/** The rendering of the nightly forced-colours pass: the default look, ltr, the source locale. */
+export const forcedColorsLook = (ctx: AdapterContext<WebOptions>, themes: ThemesManifest): RenderConfig =>
+  ({ brand: themes.default.brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale });
+
 /** The plan's units: one per entry or route and configuration, a forced-colours unit per entry at nightly. */
 export function planUnits(
   ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
@@ -108,15 +113,21 @@ export function planUnits(
     for (const e of entries) units.push(entryUnit(e, projection, []));
     for (const t of routes) units.push(routeUnit(t, projection, []));
   }
-  // nightly, a states-route gallery only: axe under forced colours, at the default look
+  // nightly, a states-route gallery only: axe under forced colours, at the default look (a Storybook gallery runs it
+  // through addon-a11y instead: storybookA11yAt's forced-colours run)
   if (ctx.tier === 'nightly' && !storybook) {
-    const look: RenderConfig = { brand: themes.default.brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale };
+    const look = forcedColorsLook(ctx, themes);
     for (const e of entries) {
       units.push({
         id: renderedUnitId('web', e.component, e.state, look, 'forced-colors'), component: e.component, state: e.state, config: look,
         url: entryUrl(r.gallery, baseUrl, e, look), checks: ['axe'], forcedColors: true, screenshot: '',
       });
     }
+  }
+  const seen = new Set<string>();
+  for (const u of units) {
+    if (seen.has(u.id)) throw new Error(`two units have the id ${u.id}: two gallery entries or routes give one component, state and rendering`);
+    seen.add(u.id);
   }
   return { units, projection };
 }
@@ -292,14 +303,23 @@ async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId:
 // ---- Storybook accessibility (storybook-a11y.ts) ----
 
 /**
- * Adds Storybook's accessibility findings to the component units they belong to. A story's unit that the Playwright pass
- * made no unit for (a story has no axe check there) is made here, `pass` when its Vitest run was clean. An `error` unit keeps
- * its error.
+ * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
+ * made no unit for (a story has no axe check there, a forced-colours unit) is made here: `pass` when its Vitest run was
+ * clean, `fail` with findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the
+ * unit an error, keeping its findings.
  */
-export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, Finding[]>): CheckUnitResult[] {
+export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
   const out = [...results];
-  for (const [unit, findings] of byUnit) {
+  for (const [unit, raw] of byUnit) {
+    const r0: StoryA11yResult = Array.isArray(raw) ? { findings: raw } : raw;
     const i = out.findIndex((r) => r.unit === unit);
+    if ('error' in r0) {
+      const detail = `the Storybook accessibility pass: ${r0.error}`;
+      if (i === -1) out.push(plain(unit, 'error', detail));
+      else if (out[i]!.outcome !== 'error') out[i] = { ...out[i]!, outcome: 'error', detail: out[i]!.detail === undefined ? detail : `${out[i]!.detail}; ${detail}` };
+      continue;
+    }
+    const { findings } = r0;
     if (i === -1) {
       out.push({ unit, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
       continue;
@@ -312,26 +332,39 @@ export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyM
 }
 
 /**
- * The Vitest run of a Storybook gallery: its findings by unit, or the one unit that says why it didn't answer. Without
+ * The Vitest run of a Storybook gallery: its results by unit, and the units that say what it didn't answer: why it didn't
+ * run, and the plan's WCAG tags the project's addon-a11y options leave out (`not-run`, naming them). Without
  * `parameters.a11y.test = 'error'` in the project's preview, addon-a11y violations never reach CI, so the run is skipped
- * (spec §7.2) and the other Storybook units still run.
+ * (spec §7.2) and the other Storybook units still run. `forcedColors` (nightly) adds the run under forced colours.
  */
 export async function storybookA11yAt(
   ctx: AdapterContext<WebOptions>, p: WebProject, configs: RenderConfig[], entries: GalleryEntry[],
-): Promise<{ byUnit: Map<string, Finding[]>; unit: CheckUnitResult | null }> {
+  opts: { a11yTags?: readonly string[]; forcedColors?: RenderConfig } = {},
+): Promise<{ byUnit: Map<string, StoryA11yResult>; units: CheckUnitResult[] }> {
   const gallery = ctx.options.rendered!.gallery;
-  const none = new Map<string, Finding[]>();
-  if (gallery.kind !== 'storybook') return { byUnit: none, unit: null };
+  const none = new Map<string, StoryA11yResult>();
+  if (gallery.kind !== 'storybook') return { byUnit: none, units: [] };
   try {
-    if (!(await previewEnforcesA11y(p.dir, gallery.configDir)).enforced) {
+    const preview = await previewEnforcesA11y(p.dir, gallery.configDir);
+    if (!preview.enforced) {
       return {
         byUnit: none,
-        unit: plain(STORYBOOK_A11Y, 'not-run', `${gallery.configDir}/preview.* doesn't set parameters.a11y.test = 'error', so addon-a11y violations never reach CI (spec §7.2)`),
+        units: [plain(STORYBOOK_A11Y, 'not-run', `${gallery.configDir}/preview.* doesn't set parameters.a11y.test = 'error', so addon-a11y violations never reach CI (spec §7.2)`)],
       };
     }
-    return { byUnit: await runStorybookA11y(ctx, configs, entries), unit: null };
+    const units: CheckUnitResult[] = [];
+    const planTags = opts.a11yTags ?? A11Y_AA;
+    const missing = uncheckedTags(projectA11yTags(preview.text ?? ''), planTags, A11Y_AA);
+    if (missing === null || missing.length > 0) {
+      const level = ctx.config.a11yLevel;
+      units.push(plain(STORYBOOK_A11Y_LEVEL, 'not-run', missing === null
+        ? `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which izzy-ds can't read, so the WCAG ${level} tags (${planTags.join(', ')}) aren't confirmed as checked; write runOnly as a literal list of tags`
+        : `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which leave out the WCAG ${level} tags ${missing.join(', ')}, so their rules weren't checked; add them to parameters.a11y.options.runOnly`));
+    }
+    const byUnit = await runStorybookA11y(ctx, configs, entries, opts.forcedColors === undefined ? {} : { forcedColors: opts.forcedColors });
+    return { byUnit, units };
   } catch (err) {
-    return { byUnit: none, unit: plain(STORYBOOK_A11Y, 'error', errorText(err)) };
+    return { byUnit: none, units: [plain(STORYBOOK_A11Y, 'error', errorText(err))] };
   }
 }
 
@@ -388,8 +421,11 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       baseUrl = r.baseUrl!;
     }
     const wanted = new Set(components);
-    const entries = (await galleryEntries(r.gallery, baseUrl, p.dir)).filter((e) => wanted.has(e.component));
-    if (entries.length === 0 && routes.length === 0) return [];
+    // two entries that give one component and state would share every unit id: each is an error, never an overwrite
+    const { unique: entries, collided } = splitCollisions((await galleryEntries(r.gallery, baseUrl, p.dir)).filter((e) => wanted.has(e.component)));
+    const collisions = collided.flatMap(({ component, state, entries: same }) => configs.map((c) => plain(renderedUnitId('web', component, state, c), 'error',
+      `${same.length} gallery entries give ${component}/${state} (${same.map((e) => e.storyId ?? `${e.component}/${e.state}`).join(', ')}); a unit id names one, so none is checked`)));
+    if (entries.length === 0 && routes.length === 0) return collisions;
     const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
     const plan: RenderPlan = { v: 1, root: ctx.root, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
 
@@ -406,7 +442,9 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
     const report = await reportErrors(ctx.root);
     const runError = ran.code === 0 || ran.code === 1 ? null
       : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
-    const a11y = await storybookA11yAt(ctx, p, configs, entries);
+    const a11y = await storybookA11yAt(ctx, p, configs, entries, {
+      a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
+    });
     const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
     const imp = await impeccableAt(p, atProjection);
 
@@ -420,7 +458,7 @@ export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { updat
       results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable));
     }
     if (imp.unit !== null) results.push(imp.unit);
-    if (a11y.unit !== null) results.push(a11y.unit);
+    results.push(...a11y.units, ...collisions);
     return mergeStorybookA11y(results, a11y.byUnit);
   } catch (err) {
     return [plain(SETUP, 'error', errorText(err))];

@@ -66,18 +66,27 @@ export function hoverDeadline(started: number, timeout: number): number {
 }
 
 /** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
+export const STORYBOOK_PREVIEW_MS = 10_000; // the preview runtime is there (Storybook sets it as its bundle loads)
+export const STORY_RENDER_MS = 30_000; // the story's render reaches a final phase
+
 /**
  * Waits until Storybook has rendered the story: its render phase (`__STORYBOOK_PREVIEW__.currentRender.phase`, Storybook
  * 10's preview runtime) is `finished`, after the play function and `afterEach`. The body's `sb-show-main` class comes
- * before React renders, so it proves nothing. A story that throws fails the unit with Storybook's own message.
+ * before React renders, so it proves nothing. A story that throws fails the unit with Storybook's own message. Each wait has
+ * its own deadline, so a page that is no Storybook preview, or a runtime whose internals moved, fails fast and says which.
  */
-async function storyRendered(page: Page): Promise<void> {
+export async function storyRendered(page: Pick<Page, 'waitForFunction' | 'evaluate'>): Promise<void> {
+  await page.waitForFunction(() => '__STORYBOOK_PREVIEW__' in window, undefined, { polling: 50, timeout: STORYBOOK_PREVIEW_MS }).catch((err: unknown) => {
+    throw new Error(`no Storybook preview on this page: window.__STORYBOOK_PREVIEW__ is absent after ${STORYBOOK_PREVIEW_MS / 1000} s (${String((err as Error)?.message ?? err).split('\n')[0]})`, { cause: err });
+  });
   const phase = await page.waitForFunction(() => {
     const preview = (window as { __STORYBOOK_PREVIEW__?: { currentRender?: { phase?: string } } }).__STORYBOOK_PREVIEW__;
     const now = preview?.currentRender?.phase;
     if (document.body.classList.contains('sb-show-errordisplay')) return 'errored';
     return now === 'finished' || now === 'errored' || now === 'aborted' ? now : false;
-  }, undefined, { polling: 50 }).then((h) => h.jsonValue());
+  }, undefined, { polling: 50, timeout: STORY_RENDER_MS }).then((h) => h.jsonValue()).catch((err: unknown) => {
+    throw new Error(`Storybook didn't finish rendering the story in ${STORY_RENDER_MS / 1000} s: __STORYBOOK_PREVIEW__.currentRender.phase never became finished, errored or aborted (${String((err as Error)?.message ?? err).split('\n')[0]})`, { cause: err });
+  });
   if (phase !== 'finished') {
     const message = await page.evaluate(() => document.getElementById('error-message')?.textContent?.trim() ?? '');
     throw new Error(`Storybook didn't render the story (${phase})${message === '' ? '' : `: ${message}`}`);
