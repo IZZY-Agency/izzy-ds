@@ -18,7 +18,7 @@ import { loadTokenSource } from '../tokens/resolve.js';
 import { contrastFile, expectedTestFile, writeTokenSource } from './adopt/dtcg.js';
 import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
-import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners } from './codeowners.js';
+import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners, readOwners } from './codeowners.js';
 import { proposePlatformConfig } from './defaults.js';
 import { assertPackageDir, detectPlatforms } from './detect.js';
 import { foundationSteps } from './foundations.js';
@@ -271,6 +271,33 @@ async function wiredAgents(root: string): Promise<AgentId[]> {
   return found.length > 0 ? found : ['claude-code', 'codex'];
 }
 
+// The config a first setup creates (a re-run plans from the one on disk and builds none): the chosen platforms' proposed
+// config, the prefix from --prefix or package.json's name, and a consumer's pin.
+async function draftConfigOf(
+  root: string,
+  opts: SetupOptions,
+  at: { chosen: readonly Platform[]; level: 'strict' | 'observe'; packageDir: string; consumer: boolean; home: HomePin | undefined },
+): Promise<Config> {
+  const platforms: Partial<Record<Platform, PlatformConfig>> = {};
+  for (const p of at.chosen) platforms[p] = await proposePlatformConfig(root, p, at.level, at.packageDir);
+  return {
+    version: 1,
+    role: opts.role,
+    prefix: opts.prefix ?? (await defaultPrefix(root, at.packageDir)),
+    sourceLocale: opts.sourceLocale,
+    locales: opts.locales,
+    a11yLevel: opts.a11y,
+    core: { level: at.level, gaps: [] },
+    platforms,
+    outputs: at.consumer ? [] : [...new Set([...at.chosen, ...(opts.outputs ?? [])])],
+    outputOptions: {},
+    packageDir: at.packageDir,
+    globalStyles: [],
+    ...(at.home ? { home: at.home } : {}),
+    levelChanges: [],
+  };
+}
+
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   const pkgRoot = deps.pkgRoot ?? packageRoot();
@@ -297,35 +324,37 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
   if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
   const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
-  const fetched = homeSpec === null ? null : await fetchHomeArtifact(root, homeSpec, deps.git ? { git: deps.git } : {});
   const cli = await cliCommand(root, packageDir, pkgRoot);
+  // a re-run mirrors the home the config pins, as sync does (PR #21 review): the pinned commit, and the pinned artifact;
+  // moving the pin is sync --ref's
+  const pinned = onDisk?.home;
+  const movePin = `; init plans from the pin in ${CONFIG_PATH}: to move it, run ${cli} sync --ref <tag>`;
+  const fetched =
+    homeSpec === null
+      ? null
+      : await fetchHomeArtifact(root, homeSpec, { ...(pinned === undefined ? {} : { expectCommit: pinned.commit }), ...(deps.git ? { git: deps.git } : {}) }).catch((e: unknown) => {
+          if (pinned !== undefined && e instanceof PlanError && e.message.startsWith(`tag ${homeSpec.ref} moved: `)) throw new PlanError(e.code, `${e.message}${movePin}`);
+          throw e;
+        });
+  if (pinned !== undefined && fetched !== null && fetched.digest !== pinned.digest) {
+    throw new PlanError('invalid', `the home ${pinned.url}#${pinned.ref} (commit ${fetched.commit}) publishes artifact ${fetched.digest}, not the pinned ${pinned.digest}; nothing was planned or written${movePin}`);
+  }
 
   // 1. the config, parsed at every step: a consumer's pin is in it from the start
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
   const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
-  const platforms: Partial<Record<Platform, PlatformConfig>> = {};
-  for (const p of chosen) platforms[p] = await proposePlatformConfig(root, p, level, packageDir);
-  const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
-  const draftConfig: Config = {
-    version: 1,
-    role: opts.role,
-    prefix: opts.prefix ?? (await defaultPrefix(root, packageDir)),
-    sourceLocale: opts.sourceLocale,
-    locales: opts.locales,
-    a11yLevel: opts.a11y,
-    core: { level, gaps: [] },
-    platforms,
-    outputs: consumer ? [] : [...new Set([...chosen, ...(opts.outputs ?? [])])],
-    outputOptions: {},
-    packageDir,
-    globalStyles: [],
-    ...(home ? { home } : {}),
-    levelChanges: [],
-  };
-  let config = onDisk ?? parsedConfig(configText(draftConfig));
-  const configStep = { kind: 'create' as const, path: CONFIG_PATH, contents: configText(draftConfig), owner: 'project' as const };
-  const steps: ApplyStep[] = onDisk === null ? [configStep] : [];
+  // a re-run builds no draft (PR #21 review): the config on disk wins, so neither its platforms are proposed again nor its
+  // prefix derived again (a package.json with no usable name would refuse a prefix the config already holds)
+  let config: Config;
+  let configStep: { kind: 'create'; path: string; contents: string; owner: 'project' } | null = null;
+  if (onDisk !== null) config = onDisk;
+  else {
+    const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
+    configStep = { kind: 'create', path: CONFIG_PATH, contents: configText(await draftConfigOf(root, opts, { chosen, level, packageDir, consumer, home })), owner: 'project' };
+    config = parsedConfig(configStep.contents);
+  }
+  const steps: ApplyStep[] = configStep === null ? [] : [configStep];
   const notes: string[] = [];
   const conflicts: Conflict[] = [];
   const hooks: HookListing[] = [];
@@ -334,7 +363,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   // 2. the token source, or a consumer's mirror and root copies (before the adapters, so they see them planned)
   let codeownersBlock: ApplyStep[] = [];
   if (fetched !== null) {
-    const sync = await syncSteps(root, fetched, config, owners ?? []);
+    // with no --owners, the owners file's, as sync plans them (PR #21 review)
+    const sync = await syncSteps(root, fetched, config, owners ?? (await readOwners(root, 'init')));
     // a first mirror only creates: what syncSteps would delete (a file an earlier mirror left) is sync's to remove
     steps.push(...sync.steps.filter((s) => s.kind === 'create'));
     for (const s of sync.steps) if (s.kind === 'delete') notes.push(`${s.path} is not in the home's artifact; init leaves it, and ${cli} sync deletes it`);
@@ -373,7 +403,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
-      if (onDisk !== null) {
+      if (configStep === null) {
         steps.push(s); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
         continue;
       }

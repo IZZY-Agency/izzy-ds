@@ -1033,3 +1033,46 @@ describe('the packageDir gate', { timeout: SLOW }, () => {
     expect(exists(r.root, '.izzy-ds/plan.json')).toBe(false);
   });
 });
+
+// PR #21 review, area 4: a setup re-run plans from the config on disk, its home pin and its owners file included
+describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
+  it("refuses a consumer re-run whose home tag moved, or whose pin isn't what the tag publishes, naming sync --ref", async () => {
+    const r = consumerRepo();
+    await applyWithFakeRunner(r, await setup(r, consumerOpts()));
+    const home = path.join(r.root, HOME_URL);
+    git(home, 'commit', '-q', '--allow-empty', '-m', 'the tag moves (test input)');
+    git(home, 'tag', '-f', HOME_TAG);
+    const mirror = read(r.root, '.izzy-ds/home/dist/artifact.json');
+    const moved = await setup(r, consumerOpts()).catch((e: unknown) => e);
+    expect(moved).toBeInstanceOf(PlanError);
+    expect((moved as Error).message).toContain(`tag ${HOME_TAG} moved: pinned ${homeCommit}, now `);
+    expect((moved as Error).message).toMatch(/ sync --ref <tag>/);
+
+    git(home, 'tag', '-f', HOME_TAG, homeCommit);
+    const other = `sha256:${'a'.repeat(64)}`; // test input: a pin edited by hand
+    const config = JSON.parse(read(r.root, CONFIG_PATH)) as Config;
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...config, home: { ...config.home, digest: other } }, null, 2) + '\n');
+    const pinned = await setup(r, consumerOpts()).catch((e: unknown) => e);
+    expect(pinned).toBeInstanceOf(PlanError);
+    expect((pinned as Error).message).toContain(`publishes artifact ${homeDigest}, not the pinned ${other}`);
+    expect((pinned as Error).message).toMatch(/ sync --ref <tag>/);
+    expect(read(r.root, '.izzy-ds/home/dist/artifact.json')).toBe(mirror);
+  });
+
+  it('reads .izzy-ds/codeowners for a consumer when --owners is not given, as sync does', async () => {
+    const r = consumerRepo();
+    write(r.root, OWNERS_PATH, `${OWNER}\n`); // a teammate committed the owners file (test input)
+    const plan = await setup(r, consumerOpts());
+    expect(plan.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'))).toEqual(expect.objectContaining({ marker: 'izzy-ds' }));
+    expect(plan.notes).not.toContain(NO_OWNERS_NOTE);
+  });
+
+  it('builds no draft config on a re-run: a package.json with no usable name keeps the prefix the config holds', async () => {
+    const r = await fixtureRepo({ 'package.json': JSON.stringify({ private: true }, null, 2) + '\n' }); // test input: no name
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined, prefix: 'foo' }));
+    const again = await setup(r, { agents: undefined, prefix: undefined });
+    expect(again.steps).toEqual([]);
+    expect(parseConfig(read(r.root, CONFIG_PATH)).prefix).toBe('foo');
+  });
+});

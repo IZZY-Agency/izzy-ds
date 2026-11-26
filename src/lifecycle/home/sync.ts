@@ -20,7 +20,7 @@ import { fold } from '../../check/files.js';
 import { CONFIG_PATH, ConfigError, loadConfig, parseConfig, type Config, type HomePin } from '../../core/config.js';
 import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { readBytesSafe, readTextSafe, sha256, UnsafePathError } from '../../core/safe-fs.js';
-import { codeownersSteps, OWNERS_PATH, OwnersError, parseOwners } from '../codeowners.js';
+import { codeownersSteps, OWNERS_PATH, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
@@ -129,7 +129,7 @@ async function sameFile(root: string, a: string, b: string): Promise<boolean> {
 
 /**
  * The mirror, the root copies, the deletes and the CODEOWNERS block for `fetched` (see the header), never the pin.
- * `owners`: parseOwners of OWNERS_PATH, or [] (then no block, and codeownersSteps' note). `kitBlocks` go into the draft.
+ * `owners`: readOwners (parseOwners of OWNERS_PATH, or []; then no block, and codeownersSteps' note). `kitBlocks` go into the draft.
  * Serves `sync` and a consumer's `init` / `adopt --home` (Task 12), which write the pin into the config they create.
  */
 export async function syncSteps(
@@ -232,23 +232,6 @@ export function homePinStep(configText: string, pin: HomePin): ApplyStep {
   return { kind: 'integrate', path: CONFIG_PATH, before: configText, after, description: `pin the home ${pin.url} at ${pin.ref} (commit ${pin.commit}, artifact ${pin.digest})` };
 }
 
-// The owners OWNERS_PATH lists, or [] when there is no such file.
-async function readOwners(root: string): Promise<string[]> {
-  let text: string;
-  try {
-    text = await readTextSafe(root, OWNERS_PATH);
-  } catch (err) {
-    if (isMissing(err)) return [];
-    throw readFailure(OWNERS_PATH, err);
-  }
-  try {
-    return parseOwners(text);
-  } catch (err) {
-    if (err instanceof OwnersError) throw new PlanError('invalid', `${OWNERS_PATH}:${err.line}: ${err.message}`);
-    throw err;
-  }
-}
-
 /**
  * The sync plan for a consumer. Without `ref` it fetches the pinned ref, refuses a tag that moved off the pinned commit
  * and an artifact whose digest isn't the pinned one; with `ref` it takes that tag's commit and digest (the URL never
@@ -277,7 +260,7 @@ export async function planSync(
   if (opts.ref === undefined && fetched.digest !== pin.digest)
     throw new PlanError('invalid', `the home ${pin.url}#${ref} (commit ${fetched.commit}) publishes artifact ${fetched.digest}, not the pinned ${pin.digest}; nothing was planned or written`);
 
-  const owners = await readOwners(root);
+  const owners = await readOwners(root, 'sync');
   const sync = await syncSteps(root, fetched, config, owners);
   const next: HomePin = { url: pin.url, ref, commit: fetched.commit, digest: fetched.digest };
   const pinStep = homePinStep(configText, next);

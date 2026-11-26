@@ -13,14 +13,14 @@ import { BuildError } from '../build/build-error.js';
 import { fold } from '../check/files.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
-import { readBytesSafe, readTextSafe, sha256 } from '../core/safe-fs.js';
+import { UnsafePathError, readBytesSafe, readTextSafe, sha256 } from '../core/safe-fs.js';
 import type { Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
 import { parseSpec } from '../spec/parse.js';
 import { BlockError, findBlock, upsertBlock } from './plan/blocks.js';
 import { blockKey } from './plan/manifest.js';
-import type { ApplyStep } from './plan/types.js';
+import { PlanError, type ApplyStep } from './plan/types.js';
 
 /** Project-owned: one owner per line; '#' starts a comment. */
 export const OWNERS_PATH = '.izzy-ds/codeowners';
@@ -188,6 +188,30 @@ const isMissing = (err: unknown) => {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
 };
+
+/**
+ * The owners OWNERS_PATH lists (parseOwners), [] when it is absent: what sync and a consumer's init plan the CODEOWNERS
+ * block from when no --owners is given (PR #21 review: the two agree on one repository). PlanError('invalid') for a line
+ * that isn't an owner, or a file that can't be read, naming `command` to run again.
+ */
+export async function readOwners(root: string, command: 'init' | 'sync'): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readTextSafe(root, OWNERS_PATH);
+  } catch (err) {
+    if (isMissing(err)) return [];
+    if (err instanceof PlanError || err instanceof UnsafePathError) throw err;
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (typeof code !== 'string') throw err;
+    throw new PlanError('invalid', `${OWNERS_PATH} can't be read (${code}); make it a readable plain file or folder, or remove it, then run ${command} again`);
+  }
+  try {
+    return parseOwners(text);
+  } catch (err) {
+    if (err instanceof OwnersError) throw new PlanError('invalid', `${OWNERS_PATH}:${err.line}: ${err.message}`);
+    throw err;
+  }
+}
 
 /**
  * The first CODEOWNERS_CANDIDATES entry under `root` that is a file (or a symlink, which the read then refuses) with
