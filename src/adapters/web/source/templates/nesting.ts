@@ -68,39 +68,70 @@ const OPERATOR_COST: Readonly<Record<string, number>> = {
 // `<` after a name is a type argument or a comparison; after anything else (`>` of a tag, `(`) it is markup, which nests as
 // elements do and is counted there
 const TYPE_ARGUMENT_COST = 10;
+// A statement head (`if (a)`, `while (a)`, `for (;;)`, `with (a)`, `do`) nests the statement after it without a bracket
+// that stays open: oxc aborts at 26,000 nested `if`, `while`, `do` or `with` heads and 16,300 `for` heads (hardening round 3,
+// finding 2; r3/probes/oxc-shapes-e3071d7.txt), so each is HEAVY. The `if` of an `else if` costs nothing more: its `else`
+// is counted.
 const WORD_COST: Readonly<Record<string, number>> = {
   typeof: LIGHT, void: LIGHT, delete: LIGHT, as: LIGHT, satisfies: LIGHT, in: LIGHT, instanceof: LIGHT, keyof: LIGHT, extends: LIGHT,
   new: HEAVY, await: HEAVY, yield: HEAVY, else: HEAVY,
+  if: HEAVY, while: HEAVY, for: HEAVY, with: HEAVY, do: HEAVY,
 };
-// After one of these a new line goes on with the same statement (a keyword that takes an operand, or one that continues a
-// statement): a line break there is no statement boundary.
-const CONTINUES = new Set(['new', 'await', 'typeof', 'void', 'delete', 'yield', 'in', 'of', 'instanceof', 'as', 'satisfies', 'extends', 'implements', 'else', 'catch', 'finally', 'while', 'case', 'do', 'return', 'throw', 'import', 'export', 'default', 'from', 'keyof', 'readonly']);
+// A keyword before a line break that takes an operand or continues the statement: no value ends at it, so the line break
+// is no statement boundary. (Also: no `<` after one of these is a type argument.)
+const TAKES_OPERAND = new Set(['new', 'await', 'typeof', 'void', 'delete', 'yield', 'in', 'of', 'instanceof', 'as', 'satisfies', 'extends', 'implements', 'else', 'catch', 'finally', 'while', 'case', 'do', 'return', 'throw', 'import', 'export', 'default', 'from', 'keyof', 'readonly']);
+// A word that begins a line and goes on with the statement before it (hardening round 3, finding 1): a binary keyword, or
+// the rest of an `if`, `try`, `do`, class or import statement. Any other word after a value begins a new statement, as
+// ASI reads it: `a = 1\nexport const b = 2` is two statements, so semicolon-free code is never one long chain.
+const CONTINUES_LINE = new Set(['in', 'of', 'instanceof', 'as', 'satisfies', 'extends', 'implements', 'else', 'catch', 'finally', 'while', 'from']);
 
 /**
  * How a script nests (`nesting`, as scriptNesting counts it) and how long its longest chain of operators is (`chain`,
  * MAX_CHAIN): in the same one pass. A chain's cost is counted per bracket level, as the sum over the levels open, and starts again
- * at a `;`, a `,`, and at a line break that ends a statement: after a value, with a word or a literal next that is no
- * keyword continuing a statement (so a line that begins or ends with an operator, or begins with `.`, goes on). It may
- * count more than the tree is deep (`===` is three operators), never less on code a parser accepts.
+ * at a `;` (not one before `else`), a `,` (keeping the cost of the type arguments it is in), and at a line break that ends a
+ * statement: after a value, with a word or a literal next that is no keyword continuing a statement (so a line that begins
+ * or ends with an operator, or begins with `.`, goes on). With `ts`, the `>` that closes plain type arguments (names, `.`,
+ * `,`, `[]`) ends a value too, as TypeScript reads `a<b>` before a line break: an instantiation expression, its own
+ * statement (`items: Array<Item>` members of a semicolon-free type). In JavaScript the same text is a comparison chain:
+ * oxc aborts at 29,125 lines of `a<b>`, and survives 512,000 of them as TS (round 3, r3/probes). It may count more than
+ * the tree is deep (`===` is three operators), never less on code a parser accepts.
  */
-export function scriptShape(code: string, jsx: boolean): { nesting: number; chain: number } {
+export function scriptShape(code: string, jsx: boolean, ts = false): { nesting: number; chain: number } {
   let deepest = 0;
   let depth = 0; // every open bracket and element, in every frame
   const ops: number[] = [0]; // the chain's units at each open bracket level, in every code frame
+  // At each level, the type-argument `<`s open (`angles`), and whether all of them hold only names, `.`, `,` and `[]`
+  // (`plain`): `A<B, A<B, …>>` nests as deep as its `<`s, so a `,` inside them keeps their cost (hardening round 3, finding 2)
+  const angles: number[] = [0];
+  const plain: boolean[] = [true];
+  let typeClosed = false; // whether the last token is a `>` that closed plain type arguments
   let chainTotal = 0;
   let chainDeepest = 0;
+  const top = () => ops.length - 1;
   const unit = (cost: number) => {
-    ops[ops.length - 1]! += cost;
+    ops[top()]! += cost;
     chainTotal += cost;
     if (chainTotal > chainDeepest) chainDeepest = chainTotal;
   };
-  const restart = () => {
-    chainTotal -= ops[ops.length - 1]!;
-    ops[ops.length - 1] = 0;
+  // the chain starts again at this level; `keep` the cost of the type arguments still open (a `,` between them)
+  const restart = (keep = false) => {
+    const left = keep ? angles[top()]! * TYPE_ARGUMENT_COST : 0;
+    chainTotal -= ops[top()]! - left;
+    ops[top()] = left;
+    if (!keep) angles[top()] = 0;
   };
-  const openLevel = () => ops.push(0);
+  const openLevel = () => {
+    if (angles[top()]! > 0) plain[top()] = false; // a bracket in type arguments: no plain type, maybe an expression
+    ops.push(0);
+    angles.push(0);
+    plain.push(true);
+  };
   const closeLevel = () => {
-    if (ops.length > 1) chainTotal -= ops.pop()!;
+    if (ops.length > 1) {
+      chainTotal -= ops.pop()!;
+      angles.pop();
+      plain.pop();
+    }
   };
   const frames: Frame[] = [{ kind: 'code', brackets: [], expression: false, heads: [] }];
   let previous = ''; // the last significant token in code: a word, or one punctuation character
@@ -240,8 +271,11 @@ export function scriptShape(code: string, jsx: boolean): { nesting: number; chai
     } else if (c === '(' || c === '[' || c === '{') {
       // a `(` right after a statement head (`if (`) closes into a place where a regular expression may start
       if (c === '(') frame.heads.push(STATEMENT_HEADS.has(previous));
+      const arrayType = c === '[' && code[i + 1] === ']' && angles[top()]! > 0 && plain[top()]!; // `Array<B[]>` stays plain
       push(frame.brackets, c);
+      if (arrayType) plain[top() - 1] = true;
       previous = c;
+      typeClosed = false;
       i++;
     } else if (c === ')' || c === ']' || c === '}') {
       if (c === '}' && frame.expression && frame.brackets.length === 0) {
@@ -253,6 +287,7 @@ export function scriptShape(code: string, jsx: boolean): { nesting: number; chai
         const closed = pop(frame.brackets, c);
         if (c === ')') afterHead = closed && frame.heads.pop() === true;
         previous = c;
+        typeClosed = false;
       }
       i++;
     } else if (jsx && elementStart(i) && regexAllowed()) {
@@ -267,27 +302,49 @@ export function scriptShape(code: string, jsx: boolean): { nesting: number; chai
     } else if (isWordChar(c)) {
       let end = i + 1;
       while (end < code.length && isWordChar(code[end])) end++;
-      previous = code.slice(i, end);
-      const cost = WORD_COST[previous];
-      if (cost !== undefined && Object.hasOwn(WORD_COST, previous)) unit(cost);
+      const word = code.slice(i, end);
+      const cost = WORD_COST[word];
+      if (cost !== undefined && Object.hasOwn(WORD_COST, word) && !(word === 'if' && previous === 'else')) {
+        unit(cost);
+        if (angles[top()]! > 0) plain[top()] = false;
+      }
+      previous = word;
+      typeClosed = false;
       i = end;
     } else if (c === '\n') {
       // a line break after a value, before a word or a literal that continues no statement, ends the statement
-      if (endsValue(previous)) {
+      if (endsValue(previous) || (previous === '>' && typeClosed)) {
         let next = i + 1;
         while (next < code.length && /\s/.test(code[next]!)) next++;
         let end = next;
         while (end < code.length && isWordChar(code[end])) end++;
-        if (end > next && !CONTINUES.has(code.slice(next, end))) restart();
+        if (end > next && !CONTINUES_LINE.has(code.slice(next, end))) restart();
         else if (end === next && (code[next] === '"' || code[next] === "'" || code[next] === '`')) restart();
       }
       i++;
     } else {
-      if (c === ';' || c === ',') restart();
+      let closes = false;
+      // a `;` before `else` ends no chain: `if (a) x; else if (a) x; else …` nests each `if` in the `else` before it
+      if (c === ';') {
+        if (!elseNext(code, i + 1)) restart();
+      } else if (c === ',') restart(true);
       else if (c === '<') {
-        if (isWordChar(previous[0]) && !CONTINUES.has(previous)) unit(TYPE_ARGUMENT_COST);
-      } else if (Object.hasOwn(OPERATOR_COST, c)) unit(OPERATOR_COST[c]!);
-      if (!/\s/.test(c)) previous = c;
+        if (isWordChar(previous[0]) && !TAKES_OPERAND.has(previous)) {
+          unit(TYPE_ARGUMENT_COST);
+          if (angles[top()]!++ === 0) plain[top()] = true;
+        }
+      } else if (c === '>' && previous !== '=' && angles[top()]! > 0) {
+        unit(OPERATOR_COST[c]!);
+        angles[top()]!--;
+        closes = ts && plain[top()]!;
+      } else if (Object.hasOwn(OPERATOR_COST, c)) {
+        unit(OPERATOR_COST[c]!);
+        if (angles[top()]! > 0) plain[top()] = false;
+      }
+      if (!/\s/.test(c)) {
+        previous = c;
+        typeClosed = closes;
+      }
       i++;
     }
   }
@@ -295,8 +352,8 @@ export function scriptShape(code: string, jsx: boolean): { nesting: number; chai
 }
 
 /** What a script is too deep in for oxc-parser (nesting or a chain), as NestingError says it; null when it is neither. */
-export function scriptRefusal(code: string, jsx: boolean): { what: string; limit: number } | null {
-  const { nesting, chain } = scriptShape(code, jsx);
+export function scriptRefusal(code: string, jsx: boolean, ts = false): { what: string; limit: number } | null {
+  const { nesting, chain } = scriptShape(code, jsx, ts);
   if (nesting > MAX_NESTING) return { what: 'brackets and elements', limit: MAX_NESTING };
   if (chain > MAX_CHAIN) return { what: 'chained operators and keywords', limit: MAX_CHAIN };
   return null;
@@ -305,5 +362,23 @@ export function scriptRefusal(code: string, jsx: boolean): { what: string; limit
 // Whether the last token ends a value (a word that is no keyword, a literal, a closing bracket): the place a statement may end.
 function endsValue(previous: string): boolean {
   if (previous === ')' || previous === ']' || previous === '}' || previous === 'x') return true;
-  return isWordChar(previous[0]) && !CONTINUES.has(previous);
+  return isWordChar(previous[0]) && !TAKES_OPERAND.has(previous);
+}
+
+// Whether the next token after `from` (past whitespace and comments) is the word `else`.
+function elseNext(code: string, from: number): boolean {
+  let i = from;
+  for (;;) {
+    while (i < code.length && /\s/.test(code[i]!)) i++;
+    if (code.startsWith('//', i)) {
+      const end = code.indexOf('\n', i);
+      if (end === -1) return false;
+      i = end + 1;
+    } else if (code.startsWith('/*', i)) {
+      const end = code.indexOf('*/', i + 2);
+      if (end === -1) return false;
+      i = end + 2;
+    } else break;
+  }
+  return code.startsWith('else', i) && !isWordChar(code[i + 4]);
 }

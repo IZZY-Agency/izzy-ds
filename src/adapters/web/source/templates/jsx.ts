@@ -243,7 +243,7 @@ export interface ScriptComment {
  * before oxc reads it (PR #16 round 8, row 5: oxc aborts the process past about 5,000 nested brackets).
  */
 export function parseScript(code: string, lang: ScriptLang, sourceType?: 'module' | 'commonjs'): { program: Node; comments: ScriptComment[] } {
-  const refusal = scriptRefusal(code, lang === 'tsx' || lang === 'jsx');
+  const refusal = scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx');
   if (refusal !== null) throw new NestingError(refusal.what, 'oxc-parser', refusal.limit);
   const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(sourceType === undefined ? {} : { sourceType }) });
   const error = result.errors.find((e) => String(e.severity) === 'Error');
@@ -259,7 +259,7 @@ export function parseProgram(code: string, lang: ScriptLang, sourceType?: 'modul
 /** An expression as a node whose offsets are relative to the start of `code` plus one (the opening paren); base = start - 1. */
 export function parseExpression(code: string): Node | null {
   // nested deeper than oxc survives: one the scan can't read, as one oxc can't parse (PR #16 round 8, row 5)
-  if (scriptRefusal(code, true) !== null) return null;
+  if (scriptRefusal(code, true, true) !== null) return null; // parsed as TS, below
   const stmt = (parseSync('expression.ts', `(${code}\n)`, { lang: 'ts', preserveParens: false }).program as unknown as Node).body?.[0];
   return stmt?.type === 'ExpressionStatement' ? (stmt.expression as Node) : null;
 }

@@ -105,7 +105,8 @@ describe('scriptShape: the longest chain of operators', async () => {
   const chain = (code: string, jsx = false) => scriptShape(code, jsx).chain;
 
   // a light operator costs 1 (`+ - * / % & | ^ ~ ! >` and the keywords `as in instanceof typeof void delete keyof`), `=`, `?`
-  // and `:` 5, `new await yield else` 5, and a `<` after a name 10
+  // and `:` 5, `new await yield else` 5, the statement heads `if while for with do` 5 (round 3; the `if` of an `else if`
+  // nothing more), and a `<` after a name 10
   it('weighs each operator character and operator keyword by how few of it oxc survives', () => {
     expect(chain('x = a + b * c;')).toBe(7);
     expect(chain('x = a === b;')).toBe(20);
@@ -113,7 +114,7 @@ describe('scriptShape: the longest chain of operators', async () => {
     expect(chain('x = () => 1;')).toBe(11);
     expect(chain('x = await new A();')).toBe(15);
     expect(chain('x = a as T;')).toBe(6);
-    expect(chain('if (a) {} else if (b) {} else {}')).toBe(10);
+    expect(chain('if (a) {} else if (b) {} else {}')).toBe(15);
     expect(chain('type T = A<B>;')).toBe(5 + 10 + 1);
     expect(chain('const t = a < b;')).toBe(5 + 10);
   });
@@ -133,7 +134,7 @@ describe('scriptShape: the longest chain of operators', async () => {
     expect(chain('x = 1 +\n2 +\n3 +\n4;')).toBe(8);
     expect(chain('x = 1\n+ 2\n+ 3\n+ 4;')).toBe(8);
     expect(chain('x = a\n.b\n.c\n? d\n: e;')).toBe(15);
-    expect(chain('if (a) x = 1\nelse if (b) x = 2\nelse x = 3\n')).toBe(25);
+    expect(chain('if (a) x = 1\nelse if (b) x = 2\nelse x = 3\n')).toBe(30);
     expect(chain('x = a\nin b\ninstanceof C\nas D')).toBe(8);
   });
 
@@ -162,6 +163,14 @@ describe('scriptShape: the longest chain of operators', async () => {
     ['a chain of await', (n) => `async function f() { x = ${'await '.repeat(n)}1; }`, 37_602, 5_000],
     ['an else-if chain', (n) => `${'if (a) {} else '.repeat(n)}{}`, 26_377, 5_000],
     ['nested type arguments', (n) => `type T = ${'A<'.repeat(n)}B${'>'.repeat(n)};`, 5_758, 2_500],
+    // round 3, finding 2 (r3/probes/oxc-shapes-e3071d7.txt): a `;` or `,` that once ended the chain, and statement heads
+    ['an else-if chain of statements', (n) => `${'if (a) x; else '.repeat(n)}x;`, 26_125, 5_000],
+    ['nested type arguments after a comma', (n) => `type T = ${'A<B, '.repeat(n)}C${'>'.repeat(n)};`, 5_750, 2_200],
+    ['nested if heads', (n) => `${'if (a) '.repeat(n)}x;`, 26_125, 5_000],
+    ['nested while heads', (n) => `${'while (a) '.repeat(n)}x;`, 26_125, 5_000],
+    ['nested for heads', (n) => `${'for (;;) '.repeat(n)}x;`, 16_313, 5_000],
+    ['nested do heads', (n) => `${'do '.repeat(n)}x;${' while (a);'.repeat(n)}`, 26_125, 5_000],
+    ['nested labels', (n) => `${Array.from({ length: n }, (_, i) => `l${i}: `).join('')}x;`, 20_938, 5_000],
   ];
 
   it.each(SHAPES)('%s: at the abort it is refused, just under the guard it is not', (_name, make, dies, under) => {
@@ -176,6 +185,42 @@ describe('scriptShape: the longest chain of operators', async () => {
     expect(() => parseScript(make(dies), 'ts')).toThrow(NestingError);
     expect(() => parseScript(make(dies), 'ts')).toThrow(/^chained operators and keywords nest more than 28,000 deep, which oxc-parser can't parse without crashing/);
     expect(parseScript(make(under), 'ts').program).toBeDefined();
+  });
+
+  it('reads nested `with` heads (a sloppy script) as the other statement heads: oxc aborts at 26,125', () => {
+    expect(scriptRefusal(`${'with (a) '.repeat(26_125)}x;`, false)).toEqual({ what: 'chained operators and keywords', limit: MAX_CHAIN });
+    expect(chain(`${'with (a) '.repeat(5_000)}x;`)).toBeLessThanOrEqual(MAX_CHAIN);
+  });
+
+  it('keeps the chain across a `;` before `else`, past whitespace and comments, and ends it before any other word', () => {
+    expect(chain('if (a) x = 1; else x = 2;')).toBe(20);
+    expect(chain('if (a) x = 1; /* c */ // d\n else x = 2;')).toBe(20);
+    expect(chain('if (a) x = 1; elsewhere = 2;')).toBe(10);
+    expect(chain('if (a) x = 1; /* else */ y = 2;')).toBe(10);
+  });
+
+  it('keeps open type arguments across a `,`, and ends the chain at a `,` outside them', () => {
+    expect(chain('type T = A<B, C>;')).toBe(5 + 10); // the `,` keeps the `<`'s 10, and the `>` adds 1
+    expect(chain('type T = A<B, A<B, C>>;')).toBe(10 + 10 + 1 + 1);
+    expect(chain('x = a < b, c = d;')).toBe(15);
+    expect(chain('f(a<b, c>d, e)')).toBe(11); // a comparison pair: the `,` keeps its `<` until `)`
+    expect(chain(`const o = { ${'a: 1, '.repeat(5000)} };`)).toBe(10);
+  });
+
+  it('ends a value at the `>` of plain type arguments before a line break, in TypeScript only', () => {
+    const ts = (code: string) => scriptShape(code, false, true).chain;
+    const members = `interface A {\n${'  items: Array<Item>\n'.repeat(3_000)}}\n`;
+    expect(ts(members)).toBe(16);
+    expect(ts(`type A = {\n${'  m: Map<K, V<W>>\n  n: Array<B[]>\n'.repeat(3_000)}}\n`)).toBeLessThan(40);
+    // in JavaScript the same text is one comparison chain (oxc aborts at 29,125 lines of `a<b>`), and type arguments
+    // that hold an operator or a bracket may be an expression in TypeScript too (`a<b+c>` is a comparison)
+    expect(chain('a<b>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
+    expect(ts('a<b+c>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
+    expect(ts('a<(b)>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
+    expect(ts('a<b>\n'.repeat(29_125))).toBeLessThan(20);
+    // the `>` of a `=>` closes no type arguments: those a `,` keeps stay open
+    expect(chain(`type T = ${'A<() => B, '.repeat(3_000)}C${'>'.repeat(3_000)};`)).toBeGreaterThan(30_000);
+    expect(parseScript(members, 'ts').program).toBeDefined();
   });
 
   it('reads the brackets and elements as before: the stated shapes are refused at the bracket limit', () => {
@@ -194,6 +239,29 @@ describe('scriptShape: the longest chain of operators', async () => {
     const longest = Math.max(...files.map((f) => scriptShape(readFileSync(f, 'utf8'), false).chain));
     expect(longest).toBeLessThan(MAX_CHAIN / 4);
     expect(chain(`${'const a = b + c * d\nlet e = f ? g : h\nexport default { i: j }\n'.repeat(20_000)}`)).toBeLessThan(60);
+  });
+
+  // round 3, finding 1: a line that begins with export, import, default, case, return, throw or readonly begins a statement
+  it('reads semicolon-free TypeScript as one statement per line: the shapes that were refused', () => {
+    const shapes: [string, string][] = [
+      ['export const', 'export const a = 1\n'.repeat(10_000)],
+      ['export type', 'export type Maybe<T> = T | null\n'.repeat(3_000)],
+      ['export arrow', 'export const f = () => g()\n'.repeat(3_000)],
+      ['import', "import a from 'a'\n".repeat(10_000)],
+      ['return and throw', `function f() {\n${'  if (a) return b\n  if (c) throw d\n  x = y\n'.repeat(5_000)}}\n`],
+      ['cases', `switch (a) {\n${Array.from({ length: 5_000 }, (_, i) => `  case ${i}:\n    x = ${i}\n    break\n`).join('')}  default:\n    x = 0\n}\n`],
+      ['readonly members', `class A {\n${'  readonly a = 1\n'.repeat(10_000)}}\n`],
+    ];
+    for (const [name, code] of shapes) {
+      expect(scriptShape(code, false, true).chain, name).toBeLessThan(60);
+      expect(scriptRefusal(code, false, true), name).toBeNull();
+      expect(parseScript(code, 'ts').program, name).toBeDefined();
+    }
+    // a semicolon-free GraphQL codegen file (the shape graphql-codegen's typescript plugin writes, through prettier semi: false)
+    const types = (i: number) => `export type User${i} = {\n  __typename?: 'User${i}'\n  id: Scalars['ID']\n  name?: Maybe<Scalars['String']>\n  posts: Array<Post>\n  friends?: Maybe<Array<Maybe<User${i}>>>\n}\n\nexport type Query${i}Args = {\n  first?: InputMaybe<Scalars['Int']>\n}\n\n`;
+    const codegen = `export type Maybe<T> = T | null\nexport type InputMaybe<T> = Maybe<T>\n${Array.from({ length: 3_000 }, (_, i) => types(i)).join('')}`;
+    expect(scriptShape(codegen, false, true).chain).toBeLessThan(60);
+    expect(parseScript(codegen, 'ts').program).toBeDefined();
   });
 
   it("reads an Astro file's frontmatter and scripts too: the compiler aborts on a chain as oxc does", async () => {

@@ -99,7 +99,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
     close.lastIndex = fence[0].length;
     const end = close.exec(text);
     if (end !== null) {
-      const shape = scriptShape(text.slice(fence[0].length, end.index), true);
+      const shape = scriptShape(text.slice(fence[0].length, end.index), true, true);
       deepest = shape.nesting;
       chain = shape.chain;
       const line = text.indexOf('\n', end.index + 4);
@@ -110,7 +110,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
   let brackets = 0; // the brackets open in every expression
   let openExpressions = 0; // the expressions open, in every frame
   const measured = (frame: Frame, end: number) => {
-    if (frame.kind === 'code' && frame.from !== null) chain = Math.max(chain, scriptShape(text.slice(frame.from, end), true).chain);
+    if (frame.kind === 'code' && frame.from !== null) chain = Math.max(chain, scriptShape(text.slice(frame.from, end), true, true).chain);
   };
   const frames: Frame[] = [{ kind: 'markup', base: 0 }];
   const nameAt = (at: number) => {
@@ -146,7 +146,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
       const found = closing.exec(text);
       const end = found === null ? text.length : found.index;
       if (name === 'script') {
-        const shape = scriptShape(text.slice(i, end), false);
+        const shape = scriptShape(text.slice(i, end), false, true);
         deepest = Math.max(deepest, elements.length + 1 + brackets + shape.nesting);
         chain = Math.max(chain, shape.chain);
       }

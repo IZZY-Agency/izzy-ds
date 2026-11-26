@@ -235,7 +235,7 @@ const isGlobMember = (n: unknown): boolean =>
 
 function scanScript(code: string, lang: Lang, out: Imports): void {
   // a script nested deeper than oxc survives is one whose imports can't be read (PR #16 round 8: oxc aborts the process)
-  if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx') !== null) {
+  if (scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx') !== null) {
     out.unknownDynamic = true;
     return;
   }
