@@ -379,7 +379,7 @@ describe('planSetup', { timeout: SLOW }, () => {
   });
 
   it('writes packageDir and folds a set-platform-config patch into the created config', async () => {
-    const r = await fixtureRepo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK });
+    const r = await fixtureRepo({ 'web/package.json': PKG, 'web/package-lock.json': LOCK, 'web/src/app.tsx': 'export {};\n' });
     fs.rmSync(path.join(r.root, 'package.json'));
     fs.rmSync(path.join(r.root, 'package-lock.json'));
     const patch: PlanStep = { kind: 'set-platform-config', platform: 'web', patch: { translations: ['src/locales/*.json'] } };
@@ -387,6 +387,7 @@ describe('planSetup', { timeout: SLOW }, () => {
     expect(createdConfig(plan).packageDir).toBe('web');
     expect(create(plan, CONFIG_PATH).contents).toContain('"packageDir": "web"');
     expect(createdConfig(plan).platforms.web?.translations).toEqual(['src/locales/*.json']);
+    expect(createdConfig(plan).platforms.web?.source).toEqual(['web/src/**/*.{css,scss,less,astro,vue,svelte,tsx,jsx,html}']);
     expect(plan.steps.some((s) => s.kind === 'set-platform-config')).toBe(false);
     expect(plan.steps.find((s) => s.kind === 'run' && s.command[0] === 'izzy-ds')).toBeDefined();
   });
