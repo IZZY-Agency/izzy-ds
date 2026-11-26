@@ -30,12 +30,19 @@ describe('cli exit codes', () => {
     expect(r.stderr).not.toMatch(/^\s+at /m);
   });
 
-  // W1 Next.js run (M1): neither command existed, so their guidance was unreachable.
-  it('exits 2 from izzy-ds init and izzy-ds scan with the web adapter\'s not-built message', () => {
+  // W1 Next.js run (M1): neither command existed, so their guidance was unreachable. `init` is built now (Plan 3
+  // Task 12): in an empty folder (no lockfile) it exits 2 naming the way out.
+  it('exits 2 from izzy-ds init without a lockfile and from izzy-ds scan with the web adapter\'s not-built message', () => {
     const guide = 'set the project up by hand (https://github.com/IZZY-Agency/izzy-ds/blob/main/docs/guides/web-w1-setup.md)';
-    const init = run('init');
-    expect(init.status).toBe(2);
-    expect(init.stderr).toBe(`izzy-ds init: the web install steps aren't built yet (Plan 4 Task 15); ${guide}\n`);
+    const empty = tempDir('izzy-init-exit-');
+    try {
+      const init = runIn(empty, 'init');
+      expect(init.status).toBe(2);
+      expect(init.stderr).toContain('izzy-ds init: no lockfile found');
+      expect(existsSync(path.join(empty, '.izzy-ds'))).toBe(false);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
     const scan = run('scan');
     expect(scan.status).toBe(2);
     expect(scan.stderr).toBe(`izzy-ds scan: the web adoption scan isn't built yet (Plan 4 Task 14); ${guide}\n`);

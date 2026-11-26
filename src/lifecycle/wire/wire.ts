@@ -1,0 +1,102 @@
+// `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It installs
+// impeccable, copies the izzy-ds skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins
+// izzy-ds as a dev dependency and runs the package manager's install. Nothing is written here.
+import type { Adapter } from '../../core/adapter.js';
+import { CONFIG_PATH, parseConfig } from '../../core/config.js';
+import { loadCompat } from '../../core/compat.js';
+import { readTextSafe } from '../../core/safe-fs.js';
+import type { PackageManager } from '../../core/seams.js';
+import type { Platform } from '../../core/types.js';
+import { PackageManagerError, detectAgents, detectPackageManager } from '../detect.js';
+import { impeccableInstall } from '../impeccable.js';
+import { kitVersion, localCli } from '../package.js';
+import { finalizePlan } from '../plan/finalize.js';
+import { blockKey } from '../plan/manifest.js';
+import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
+import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
+import { devDependencyStep, installStep } from './deps.js';
+import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
+import { skillSteps } from './skill.js';
+
+export interface WireOptions {
+  date: string;
+  agents?: AgentId[];
+  platforms?: Platform[]; // accepted for the CLI's --platforms; the wire steps don't depend on platforms
+  packageDir?: string; // config's when one exists, else this, else '.'
+}
+export interface WireDeps {
+  adapters: readonly Adapter[];
+  pkgRoot?: string;
+  env?: NodeJS.ProcessEnv; // locates the per-user folder for finalizePlan's gates; default process.env
+}
+
+const isMissing = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+
+/** The detected agents, or claude-code and codex when none is found. */
+export async function defaultAgents(root: string): Promise<AgentId[]> {
+  const found = await detectAgents(root);
+  return found.length > 0 ? found : ['claude-code', 'codex'];
+}
+
+/** detectPackageManager, with its refusal as PlanError('invalid') (the command returns 2). */
+export async function packageInfo(root: string, packageDir: string): Promise<{ pm: PackageManager; lockfile: string }> {
+  try {
+    const info = await detectPackageManager(root, packageDir);
+    return { pm: info.pm, lockfile: info.lockfile };
+  } catch (e) {
+    if (e instanceof PackageManagerError) throw new PlanError('invalid', e.message);
+    throw e;
+  }
+}
+
+// The config's packageDir when a config exists and parses; a broken one is finalizePlan's to report.
+async function configPackageDir(root: string): Promise<string | null> {
+  try {
+    return parseConfig(await readTextSafe(root, CONFIG_PATH)).packageDir;
+  } catch {
+    return null;
+  }
+}
+
+/** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
+export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
+  const packageDir = (await configPackageDir(root)) ?? opts.packageDir ?? '.';
+  const { pm } = await packageInfo(root, packageDir);
+  const agents = opts.agents ?? (await defaultAgents(root));
+  const version = kitVersion(deps.pkgRoot);
+  const impeccable = impeccableInstall(await loadCompat(), agents);
+
+  const steps: ApplyStep[] = [impeccable.step, ...(await skillSteps(agents, deps.pkgRoot)), ...(await agentsSteps(agents, deps.pkgRoot)), gitignoreStep()];
+  const conflicts: Conflict[] = [];
+  const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
+  let pkgJson: string | null = null;
+  try {
+    pkgJson = await readTextSafe(root, manifest);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+  const dep = pkgJson === null ? { path: manifest, reason: `${manifest} is missing; izzy-ds installs as a pinned dev dependency, so create it first` } : devDependencyStep(pkgJson, version, packageDir);
+  if ('kind' in dep) steps.push(dep);
+  else conflicts.push(dep);
+  steps.push(installStep(pm, packageDir));
+
+  const cli = localCli(packageDir);
+  const scaffold = packageDir === '.' ? `${cli} init --scaffold` : `${cli} init --scaffold --package-dir ${packageDir}`;
+  const next = [
+    'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
+    `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
+    `Then run ${scaffold} … (see the izzy-ds skill's init playbook).`,
+  ];
+  const block = await agentsBlock(deps.pkgRoot);
+  const kitBlocks: Record<string, string> = {
+    [blockKey('AGENTS.md', AGENTS_MARKER)]: block,
+    [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: '@AGENTS.md',
+    [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
+  };
+  return finalizePlan(
+    root,
+    { command, phase: 'wire', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks },
+    deps.pkgRoot,
+    deps.env,
+  );
+}
