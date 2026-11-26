@@ -2,7 +2,7 @@
   "name": "izzy-ds",
   "version": "0.0.0",
   "type": "module",
-  "license": "MIT",
+  "license": "MIT AND CC-BY-4.0",
   "bin": {
     "izzy-ds": "dist/cli/index.js"
   },
@@ -11,6 +11,8 @@
     "./stylelint": "./dist/web/stylelint-plugin.js",
     "./stylelint/editor": "./dist/web/stylelint-editor.js",
     "./web/appearance": "./dist/web/appearance.js",
+    "./web/rendered": "./dist/web/rendered.js",
+    "./web/storybook": "./dist/web/storybook.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -30,6 +32,7 @@
     "test:leaks": "node test/leak-check/check.mjs"
   },
   "dependencies": {
+    "@csstools/css-tokenizer": "4.0.2",
     "@google/design.md": "0.4.0",
     "colorjs.io": "0.7.1",
     "commander": "15.0.0",

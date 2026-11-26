@@ -1,0 +1,468 @@
+// The web rendered stage (Plan 4 Task 12): render each component state and route of the tier's matrix with the
+// project's Playwright, and judge it with axe, the pseudo-locale text check, the screenshot comparison, the motion pass
+// and (at the DESIGN.md projection) impeccable's rendered rules.
+//
+// runRendered builds the project (IZZY_DS_PSEUDO=1), starts its server (or serves a built Storybook), writes the plan,
+// runs `playwright test` with the kit's config and spec, and maps each unit's outcome to CheckUnitResults: the component
+// unit (axe, pseudo-locale, motion, impeccable), its '#screenshot' unit, and at nightly a '#forced-colors' unit; routes
+// split the same way. The server stops in a `finally`.
+import path from 'node:path';
+import type { AdapterContext } from '../../../core/adapter.js';
+import { readTextSafe, removeFileSafe, resolveInside, sha256, writeFileSafe } from '../../../core/safe-fs.js';
+import type { CheckUnitResult, Finding, RenderConfig } from '../../../core/types.js';
+import { renderedUnitId } from '../../../check/units.js';
+import { pseudoLocaleOf, type WebOptions } from '../options.js';
+import { classifyProject, readWebProject, type WebProject } from '../project.js';
+import type { TextItem } from '../pseudo/classify.js';
+import { promote, runImpeccable, toFinding, type ImpeccableFinding } from '../source/impeccable-run.js';
+import { binOf } from '../tools.js';
+import { webDistDir, type ThemesManifest } from '../tokens/output.js';
+import { entryUrl, galleryEntries, splitCollisions, routeUrl, type GalleryEntry } from './gallery.js';
+import { impeccableBrowserEnv } from './impeccable-browser.js';
+import { loopingAnimationConfig } from './looping-animations.js';
+import { renderMatrix } from './matrix.js';
+import {
+  PLAN_ENV, PLAN_FILE, REPORT_FILE, resultFile, screenshotsComparable, UPDATE_ENV, type RenderCheck, type RenderPlan, type RenderUnit,
+  type UnitOutcome,
+} from './plan-file.js';
+import { runBuild, startServer, type Running } from './server.js';
+import { serveStatic } from './static-server.js';
+import { previewEnforcesA11y, projectA11yTags, runStorybookA11y, uncheckedTags, type StoryA11yResult } from './storybook-a11y.js';
+import { ANSI, spawnRunner, tail } from './spawn-runner.js';
+
+export { screenshotsComparable };
+
+/** The kit files the runner loads, at the repo root (Global Constraints); Task 15's install steps write them. */
+export const KIT_CONFIG = '.izzy-ds/web/playwright.config.mjs';
+export const KIT_SPEC = '.izzy-ds/web/rendered.spec.mjs';
+
+const SETUP = 'web:rendered:setup';
+const IMPECCABLE = 'web:rendered:impeccable';
+const STORYBOOK_A11Y = 'web:rendered:storybook-a11y';
+const STORYBOOK_A11Y_LEVEL = 'web:rendered:storybook-a11y:wcag-level';
+const NOT_LINUX = 'screenshots compare only on linux (the pinned CI image)';
+const NOT_WIRED = 'pseudo-locale not loaded on this page';
+const A11Y_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+const A11Y_AAA = ['wcag2aaa', 'wcag21aaa'];
+const RUNNER_GRACE_MS = 10_000; // the runner's browsers close on its SIGTERM; SIGKILL after this
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const plain = (unit: string, outcome: CheckUnitResult['outcome'], detail: string): CheckUnitResult => ({
+  unit, scope: 'web', stage: 'rendered', outcome, findings: [], detail,
+});
+const sameConfig = (a: RenderConfig, b: RenderConfig) =>
+  a.brand === b.brand && a.appearance === b.appearance && a.direction === b.direction && a.textSize === b.textSize && a.locale === b.locale;
+/** The five-part configuration text of renderedUnitId, which route unit ids share. */
+const configKey = (c: RenderConfig) => renderedUnitId('web', 'x', 'y', c).slice('web:rendered:x/y@'.length);
+const routeUnitId = (template: string, c: RenderConfig) => `web:rendered:route:${template}@${configKey(c)}`;
+
+// A screenshot name Playwright keeps as it is (it turns every other character into '-'), short, and unique through the
+// hash of the unit id.
+const safePart = (s: string) => s.replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'x';
+function screenshotName(id: string, component: string, state: string, c: RenderConfig): string {
+  const parts = [component, state, c.brand, c.appearance, c.direction, c.textSize, c.locale].map(safePart);
+  return `${parts.join('-')}-${sha256(id).slice('sha256:'.length, 'sha256:'.length + 8)}`;
+}
+
+function parseThemes(text: string, file: string): ThemesManifest {
+  const t = JSON.parse(text) as Partial<ThemesManifest> | null;
+  const permutation = (p: unknown) => typeof p === 'object' && p !== null && typeof (p as { brand?: unknown }).brand === 'string' &&
+    typeof (p as { appearance?: unknown }).appearance === 'string';
+  if (t === null || typeof t !== 'object' || t.v !== 1 || !Array.isArray(t.brands) || !Array.isArray(t.appearances) || !permutation(t.default) ||
+    !permutation(t.projection)) {
+    throw new Error(`${file} is not an izzy-ds themes manifest (v 1, brands, appearances, default, projection)`);
+  }
+  return t as ThemesManifest;
+}
+
+/** The rendering of the nightly forced-colours pass: the default look, ltr, the source locale. */
+export const forcedColorsLook = (ctx: AdapterContext<WebOptions>, themes: ThemesManifest): RenderConfig =>
+  ({ brand: themes.default.brand, appearance: themes.default.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale });
+
+/** The plan's units: one per entry or route and configuration, a forced-colours unit per entry at nightly. */
+export function planUnits(
+  ctx: AdapterContext<WebOptions>, themes: ThemesManifest, configs: RenderConfig[], entries: GalleryEntry[], routes: string[], baseUrl: string,
+): { units: RenderUnit[]; projection: RenderConfig } {
+  const r = ctx.options.rendered!;
+  const storybook = r.gallery.kind === 'storybook';
+  const pseudo = pseudoLocaleOf(ctx.options, ctx.config);
+  const loop = loopingAnimationConfig(configs, themes, ctx.config.sourceLocale);
+  const checksAt = (c: RenderConfig, axe: boolean): RenderCheck[] => [
+    'visual',
+    ...(c.locale === pseudo ? (['pseudo'] as const) : []),
+    ...(axe ? (['axe'] as const) : []),
+    ...(loop !== undefined && sameConfig(c, loop) ? (['motion'] as const) : []),
+  ];
+  const units: RenderUnit[] = [];
+  const entryUnit = (e: GalleryEntry, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
+    const id = renderedUnitId('web', e.component, e.state, c);
+    return { id, component: e.component, state: e.state, config: c, url: entryUrl(r.gallery, baseUrl, e, c), checks, forcedColors: false, screenshot: screenshotName(id, e.component, e.state, c), ...(storybook ? { gallery: 'storybook' as const } : {}) };
+  };
+  const routeUnit = (template: string, c: RenderConfig, checks: RenderCheck[]): RenderUnit => {
+    const id = routeUnitId(template, c);
+    return { id, component: template, state: 'route', config: c, url: routeUrl(template, baseUrl, c), checks, forcedColors: false, screenshot: screenshotName(id, template, 'route', c), route: template };
+  };
+  for (const e of entries) for (const c of configs) units.push(entryUnit(e, c, checksAt(c, !storybook)));
+  for (const t of routes) for (const c of configs) units.push(routeUnit(t, c, checksAt(c, false)));
+
+  // impeccable's configuration, the DESIGN.md projection; a unit there that the matrix lacks carries only its findings
+  const projection: RenderConfig = {
+    brand: themes.default.brand, appearance: themes.projection.appearance, direction: 'ltr', textSize: 'default', locale: ctx.config.sourceLocale,
+  };
+  if (!configs.some((c) => sameConfig(c, projection))) {
+    for (const e of entries) units.push(entryUnit(e, projection, []));
+    for (const t of routes) units.push(routeUnit(t, projection, []));
+  }
+  // nightly, a states-route gallery only: axe under forced colours, at the default look (a Storybook gallery runs it
+  // through addon-a11y instead: storybookA11yAt's forced-colours run)
+  if (ctx.tier === 'nightly' && !storybook) {
+    const look = forcedColorsLook(ctx, themes);
+    for (const e of entries) {
+      units.push({
+        id: renderedUnitId('web', e.component, e.state, look, 'forced-colors'), component: e.component, state: e.state, config: look,
+        url: entryUrl(r.gallery, baseUrl, e, look), checks: ['axe'], forcedColors: true, screenshot: '',
+      });
+    }
+  }
+  const seen = new Set<string>();
+  for (const u of units) {
+    if (seen.has(u.id)) throw new Error(`two units have the id ${u.id}: two gallery entries or routes give one component, state and rendering`);
+    seen.add(u.id);
+  }
+  return { units, projection };
+}
+
+/** The Playwright json report's error for each test (by title), and its run-wide error, if any. */
+async function reportErrors(root: string): Promise<{ byTitle: Map<string, string>; runWide: string | null }> {
+  const byTitle = new Map<string, string>();
+  let report: unknown;
+  try {
+    report = JSON.parse(await readTextSafe(root, REPORT_FILE));
+  } catch {
+    return { byTitle, runWide: null };
+  }
+  type Result = { status?: string; error?: { message?: string }; errors?: { message?: string }[] };
+  type Suite = { specs?: { title?: string; tests?: { results?: Result[] }[] }[]; suites?: Suite[] };
+  const walk = (s: Suite) => {
+    for (const spec of s.specs ?? []) {
+      const results = (spec.tests ?? []).flatMap((t) => t.results ?? []);
+      const last = results.at(-1);
+      const message = last?.error?.message ?? last?.errors?.[0]?.message ?? (last ? `the test ended ${last.status ?? 'without a status'}` : 'the test never ran');
+      if (typeof spec.title === 'string') byTitle.set(spec.title, message.replace(ANSI, '').split('\n').filter((l) => l.trim() !== '').slice(0, 4).join(' '));
+    }
+    for (const child of s.suites ?? []) walk(child);
+  };
+  const r = report as { suites?: Suite[]; errors?: { message?: string }[] } | null;
+  for (const s of r?.suites ?? []) walk(s);
+  const first = r?.errors?.[0]?.message;
+  return { byTitle, runWide: typeof first === 'string' ? first.replace(ANSI, '').split('\n').slice(0, 6).join(' ') : null };
+}
+
+async function readOutcome(root: string, id: string): Promise<UnitOutcome | null> {
+  try {
+    const o = JSON.parse(await readTextSafe(root, resultFile(id))) as UnitOutcome | null;
+    return o !== null && typeof o === 'object' && o.id === id ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- outcomes to units ----
+
+interface Built {
+  unit: string;
+  findings: Finding[];
+  errors: string[];
+  notRun: string[];
+  notes: string[];
+  requires?: 'ci-environment';
+}
+const built = (unit: string): Built => ({ unit, findings: [], errors: [], notRun: [], notes: [] });
+// Outcome precedence: error > fail > not-run > pass; detail lists what didn't run (and what the motion pass couldn't judge).
+function resultOf(b: Built): CheckUnitResult {
+  const outcome = b.errors.length > 0 ? 'error' : b.findings.length > 0 ? 'fail' : b.notRun.length > 0 ? 'not-run' : 'pass';
+  const detail = [...b.errors, ...b.notRun, ...b.notes].join('; ');
+  return {
+    unit: b.unit, scope: 'web', stage: 'rendered', outcome, findings: outcome === 'fail' ? b.findings : [],
+    ...(detail === '' ? {} : { detail }), ...(b.requires === undefined ? {} : { requires: b.requires }),
+  };
+}
+
+const renderOf = (u: RenderUnit, element?: string, check?: string): NonNullable<Finding['render']> => ({
+  component: u.component, state: u.state, config: u.config, ...(element === undefined ? {} : { element }), ...(check === undefined ? {} : { check }),
+});
+const axeFinding = (u: RenderUnit, a: NonNullable<UnitOutcome['axe']>[number]): Finding => ({
+  rule: `web/axe/${a.rule}`, scope: 'web', stage: 'rendered', message: `${a.help} (axe ${a.rule}${a.impact === null ? '' : `, ${a.impact}`})`,
+  render: renderOf(u, a.target, u.forcedColors ? 'forced-colors' : undefined),
+});
+const hardCodedFinding = (u: RenderUnit, t: TextItem): Finding => ({
+  rule: 'web/hard-coded-string', scope: 'web', stage: 'rendered',
+  message: `"${t.text}" renders outside the pseudo-locale's brackets, so it doesn't come from a translation catalog; move it into the catalog, or mark runtime data translate="no"`,
+  snippet: t.text, render: renderOf(u, t.where),
+});
+
+export type Impeccable = { findings: Finding[] } | { error: string };
+
+export function unitResults(u: RenderUnit, o: UnitOutcome, imp: Impeccable | undefined, comparable: boolean): CheckUnitResult[] {
+  const out: CheckUnitResult[] = [];
+  const carried = u.checks.filter((c) => c !== 'visual');
+  if (carried.length > 0 || imp !== undefined) {
+    const main = built(u.id);
+    if (o.error !== undefined && carried.length > 0) main.errors.push(o.error);
+    else {
+      if (carried.includes('axe')) {
+        if (o.axe === undefined) main.errors.push('axe recorded no result');
+        else main.findings.push(...o.axe.map((a) => axeFinding(u, a)));
+      }
+      if (carried.includes('pseudo')) {
+        if (o.pseudo === undefined) main.errors.push('the pseudo-locale check recorded no result');
+        else if (!o.pseudo.wired) main.notRun.push(NOT_WIRED);
+        else main.findings.push(...o.pseudo.hardCoded.map((t) => hardCodedFinding(u, t)));
+      }
+      if (carried.includes('motion')) {
+        if (o.motion === undefined) main.errors.push('the motion pass recorded no result');
+        else main.findings.push(...o.motion);
+        main.notes.push(...(o.motionNotes ?? []));
+      }
+      if (imp !== undefined) {
+        if ('error' in imp) main.notRun.push(`impeccable didn't run (${IMPECCABLE})`);
+        else main.findings.push(...imp.findings);
+      }
+    }
+    out.push(resultOf(main));
+  }
+  if (u.checks.includes('visual')) {
+    const shot = built(u.route === undefined ? renderedUnitId('web', u.component, u.state, u.config, 'screenshot') : `${u.id}#screenshot`);
+    const finding = (rule: string, message: string): Finding => ({
+      rule, scope: 'web', stage: 'rendered', message, snippet: u.screenshot, render: renderOf(u, undefined, 'screenshot'),
+    });
+    if (!comparable) {
+      shot.notRun.push(NOT_LINUX);
+      shot.requires = 'ci-environment';
+    } else if (o.error !== undefined) shot.errors.push(o.error);
+    else if (o.visual === undefined) shot.errors.push('the screenshot check recorded no result');
+    else if (o.visual.status === 'diff') {
+      shot.findings.push(finding('web/visual-diff', `the page no longer matches screenshot ${u.screenshot}.png${o.visual.message ? `: ${o.visual.message}` : ''}; if the change is intended, run izzy-ds web update-screenshots`));
+    } else if (o.visual.status === 'missing') {
+      shot.findings.push(finding('web/screenshot-missing', `no committed screenshot ${u.screenshot}.png; run izzy-ds web update-screenshots on linux (the pinned CI image) and commit it`));
+    }
+    out.push(resultOf(shot));
+  }
+  return out;
+}
+
+// ---- impeccable at the projection ----
+
+/** What `runImpeccable` returns, as `impeccableByUnit` reads it. */
+export interface ImpeccableOut {
+  raw?: ImpeccableFinding[];
+  error?: string;
+  failed?: { file: string; error: string }[];
+}
+
+/**
+ * Maps impeccable's run to the units whose URL it scanned: each unit's findings, or, when the run failed (an error, a URL
+ * it couldn't scan, a finding for a URL no unit asked for), the same error on each of them and one
+ * `web:rendered:impeccable` error unit.
+ */
+export function impeccableByUnit(units: RenderUnit[], out: ImpeccableOut, root: string): { byId: Map<string, Impeccable>; unit: CheckUnitResult | null } {
+  const byId = new Map<string, Impeccable>();
+  if (units.length === 0) return { byId, unit: null };
+  const fail = (error: string) => {
+    for (const u of units) byId.set(u.id, { error });
+    return { byId, unit: plain(IMPECCABLE, 'error', error) };
+  };
+  if (out.error !== undefined) return fail(out.error);
+  const failed = out.failed ?? [];
+  if (failed.length > 0) return fail(failed.map((f) => `${f.file}: ${f.error}`).join('; '));
+  const byUrl = new Map<string, ImpeccableFinding[]>();
+  for (const f of promote(out.raw ?? [])) byUrl.set(f.file, [...(byUrl.get(f.file) ?? []), f]);
+  for (const u of units) {
+    const raw = byUrl.get(u.url) ?? [];
+    byUrl.delete(u.url);
+    byId.set(u.id, { findings: raw.map((f) => toFinding(f, root, renderOf(u, f.selector))) });
+  }
+  if (byUrl.size > 0) return fail(`impeccable reported findings for ${[...byUrl.keys()].join(', ')}, which no rendered unit asked for`);
+  return { byId, unit: null };
+}
+
+async function impeccableAt(p: WebProject, units: RenderUnit[]): Promise<{ byId: Map<string, Impeccable>; unit: CheckUnitResult | null }> {
+  if (units.length === 0) return { byId: new Map(), unit: null };
+  // one browser for the stage, Playwright's own, unless the user's IMPECCABLE_BROWSER names another (impeccable-browser.ts)
+  const browser = await impeccableBrowserEnv(p.dir);
+  if ('error' in browser) return impeccableByUnit(units, { error: browser.error }, p.root);
+  let out: ImpeccableOut;
+  try {
+    out = await runImpeccable(p, [...new Set(units.map((u) => u.url))], { env: browser.env });
+  } catch (err) {
+    out = { error: errorText(err) };
+  }
+  return impeccableByUnit(units, out, p.root);
+}
+
+// ---- Storybook accessibility (storybook-a11y.ts) ----
+
+/**
+ * Adds Storybook's accessibility results to the component units they belong to. A story's unit that the Playwright pass
+ * made no unit for (a story has no axe check there, a forced-colours unit) is made here: `pass` when its Vitest run was
+ * clean, `fail` with findings, `error` when the pass can't say. A unit's error stays; the Storybook pass's error makes the
+ * unit an error, keeping its findings.
+ */
+export function mergeStorybookA11y(results: CheckUnitResult[], byUnit: ReadonlyMap<string, StoryA11yResult | Finding[]>): CheckUnitResult[] {
+  const out = [...results];
+  for (const [unit, raw] of byUnit) {
+    const r0: StoryA11yResult = Array.isArray(raw) ? { findings: raw } : raw;
+    const i = out.findIndex((r) => r.unit === unit);
+    if ('error' in r0) {
+      const detail = `the Storybook accessibility pass: ${r0.error}`;
+      if (i === -1) out.push(plain(unit, 'error', detail));
+      else if (out[i]!.outcome !== 'error') out[i] = { ...out[i]!, outcome: 'error', detail: out[i]!.detail === undefined ? detail : `${out[i]!.detail}; ${detail}` };
+      continue;
+    }
+    const { findings } = r0;
+    if (i === -1) {
+      out.push({ unit, scope: 'web', stage: 'rendered', outcome: findings.length > 0 ? 'fail' : 'pass', findings });
+      continue;
+    }
+    const r = out[i]!;
+    if (findings.length === 0 || r.outcome === 'error') continue;
+    out[i] = { ...r, outcome: 'fail', findings: [...r.findings, ...findings] };
+  }
+  return out;
+}
+
+/**
+ * The Vitest run of a Storybook gallery: its results by unit, and the units that say what it didn't answer: why it didn't
+ * run, and the plan's WCAG tags the project's addon-a11y options leave out (`not-run`, naming them). Without
+ * `parameters.a11y.test = 'error'` in the project's preview, addon-a11y violations never reach CI, so the run is skipped
+ * (spec §7.2) and the other Storybook units still run. `forcedColors` (nightly) adds the run under forced colours.
+ */
+export async function storybookA11yAt(
+  ctx: AdapterContext<WebOptions>, p: WebProject, configs: RenderConfig[], entries: GalleryEntry[],
+  opts: { a11yTags?: readonly string[]; forcedColors?: RenderConfig } = {},
+): Promise<{ byUnit: Map<string, StoryA11yResult>; units: CheckUnitResult[] }> {
+  const gallery = ctx.options.rendered!.gallery;
+  const none = new Map<string, StoryA11yResult>();
+  if (gallery.kind !== 'storybook') return { byUnit: none, units: [] };
+  try {
+    const preview = await previewEnforcesA11y(p.dir, gallery.configDir);
+    if (!preview.enforced) {
+      return {
+        byUnit: none,
+        units: [plain(STORYBOOK_A11Y, 'not-run', `${gallery.configDir}/preview.* doesn't set parameters.a11y.test = 'error', so addon-a11y violations never reach CI (spec §7.2)`)],
+      };
+    }
+    const units: CheckUnitResult[] = [];
+    const planTags = opts.a11yTags ?? A11Y_AA;
+    const missing = uncheckedTags(projectA11yTags(preview.text ?? ''), planTags, A11Y_AA);
+    if (missing === null || missing.length > 0) {
+      const level = ctx.config.a11yLevel;
+      units.push(plain(STORYBOOK_A11Y_LEVEL, 'not-run', missing === null
+        ? `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which izzy-ds can't read, so the WCAG ${level} tags (${planTags.join(', ')}) aren't confirmed as checked; write runOnly as a literal list of tags`
+        : `addon-a11y runs axe with ${preview.file}'s own parameters.a11y.options, which leave out the WCAG ${level} tags ${missing.join(', ')}, so their rules weren't checked; add them to parameters.a11y.options.runOnly`));
+    }
+    const byUnit = await runStorybookA11y(ctx, configs, entries, opts.forcedColors === undefined ? {} : { forcedColors: opts.forcedColors });
+    return { byUnit, units };
+  } catch (err) {
+    return { byUnit: none, units: [plain(STORYBOOK_A11Y, 'error', errorText(err))] };
+  }
+}
+
+// The project, as webToolVersions reads it: a package directory without a package.json has no traits, and its tools
+// still resolve from it.
+async function projectOf(ctx: AdapterContext<WebOptions>): Promise<WebProject> {
+  try {
+    return await readWebProject(ctx.root, ctx.config.packageDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return { ...classifyProject({}, {}), root: ctx.root, dir: await resolveInside(ctx.root, ctx.config.packageDir) };
+  }
+}
+
+/**
+ * The rendered stage of a web project. `mode.update` writes every screenshot (izzy-ds web update-screenshots).
+ * Throws nothing a project can cause: what stops the stage is the `web:rendered:setup` unit's error.
+ */
+export async function runRendered(ctx: AdapterContext<WebOptions>, mode: { update: boolean } = { update: false }): Promise<CheckUnitResult[]> {
+  const r = ctx.options.rendered;
+  if (r === null) return [plain(SETUP, 'not-run', 'no rendered options')];
+  const themesFile = `${webDistDir(ctx.config)}/themes.json`;
+  let themes: ThemesManifest;
+  try {
+    themes = parseThemes(await readTextSafe(ctx.root, themesFile), themesFile);
+  } catch (err) {
+    const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    return [plain(SETUP, 'error', missing ? `${themesFile} is missing; run izzy-ds build` : `${themesFile}: ${errorText(err)}`)];
+  }
+  const configs = renderMatrix(themes, ctx.config, pseudoLocaleOf(ctx.options, ctx.config), ctx.tier);
+  const components = ctx.scope.all ? ctx.specs.filter((s) => s.platforms.includes('web')).map((s) => s.name) : ctx.scope.components;
+  const routes = ctx.scope.all || ctx.scope.files.length > 0 ? r.routes : [];
+  if (configs.length === 0 || (components.length === 0 && routes.length === 0)) return [];
+  for (const kit of [KIT_CONFIG, KIT_SPEC]) {
+    try {
+      await readTextSafe(ctx.root, kit);
+    } catch (err) {
+      const why = (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'is missing' : `can't be read (${errorText(err)})`;
+      return [plain(SETUP, 'error', `${kit} ${why}; izzy-ds init writes the kit's Playwright files`)];
+    }
+  }
+
+  let running: Running | null = null;
+  try {
+    const p = await projectOf(ctx);
+    const env = { IZZY_DS_PSEUDO: '1', ...(r.gallery.kind === 'storybook' ? { STORYBOOK_DISABLE_TELEMETRY: '1' } : {}) };
+    if (r.build !== null) await runBuild(r.build, p.dir, env, r.startTimeoutMs);
+    let baseUrl: string;
+    if (r.gallery.kind === 'storybook') {
+      running = await serveStatic(await resolveInside(p.dir, r.gallery.staticDir));
+      baseUrl = running.url;
+    } else {
+      running = await startServer(r.serve!, p.dir, r.baseUrl!, r.startTimeoutMs, env);
+      baseUrl = r.baseUrl!;
+    }
+    const wanted = new Set(components);
+    // two entries that give one component and state would share every unit id: each is an error, never an overwrite
+    const { unique: entries, collided } = splitCollisions((await galleryEntries(r.gallery, baseUrl, p.dir)).filter((e) => wanted.has(e.component)));
+    const collisions = collided.flatMap(({ component, state, entries: same }) => configs.map((c) => plain(renderedUnitId('web', component, state, c), 'error',
+      `${same.length} gallery entries give ${component}/${state} (${same.map((e) => e.storyId ?? `${e.component}/${e.state}`).join(', ')}); a unit id names one, so none is checked`)));
+    if (entries.length === 0 && routes.length === 0) return collisions;
+    const { units, projection } = planUnits(ctx, themes, configs, entries, routes, baseUrl);
+    const plan: RenderPlan = { v: 1, root: ctx.root, a11yTags: ctx.config.a11yLevel === 'AAA' ? [...A11Y_AA, ...A11Y_AAA] : A11Y_AA, units };
+
+    for (const u of units) await removeFileSafe(ctx.root, resultFile(u.id)); // never a stale outcome for this run
+    await removeFileSafe(ctx.root, REPORT_FILE);
+    await writeFileSafe(ctx.root, PLAN_FILE, `${JSON.stringify(plan, null, 2)}\n`);
+    const runner = await binOf(p.dir, '@playwright/test', 'playwright');
+    const ran = await spawnRunner([process.execPath, runner, 'test', '-c', path.join(ctx.root, KIT_CONFIG)], p.dir, {
+      [PLAN_ENV]: path.join(ctx.root, PLAN_FILE),
+      [UPDATE_ENV]: mode.update ? 'all' : '',
+    }, RUNNER_GRACE_MS);
+
+    const comparable = screenshotsComparable(process.platform);
+    const report = await reportErrors(ctx.root);
+    const runError = ran.code === 0 || ran.code === 1 ? null
+      : `playwright test exited with ${ran.code ?? 'a signal'}${tail(ran.stderr || ran.stdout, 10) === '' ? '' : `: ${tail(ran.stderr || ran.stdout, 10)}`}`;
+    const a11y = await storybookA11yAt(ctx, p, configs, entries, {
+      a11yTags: plan.a11yTags, ...(ctx.tier === 'nightly' ? { forcedColors: forcedColorsLook(ctx, themes) } : {}),
+    });
+    const atProjection = units.filter((u) => !u.forcedColors && sameConfig(u.config, projection));
+    const imp = await impeccableAt(p, atProjection);
+
+    const results: CheckUnitResult[] = [];
+    for (const u of units) {
+      const outcome = (await readOutcome(ctx.root, u.id)) ?? {
+        id: u.id,
+        error: report.byTitle.get(u.id) ?? report.runWide ?? runError ??
+          `Playwright wrote no result for this unit${tail(ran.stderr, 6) === '' ? '' : `: ${tail(ran.stderr, 6)}`}`,
+      };
+      results.push(...unitResults(u, outcome, imp.byId.get(u.id), comparable));
+    }
+    if (imp.unit !== null) results.push(imp.unit);
+    results.push(...a11y.units, ...collisions);
+    return mergeStorybookA11y(results, a11y.byUnit);
+  } catch (err) {
+    return [plain(SETUP, 'error', errorText(err))];
+  } finally {
+    await running?.stop();
+  }
+}

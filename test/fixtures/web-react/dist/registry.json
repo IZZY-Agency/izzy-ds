@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "prefix": "fx",
+  "tokens": [],
+  "generated": {
+    "web": [
+      "dist/css/themes.json"
+    ],
+    "ios": [],
+    "android": []
+  }
+}

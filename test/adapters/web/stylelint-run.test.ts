@@ -10,7 +10,7 @@ import { isRepoPath } from '../../../src/core/safe-fs.js';
 import { ALLOWED, STRICT_VALUE_PROPERTIES } from '../../../src/adapters/web/source/constrained.js';
 import { editorRoot } from '../../../src/adapters/web/source/editor-root.js';
 import { collectFeeds, collectScope } from '../../../src/adapters/web/source/feeds.js';
-import { kitStylelintConfig, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
+import { compiledStylelintConfig, kitStylelintConfig, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
 import { pluginPath, RULES } from '../../../src/adapters/web/source/stylelint-plugin.js';
 import { runStylelint, type ToolRun } from '../../../src/adapters/web/source/stylelint-run.js';
 import type { Feeds } from '../../../src/adapters/web/source/value-check.js';
@@ -599,6 +599,19 @@ describe('kitStylelintConfig', () => {
     }
   });
 
+  it('enables the motion rules wherever the registry rule is on source, never on compiled SCSS or Less (unslop plan Task 3; PR #16 round 5)', () => {
+    const motion = ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale'];
+    const source = kitStylelintConfig(input).rules!;
+    const compiled = compiledStylelintConfig({ izzyPlugin: '/abs/izzy.js', registry, tailwind: {}, feeds: {}, root: '/abs/repo', generated: [] }).rules!;
+    expect(compiled[RULES.use]).toBeDefined();
+    for (const r of motion) {
+      expect(source[r], r).toBeDefined();
+      expect(compiled[r], r).toBeUndefined(); // a variable's value or a mixin's body is a second place
+    }
+    const none = kitStylelintConfig({ ...input, registry: null }).rules!;
+    for (const r of [RULES.use, ...motion]) expect(none[r], r).toBeUndefined();
+  });
+
   it('in an editor (no run-wide definitions), passes none and leaves undefined variables unreported', () => {
     const rules = kitStylelintConfig({ ...input, variables: null }).rules!;
     for (const r of Object.values(RULES)) expect((rules[r] as [true, Record<string, unknown>])[1]).toMatchObject({ variables: {}, unknownVariables: 'skip' });
@@ -663,6 +676,11 @@ describe('izzy-ds/stylelint/editor (built)', () => {
     }
     expect(fromRoot.plugins).toContain(pluginPath());
     expect(load(path.join(root, 'src'))).toEqual(fromRoot);
+  });
+
+  it('enables the motion rules (unslop plan Task 3)', () => {
+    const rules = Object.keys(load(root).rules);
+    for (const r of ['izzy-ds/transition-all', 'izzy-ds/animated-layout-property', 'izzy-ds/hover-scale']) expect(rules).toContain(r);
   });
 
   it('exempts a file the config lists as generated, from the root or from below it', () => {

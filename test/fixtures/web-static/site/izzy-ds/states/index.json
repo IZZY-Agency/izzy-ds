@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "entries": [
+    {
+      "component": "Button",
+      "state": "default"
+    },
+    {
+      "component": "Button",
+      "state": "disabled"
+    }
+  ]
+}

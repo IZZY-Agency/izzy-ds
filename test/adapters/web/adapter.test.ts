@@ -75,7 +75,7 @@ describe('webAdapter', () => {
 });
 
 describe('the package', () => {
-  const EXPORTS = ['./eslint/editor', './stylelint', './stylelint/editor', './web/appearance'];
+  const EXPORTS = ['./eslint/editor', './stylelint', './stylelint/editor', './web/appearance', './web/rendered', './web/storybook'];
 
   it('exports only what exists, each as a plain string path', () => {
     expect(Object.keys(pkg.exports).filter((k) => k !== './package.json').sort()).toEqual(EXPORTS);

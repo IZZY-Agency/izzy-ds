@@ -1,0 +1,4 @@
+/* test input: the fixture's own tokens */
+:root { --fx-text: #111; --fx-surface: #fff; }
+[data-theme="dark"] { --fx-text: #eee; --fx-surface: #111; }
+body { margin: 0; color: var(--fx-text); background: var(--fx-surface); font: 16px/1.5 sans-serif; }

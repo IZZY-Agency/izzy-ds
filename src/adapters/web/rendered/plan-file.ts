@@ -1,0 +1,55 @@
+// The rendered pass's hand-off between izzy-ds and the Playwright suite (Plan 4 Task 12). runRendered writes the plan
+// to <root>/.izzy-ds/cache/web/plan.json and starts Playwright with its absolute path in IZZY_DS_WEB_PLAN; the suite
+// renders each unit once and writes its outcome to .izzy-ds/cache/web/results/<sha256(id)>.json under the plan's root.
+// This module is a leaf: the suite bundle (dist/web/rendered.js) imports it, so it imports nothing heavy.
+import { sha256 } from '../../../core/safe-fs.js';
+import type { Finding, RenderConfig } from '../../../core/types.js';
+import type { TextItem } from '../pseudo/classify.js';
+
+export const PLAN_FILE = '.izzy-ds/cache/web/plan.json';
+export const RESULTS_DIR = '.izzy-ds/cache/web/results';
+export const REPORT_FILE = '.izzy-ds/cache/web/report.json'; // the json reporter's outputFile (playwright.config.mjs)
+export const PLAN_ENV = 'IZZY_DS_WEB_PLAN';
+export const UPDATE_ENV = 'IZZY_DS_UPDATE'; // 'all': write every screenshot (izzy-ds web update-screenshots)
+
+export type RenderCheck = 'axe' | 'visual' | 'pseudo' | 'motion';
+/** Storybook's own markup in iframe.html (its loaders, docs placeholder, no-preview and error panels): never the project's. */
+export const STORYBOOK_CHROME = '.sb-wrapper';
+
+export interface RenderUnit {
+  id: string;
+  component: string;
+  state: string;
+  config: RenderConfig;
+  url: string;
+  checks: RenderCheck[]; // [] = no page visit (the unit that only carries rendered impeccable findings)
+  forcedColors: boolean; // true only on the nightly '#forced-colors' unit
+  screenshot: string; // the screenshot's name without '.png' ('' where the unit takes none)
+  route?: string;
+  gallery?: 'storybook'; // a Storybook story: the suite waits for Storybook to render it and judges none of Storybook's own markup
+}
+export interface RenderPlan {
+  v: 1;
+  root: string; // the repo root (absolute), which the suite writes under
+  a11yTags: string[];
+  units: RenderUnit[];
+}
+export interface UnitOutcome {
+  id: string;
+  error?: string;
+  axe?: { rule: string; impact: string | null; target: string; help: string }[];
+  pseudo?: { wired: boolean; hardCoded: TextItem[] };
+  motion?: Finding[]; // loopingAnimations' findings
+  motionNotes?: string[]; // what the motion pass couldn't judge (a hover that failed, a covered parking point)
+  visual?: { status: 'match' | 'diff' | 'missing' | 'updated'; message?: string };
+}
+
+/** Where the suite writes a unit's outcome: repo-relative, named by the hex of sha256(id). */
+export function resultFile(id: string): string {
+  return `${RESULTS_DIR}/${sha256(id).slice('sha256:'.length)}.json`;
+}
+
+/** Whether screenshots compare here: only on linux, the pinned CI image's platform (spec §7.2). */
+export function screenshotsComparable(platform: NodeJS.Platform): boolean {
+  return platform === 'linux';
+}

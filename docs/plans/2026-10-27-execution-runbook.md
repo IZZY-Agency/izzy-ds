@@ -62,6 +62,8 @@ A task in the left column starts only once the tasks on the right are on `main`.
 | Plan 3 Task 12 | Plan 1 Task 3, Plan 2 Task 1 (templates) |
 | Plan 3 Task 13 | Plan 2 Task 8 |
 | Plan 3 Task 18 (skill, runs last in Plan 3) | Plan 3 Tasks 13–17, 22 and 23, and Plans 1 and 2 complete |
+| Plan 3 Task 18 | unslop Task 5 (`skills/izzy-ds/unslop.md`, `docs/plans/2026-11-01-unslop.md`) |
+| Plan 5 Task 5, Plan 6 Task 8 | unslop Task 2 (`src/check/copy-tells.ts`, `docs/plans/2026-11-01-unslop.md`) |
 | Plan 5 Tasks 4 and 14 | Plan 3 Task 20 (`write-native-manifest.mjs`, `release.yml`) |
 | Plan 5 Task 10 | Plan 3 Tasks 1 and 6 |
 | Plan 6 Task 15 | Plan 3 Task 20, and Plan 6 Task 17 (`kit-files.json`) |

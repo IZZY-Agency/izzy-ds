@@ -8,7 +8,7 @@
 import { lineOf } from '../lines.js';
 import { markupStyleBlocks } from '../preprocessor-compile.js';
 import { commentAt, type MarkerComment } from '../suppressions.js';
-import { isNode, type Node, type ScriptComment } from './jsx.js';
+import { isNode, walkTree, type Node, type ScriptComment } from './jsx.js';
 import type { ParsedTemplate } from './parse.js';
 
 /** A `<style>` block: the syntax its comments are read with, its text, and the offset of its first character in the file. */
@@ -30,15 +30,14 @@ function styleLang(type: string | undefined, lang: string | undefined): string {
   return sub(type, /^\w+\/(?:x-)?(\w+)$/i) ?? sub(lang, /^(\w+)(?:\?.+)?$/) ?? 'css';
 }
 
-// Every node anywhere below `root` that `pick` accepts.
-function nodesWhere(root: unknown, pick: (n: Node) => boolean, out: Node[] = []): Node[] {
-  if (Array.isArray(root)) {
-    for (const n of root) nodesWhere(n, pick, out);
-    return out;
-  }
-  if (!isNode(root)) return out;
-  if (pick(root)) out.push(root);
-  for (const [k, v] of Object.entries(root)) if (k !== 'parent' && typeof v === 'object' && v !== null) nodesWhere(v, pick, out);
+// Every node anywhere below `root` that `pick` accepts, in source order (walkTree: no recursion over the depth, PR #16
+// round 7, row 15), never following a node's `parent`.
+function nodesWhere(root: unknown, pick: (n: Node) => boolean): Node[] {
+  const out: Node[] = [];
+  walkTree(root, null, (node) => {
+    if (pick(node)) out.push(node);
+    return null;
+  }, 'parent');
   return out;
 }
 
@@ -91,12 +90,15 @@ function vueSources(parsed: ParsedTemplate & { kind: 'vue' }): MarkerSources {
   // the parsed template's nodes (numeric types, nested through `children`): its comments are type 3
   type VueNode = { type: number; children?: VueNode[]; content?: unknown; loc?: { start: { offset: number }; end: { offset: number } } };
   const markup: VueNode[] = [];
-  const visit = (n: VueNode) => {
-    if (n.type === 3 && n.loc !== undefined) markup.push(n);
-    for (const c of n.children ?? []) visit(c);
-  };
   const template = parsed.descriptor.template?.ast as unknown as VueNode | null | undefined;
-  if (template) visit(template);
+  // in source order, with a stack of its own (PR #16 round 7, row 15)
+  const stack: VueNode[] = template ? [template] : [];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.type === 3 && n.loc !== undefined) markup.push(n);
+    const children = n.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
   return {
     comments: [
       ...markup.map((n) => htmlComment(parsed, n.loc!.start.offset, n.loc!.end.offset, String(n.content))),

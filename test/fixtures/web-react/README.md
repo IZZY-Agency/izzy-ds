@@ -9,6 +9,22 @@ Test inputs for `test/adapters/web/eslint-run.slow.test.ts` (Plan 4 Task 6) and 
 - `editor.eslint.config.js`: the kit's editor config alone (`test/adapters/web/eslint-editor.slow.test.ts`; this project has no
   eslint-config-next)
 
+- `.storybook/main.ts`, `.storybook/preview.tsx`: the project's own Storybook (Plan 4 Task 13). The preview sets
+  `parameters.a11y.test = 'error'`, declares the four izzy-ds globals in `initialGlobals`, and wraps every story in the
+  kit decorator and a `FAKE DATA — test input` banner (`translate="no"`, white on `#b00020`).
+- `.storybook/izzy-ds.decorator.tsx`: a byte copy of the kit's `templates/web/storybook/izzy-ds.decorator.tsx`.
+- `src/components/Button.tsx`, `src/components/Button.stories.tsx`: `Default` passes addon-a11y; `Muted` fails its
+  contrast rule (`#777777` on `#888888`) with nothing hiding it; `Disabled` fails it under
+  `parameters: { a11y: { test: 'todo' } }`, with `// izzy-ds: contrast fix pending, test input` on the line above.
+- `src/i18n/en-XA.json`: the pseudo-locale izzy-ds generates from `src/i18n/en.json`.
+- `vite.config.ts`: the React plugin; Storybook's Vitest run extends it.
+- `dist/css/themes.json`, `dist/registry.json`: what `izzy-ds build` would write for the test prefix `fx` (appearances
+  dark and light, dark the default, light the projection), copied from `test/fixtures/web-static`.
+- `specs/components/button.md`: the Button spec, states `default`, `muted` and `disabled` (the stories).
+
+`storybook-static/` is the gallery `storybook build --test` writes (gitignored); `test/adapters/web/storybook.slow.test.ts`
+builds it through the rendered stage.
+
 `package.json` pins the project's own tools exactly, and `package-lock.json` locks them. Install with
 `npm ci --prefix test/fixtures/web-react`. `node_modules` is gitignored.
 

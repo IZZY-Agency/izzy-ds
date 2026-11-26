@@ -11,6 +11,7 @@ import { importFromProject } from '../tools.js';
 import { choosePacks, kitEslintConfig } from './eslint-packs.js';
 import type { ToolRun } from './stylelint-run.js';
 import { annotate, findSuppressions, suppressionsOf, type MarkerComment, type Suppression } from './suppressions.js';
+import { scriptRefusal } from './templates/nesting.js';
 
 // The parts of ESLint's Node.js API the runner uses (flat config: ESLint 8.57 and later).
 interface LintMessage {
@@ -104,6 +105,8 @@ function locator(file: string, text: string) {
       try {
         const lang = file.endsWith('.tsx') ? ('tsx' as const) : ('jsx' as const);
         const options = file.endsWith('.cjs') ? { lang, sourceType: 'commonjs' as const } : { lang };
+        // a body nested deeper than oxc survives gives no symbols (PR #16 round 8: oxc aborts the process)
+        if (scriptRefusal(body, true, lang === 'tsx') !== null) throw new Error('too deeply nested for oxc-parser');
         const result = parseSync(file, body, options);
         parsed = { program: result.program as unknown as Node, comments: result.comments };
       } catch {

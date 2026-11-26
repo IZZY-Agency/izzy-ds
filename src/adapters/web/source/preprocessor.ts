@@ -3,7 +3,8 @@
 // 4.0.9's and postcss-less 6.0.0's (probed). value-check.ts judges the values.
 import type { Container, Document } from 'postcss';
 import { groupsOf } from './constrained.js';
-import { cssAtRule, cssIdentEnd, cssIdentName } from './css-ident.js';
+import { cssAtRule, cssIdentEnd, cssIdentName, isLessNonAtRule } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 import { applyTokens, parseArbitrary } from './tailwind.js';
 import { feedKeysOf, propertyStem, variableUses, variableValue, type FeedKey } from './value-check.js';
 
@@ -19,6 +20,7 @@ export interface PreprocessorNode {
   selector?: string;
   variable?: boolean;
   mixin?: boolean;
+  function?: boolean;
   raws?: { identifier?: string; afterName?: string };
 }
 
@@ -93,6 +95,7 @@ export function callOf(node: PreprocessorNode): { callee: string; args: string[]
     const group = parenGroup(text);
     return group === null ? null : { callee: text.slice(0, group.open).trim(), args: argumentsOf(group.inner, true), snippet: text.trim() };
   }
+  if (isLessNonAtRule(node)) return null; // a Less variable, detached ruleset or each(): no SCSS directive of that name
   const params = node.params ?? '';
   if (node.name === 'content') {
     const group = /^\s*\(/.test(params) ? parenGroup(params) : null;
@@ -109,7 +112,7 @@ const LESS_MIXIN_DEFINITION = /^\s*[.#][\w-]+\s*\(/;
 
 // The parameter list of an SCSS `@mixin` / `@function` or a Less mixin definition, split; null for any other node.
 function parametersOf(node: PreprocessorNode): string[] | null {
-  if (node.type === 'atrule' && (node.name === 'mixin' || node.name === 'function')) return splitTop(parenGroup(node.params ?? '')?.inner ?? '', ',');
+  if (node.type === 'atrule' && !isLessNonAtRule(node) && (node.name === 'mixin' || node.name === 'function')) return splitTop(parenGroup(node.params ?? '')?.inner ?? '', ',');
   if (node.type === 'rule' && LESS_MIXIN_DEFINITION.test(node.selector ?? '')) return argumentsOf(parenGroup(node.selector!)?.inner ?? '', true);
   return null;
 }
@@ -133,7 +136,7 @@ export function signatureOf(node: PreprocessorNode): string {
 
 /** The SCSS function an `@function name(…)` at-rule defines. */
 export function functionDefinitionOf(node: PreprocessorNode): string | null {
-  return node.type === 'atrule' && node.name === 'function' ? (/^\s*([A-Za-z_][\w-]*)/.exec(node.params ?? '')?.[1] ?? null) : null;
+  return node.type === 'atrule' && !isLessNonAtRule(node) && node.name === 'function' ? (/^\s*([A-Za-z_][\w-]*)/.exec(node.params ?? '')?.[1] ?? null) : null;
 }
 
 /**
@@ -152,6 +155,8 @@ export function localVariablesOf(node: PreprocessorNode): Set<string> {
     if (definition !== null) {
       for (const p of definition) param(p);
       if (n.type === 'rule') names.add('@arguments'); // Less binds @arguments in every mixin
+    } else if (n.type === 'atrule' && isLessNonAtRule(n)) {
+      // a Less variable (a detached ruleset's body is read as written) or an each() call binds no SCSS name
     } else if (n.type === 'atrule' && n.name === 'each') {
       for (const m of (params.split(/\sin\s/)[0] ?? '').matchAll(/\$[A-Za-z_][\w-]*/g)) names.add(m[0]);
     } else if (n.type === 'atrule' && n.name === 'for') {
@@ -251,16 +256,16 @@ export function propagateFeeds(feeds: Map<string, Set<FeedKey>>, aliases: Readon
  * browser reads it (cssAtRule): `@prop\65rty --x` is an `@property`.
  */
 export function registeredName(node: PreprocessorNode | undefined): string | null {
-  if (node?.type !== 'atrule') return null;
+  if (node?.type !== 'atrule' || isLessNonAtRule(node)) return null;
   const at = cssAtRule(node.name ?? '', node.params ?? '', node.raws?.afterName);
-  if (at.name.toLowerCase() !== 'property') return null;
+  if (asciiLower(at.name) !== 'property') return null;
   const params = at.params.trimStart();
   return cssIdentName(params.slice(0, cssIdentEnd(params, 0)));
 }
 
 /** An `@property` rule's `initial-value` descriptor: the registered name; null for any other node. */
 export const initialValueOf = (d: PreprocessorNode): string | null =>
-  d.type === 'decl' && cssIdentName(d.prop ?? '').toLowerCase() === 'initial-value' ? registeredName(d.parent) : null;
+  d.type === 'decl' && asciiLower(cssIdentName(d.prop ?? '')) === 'initial-value' ? registeredName(d.parent) : null;
 
 /** What a mixin's or function's own body uses in constrained properties: what its parameters feed. */
 export function bodyFeeds(node: PreprocessorNode): Map<string, Set<FeedKey>> {
@@ -273,7 +278,7 @@ export function bodyFeeds(node: PreprocessorNode): Map<string, Set<FeedKey>> {
 
 /** The declarations a Tailwind `@apply` makes: each arbitrary value or property among its classes. */
 export function applyDeclarations(node: PreprocessorNode): { token: string; prop: string; value: string }[] {
-  if (node.type !== 'atrule' || node.name?.toLowerCase() !== 'apply') return [];
+  if (node.type !== 'atrule' || isLessNonAtRule(node) || asciiLower(node.name ?? '') !== 'apply') return [];
   return applyTokens(node.params ?? '').flatMap((token) => {
     const arb = parseArbitrary(token);
     return arb === null || arb.property === null ? [] : [{ token, prop: arb.property, value: arb.value }];

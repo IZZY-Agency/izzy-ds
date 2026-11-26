@@ -5,6 +5,8 @@
 // so every comparison after that (the registry, feeds, a file's own definitions, the constrained groups) sees the name
 // the browser does. Decode once only: an escaped backslash (`\5c `) decodes to a backslash, which is no escape.
 
+import { asciiLower } from './css-tokens.js';
+
 const HEX = /[0-9a-fA-F]/;
 const WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
 const NEWLINE = new Set(['\n', '\r', '\f']);
@@ -66,6 +68,18 @@ export function cssIdentEnd(text: string, from: number): number {
     else break;
   }
   return i;
+}
+
+/**
+ * Where the identifier starting at `from` ends in `text`, or `from` when none starts there (CSS Syntax 3 §4.3.9): it
+ * starts with a name-start code point (a letter, `_`, anything past ASCII) or an escape, either one after a `-`, or with
+ * `--`. So `a`, `-a`, `--` and `\31 a` start one; `1a`, `-1` and `-` don't.
+ */
+export function cssIdentAt(text: string, from: number): number {
+  const nameStart = (at: number) => at < text.length && (/[A-Za-z_]/.test(text[at]!) || text.charCodeAt(at) >= 0x80);
+  const escape = (at: number) => text[at] === '\\' && at + 1 < text.length && !NEWLINE.has(text[at + 1]!);
+  const starts = text[from] === '-' ? nameStart(from + 1) || text[from + 1] === '-' || escape(from + 1) : nameStart(from) || escape(from);
+  return starts ? cssIdentEnd(text, from) : from;
 }
 
 // A name code point (CSS Syntax 3 §4.2): a letter, a digit, `-`, `_`, or anything past ASCII.
@@ -131,20 +145,25 @@ export function cssValueText(value: string): CssValueText {
     } else if (isNameChar(c) || (c === '\\' && !NEWLINE.has(value[i + 1] ?? ''))) {
       const end = cssIdentEnd(value, i);
       const fn = value[end] === '(';
-      const start = text.length;
+      // what this identifier emits, kept apart: slicing it back out of `text` (a rope of every emit so far) would flatten
+      // the whole of it at each function name, quadratic in their number
+      let name = '';
       for (let k = i; k < end; ) {
         if (value[k] === '\\') {
           const escape = escapeAt(value, k + 1);
-          emit(fn && isNameChar(escape.char) ? escape.char : sixDigits(escape.char), k);
+          const piece = fn && isNameChar(escape.char) ? escape.char : sixDigits(escape.char);
+          name += piece;
+          emit(piece, k);
           k = escape.end;
         } else {
+          name += value[k]!;
           emit(value[k]!, k);
           k++;
         }
       }
       i = end;
       // an unquoted url()'s content is raw text to postcss-value-parser, up to its `)`: kept as written
-      if (fn && text.slice(start) === 'url') {
+      if (fn && name === 'url') {
         copy(i, i + 1);
         i++;
         let next = i;
@@ -166,6 +185,15 @@ export function cssValueText(value: string): CssValueText {
 }
 
 /**
+ * Whether postcss-less read a node as something that is no CSS at-rule, whatever its name says: a mixin call (`.apply();`,
+ * `mixin: true`), a variable or detached ruleset (`@apply: { … }`, `variable: true`) or an `each(…)` call (`function:
+ * true`). lessc emits none of them as the at-rule of that name (PR #16 round 15, row 2: probed with lessc). Every read of
+ * an at-rule's name checks this first, so only a real at-rule, SCSS's or CSS's, is read as a directive.
+ */
+export const isLessNonAtRule = (n: { mixin?: boolean | undefined; variable?: boolean | undefined; function?: boolean | undefined }): boolean =>
+  n.mixin === true || n.variable === true || n.function === true;
+
+/**
  * An at-rule's name and params as the CSS tokenizer reads them, the name decoded. postcss ends an at-rule's name at a
  * backslash, so `@prop\65rty --x` comes as the name `prop` and the params `\65rty --x`, with nothing after the name; the
  * browser reads one at-keyword, `@property`. Then the name runs on through the params' leading identifier.
@@ -180,7 +208,7 @@ export function cssAtRule(name: string, params: string, afterName: string | unde
 export function leadingFunction(value: string): string | null {
   const text = value.trimStart();
   const end = cssIdentEnd(text, 0);
-  return end > 0 && text[end] === '(' ? cssIdentName(text.slice(0, end)).toLowerCase() : null;
+  return end > 0 && text[end] === '(' ? asciiLower(cssIdentName(text.slice(0, end))) : null;
 }
 
 // The functional pseudo-classes whose argument is a selector list the element itself matches (`:is()`, `:where()` and
@@ -211,7 +239,7 @@ export function selectedClasses(selector: string): string[] {
     // in An+B, an identifier that starts a token (`n`, `odd`, `of`, `\6f f`); one `of` turns the selector list on
     if (top().of !== null && startsIdent(selector, i) && !isNameChar(selector[i - 1] ?? ' ')) {
       const end = Math.max(cssIdentEnd(selector, i), i + 1);
-      if (cssIdentName(selector.slice(i, end)).toLowerCase() === 'of') frames[frames.length - 1] = { counting: top().of!, of: null };
+      if (asciiLower(cssIdentName(selector.slice(i, end))) === 'of') frames[frames.length - 1] = { counting: top().of!, of: null };
       i = end;
     } else if (c === '"' || c === "'") i = stringEnd(selector, i);
     else if (c === '/' && selector[i + 1] === '*') {
@@ -230,7 +258,7 @@ export function selectedClasses(selector: string): string[] {
       const from = selector[i + 1] === ':' ? i + 2 : i + 1;
       const end = cssIdentEnd(selector, from);
       if (selector[end] === '(') {
-        const name = cssIdentName(selector.slice(from, end)).toLowerCase();
+        const name = asciiLower(cssIdentName(selector.slice(from, end)));
         frames.push(NTH_OF.has(name) ? { counting: false, of: top().counting } : { counting: top().counting && MATCHING.has(name), of: null });
         i = end + 1;
       } else i = Math.max(end, from);

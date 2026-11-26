@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- Package name `izzy-ds`, binary `izzy-ds`, `"type": "module"`, `"engines": { "node": ">=22.20" }`, licence MIT.
+- Package name `izzy-ds`, binary `izzy-ds`, `"type": "module"`, `"engines": { "node": ">=22.20" }`, licence `MIT AND CC-BY-4.0` (spec §13).
 - Dependency versions are pinned exactly (no `^`/`~`) in `package.json`. Task 2's hygiene test enforces it.
 - Every file write in `src/` goes through `src/core/safe-fs.ts` (spec §9.6). No `fs.writeFile` elsewhere. Task 2's hygiene test enforces it; the only exceptions are the entries of its `WRITE_ALLOWLIST`, each with a reason.
 - Error classes are constructed only with the signatures in their task's Interfaces, and each sets `name` to its class name.
@@ -79,7 +79,7 @@ Expected: FAIL, cannot resolve `src/cli/program.js`, and the build in `beforeAll
 - [ ] **Step 3: Implement the scaffold**
 
 - `package.json`:
-  - `name` `izzy-ds`, `version` `0.0.0`, `type` `module`, `bin` `{ "izzy-ds": "dist/cli/index.js" }`, `files` `["dist", "skills", "templates", "native-dist", "compat.json"]`, `engines.node` `>=22.20`, `license` `MIT`.
+  - `name` `izzy-ds`, `version` `0.0.0`, `type` `module`, `bin` `{ "izzy-ds": "dist/cli/index.js" }`, `files` `["dist", "skills", "templates", "native-dist", "compat.json"]`, `engines.node` `>=22.20`, `license` `MIT AND CC-BY-4.0` (SPDX: `skills/izzy-ds/unslop.md` is CC BY 4.0, from the unslop plan).
   - Dependencies pinned exactly: commander 15.0.0, zod 4.6.7, yaml 2.9.1.
   - Dev dependencies pinned exactly: typescript 7.0.2, tsdown 0.23.2, vitest 5.0.5, @types/node 26.6.5.
   - `scripts`: `build` `tsdown`, `typecheck` `tsc --noEmit`, `test` `vitest run`.
