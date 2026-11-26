@@ -3,7 +3,10 @@ import type { PackageManager, PlanStep } from '../../core/seams.js';
 export type LifecycleCommand = 'init' | 'adopt' | 'sync' | 'update' | 'migrate' | 'remove';
 export type AgentId = 'claude-code' | 'codex' | 'cursor';
 export type Reversal =
-  | { kind: 'json-unset'; pointer: string[]; value: unknown } // remove the key at pointer if it still deep-equals value
+  // remove the key at pointer if it still deep-equals value. `created` (Plan 3 Task 4, fix round 1): the JSON pointers of
+  // the containers the edit added (['devDependencies']); one the removal empties goes too, and with `created` present a
+  // container the team had keeps its own inside, as with json-hook-strip. Absent (an older plan or journal): only the key
+  | { kind: 'json-unset'; pointer: string[]; value: unknown; created?: string[][] }
   // remove the hook entries isIzzyHookEntry matches; `created`: the JSON pointers of the containers the merge added
   // (['hooks'], ['hooks', '<event>']), the only emptied ones the strip removes. Absent (an older journal): every one
   | { kind: 'json-hook-strip'; marker: string; created?: string[][] };

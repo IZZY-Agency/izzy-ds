@@ -20,7 +20,7 @@ const globList = z.array(z.string());
 
 // Shared with the journal (journal.ts), whose edits carry the same reversals.
 export const reversalSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('json-unset'), pointer: z.array(z.string()), value: z.unknown() }),
+  z.strictObject({ kind: z.literal('json-unset'), pointer: z.array(z.string()), value: z.unknown(), created: z.array(z.array(z.string()).min(1)).optional() }),
   z.strictObject({ kind: z.literal('json-hook-strip'), marker: z.string(), created: z.array(z.array(z.string()).min(1)).optional() }),
 ]);
 const reversal = reversalSchema;

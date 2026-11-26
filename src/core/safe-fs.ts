@@ -200,6 +200,32 @@ export async function readTextCapped(root: string, rel: string, maxBytes: number
   });
 }
 
+/**
+ * At most the first `maxBytes` bytes of the file, as UTF-8 text; a character the limit cuts in two is dropped. Read
+ * the way readTextSafe reads (contained, a regular file, no-follow), but never more than that, so a huge file costs
+ * nothing.
+ */
+export async function readTextHeadSafe(root: string, rel: string, maxBytes: number): Promise<string> {
+  return readContained(root, rel, async (fh) => {
+    const buf = new Uint8Array(maxBytes);
+    let got = 0;
+    while (got < maxBytes) {
+      const { bytesRead } = await fh.read(buf, got, maxBytes - got, got);
+      if (bytesRead === 0) break;
+      got += bytesRead;
+    }
+    let end = got;
+    if (got > 0 && got === maxBytes) {
+      // back off a multi-byte character the limit cut: continuation bytes are 10xxxxxx
+      let lead = end - 1;
+      while (lead > 0 && end - lead < 4 && (buf[lead]! & 0xc0) === 0x80) lead--;
+      const need = buf[lead]! >= 0xf0 ? 4 : buf[lead]! >= 0xe0 ? 3 : buf[lead]! >= 0xc0 ? 2 : 1;
+      if (lead + need > end) end = lead;
+    }
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf.subarray(0, end)); // a BOM stays, as readFile keeps it
+  });
+}
+
 /** The file's raw bytes, never decoded: what a digest hashes. */
 export async function readBytesSafe(root: string, rel: string): Promise<Uint8Array> {
   return readContained(root, rel, (fh) => fh.readFile());

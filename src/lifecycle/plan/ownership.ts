@@ -691,6 +691,10 @@ function addedHandlersFit(host: string, before: unknown, after: unknown, package
 const isKitGroupKey = (key: string): boolean => key === 'matcher' || key === 'hooks';
 
 type Pointers = readonly (readonly string[])[];
+type ObjectSpanOf = Extract<JsonSpan, { kind: 'object' }>;
+// True when `pointer` is one of `created` (json-unset's list; unlike json-hook-strip's, an absent list names none).
+const isCreated = (created: Pointers, pointer: readonly string[]): boolean =>
+  created.some((c) => c.length === pointer.length && c.every((s, i) => s === pointer[i]));
 // True when `pointer` is one of the containers the merge created; every container counts when `created` is absent.
 const madeByKit = (created: Pointers | undefined, pointer: readonly string[]): boolean =>
   created === undefined || created.some((c) => c.length === pointer.length && c.every((s, i) => s === pointer[i]));
@@ -797,7 +801,8 @@ function nextHookCut(text: string, doc: JsonSpan, created: Pointers | undefined)
 
 /**
  * `text` with a journal edit's reversal applied, or null when it no longer applies (Tasks 2 and 16):
- * - `json-unset` removes the key at `pointer` while it still deep-equals `value`;
+ * - `json-unset` removes the key at `pointer` while it still deep-equals `value`, with each container in its `created`
+ *   that leaves empty; with `created` present, a container the team had keeps its own inside (`{ }` stays `{ }`);
  * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches, with the groups, event lists and `hooks`
  *   object that leaves empty. Its marker must be IZZY_HOOK_MARKER.
  * Both are surgical text edits: only the removed member or element goes, with the comma and whitespace that separate it,
@@ -826,18 +831,27 @@ export function applyReversal(text: string, r: Reversal): string | null {
     }
   } else {
     if (r.pointer.length === 0) return null;
+    // the containers on the way, parsed and as spans: parents[i] and nodes[i] hold pointer[i]
+    const parents: Record<string, unknown>[] = [];
+    const nodes: ObjectSpanOf[] = [];
     let parent: unknown = doc;
     let node: JsonSpan | undefined = read.tree;
-    for (const seg of r.pointer.slice(0, -1)) {
+    for (const seg of r.pointer) {
       if (!isObject(parent) || !Object.hasOwn(parent, seg) || node?.kind !== 'object') return null;
+      parents.push(parent);
+      nodes.push(node);
       parent = parent[seg];
       node = node.members.find((m) => m.key === seg)?.value;
     }
-    const last = r.pointer[r.pointer.length - 1]!;
-    if (!isObject(parent) || !Object.hasOwn(parent, last) || node?.kind !== 'object' || prettyJson(parent[last]) !== prettyJson(r.value)) return null;
-    delete parent[last];
+    const at = r.pointer.length - 1;
+    if (prettyJson(parents[at]![r.pointer[at]!]) !== prettyJson(r.value)) return null;
+    // the key, or the outermost container above it that the edit created and that holds nothing else
+    let cut = at;
+    while (cut > 0 && r.created !== undefined && isCreated(r.created, r.pointer.slice(0, cut)) && Object.keys(parents[cut]!).length === 1) cut--;
+    delete parents[cut]![r.pointer[cut]!];
     expected = doc;
-    out = cutChild(text, { container: node, index: node.members.findIndex((m) => m.key === last) });
+    const container = nodes[cut]!;
+    out = cutChild(text, { container, index: container.members.findIndex((m) => m.key === r.pointer[cut]) }, r.created !== undefined);
   }
   const result = parseJson(out);
   return result !== null && prettyJson(result.value) === prettyJson(expected) && isStrictSubtraction(out, text) ? out : null;
