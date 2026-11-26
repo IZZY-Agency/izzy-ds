@@ -3,6 +3,7 @@ import valueParser from 'postcss-value-parser';
 import type { RegistryToken } from '../../../core/registry.js';
 import { ALLOWED, groupsOf, type Group } from './constrained.js';
 import { cssIdentEnd, cssIdentName, cssValueText } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 
 export type ViolationKind =
   | 'raw-value'
@@ -101,13 +102,13 @@ type Atom =
 // starts with a literal `#` is a hash token, so `#\66 00` is the colour #f00, and `\23 f00` the identifier `#f00`.
 function classifyWord(word: string, text: string): Atom {
   const name = cssIdentName(word);
-  const lower = name.toLowerCase();
+  const lower = asciiLower(name);
   if (word.startsWith('#') && HEX.test(name)) return { type: 'color', text };
   if (NAMED_COLORS.has(lower)) return { type: 'color', text };
   const u = valueParser.unit(word);
   if (u) {
     const zero = Number(u.number) === 0;
-    const unit = cssIdentName(u.unit).toLowerCase();
+    const unit = asciiLower(cssIdentName(u.unit));
     if (unit === '') return { type: 'number', text, zero };
     if (TIME_UNITS.has(unit)) return { type: 'time', text, zero };
     if (LENGTH_UNITS.has(unit)) return { type: 'length', text, unit, zero };
@@ -224,7 +225,7 @@ function scan(nodes: valueParser.Node[], ctx: Ctx, atoms: Found[], vars: VarRef[
       if (!dynamic(text)) atoms.push(found({ type: 'string', text }, text));
     } else if (node.type === 'function') {
       const fn = cssIdentName(node.value);
-      const name = fn.toLowerCase();
+      const name = asciiLower(fn);
       const text = written(node);
       const comma = node.nodes.findIndex((n) => n.type === 'div' && n.value === ',');
       if (name === 'var') {

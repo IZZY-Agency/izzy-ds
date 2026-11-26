@@ -19,6 +19,7 @@ import { fixtureAdapter, fixtureOutput } from '../fixtures/tokens/fixture-output
 import { mkfifo, noFifos, releaseFifos } from '../helpers/fifo.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, initRepo, isolateGit } from '../support/git.js';
+import { listing } from '../support/listing.js';
 
 const FIXTURE_CSS = [
   'dist/fixture/fixture-a-dark.css',
@@ -53,25 +54,6 @@ const gens = (...adapters: TokenOutputAdapter[]): Generator[] => [createTokensGe
 const file = (r: string, rel: string) => path.join(r, rel);
 const readJson = (r: string, rel: string): Record<string, unknown> => JSON.parse(fs.readFileSync(file(r, rel), 'utf8'));
 const writeJson = (r: string, rel: string, v: unknown) => fs.writeFileSync(file(r, rel), `${JSON.stringify(v, null, 2)}\n`);
-
-// Every entry under `r`, recursively: directories as `<path>/`, files as `<path> <sha256>`, symlinks as `<path> -> <target>`.
-function listing(r: string): string[] {
-  const out: string[] = [];
-  const walk = (rel: string) => {
-    for (const name of fs.readdirSync(path.join(r, rel)).sort()) {
-      const child = rel === '' ? name : `${rel}/${name}`;
-      const st = fs.lstatSync(path.join(r, child));
-      if (st.isSymbolicLink()) out.push(`${child} -> ${fs.readlinkSync(path.join(r, child))}`);
-      else if (st.isDirectory()) {
-        out.push(`${child}/`);
-        walk(child);
-      } else if (st.isFile()) out.push(`${child} ${createHash('sha256').update(fs.readFileSync(path.join(r, child))).digest('hex')}`);
-      else out.push(`${child} (not a file: never read)`); // a FIFO would block the read
-    }
-  };
-  walk('');
-  return out;
-}
 
 async function failure(run: () => Promise<unknown>): Promise<unknown> {
   try {

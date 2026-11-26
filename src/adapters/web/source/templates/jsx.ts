@@ -8,7 +8,7 @@ import { asciiLower } from '../css-tokens.js';
 import { lineOf, lineStarts } from '../lines.js';
 import { parseArbitrary } from '../tailwind.js';
 import { splitImportant } from '../motion-check.js';
-import { MAX_NESTING, NestingError, scriptNesting } from './nesting.js';
+import { NestingError, scriptRefusal } from './nesting.js';
 import type { StyleSite } from './index.js';
 
 // An ESTree node as oxc-parser, the Astro compiler and Svelte produce it.
@@ -238,11 +238,13 @@ export interface ScriptComment {
 }
 /**
  * Parses a script with oxc, and throws when oxc reports a parse error: a file the scanner can't read is an error, never
- * a pass. `commonjs` for `.cjs` / `.cts` (top-level `return`, `require`). A script nested deeper than MAX_NESTING throws
+ * a pass. `commonjs` for `.cjs` / `.cts` (top-level `return`, `require`). A script nested deeper than MAX_NESTING, or with a
+ * chain of operators longer than MAX_CHAIN (hardening row 6), throws
  * before oxc reads it (PR #16 round 8, row 5: oxc aborts the process past about 5,000 nested brackets).
  */
 export function parseScript(code: string, lang: ScriptLang, sourceType?: 'module' | 'commonjs'): { program: Node; comments: ScriptComment[] } {
-  if (scriptNesting(code, lang === 'tsx' || lang === 'jsx') > MAX_NESTING) throw new NestingError('brackets and elements', 'oxc-parser');
+  const refusal = scriptRefusal(code, lang === 'tsx' || lang === 'jsx', lang === 'ts' || lang === 'tsx');
+  if (refusal !== null) throw new NestingError(refusal.what, 'oxc-parser', refusal.limit);
   const result = parseSync(`block.${lang}`, code, { lang, preserveParens: false, ...(sourceType === undefined ? {} : { sourceType }) });
   const error = result.errors.find((e) => String(e.severity) === 'Error');
   if (error !== undefined) {
@@ -257,7 +259,7 @@ export function parseProgram(code: string, lang: ScriptLang, sourceType?: 'modul
 /** An expression as a node whose offsets are relative to the start of `code` plus one (the opening paren); base = start - 1. */
 export function parseExpression(code: string): Node | null {
   // nested deeper than oxc survives: one the scan can't read, as one oxc can't parse (PR #16 round 8, row 5)
-  if (scriptNesting(code, true) > MAX_NESTING) return null;
+  if (scriptRefusal(code, true, true) !== null) return null; // parsed as TS, below
   const stmt = (parseSync('expression.ts', `(${code}\n)`, { lang: 'ts', preserveParens: false }).program as unknown as Node).body?.[0];
   return stmt?.type === 'ExpressionStatement' ? (stmt.expression as Node) : null;
 }
@@ -900,7 +902,7 @@ export function resolveParts(parts: ({ text: string } | { expr: Node })[], scan:
     return [{ text: display ?? span(), dynamic: true }, { text: written.text, dynamic: false, hole }];
   }
   const last = parts[parts.length - 1];
-  if (last !== undefined && 'text' in last && UNITS.has(cssIdentName(last.text.trim()).toLowerCase())) return [{ text: `1${last.text.trim()}`, dynamic: false, written }];
+  if (last !== undefined && 'text' in last && UNITS.has(asciiLower(cssIdentName(last.text.trim())))) return [{ text: `1${last.text.trim()}`, dynamic: false, written }];
   return [{ text: span(), dynamic: true, written }];
 }
 

@@ -1,6 +1,7 @@
 // Tailwind class names -> the CSS property and value an arbitrary value sets (Plan 4 Task 5).
 import { groupsOf } from './constrained.js';
 import { cssIdentName } from './css-ident.js';
+import { asciiLower } from './css-tokens.js';
 
 export interface ArbitraryValue {
   utility: string;
@@ -81,7 +82,7 @@ export function parseArbitrary(className: string): ArbitraryValue | null {
     if (m === null) return null;
     // a custom property keeps its case: `[--myGap:4px]` declares --myGap
     const decoded = cssIdentName(m[1]!);
-    const name = decoded.startsWith('--') ? decoded : decoded.toLowerCase();
+    const name = decoded.startsWith('--') ? decoded : asciiLower(decoded);
     return { utility: name, property: name.startsWith('--') || groupsOf(name).length > 0 ? name : null, value: unscore(m[2]!) };
   }
   const at = base.search(/-[[(]/);
@@ -109,7 +110,7 @@ export function parseArbitrary(className: string): ArbitraryValue | null {
 
 /** The classes of an `@apply` rule's params, without `!important`. */
 export function applyTokens(params: string): string[] {
-  return params.split(/\s+/).filter((t) => t !== '' && t.toLowerCase() !== '!important');
+  return params.split(/\s+/).filter((t) => t !== '' && asciiLower(t) !== '!important');
 }
 
 // Utility -> the Tailwind theme namespaces (spec §7.2) its named values come from.
