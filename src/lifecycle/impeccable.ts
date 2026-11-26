@@ -4,6 +4,7 @@
 import { parse as parseYaml } from 'yaml';
 import type { Compat } from '../core/compat.js';
 import { readTextHeadSafe } from '../core/safe-fs.js';
+import { EXACT_VERSION } from './package.js';
 import type { AgentId, ApplyStep, HookListing } from './plan/types.js';
 
 export interface ImpeccableRelease {
@@ -77,7 +78,7 @@ const SKILL_FILES = Object.values(IMPECCABLE_SKILL_FILES);
 const MAX_FRONTMATTER = 16 * 1024;
 // A semver version, with its optional prerelease and build: the only shape returned, so a planted value (escape
 // sequences, a long string) never reaches doctor's or update's output.
-const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION = EXACT_VERSION; // package.ts's exact semver
 const MAX_VERSION = 64;
 
 function frontmatterVersion(text: string): string | null {

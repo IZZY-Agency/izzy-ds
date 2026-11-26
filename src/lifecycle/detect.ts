@@ -4,7 +4,7 @@
 // and assertPackageDir on the config's value before its first use) and sync (assertPackageDir on the config's value) gate
 // it before they use it, and so must every later lifecycle command. The CI workflow renderer and the config schema accept
 // more than this gate does (any isRepoPath); the commands never hand them more (PR #21 review).
-import { realpath, stat } from 'node:fs/promises';
+import { lstat, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Adapter } from '../core/adapter.js';
@@ -83,18 +83,21 @@ export function assertPackageDir(packageDir: string, where?: string): void {
   if (!safePackageDir(packageDir)) throw new PlanError('invalid', `${unsafePackageDir(packageDir)}${where === undefined ? '' : ` (in ${where})`}`);
 }
 
-// `packageDir` as the file system resolves it, when that is not the way it is spelled (a symlinked folder, or a
-// symlink on the way): the repo-relative real path, or the absolute one when it leaves the repository. null when the
-// folder is the one spelled, or absent.
-async function linkedTo(root: string, dir: string): Promise<{ real: string; inside: boolean } | null> {
+// `packageDir` as the file system resolves it, when that is not the way it is spelled (a symlinked folder, a symlink on
+// the way, or another spelling a case- or normalization-insensitive volume reaches: `link` false): the repo-relative
+// real path, or the absolute one when it leaves the repository. null when the folder is the one spelled, or absent.
+async function linkedTo(root: string, dir: string): Promise<{ real: string; inside: boolean; link: boolean } | null> {
   if (dir === '.') return null;
   const base = await realpath(root);
   const real = await realpath(path.join(base, ...dir.split('/'))).catch(() => null);
   if (real === null || real === path.join(base, ...dir.split('/'))) return null;
+  let link = false;
+  const parts = dir.split('/');
+  for (let i = 1; i <= parts.length && !link; i++) link = (await lstat(path.join(base, ...parts.slice(0, i))).catch(() => null))?.isSymbolicLink() ?? false;
   const rel = path.relative(base, real);
-  if (rel === '') return { real: '.', inside: true };
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return { real, inside: false };
-  return { real: rel.split(path.sep).join('/'), inside: true };
+  if (rel === '') return { real: '.', inside: true, link };
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return { real, inside: false, link };
+  return { real: rel.split(path.sep).join('/'), inside: true, link };
 }
 
 // What detection reads (package.json, .yarnrc.yml) is read never past this (PR #21 review); a file past it is refused
@@ -162,7 +165,9 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
   const linked = await linkedTo(root, packageDir);
   if (linked !== null) {
     throw new PackageManagerError(
-      linked.inside
+      !linked.link && linked.inside
+        ? `packageDir ${packageDir} is spelled ${escapeControls(linked.real)} on disk; set packageDir to ${escapeControls(linked.real)}`
+        : linked.inside
         ? `packageDir ${packageDir} is a symlink to ${escapeControls(linked.real)}; set packageDir to ${escapeControls(linked.real)}`
         : `packageDir ${packageDir} is a symlink to ${escapeControls(linked.real)}, outside the repository`,
     );

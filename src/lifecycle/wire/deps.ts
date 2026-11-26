@@ -1,7 +1,8 @@
 // The pinned `izzy-ds` dev dependency (Plan 3 Task 4): a journaled integrate edit of `<packageDir>/package.json`, and
 // the install that follows it. The edit is a surgical text edit: only the inserted or replaced member changes, so every
 // other byte stays (indent, line endings, number spellings such as 1.0 or 1e3, the order of integer-like keys).
-import { readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
+import { lineIndent, readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
+import { EXACT_VERSION } from '../package.js';
 import { PM_COMMANDS } from '../plan/run.js';
 import type { PackageManager } from '../../core/seams.js';
 import { escapeControls } from '../plan/diff.js';
@@ -14,7 +15,7 @@ const NAME = 'izzy-ds';
 // A plain registry semver: an exact version (what `npm install --save-exact` writes), or `^x.y.z` / `~x.y.z` (what
 // `npm i -D` writes). The only existing values the step replaces. A tag, `file:`, `link:`, `workspace:`, `npm:`, git
 // or URL spec, `>=`, `0.1` or `=0.1.0` is the team's own and stays a Conflict.
-const EXACT = /^[\^~]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const EXACT = new RegExp(`^[\\^~]?${EXACT_VERSION.source.slice(1)}`); // package.ts's exact semver, with a ^ or ~ in front
 
 /** `<packageDir>/package.json`, or `package.json` for the repo root. */
 const manifestPath = (packageDir: string) => (packageDir === '.' ? 'package.json' : `${packageDir}/package.json`);
@@ -66,10 +67,6 @@ function objectText(style: Style, indent: string, members: [string, string][]): 
 }
 
 // The line `at` sits on starts with this much whitespace.
-function lineIndent(text: string, at: number): string {
-  const start = text.lastIndexOf('\n', at - 1) + 1;
-  return /^[ \t]*/.exec(text.slice(start, at))![0];
-}
 
 // `text` with `"key": valueText` added to `obj` before member `index` (the end when `index` is the member count).
 // In an empty object the member goes right after the `{` and the object's own inside stays after it, so a reversal
@@ -100,7 +97,7 @@ function addMember(text: string, obj: ObjectSpan, key: string, valueText: (inden
  * pin and the description names old and new; the reverse takes the key out as for a new entry (the old range isn't
  * restored). `kitPin` (`update` passes the manifest's kit version) is accepted for Task 14's call and no longer decides.
  */
-export function devDependencyStep(pkgJson: string, version: string, packageDir = '.', _kitPin?: string): ApplyStep | Conflict {
+export function devDependencyStep(pkgJson: string, version: string, packageDir = '.'): ApplyStep | Conflict {
   const file = manifestPath(packageDir);
   const conflict = (reason: string): Conflict => ({ path: file, reason });
   const read = readJsonSpans(pkgJson);

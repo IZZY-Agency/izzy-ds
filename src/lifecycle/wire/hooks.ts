@@ -1,4 +1,4 @@
-import { readJsonSpans, type JsonSpan } from '../json.js';
+import { lineIndent, readJsonSpans, type JsonSpan } from '../json.js';
 import { IZZY_HOOK_MARKER, applyReversal, isKitHookHandler } from '../plan/ownership.js';
 import type { ApplyStep, Conflict, HookListing } from '../plan/types.js';
 
@@ -11,7 +11,7 @@ const HOSTS: Record<HookAgent, string> = { 'claude-code': '.claude/settings.json
 const MATCHERS: Record<HookAgent, string> = { 'claude-code': 'Edit|Write', codex: 'apply_patch|Edit|Write' };
 const PROJECT_DIR = '${CLAUDE_PROJECT_DIR}';
 
-const prefixOf = (packageDir: string): string => (packageDir === '.' || packageDir === '' ? '' : `${packageDir}/`);
+const prefixOf = (packageDir: string): string => (packageDir === '.' ? '' : `${packageDir}/`);
 
 // The Claude Code handler in exec form: `node` with the script path in args, so no shell is involved.
 function claudeHandler(packageDir: string, source: 'project' | 'plugin'): Record<string, unknown> {
@@ -90,10 +90,6 @@ const parseAt = (text: string, span: JsonSpan): unknown => JSON.parse(text.slice
 const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n');
 
 // The leading whitespace of the line holding `pos`.
-function lineIndent(text: string, pos: number): string {
-  const from = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
-  return /^[ \t]*/.exec(text.slice(from, pos))![0];
-}
 
 // `value` as JSON text: compact for a one-line context, else 2-space JSON whose lines after the first sit at `indent`.
 function render(value: unknown, multiline: boolean, indent: string, eol: string): string {

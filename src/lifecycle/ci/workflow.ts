@@ -1,5 +1,6 @@
 // The core CI workflow (Plan 3 Task 6): `izzy-ds check --core-only` once per pull request and nightly. The platform
-// checks run in the adapters' own workflows, which build their install steps with `ciInstallSteps`.
+// checks will run in the adapters' own workflows (Plans 4-6); `ciInstallSteps` is the seam they are to build their
+// install steps with. No adapter calls it yet: renderCoreWorkflow is its only caller.
 import { stringify } from 'yaml';
 import type { PackageManager } from '../../core/seams.js';
 import { isRepoPath } from '../../core/safe-fs.js';

@@ -257,16 +257,6 @@ async function ownersText(root: string): Promise<string | typeof OWNERS_TOO_LONG
   return read.tooLarge ? OWNERS_TOO_LONG : read.text;
 }
 
-// The text at `rel`, or null when there is none.
-async function readOptional(root: string, rel: string): Promise<string | null> {
-  try {
-    return await readTextSafe(root, rel);
-  } catch (err) {
-    if (isMissing(err)) return null;
-    throw err;
-  }
-}
-
 // The implementation paths of the platforms the config lists, and those the block leaves out (skipped): what CODEOWNERS
 // can't hold, and in a consumer what consumerProtected keeps the project's own.
 function implementationsOf(config: Config, specs: readonly Spec[]): { implementations: string[]; skipped: SkippedImplementation[] } {

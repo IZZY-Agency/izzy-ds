@@ -36,7 +36,7 @@ import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook,
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
-import { isMissing } from './errno.js';
+import { isMissing, readTextOptional } from './errno.js';
 
 export interface SetupOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
@@ -83,15 +83,6 @@ async function hookHostText(root: string, rel: string): Promise<string | null | 
   }
 }
 
-async function diskText(root: string, rel: string): Promise<string | null> {
-  try {
-    return await readTextSafe(root, rel);
-  } catch (e) {
-    if (isMissing(e)) return null;
-    throw e;
-  }
-}
-
 /**
  * The contents each path would have after `steps`, replayed in order: a `create` gives its contents, an `integrate` its
  * `after`, a `managed-block` the upsert of its block into the map's text for the path (else the disk's, else ''); a
@@ -104,7 +95,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
     if (s.kind === 'create') map.set(s.path, s.contents);
     else if (s.kind === 'integrate') map.set(s.path, s.after);
     else if (s.kind === 'managed-block') {
-      const current = map.has(s.path) ? map.get(s.path)! : ((await diskText(root, s.path)) ?? '');
+      const current = map.has(s.path) ? map.get(s.path)! : ((await readTextOptional(root, s.path)) ?? '');
       try {
         map.set(s.path, upsertBlock(current, s.path, s.marker, s.block));
       } catch (e) {
@@ -121,7 +112,7 @@ async function defaultPrefix(root: string, packageDir: string): Promise<string> 
   const rel = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let name: unknown;
   try {
-    name = (JSON.parse((await diskText(root, rel)) ?? 'null') as { name?: unknown } | null)?.name;
+    name = (JSON.parse((await readTextOptional(root, rel)) ?? 'null') as { name?: unknown } | null)?.name;
   } catch {
     name = undefined;
   }
@@ -200,7 +191,7 @@ async function existingSourceSteps(root: string, notes: string[]): Promise<Apply
 
 async function tokenSourceSteps(root: string, config: Config, cli: string, notes: string[]): Promise<ApplyStep[]> {
   if (await exists(root, RESOLVER_PATH)) return existingSourceSteps(root, notes);
-  const text = await diskText(root, PROPOSAL_PATH);
+  const text = await readTextOptional(root, PROPOSAL_PATH);
   if (text === null) {
     throw new PlanError(
       'invalid',
@@ -244,7 +235,7 @@ async function buildDescription(root: string, config: Config, ownersPlanned: boo
 // The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
 // doesn't parse is left to finalizePlan, which reports the create over it as a conflict.
 async function configOnDisk(root: string): Promise<Config | null> {
-  const text = await diskText(root, CONFIG_PATH);
+  const text = await readTextOptional(root, CONFIG_PATH);
   if (text === null) return null;
   try {
     return parseConfig(text);

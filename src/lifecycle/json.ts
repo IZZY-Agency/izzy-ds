@@ -262,3 +262,9 @@ export function lenientJsonText(text: string): string {
   }
   return out;
 }
+
+/** The leading whitespace of the line holding `pos` (the JSON editors' indent: wire/deps.ts and wire/hooks.ts). */
+export function lineIndent(text: string, pos: number): string {
+  const from = pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
+  return /^[ \t]*/.exec(text.slice(from, pos))![0];
+}

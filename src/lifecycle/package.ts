@@ -7,7 +7,7 @@ import { readTextSafe } from '../core/safe-fs.js';
 import { shellWord } from './shell.js';
 
 // An exact semver version: what `npx izzy-ds@<v>` pins, so a range or tag never reaches a printed command.
-const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+export const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 /** The `version` in `<pkgRoot>/package.json`; `pkgRoot` defaults to Plan 0's `packageRoot()`. */
 export function kitVersion(pkgRoot: string = packageRoot()): string {

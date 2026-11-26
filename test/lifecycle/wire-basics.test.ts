@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, symlink, truncate } from 'node:fs/promises';
 import { readTextHeadSafe } from '../../src/core/safe-fs.js';
 import path from 'node:path';
@@ -246,6 +247,14 @@ describe('detectPackageManager', () => {
     await refused(root, 'packageDir dots is a symlink to ..web; set packageDir to ..web', 'dots');
   });
 
+  // fix 2d (area 3, detect.ts:93): on a case-insensitive volume another letter case reaches the folder with no link on
+  // the way, so the refusal names the spelling, not a symlink (skipped where the volume tells cases apart)
+  it('names the spelling on disk, not a symlink, for another letter case on a case-insensitive volume', async () => {
+    const root = await repo({ 'web/package-lock.json': '{}' });
+    if (!existsSync(path.join(root, 'WEB'))) return; // a case-sensitive volume: nothing to test
+    await refused(root, 'packageDir Web is spelled web on disk; set packageDir to web', 'Web');
+  });
+
   it('names <packageDir>/package.json in the packageManager message', async () => {
     await refused(
       await repo({ 'web/pnpm-lock.yaml': '', 'web/package.json': '{}' }),
@@ -344,9 +353,16 @@ describe('devDependencyStep', () => {
     expect(after(unsorted)).toBe('{\n  "devDependencies": {\n    "vitest": "5.0.0",\n    "eslint": "9.0.0",\n    "izzy-ds": "0.1.0"\n  }\n}\n');
   });
 
+  // fix 2d (area 3: three exact-semver shapes): one exact semver (package.ts), so a malformed pre-release such as 1.0.0-.
+  // (test input) is no exact pin: left to the team as a conflict
+  it('treats only a strict exact semver (with ^ or ~) as an izzy-ds pin it may replace', () => {
+    expect('kind' in devDependencyStep('{"devDependencies":{"izzy-ds":"1.0.0-."}}', '0.1.0')).toBe(false);
+    expect('kind' in devDependencyStep('{"devDependencies":{"izzy-ds":"^1.0.0-rc.1"}}', '0.1.0')).toBe(true);
+  });
+
   it('replaces only the value when izzy-ds is already a devDependency, and is a no-op at the same version', () => {
     const old = '{\n  "devDependencies": {\n    "izzy-ds":   "0.0.9",\n    "x": 1.0\n  }\n}\n';
-    expect(asStep(devDependencyStep(old, '0.1.0', '.', '0.0.9')).after).toBe('{\n  "devDependencies": {\n    "izzy-ds":   "0.1.0",\n    "x": 1.0\n  }\n}\n');
+    expect(asStep(devDependencyStep(old, '0.1.0')).after).toBe('{\n  "devDependencies": {\n    "izzy-ds":   "0.1.0",\n    "x": 1.0\n  }\n}\n');
     const same = '{"devDependencies":{"izzy-ds":"0.1.0"}}';
     const step = asStep(devDependencyStep(same, '0.1.0'));
     expect(step.after).toBe(step.before);
@@ -454,8 +470,6 @@ describe('devDependencyStep', () => {
       expect(s.description).toContain('0.1.0');
       expect(s.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [] });
     }
-    // kitPin makes no difference any more
-    expect(asStep(devDependencyStep('{"devDependencies":{"izzy-ds":"0.0.9"}}', '0.1.0', '.', '0.0.9')).after).toBe('{"devDependencies":{"izzy-ds":"0.1.0"}}');
   });
 
   it('init then remove gives package.json back byte for byte', () => {
@@ -599,6 +613,10 @@ describe('impeccableInstall', () => {
 });
 
 describe('installedImpeccableVersion', () => {
+  it('fix 2d: reads only a strict exact semver (a malformed pre-release is no version)', async () => {
+    const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\nversion: 4.7.0-.\n---\nbody\n' }); // test input
+    expect(await installedImpeccableVersion(root)).toBeNull();
+  });
   it('reads the version from the Claude Code install', async () => {
     const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\nversion: 4.7.0\n---\nbody\n' });
     expect(await installedImpeccableVersion(root)).toBe('4.7.0');
