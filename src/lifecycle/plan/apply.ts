@@ -999,9 +999,12 @@ async function ownPathLikeFolder(root: string, rel: string): Promise<void> {
 // with everything in it, and each folder the apply created for a journaled path. A killed `sudo izzy-ds apply` leaves them
 // root's, and every later run would fail on them one at a time (EACCES), however often it is run. One refusal names them
 // all in one `sudo chown -R`; under sudo it names the first and says to run izzy-ds as its owner. Reads only: lstat, never
-// through a link (a link there is refused later, by the checks that read it).
-async function assertOwnState(root: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const uid = process.getuid?.();
+// through a link (a link there is refused later, by the checks that read it). PR #21 review (round 18's open point): a
+// `.izzy-ds/staging/<hex>` folder no record of this user's claims is never in a chown target: another uid's copies in it
+// would become this user's, so adoptable (rule 1(b)). It is named on its own, with no chown, and never blocks by itself
+// (the sweep and --adopt name it as round 17, row 5 says); the rest keeps its chown, naming the folders that hold such a
+// folder alone (no -R). `uid`: the run's (a test passes another, standing in for a user who isn't the files' owner).
+export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid = process.getuid?.()): Promise<void> {
   if (uid === undefined || process.platform === 'win32') return;
   const realRoot = await realpath(root);
   const found: Owned[] = [];
@@ -1015,15 +1018,60 @@ async function assertOwnState(root: string, env: NodeJS.ProcessEnv): Promise<voi
   // each named whole (chown -R), with the entry another user owns in it
   if (perUser !== null) found.push({ path: dir!, uid: perUser.uid, entry: perUser.path });
   const state = path.join(realRoot, '.izzy-ds');
-  const inState = await foreignOwned(state, uid, true);
-  if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
+  const planted = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
+  if (planted.length === 0) {
+    const inState = await foreignOwned(state, uid, true);
+    if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
+  } else {
+    found.push(...(await foreignOutside(state, uid, new Set(planted.map((o) => o.path)))));
+  }
   const within = (outer: string, abs: string) => abs === outer || abs.startsWith(`${outer}${path.sep}`);
   for (const rel of await createdFolders(root, realRoot, env, dir !== null && perUser === null)) {
     const abs = path.join(realRoot, ...rel.split('/'));
     const st = await lstat(abs).catch(() => null);
-    if (st?.isDirectory() && st.uid !== uid && !found.some((o) => within(o.path, abs))) found.push({ path: abs, uid: st.uid });
+    if (st?.isDirectory() && st.uid !== uid && !found.some((o) => o.alone !== true && within(o.path, abs))) found.push({ path: abs, uid: st.uid });
   }
-  if (found.length > 0) throw ownershipRefusal(found, uid, env);
+  if (found.length === 0) return;
+  const refusal = ownershipRefusal(found, uid, env);
+  if (planted.length === 0) throw refusal;
+  const one = planted.length === 1;
+  const which = planted.map((o) => `${o.path}: uid ${o.uid}`).join(', ');
+  throw new PlanError(
+    refusal.code,
+    `${path.join(realRoot, ...STAGING_ROOT.split('/'))} holds ${one ? 'a folder' : 'folders'} another uid owns that no record of yours claims (${which}); izzy-ds never takes ${one ? 'it' : 'them'} over. ${refusal.message}`,
+  );
+}
+
+// Each `.izzy-ds/staging/<hex>` folder (a plan digest's 64 hex characters, as sweepState counts them) that holds anything
+// another uid owns, itself included, while no record of this user's claims it: this user's record for the repo, read from
+// `dir` (null: it can't be read, so none claims). Reads only; a link on the way, or a staging that isn't a folder, gives none.
+async function plantedStagings(realRoot: string, uid: number, dir: string | null, env: NodeJS.ProcessEnv): Promise<Owned[]> {
+  if (!(await realFolder(realRoot, STAGING_ROOT))) return [];
+  const claimed = dir === null ? null : await readRecords(dir, env).then((all) => all.get(realRoot)?.id ?? null, () => null);
+  const planted: Owned[] = [];
+  for (const name of (await readdir(path.join(realRoot, ...STAGING_ROOT.split('/'))).catch(() => [] as string[])).sort()) {
+    const id = `sha256:${name}`;
+    if (!DIGEST_PATTERN.test(id) || id === claimed) continue;
+    const abs = path.join(realRoot, ...STAGING_ROOT.split('/'), name);
+    const other = await foreignOwned(abs, uid, true);
+    if (other !== null) planted.push({ path: abs, uid: other.uid });
+  }
+  return planted;
+}
+
+// What another uid owns at or under `abs`, apart from the folders in `skip` and what they hold: each outermost such entry,
+// named whole (chown -R) when no skipped folder is under it, otherwise alone (chown, so what the skipped folder holds stays
+// as it is), with what it holds looked at in turn. In name order; lstat only, never through a link.
+async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string>): Promise<Owned[]> {
+  if (skip.has(abs)) return [];
+  const st = await lstat(abs).catch(() => null);
+  if (st === null) return [];
+  const holdsSkipped = [...skip].some((s) => s.startsWith(`${abs}${path.sep}`));
+  if (st.uid !== uid && !holdsSkipped) return [{ path: abs, uid: st.uid }];
+  const found: Owned[] = st.uid !== uid ? [{ path: abs, uid: st.uid, alone: true }] : [];
+  if (!holdsSkipped || !st.isDirectory()) return found;
+  for (const name of (await readdir(abs).catch(() => [] as string[])).sort()) found.push(...(await foreignOutside(path.join(abs, name), uid, skip)));
+  return found;
 }
 
 // The folders the apply created for this repo's pending transaction, outermost first: the per-user record's `folders`. When

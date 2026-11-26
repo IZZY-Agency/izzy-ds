@@ -4,10 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
-import { adoptPending, applyPlan, applyStepAt, assertMayPlan, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
+import { adoptPending, applyPlan, applyStepAt, assertMayPlan, assertOwnState, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
 import { backupPath, stagingDir } from '../../src/lifecycle/plan/paths.js';
-import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
+import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { applyLockPath, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
@@ -160,5 +160,43 @@ describe.skipIf(!posix)("finding 1: this user's `listed` record of another uid's
     writeFileSync(file, JSON.stringify(all, null, 2));
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toContain(`(${plan.digest}) that uid 4242 began`);
     expect([(await loadJournal(f.root)).pending?.id, read('docs/x.md')]).toEqual([plan.digest, 'x2\n']);
+  });
+});
+
+// PR #21 review (round 18's open point): a `.izzy-ds/staging/<hex>` folder no record of this user's claims is never in a
+// chown target, which would make another uid's copies in it this user's, so adoptable (rule 1(b)). No test here can chown,
+// so assertOwnState's `uid` stands in for a user who isn't the files' owner: everything the test makes reads as another
+// uid's, the planted folder's too (test inputs: the folder, its transaction.json and plan.diff).
+describe.skipIf(!posix)("PR #21 review: a staging folder no record of this user's claims is never in a chown", () => {
+  it('names the planted folder on its own with no chown, and chowns the folders that hold it alone (no -R)', async () => {
+    const owner = process.getuid!();
+    const me = owner + 1; // test input: the user running izzy-ds
+    const hex = 'c'.repeat(64);
+    mkdirSync(at(`.izzy-ds/staging/${hex}/.izzy-ds`), { recursive: true });
+    writeFileSync(at(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`), '{}\n');
+    writeFileSync(at('.izzy-ds/plan.diff'), 'a diff (test input)\n');
+    const state = path.join(realpathSync(f.root), '.izzy-ds');
+    const staging = path.join(state, 'staging');
+    const planted = path.join(staging, hex);
+    const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanError);
+    const message = (err as Error).message;
+    expect(message.startsWith(`${staging} holds a folder another uid owns that no record of yours claims (${planted}: uid ${owner}); izzy-ds never takes it over. `)).toBe(true);
+    const chown = /\((sudo chown [^)]*)\)/.exec(message)?.[1] ?? '';
+    expect(chown.startsWith(`sudo chown ${me} ${state} ${staging} && sudo chown -R ${me} `)).toBe(true);
+    expect(chown).toContain(path.join(state, 'plan.diff'));
+    expect(chown).not.toContain(hex); // what the planted folder holds stays as it is
+    expect(message).toMatch(/, then run the command again$/);
+  });
+
+  it('keeps the one chown -R of .izzy-ds when no staging folder holds what another uid owns', async () => {
+    mkdirSync(at('.izzy-ds'), { recursive: true });
+    writeFileSync(at('.izzy-ds/plan.diff'), 'a diff (test input)\n');
+    const me = process.getuid!() + 1; // test input: the user running izzy-ds
+    const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
+    expect((err as Error).message).toContain(`sudo chown -R ${me} `);
+    expect((err as Error).message).toContain(`${path.join(realpathSync(f.root), '.izzy-ds')}`);
+    expect((err as Error).message).not.toContain('no record of yours claims');
+    expect((err as Error).message).not.toMatch(/sudo chown \d+ /);
   });
 });

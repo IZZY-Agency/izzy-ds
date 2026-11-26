@@ -106,17 +106,22 @@ export async function assertRootMayStart(realRoot: string, env: NodeJS.ProcessEn
   }
 }
 
-/** A path and the uid that owns it; `entry`: the one another user owns, when `path` is a folder that holds it. */
+/**
+ * A path and the uid that owns it; `entry`: the one another user owns, when `path` is a folder that holds it; `alone`: the
+ * chown takes the folder itself, never what it holds (it holds a staging folder no record of the user's claims, PR #21).
+ */
 export interface Owned {
   path: string;
   uid: number;
   entry?: string;
+  alone?: true;
 }
 
 /**
  * The refusal for paths izzy-ds would write to or remove that another user owns (Task 3, round 11, rows 2 and 4): each
  * entry another user owns, then one command that gives them all back to the user running izzy-ds (`uid`),
- * `sudo chown -R <uid> <path> …` with each folder that holds them as a shell word, then the same command again. As root
+ * `sudo chown -R <uid> <path> …` with each folder that holds them as a shell word (an `alone` one first, in its own
+ * `sudo chown <uid> <path> … &&`), then the same command again. As root
  * (uid 0 only, round 12, row 4) it names the first path another user owns and that owner instead: under sudo (SUDO_UID
  * set), `run izzy-ds as that user, without sudo`; without it, `run izzy-ds as uid <n> with HOME set` (in a container, its
  * user setting).
@@ -126,11 +131,14 @@ export function ownershipRefusal(found: readonly Owned[], uid: number, env: Node
   if (runsAsRoot(uid)) return new PlanError('user-dir', runAsOwner(first.entry ?? first.path, first.uid, env));
   const one = found.length === 1;
   const uids = [...new Set(found.map((o) => o.uid))].sort((a, b) => a - b);
+  const words = (list: readonly Owned[]) => list.map((o) => shellWord(o.path)).join(' ');
+  const alone = found.filter((o) => o.alone === true);
+  const whole = found.filter((o) => o.alone !== true);
+  const chown = [...(alone.length > 0 ? [`sudo chown ${uid} ${words(alone)}`] : []), ...(whole.length > 0 ? [`sudo chown -R ${uid} ${words(whole)}`] : [])].join(' && ');
   return new PlanError(
     'user-dir',
     `${found.map((o) => o.entry ?? o.path).join(', ')} ${one ? 'is' : 'are'} owned by another user (uid${uids.length === 1 ? '' : 's'} ${uids.join(', ')}), as a run under ` +
-      `sudo leaves ${one ? 'it' : 'them'}; izzy-ds changes only what you own: make ${one ? 'it' : 'them'} yours ` +
-      `(sudo chown -R ${uid} ${found.map((o) => shellWord(o.path)).join(' ')}), then run the command again`,
+      `sudo leaves ${one ? 'it' : 'them'}; izzy-ds changes only what you own: make ${one ? 'it' : 'them'} yours (${chown}), then run the command again`,
   );
 }
 

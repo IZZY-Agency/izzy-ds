@@ -91,7 +91,7 @@ function sh(repo: string, cmd: string, o: FollowOptions): Promise<Hop> {
 
 const RUN = /\brun ((?:sudo [^;]*?|env [^;]*?)?izzy-ds apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)/g;
 const AS_UID = /\brun izzy-ds apply --rollback(?: --adopt)? as uid \d+/;
-const CHOWN = /\((sudo chown -R [^)]*)\)/;
+const CHOWN = /\((sudo chown [^)]*)\)/; // PR #21 review: `sudo chown <uid> <folder> && sudo chown -R …` too
 const CHMOD = /\((chmod u\+rwx [^)]*)\)/;
 const XDG = /\brun izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid (\d+) owns/;
 // round 18: not only at a line's start: a listing joins its per-folder messages with '. ' on one line
