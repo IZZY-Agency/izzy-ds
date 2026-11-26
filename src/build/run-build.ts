@@ -52,7 +52,7 @@ const ancestors = (rel: string) => rel.split('/').slice(0, -1).map((_, i, segs) 
 // full folding merges (U+00DF and U+1E9E with "ss", the Kelvin sign with "k", final with medial sigma, the fi ligature
 // with "fi"), and errs towards merging more (dotless i with i), which only refuses more. The last NFC re-composes
 // what the folding split.
-const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
+export const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 
 // Role `both` runs every generator; `home` and `consumer` those whose roles (default ['home']) include the role.
 export const runsFor = (g: Generator, role: Config['role']) => role === 'both' || (g.roles ?? ['home']).includes(role);
@@ -174,6 +174,28 @@ export function withRegistryOrphans(files: readonly GeneratedFile[], unowned: re
   });
 }
 
+/**
+ * The generated files as `build` writes them: `generated` with the registry listing the orphans the build keeps
+ * (`unowned`, see `withRegistryOrphans`), and those orphans. The one step runBuild, checkFreshness and the home artifact
+ * share, so the artifact hashes the registry bytes that land on disk. `registry` is the on-disk registry when the caller
+ * already loaded it (null: none); left out, it is read here, and one that can't be read lists no orphans (runBuild
+ * refuses such a registry itself). A consumer keeps none: its only registry is the synced home's.
+ */
+export async function registryAsWritten(
+  root: string,
+  config: Pick<Config, 'role'>,
+  generated: readonly GeneratedFile[],
+  registry?: Registry | null,
+): Promise<{ files: GeneratedFile[]; orphans: Orphans }> {
+  const none: Orphans = { deletable: [], unowned: [] };
+  let orphans = none;
+  if (config.role !== 'consumer') {
+    if (registry === undefined) orphans = await findOrphans(root, generated);
+    else if (registry !== null) orphans = await orphansOf(root, registry, generated);
+  }
+  return { files: withRegistryOrphans(generated, orphans.unowned), orphans };
+}
+
 // Whether the listed `rel` is an output the build can remove: its real path lies in the output folder, and it carries
 // the kit's marker (read without following a link: a link is never one).
 async function ownOutput(root: string, rel: string, output: string): Promise<boolean> {
@@ -262,9 +284,8 @@ export async function runBuild(
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
   // the DESIGN.md mirrors' ownership, decided before the first write (design-md/mirror.ts); a mirror is never removed
   if (config.role !== 'consumer') await assertMirrorsWritable(root, config, generatedFiles);
-  const found = registry === null ? { deletable: [], unowned: [] } : await orphansOf(root, registry, generatedFiles);
+  const { files, orphans: found } = await registryAsWritten(root, config, generatedFiles, registry); // kept orphans stay listed, so later runs report them
   const orphans = found.deletable;
-  const files = withRegistryOrphans(generatedFiles, found.unowned); // kept orphans stay listed, so later runs report them
   for (const f of files) await assertPlainPath(root, f.path, 'write');
   for (const rel of orphans) await assertPlainPath(root, rel, 'remove');
 

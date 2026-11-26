@@ -14,6 +14,7 @@ import { loadRegistry } from '../../../src/core/registry.js';
 import type { CheckScope } from '../../../src/core/seams.js';
 import type { CheckUnitResult, Finding } from '../../../src/core/types.js';
 import { checkFreshness } from '../../../src/build/freshness.js';
+import { homeArtifactCheck } from '../../../src/lifecycle/home/artifact.js';
 import { runBuild } from '../../../src/build/run-build.js';
 import { webOptionsSchema, type WebOptions } from '../../../src/adapters/web/options.js';
 import { runSource } from '../../../src/adapters/web/source/run-source.js';
@@ -764,14 +765,11 @@ describe('round 5, row 4: an @property initial-value is a definition of its name
 });
 
 // PR #14 Codex review, round 6 (pr14-codex-fixes-6.md), rows 1–3.
-const HOME_UNVERIFIED = {
-  unit: 'core:freshness:home-artifact',
-  scope: 'core',
-  stage: 'freshness',
-  outcome: 'error',
-  findings: [],
-  detail: "izzy-ds can't verify the home mounted in .izzy-ds/home yet (izzy-ds sync's digest check comes with the lifecycle release); until it can, a consumer's check doesn't pass",
-};
+// A consumer whose mounted home has no artifact (these fixtures mount a hand-made home): the home-artifact check (Plan 3
+// Task 8) fails it closed, in a unit of its own that freshness no longer carries.
+const homeUnits = async (root: string) =>
+  homeArtifactCheck.run({ root, config: await loadConfig(root), registry: null, specs: [], tier: 'pr', scope: { all: true } });
+const HOME_UNVERIFIED = { unit: 'core:freshness:home-artifact', scope: 'core', stage: 'freshness', outcome: 'error', findings: [] };
 // test input: a forged alias, `padding`, on the first token of a mounted (consumer) or committed (home) registry
 const forgeAlias = (r: string, registry: string) =>
   editJson(r, registry, (json) => {
@@ -792,7 +790,7 @@ describe("round 6, row 1: a consumer's freshness fails closed, and only a custom
     const aliases = unitOf(await source(root), `web:source:stylelint:${HOME_CSS}/aliases.css`);
     expect(aliases?.outcome).toBe('fail');
     expect(aliases!.findings.map((f) => f.line)).toContain(3);
-    expect(await checkFreshness(root, await loadConfig(root))).toContainEqual(HOME_UNVERIFIED);
+    expect(await homeUnits(root)).toMatchObject([HOME_UNVERIFIED]);
   }, 60_000);
 
   it('reports the same declaration in the compiled CSS of a consumer stylesheet that loads it', async () => {
@@ -808,15 +806,15 @@ describe("round 6, row 1: a consumer's freshness fails closed, and only a custom
 
   it('gives a consumer with a clean mounted home exactly one error unit from freshness', async () => {
     const root = consumerOf();
-    const units = await checkFreshness(root, await loadConfig(root));
-    expect(units.filter((u) => u.outcome !== 'pass')).toEqual([HOME_UNVERIFIED]);
+    const units = [...(await checkFreshness(root, await loadConfig(root))), ...(await homeUnits(root))];
+    expect(units.filter((u) => u.outcome !== 'pass')).toMatchObject([HOME_UNVERIFIED]);
     // the other stages still run and report
     expect(unitOf(await source(root), 'web:source:tailwind:src/components/Card.tsx')?.outcome).toBe('fail');
   }, 60_000);
 
   it('gives a home no such unit', async () => {
     const root = copyOf(() => {});
-    expect((await checkFreshness(root, await loadConfig(root))).map((u) => u.unit)).not.toContain(HOME_UNVERIFIED.unit);
+    expect(await homeUnits(root)).toEqual([]);
   }, 60_000);
 
   it("judges a home's kit output in the Tailwind check whatever a forged alias names", async () => {

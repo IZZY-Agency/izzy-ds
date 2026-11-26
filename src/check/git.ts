@@ -320,6 +320,21 @@ export async function committedBytes(root: string, rel: string): Promise<Buffer 
   });
 }
 
+/**
+ * The commit HEAD names, 40 hex (SHA-1) or 64 hex (SHA-256) (`git rev-parse HEAD`, through the hardened runner), or null when there is none to name:
+ * outside a git work tree, before the first commit, or when git can't say (the home artifact's `sourceCommit` is then
+ * null).
+ */
+export async function headCommit(root: string): Promise<string | null> {
+  try {
+    const out = (await git(root, ['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])).trim();
+    return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(out) ? out : null; // SHA-1, or SHA-256 in a repository made with --object-format=sha256
+  } catch (err) {
+    if (err instanceof GitError) return null;
+    throw err;
+  }
+}
+
 // Asked only after ls-files failed, so a repo pays one git call. When git can't answer either, a `.git` entry in `root`
 // or above it still counts as a work tree: git refusing a repo (dubious ownership, a broken index) must not read as
 // "no repo here" and let a committed cache through.
