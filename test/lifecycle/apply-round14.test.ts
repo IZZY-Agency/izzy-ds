@@ -268,7 +268,9 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   it('a named user: sudo -u <the name this machine has for the uid>, never the recorded name', async () => {
     const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}; ${ADOPT_TOO}`,
+      // round 18 (finding 4): the --adopt that can finish it is its owner's, from that folder (no other uid can check its lock)
+      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback --adopt`,
     );
   });
   it("round 16, row 3: a recorded folder that uid may not use (this test's own, uid 1's journal): finish it there, or --adopt", async () => {
@@ -287,7 +289,8 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
     const { plan, dir } = await foreign({ uid: 98765, gid: 98765 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 98765, dir, UNREAD)}run izzy-ds apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ${ADOPT_TOO}`,
+      `${head(plan.digest, 98765, dir, UNREAD)}run izzy-ds apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}`,
     );
   });
   it('N-4: its own uid, another folder, under sudo from another uid (SUDO_UID): sudo -u <its name> stays', async () => {

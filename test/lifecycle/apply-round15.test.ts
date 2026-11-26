@@ -366,13 +366,13 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending: { ...journal.pending, uid: 4242, user: userInfo().username, stateDir: dir } }, null, 2));
     chmodSync(closed, 0o000);
     onExit = () => chmodSync(closed, 0o700);
-    const way =
-      process.platform === 'linux'
-        ? `run sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`
-        : `run izzy-ds apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    const setpriv = `sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`;
+    const way = process.platform === 'linux' ? `run ${setpriv}` : `run izzy-ds apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    // round 18 (finding 4): the --adopt that can finish it is the owner's, from that folder
+    const adopt = process.platform === 'linux' ? `run ${setpriv} --adopt` : `run izzy-ds apply --rollback --adopt as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     const said = message(await outcome(rollbackPending(f.root, otherEnv())));
     // round 17, row 3: a folder this run can't read is never answered as reachable; --adopt is named too
-    expect(said).toBe(`${head(plan.digest, 4242, dir, `, which uid ${me} can't read`)}${way}; ${ELSEWHERE}; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt`);
+    expect(said).toBe(`${head(plan.digest, 4242, dir, `, which uid ${me} can't read`)}${way}; ${ELSEWHERE}; if that run, container or machine is gone for good, ${adopt}`);
     expect(said).not.toContain(`sudo -u ${shellWord(userInfo().username)}`);
   });
 

@@ -12,7 +12,13 @@
 // - `<path> is …; delete it and re-run` (and `remove the link, then re-run`, `remove it, then re-run`, `move it away, then
 //   re-run the command`, `replace it with a folder of your own, then re-run the command`): done as a person would, on that
 //   path only (rm, mv aside, or a new folder of the follower's), then the same command again. A live lock's "delete <lock>"
-//   is conditional on no run going, and is never followed.
+//   is conditional on no run going, and is never followed. Round 18: matched after '. ' too (a listing joins its folders'
+//   messages on one line), and never across one, so a fix is done on the folder its own message names;
+// - `<path> is a link to <target>; restore it, then run …` (round 18): the link replaced by a copy of the file it points to;
+// - `<path> holds git merge-conflict markers …: resolve the conflict in it, then run …` (round 18): the first side (HEAD's)
+//   kept, the markers and the other side dropped.
+// `finished` only means the last run printed nothing to follow: a caller checks that nothing is pending and that a fresh
+// `--rollback` exits 0. A way out it recognises but can't take (the XDG refusal with no `fresh`) ends `unfollowed`.
 // `izzy-ds` is the CLI's apply from the sources (cli-child.mjs, on PATH in a bin folder of the test's), or, where `sudo`
 // resets PATH, whatever `izzy-ds` the system has (the container's). A printed `sudo` is run only with `sudo: true` (the
 // container, as a real sudo); elsewhere the walk ends there (`sudo`). Every value it gets is a test input.
@@ -30,9 +36,12 @@ export interface Hop {
 }
 export interface Followed {
   hops: Hop[];
-  // finished: the last run printed nothing to follow; loop: a message came back; max: more hops than allowed; sudo: a
-  // printed sudo this walk may not run; uid: a way out to run as another uid with no command for it (`as uid <n>`)
-  end: 'finished' | 'loop' | 'max' | 'sudo' | 'uid';
+  // finished: the last run printed nothing to follow (a listing that ends pending exits 2, so the exit code can't tell: a
+  // caller checks that nothing is pending and that a fresh `--rollback` exits 0); loop: a message came back; max: more hops
+  // than allowed; sudo: a printed sudo this walk may not run; uid: a way out to run as another uid with no command for it
+  // (`as uid <n>`); unfollowed (round 18): a way out it recognises but was given no means to follow (the XDG refusal with no
+  // `fresh`). Never counted as finished.
+  end: 'finished' | 'loop' | 'max' | 'sudo' | 'uid' | 'unfollowed';
   messages: string[];
 }
 export interface FollowOptions {
@@ -85,7 +94,15 @@ const AS_UID = /\brun izzy-ds apply --rollback(?: --adopt)? as uid \d+/;
 const CHOWN = /\((sudo chown -R [^)]*)\)/;
 const CHMOD = /\((chmod u\+rwx [^)]*)\)/;
 const XDG = /\brun izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid (\d+) owns/;
-const HAND = /(?:^|\n)(?:izzy-ds apply: )?(\S+) (?:is|has|was left) [^\n]*?(delete it and re-run|remove the link, then re-run|remove it, then re-run|move it away, then re-run the command|replace it with a folder of your own, then re-run the command)/;
+// round 18: not only at a line's start: a listing joins its per-folder messages with '. ' on one line
+const HAND = /(?:^|\n|\. )(?:izzy-ds apply: )?(\S+) (?:is|has|was left) (?:(?!\. )[^\n])*?(delete it and re-run|remove the link, then re-run|remove it, then re-run|move it away, then re-run the command|replace it with a folder of your own, then re-run the command)/;
+// round 18: a state file that is a link, `restore it`: a person puts the file it points to back in its place; a journal with
+// git's conflict markers, `resolve the conflict in it`: a person keeps one side (here, the first, HEAD's)
+const RESTORE = /(?:^|\n|\. )(?:izzy-ds apply: )?(\S+) is a link to (\/\S+?); restore it, then run/;
+const CONFLICT = /(?:^|\n|\. )(?:izzy-ds apply: )?(\S+) holds git merge-conflict markers[^\n]*?: resolve the conflict in it, then run/;
+const restoreFix = (p: string, target: string) => `rm -f -- ${shq(p)} && cp -- ${shq(target)} ${shq(p)}`;
+const resolveFix = (p: string) =>
+  `awk '/^<<<<<<< /{next} /^=======$/{skip=1;next} /^>>>>>>> /{skip=0;next} !skip' ${shq(p)} > ${shq(`${p}.resolved`)} && mv -- ${shq(`${p}.resolved`)} ${shq(p)}`;
 const handFix = (p: string, what: string): string => {
   const q = shq(p);
   if (what.startsWith('move it away')) return `mv -- ${q} ${shq(`${p}.moved-away`)}`;
@@ -108,6 +125,10 @@ function firstWay(out: string): Way | null {
   }
   const xdg = XDG.exec(out);
   if (xdg !== null) ways.push({ at: xdg.index, kind: 'xdg', uid: Number(xdg[1]) });
+  const restore = RESTORE.exec(out);
+  if (restore !== null) ways.push({ at: restore.index, kind: 'fix', fix: restoreFix(restore[1]!, restore[2]!) });
+  const conflict = CONFLICT.exec(out);
+  if (conflict !== null) ways.push({ at: conflict.index, kind: 'fix', fix: resolveFix(conflict[1]!) });
   const hand = HAND.exec(out);
   if (hand !== null) ways.push({ at: hand.index, kind: 'fix', fix: handFix(hand[1]!, hand[2]!) });
   // `as uid` starts where its `run` does: it wins
@@ -144,7 +165,7 @@ export async function followWays(repo: string, first: string, o: FollowOptions):
     if (way.kind === 'uid') return { hops, end: 'uid', messages };
     if (way.kind === 'run') cmd = way.cmd;
     else if (way.kind === 'xdg') {
-      if (o.fresh === undefined) return { hops, end: 'finished', messages };
+      if (o.fresh === undefined) return { hops, end: 'unfollowed', messages };
       cmd = withXdg(cmd, o.fresh(way.uid));
     } else {
       if (/^sudo\b/.test(way.fix) && o.sudo !== true) return { hops, end: 'sudo', messages };

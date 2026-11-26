@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { adoptPending, applyPlan, applyStepAt, assertMayPlan, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
@@ -18,8 +18,11 @@ import { followWays, locksOfStoppedRun, transcript, type Followed } from './help
 // and the invariant behind rows 1 and 2, every way out izzy-ds prints is one that can finish, for the user who reads it. The
 // ways out are followed with helpers/follow.ts, exactly as printed, through `sh -c` and the CLI's `izzy-ds apply`. Every repo,
 // folder, plan, record and file below is a test input. Other uids, root, sudo and ext4 are in apply-sudo.test.ts, as root.
-// each test spawns the CLI per hop (and the container's ext4 under a parallel run takes 5 s for one): no 5 s budget, whatever the load
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+// Round 18: only a test that spawns the CLI (once per hop; the container's ext4 under a parallel run takes 5 s for one) gets
+// 180 s (SPAWNS); every in-process test keeps vitest's 5 s, so a near-hang in --adopt or the lock code still fails. The
+// hooks make and drop a fixture (a git repo), with 60 s.
+const SPAWNS = { timeout: 180_000 };
+const HOOK = 60_000;
 let f: Fixture;
 let undo: () => void;
 let reopen: (() => void)[] = [];
@@ -27,12 +30,12 @@ beforeEach(async () => {
   f = await makeFixture();
   undo = selfReadsAsDead(); // a stopped run never releases the apply lock: its owner reads as gone, as a killed one's does
   reopen = [];
-});
+}, HOOK);
 afterEach(async () => {
   undo();
   for (const r of reopen.splice(0).reverse()) r();
   await dropFixture(f);
-});
+}, HOOK);
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
 const createA: ApplyStep = { kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'project' };
 const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
@@ -69,9 +72,9 @@ const finished = (t: Followed, hops: number) => {
   expect(runs(t), transcript(t)).toBeLessThanOrEqual(hops);
 };
 
-describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps it can trust lists the copies, keeps the folder and ends the journal's pending", { timeout: 180_000 }, () => {
+describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps it can trust lists the copies, keeps the folder and ends the journal's pending", () => {
   for (const variant of ['L1: transaction.json deleted', 'L3: transaction.json edited to another digest'] as const) {
-    it(`${variant}: finishes in 2 hops, nothing in the repo changes, the copies stay`, async () => {
+    it(`${variant}: finishes in 2 hops, nothing in the repo changes, the copies stay`, SPAWNS, async () => {
       const plan = await stoppedTwoSteps();
       rmSync(pendingRecordPath(f.env)); // the record lost
       const steps = at(backupPath(plan.digest, '.izzy-ds/transaction.json'));
@@ -88,7 +91,7 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
   }
 
   for (const variant of ['L4: the staging folder gone (the journal travelled without it)', "L4b: and the recorded per-user folder gone too, as on another clone"] as const) {
-    it(`${variant}: nothing is made again; the copies are said to be gone, the paths named, and pending ended`, async () => {
+    it(`${variant}: nothing is made again; the copies are said to be gone, the paths named, and pending ended`, SPAWNS, async () => {
       const plan = await stoppedTwoSteps();
       if (variant.startsWith('L4b')) rmSync(f.env.XDG_CONFIG_HOME!, { recursive: true });
       else rmSync(pendingRecordPath(f.env));
@@ -106,7 +109,7 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
     });
   }
 
-  it('L2: a journal that records no starter, its record lost and transaction.json gone: the same, in 2 hops', async () => {
+  it('L2: a journal that records no starter, its record lost and transaction.json gone: the same, in 2 hops', SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     const j = await loadJournal(f.root);
@@ -142,8 +145,8 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
   });
 });
 
-describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transaction the journal doesn't name is displaced, kept and listed", { timeout: 180_000 }, () => {
-  it("E1: the record's id edited to another digest: finishes through the follow helper; the journal's transaction is rolled back", async () => {
+describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transaction the journal doesn't name is displaced, kept and listed", () => {
+  it("E1: the record's id edited to another digest: finishes through the follow helper; the journal's transaction is rolled back", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     const file = pendingRecordPath(f.env);
     const other = `sha256:${'d'.repeat(64)}`;
@@ -158,7 +161,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
     await nothingPending();
   });
 
-  it("the record holds another transaction and the journal names none (a begin stopped before its journal save): the --rollback that finishes it names the one still pending", async () => {
+  it("the record holds another transaction and the journal names none (a begin stopped before its journal save): the --rollback that finishes it names the one still pending", SPAWNS, async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, createA]));
     const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
@@ -194,7 +197,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
   });
 });
 
-describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the record does, written first", { timeout: 180_000 }, () => {
+describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the record does, written first", () => {
   const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
   // editX, a run step that rewrites docs/x.md (the apply's own change), then create docs/y.md, stopped before docs/y.md
   async function stoppedAfterRun(stopOf: (plan: Plan) => (op: string, a: readonly string[]) => boolean, after = false): Promise<Plan> {
@@ -216,7 +219,7 @@ describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the
   const recordOf = () => Object.values((JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { results: Record<string, string[]> }> }).transactions)[0]!;
 
   for (const lose of ['the record deleted', 'the per-user folder gone (another machine, or a container gone)'] as const) {
-    it(`RS-B (${lose}): --adopt reverts docs/x.md to x, as --rollback does with the record`, async () => {
+    it(`RS-B (${lose}): --adopt reverts docs/x.md to x, as --rollback does with the record`, SPAWNS, async () => {
       const plan = await stoppedAfterRun(beforeY);
       expect(stepsOf(plan).results).toEqual(recordOf().results); // the same results, in the same order
       expect(stepsOf(plan).results['docs/x.md']).toContain(sha256('x2\nnpm reformatted\n'));
@@ -260,7 +263,7 @@ describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the
   }
 });
 
-describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json tied to the journal, acts only on what it lists, never from a folder others could write', { timeout: 180_000 }, () => {
+describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json tied to the journal, acts only on what it lists, never from a folder others could write', () => {
   const hex = 'c'.repeat(64);
   const id = `sha256:${hex}`;
   function plant(t: Record<string, unknown>, files: Record<string, string> = {}): void {
@@ -296,7 +299,7 @@ describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json t
     ['control: paths out of the repo and state paths', () => plant({ backups: { '../escape': null, '.git/hooks/x': null, '.izzy-ds/journal.json': null }, base: { '../escape': null, '.git/hooks/x': null, '.izzy-ds/journal.json': null } })],
   ];
   for (const [name, setup] of cases) {
-    it(`${name}: untied to any pending, so it is listed and kept, and nothing of the team's is touched`, async () => {
+    it(`${name}: untied to any pending, so it is listed and kept, and nothing of the team's is touched`, SPAWNS, async () => {
       await teamRepo();
       setup();
       const t = await follow();
@@ -329,7 +332,7 @@ describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json t
     ['its staging folder writable by its group', (plan: Plan) => chmodSync(at(stagingDir(plan.digest)), 0o775)],
     ['.izzy-ds/staging writable by any uid and not sticky', () => chmodSync(at('.izzy-ds/staging'), 0o777)],
   ] as const) {
-    it(`${what}: listed, never taken over, and no chown named; the journal's pending is ended`, async () => {
+    it(`${what}: listed, never taken over, and no chown named; the journal's pending is ended`, SPAWNS, async () => {
       const plan = await stoppedTwoSteps();
       rmSync(pendingRecordPath(f.env));
       open(plan);
@@ -342,7 +345,7 @@ describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json t
     });
   }
 
-  it("a folder no record claims that this run can't mark kept (its .izzy-ds a file): named once, with no way out, never taken over", async () => {
+  it("a folder no record claims that this run can't mark kept (its .izzy-ds a file): named once, with no way out, never taken over", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     rmSync(at(JOURNAL_PATH));
@@ -357,7 +360,7 @@ describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json t
     expect([read('docs/x.md'), read('docs/new/a.md'), read(backupPath(plan.digest, 'docs/x.md'))]).toEqual(['x2\n', 'a\n', 'x\n']);
   });
 
-  it("Q1, now: the record gone and the journal lost: --adopt lists the copies and keeps the folder (no pending ties it to a run)", async () => {
+  it("Q1, now: the record gone and the journal lost: --adopt lists the copies and keeps the folder (no pending ties it to a run)", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     rmSync(at(JOURNAL_PATH));
@@ -372,7 +375,7 @@ describe.skipIf(!posix)('row 5 (F): --adopt takes over only a transaction.json t
   });
 });
 
-describe.skipIf(!posix)('row 6 (RC2): a second --adopt whose gate passed before the first finished', { timeout: 180_000 }, () => {
+describe.skipIf(!posix)('row 6 (RC2): a second --adopt whose gate passed before the first finished', () => {
   it('says the other run finished it, and writes nothing: no staging folder made again, no kept.txt', async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
@@ -405,7 +408,7 @@ describe.skipIf(!posix)('row 6 (RC2): a second --adopt whose gate passed before 
   });
 });
 
-describe.skipIf(!posix)('row 7 (K2): a folder --adopt listed and kept, then the same plan applied again', { timeout: 180_000 }, () => {
+describe.skipIf(!posix)('row 7 (K2): a folder --adopt listed and kept, then the same plan applied again', () => {
   it('names what happened, and invites deletion only once the copies are no longer needed', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, createA]));
@@ -421,9 +424,9 @@ describe.skipIf(!posix)('row 7 (K2): a folder --adopt listed and kept, then the 
   });
 });
 
-describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's case, and no 'by hand' anywhere", { timeout: 180_000 }, () => {
+describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's case, and no 'by hand' anywhere", () => {
   for (const first of ['izzy-ds apply --rollback', 'izzy-ds apply --rollback --adopt'] as const) {
-    it(`followed from ${first}: each copy listed with its path, the folder kept, pending ended`, async () => {
+    it(`followed from ${first}: each copy listed with its path, the folder kept, pending ended`, SPAWNS, async () => {
       const plan = await stoppedTwoSteps();
       const j = await loadJournal(f.root);
       await saveJournal(f.root, { ...j, pending: { ...j.pending!, backups: { ...j.pending!.backups, 'docs/x.md': null } } });
@@ -438,7 +441,7 @@ describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's c
     });
   }
 
-  it("its record lost too: --adopt finds staging's copy of the steps not tied to the journal (other backups), so lists and keeps it", async () => {
+  it("its record lost too: --adopt finds staging's copy of the steps not tied to the journal (other backups), so lists and keeps it", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     const j = await loadJournal(f.root);
@@ -477,7 +480,7 @@ describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's c
   });
 });
 
-describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses when the recorded folder's lock can't be checked, or is live", { timeout: 180_000 }, () => {
+describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses when the recorded folder's lock can't be checked, or is live", () => {
   it("the record file unreadable, a live lock in that folder: --adopt from another folder refuses, naming the run", async () => {
     await stoppedTwoSteps();
     const lock = applyLockPath(realpathSync(f.root), f.env);
@@ -490,7 +493,7 @@ describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses
     expect(existsSync(path.join(f.home, 'other'))).toBe(false);
   });
 
-  it("the recorded folder can't be entered: --adopt from another folder refuses, naming the folder and the chmod; followed, it finishes", async () => {
+  it("the recorded folder can't be entered: --adopt from another folder refuses, naming the folder and the chmod; followed, it finishes", SPAWNS, async () => {
     const plan = await stoppedTwoSteps();
     const dir = userStateDir(f.env);
     chmodSync(dir, 0o000);
@@ -509,7 +512,7 @@ describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses
   });
 });
 
-describe.skipIf(!posix)('row 10: the surviving mutants of the round-16 re-review, each now killed by a test', { timeout: 180_000 }, () => {
+describe.skipIf(!posix)('row 10: the surviving mutants of the round-16 re-review, each now killed by a test', () => {
   it("V5: transaction.json whose base doesn't name every backed-up path is trusted for nothing", async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));

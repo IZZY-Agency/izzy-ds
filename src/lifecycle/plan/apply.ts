@@ -31,8 +31,8 @@
 // and only once no folder on that path is a symlink.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
-import type { Stats } from 'node:fs';
-import { chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { access, chmod, lchown, lstat, readFile, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -678,6 +678,23 @@ async function readOwner(root: string, id: string): Promise<Owner | { unreadable
   }
 }
 
+// Round 18 (finding 3): a staging folder's owner.json counts only where no uid but its folders' owners could have put it
+// there: no link on the way, and no folder or file from `.izzy-ds/staging` down writable by a group or any uid (a folder's
+// sticky bit aside). Otherwise the folder is unclaimed: it never blocks, and --adopt lists it (or, where this run can't mark
+// it kept, the sweep names it once, with no way out), so no planted owner.json sends a run to an --adopt that can't finish.
+async function trustedOwner(root: string, id: string): Promise<Owner | { unreadable: Owner } | null> {
+  if (process.platform !== 'win32') {
+    const realRoot = await resolveInside(root, '.').catch(() => null);
+    if (realRoot === null) return null;
+    for (const rel of [STAGING_ROOT, stagingDir(id), backupPath(id, '.izzy-ds'), ownerFile(id)]) {
+      const st = await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null);
+      if (st === null) continue;
+      if (st.isSymbolicLink() || ((st.mode & 0o022) !== 0 && !(st.isDirectory() && (st.mode & 0o1000) !== 0))) return null;
+    }
+  }
+  return readOwner(root, id);
+}
+
 // The refusal for a run whose transaction this isn't (ownerOf), and its way out. It never names a chown, and never a folder
 // mayUse refuses for the uid that would run it (round 16, row 3):
 // - `other`, reachable: the one way out that reaches its record however sudo treats HOME, the command as its owner (round
@@ -686,7 +703,8 @@ async function readOwner(root: string, id: string): Promise<Owner | { unreadable
 //   it runs under sudo from another uid) and XDG_CONFIG_HOME set to the folder above its recorded per-user folder;
 // - `lost`, or `other` unreachable: finish it where it began, or, round 16, if that run, container or machine is gone for
 //   good, `izzy-ds apply --rollback --adopt` (adoptPending), which takes it over and rolls it back by --rollback's rules;
-// - `unreadable` (row 6): the folder that can't be entered, its chmod, then --rollback; or --adopt.
+// - `unreadable` (row 6): the folder that can't be entered, its chmod, then --rollback (round 18: no --adopt, which row 9
+//   refuses with the same chmod).
 // Round 16 removed round 15's steps by hand: followed in a shell they overwrote team edits and went through the team's links.
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 type Subject = { journal: true } | { staging: string };
@@ -704,9 +722,17 @@ const ADOPT_WAY = 'if that run, container or machine is gone for good, run izzy-
 // work in (the top folder and `.izzy-ds` root's) is taken over by root, so the --adopt way out printed to another uid, or to
 // root under sudo, runs it as root, with root's recorded folder (as the run-as-owner way out does, whether sudo keeps HOME
 // or resets it); anywhere else, whoever follows it takes it over as their own uid.
+// Round 18 (finding 4): from the reader's view too. A run under sudo as a uid other than root (`sudo -u <name>`) prints its
+// own --adopt as that uid, with the parent of the per-user folder it uses, so whoever typed the sudo doesn't run it as
+// themselves; root under sudo never gets `sudo` (rule (a) would refuse it in a repo the developer owns).
 async function adoptWay(root: string, owner: Owner | undefined, me: Me, env: NodeJS.ProcessEnv): Promise<string> {
   const prefix = await adoptPrefix(root, owner, me, env);
-  if (prefix === '') return ADOPT_WAY;
+  if (prefix === '') {
+    const self = me.uid === 0 ? '' : await selfPrefix(me, env);
+    if (self === '') return ADOPT_WAY;
+    const xdg = me.stateDir !== null && (await refusedFor(me.stateDir, me.uid)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(me.stateDir))} ` : '';
+    return `if that run, container or machine is gone for good, run ${self}${xdg}izzy-ds apply --rollback --adopt`;
+  }
   const dir = owner?.stateDir;
   const xdg = dir !== undefined && (await refusedFor(dir, 0)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} ` : '';
   return `if that run, container or machine is gone for good, run ${prefix}${xdg}izzy-ds apply --rollback --adopt`;
@@ -755,11 +781,11 @@ async function asOwner(owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<st
 async function refusalOf(root: string, subject: Subject, id: string, owner: Owner, decision: Exclude<Decision, { kind: 'me' }>, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
   const self = await selfPrefix(me, env);
   if (decision.kind === 'unreadable') {
-    const adopt = (await adoptWay(root, owner, me, env)).replace(/^if that run, container or machine is gone for good, /, '');
+    // round 18 (finding 4): no `or … --adopt`: with the folder unreadable, row 9's --adopt refuses with this same chmod
     return new PlanError(
       'pending',
       `${headOf(subject, id, owner, `, which uid ${me.uid} can't read (${decision.folder} can't be entered)`)}make it readable again (chmod u+rwx ` +
-        `${shellWord(decision.folder)}), then run ${self}izzy-ds apply --rollback; or, if that folder is gone for good, ${adopt}`,
+        `${shellWord(decision.folder)}), then run ${self}izzy-ds apply --rollback`,
     );
   }
   const head = headOf(subject, id, owner, decision.why);
@@ -771,8 +797,20 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
     as === null
       ? `run izzy-ds apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
       : `run ${as}${xdg}izzy-ds apply --rollback`;
-  // round 17, row 3: a recorded folder this run can't read may no longer hold the record: --adopt too, as the uid that can
-  if (decision.unread === true) return new PlanError('pending', `${head}${run}; ${ELSEWHERE}; ${await adoptWay(root, owner, me, env)}`);
+  // round 17, row 3: a recorded folder this run can't read may no longer hold the record: --adopt too, as the uid that can.
+  // Round 18 (finding 4): that uid is its owner, the one that can read the folder (row 9: --adopt by anyone else refuses on
+  // the lock it can't check), so it is the owner's --adopt, from that folder, unless root may take it over (rule (a)).
+  if (decision.unread === true) {
+    const rootWay = await adoptPrefix(root, owner, me, env);
+    const gone = 'if that run, container or machine is gone for good, run ';
+    const adopt =
+      rootWay !== ''
+        ? await adoptWay(root, owner, me, env)
+        : as === null
+          ? `${gone}izzy-ds apply --rollback --adopt as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+          : `${gone}${as}${xdg}izzy-ds apply --rollback --adopt`;
+    return new PlanError('pending', `${head}${run}; ${ELSEWHERE}; ${adopt}`);
+  }
   return new PlanError('pending', `${head}${run}; ${ELSEWHERE}`);
 }
 // Round 14, row 7: another uid's state this run can't read (a umask of 077 when it was written, before row 7's modes).
@@ -857,7 +895,10 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pendin
   if (pending !== null) {
     if (me !== null && pending.uid !== undefined) {
       const owner = ownerFromPending(pending);
-      const decision = await ownerOf(root, owner, me, pending.id, record?.id === pending.id, env, own.error);
+      // round 18 (finding 1): a record this run wrote as `listed` for another uid's transaction (a listing that stopped before
+      // it ended the journal's pending) never makes that transaction this run's: its refusal stays the other uid's
+      const holds = record?.id === pending.id && (record.listed === undefined || pending.uid === me.uid);
+      const decision = await ownerOf(root, owner, me, pending.id, holds, env, own.error);
       if (decision.kind !== 'me') return { other: await refusalOf(root, { journal: true }, pending.id, owner, decision, me, env), decision, id: pending.id, owner, subject: 'journal' };
     }
     return { mine: pending.id, held: 'journal' };
@@ -871,7 +912,7 @@ async function pendingHere(root: string, env: NodeJS.ProcessEnv): Promise<Pendin
   for (const name of (await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])).sort()) {
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || applied(id) || (await isKept(root, id))) continue;
-    const owner = await readOwner(root, id);
+    const owner = await trustedOwner(root, id);
     if (owner === null) continue; // round 14, row 4: no owner.json claims it, so it never blocks (the sweep names it)
     if ('unreadable' in owner) return { other: await notReadable(stagingDir(id), owner.unreadable, me, env) };
     // row 1: this run's record doesn't hold it (it would have been `mine` above), so it is never this run's
@@ -1159,11 +1200,18 @@ async function stagingUnsafe(root: string, id: string): Promise<string | null> {
   const uid = process.getuid?.();
   if (uid === undefined || process.platform === 'win32') return null;
   const realRoot = await resolveInside(root, '.');
+  // round 18 (finding 5): root's writes in a checkout another uid owns get that uid (ownLikeFolder), so for root the
+  // checkout's owner counts as its own, where `.izzy-ds` is that owner's too; links and folders others can write still don't
+  const yours = new Set([uid]);
+  if (uid === 0) {
+    const [top, state] = await Promise.all([lstat(realRoot).catch(() => null), lstat(path.join(realRoot, '.izzy-ds')).catch(() => null)]);
+    if (top !== null && state !== null && state.isDirectory() && state.uid === top.uid) yours.add(top.uid);
+  }
   for (const rel of [STAGING_ROOT, stagingDir(id), backupPath(id, '.izzy-ds'), stepsFile(id)]) {
     const st = await lstat(path.join(realRoot, ...rel.split('/'))).catch(() => null);
     if (st === null) continue;
     if (st.isSymbolicLink()) return `${rel} is a link`;
-    if (st.uid !== uid) return `${rel} belongs to uid ${st.uid}`;
+    if (!yours.has(st.uid)) return `${rel} belongs to uid ${st.uid}`;
     if ((st.mode & 0o022) !== 0 && !(st.isDirectory() && (st.mode & 0o1000) !== 0)) {
       return `${rel} can be written by ${(st.mode & 0o002) !== 0 ? 'any uid' : 'its group'}${st.isDirectory() ? " and isn't sticky" : ''}`;
     }
@@ -1738,7 +1786,7 @@ async function sweepState(root: string, keep: string | null, ids: readonly strin
       gone.push(id);
       continue;
     }
-    const owner = await readOwner(root, id);
+    const owner = await trustedOwner(root, id);
     if (owner !== null && ('unreadable' in owner || me === null || (await ownerOf(root, owner, me, id, false, env)).kind !== 'me')) others.add(id);
     else noteOnce(await unclaimedNote(root, id));
   }
@@ -2141,6 +2189,8 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
     await assertNotApplying(realRoot, env);
     const uid = process.platform === 'win32' ? undefined : process.getuid?.();
     const takeover = target.journal && 'record' in (await tiedSteps(root, target.ids[0]!));
+    // round 18 (finding 1): both ways --adopt goes end the journal's pending in `.izzy-ds`; checked before anything is written
+    if (uid !== undefined && uid !== 0) await assertStateWritable(root, target.ids[0]!, owner, me, env, uid);
     if (uid !== undefined) {
       // a takeover writes the repo: everything it writes must be this user's (round 11); a listing only ends the journal's
       // `pending` and marks the folder kept, under the gate of row 1 (the lock, mayUse, root's rule), and never names a chown
@@ -2152,7 +2202,7 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
     }
     return withApplyLock(realRoot, env, async () => {
       await assertStateFilesReal(root);
-      const journal = await loadJournal(root);
+      const journal = await journalOrWayOut(root); // round 18, finding 6: its way out, as --rollback names it
       if (target.journal) {
         const id = target.ids[0]!;
         // row 6: another run finished it meanwhile (its own --adopt, or its owner's --rollback): nothing is written
@@ -2172,6 +2222,35 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
       throw await listUntied(root, still, target.ids.length === 1 && owner !== undefined ? STAGING_ONLY : UNCLAIMED_ONLY);
     });
   });
+}
+
+// Round 18 (finding 1): `.izzy-ds`, where --adopt writes the journal (its temp file, renamed into place), writable by this
+// run, checked before the lock and before this run's record is written, so a listing never stops on a raw EACCES with its
+// record already saying `listed`. Another uid's `.izzy-ds` holding that uid's transaction: that uid's own --adopt (as the
+// uid, with its recorded folder's parent where that uid may use it), never a chown (rule 1(d)); this user's own, not
+// writable: the chmod; any other: round 11's ownership pre-check (the chown, for this user's own transaction or none).
+async function assertStateWritable(root: string, id: string, owner: Owner | undefined, me: Me | null, env: NodeJS.ProcessEnv, uid: number): Promise<void> {
+  const state = path.join(await realpath(root), '.izzy-ds');
+  const st = await lstat(state).catch(() => null);
+  if (st === null || !st.isDirectory()) return;
+  if (await access(state, constants.W_OK | constants.X_OK).then(() => true, () => false)) return;
+  if (owner !== undefined && owner.uid !== uid && st.uid === owner.uid && me !== null) {
+    const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
+    const as = await asOwner(owner, me, env);
+    const dir = owner.stateDir;
+    const parent = dir !== undefined && (await refusedFor(dir, owner.uid)) === null ? shellWord(path.dirname(dir)) : null;
+    const run =
+      as === null
+        ? `run izzy-ds apply --rollback --adopt as uid ${owner.uid}${parent === null ? '' : `, with XDG_CONFIG_HOME=${parent}`}`
+        : `run ${as}${parent === null ? '' : `env XDG_CONFIG_HOME=${parent} `}izzy-ds apply --rollback --adopt`;
+    throw new PlanError(
+      'pending',
+      `the apply ${id} that ${who} began is pending here, and .izzy-ds belongs to ${who}, so uid ${uid} can't end it or take it over, and nothing was ` +
+        `changed: ${run}`,
+    );
+  }
+  await assertOwnState(root, env);
+  throw new PlanError('ownership', `.izzy-ds can't be written by uid ${uid}, so --adopt could change nothing: make it writable again (chmod u+rwx ${shellWord(state)}), then run the command again`);
 }
 
 // Round 17, row 6: what --adopt says when, under the lock, it finds the transaction no longer pending: another run (its own
@@ -2355,17 +2434,29 @@ async function unclaimedStagings(root: string): Promise<string[]> {
   for (const name of (await readdir(path.join(realRoot, STAGING_ROOT)).catch(() => [] as string[])).sort()) {
     const id = `sha256:${name}`;
     if (!DIGEST_PATTERN.test(id) || journal?.entries.some((e) => e.id === id) === true || (await isKept(root, id))) continue;
-    if ((await readOwner(root, id)) === null) found.push(id);
+    if ((await trustedOwner(root, id)) === null) found.push(id);
   }
   return found;
 }
 
+// A journal that doesn't parse names its way out (round 10, row 1): the journal as it was, then --rollback again. Round 18
+// (finding 6): --adopt's re-read under the lock too, and git's merge-conflict markers (a committed journal, merged) are
+// named as such, with the step that makes it parse: resolve the conflict.
+const CONFLICT = /^(?:<{7}|>{7})(?: |$)|^={7}$/m;
+async function journalOrWayOut(root: string): Promise<Journal> {
+  return loadJournal(root).catch(async (e: unknown) => {
+    if (!(e instanceof PlanError) || e.code !== 'invalid') throw e;
+    const text = await readTextSafe(root, JOURNAL_PATH).catch(() => '');
+    if (CONFLICT.test(text)) {
+      throw new PlanError('invalid', `${JOURNAL_PATH} holds git merge-conflict markers, so izzy-ds can't read it and changed nothing: resolve the conflict in it, then run izzy-ds apply --rollback`);
+    }
+    throw new PlanError('invalid', `${e.message}; restore it, then run izzy-ds apply --rollback`);
+  });
+}
+
 async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   await assertStateFilesReal(root); // round 3, row 2 and round 4, row 1: never read state, or drop the record, through a link
-  // a journal that doesn't parse names its way out (round 10, row 1): the journal as it was, then this rollback again
-  const journal = await loadJournal(root).catch((e: unknown) => {
-    throw e instanceof PlanError && e.code === 'invalid' ? new PlanError('invalid', `${e.message}; restore it, then run izzy-ds apply --rollback`) : e;
-  });
+  const journal = await journalOrWayOut(root);
   if (journal.pending === null) {
     // No journal `pending`. A per-user record of this repo's is either an applied plan's (the journal lists it), or a
     // transaction whose `pending` never reached the journal or was lost since: the record is written only once every

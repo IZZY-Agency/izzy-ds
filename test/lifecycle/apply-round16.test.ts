@@ -303,7 +303,9 @@ describe.skipIf(!posix)('row 5 (N-2): the readers that vouch for a record ask ma
 });
 
 describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can no longer read', () => {
-  for (const way of ['the chmod, then --rollback', '--adopt'] as const) {
+  // round 18 (finding 4): the refusal no longer offers --adopt (row 9's --adopt refuses with the same chmod); typed by hand,
+  // it names the chmod, and that finishes
+  for (const way of ['the chmod, then --rollback', '--adopt, typed by hand'] as const) {
     it(`~/.config at mode 000: named, with the chmod; following ${way} as printed, it finishes`, async () => {
       const plan = await stoppedTwoSteps();
       const P = f.env.XDG_CONFIG_HOME!;
@@ -313,9 +315,9 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
         const said = message(await outcome(rollbackPending(f.root, f.env)));
         expect(said).toBe(
           `${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} can't read (${realP} can't be entered)`)}make it readable again (chmod u+rwx ${realP}), ` +
-            `then run izzy-ds apply --rollback; or, if that folder is gone for good, run izzy-ds apply --rollback --adopt`,
+            'then run izzy-ds apply --rollback',
         );
-        if (way === '--adopt') {
+        if (way !== 'the chmod, then --rollback') {
           // round 17, row 9 changes this: --adopt can't check the recorded folder's lock, so it refuses, from any folder,
           // naming the folder and the chmod; followed as printed, the chmod and --rollback finish it
           const refused = message(await outcome(adoptPending(f.root, otherEnv())));

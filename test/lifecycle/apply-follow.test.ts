@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { applyPlan, applyStepAt, beginTransaction, rollbackPending, tempNameFor } from '../../src/lifecycle/plan/apply.js';
 import { JOURNAL_PATH, loadJournal, saveJournal } from '../../src/lifecycle/plan/journal.js';
@@ -20,8 +20,9 @@ import { followWays, locksOfStoppedRun, transcript, type Followed } from './help
 // up (each named after its test), from `izzy-ds apply --rollback` as the user who meets it; no message says "by hand". The
 // shapes that need another uid, root, sudo or ext4 are in apply-sudo.test.ts, as root. Every repo, folder, plan, record and
 // file below is a test input.
-// each walk spawns the CLI once per hop (and the container's ext4 under a parallel run takes 5 s for one): no 5 s budget, whatever the load
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+// Round 18: only the describe whose walks spawn the CLI gets 180 s (below); the hooks make and drop a fixture (a git repo),
+// with 60 s.
+const HOOK = 60_000;
 let f: Fixture;
 let undo: () => void;
 let reopen: (() => void)[] = [];
@@ -29,12 +30,12 @@ beforeEach(async () => {
   f = await makeFixture();
   undo = selfReadsAsDead();
   reopen = [];
-});
+}, HOOK);
 afterEach(async () => {
   undo();
   for (const r of reopen.splice(0).reverse()) r();
   await dropFixture(f);
-});
+}, HOOK);
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const me = process.getuid?.() ?? -1;
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
@@ -418,4 +419,22 @@ describe.skipIf(!posix || me === 0)('the follow helper over every shape: each pr
       await s.done();
     });
   }
+});
+
+// Round 18 (r17 review, finding 7): the helper itself. A walk it can't follow is never `finished`, and a way out a listing
+// prints after another folder's message ('. ' on one line) is followed, on that folder. Each command is a test input: a
+// shell line printing what izzy-ds would.
+describe.skipIf(!posix)('round 18: the follow helper never calls an unfollowable walk finished', { timeout: 30_000 }, () => {
+  it("the XDG refusal with no fresh folder to give: 'unfollowed', not finished", async () => {
+    const t = await followWays(f.root, `echo 'izzy-ds apply: run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns'; exit 2`, { env: f.env });
+    expect(t.end, transcript(t)).toBe('unfollowed');
+  });
+  it("a listing's second folder, a link, after '. ' on the same line: that link is removed, the first folder left", async () => {
+    mkdirSync(at('first'));
+    symlinkSync(f.home, at('second'));
+    const say = `if [ -L second ]; then echo 'izzy-ds apply: first is kept, never deleted, and no longer counted as pending. second is a symlink; izzy-ds keeps its staging copies only in a real folder: remove the link, then re-run'; exit 2; fi; echo done`;
+    const t = await followWays(f.root, say, { env: f.env });
+    expect([t.end, t.hops.length, t.hops[2]?.out], transcript(t)).toEqual(['finished', 3, 'done']);
+    expect([existsSync(at('first')), existsSync(at('second'))]).toEqual([true, false]);
+  });
 });
