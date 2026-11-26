@@ -1017,8 +1017,12 @@ export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid =
   // each named whole (chown -R), with the entry another user owns in it
   if (perUser !== null) found.push({ path: dir!, uid: perUser.uid, entry: perUser.path });
   const state = path.join(realRoot, '.izzy-ds');
-  const planted = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
-  if (planted.length === 0) {
+  const { planted, unlistable, recordRead } = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
+  if (unlistable !== null) {
+    // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in
+    // a chown -R: it is named alone, and the next run, able to list it, tells its folders apart
+    found.push(...(await foreignOutside(state, uid, new Set([unlistable.path]))), { ...unlistable, alone: true });
+  } else if (planted.length === 0) {
     const inState = await foreignOwned(state, uid, true);
     if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
   } else {
@@ -1032,21 +1036,58 @@ export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid =
   }
   if (found.length === 0) return;
   const refusal = ownershipRefusal(found, uid, env);
+  if (unlistable !== null) {
+    throw new PlanError(
+      refusal.code,
+      `${unlistable.path} belongs to uid ${unlistable.uid} and izzy-ds can't list it yet, so it can't tell which folders in it are yours; ` +
+        `the chown below takes that folder alone, never what it holds. ${refusal.message}`,
+    );
+  }
   if (planted.length === 0) throw refusal;
   const one = planted.length === 1;
   const which = planted.map((o) => `${o.path}: uid ${o.uid}`).join(', ');
+  const staging = path.join(realRoot, ...STAGING_ROOT.split('/'));
+  // PR #21 Opus review: the sentence says only what izzy-ds could read. A record it couldn't read may claim the folder,
+  // which may then hold the only copies of the developer's files from before an apply
+  if (recordRead) {
+    throw new PlanError(
+      refusal.code,
+      `${staging} holds ${one ? 'a folder' : 'folders'} another uid owns that no record of yours claims (${which}); izzy-ds leaves ${one ? 'it' : 'them'} out of the chown below and never takes ${one ? 'it' : 'them'} over. ${refusal.message}`,
+    );
+  }
+  const why = dir === null ? "izzy-ds can't tell where your per-user folder is" : perUser !== null ? `${perUser.path} isn't yours` : `your record in ${dir} can't be read`;
   throw new PlanError(
     refusal.code,
-    `${path.join(realRoot, ...STAGING_ROOT.split('/'))} holds ${one ? 'a folder' : 'folders'} another uid owns that no record of yours claims (${which}); izzy-ds never takes ${one ? 'it' : 'them'} over. ${refusal.message}`,
+    `${staging} holds ${one ? 'a folder' : 'folders'} another uid owns (${which}) that izzy-ds can't yet match to a record of yours, because ${why}; ` +
+      `keep ${one ? 'it' : 'them'}: ${one ? 'it' : 'they'} may hold the only copies of your files from before an apply. ${one ? 'It is' : 'They are'} left out of the chown below; ` +
+      `once that is done, run the command again and izzy-ds will tell whether your record claims ${one ? 'it' : 'them'}. ${refusal.message}`,
   );
+}
+
+// Another uid's folder at `abs` that this run can't list (read and enter): what it holds can't be looked at yet. lstat,
+// never through a link; null when it is absent, a link, not a folder, this uid's, or listable.
+async function unlistableFolder(abs: string, uid: number): Promise<Owned | null> {
+  const st = await lstat(abs).catch(() => null);
+  if (st === null || !st.isDirectory() || st.uid === uid) return null;
+  return (await access(abs, constants.R_OK | constants.X_OK).then(() => true, () => false)) ? null : { path: abs, uid: st.uid };
 }
 
 // Each `.izzy-ds/staging/<hex>` folder (a plan digest's 64 hex characters, as sweepState counts them) that holds anything
 // another uid owns, itself included, while no record of this user's claims it: this user's record for the repo, read from
 // `dir` (null: it can't be read, so none claims). Reads only; a link on the way, or a staging that isn't a folder, gives none.
-async function plantedStagings(realRoot: string, uid: number, dir: string | null, env: NodeJS.ProcessEnv): Promise<Owned[]> {
-  if (!(await realFolder(realRoot, STAGING_ROOT))) return [];
-  const claimed = dir === null ? null : await readRecords(dir, env).then((all) => all.get(realRoot)?.id ?? null, () => null);
+// `unlistable` (PR #21 Opus review): `.izzy-ds` or staging when another uid owns it and this run can't list it, so none can
+// be told apart yet; `recordRead`: whether this user's record was read, so an unclaimed folder is known to be unclaimed.
+async function plantedStagings(
+  realRoot: string,
+  uid: number,
+  dir: string | null,
+  env: NodeJS.ProcessEnv,
+): Promise<{ planted: Owned[]; unlistable: Owned | null; recordRead: boolean }> {
+  const unlistable = (await unlistableFolder(path.join(realRoot, '.izzy-ds'), uid)) ?? (await unlistableFolder(path.join(realRoot, ...STAGING_ROOT.split('/')), uid));
+  const records = dir === null ? null : await readRecords(dir, env).catch(() => null);
+  const recordRead = records !== null;
+  if (unlistable !== null || !(await realFolder(realRoot, STAGING_ROOT))) return { planted: [], unlistable, recordRead };
+  const claimed = records?.get(realRoot)?.id ?? null;
   const planted: Owned[] = [];
   for (const name of (await readdir(path.join(realRoot, ...STAGING_ROOT.split('/'))).catch(() => [] as string[])).sort()) {
     const id = `sha256:${name}`;
@@ -1055,7 +1096,7 @@ async function plantedStagings(realRoot: string, uid: number, dir: string | null
     const other = await foreignOwned(abs, uid, true);
     if (other !== null) planted.push({ path: abs, uid: other.uid });
   }
-  return planted;
+  return { planted, unlistable: null, recordRead };
 }
 
 // What another uid owns at or under `abs`, apart from the folders in `skip` and what they hold: each outermost such entry,
