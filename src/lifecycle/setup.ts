@@ -5,6 +5,7 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { generators } from '../build/generators.js';
+import { withHint } from '../check/hints.js';
 import { generateAll, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
@@ -339,16 +340,16 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   // a re-run mirrors the home the config pins, as sync does (PR #21 review): the pinned commit, and the pinned artifact;
   // moving the pin is sync --ref's
   const pinned = onDisk?.home;
-  const movePin = `; init plans from the pin in ${CONFIG_PATH}: to move it, run ${cli} sync --ref <tag>`;
+  const movePin = `init plans from the pin in ${CONFIG_PATH}: to move it, run ${cli} sync --ref <tag>`;
   const fetched =
     homeSpec === null
       ? null
       : await fetchHomeArtifact(root, homeSpec, { ...(pinned === undefined ? {} : { expectCommit: pinned.commit }), ...(deps.git ? { git: deps.git } : {}) }).catch((e: unknown) => {
-          if (pinned !== undefined && e instanceof PlanError && e.message.startsWith(`tag ${homeSpec.ref} moved: `)) throw new PlanError(e.code, `${e.message}${movePin}`);
+          if (pinned !== undefined && e instanceof PlanError && e.message.startsWith(`tag ${homeSpec.ref} moved: `)) throw new PlanError(e.code, withHint(e.message, movePin));
           throw e;
         });
   if (pinned !== undefined && fetched !== null && fetched.digest !== pinned.digest) {
-    throw new PlanError('invalid', `the home ${pinned.url}#${pinned.ref} (commit ${fetched.commit}) publishes artifact ${fetched.digest}, not the pinned ${pinned.digest}; nothing was planned or written${movePin}`);
+    throw new PlanError('invalid', withHint(`the home ${pinned.url}#${pinned.ref} (commit ${fetched.commit}) publishes artifact ${fetched.digest}, not the pinned ${pinned.digest}; nothing was planned or written`, movePin));
   }
 
   // 1. the config, parsed at every step: a consumer's pin is in it from the start
