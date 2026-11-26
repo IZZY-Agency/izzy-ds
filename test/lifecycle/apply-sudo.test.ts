@@ -1368,9 +1368,32 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     const t = await followAs(s, 'izzy-ds apply --rollback', s.g.home);
     await finishedWithin(t, 3, s);
     expect(t.messages.filter((m) => m.includes('belongs to uid') || m.includes('holds an apply in progress')), transcript(t)).toEqual([]); // never claimed as a transaction
-    expect(t.messages.at(-1), transcript(t)).toContain(`holds copies from an apply (sha256:${hex}) that no record of this user's claims and the journal doesn't record as pending`);
+    expect(t.messages.at(-1), transcript(t)).toContain(`.izzy-ds/staging/${hex} holds copies from an apply that no record of this user's claims, in a folder this user can't mark kept; izzy-ds never takes it over`);
     expect(run(s, 'plan', { steps: [editX] }).ok).toMatch(/^sha256:/); // planning isn't blocked
     expect(existsSync(path.join(staging, hex, '.izzy-ds/owner.json'))).toBe(true); // never taken over or deleted
+  });
+
+  // PR #21 review (round 18's open point): a staging folder another uid planted, no record of the developer's claiming it,
+  // is never in a chown: alone it never blocks, and beside other state another uid owns it is named on its own
+  it("PR #21: a planted staging folder is never chowned: alone it never blocks; beside root's staging, only that folder is chowned, alone", async () => {
+    const s = setup();
+    const staging = path.join(s.g.root, '.izzy-ds/staging');
+    mkdirSync(staging, { recursive: true });
+    chown(path.join(s.g.root, '.izzy-ds'), `${uid}:${gid}`);
+    expect(spawnSync('chown', ['0:0', staging]).status).toBe(0); // chown() is -R: keep root's staging
+    chmodSync(staging, 0o777); // world-writable, not sticky; root's, as round 18's V6 leaves it
+    for (const p of [path.dirname(s.g.root), s.g.root, path.join(s.g.root, '.izzy-ds')]) chmodSync(p, 0o755);
+    const hex = 'e'.repeat(64);
+    const forged = { version: 1, id: `sha256:${hex}`, startedAt: '2026-11-26T00:00:00.000Z', backups: { 'docs/x.md': null }, base: { 'docs/x.md': null }, manifest: null, folders: [], kit: [], journal: null, results: {}, modes: {} };
+    const as1001 = (cmd: string) => spawnSync('sh', ['-c', cmd], { uid: 1001, gid: 1001, encoding: 'utf8' });
+    expect(as1001(`mkdir -p '${staging}/${hex}/.izzy-ds' && printf '%s' '${JSON.stringify(forged)}' > '${staging}/${hex}/.izzy-ds/transaction.json'`).status).toBe(0);
+    const t = await followAs(s, 'izzy-ds apply --rollback', s.g.home);
+    await finishedWithin(t, 3, s);
+    const chowns = t.messages.flatMap((m) => [...m.matchAll(/\((sudo chown [^)]*)\)/g)].map((x) => x[1]!));
+    expect(chowns, transcript(t)).toEqual([`sudo chown ${uid} ${staging}`]); // root's staging alone, never -R over the planted folder
+    expect(t.messages[0], transcript(t)).toContain(`holds a folder another uid owns that no record of yours claims (${path.join(staging, hex)}: uid 1001); izzy-ds never takes it over`);
+    expect(lstatSync(path.join(staging, hex)).uid).toBe(1001); // never taken over
+    expect(run(s, 'plan', { steps: [editX] }).ok).toMatch(/^sha256:/); // alone, it never blocks planning
   });
 
   it("finding 4: under sudo -u other, other's lost transaction names other's own --adopt; the walk from the developer's --rollback takes 3 runs, never a plain --adopt", async () => {
