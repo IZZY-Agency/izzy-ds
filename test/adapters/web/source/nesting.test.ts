@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { threadCpuMs } from '../../../helpers/cpu.js';
 import { scriptNesting } from '../../../../src/adapters/web/source/templates/nesting.js';
 import { astroNesting } from '../../../../src/adapters/web/source/templates/astro.js';
 
@@ -217,7 +218,11 @@ describe('scriptShape: the longest chain of operators', async () => {
     expect(chain('a<b>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
     expect(ts('a<b+c>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
     expect(ts('a<(b)>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN);
+    expect(ts('a<new b>\n'.repeat(29_125))).toBeGreaterThan(MAX_CHAIN); // a keyword: `new b` is no type, so no type arguments
+    // oxc survives 512,000 lines of `a<b>` or `a<B[]>` as TS, and aborts at 29,125 of `a<b+c>` or `a<new b>` (r3/probes)
     expect(ts('a<b>\n'.repeat(29_125))).toBeLessThan(20);
+    expect(ts('a<B[]>\n'.repeat(29_125))).toBeLessThan(20);
+    expect(ts(`type A = {\n${'  n: Array<B[]>\n'.repeat(3_000)}}\n`)).toBeLessThan(40);
     // the `>` of a `=>` closes no type arguments: those a `,` keeps stay open
     expect(chain(`type T = ${'A<() => B, '.repeat(3_000)}C${'>'.repeat(3_000)};`)).toBeGreaterThan(30_000);
     expect(parseScript(members, 'ts').program).toBeDefined();
@@ -307,9 +312,9 @@ describe('scriptShape: the longest chain of operators', async () => {
     expect(astroShape(`<p>{ok && <i>${'a = b ? c : d '.repeat(20_000)}</i>}</p>`).chain).toBe(2); // the `&&`
     // nested expressions are read once, with the outermost: 1,900 levels around 400 KB are not 1,900 reads of it
     const nested = `${'<b>{'.repeat(1_900)}${'x '.repeat(200_000)}${'}</b>'.repeat(1_900)}`;
-    const started = process.cpuUsage();
+    const started = threadCpuMs(); // this thread's CPU, not every thread's (round 3, finding 5)
     expect(astroShape(nested).chain).toBeLessThan(10);
-    const used = process.cpuUsage(started);
-    expect((used.user + used.system) / 1000).toBeLessThan(1000);
+    const used = threadCpuMs() - started;
+    expect(used).toBeLessThan(1000);
   });
 });

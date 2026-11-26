@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { parseTemplate } from '../../../src/adapters/web/source/templates/index.js';
-import { crowdedElement, MAX_ATTRIBUTES } from '../../../src/adapters/web/source/templates/svelte.js';
+import { crowdedElement, loadSvelte, MAX_ATTRIBUTES } from '../../../src/adapters/web/source/templates/svelte.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
+import { tempDir } from '../../helpers/temp.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const project: WebProject = { ...classifyProject({}, {}), root: repoRoot, dir: repoRoot };
@@ -17,9 +19,24 @@ const attrs = (n: number, make = (i: number) => `data-a${i}="x"`) => Array.from(
 describe('an element with too many attributes', () => {
   it('is an error unit naming the file, the line and the reason, at once', async () => {
     const text = `<script>\n  let a = 1;\n</script>\n\n<p ${attrs(MAX_ATTRIBUTES + 1)}></p>\n`;
-    const started = performance.now();
     await expect(parseTemplate('A.svelte', text, project)).rejects.toThrow(/^A\.svelte: the element at line 5 has more than 10,000 attributes, on which Svelte's parser takes quadratic time; izzy-ds can't check this file$/);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // its CPU time after a warm-up, logged: a hang guard only (the timeout is the other); the scan is linear in the text
+    const cost = await leastOf(() => parseTemplate('A.svelte', text, project).catch((err: Error) => err.message));
+    logCost('svelte: an element past the attribute limit', cost);
+    expect(cost.cpu).toBeLessThan(2000);
+  });
+  it('is refused before the compiler is loaded (round 3, finding 5): in a project without Svelte too', async () => {
+    const { mkdir, rm, writeFile } = await import('node:fs/promises');
+    const dir = tempDir('izzy-svelte-none-');
+    try {
+      await mkdir(path.join(dir, '.izzy-ds'));
+      await writeFile(path.join(dir, '.izzy-ds/config.json'), '{}');
+      const bare: WebProject = { ...classifyProject({}, {}), root: dir, dir };
+      await expect(loadSvelte(bare)).rejects.toThrow(); // no compiler there
+      await expect(parseTemplate('A.svelte', `<p ${attrs(MAX_ATTRIBUTES + 1)}></p>\n`, bare)).rejects.toThrow(/^A\.svelte: the element at line 1 has more than 10,000 attributes/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   it.each([
     ['attributes', (i: number) => `data-a${i}="x"`],
@@ -43,6 +60,26 @@ describe('an element with too many attributes', () => {
     // many elements with many attributes each, in all far past the limit
     expect(crowdedElement(`${`<p ${attrs(2000)}></p>\n`.repeat(30)}`)).toBeNull();
     expect(crowdedElement(`{#if a > b}<p class="a">x</p>{:else}<i ${attrs(MAX_ATTRIBUTES)}/>{/if}`)).toBeNull();
+  });
+  // round 3, finding 4: Svelte reads raw text only in an element named exactly `script` or `style`, to `</script>` or
+  // `</style>` (svelte 5.57.2, 1-parse/state/element.js); `<STYLE>` is a component, its children markup
+  it('reads the children of <STYLE>, <Style> and <SCRIPT> as markup, as Svelte does', async () => {
+    for (const tag of ['STYLE', 'Style', 'SCRIPT', 'Script']) {
+      expect(crowdedElement(`<${tag}><p ${attrs(MAX_ATTRIBUTES + 1)}></p></${tag}>`), tag).toBe(tag.length + 2);
+    }
+    const compiler = await loadSvelte(project);
+    const parsed = compiler.parse('<STYLE><p class="a"></p></STYLE>', { modern: true }) as unknown as { fragment: { nodes: { type: string; fragment?: { nodes: { type: string }[] } }[] } };
+    expect(parsed.fragment.nodes[0]!.type).toBe('Component');
+    expect(parsed.fragment.nodes[0]!.fragment!.nodes[0]!.type).toBe('RegularElement');
+  });
+  it('finds a style\'s close in the text itself: an `İ` before it moves no index', () => {
+    const turkish = `<p>${'İ'.repeat(20)}</p>\n<style></style><p ${attrs(MAX_ATTRIBUTES + 1)}></p>`;
+    expect(crowdedElement(turkish)).toBe(turkish.indexOf('<p ', 10));
+    const script = `${'İ'.repeat(20)}<script>let a = 1;</script><p ${attrs(MAX_ATTRIBUTES + 1)}></p>`;
+    expect(crowdedElement(script)).toBe(script.indexOf('<p '));
+    // a raw text's own `</style ` or `</STYLE>` closes nothing: Svelte reads on to `</style>`
+    expect(crowdedElement(`<style>\n</STYLE><p ${attrs(MAX_ATTRIBUTES + 1)}></p>\n</style>\n<p>x</p>`)).toBeNull();
+    expect(crowdedElement(`<style>\n</style ><p ${attrs(MAX_ATTRIBUTES + 1)}></p>\n</style>\n<p>x</p>`)).toBeNull();
   });
   it('reads no script, style, comment or text expression as markup', () => {
     const many = ' x'.repeat(MAX_ATTRIBUTES + 5);

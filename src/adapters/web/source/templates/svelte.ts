@@ -89,7 +89,6 @@ function bracesEnd(text: string, from: number): number {
  */
 export function crowdedElement(text: string): number | null {
   const n = text.length;
-  let lower: string | undefined;
   let i = 0;
   while (i < n) {
     const c = text[i]!;
@@ -106,7 +105,7 @@ export function crowdedElement(text: string): number | null {
       const start = i;
       let j = i + 1;
       while (j < n && /[\w:.-]/.test(text[j]!)) j++;
-      const name = text.slice(i + 1, j).toLowerCase();
+      const name = text.slice(i + 1, j); // as Svelte compares it: <STYLE> is a component, whose children are markup
       let count = 0;
       while (j < n && text[j] !== '>') {
         const d = text[j]!;
@@ -139,8 +138,9 @@ export function crowdedElement(text: string): number | null {
       }
       i = j + 1;
       if (name === 'script' || name === 'style') {
-        lower ??= text.toLowerCase(); // once: a file of many of them is no quadratic
-        const close = lower.indexOf(`</${name}`, i);
+        // raw text to the close Svelte looks for (1-parse/state/element.js), found in the text itself: no case folding, which
+        // changes the length of a string with an `İ` in it, and so every index after it (hardening round 3, finding 4)
+        const close = text.indexOf(`</${name}>`, i);
         i = close === -1 ? n : close;
       }
     }
@@ -149,9 +149,10 @@ export function crowdedElement(text: string): number | null {
 }
 
 export async function svelteParse(file: string, text: string, p: WebProject): Promise<{ ast: Node; decode: (reference: string) => string }> {
-  const compiler = await loadSvelte(p);
+  // before the compiler is loaded: a refused file never waits for it (hardening round 3, finding 5)
   const crowded = crowdedElement(text);
   if (crowded !== null) throw new SvelteLimitError(file, `the element at line ${lineOf(lineStarts(text), crowded)} has more than ${MAX_ATTRIBUTES.toLocaleString('en-US')} attributes, on which Svelte's parser takes quadratic time`);
+  const compiler = await loadSvelte(p);
   const decode = (reference: string): string => {
     try {
       const value = compiler.parse(`<i a="${reference}"></i>`, { modern: true }).fragment?.nodes?.[0]?.attributes?.[0]?.value;

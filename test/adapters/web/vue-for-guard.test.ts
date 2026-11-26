@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { parseTemplate } from '../../../src/adapters/web/source/templates/index.js';
 import { longForValue, MAX_FOR_SPACE_RUN } from '../../../src/adapters/web/source/templates/vue.js';
+import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const project: WebProject = { ...classifyProject({}, {}), root: repoRoot, dir: repoRoot };
@@ -16,9 +17,11 @@ const sfc = (attribute: string) => `<script setup>\nconst items = [];\n</script>
 
 describe('a v-for value Vue would take super-linear time on', () => {
   it('8,000 spaces is an error unit naming the file and line, at once', async () => {
-    const started = performance.now();
     await expect(parseTemplate('A.vue', sfc(`v-for="a${' '.repeat(8000)}x"`), project)).rejects.toThrow(/^A\.vue:5: v-for value too long or malformed to parse safely/);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // its CPU time after a warm-up, logged: a hang guard only (round 3, finding 5: no wall bound in a timing test)
+    const cost = await leastOf(() => parseTemplate('A.vue', sfc(`v-for="a${' '.repeat(8000)}x"`), project).catch((err: Error) => err.message));
+    logCost('vue: a v-for value of 8,000 spaces', cost);
+    expect(cost.cpu).toBeLessThan(2000);
   });
   it.each([
     ['spaces', ' '.repeat(MAX_FOR_SPACE_RUN + 1)],

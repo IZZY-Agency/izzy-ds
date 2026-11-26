@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { threadCpuMs } from '../../helpers/cpu.js';
 import { lessRetokenizedChars, linearLessSyntax, loadSyntaxOf, MAX_LESS_CHARS, MAX_LESS_RETOKENIZATION, verifiedLess, withLessLimit, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -69,11 +70,11 @@ describe('the linear walk gives postcss-less\'s own tree', async () => {
     const syntax = await loadSyntaxOf(repoRoot, 'less');
     const text = SHAPES.inlineComments!(Math.round(400_000 / 38));
     expect(text.length).toBeGreaterThan(300_000);
-    const started = process.cpuUsage();
+    const started = threadCpuMs(); // this thread's CPU, not every thread's (round 3, finding 5)
     const root = syntax.parse(text, { from: '/repo/a.less' });
-    const used = process.cpuUsage(started);
+    const used = threadCpuMs() - started;
     expect(root.nodes.length).toBeGreaterThan(1000);
-    expect((used.user + used.system) / 1000).toBeLessThan(1500); // postcss-less's own parse takes about 4 s here
+    expect(used).toBeLessThan(1500); // postcss-less's own parse takes about 4 s here
     expect(json(root)).toBe(json(real.parse(text, { from: '/repo/a.less', map: false })));
   }, 60_000);
 });
@@ -107,10 +108,10 @@ describe('quoted comments: the parser reads the rest of the text after each as a
     const unit = "// don't\n.a { c: d; } // it's\n";
     const cpu = (text: string) => {
       syntax.parse(text, { from: '/repo/a.less' }); // the warm-up
-      const started = process.cpuUsage();
+      const started = threadCpuMs(); // this thread's CPU, not every thread's (round 3, finding 5)
       const root = syntax.parse(text, { from: '/repo/a.less' });
-      const used = process.cpuUsage(started);
-      return { ms: (used.user + used.system) / 1000, nodes: root.nodes.length };
+      const used = threadCpuMs() - started;
+      return { ms: used, nodes: root.nodes.length };
     };
     const small = cpu(unit.repeat(3_500));
     const large = cpu(unit.repeat(14_000));
