@@ -5,6 +5,7 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { generators } from '../build/generators.js';
+import { withHint } from '../check/hints.js';
 import { generateAll, runsFor } from '../build/run-build.js';
 import type { Adapter } from '../core/adapter.js';
 import { CONFIG_PATH, ConfigError, parseConfig, type Config, type HomePin, type PlatformConfig } from '../core/config.js';
