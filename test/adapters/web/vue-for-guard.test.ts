@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { classifyProject, type WebProject } from '../../../src/adapters/web/project.js';
 import { parseTemplate } from '../../../src/adapters/web/source/templates/index.js';
-import { longForValue, MAX_FOR_SPACE_RUN } from '../../../src/adapters/web/source/templates/vue.js';
+import { forAliasMatches, longForValue, MAX_FOR_SPACE_RUN, MAX_FOR_UNMATCHED } from '../../../src/adapters/web/source/templates/vue.js';
 import { leastOf, logCost } from '../../helpers/cpu.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -75,3 +75,36 @@ describe('every ordinary v-for still parses', () => {
     expect(longForValue(sfc(`v-for=unquoted`))).toBeNull();
   });
 });
+
+// Round 3, finding 6: Vue's forAliasRE is quadratic on a value it doesn't match, whatever its whitespace (r3/probes)
+describe('a v-for value with no alias Vue\'s pattern can match', () => {
+  const vueAlias = /([\s\S]*?)\s+(?:in|of)\s+(\S[\s\S]*)/; // @vue/compiler-core 3.5.44's forAliasRE
+  it('is an error unit past MAX_FOR_UNMATCHED characters: the review\'s 100,000 characters of `a `', async () => {
+    await expect(parseTemplate('A.vue', sfc(`v-for="${'a '.repeat(50_000)}"`), project)).rejects.toThrow(/^A\.vue:5: v-for value too long or malformed to parse safely \(.*more than 4,096 characters with no `in` or `of` alias/);
+    expect(longForValue(sfc(`v-for="${'ab '.repeat(1_400)}"`))).toBe(5);
+    expect(longForValue(sfc(`v-for="${'a'.repeat(MAX_FOR_UNMATCHED + 1)}"`))).toBe(5);
+  });
+  it('is read at the limit, and a long value with an alias is read', async () => {
+    expect(longForValue(sfc(`v-for="${'a'.repeat(MAX_FOR_UNMATCHED)}"`))).toBeNull();
+    const long = `v-for="x in [${'1, '.repeat(5_000)}2]"`;
+    expect(longForValue(sfc(long))).toBeNull();
+    await expect(parseTemplate('A.vue', sfc(long), project)).resolves.toMatchObject({ kind: 'vue' });
+    expect(longForValue(sfc(`v-for="(item, i) of ${'a.'.repeat(4_000)}b"`))).toBeNull();
+  });
+  it('matches only what Vue\'s pattern surely matches once the references are decoded', () => {
+    for (const v of ['a in b', 'a of b', '(a, i) in list', 'a\tin\nb', ' in b', 'a in  &amp;b']) expect(forAliasMatches(v), v).toBe(true);
+    // no whitespace before or after, nothing after, only a reference after (it might be a space), a reference for the space
+    for (const v of ['ain b', 'a inb', 'a in ', 'a in   ', 'a in &#32;', 'a&#32;in b', 'a in&#32;b', 'inb', '']) expect(forAliasMatches(v), v).toBe(false);
+  });
+  it('never calls a value matched that Vue\'s pattern does not match, on every short value of its pieces', () => {
+    const pieces = [' ', 'a', 'i', 'n', 'o', 'f', '&#32;', '&amp;', '\t'];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const decode = (v: string) => v.replace(/&#32;/g, ' ').replace(/&amp;/g, '&');
+    for (let n = 0; n < 20_000; n++) {
+      const v = Array.from({ length: 1 + Math.floor(next() * 10) }, () => pieces[Math.floor(next() * pieces.length)]).join('');
+      if (forAliasMatches(v)) expect(vueAlias.test(decode(v)), JSON.stringify(v)).toBe(true);
+    }
+  });
+});
+
