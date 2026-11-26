@@ -148,6 +148,32 @@ describe('izzy-ds apply where the interrupted apply was creating the config', { 
     }
   });
 
+  it("init's first plan, which creates the config, applies from the folder init planned in", async () => {
+    const f = await makeFixture();
+    try {
+      await planned(f, draft('init', [{ kind: 'create', path: CONFIG_PATH, contents: `${JSON.stringify(testConfig(), null, 2)}\n`, owner: 'project' }]));
+      const io = cliIO(f.root, f.env);
+      expect(await applyCommand({}, io, { confirm: noTTY })).toBe(0);
+      expect(io.stderr).toEqual([]);
+      expect(fs.existsSync(path.join(f.root, CONFIG_PATH))).toBe(true);
+    } finally {
+      await dropFixture(f);
+    }
+  });
+
+  it('--rollback there finishes it with its journal lost too (its staging folder and record left)', async () => {
+    const f = await stopped();
+    try {
+      fs.rmSync(path.join(f.root, '.izzy-ds', 'journal.json'));
+      const io = cliIO(f.root, f.env);
+      expect(await applyCommand({ rollback: true }, io, { confirm: noTTY })).toBe(0);
+      expect(io.stderr).toEqual([]);
+      expect(fs.existsSync(path.join(f.root, 'docs/a.md'))).toBe(false);
+    } finally {
+      await dropFixture(f);
+    }
+  });
+
   it('with no journal and no config, apply still says the config is missing', async () => {
     const f = await makeFixture();
     try {

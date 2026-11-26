@@ -14,7 +14,6 @@ import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPendi
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
-import { JOURNAL_PATH } from '../../lifecycle/plan/paths.js';
 import { readPlan } from '../../lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../lifecycle/plan/run.js';
 import { PlanError, type Plan } from '../../lifecycle/plan/types.js';
@@ -52,18 +51,20 @@ export function terminalConfirm(): ConfirmDeps {
 }
 
 // Messages carry repo text (paths, a command's stderr): every terminal control is escaped.
+const STATE_DIR = '.izzy-ds';
 const RUNS_EXECUTE = "they execute this project's install scripts and package-manager config (.npmrc, .pnpmfile.cjs, .yarnrc.yml)";
 
 // The project root apply works in (PR #21 review): found as sync finds it (the walk up to .izzy-ds/config.json, or the
-// global --root), so the plan a planning command wrote from a subfolder is the one applied. An interrupted apply that was
-// creating the config leaves none to find: the current folder is the root when its .izzy-ds/journal.json exists, so
-// --rollback (and the refusal a plain apply gives there, which names it) still finishes that apply.
+// global --root), so the plan a planning command wrote from a subfolder is the one applied. With no config to find, the
+// current folder is the root when it holds a .izzy-ds folder: init's first plan creates the config, and an interrupted
+// apply that was creating it (its journal there, or lost with only its staging folder left) is still finished there by
+// --rollback, as every way out printed for it says.
 async function applyRoot(io: CommandIO): Promise<string> {
   if (!io.findRoot) return io.root;
   try {
     return await io.findRoot();
   } catch (e) {
-    if (e instanceof ConfigError && (await lstat(path.join(io.root, ...JOURNAL_PATH.split('/'))).then(() => true, () => false))) return io.root;
+    if (e instanceof ConfigError && (await lstat(path.join(io.root, STATE_DIR)).then((st) => st.isDirectory(), () => false))) return io.root;
     throw e;
   }
 }
