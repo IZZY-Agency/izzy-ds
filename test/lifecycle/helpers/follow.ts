@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { onTestFinished } from 'vitest';
 import { tempDir } from '../../helpers/temp.js';
 
 export interface Hop {
@@ -45,17 +46,27 @@ export interface FollowOptions {
 
 const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli-child.mjs');
 const shq = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
-// made when the test file loads (outside any test), so it lasts until the file's last test (helpers/temp.ts)
-const bin = (() => {
+// made on first use in a test (not when the file loads: a file whose tests are all skipped never runs its afterAll, and
+// would leave the folder behind), and removed with that test (helpers/temp.ts)
+let bin: string | null = null;
+/** A folder holding `izzy-ds`: the CLI's apply from the sources (cli-child.mjs). */
+export const izzyBin = (): string => {
+  if (bin !== null) return bin;
   const dir = tempDir('izzy-ds-bin-');
   const file = path.join(dir, 'izzy-ds');
   writeFileSync(file, `#!/bin/sh\nexec ${shq(process.execPath)} --experimental-transform-types --no-warnings ${shq(child)} "$@"\n`);
   chmodSync(file, 0o755);
   chmodSync(dir, 0o755); // the follower may be another uid than this process (the container's developer, followed by root)
+  bin = dir;
+  try {
+    onTestFinished(() => {
+      bin = null;
+    });
+  } catch {
+    // outside a test: kept until the file's last test, like the folder
+  }
   return dir;
-})();
-/** A folder holding `izzy-ds`: the CLI's apply from the sources (cli-child.mjs). */
-export const izzyBin = (): string => bin;
+};
 
 function sh(repo: string, cmd: string, o: FollowOptions): Promise<Hop> {
   const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
