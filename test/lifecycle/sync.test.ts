@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generators } from '../../src/build/generators.js';
 import { runBuild } from '../../src/build/run-build.js';
-import { remoteGit } from '../../src/check/git.js';
+import { remoteGit, remoteGitEnv } from '../../src/check/git.js';
 import { applyCommand } from '../../src/cli/commands/apply.js';
 import { syncCommand } from '../../src/cli/commands/sync.js';
 import { CONFIG_PATH, loadConfig, type Config, type HomePin } from '../../src/core/config.js';
@@ -17,7 +17,7 @@ import { loadRegistry } from '../../src/core/registry.js';
 import { sha256 } from '../../src/core/safe-fs.js';
 import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { ARTIFACT_PATH, homeArtifactCheck, parseArtifact, type HomeArtifact } from '../../src/lifecycle/home/artifact.js';
-import { fetchHomeArtifact, listHomeTags, parseHomeSpec, PROTOCOL_FLAGS, type GitRunner } from '../../src/lifecycle/home/git.js';
+import { fetchHomeArtifact, hasLazyFetchFix, listHomeTags, parseHomeSpec, protocolFlags, type GitRunner } from '../../src/lifecycle/home/git.js';
 import { homePinStep, inTheWayNote, planSync, syncSteps } from '../../src/lifecycle/home/sync.js';
 import { prettyJson } from '../../src/lifecycle/json.js';
 import { cliCommand, kitVersion } from '../../src/lifecycle/package.js';
@@ -592,15 +592,27 @@ describe('parseHomeSpec', () => {
 describe('listHomeTags', () => {
   it("lists the izzy-ds-home@* tags without refs/tags/, drops peeled lines and sorts them", async () => {
     const root = tempDir('izzy-ds-consumer-');
-    const calls: { args: string[]; cwd: string }[] = [];
-    // test inputs: what ls-remote prints for a home with a lightweight and an annotated tag
-    const listing = [`${'a'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0`, `${'b'.repeat(40)}\trefs/tags/izzy-ds-home@0.1.0`, `${'c'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0^{}`, ''].join('\n');
+    const calls: { args: string[]; cwd: string; protocol?: string }[] = [];
+    // test inputs: what ls-remote prints for a home with a lightweight and an annotated tag, and two names the pattern
+    // matches by their end (ls-remote prefixes '*/', and '*' matches '/') that are no home version
+    const listing = [
+      `${'a'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0`,
+      `${'b'.repeat(40)}\trefs/tags/izzy-ds-home@0.1.0`,
+      `${'c'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0^{}`,
+      `${'d'.repeat(40)}\trefs/tags/x/refs/tags/izzy-ds-home@9.9.9`,
+      `${'e'.repeat(40)}\trefs/tags/izzy-ds-home@1.0/x`,
+      '',
+    ].join('\n');
     const fake: GitRunner = async (args, opts) => {
-      calls.push({ args, cwd: opts.cwd });
+      calls.push({ args, cwd: opts.cwd, ...(opts.protocol ? { protocol: opts.protocol } : {}) });
       return { code: 0, stdout: new TextEncoder().encode(listing), stderr: '' };
     };
     expect(await listHomeTags(root, 'https://example.invalid/home.git', fake)).toEqual(['izzy-ds-home@0.1.0', 'izzy-ds-home@0.2.0']);
-    expect(calls).toEqual([{ args: [...PROTOCOL_FLAGS, 'ls-remote', '--tags', '--', 'https://example.invalid/home.git', 'refs/tags/izzy-ds-home@*'], cwd: root }]);
+    // an https home: https alone is allowed, and no git version is asked for
+    expect(calls).toEqual([
+      { args: [...protocolFlags('https'), 'ls-remote', '--tags', '--', 'https://example.invalid/home.git', 'refs/tags/izzy-ds-home@*'], cwd: root, protocol: 'https' },
+    ]);
+    expect(protocolFlags('https')).toEqual(['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always']);
   });
 
   it('lists the real tags of a local home', async () => {
@@ -610,11 +622,13 @@ describe('listHomeTags', () => {
 });
 
 describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
-  it('runs every git call with the protocol flags, puts -- before each URL, never checks out, and removes its scratch repository', async () => {
+  it('allows each git call only the protocol it needs, puts -- before each URL, never checks out, and removes its scratch repository', async () => {
     const c = consumer();
     const calls: string[][] = [];
+    const protocols: (string | undefined)[] = [];
     const recording: GitRunner = (args, opts) => {
       calls.push([...args]);
+      protocols.push(opts.protocol);
       return remoteGit(args, opts);
     };
     const v1 = rel('0.1.0');
@@ -627,15 +641,28 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
     expect(await listHomeTags(c.root, HOME_URL, recording)).toContain(v1.tag);
 
     expect(calls.length).toBeGreaterThan(4);
-    for (const args of calls) {
-      expect(args.slice(0, PROTOCOL_FLAGS.length)).toEqual([...PROTOCOL_FLAGS]);
+    calls.forEach((args, i) => {
+      const reaches = args.includes('fetch') || args.includes('ls-remote');
+      // a local home: the calls that reach it allow `file` alone, every other call no protocol at all
+      expect(args.slice(0, reaches ? 4 : 2)).toEqual(protocolFlags(reaches ? 'file' : undefined));
+      expect(args.filter((a) => /^protocol\..*\.allow=always$/.test(a))).toEqual(reaches ? ['protocol.file.allow=always'] : []);
+      expect(protocols[i]).toBe(reaches ? 'file' : undefined);
       expect(args).not.toContain('checkout');
-    }
+      expect(args).not.toContain('-C');
+    });
     const remote = calls.filter((a) => a.includes('fetch') || a.includes('ls-remote'));
-    expect(remote).toHaveLength(2);
+    expect(remote.length).toBeGreaterThanOrEqual(2);
     for (const args of remote) expect(args[args.indexOf('--') + 1]).toMatch(/vendor[/\\]home$/);
+    // a local home is fetched only by a git with upload-pack's lazy-fetch fix: the version is asked first
+    expect(calls[0]).toEqual([...protocolFlags(), '--version']);
     const init = calls.find((a) => a.includes('init'))!;
     expect(fs.existsSync(init.at(-1)!)).toBe(false);
+    // every call on the scratch repository names it with --git-dir and turns auto-maintenance off
+    for (const args of calls.filter((a) => a.some((x) => x.startsWith('--git-dir=')) || a.includes('init'))) {
+      for (const kv of ['maintenance.auto=false', 'gc.auto=0']) expect(args[args.indexOf(kv) - 1]).toBe('-c');
+      if (!args.includes('init')) expect(args).toContain(`--git-dir=${init.at(-1)!}`);
+    }
+    for (const args of calls.filter((a) => a.includes('fetch'))) expect(args).toContain('--no-auto-maintenance');
   });
 
   it('removes its scratch repository when verification fails too', async () => {
@@ -679,6 +706,117 @@ describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
     expect((await fetchHomeArtifact(c.root, { url: HOME_URL, ref: v1.tag })).commit).toBe(v1.commit);
     expect(fs.existsSync(marker)).toBe(false);
   });
+
+  it('refuses a local home on a git without upload-pack’s lazy-fetch fix, naming the version it needs, before any other git runs', async () => {
+    const c = consumer();
+    for (const old of ['git version 2.45.0', 'git version 2.39.3 (Apple Git-146)', 'git version 2.44.0.windows.1', 'git version 2.36.6']) {
+      const calls: string[][] = [];
+      // test input: what an older git prints for --version; every other call would reach the real git
+      const older: GitRunner = (args, opts) => {
+        calls.push([...args]);
+        if (args.includes('--version')) return Promise.resolve({ code: 0, stdout: new TextEncoder().encode(`${old}\n`), stderr: '' });
+        return remoteGit(args, opts);
+      };
+      await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: older })).rejects.toThrow(/2\.45\.1/);
+      await expect(listHomeTags(c.root, HOME_URL, older)).rejects.toThrow(/2\.45\.1/);
+      expect(calls.every((a) => a.includes('--version'))).toBe(true);
+    }
+    // a backport of the fix passes, and the fetch goes on
+    const patched: GitRunner = (args, opts) =>
+      args.includes('--version') ? Promise.resolve({ code: 0, stdout: new TextEncoder().encode('git version 2.39.4 (test input)\n'), stderr: '' }) : remoteGit(args, opts);
+    expect((await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: patched })).commit).toBe(rel('0.1.0').commit);
+  });
+
+  it('knows which gits have upload-pack’s lazy-fetch fix (git 2.45.1 and the backports to 2.39-2.44)', () => {
+    const fixed = ['2.39.4', '2.39.5', '2.40.2', '2.41.1', '2.42.2', '2.43.4', '2.43.7', '2.44.1', '2.45.1', '2.46.0', '2.56.1', '3.0.0', '2.45.1.windows.1'];
+    const unfixed = ['2.36.0', '2.38.9', '2.39.3', '2.40.1', '2.41.0', '2.42.1', '2.43.3', '2.44.0', '2.45.0', '1.9.9', 'not a version'];
+    for (const v of fixed) expect(hasLazyFetchFix(v), v).toBe(true);
+    for (const v of unfixed) expect(hasLazyFetchFix(v), v).toBe(false);
+  });
+
+  it('gives a remote git call the one protocol it needs, never a credential prompt, and the askpass helpers the environment has', () => {
+    const base = { PATH: '/usr/bin', GIT_ASKPASS: '/opt/ci/askpass (test input)', SSH_ASKPASS: '/opt/ci/ssh-askpass (test input)', GCM_INTERACTIVE: 'always' };
+    for (const [protocol, allowed] of [['file', 'file'], ['https', 'https'], [undefined, '']] as const) {
+      const env = remoteGitEnv(base, protocol);
+      expect(env.GIT_ALLOW_PROTOCOL).toBe(allowed);
+      expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(env.GCM_INTERACTIVE).toBe('never');
+      expect(env.GIT_NO_LAZY_FETCH).toBe('1');
+      expect(env.GIT_ASKPASS).toBe(base.GIT_ASKPASS);
+      expect(env.SSH_ASKPASS).toBe(base.SSH_ASKPASS);
+    }
+  });
+
+  it('fetches with auto-maintenance off on every scratch call even when the configuration leaves it on', async () => {
+    const c = consumer();
+    vi.stubEnv('GIT_CONFIG_COUNT', '0'); // test input: isolateGit's maintenance.auto=false and gc.auto=0 removed
+    const calls: string[][] = [];
+    const recording: GitRunner = (args, opts) => {
+      calls.push([...args]);
+      return remoteGit(args, opts);
+    };
+    const fetched = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: recording });
+    expect(fetched.commit).toBe(rel('0.1.0').commit);
+    expect(fetched.warnings ?? []).toEqual([]);
+    const scratch = calls.filter((a) => a.includes('init') || a.some((x) => x.startsWith('--git-dir=')));
+    expect(scratch.length).toBeGreaterThan(3);
+    for (const args of scratch) {
+      expect(args).toEqual(expect.arrayContaining(['maintenance.auto=false', 'gc.auto=0']));
+      if (args.includes('fetch')) expect(args).toContain('--no-auto-maintenance');
+    }
+    expect(fs.existsSync(calls.find((a) => a.includes('init'))!.at(-1)!)).toBe(false);
+  });
+
+  it('fetches when the global configuration sets safe.bareRepository=explicit', async () => {
+    const c = consumer();
+    vi.stubEnv('GIT_CONFIG_COUNT', '3');
+    vi.stubEnv('GIT_CONFIG_KEY_2', 'safe.bareRepository');
+    vi.stubEnv('GIT_CONFIG_VALUE_2', 'explicit'); // test input: the defence against embedded bare repositories
+    expect((await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') })).commit).toBe(rel('0.1.0').commit);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'warns, naming the scratch folder, when it can’t be removed, and never hides the result or the refusal',
+    async () => {
+      const c = consumer();
+      let scratch = '';
+      // test input: a folder the scratch repository can't empty (no write permission), made right after `init`
+      const locking: GitRunner = async (args, opts) => {
+        const r = await remoteGit(args, opts);
+        if (args.includes('init')) {
+          scratch = args.at(-1)!;
+          fs.mkdirSync(path.join(scratch, 'locked'));
+          fs.writeFileSync(path.join(scratch, 'locked', 'f'), 'x');
+          fs.chmodSync(path.join(scratch, 'locked'), 0o555);
+        }
+        return r;
+      };
+      const unlock = () => {
+        fs.chmodSync(path.join(scratch, 'locked'), 0o755);
+        fs.rmSync(scratch, { recursive: true, force: true });
+      };
+      try {
+        const fetched = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: locking });
+        expect(fetched.commit).toBe(rel('0.1.0').commit);
+        expect(fetched.warnings).toEqual([expect.stringContaining(scratch)]);
+        unlock();
+        // the plan carries the warning as a note, beside the steps it would have had anyway
+        const plan = await planSync(c.root, { date: DATE }, { git: locking, env: c.env });
+        expect(plan.notes).toContainEqual(expect.stringContaining(scratch));
+        expect(plan.steps.length).toBeGreaterThan(0);
+        unlock();
+        const moved = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { expectCommit: 'f'.repeat(40), git: locking }).then(
+          () => null,
+          (err: unknown) => err as Error,
+        );
+        expect(moved).toMatchObject({ name: 'PlanError' });
+        expect(moved!.message.startsWith(`tag ${TAG('0.1.0')} moved: pinned ${'f'.repeat(40)}, now ${rel('0.1.0').commit}`)).toBe(true);
+        expect(moved!.message).toContain(scratch);
+      } finally {
+        unlock();
+      }
+    },
+  );
 
   it('refuses an http or file URL before running git', async () => {
     const root = tempDir('izzy-ds-consumer-');

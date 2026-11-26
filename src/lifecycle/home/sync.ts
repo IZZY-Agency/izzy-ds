@@ -283,6 +283,7 @@ export async function planSync(
   const notes = [
     `home ${pin.url} at ${ref}: commit ${fetched.commit}, artifact ${fetched.digest}${moved ? ` (was ${pin.ref}: commit ${pin.commit}, artifact ${pin.digest})` : ''}`,
     ...sync.notes,
+    ...(fetched.warnings ?? []), // a scratch folder the fetch couldn't remove: named, never the outcome
   ];
   const cli = await cliCommand(root, config.packageDir, deps.pkgRoot);
   return finalizePlan(

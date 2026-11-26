@@ -6,14 +6,22 @@
 // a home artifact may list, with the listed sha256. A home that fails any of it is refused with a PlanError naming the
 // path, so nothing it holds reaches a plan, let alone the repository.
 //
-// Every git call goes through remoteGit (src/check/git.ts: the hardened git, no terminal prompt, the repository-
-// selecting GIT_* variables removed) with PROTOCOL_FLAGS first, so only https and local paths are reachable; a URL
-// always follows `--`, and a URL or ref that starts with '-' is refused before git runs.
+// Every git call goes through remoteGit (src/check/git.ts: the hardened git, no credential prompt, the repository-
+// selecting GIT_* variables removed) with protocolFlags first, and each allows only the protocol it needs: `file` for the
+// calls that reach a local home, `https` for those that reach a URL, none for the rest (fix round 1). A URL always
+// follows `--`, and a URL or ref that starts with '-' is refused before git runs. A local home is fetched only by a git
+// with upload-pack's lazy-fetch fix (hasLazyFetchFix): the home's folder is repository content, and before that fix its
+// own config could make upload-pack run a command (CVE-2024-32004).
+//
+// The scratch repository is named with --git-dir (never found by discovery, which safe.bareRepository=explicit
+// refuses), and every call on it turns automatic maintenance off (`-c maintenance.auto=false -c gc.auto=0`, and the
+// fetch's --no-auto-maintenance), so no detached `git maintenance` writes into it while it is read or removed. It is
+// removed with retries; a removal that still fails is a warning naming the folder, never the outcome.
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fold } from '../../check/files.js';
-import { remoteGit } from '../../check/git.js';
+import { remoteGit, type RemoteGitOptions, type RemoteProtocol } from '../../check/git.js';
 import { isGitRef, isHomeUrl } from '../../core/config.js';
 import { resolveInside, sha256, UnsafePathError } from '../../core/safe-fs.js';
 import { PlanError } from '../plan/types.js';
@@ -24,27 +32,69 @@ export interface HomeSource {
   ref: string;
 }
 
-/** Runs git with `args` in `opts.cwd`; the default is remoteGit. Tests pass one that records or fakes the calls. */
-export type GitRunner = (args: string[], opts: { cwd: string }) => Promise<{ code: number; stdout: Uint8Array; stderr: string }>;
+/**
+ * Runs git with `args` in `opts.cwd`, allowing `opts.protocol` alone (none when absent), with `opts.input` on its stdin;
+ * the default is remoteGit. Tests pass one that records or fakes the calls.
+ */
+export type GitRunner = (args: string[], opts: RemoteGitOptions) => Promise<{ code: number; stdout: Uint8Array; stderr: string }>;
 
 /** A verified home artifact: the commit the tag named, the sha256 of its dist/artifact.json, and the bytes of every
- * file it lists, keyed by the home path, plus dist/artifact.json's own bytes under ARTIFACT_PATH. */
+ * file it lists, keyed by the home path, plus dist/artifact.json's own bytes under ARTIFACT_PATH. `warnings`: what went
+ * wrong that didn't change the outcome (a scratch folder that couldn't be removed), for the plan's notes. */
 export interface FetchedArtifact {
   commit: string;
   digest: string;
   artifact: HomeArtifact;
   files: Map<string, Uint8Array>;
+  warnings?: string[];
 }
 
-/** The protocol flags every home git call starts with (Global Constraints): https and local paths, nothing else. */
-export const PROTOCOL_FLAGS = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always'] as const;
+/**
+ * The protocol flags a home git call starts with (Global Constraints, narrowed by fix round 1): every transport
+ * refused, then `protocol` alone allowed, `file` for a call that reaches a local home and `https` for one that reaches a
+ * URL; none for a call that reaches no remote.
+ */
+export function protocolFlags(protocol?: RemoteProtocol): string[] {
+  return ['-c', 'protocol.allow=never', ...(protocol === undefined ? [] : ['-c', `protocol.${protocol}.allow=always`])];
+}
+
+// The oldest release of each git series that holds upload-pack's lazy-fetch fix (git commit 7b70e9e "upload-pack:
+// disable lazy-fetching by default", CVE-2024-32004 / CVE-2024-32465): 2.45.1, and its backports, checked against git's
+// own repository and release notes (Task 9 fix round 1, t9/fix1/git-lazy-fetch-versions.md). 2.46.0 and later hold it.
+const LAZY_FETCH_FIXED: Readonly<Record<number, number>> = { 39: 4, 40: 2, 41: 1, 42: 2, 43: 4, 44: 1, 45: 1 };
+const LAZY_FETCH_NEEDED = 'git 2.45.1 or later (or, in an older series, 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4 or 2.44.1)';
+
+/** True when `version` (`2.45.1`, `2.39.5 (Apple Git-154)`, `2.45.1.windows.1`) is a git with upload-pack's lazy-fetch fix. */
+export function hasLazyFetchFix(version: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (m === null) return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (major !== 2) return major > 2;
+  if (minor >= 46) return true;
+  const fixedAt = LAZY_FETCH_FIXED[minor];
+  return fixedAt !== undefined && patch >= fixedAt;
+}
+
+// PlanError('invalid') unless the git that would serve the local home `url` has upload-pack's lazy-fetch fix.
+async function assertLazyFetchFix(git: GitRunner, root: string, url: string): Promise<void> {
+  const out = text(await must(git, [...protocolFlags(), '--version'], { cwd: root }, 'asking git for its version'));
+  const version = /git version (\S+)/.exec(out)?.[1] ?? out.trim().slice(0, 80);
+  if (!hasLazyFetchFix(version))
+    throw invalid(
+      `the home ${url} is a folder in this repository, and git ${version} can be made to run a command by a repository it fetches from (CVE-2024-32004); sync from a local home needs ${LAZY_FETCH_NEEDED}`,
+    );
+}
+
+/** The one protocol a call that reaches `url` needs: https for a URL, file for a path. */
+const protocolOf = (url: string): RemoteProtocol => (url.startsWith('https://') ? 'https' : 'file');
 /** The largest file a home artifact may hold (dist/artifact.json included). */
 export const MAX_HOME_FILE_BYTES = 16 * 1024 * 1024;
 /** The most all of a home's mirrored files may hold together, so a home can't fill the memory of the run reading it. */
 export const MAX_HOME_TOTAL_BYTES = 256 * 1024 * 1024;
 
 const HOME_REF = 'refs/izzy/home';
-const TAG_PATTERN = 'refs/tags/izzy-ds-home@*';
+const TAG_PREFIX = 'refs/tags/izzy-ds-home@';
+const TAG_PATTERN = `${TAG_PREFIX}*`;
 const REF_RULE = /^[A-Za-z0-9][A-Za-z0-9._@/+-]*$/;
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const TREE_HEAD = /^(\d{6}) ([a-z]+) ([0-9a-f]{40}(?:[0-9a-f]{24})?) +(-|\d+)$/;
@@ -101,13 +151,15 @@ function firstLine(stderr: string): string {
   return line.trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 400);
 }
 
-async function must(git: GitRunner, args: string[], cwd: string, what: string): Promise<Uint8Array> {
-  const r = await git(args, { cwd });
+async function must(git: GitRunner, args: string[], opts: RemoteGitOptions, what: string): Promise<Uint8Array> {
+  const r = await git(args, opts);
   if (r.code !== 0) throw invalid(`${what} failed: ${firstLine(r.stderr) || `git exited ${r.code}`}`);
   return r.stdout;
 }
 
-const text = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
+function text(b: Uint8Array): string {
+  return Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
+}
 
 /** `bytes` as UTF-8 text (a BOM kept), or null when they aren't UTF-8. */
 export function utf8OrNull(bytes: Uint8Array): string | null {
@@ -154,19 +206,30 @@ export async function fetchHomeArtifact(root: string, src: HomeSource, opts: { e
   assertHomeUrl(src.url);
   assertHomeRef(src.ref);
   const git = opts.git ?? defaultRunner;
+  const protocol = protocolOf(src.url);
+  if (protocol === 'file') await assertLazyFetchFix(git, root, src.url);
   const remote = await remoteOf(root, src.url);
   const home = `the home ${src.url}#${src.ref}`;
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'izzy-ds-home-'));
+  const warnings: string[] = [];
+  let failure: unknown = null;
   try {
-    // core.hooksPath names a folder that doesn't exist: no hook of the user's global configuration runs either
-    const flags = [...PROTOCOL_FLAGS, '-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`];
-    await must(git, [...flags, 'init', '--bare', '-q', '--template=', tmp], tmp, `making a scratch repository for ${home}`);
-    const scratch = [...flags, '-C', tmp];
-    await must(git, [...scratch, 'fetch', '--depth=1', '--no-tags', '--', remote, `refs/tags/${src.ref}:${HOME_REF}`], tmp, `fetching tag ${src.ref} of ${src.url}`);
-    const commit = text(await must(git, [...scratch, 'rev-parse', '--verify', `${HOME_REF}^{commit}`], tmp, `reading the commit of tag ${src.ref}`)).trim();
+    // core.hooksPath names a folder that doesn't exist: no hook of the user's global configuration runs either; and no
+    // automatic maintenance runs on (or after) any call
+    const base = ['-c', `core.hooksPath=${path.join(tmp, 'no-hooks')}`, '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
+    const local = { cwd: tmp };
+    await must(git, [...protocolFlags(), ...base, 'init', '--bare', '-q', '--template=', tmp], local, `making a scratch repository for ${home}`);
+    const scratch = (p?: RemoteProtocol) => [...protocolFlags(p), ...base, `--git-dir=${tmp}`];
+    await must(
+      git,
+      [...scratch(protocol), 'fetch', '--no-auto-maintenance', '--depth=1', '--no-tags', '--', remote, `refs/tags/${src.ref}:${HOME_REF}`],
+      { cwd: tmp, protocol },
+      `fetching tag ${src.ref} of ${src.url}`,
+    );
+    const commit = text(await must(git, [...scratch(), 'rev-parse', '--verify', `${HOME_REF}^{commit}`], local, `reading the commit of tag ${src.ref}`)).trim();
     if (!OID.test(commit)) throw invalid(`${home}: the tag doesn't name a commit`);
     if (opts.expectCommit !== undefined && commit !== opts.expectCommit) throw invalid(`tag ${src.ref} moved: pinned ${opts.expectCommit}, now ${commit}`);
-    const tree = parseTree(await must(git, [...scratch, 'ls-tree', '-r', '-z', '-l', '--full-tree', commit], tmp, `listing ${home}`), home);
+    const tree = parseTree(await must(git, [...scratch(), 'ls-tree', '-r', '-z', '-l', '--full-tree', commit], local, `listing ${home}`), home);
 
     const refused = (p: string, why: string) => invalid(`${home} (commit ${commit}): ${p} ${why}; nothing was planned or written`);
     let total = 0;
@@ -180,7 +243,7 @@ export async function fetchHomeArtifact(root: string, src: HomeSource, opts: { e
       if (entry.size > MAX_HOME_FILE_BYTES) throw refused(p, `is ${entry.size} bytes; a home file is at most 16 MiB`);
       total += entry.size;
       if (total > MAX_HOME_TOTAL_BYTES) throw refused(p, `takes the home's files past ${MAX_HOME_TOTAL_BYTES / 1024 / 1024} MiB together`);
-      const bytes = await must(git, [...scratch, 'cat-file', 'blob', entry.oid], tmp, `reading ${p} of ${home}`);
+      const bytes = await must(git, [...scratch(), 'cat-file', 'blob', entry.oid], local, `reading ${p} of ${home}`);
       if (bytes.length !== entry.size) throw refused(p, `read as ${bytes.length} bytes, not the ${entry.size} the tree lists`);
       if (utf8OrNull(bytes) === null) throw refused(p, "isn't UTF-8 text; a home artifact holds text files only");
       return bytes;
@@ -207,27 +270,50 @@ export async function fetchHomeArtifact(root: string, src: HomeSource, opts: { e
       files.set(p, bytes);
     }
     files.set(ARTIFACT_PATH, artifactBytes);
-    return { commit, digest: sha256(artifactBytes), artifact, files };
+    return { commit, digest: sha256(artifactBytes), artifact, files, warnings }; // `warnings`: filled in `finally`
+  } catch (err) {
+    failure = err;
+    throw err;
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    const left = await removeScratch(tmp);
+    if (left !== null) {
+      warnings.push(left);
+      if (failure instanceof Error) failure.message = `${failure.message} (also: ${left})`; // the refusal stays first
+    }
+  }
+}
+
+// Removes the scratch folder, retrying a busy one (EBUSY, ENOTEMPTY, EPERM: a git child or a scanner still holding it):
+// null when it is gone, else the warning that names it.
+async function removeScratch(tmp: string): Promise<string | null> {
+  try {
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return `izzy-ds couldn't remove its scratch folder ${tmp}${typeof code === 'string' ? ` (${code})` : ''}; remove it by hand`;
   }
 }
 
 /**
  * The home's `izzy-ds-home@*` tag names (without `refs/tags/`, peeled `^{}` lines dropped), sorted by code point:
- * `git <PROTOCOL_FLAGS> ls-remote --tags -- <url> 'refs/tags/izzy-ds-home@*'` in `root`. A name izzy-ds could never pin
- * (assertHomeRef) is left out, so a remote's odd tag name is never printed.
+ * `git <protocolFlags> ls-remote --tags -- <url> 'refs/tags/izzy-ds-home@*'` in `root`. ls-remote matches a pattern
+ * against the end of a ref (it puts '*' and '/' in front, and '*' matches '/'), so only `refs/tags/izzy-ds-home@<version>` with no
+ * '/' in the version is kept; a name izzy-ds could never pin (assertHomeRef) is left out too, so a remote's odd tag name
+ * is never printed. A local home needs the git hasLazyFetchFix accepts.
  */
 export async function listHomeTags(root: string, url: string, git: GitRunner = defaultRunner): Promise<string[]> {
   assertHomeUrl(url);
+  const protocol = protocolOf(url);
+  if (protocol === 'file') await assertLazyFetchFix(git, root, url);
   const remote = await remoteOf(root, url);
-  const out = text(await must(git, [...PROTOCOL_FLAGS, 'ls-remote', '--tags', '--', remote, TAG_PATTERN], root, `listing the tags of ${url}`));
+  const out = text(await must(git, [...protocolFlags(protocol), 'ls-remote', '--tags', '--', remote, TAG_PATTERN], { cwd: root, protocol }, `listing the tags of ${url}`));
   const tags = new Set<string>();
   for (const line of out.split('\n')) {
     const tab = line.indexOf('\t');
     if (tab === -1) continue;
     const ref = line.slice(tab + 1).trim();
-    if (!ref.startsWith('refs/tags/') || ref.endsWith('^{}')) continue;
+    if (!ref.startsWith(TAG_PREFIX) || ref.endsWith('^{}') || ref.slice(TAG_PREFIX.length).includes('/')) continue;
     const name = ref.slice('refs/tags/'.length);
     try {
       assertHomeRef(name);
