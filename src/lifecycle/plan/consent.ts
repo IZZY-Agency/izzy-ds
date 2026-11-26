@@ -9,7 +9,7 @@ import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
 import { cliCommand } from '../package.js';
 import { checkUserStateFile, ensureUserStateDir, mayUse, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
-import { BlockError, findBlock } from './blocks.js';
+import { BlockError, asFound, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
 import { DIGEST_PATTERN } from './paths.js';
@@ -24,8 +24,6 @@ const recordSchema = z.strictObject({
   digests: z.array(z.string().regex(DIGEST_PATTERN)).max(KEPT_PER_REPO),
 });
 
-// A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
-const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
 // The digests recorded for `realRoot` in its record file (round 9: one file per repo). The file must pass
 // checkUserStateFile (a regular file, the user's own, writable by nobody else) or PlanError('user-dir') is thrown; an

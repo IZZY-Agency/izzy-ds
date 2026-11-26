@@ -5,6 +5,7 @@ import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { renderPlanDiff } from './diff.js';
 import { isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
+import { codeOf } from '../errno.js';
 
 export function planDigest(plan: Omit<Plan, 'digest'>): string {
   const { digest: _ignored, ...rest } = plan as Plan; // a stale digest field never feeds the digest
@@ -129,7 +130,7 @@ export async function readPlan(root: string): Promise<Plan> {
   try {
     text = await readTextSafe(root, PLAN_PATH);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new PlanError('missing', `${PLAN_PATH} does not exist; run a planning command first`);
+    if (codeOf(e) === 'ENOENT') throw new PlanError('missing', `${PLAN_PATH} does not exist; run a planning command first`);
     throw e;
   }
   let json: unknown;

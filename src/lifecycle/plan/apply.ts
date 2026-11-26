@@ -65,7 +65,7 @@ import { applyConfirmation, assertConfirmedPlan, assertPlanMadeHere, plansMadeHe
 import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalEntry, type PendingTransaction } from './journal.js';
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type KitManifest } from './manifest.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, tempNameFor } from './paths.js';
+import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
@@ -125,7 +125,6 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const text = (b: Bytes) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('utf8');
 const bytes = (s: string): Bytes => Buffer.from(s, 'utf8');
 const digestOf = (b: Bytes | null) => (b === null ? null : sha256(b));
-const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.kind === 'set-platform-config' ? CONFIG_PATH : s.path);
 const nothing = (): ApplyResult => ({ status: 'nothing-to-apply', applied: 0, ran: [], next: [] });
 const todayUTC = () => new Date().toISOString().slice(0, 10);
 

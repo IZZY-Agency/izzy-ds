@@ -8,6 +8,7 @@ import { findPoisonedKey, prettyJson } from '../json.js';
 import { DIGEST_PATTERN, JOURNAL_PATH, backupPath, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isProjectEditPath, isStatePath } from './paths.js';
 import { reversalSchema } from './plan-file.js';
 import { PlanError, type LifecycleCommand, type Reversal } from './types.js';
+import { codeOf } from '../errno.js';
 
 export { JOURNAL_PATH, backupPath, stagingDir } from './paths.js';
 
@@ -139,13 +140,13 @@ export async function loadJournal(root: string): Promise<Journal> {
   try {
     text = await readTextSafe(root, JOURNAL_PATH);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (codeOf(e) === 'ENOENT') {
       await assertStateDirNotFile(root); // Windows: a file at .izzy-ds reads as ENOENT, not ENOTDIR
       return { version: 1, entries: [], pending: null };
     }
     if (isDirectoryRead(e)) throw directoryInTheWay(JOURNAL_PATH);
     // a file at .izzy-ds, where the folder should be
-    if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
+    if (codeOf(e) === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
     throw e;
   }
   let json: unknown;

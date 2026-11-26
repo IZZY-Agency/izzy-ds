@@ -16,7 +16,7 @@ import { finalizePlan } from '../plan/finalize.js';
 import { assertRepoTop } from '../repo-top.js';
 import { blockKey } from '../plan/manifest.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
-import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
+import { AGENTS_MARKER, CLAUDE_IMPORT, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
 import { devDependencyStep, installStep } from './deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
 import { SKILL_DIRS, skillSteps } from './skill.js';
@@ -115,7 +115,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const block = await agentsBlock(deps.pkgRoot);
   const kitBlocks: Record<string, string> = {
     [blockKey('AGENTS.md', AGENTS_MARKER)]: block,
-    [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: '@AGENTS.md',
+    [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: CLAUDE_IMPORT,
     [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
   };
   // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the

@@ -3,7 +3,8 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
-import { PLAN_DIFF_PATH, PLAN_PATH, PlanError } from './types.js';
+import { CONFIG_PATH } from '../../core/config.js';
+import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep } from './types.js';
 
 export const JOURNAL_PATH = '.izzy-ds/journal.json';
 export const MANIFEST_PATH = '.izzy-ds/manifest.json';
@@ -306,3 +307,6 @@ const STATE_SEGMENTS = new Set(['.git', 'node_modules']);
 export function isStatePath(p: string): boolean {
   return p.split('/').some((s) => STATE_SEGMENTS.has(fold(s))) || STATE.some((g) => inClassGlob(p, g, true));
 }
+
+// The path a step writes: its own, or the config's for set-platform-config; a run step writes none.
+export const stepPath = (s: ApplyStep): string | null => (s.kind === 'run' ? null : s.kind === 'set-platform-config' ? CONFIG_PATH : s.path);

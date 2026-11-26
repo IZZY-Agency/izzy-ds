@@ -7,12 +7,15 @@ export type Reversal =
   // the containers the edit added (['devDependencies']); one the removal empties goes too, and with `created` present a
   // container the team had keeps its own inside, as with json-hook-strip. Absent (an older plan or journal): only the key
   | { kind: 'json-unset'; pointer: string[]; value: unknown; created?: string[][] }
-  // remove the hook entries isIzzyHookEntry matches; `created`: the JSON pointers of the containers the merge added
+  // remove the handlers isKitHookHandler matches (the exact shapes Task 5 writes; a team handler that only mentions the
+  // marker is the team's and stays); `created`: the JSON pointers of the containers the merge added
   // (['hooks'], ['hooks', '<event>']), the only emptied ones the strip removes. Absent (an older journal): every one
   | { kind: 'json-hook-strip'; marker: string; created?: string[][] };
 export type ApplyStep =
-  // confirm: set by finalizePlan on an `init`, `adopt` or `update` managed block that would replace protected text the kit can't
-  // regenerate (Task 2, round 7): applying the plan needs the developer's confirmation (planConfirmation)
+  // confirm: set by finalizePlan on an `init`, `adopt`, `sync` or `update` managed block (CONFIRMING) that would replace
+  // protected text the kit can't regenerate (Task 2, round 7), or preset by a planner (codeownersSteps, when a consumer's
+  // implementation lines change), a mark finalizePlan carries through: applying the plan needs the developer's
+  // confirmation (applyConfirmation)
   // expect: on a managed block replacing an existing regenerated kit block, the kit text the planner compared it with
   // (draft.kitBlocks): apply re-derives the mark from the disk with it (applyConfirmation, round 8)
   | (PlanStep & { reverse?: Reversal; confirm?: 'needs-confirmation'; expect?: string })

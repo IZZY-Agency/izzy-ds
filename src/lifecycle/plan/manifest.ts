@@ -6,6 +6,7 @@ import { findPoisonedKey, prettyJson } from '../json.js';
 import { MARKER_PATTERN } from './blocks.js';
 import { DIGEST_PATTERN, MANIFEST_PATH, assertStateDirNotFile, directoryInTheWay, fileInTheWay, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, isStatePath } from './paths.js';
 import { PlanError } from './types.js';
+import { codeOf } from '../errno.js';
 
 export { MANIFEST_PATH } from './paths.js';
 
@@ -59,13 +60,13 @@ export async function loadManifest(root: string): Promise<KitManifest> {
   try {
     text = await readTextSafe(root, MANIFEST_PATH);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (codeOf(e) === 'ENOENT') {
       await assertStateDirNotFile(root); // Windows: a file at .izzy-ds reads as ENOENT, not ENOTDIR
       return { version: 1, kit: '', files: {}, blocks: {} };
     }
     if (isDirectoryRead(e)) throw directoryInTheWay(MANIFEST_PATH);
     // a file at .izzy-ds, where the folder should be
-    if ((e as NodeJS.ErrnoException).code === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
+    if (codeOf(e) === 'ENOTDIR') throw fileInTheWay('.izzy-ds');
     throw e;
   }
   return parseManifest(text);

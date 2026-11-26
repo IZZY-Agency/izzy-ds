@@ -334,8 +334,7 @@ async function configTextOnDisk(root: string): Promise<string | null> {
   try {
     return await readTextSafe(root, CONFIG_PATH);
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (isMissing(e)) return null;
     if (isDirectoryRead(e)) throw new ConfigError('(file)', `${CONFIG_PATH} is a directory, not a file`);
     throw e;
   }
@@ -368,8 +367,7 @@ async function registryGenerated(root: string, homeOnDisk: boolean): Promise<str
     const registry = await loadRegistry(root);
     return [...registry.generated.web, ...registry.generated.ios, ...registry.generated.android];
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    if (isMissing(e)) return [];
     if (isDirectoryRead(e)) throw directoryInTheWay(REGISTRY_PATH);
     if (e instanceof RegistryError && !homeOnDisk) return [];
     throw e;
@@ -432,7 +430,7 @@ async function symlinkOnPath(root: string, p: string): Promise<boolean> {
   return false;
 }
 
-const KIT_THROUGH_LINK_WHY = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';
+export const KIT_THROUGH_LINK_WHY = 'a symlinked folder leads this kit file elsewhere; izzy-ds writes kit files only where no link redirects them';
 
 // The documented agent-folder links (round 8, R7-1): `.claude`, `.agents` or `.cursor` at the root, strictly above the
 // skill folder (`.claude -> tools/claude`).
@@ -596,14 +594,6 @@ function withKey(o: Record<string, unknown>, k: string, v: unknown): Record<stri
   }
   if (!Object.hasOwn(o, k) && v !== undefined) define(k, v);
   return out;
-}
-
-/** True for a hook entry whose `command`, any `args` element or `commandWindows` contains IZZY_HOOK_MARKER. */
-export function isIzzyHookEntry(entry: unknown): boolean {
-  if (!isObject(entry)) return false;
-  const marked = (v: unknown) => typeof v === 'string' && v.includes(IZZY_HOOK_MARKER);
-  const args = getOwn(entry, 'args');
-  return marked(getOwn(entry, 'command')) || (Array.isArray(args) && args.some(marked)) || marked(getOwn(entry, 'commandWindows'));
 }
 
 // The two handlers Task 5 writes, exactly (its "two hook entries"), for packageDir prefix P ('' or '<packageDir>/'):
@@ -805,7 +795,8 @@ function nextHookCut(text: string, doc: JsonSpan, created: Pointers | undefined)
  * `text` with a journal edit's reversal applied, or null when it no longer applies (Tasks 2 and 16):
  * - `json-unset` removes the key at `pointer` while it still deep-equals `value`, with each container in its `created`
  *   that leaves empty; with `created` present, a container the team had keeps its own inside (`{ }` stays `{ }`);
- * - `json-hook-strip` removes every hook entry isIzzyHookEntry matches, with the groups, event lists and `hooks`
+ * - `json-hook-strip` removes the handlers isKitHookHandler matches (the exact shapes Task 5 writes; a team handler that
+ *   only mentions IZZY_HOOK_MARKER is kept as the team's), with the groups, event lists and `hooks`
  *   object that leaves empty. Its marker must be IZZY_HOOK_MARKER.
  * Both are surgical text edits: only the removed member or element goes, with the comma and whitespace that separate it,
  * and every other byte stays (indent, line endings, number spellings, member order). The result must read as the

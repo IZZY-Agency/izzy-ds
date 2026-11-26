@@ -6,7 +6,7 @@ import type { AgentId, ApplyStep } from '../plan/types.js';
 // only these (path, marker) pairs holding the text agentsBlock() and the import line regenerate. A test keeps them in step.
 export const AGENTS_MARKER = 'izzy-ds';
 export const CLAUDE_IMPORT_MARKER = 'izzy-ds-agents';
-const CLAUDE_IMPORT = '@AGENTS.md';
+export const CLAUDE_IMPORT = '@AGENTS.md'; // CLAUDE.md's izzy-ds block: the import line
 const TEMPLATE = 'templates/agents/agents-block.md';
 
 /** The AGENTS.md block, from the package's template with its trailing newline trimmed (upsertBlock adds one). */

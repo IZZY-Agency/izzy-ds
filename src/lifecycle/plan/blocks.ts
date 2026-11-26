@@ -47,9 +47,12 @@ function styleOf(path: string, marker: string): { begin: string; end: string } {
   };
 }
 
+// A block's text as findBlock reads it back: LF line ends, no final line break (upsertBlock's rendering).
+export const asFound = (block: string) => block.replace(/\r\n/g, '\n').replace(/\n$/, '');
+
 // C0 controls except LF and TAB, DEL, C1 controls and bidi controls: never allowed in block text.
 // eslint-disable-next-line no-control-regex
-const UNSAFE_BLOCK_CHAR = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+export const UNSAFE_BLOCK_CHAR = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 export const MARKER_PATTERN = MARKER;
 // Returns a description of the problem with block text, or null. CRLF counts as LF.
 // With a markdown `path`, text that leaves a fenced code block open is a problem too: the end marker would land

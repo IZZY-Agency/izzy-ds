@@ -20,7 +20,6 @@ import {
   assertPlanAllowed,
   isStrictSubtraction,
   JOURNAL_ADDS_CONTENT,
-  isIzzyHookEntry,
   KIT_CREATE_GLOBS,
   loadOwnership,
   readAgentLinks,
@@ -292,21 +291,6 @@ describe('journal and manifest files', () => {
   it('refuse to save a path that is not repo-relative', async () => {
     await expect(saveManifest(root, { version: 1, kit: '0.0.0', files: { '../x': { digest: DIGEST, source: null } }, blocks: {} })).rejects.toMatchObject({ code: 'invalid' });
     await expect(saveJournal(root, { ...EMPTY_JOURNAL, entries: [entry({ created: [{ path: '/x', digest: DIGEST }] })] })).rejects.toMatchObject({ code: 'invalid' });
-  });
-});
-
-describe('isIzzyHookEntry', () => {
-  it('matches the marker in command, args or commandWindows', () => {
-    expect(isIzzyHookEntry({ type: 'command', command: `node ${IZZY_HOOK_MARKER} hook --agent codex` })).toBe(true);
-    expect(isIzzyHookEntry(IZZY_ENTRY)).toBe(true);
-    expect(isIzzyHookEntry({ type: 'command', command: 'true', commandWindows: `node web/${IZZY_HOOK_MARKER} hook --agent codex` })).toBe(true);
-  });
-  it("doesn't match impeccable's entry, null, a string or inherited properties", () => {
-    expect(isIzzyHookEntry(IMPECCABLE_ENTRY)).toBe(false);
-    expect(isIzzyHookEntry(null)).toBe(false);
-    expect(isIzzyHookEntry(`node ${IZZY_HOOK_MARKER}`)).toBe(false);
-    expect(isIzzyHookEntry(Object.create({ command: IZZY_HOOK_MARKER }))).toBe(false);
-    expect(isIzzyHookEntry({ args: 'node_modules/izzy-ds/dist/cli/index.js' })).toBe(false);
   });
 });
 
