@@ -38,7 +38,9 @@ export const PM_COMMANDS: Readonly<Record<PackageManager, PmCommands>> = Object.
   'yarn-berry': frozen({ install: ['yarn', 'install'], frozen: ['yarn', 'install', '--immutable'], addDevExact: ['yarn', 'add', '--dev', '--exact'], dirFlag: '--cwd' }),
 });
 
-// No argument can carry shell syntax, even where cross-spawn routes a Windows `.cmd` shim through cmd.exe.
+// No argument can carry shell syntax, even where cross-spawn routes a Windows `.cmd` shim through cmd.exe. A packageDir
+// argument (`--prefix <packageDir>`, `-C`, `--cwd`) passes it too: every lifecycle command gates packageDir through
+// detect.ts's safePackageDir before it plans, whose characters SAFE_ARG takes, so the two agree.
 const SAFE_ARG = /^[A-Za-z0-9@._/:=,+-]+$/;
 const PLATFORMS: readonly string[] = ['web', 'ios', 'android'];
 const PROVIDERS: readonly string[] = ['claude', 'codex', 'cursor'];

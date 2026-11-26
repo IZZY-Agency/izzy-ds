@@ -1011,3 +1011,25 @@ describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
     expect(runs(await applyWritten())).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
   });
 });
+
+// PR #21 review, area 3: one packageDir rule for the lifecycle commands, detect's gate, before packageDir is used
+describe('the packageDir gate', { timeout: SLOW }, () => {
+  it("refuses a packageDir the gate refuses, from --package-dir or the config, before a step or a command line is built", async () => {
+    const rule = "must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'";
+    const flagged = repo({ 'my app/package.json': PKG, 'my app/package-lock.json': LOCK });
+    const out = io(flagged.root, flagged.env);
+    expect(await initCommand({ packageDir: 'my app' }, out, { adapters: [] })).toBe(2);
+    expect(out.stderr.join('')).toContain(`packageDir my app ${rule}`);
+
+    // the config's packageDir (test input), with izzy-ds installed there at this version, for the wire and the setup alike
+    const r = await fixtureRepo({ [CONFIG_PATH]: JSON.stringify(testConfig({ packageDir: 'my app' }), null, 2) + '\n', 'my app/package.json': PKG, 'my app/package-lock.json': LOCK });
+    write(r.root, ...installedKit('my app'));
+    for (const plan of [() => wire(r), () => setup(r, { packageDir: undefined })]) {
+      const err = await plan().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as Error).message).toBe(`packageDir my app ${rule} (in ${CONFIG_PATH})`);
+    }
+    expect(exists(r.root, '.izzy-ds/plan.json')).toBe(false);
+  });
+});

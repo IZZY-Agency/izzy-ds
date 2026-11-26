@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { packageRoot } from '../core/package-root.js';
 import { readTextSafe } from '../core/safe-fs.js';
+import { shellWord } from './shell.js';
 
 // An exact semver version: what `npx izzy-ds@<v>` pins, so a range or tag never reaches a printed command.
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -19,9 +20,13 @@ export function kitVersion(pkgRoot: string = packageRoot()): string {
   return pkg.version;
 }
 
-/** The project-installed binary under `packageDir`, as a path a shell at the repo root runs. */
+/**
+ * The project-installed binary under `packageDir`, as one shell word a shell at the repo root runs (shellWord: a path
+ * outside `[A-Za-z0-9@+._/-]` is quoted, though every lifecycle command gates packageDir through detect's safePackageDir
+ * before it prints one).
+ */
 export function localCli(packageDir: string): string {
-  return packageDir === '.' ? './node_modules/.bin/izzy-ds' : `${packageDir}/node_modules/.bin/izzy-ds`;
+  return shellWord(packageDir === '.' ? './node_modules/.bin/izzy-ds' : `${packageDir}/node_modules/.bin/izzy-ds`);
 }
 
 /**

@@ -38,6 +38,9 @@ describe('localCli', () => {
     expect(localCli('.')).toBe('./node_modules/.bin/izzy-ds');
     expect(localCli('web')).toBe('web/node_modules/.bin/izzy-ds');
     expect(localCli('apps/site')).toBe('apps/site/node_modules/.bin/izzy-ds');
+    // PR #21 review: a path outside [A-Za-z0-9@+._/-] is one quoted shell word (test inputs)
+    expect(localCli('web app')).toBe("'web app/node_modules/.bin/izzy-ds'");
+    expect(localCli("a;b'c")).toBe("'a;b'\\''c/node_modules/.bin/izzy-ds'");
   });
 });
 

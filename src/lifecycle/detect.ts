@@ -1,6 +1,9 @@
 // Read-only detection (Plan 3 Task 4): which agents and platforms a repo has, and which package manager installs in
-// its package directory. Nothing here writes; `init`, `adopt`, `update` and `remove` call detectPackageManager first,
-// so it is also the gate on `packageDir`, which later lands in hook and CI command text.
+// its package directory. Nothing here writes. It is also the one gate on `packageDir` (safePackageDir), which later lands
+// in run steps, hook and CI command text and printed commands: init (planWire and planSetup, through detectPackageManager,
+// and assertPackageDir on the config's value before its first use) and sync (assertPackageDir on the config's value) gate
+// it before they use it, and so must every later lifecycle command. The CI workflow renderer and the config schema accept
+// more than this gate does (any isRepoPath); the commands never hand them more (PR #21 review).
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -10,6 +13,7 @@ import type { PackageManager } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { escapeControls } from './plan/diff.js';
 import { isKitAuthoredPath } from './plan/paths.js';
+import { PlanError } from './plan/types.js';
 import type { AgentId } from './plan/types.js';
 
 const isDirectory = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
@@ -68,6 +72,16 @@ function safePackageDir(dir: string): boolean {
   if (dir.startsWith('-')) return false;
   return dir.split('/').every((s) => SEGMENT.test(s) && s !== '.' && s !== '..') && isKitAuthoredPath(dir);
 }
+const unsafePackageDir = (dir: string) =>
+  `packageDir ${escapeControls(dir)} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`;
+
+/**
+ * The packageDir gate alone (see the header), for a command that uses a packageDir before, or without, detecting its
+ * package manager: PlanError('invalid') naming the rule, with `where` the value came from (such as the config file).
+ */
+export function assertPackageDir(packageDir: string, where?: string): void {
+  if (!safePackageDir(packageDir)) throw new PlanError('invalid', `${unsafePackageDir(packageDir)}${where === undefined ? '' : ` (in ${where})`}`);
+}
 
 // `packageDir` as the file system resolves it, when that is not the way it is spelled (a symlinked folder, or a
 // symlink on the way): the repo-relative real path, or the absolute one when it leaves the repository. null when the
@@ -125,11 +139,7 @@ function yarnMajor(field: string | null): number | null {
  * several lockfiles, Plug'n'Play and a pnpm or Yarn project without an exact `packageManager` field.
  */
 export async function detectPackageManager(root: string, packageDir = '.'): Promise<PackageManagerInfo> {
-  if (!safePackageDir(packageDir)) {
-    throw new PackageManagerError(
-      `packageDir ${escapeControls(packageDir)} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`,
-    );
-  }
+  if (!safePackageDir(packageDir)) throw new PackageManagerError(unsafePackageDir(packageDir));
   const linked = await linkedTo(root, packageDir);
   if (linked !== null) {
     throw new PackageManagerError(

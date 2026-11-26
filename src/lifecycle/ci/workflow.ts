@@ -6,12 +6,15 @@ import { isRepoPath } from '../../core/safe-fs.js';
 import { ConfigError } from '../../core/config.js';
 import type { ApplyStep } from '../plan/types.js';
 import { PM_COMMANDS } from '../plan/run.js';
+import { shellWord } from '../shell.js';
 import { ACTION_PINS } from './pins.js';
 
 export const CI_WORKFLOW_PATH = '.github/workflows/izzy-ds.yml';
 
-// packageDir takes every value Plan 0's config schema takes ("." or isRepoPath), and lands in three places, each written
-// for its reader: the `run:` line as one POSIX shell word, `working-directory` as a plain YAML string, and
+// The renderer takes every packageDir Plan 0's config schema takes ("." or isRepoPath), more than the lifecycle commands
+// do: init and sync (and every later lifecycle command) gate packageDir through detect.ts's safePackageDir first (letters,
+// digits, `.`, `_` and `-` per segment), so from the CLI only those reach it, and the quoting below is defence in depth
+// for a caller that skips the gate. packageDir lands in three places, each written for its reader: the `run:` line as one POSIX shell word, `working-directory` as a plain YAML string, and
 // `cache-dependency-path` as an @actions/glob literal. Refused: `${{` (GitHub reads an expression there in all three and
 // has no escape for it), and `secrets.` or `id-token` (the hygiene gate refuses any workflow whose text holds them).
 function checkPackageDir(packageDir: string): void {
@@ -26,9 +29,7 @@ function checkPackageDir(packageDir: string): void {
   }
 }
 
-// One word for bash (the `run:` shell on GitHub's Linux and macOS runners): a plain path stays as it is, anything else is
-// single-quoted, with each embedded single quote written as '\''.
-const shellWord = (s: string): string => (/^[A-Za-z0-9@+._/-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+// The `run:` line's packageDir is one word for bash (the shell on GitHub's Linux and macOS runners): shell.ts's shellWord.
 
 // setup-node v7.1.0 reads cache-dependency-path through @actions/glob 0.7.0, which trims the line, skips it after a
 // leading `#`, negates it after a leading `!`, expands a leading `~` and reads `*`, `?` and `[...]` as globs. The escapes

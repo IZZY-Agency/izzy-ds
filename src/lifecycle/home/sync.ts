@@ -27,6 +27,7 @@ import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH } from './artifact.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
+import { assertPackageDir } from '../detect.js';
 
 const MOUNTED_ARTIFACT = `${HOME_DIR}/${ARTIFACT_PATH}`;
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
@@ -262,6 +263,7 @@ export async function planSync(
 ): Promise<Plan> {
   const config = await loadConfig(root);
   if (config.role !== 'consumer') throw new PlanError('invalid', 'sync is for consumer repositories');
+  assertPackageDir(config.packageDir, CONFIG_PATH); // detect's gate, before packageDir is used (PR #21 review)
   const pin = config.home;
   if (pin === undefined) throw new PlanError('invalid', `${CONFIG_PATH} has no home pin, so there is nothing to sync`);
   let configText: string;

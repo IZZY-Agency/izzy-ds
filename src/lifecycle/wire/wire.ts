@@ -9,7 +9,7 @@ import { loadCompat } from '../../core/compat.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
-import { PackageManagerError, detectAgents, detectPackageManager } from '../detect.js';
+import { PackageManagerError, assertPackageDir, detectAgents, detectPackageManager } from '../detect.js';
 import { IMPECCABLE_SKILL_FILES, impeccableInstall, installedImpeccableVersion } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
@@ -63,6 +63,7 @@ async function configPackageDir(root: string): Promise<string | null> {
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
   const configured = await configPackageDir(root);
+  if (configured !== null) assertPackageDir(configured, CONFIG_PATH); // detect's gate, before its first use
   if (configured !== null && opts.packageDir !== undefined && opts.packageDir !== configured) {
     throw new PlanError(
       'invalid',

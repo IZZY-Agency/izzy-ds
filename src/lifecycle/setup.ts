@@ -20,7 +20,7 @@ import { PROPOSAL_PATH, parseProposal } from './adopt/proposal.js';
 import { ciWorkflowStep } from './ci/workflow.js';
 import { OWNERS_PATH, OwnersError, codeownersPath, parseOwners } from './codeowners.js';
 import { proposePlatformConfig } from './defaults.js';
-import { detectPlatforms } from './detect.js';
+import { assertPackageDir, detectPlatforms } from './detect.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
 import { syncSteps } from './home/sync.js';
@@ -280,6 +280,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
   // a re-run plans from the config on disk: no config create, and its options must agree with that config
   const onDisk = await configOnDisk(root);
+  if (onDisk !== null) assertPackageDir(onDisk.packageDir, CONFIG_PATH); // detect's gate, before its first use
   if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
   const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
   const { pm } = await packageInfo(root, packageDir);

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { PlanError } from './plan/types.js';
+import { shellWord } from './shell.js';
 
 /**
  * `$XDG_CONFIG_HOME/izzy-ds` when that is set to an absolute path (on every OS); otherwise `%APPDATA%\izzy-ds` on
@@ -72,8 +73,8 @@ export function passwdName(text: string, uid: number): string | null {
   return null;
 }
 
-/** A path (or word) as one POSIX shell word, for a command a message names: as it is when it needs no quoting, else single-quoted. */
-export const shellWord = (p: string) => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// A path (or word) as one POSIX shell word, for a command a message names: the lifecycle's one shellWord (shell.ts)
+export { shellWord };
 // The way out when a run under sudo left the per-user folder, or a record in it, owned by root (Task 3, round 10): the exact
 // chown that gives it back to the user running izzy-ds (`uid`), then the same command again.
 const makeYours = (uid: number, p: string, folder: boolean) =>
