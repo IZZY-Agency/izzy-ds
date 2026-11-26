@@ -105,7 +105,14 @@ async function assertWorkTreeTop(cwd: string): Promise<void> {
 async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined): Promise<void> {
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
-    io.out(line(`izzy-ds init: these steps replace edited text, so apply asks first:`));
+    // each step with its own reason (PR #21 review): a CODEOWNERS block that changes who approves implementation paths
+    // has its note; any other marked block holds text the kit didn't write
+    io.out(line('izzy-ds init: apply asks before these steps:'));
+    for (const s of marked) {
+      if (s.kind === 'run' || s.kind === 'set-platform-config') continue;
+      const why = plan.notes.find((n) => n.startsWith(`${s.path}: `));
+      io.out(line(`  ${why ?? `${s.path}: it replaces text izzy-ds didn't write`}`));
+    }
     io.out(await renderPlanDiff(root, { ...plan, steps: marked, notes: [], hooks: [], conflicts: [], next: [] }));
   }
   for (const n of plan.notes) io.out(line(`note: ${n}`));

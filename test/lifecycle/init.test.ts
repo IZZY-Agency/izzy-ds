@@ -255,7 +255,7 @@ describe('init confirmation of protected blocks', { timeout: SLOW }, () => {
     const r = repo({ 'AGENTS.md': TEAM });
     const out = io(r.root, r.env);
     expect(await initCommand({ agents: 'codex' }, out, { adapters: [] })).toBe(0);
-    expect(out.stdout.join('')).toContain('these steps replace edited text');
+    expect(out.stdout.join('')).toContain("izzy-ds init: apply asks before these steps:\n  AGENTS.md: it replaces text izzy-ds didn't write\n");
     // only the marked steps are rendered: the plan's notes, hooks, conflicts and next lines are not in that diff
     expect(out.stdout.join('')).not.toContain('## After apply');
     expect(out.stdout.join('')).not.toContain('## Hooks this plan installs');
@@ -644,6 +644,36 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
     await setup(r, consumerOpts(), [webStub((ctx) => ((registry = ctx.plannedFiles.get('.izzy-ds/home/dist/registry.json')), (onDisk = exists(r.root, '.izzy-ds/home/dist/registry.json')), [STUB_STEP]))]);
     expect(registry).toBe(read(homeSrc, 'dist/registry.json'));
     expect(onDisk).toBe(false);
+  });
+});
+
+// PR #21 review, area 4: the seam between syncSteps (Task 9) and planSetup (Task 12): the CODEOWNERS block's confirm
+// mark and its kit text both reach the plan
+describe("a consumer setup's CODEOWNERS block", { timeout: SLOW }, () => {
+  it("keeps the block's confirm mark on a first init, and init says apply asks first and why", async () => {
+    const r = consumerRepo();
+    const plan = await setup(r, consumerOpts({ owners: [OWNER] })); // the web stub configures web: Button's web path
+    const block = plan.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
+    expect(block).toEqual(expect.objectContaining({ confirm: 'needs-confirmation' }));
+    expect(plan.notes).toContainEqual(expect.stringContaining('the izzy-ds block changes who approves implementation paths'));
+    const out = io(r.root, r.env);
+    const flags = { scaffold: true, role: 'consumer', home: `${HOME_URL}#${HOME_TAG}`, prefix: 'acme', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(0);
+    const text = out.stdout.join('');
+    expect(text).toContain('izzy-ds init: apply asks before these steps:\n  .github/CODEOWNERS: the izzy-ds block changes who approves implementation paths, so apply asks first: adds ');
+    expect(text).not.toContain("replaces text izzy-ds didn't write");
+  });
+
+  it('takes the kit block on disk as the kit\'s on a re-run after an owners change: no confirm mark, and the kit text it compared', async () => {
+    const r = consumerRepo();
+    await applyWithFakeRunner(r, await setup(r, consumerOpts({ owners: [OWNER] }), [])); // no platform: only the fixed patterns
+    const onDisk = read(r.root, '.github/CODEOWNERS');
+    const again = await setup(r, consumerOpts({ owners: ['@octo-org/other-team'] }), []); // test input: the owners changed
+    const block = again.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
+    expect(block).toBeDefined();
+    expect(block).not.toHaveProperty('confirm');
+    expect(block).toHaveProperty('expect');
+    expect(onDisk).toContain((block as { expect: string }).expect);
   });
 });
 
