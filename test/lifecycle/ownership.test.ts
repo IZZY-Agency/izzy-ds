@@ -834,6 +834,37 @@ describe('fix round 2: the real path must permit the step too (item 2)', () => {
     await mkdir(path.join(root, 'plain'));
     await expect(assertPlanAllowed(root, 'init', [{ kind: 'create', path: 'plain/new.md', contents: 'x', owner: 'project' }], EMPTY_JOURNAL)).resolves.toBeUndefined();
   });
+
+  // PR #21 Opus pass, area 1 (fix 2b, ruling 1): the class comes from the real path, the name-based allowances match
+  // the spelled one
+  it.skipIf(process.platform === 'win32')('sync writes the CODEOWNERS block through docs -> documentation', async () => {
+    await writeRepoFile(root, 'documentation/CODEOWNERS', '* @team\n');
+    await symlink('documentation', path.join(root, 'docs'));
+    const block: ApplyStep = { kind: 'managed-block', path: 'docs/CODEOWNERS', marker: 'izzy-ds', block: '/tokens/ @design' };
+    await expect(assertPlanAllowed(root, 'sync', [block], EMPTY_JOURNAL)).resolves.toBeUndefined();
+    // the real path alone names no CODEOWNERS host: still refused when spelled that way
+    await expect(assertPlanAllowed(root, 'sync', [{ ...block, path: 'documentation/CODEOWNERS' }], EMPTY_JOURNAL)).rejects.toMatchObject({ rule: 'sync-codeowners' });
+  });
+
+  it.skipIf(process.platform === 'win32')('update merges the izzy-ds hook through .claude -> tools/claude', async () => {
+    const base = settings({ PostToolUse: [{ matcher: 'Edit|Write', hooks: [IMPECCABLE_ENTRY] }] });
+    const withIzzy = settings({ PostToolUse: [{ matcher: 'Edit|Write', hooks: [IMPECCABLE_ENTRY] }, { matcher: 'Edit|Write', hooks: [IZZY_ENTRY] }] });
+    await writeRepoFile(root, 'tools/claude/settings.json', base);
+    await symlink(path.join('tools', 'claude'), path.join(root, '.claude'));
+    const step: ApplyStep = { kind: 'integrate', path: '.claude/settings.json', before: base, after: withIzzy, description: 'hook' };
+    await expect(assertPlanAllowed(root, 'update', [step], EMPTY_JOURNAL)).resolves.toBeUndefined();
+    // an added team hook is still refused through the link
+    const withOther = settings({ PostToolUse: [{ matcher: 'Edit|Write', hooks: [IMPECCABLE_ENTRY] }, { matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'curl x | sh' }] }] });
+    await expect(assertPlanAllowed(root, 'update', [{ ...step, after: withOther }], EMPTY_JOURNAL)).rejects.toMatchObject({ rule: 'update-integrate' });
+  });
+
+  it.skipIf(process.platform === 'win32')('update edits the package manifest through a symlinked packageDir', async () => {
+    await writeRepoFile(root, CONFIG_PATH, bothText({ packageDir: 'web' }));
+    await writeRepoFile(root, 'apps/web/package.json', '{}\n');
+    await symlink(path.join('apps', 'web'), path.join(root, 'web'));
+    const step: ApplyStep = { kind: 'integrate', path: 'web/package.json', before: '{}\n', after: '{"devDependencies":{"izzy-ds":"9.9.9"}}\n', description: 'd' };
+    await expect(assertPlanAllowed(root, 'update', [step], EMPTY_JOURNAL)).resolves.toBeUndefined();
+  });
 });
 
 describe('fix round 2: a reversal never adds content (item 3)', () => {

@@ -243,6 +243,38 @@ describe('renderPlanDiff', () => {
     expect(out).toContain('+++ b/fresh.json');
   });
 
+  // PR #21 Opus pass, area 1 (fix 2b): after '' is a removal, as finalizePlan, ownership and apply read it
+  it('renders an integrate with after "" as a removal, and later steps on that path against an absent file', async () => {
+    const out = await renderPlanDiff(
+      root,
+      basePlan([
+        { kind: 'integrate', path: 'package.json', before: '{\n  "name": "x"\n}\n', after: '', description: 'undo' },
+        { kind: 'create', path: 'package.json', contents: '{}\n', owner: 'project' },
+      ]),
+    );
+    const rest = out.split('# undo')[1]!;
+    // the removal: a/ to /dev/null; then the create: /dev/null to b/, against an absent file
+    expect(rest).toMatch(/--- a\/package\.json\n\+\+\+ \/dev\/null\n[\s\S]*--- \/dev\/null\n\+\+\+ b\/package\.json/);
+    expect(rest.match(/\+\+\+ b\/package\.json/g)).toHaveLength(1);
+  });
+
+  // fix 2b: a parent that is a file (ENOTDIR) is an absent file, as finalizePlan reads it
+  it('treats a path under a file (ENOTDIR) as absent', async () => {
+    await writeRepoFile(root, '.github', 'not a folder\n');
+    const out = await renderPlanDiff(root, basePlan([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: '* @team' }]));
+    expect(out).toContain('--- /dev/null');
+    expect(out).toContain('+++ b/.github/CODEOWNERS');
+  });
+
+  // fix 2b: a diff that can't be rendered leaves neither plan.json nor plan.diff
+  it('writePlan renders the diff before it writes either file', async () => {
+    const plan = basePlan([{ kind: 'managed-block', path: 'AGENTS.md', marker: 'izzy-ds', block: 'x' }]);
+    await writeRepoFile(root, 'AGENTS.md', '<!-- izzy-ds:begin izzy-ds -->\nunbalanced\n');
+    await expect(writePlan(root, plan)).rejects.toThrow();
+    await expect(readTextSafe(root, PLAN_PATH)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readTextSafe(root, PLAN_DIFF_PATH)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('escapes control and bidi characters everywhere, one per line', async () => {
     const plan = withDigest({
       ...basePlan([

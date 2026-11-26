@@ -1039,9 +1039,10 @@ function integrateRefusal(
         ? null
         : ['sync-home-only', `sync changes only the home pin's ref, commit and digest in ${CONFIG_PATH}`];
     case 'update': {
+      // by the spelled name (fix 2b): a manifest or hook host reached through a symlinked folder keeps its allowance
       const pkg = own.packageDir === '.' ? 'package.json' : `${own.packageDir}/package.json`;
-      if (step.path === pkg || DEPENDENCY_MANIFESTS.slice(1).includes(step.path)) return null;
-      if (HOOK_HOSTS.includes(step.path) && differsOnlyInIzzyHooks(step.path, step.before, step.after, own.packageDir)) return null;
+      if (spelled === pkg || DEPENDENCY_MANIFESTS.slice(1).includes(spelled)) return null;
+      if (HOOK_HOSTS.includes(spelled) && differsOnlyInIzzyHooks(spelled, step.before, step.after, own.packageDir)) return null;
       return ['update-integrate', `update edits only ${pkg}, gradle/libs.versions.toml and the izzy-ds entries in ${HOOK_HOSTS.join(' and ')}`];
     }
     case 'migrate':
@@ -1269,7 +1270,7 @@ function checkStep(
       if (cls !== 'project') refuse(command, step, 'managed-block-class', `managed blocks go only into project files, and this one is ${cls}`);
       if (setup || command === 'update') return;
       if (command === 'sync') {
-        if (step.marker === 'izzy-ds' && CODEOWNERS_HOSTS.includes(step.path)) return;
+        if (step.marker === 'izzy-ds' && CODEOWNERS_HOSTS.includes(spelled)) return; // by the spelled name (fix 2b)
         refuse(command, step, 'sync-codeowners', "sync writes only the 'izzy-ds' block in CODEOWNERS");
       }
       if (command === 'remove') {

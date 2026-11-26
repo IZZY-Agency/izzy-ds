@@ -117,9 +117,11 @@ export function planShapeProblem(json: unknown, shape: typeof planSchema | typeo
 
 // Each under the temp name derived from the plan (round 8, row 6): a run stopped part way leaves one the next writePlan
 // of that plan replaces, and an apply of it sweeps by that name.
+// The diff is rendered before either file is written, so a diff that can't be rendered leaves neither.
 export async function writePlan(root: string, plan: Plan): Promise<void> {
+  const diff = await renderPlanDiff(root, plan);
   await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
-  await writeFileSafe(root, PLAN_DIFF_PATH, await renderPlanDiff(root, plan), { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
+  await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
 }
 
 export async function readPlan(root: string): Promise<Plan> {

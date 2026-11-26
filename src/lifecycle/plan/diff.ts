@@ -4,6 +4,7 @@ import { readTextSafe } from '../../core/safe-fs.js';
 import { upsertBlock } from './blocks.js';
 import { mergePlatformPatch } from './platform-patch.js';
 import type { Plan } from './types.js';
+import { isMissing } from '../errno.js';
 
 // Visible escapes for C0 controls except LF and TAB, DEL, C1 and bidi controls, so plan text can't move the
 // cursor, erase lines or reorder what the reader sees.
@@ -33,7 +34,7 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
     try {
       return await readTextSafe(root, path);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if (isMissing(e)) return null; // ENOENT or ENOTDIR, as finalizePlan reads it
       throw e;
     }
   }
@@ -53,8 +54,9 @@ export async function renderPlanDiff(root: string, plan: Plan): Promise<string> 
       }
       case 'integrate': {
         const before = s.before === '' ? null : s.before;
-        out.push(`# ${s.description}`, filePatch(s.path, before, s.after));
-        virtual.set(s.path, s.after);
+        const after = s.after === '' ? null : s.after; // an empty after removes the file, as finalizePlan and apply read it
+        out.push(`# ${s.description}`, filePatch(s.path, before, after));
+        virtual.set(s.path, after);
         break;
       }
       case 'delete': {
