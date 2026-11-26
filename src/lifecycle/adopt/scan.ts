@@ -4,25 +4,34 @@
 // REPORT_PATH, and nothing else (global constraints).
 //
 // Hostile repos: the scan itself reads only two root files, each through Plan 0's contained read (a symlink out of the
-// repo, a FIFO or a folder is refused, never followed) and each capped at MAX_FILE_BYTES before and after the read. The
-// walking of source trees is the adapters' (`Adapter.scan`), under their own budgets.
+// repo, a FIFO or a folder is refused, never followed), the DESIGN.md through a read bounded at MAX_FILE_BYTES + 1 bytes.
+// A PRODUCT.md or DESIGN.md that can't be used (a link izzy-ds doesn't follow, unreadable, too large, frontmatter it can't
+// read) is never an error: it is carried in `problems` and shown in the report. The walking of source trees is the
+// adapters' (`Adapter.scan`), under their own budgets.
 import { stat } from 'node:fs/promises';
 import { isMap, isScalar, LineCounter, parseDocument, type Node as YamlNode } from 'yaml';
 import type { Adapter } from '../../core/adapter.js';
 import { markdownInline } from '../../core/escape.js';
 import type { DtcgType } from '../../core/names.js';
-import { readTextSafe, resolveInside } from '../../core/safe-fs.js';
+import { readTextCapped, resolveInside, UnsafePathError } from '../../core/safe-fs.js';
 import type { ImportedValue, ScanSection } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
-import { PlanError } from '../plan/types.js';
+import { FRONTMATTER_KEYS, locateFrontmatter } from '../../tokens/design-md/files.js';
 
 export const REPORT_PATH = '.izzy-ds/adoption-report.md';
+
+/** Why a PRODUCT.md or DESIGN.md that is there can't be used: a link izzy-ds doesn't follow, a file it can't read or that is too large, frontmatter it can't read. */
+export interface FileProblem {
+  kind: 'link' | 'unreadable' | 'too-large' | 'frontmatter';
+  detail: string; // what is wrong, for the report
+}
 
 export interface ScanResult {
   platforms: Platform[];
   sections: ScanSection[];
   product: boolean;
   design: { present: boolean; values: ImportedValue[] }; // DESIGN.md frontmatter values, with file 'DESIGN.md'
+  problems?: { product?: FileProblem; design?: FileProblem }; // present only when a file that is there can't be used
 }
 
 const PRODUCT_MD = 'PRODUCT.md';
@@ -38,48 +47,90 @@ export async function runScan(root: string, adapters: readonly Adapter[]): Promi
     platforms.push(adapter.platform);
     sections.push(await adapter.scan(root));
   }
-  const product = await isRegularFile(root, PRODUCT_MD);
-  if (!(await isRegularFile(root, DESIGN_MD))) return { platforms, sections, product, design: { present: false, values: [] } };
-  return { platforms, sections, product, design: { present: true, values: designValues(await readCapped(root, DESIGN_MD)) } };
+  const product = await probe(root, PRODUCT_MD);
+  const design = await probe(root, DESIGN_MD);
+  const problems: NonNullable<ScanResult['problems']> = {};
+  if (product.problem) problems.product = product.problem;
+  let values: ImportedValue[] = [];
+  if (design.problem) problems.design = design.problem;
+  else if (design.found) {
+    const read = await readDesign(root);
+    if ('problem' in read) problems.design = read.problem;
+    else {
+      const parsed = designValues(read.text);
+      if ('problem' in parsed) problems.design = parsed.problem;
+      else values = parsed.values;
+    }
+  }
+  return {
+    platforms,
+    sections,
+    product: product.found,
+    design: { present: design.found, values },
+    ...(problems.product || problems.design ? { problems } : {}),
+  };
 }
 
-// True for a regular file at `rel`, resolved inside the root; a symlink that leads out of it is refused (UnsafePathError).
-async function isRegularFile(root: string, rel: string): Promise<boolean> {
-  const abs = await resolveInside(root, rel);
+const problemOf = (err: unknown): FileProblem => {
+  if (err instanceof UnsafePathError) return { kind: 'link', detail: err.message };
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return { kind: 'unreadable', detail: typeof code === 'string' ? code : err instanceof Error ? err.message : String(err) };
+};
+
+// Whether `rel` is there, resolved inside the root: a missing file is `found: false`, a regular file is `found: true`, and
+// anything else (a link out of the repo or that leads nowhere, a folder, a FIFO, a file that can't be examined) is found
+// with a problem, never an error.
+async function probe(root: string, rel: string): Promise<{ found: boolean; problem?: FileProblem }> {
   try {
-    return (await stat(abs)).isFile();
+    const st = await stat(await resolveInside(root, rel));
+    if (st.isFile()) return { found: true };
+    return { found: true, problem: { kind: 'unreadable', detail: st.isDirectory() ? 'it is a folder, not a file' : 'it is not a regular file (a FIFO, socket or device)' } };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
-    throw err;
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { found: false };
+    return { found: true, problem: problemOf(err) };
   }
 }
 
-async function readCapped(root: string, rel: string): Promise<string> {
-  const tooLarge = () => new PlanError('invalid', `${rel} is larger than 1 MiB; izzy-ds reads it only up to that size`);
-  if ((await stat(await resolveInside(root, rel))).size > MAX_FILE_BYTES) throw tooLarge();
-  const text = await readTextSafe(root, rel);
-  if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw tooLarge(); // it grew since
-  return text;
+async function readDesign(root: string): Promise<{ text: string } | { problem: FileProblem }> {
+  try {
+    const { text, tooLarge } = await readTextCapped(root, DESIGN_MD, MAX_FILE_BYTES);
+    return tooLarge ? { problem: { kind: 'too-large', detail: '' } } : { text };
+  } catch (err) {
+    return { problem: problemOf(err) };
+  }
 }
 
-/**
- * The leading `---` block of `text`, as Plan 1's DESIGN.md reader finds it (an optional BOM, a first line of exactly
- * `---`, closed by the next line of exactly `---`), with the 1-based file line its first YAML line is on. Null when
- * there is no closed block.
- */
-function frontmatter(text: string): { yaml: string; firstLine: number } | null {
-  const body = text.startsWith('﻿') ? text.slice(1) : text;
-  const open = /^---(?:\r\n|\n)/.exec(body);
-  if (open === null) return null;
-  for (let pos = open[0].length; pos <= body.length; ) {
-    const nl = body.indexOf('\n', pos);
-    const end = nl === -1 ? body.length : nl;
-    if (body.slice(pos, end).replace(/\r$/, '') === '---') return { yaml: body.slice(open[0].length, pos), firstLine: 2 };
-    if (nl === -1) return null;
-    pos = nl + 1;
+// Flow brackets nested deeper than this, outside quoted scalars and comments, make the frontmatter unreadable before
+// a parser sees it: a parser recurses once per level.
+const MAX_FLOW_DEPTH = 64;
+
+// One linear pass: the deepest nesting of `[` and `{` outside quoted scalars and `#` comments, stopping once past the cap.
+function flowDepthExceeds(yaml: string, cap: number): boolean {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < yaml.length; i++) {
+    const c = yaml[i];
+    if (quote !== null) {
+      if (quote === '"' && c === '\\') i++;
+      else if (c === quote) {
+        if (quote === "'" && yaml[i + 1] === "'") i++;
+        else quote = null;
+      }
+      continue;
+    }
+    const before = i === 0 ? '\n' : yaml[i - 1]!;
+    if (c === '#' && /[\s]/.test(before)) {
+      while (i < yaml.length && yaml[i] !== '\n') i++;
+    } else if ((c === '"' || c === "'") && /[\s\[{,:?-]/.test(before)) quote = c; // an apostrophe inside a word opens nothing
+    else if (c === '[' || c === '{') {
+      if (++depth > cap) return true;
+    } else if ((c === ']' || c === '}') && depth > 0) depth--;
   }
-  return null;
+  return false;
 }
+
+const unreadable = (detail: string): { problem: FileProblem } => ({ problem: { kind: 'frontmatter', detail } });
 
 // DESIGN.md typography properties (spec §9.3; Plan 1 renderFrontmatter's TYPOGRAPHY_KEYS) and their DTCG types.
 // lineHeight is unitless (`number`) unless it carries a unit.
@@ -104,22 +155,37 @@ const COMPONENT_TYPES: Readonly<Record<string, DtcgType>> = {
 
 /**
  * The raw values of a DESIGN.md's frontmatter groups `colors`, `typography`, `rounded`, `spacing` and `components`, in
- * file order, each named by its path (`colors.accent`, `components.button.padding`). A reference (`{colors.accent}`)
- * isn't a raw value, and anything but a string or number scalar (an alias, a list) is skipped. A file with no
- * frontmatter, or one that isn't a YAML mapping, holds none.
+ * file order, each named by its path (`colors.accent`, `components.button.padding`), each exactly as the file writes it
+ * (the failsafe schema keeps every scalar a string: `1.50` stays `1.50`, never `1.5`). A reference (`{colors.accent}`)
+ * isn't a raw value, and anything but a scalar (an alias, a list) or a plain null is skipped. A file with no
+ * frontmatter, or an empty block, holds none; a block izzy-ds can't read (the locator says so, or it isn't a YAML
+ * mapping holding a DESIGN.md key, or it is nested too deep to parse) is a problem, as Plan 1's splice would refuse it.
  */
-function designValues(text: string): ImportedValue[] {
-  const fm = frontmatter(text);
-  if (fm === null) return [];
+function designValues(text: string): { values: ImportedValue[] } | { problem: FileProblem } {
+  const found = locateFrontmatter(text);
+  if (found.kind === 'none') return { values: [] };
+  if (found.kind === 'unreadable')
+    return unreadable(found.why === 'unclosed' ? 'it is never closed' : `the line ${JSON.stringify(found.line)} looks like a delimiter but isn't exactly "---"`);
+  if (found.yaml === '') return { values: [] };
+  if (flowDepthExceeds(found.yaml, MAX_FLOW_DEPTH)) return unreadable(`its flow collections are nested more than ${MAX_FLOW_DEPTH} deep`);
   const lines = new LineCounter();
-  const doc = parseDocument(fm.yaml, { lineCounter: lines });
-  if (doc.errors.length > 0 || !isMap(doc.contents)) return [];
+  let doc: ReturnType<typeof parseDocument>;
+  try {
+    doc = parseDocument(found.yaml, { schema: 'failsafe', lineCounter: lines });
+  } catch {
+    return unreadable('it is nested too deep to parse'); // e.g. a RangeError from the parser's recursion
+  }
+  if (doc.errors.length > 0) return unreadable("it isn't valid YAML");
+  if (!isMap(doc.contents)) return unreadable("it isn't a YAML mapping");
+  const topKeys = doc.contents.items.map((pair) => (isScalar(pair.key) ? String(pair.key.value) : ''));
+  if (!topKeys.some((k) => FRONTMATTER_KEYS.includes(k))) return unreadable("it isn't DESIGN.md frontmatter (no name, colors or other DESIGN.md key)");
   const out: ImportedValue[] = [];
   const add = (type: DtcgType, node: YamlNode, name: string) => {
-    if (!isScalar(node) || (typeof node.value !== 'string' && typeof node.value !== 'number')) return;
-    const value = String(node.value).trim();
+    if (!isScalar(node) || typeof node.value !== 'string') return;
+    if (node.type === 'PLAIN' && /^(?:~|null|Null|NULL)$/.test(node.value)) return;
+    const value = node.value.trim();
     if (value === '' || /^\{.*\}$/.test(value)) return;
-    const line = node.range ? lines.linePos(node.range[0]).line + fm.firstLine - 1 : undefined;
+    const line = node.range ? lines.linePos(node.range[0]).line + found.firstLine - 1 : undefined;
     out.push({ type, value, name, file: DESIGN_MD, ...(line !== undefined ? { line } : {}) });
   };
   const entries = (node: unknown): Array<[string, YamlNode]> => {
@@ -133,13 +199,20 @@ function designValues(text: string): ImportedValue[] {
       for (const [style, props] of entries(node))
         for (const [k, v] of entries(props)) {
           const type = Object.hasOwn(TYPOGRAPHY_TYPES, k) ? TYPOGRAPHY_TYPES[k] : undefined;
-          if (type && isScalar(v)) add(type(String(v.value).trim()), v, `typography.${style}.${k}`);
+          if (type && isScalar(v) && typeof v.value === 'string') add(type(v.value.trim()), v, `typography.${style}.${k}`);
         }
     else if (group === 'components')
       for (const [component, props] of entries(node))
         for (const [k, v] of entries(props)) if (Object.hasOwn(COMPONENT_TYPES, k)) add(COMPONENT_TYPES[k], v, `components.${component}.${k}`);
   }
-  return out;
+  return { values: out };
+}
+
+// markdownInline refuses C0 controls (but tab and line breaks), DEL and a lone surrogate. Text from the repo can hold them
+// (a file name, a DESIGN.md value), so each becomes a visible `\u{XXXX}` first and the report is never lost to one.
+const UNSAFE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function safeInline(s: string): string {
+  return markdownInline(s.replace(UNSAFE_TEXT, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}}`));
 }
 
 const byCodePoint = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
@@ -160,7 +233,7 @@ function codeSpan(s: string): string {
  * `cli` is the pinned izzy-ds prefix (Task 2's cliCommand).
  */
 export function renderAdoptionReport(scan: ScanResult, version: string, date: string, cli: string): string {
-  const md = markdownInline;
+  const md = safeInline;
   const out: string[] = [];
   // A version or date is mid-sentence, so markdownInline's line-start escapes (`0\.1.0`) would only show; one with
   // nothing markdown could read is printed as it is.
@@ -173,28 +246,43 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   out.push('');
 
   out.push('## Product and design files', '');
-  out.push(`- ${PRODUCT_MD}: ${scan.product ? 'found' : 'not found'}`);
+  const problem = (p: FileProblem): string => {
+    const detail = p.detail === '' ? '' : ` (${md(p.detail)})`;
+    switch (p.kind) {
+      case 'link':
+        return `found, but it is a link izzy-ds doesn't follow${detail}; replace it with a regular file in the repository`;
+      case 'unreadable':
+        return `found, but izzy-ds can't read it${detail}; fix its permissions or make it a regular file`;
+      case 'too-large':
+        return 'found, but it is larger than 1 MiB, which izzy-ds does not read; shrink it';
+      case 'frontmatter':
+        return `found, but its frontmatter can't be read${detail}; fix it by hand before --propose`;
+    }
+  };
+  out.push(`- ${PRODUCT_MD}: ${scan.problems?.product ? problem(scan.problems.product) : scan.product ? 'found' : 'not found'}`);
   const n = scan.design.values.length;
   out.push(
     `- ${DESIGN_MD}: ${
-      !scan.design.present
-        ? 'not found'
-        : n === 0
-          ? 'found, with no frontmatter values; the proposal merges into it and never overwrites it'
-          : `found, with ${n} frontmatter value${n === 1 ? '' : 's'}; the proposal merges them and never overwrites it`
+      scan.problems?.design
+        ? problem(scan.problems.design)
+        : !scan.design.present
+          ? 'not found'
+          : n === 0
+            ? 'found, with no frontmatter values; the proposal merges into it and never overwrites it'
+            : `found, with ${n} frontmatter value${n === 1 ? '' : 's'}; the proposal merges them and never overwrites it`
     }`,
   );
   out.push('');
 
   out.push('## Raw values per file', '');
-  const rows = new Map<string, { file: string; source: string; colors: string[]; dimensions: string[]; other: string[] }>();
+  const rows = new Map<string, { file: string; source: string; colors: Set<string>; dimensions: Set<string>; other: Set<string> }>();
   const collect = (values: readonly ImportedValue[], source: string) => {
     for (const v of values) {
       const key = `${v.file}\u0000${source}`;
       let row = rows.get(key);
-      if (row === undefined) rows.set(key, (row = { file: v.file, source, colors: [], dimensions: [], other: [] }));
+      if (row === undefined) rows.set(key, (row = { file: v.file, source, colors: new Set(), dimensions: new Set(), other: new Set() }));
       const bucket = v.type === 'color' ? row.colors : v.type === 'dimension' ? row.dimensions : row.other;
-      if (!bucket.includes(v.value)) bucket.push(v.value);
+      bucket.add(v.value); // a Set keeps first-seen order and costs O(1) a value
     }
   };
   for (const s of scan.sections) collect(s.values, s.platform);
@@ -203,7 +291,7 @@ export function renderAdoptionReport(scan: ScanResult, version: string, date: st
   else {
     out.push('| File | Platform | Colors | Dimensions | Other |', '| --- | --- | --- | --- | --- |');
     const sorted = [...rows.values()].sort((a, b) => byCodePoint(a.file, b.file) || byCodePoint(a.source, b.source));
-    const cell = (vs: string[]) => vs.map(md).join(', ');
+    const cell = (vs: Set<string>) => [...vs].map(md).join(', ');
     for (const r of sorted) out.push(`| ${md(r.file)} | ${md(r.source)} | ${cell(r.colors)} | ${cell(r.dimensions)} | ${cell(r.other)} |`);
   }
   out.push('');

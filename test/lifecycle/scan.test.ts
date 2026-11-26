@@ -1,6 +1,8 @@
-import { symlink } from 'node:fs/promises';
+import * as fsp from 'node:fs/promises';
+import { chmod, mkdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ScanSection } from '../../src/core/seams.js';
 import { REPORT_PATH, renderAdoptionReport, runScan, type ScanResult } from '../../src/lifecycle/adopt/scan.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
 import { readTree, readTreeAndFolders } from './helpers/tree.js';
@@ -105,16 +107,132 @@ describe('runScan', () => {
     expect(await readTreeAndFolders(root)).toEqual(before);
   });
 
-  it('refuses a DESIGN.md larger than 1 MiB without reading it', async () => {
+  it('shows a DESIGN.md larger than 1 MiB as a problem, never as an error', async () => {
     const root = await repo({ 'DESIGN.md': `---\nname: "x"\n---\n${'a'.repeat(1024 * 1024)}` }); // test input
-    await expect(runScan(root, [])).rejects.toThrow(/DESIGN\.md is larger than 1 MiB/);
+    const scan = await runScan(root, []);
+    expect(scan.design).toEqual({ present: true, values: [] });
+    expect(scan.problems?.design?.kind).toBe('too-large');
+    expect(renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0')).toMatch(/DESIGN\.md: found, but it is larger than 1 MiB/);
   });
 
-  it.skipIf(process.platform === 'win32')('refuses a DESIGN.md that links outside the repository', async () => {
+  it.skipIf(process.platform === 'win32')('shows a DESIGN.md that links outside the repository as a link izzy-ds does not follow', async () => {
     const outside = await repo({ 'DESIGN.md': DESIGN_MD });
     const root = await repo({});
     await symlink(path.join(outside, 'DESIGN.md'), path.join(root, 'DESIGN.md'));
-    await expect(runScan(root, [])).rejects.toThrow(/outside the root/);
+    const scan = await runScan(root, []);
+    expect(scan.design).toEqual({ present: true, values: [] });
+    expect(scan.problems?.design?.kind).toBe('link');
+    expect(renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0')).toMatch(/DESIGN\.md: found, but it is a link izzy-ds doesn't follow/);
+  });
+
+  it.skipIf(process.platform === 'win32')('shows a PRODUCT.md that is a dangling or an outside link, and does not abort the scan', async () => {
+    const outside = await repo({ 'PRODUCT.md': '# Product (test input)\n' });
+    const dangling = await repo({});
+    await symlink(path.join(dangling, 'no-such-target.md'), path.join(dangling, 'PRODUCT.md'));
+    const out = await repo({ 'DESIGN.md': DESIGN_MD });
+    await symlink(path.join(outside, 'PRODUCT.md'), path.join(out, 'PRODUCT.md'));
+    for (const root of [dangling, out]) {
+      const scan = await runScan(root, []);
+      expect(scan.product).toBe(true);
+      expect(scan.problems?.product?.kind).toBe('link');
+      expect(renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0')).toMatch(/PRODUCT\.md: found, but it is a link izzy-ds doesn't follow/);
+    }
+    expect((await runScan(out, [])).design.values).toHaveLength(11); // the DESIGN.md next to it is still read
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('shows an unreadable DESIGN.md (EACCES) as a problem', async () => {
+    const root = await repo({ 'DESIGN.md': DESIGN_MD });
+    await chmod(path.join(root, 'DESIGN.md'), 0o000);
+    try {
+      const scan = await runScan(root, []);
+      expect(scan.design).toEqual({ present: true, values: [] });
+      expect(scan.problems?.design?.kind).toBe('unreadable');
+      expect(renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0')).toMatch(/DESIGN\.md: found, but izzy-ds can't read it \(EACCES/);
+    } finally {
+      await chmod(path.join(root, 'DESIGN.md'), 0o644);
+    }
+  });
+
+  it('shows a DESIGN.md or PRODUCT.md that is a folder as unreadable', async () => {
+    const root = await repo({});
+    await mkdir(path.join(root, 'DESIGN.md'));
+    await mkdir(path.join(root, 'PRODUCT.md'));
+    const scan = await runScan(root, []);
+    expect(scan.problems?.design?.kind).toBe('unreadable');
+    expect(scan.problems?.product?.kind).toBe('unreadable');
+  });
+
+  it('reads nothing past the cap from DESIGN.md', async () => {
+    const root = await repo({ 'DESIGN.md': `---\nname: "x"\n---\n${'a'.repeat(1024 * 1024)}` }); // test input
+    const probe = await fsp.open(path.join(root, 'DESIGN.md'));
+    const proto = Object.getPrototypeOf(probe) as { readFile: () => Promise<unknown> };
+    await probe.close();
+    const read = vi.spyOn(proto, 'readFile');
+    try {
+      await runScan(root, []);
+      expect(read).not.toHaveBeenCalled(); // the whole-file read is never used; the capped read stops at the cap
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  describe('frontmatter that cannot be read', () => {
+    const readable = async (design: string) => runScan(await repo({ 'DESIGN.md': design }), []);
+
+    it.each([
+      ['closed by `...`', '---\ncolors:\n  a: "#0a0b10"\n...\nprose\n---\n'],
+      ['closed by `---` plus trailing blanks', '---\ncolors:\n  a: "#0a0b10"\n---  \nprose\n'],
+      ['never closed', '---\ncolors:\n  a: "#0a0b10"\n'],
+      ['not YAML', '---\ncolors: [unclosed\n---\n'],
+      ['not a mapping', '---\n- a\n- b\n---\n'],
+      ['a mapping with no DESIGN.md key', '---\ntitle: "Docs page (test input)"\n---\n'],
+    ])('reports frontmatter %s as unreadable, with no values', async (_name, design) => {
+      const scan = await readable(design);
+      expect(scan.design).toEqual({ present: true, values: [] });
+      expect(scan.problems?.design?.kind).toBe('frontmatter');
+      const md = renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0');
+      expect(md).toMatch(/DESIGN\.md: found, but its frontmatter can't be read \(.+\); fix it by hand before --propose/);
+      expect(md).not.toContain('no frontmatter values');
+    });
+
+    it('tells readable frontmatter with no values apart from frontmatter that cannot be read', async () => {
+      for (const design of ['---\n---\n# Prose\n', '---\nname: "x"\n---\n', '# No frontmatter (test input)\n']) {
+        const scan = await readable(design);
+        expect(scan.problems).toBeUndefined();
+        expect(renderAdoptionReport(scan, '0.1.0', '2026-11-26', 'npx izzy-ds@0.1.0')).toContain('DESIGN.md: found, with no frontmatter values');
+      }
+    });
+
+    it('treats flow collections nested deeper than 64 as unreadable, before parsing them', async () => {
+      const deep = (n: number) => `---\ncolors: ${'['.repeat(n)}${']'.repeat(n)}\n---\n`; // test input
+      expect((await readable(deep(65))).problems?.design?.kind).toBe('frontmatter');
+      expect((await readable(`---\ncolors: ${'['.repeat(400_000)}\n---\n`)).problems?.design?.kind).toBe('frontmatter');
+      expect((await readable(deep(64))).problems).toBeUndefined();
+      // brackets inside quoted scalars and comments are not nesting
+      const quoted = await readable(`---\ncolors:\n  a: "${'['.repeat(100)}"\n  b: '${'{'.repeat(100)}'\n  c: "#0a0b10" # ${'['.repeat(100)}\n---\n`);
+      expect(quoted.problems).toBeUndefined();
+      expect(quoted.design.values.map((v) => v.name)).toEqual(['colors.a', 'colors.b', 'colors.c']);
+    });
+  });
+
+  it('reads scalars as the file writes them, never as numbers', async () => {
+    const root = await repo({
+      'DESIGN.md': '---\ntypography:\n  body:\n    lineHeight: 1.50\n    fontWeight: 0400\nspacing:\n  a: 1e2\n  b: 0x10\n  c: .inf\n  d: 010\n---\n', // test input
+    });
+    const values = (await runScan(root, [])).design.values;
+    expect(values.map((v) => [v.name, v.value, v.type])).toEqual([
+      ['typography.body.lineHeight', '1.50', 'number'],
+      ['typography.body.fontWeight', '0400', 'fontWeight'],
+      ['spacing.a', '1e2', 'dimension'],
+      ['spacing.b', '0x10', 'dimension'],
+      ['spacing.c', '.inf', 'dimension'],
+      ['spacing.d', '010', 'dimension'],
+    ]);
+  });
+
+  it('does not list a plain null as a value', async () => {
+    const root = await repo({ 'DESIGN.md': '---\ncolors:\n  a: ~\n  b: null\n  c:\n  d: "#0a0b10"\n---\n' }); // test input
+    expect((await runScan(root, [])).design.values.map((v) => v.name)).toEqual(['colors.d']);
   });
 });
 
@@ -183,5 +301,98 @@ describe('renderAdoptionReport', () => {
     expect(md).toContain('No raw values were found.');
     expect(md).toContain('PRODUCT.md: not found');
     expect(md).toContain('DESIGN.md: not found');
+  });
+
+  const report = (over: Partial<ScanResult>, cli = 'npx izzy-ds@0.1.0') =>
+    renderAdoptionReport({ platforms: [], sections: [], product: false, design: { present: false, values: [] }, ...over }, '0.1.0', '2026-11-26', cli);
+  const section = (over: Partial<ScanSection> = {}): ScanSection => ({ platform: 'web', markdown: '', values: [], unsupported: [], ...over });
+
+  it('puts the unsupported entries, as `- <platform>: <entry>` lines, between their heading and the next steps', () => {
+    const md = report({ platforms: ['web', 'ios'], sections: [section({ unsupported: ['styled-components in src/c.tsx'] }), section({ platform: 'ios', unsupported: ['SwiftUI colour literals'] })] });
+    expect(md).toContain(
+      '## Not checked (unsupported styling)\n\n- web: styled-components in src/c.tsx\n- ios: SwiftUI colour literals\n\n## Next steps',
+    );
+    expect(md).not.toContain('Nothing found is outside');
+  });
+
+  it('says so when nothing is outside what izzy-ds checks, and when an adapter reported no markdown', () => {
+    const md = report({ platforms: ['web'], sections: [section()] });
+    expect(md).toContain('## Not checked (unsupported styling)\n\nNothing found is outside what izzy-ds checks.\n');
+    expect(md).toContain('## web\n\nThe web adapter reported nothing more.\n');
+  });
+
+  it('counts one frontmatter value in the singular and several in the plural', () => {
+    const v = (value: string) => ({ type: 'color' as const, value, name: 'colors.a', file: 'DESIGN.md' });
+    expect(report({ design: { present: true, values: [v('#0a0b10')] } })).toContain('DESIGN.md: found, with 1 frontmatter value; the proposal merges them and never overwrites it');
+    expect(report({ design: { present: true, values: [v('#0a0b10'), v('#f5c542')] } })).toContain('DESIGN.md: found, with 2 frontmatter values;');
+  });
+
+  it('shows each problem with what is wrong and what to do', () => {
+    const md = report({
+      product: true,
+      design: { present: true, values: [] },
+      problems: {
+        product: { kind: 'link', detail: '"PRODUCT.md" resolves outside the root' },
+        design: { kind: 'frontmatter', detail: 'it is never closed' },
+      },
+    });
+    expect(md).toContain("PRODUCT.md: found, but it is a link izzy-ds doesn't follow (\"PRODUCT.md\" resolves outside the root); replace it with a regular file in the repository");
+    expect(md).toContain("DESIGN.md: found, but its frontmatter can't be read (it is never closed); fix it by hand before --propose");
+    expect(report({ design: { present: true, values: [] }, problems: { design: { kind: 'too-large', detail: '' } } })).toContain(
+      'DESIGN.md: found, but it is larger than 1 MiB, which izzy-ds does not read; shrink it',
+    );
+    expect(report({ design: { present: true, values: [] }, problems: { design: { kind: 'unreadable', detail: 'EACCES' } } })).toContain(
+      "DESIGN.md: found, but izzy-ds can't read it (EACCES); fix its permissions or make it a regular file",
+    );
+  });
+
+  it('sizes the code span of the next step by the backticks in the command', () => {
+    expect(report({}, 'npx `x`')).toContain('- Run ``npx `x` adopt --propose`` to propose tokens from these values.');
+    expect(report({}, '`x`')).toContain('- Run `` `x` adopt --propose `` to propose');
+  });
+
+  it('shows a control character or a lone surrogate from the repo as a visible escape, never throws', () => {
+    const md = report({
+      platforms: ['web'],
+      sections: [
+        section({
+          values: [
+            { type: 'color', value: '\u0007', file: 'src/a\u0001.css' }, // test inputs: hostile names and values
+            { type: 'color', value: '\uD800', file: 'src/a\u0001.css' },
+            { type: 'dimension', value: '\u007f4px', file: 'src/a\u0001.css' },
+          ],
+          unsupported: ['styled\u001b-components in src/c.tsx'],
+        }),
+      ],
+      design: { present: true, values: [{ type: 'color', value: '\u0000', name: 'colors.a', file: 'DESIGN.md' }] },
+    });
+    expect(md).toContain('src/a\\\\u{0001}.css');
+    expect(md).toContain('\\\\u{0007}');
+    expect(md).toContain('\\\\u{D800}');
+    expect(md).toContain('\\\\u{007F}4px');
+    expect(md).toContain('styled\\\\u{001B}-components');
+    expect(md).toContain('\\\\u{0000}');
+    expect(md).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+    expect(md).not.toMatch(/[\uD800-\uDFFF]/);
+  });
+
+  it('keeps a well-formed surrogate pair as it is', () => {
+    const md = report({ platforms: ['web'], sections: [section({ values: [{ type: 'other' as never, value: 'café \u{1F3A8}', file: 'src/a.css' }] })] });
+    expect(md).toContain('café \u{1F3A8}');
+  });
+
+  it('de-duplicates the values of a cell in linear time, keeping the first-seen order', () => {
+    const values = [
+      ...Array.from({ length: 100_000 }, (_, i) => ({ type: 'color' as const, value: `#${i.toString(16).padStart(6, '0')}`, file: 'src/big.css' })), // test inputs
+      { type: 'color' as const, value: '#000000', file: 'src/big.css' },
+      { type: 'color' as const, value: '#000001', file: 'src/big.css' },
+    ];
+    const started = performance.now();
+    const md = report({ platforms: ['web'], sections: [section({ values })] });
+    expect(performance.now() - started).toBeLessThan(3000);
+    const row = md.split('\n').find((l) => l.startsWith('| src/big.css'))!;
+    const colors = row.split(/(?<!\\)\|/)[3]!.split(', ').map((c) => c.trim());
+    expect(colors).toHaveLength(100_000);
+    expect(colors.slice(0, 3)).toEqual(['\\#000000', '\\#000001', '\\#000002']);
   });
 });

@@ -8,6 +8,7 @@ import {
   DesignMdError,
   isDesignMdDocument,
   isSidecarObject,
+  locateFrontmatter,
   renderFrontmatter,
   renderSidecar,
   sidecarGeneratedPart,
@@ -287,5 +288,29 @@ describe('isDesignMdDocument', () => {
     expect(isDesignMdDocument('---\nversion: "alpha"\nname: "Fixture"\n')).toBe(false); // never closed
     expect(isDesignMdDocument('---\n: [\n---\n')).toBe(false); // not YAML
     expect(isDesignMdDocument('text\n---\nversion: "alpha"\nname: "x"\n---\n')).toBe(false); // not leading
+  });
+});
+
+// The one locator of the leading `---` block, shared by the reader, the splice and the adopt scan.
+describe('locateFrontmatter', () => {
+  it('finds no block when the text does not open with a `---` line', () => {
+    expect(locateFrontmatter('# Architecture\n')).toEqual({ kind: 'none' });
+    expect(locateFrontmatter('text\n---\na: 1\n---\n')).toEqual({ kind: 'none' });
+    expect(locateFrontmatter('')).toEqual({ kind: 'none' });
+  });
+
+  it('returns the YAML span, the file line it starts on, and what follows the closing line', () => {
+    expect(locateFrontmatter('---\na: 1\nb: 2\n---\n# Prose\n')).toEqual({ kind: 'block', yaml: 'a: 1\nb: 2\n', firstLine: 2, bom: '', after: '# Prose\n' });
+    expect(locateFrontmatter('---\n---\nx')).toEqual({ kind: 'block', yaml: '', firstLine: 2, bom: '', after: 'x' });
+  });
+
+  it('keeps a byte order mark aside and reads CRLF lines', () => {
+    expect(locateFrontmatter('\uFEFF---\r\na: 1\r\n---\r\nrest')).toEqual({ kind: 'block', yaml: 'a: 1\r\n', firstLine: 2, bom: '\uFEFF', after: 'rest' });
+  });
+
+  it('reports a block closed by `...`, by `---` plus trailing blanks, or never closed as unreadable', () => {
+    expect(locateFrontmatter('---\na: 1\n...\nprose\n')).toEqual({ kind: 'unreadable', why: 'delimiter', line: '...' });
+    expect(locateFrontmatter('---\na: 1\n---  \nprose\n---\n')).toEqual({ kind: 'unreadable', why: 'delimiter', line: '---  ' });
+    expect(locateFrontmatter('---\na: 1\n')).toEqual({ kind: 'unreadable', why: 'unclosed' });
   });
 });
