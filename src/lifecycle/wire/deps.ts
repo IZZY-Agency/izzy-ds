@@ -1,15 +1,19 @@
 // The pinned `izzy-ds` dev dependency (Plan 3 Task 4): a journaled integrate edit of `<packageDir>/package.json`, and
 // the install that follows it. The edit is a surgical text edit: only the inserted or replaced member changes, so every
 // other byte stays (indent, line endings, number spellings such as 1.0 or 1e3, the order of integer-like keys).
-import { prettyJson, readJsonSpans, type JsonSpan } from '../json.js';
+import { readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
 import { PM_COMMANDS } from '../plan/run.js';
 import type { PackageManager } from '../../core/seams.js';
+import { escapeControls } from '../plan/diff.js';
 import type { ApplyStep, Conflict } from '../plan/types.js';
 
 type ObjectSpan = Extract<JsonSpan, { kind: 'object' }>;
 type Member = ObjectSpan['members'][number];
 
 const NAME = 'izzy-ds';
+// A plain exact version (what `npm install --save-exact` writes): the only existing value the step may replace, and
+// only when it is the one the kit itself pinned. A range, a tag, `file:`, `link:`, `workspace:` or `npm:` is the team's.
+const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /** `<packageDir>/package.json`, or `package.json` for the repo root. */
 const manifestPath = (packageDir: string) => (packageDir === '.' ? 'package.json' : `${packageDir}/package.json`);
@@ -36,6 +40,7 @@ interface Style {
   unit: string; // one level of indent
   colon: string; // `: ` or `:`
   multiline: boolean;
+  pad: string; // the space just inside a one-line object's braces: `{ "a": 1 }` or `{"a":1}`
 }
 
 function styleOf(text: string, root: ObjectSpan): Style {
@@ -44,15 +49,17 @@ function styleOf(text: string, root: ObjectSpan): Style {
     eol: text.includes('\r\n') ? '\r\n' : '\n',
     unit: first !== undefined && indentOf(leadOf(text, first)) !== '' ? indentOf(leadOf(text, first)) : '  ',
     colon: first === undefined || /:[ \t\r\n]/.test(text.slice(keyEnd(text, first), first.value.start)) ? ': ' : ':',
-    // a file with no line break is written on one line; an empty `{}` has nothing to copy, so it gets the usual layout
-    multiline: first === undefined || text.includes('\n'),
+    // an object written on one line gets its new members on that line; whether it is is read from the object itself,
+    // so the file's trailing newline doesn't count
+    multiline: text.slice(root.start, root.end).includes('\n'),
+    pad: first !== undefined && text.slice(root.start + 1, first.start) === '' ? '' : first === undefined && root.end - root.start === 2 ? '' : ' ',
   };
 }
 
 // `{ "key": <value> }` as the file lays objects out, for an object whose line starts with `indent`.
 function objectText(style: Style, indent: string, members: [string, string][]): string {
   const body = members.map(([k, v]) => `${JSON.stringify(k)}${style.colon}${v}`);
-  if (!style.multiline) return style.colon === ': ' ? `{ ${body.join(', ')} }` : `{${body.join(',')}}`;
+  if (!style.multiline) return `{${style.pad}${body.join(style.colon === ': ' ? ', ' : ',')}${style.pad}}`;
   const inner = indent + style.unit;
   return `{${style.eol}${body.map((b) => inner + b).join(`,${style.eol}`)}${style.eol}${indent}}`;
 }
@@ -64,9 +71,15 @@ function lineIndent(text: string, at: number): string {
 }
 
 // `text` with `"key": valueText` added to `obj` before member `index` (the end when `index` is the member count).
+// In an empty object the member goes right after the `{` and the object's own inside stays after it, so a reversal
+// that keeps a container's inside (json-unset with `created`, as json-hook-strip does) gives back exactly `{}`,
+// `{ }` or `{\n  }`: the new member is on its own line when that inside holds a line break, else on the brace's line.
 function addMember(text: string, obj: ObjectSpan, key: string, valueText: (indent: string) => string, style: Style, index: number): string {
   if (obj.members.length === 0) {
-    return text.slice(0, obj.start) + objectText(style, lineIndent(text, obj.start), [[key, valueText(lineIndent(text, obj.start) + style.unit)]]) + text.slice(obj.end);
+    const inside = text.slice(obj.start + 1, obj.end - 1);
+    const indent = inside.includes('\n') ? indentOf(inside) + style.unit : lineIndent(text, obj.start);
+    const lead = inside.includes('\n') ? style.eol + indent : inside;
+    return text.slice(0, obj.start + 1) + lead + `${JSON.stringify(key)}${style.colon}${valueText(indent)}` + inside + text.slice(obj.end - 1);
   }
   const at = obj.members[index];
   const lead = leadOf(text, at ?? obj.members[obj.members.length - 1]!);
@@ -77,11 +90,16 @@ function addMember(text: string, obj: ObjectSpan, key: string, valueText: (inden
 /**
  * The step that pins `izzy-ds` at exactly `version` under `devDependencies` of `<packageDir>/package.json`
  * (`pkgJson` is that file's text; a lockfile always exists, so the file does too): an `integrate` whose `after` is
- * `pkgJson` with only that member added or its value replaced, and a `json-unset` reverse. A Conflict, which the planner
- * puts in `plan.conflicts`, when the text isn't JSON as written (invalid, a duplicate key, nested too deep, not an
- * object), when `izzy-ds` is under `dependencies`, or when `devDependencies` isn't an object.
+ * `pkgJson` with only that member added or its value replaced, and a `json-unset` reverse whose `created` lists
+ * `devDependencies` when the step made it, so `remove` gives the file back byte for byte. A Conflict, which the
+ * planner puts in `plan.conflicts`, when the text isn't JSON as written (invalid, a duplicate key, nested too deep,
+ * not an object), when `izzy-ds` is under `dependencies`, when `devDependencies` isn't an object, and when
+ * `devDependencies` already has `izzy-ds` as anything but `version` or `kitPin`: the team's own entry (a range, a tag,
+ * `file:`, `link:`, `workspace:`, another exact version) is never overwritten, since no reversal could put it back.
+ * `kitPin` is the version the kit itself pinned earlier (`update` passes the manifest's `kit`): that value is the
+ * kit's, so it is replaced, and the reverse takes the key out as the superseded edit's would have.
  */
-export function devDependencyStep(pkgJson: string, version: string, packageDir = '.'): ApplyStep | Conflict {
+export function devDependencyStep(pkgJson: string, version: string, packageDir = '.', kitPin?: string): ApplyStep | Conflict {
   const file = manifestPath(packageDir);
   const conflict = (reason: string): Conflict => ({ path: file, reason });
   const read = readJsonSpans(pkgJson);
@@ -112,6 +130,15 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     const obj = dev.value as ObjectSpan;
     const own = obj.members.find((m) => m.key === NAME);
     if (own !== undefined) {
+      const current = own.value.kind === 'string' ? own.value.value : null;
+      if (current !== version && (current === null || !EXACT.test(current) || current !== kitPin)) {
+        const shown = escapeControls(pkgJson.slice(own.value.start, own.value.end));
+        return conflict(
+          current !== null && EXACT.test(current)
+            ? `devDependencies in ${file} already pins ${NAME} ${shown}, which izzy-ds didn't set; set it to "${version}" or remove it, then run the command again`
+            : `devDependencies in ${file} has ${NAME} as ${shown}, which izzy-ds won't overwrite; set it to "${version}" or remove it, then run the command again`,
+        );
+      }
       after = pkgJson.slice(0, own.value.start) + pinned + pkgJson.slice(own.value.end);
     } else {
       // npm keeps the list sorted, so a sorted list gets the entry in its place and any other list gets it at the end
@@ -122,17 +149,11 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     }
   }
 
-  // Defensive: the result must be the same document with only that entry added. Anything else is a bug in the edit.
-  const doc = JSON.parse(pkgJson) as Record<string, unknown>;
-  const devs = Object.hasOwn(doc, 'devDependencies') ? (doc.devDependencies as Record<string, unknown>) : ((doc.devDependencies = {}) as Record<string, unknown>);
-  devs[NAME] = version;
-  let edited: unknown;
-  try {
-    edited = JSON.parse(after);
-  } catch {
-    edited = undefined;
+  // Defensive: the result must be the same document as written (member order, number spellings) with only that entry
+  // set. Anything else is a bug in the edit.
+  if (!onlyThePin(pkgJson, after, version, dev === undefined)) {
+    return conflict(`izzy-ds couldn't edit ${file} safely; add "${NAME}": "${version}" to devDependencies by hand`);
   }
-  if (edited === undefined || prettyJson(edited) !== prettyJson(doc)) return conflict(`izzy-ds couldn't edit ${file} safely; add "${NAME}": "${version}" to devDependencies by hand`);
 
   return {
     kind: 'integrate',
@@ -140,8 +161,31 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     before: pkgJson,
     after,
     description: `Pin ${NAME} ${version} as a dev dependency in ${file}`,
-    reverse: { kind: 'json-unset', pointer: ['devDependencies', NAME], value: version },
+    reverse: { kind: 'json-unset', pointer: ['devDependencies', NAME], value: version, created: dev === undefined ? [['devDependencies']] : [] },
   };
+}
+
+// True when `after`, read as written, is `before` with `devDependencies["izzy-ds"]` set to `version` (and with a new
+// `devDependencies` holding only it as the last member when `created`): with the pin taken out of both, the two are
+// the same node by node (sameJsonNode), so a moved member or a respelled number (1.0, 1e3, a long integer) fails it.
+function onlyThePin(before: string, after: string, version: string, created: boolean): boolean {
+  const a = readJsonSource(before);
+  const b = readJsonSource(after);
+  if (!a.ok || !b.ok || a.tree.kind !== 'object' || b.tree.kind !== 'object') return false;
+  const devOf = (members: [string, JsonNode][]) => members.find(([k]) => k === 'devDependencies')?.[1];
+  const dev = devOf(b.tree.members);
+  if (dev?.kind !== 'object') return false;
+  const pins = dev.members.filter(([k]) => k === NAME);
+  if (pins.length !== 1 || !sameJsonNode(pins[0]![1], { kind: 'string', value: version })) return false;
+  const unpinned = (members: [string, JsonNode][]): [string, JsonNode][] =>
+    members.map(([k, v]): [string, JsonNode] => (k === 'devDependencies' && v.kind === 'object' ? [k, { kind: 'object', members: v.members.filter(([dk]) => dk !== NAME) }] : [k, v]));
+  let rest = b.tree.members;
+  if (created) {
+    const last = rest[rest.length - 1];
+    if (last?.[0] !== 'devDependencies' || dev.members.length !== 1) return false;
+    rest = rest.slice(0, -1);
+  }
+  return sameJsonNode({ kind: 'object', members: unpinned(a.tree.members) }, { kind: 'object', members: unpinned(rest) });
 }
 
 /**

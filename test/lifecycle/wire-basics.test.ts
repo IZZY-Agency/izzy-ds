@@ -1,4 +1,5 @@
-import { mkdir, symlink } from 'node:fs/promises';
+import { mkdir, symlink, truncate } from 'node:fs/promises';
+import { readTextHeadSafe } from '../../src/core/safe-fs.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadCompat, type Compat } from '../../src/core/compat.js';
@@ -6,6 +7,7 @@ import { PackageManagerError, detectAgents, detectPackageManager, detectPlatform
 import { IMPECCABLE_RELEASES, impeccableInstall, installedImpeccableVersion } from '../../src/lifecycle/impeccable.js';
 import { upsertBlock, blockTextProblem } from '../../src/lifecycle/plan/blocks.js';
 import { REGENERATED_KIT_BLOCKS, applyReversal } from '../../src/lifecycle/plan/ownership.js';
+import { reversalSchema } from '../../src/lifecycle/plan/plan-file.js';
 import { assertRunAllowed } from '../../src/lifecycle/plan/run.js';
 import type { ApplyStep, Conflict } from '../../src/lifecycle/plan/types.js';
 import { devDependencyStep, installStep } from '../../src/lifecycle/wire/deps.js';
@@ -65,6 +67,9 @@ describe('detectPackageManager', () => {
   };
   const PNPM_FIELD = JSON.stringify({ name: 'site', packageManager: 'pnpm@10.0.0' });
   const YARN_FIELD = JSON.stringify({ name: 'site', packageManager: 'yarn@4.0.0' });
+  const YARN1_FIELD = JSON.stringify({ name: 'site', packageManager: 'yarn@1.22.22' });
+  const PNP_MSG = "Yarn Plug'n'Play isn't supported in 0.1; set nodeLinker: node-modules (or pnpm) in .yarnrc.yml";
+  const YARN_FIELD_MSG = 'add "packageManager": "yarn@<exact version>" to package.json so CI installs that exact version through Corepack';
 
   it('npm for package-lock.json, with the lockfile path and no packageManager field', async () => {
     const root = await repo({ 'package-lock.json': '{}', 'package.json': '{"name":"site"}' });
@@ -86,13 +91,53 @@ describe('detectPackageManager', () => {
     expect((await detectPackageManager(root)).packageManagerField).toBe(field);
   });
 
-  it('yarn-berry with .yarnrc.yml (node-modules or pnpm linker), yarn-classic without', async () => {
+  it('yarn-berry with .yarnrc.yml (node-modules or pnpm linker), yarn-classic for a 1.x packageManager field', async () => {
     const berry = await repo({ 'yarn.lock': '', '.yarnrc.yml': 'nodeLinker: node-modules\n', 'package.json': YARN_FIELD });
     expect(await detectPackageManager(berry)).toEqual({ pm: 'yarn-berry', lockfile: 'yarn.lock', packageManagerField: 'yarn@4.0.0' });
     const viaPnpm = await repo({ 'yarn.lock': '', '.yarnrc.yml': 'nodeLinker: pnpm # comment\n', 'package.json': YARN_FIELD });
     expect((await detectPackageManager(viaPnpm)).pm).toBe('yarn-berry');
-    const classic = await repo({ 'yarn.lock': '', 'package.json': YARN_FIELD });
-    expect((await detectPackageManager(classic)).pm).toBe('yarn-classic');
+    const classic = await repo({ 'yarn.lock': '', 'package.json': YARN1_FIELD });
+    expect(await detectPackageManager(classic)).toEqual({ pm: 'yarn-classic', lockfile: 'yarn.lock', packageManagerField: 'yarn@1.22.22' });
+  });
+
+  it("decides classic or Berry by packageManager's major version, not by .yarnrc.yml", async () => {
+    // Yarn 1 ignores .yarnrc.yml, so a leftover one does not make the project Berry (no --immutable for Yarn 1)
+    const classicWithRc = await repo({ 'yarn.lock': '', '.yarnrc.yml': 'enableTelemetry: false\n', 'package.json': YARN1_FIELD });
+    expect((await detectPackageManager(classicWithRc)).pm).toBe('yarn-classic');
+    // what `corepack use yarn@4` leaves: no .yarnrc.yml, so Plug'n'Play, Berry's default
+    await refused(await repo({ 'yarn.lock': '', 'package.json': YARN_FIELD }), PNP_MSG);
+    await refused(await repo({ 'yarn.lock': '', 'package.json': JSON.stringify({ packageManager: 'yarn@2.4.3' }) }), PNP_MSG);
+    const two = await repo({ 'yarn.lock': '', '.yarnrc.yml': 'nodeLinker: "node-modules"\n', 'package.json': JSON.stringify({ packageManager: 'yarn@2.4.3' }) });
+    expect((await detectPackageManager(two)).pm).toBe('yarn-berry');
+  });
+
+  it('reads nodeLinker from .yarnrc.yml in packageDir and each parent folder up to the root, the nearest one that sets it', async () => {
+    const fromRoot = await repo({ '.yarnrc.yml': 'nodeLinker: node-modules\n', 'web/yarn.lock': '', 'web/package.json': YARN_FIELD });
+    expect(await detectPackageManager(fromRoot, 'web')).toEqual({ pm: 'yarn-berry', lockfile: 'web/yarn.lock', packageManagerField: 'yarn@4.0.0' });
+    const deep = await repo({ '.yarnrc.yml': 'nodeLinker: pnpm\n', 'apps/web/yarn.lock': '', 'apps/web/package.json': YARN_FIELD });
+    expect((await detectPackageManager(deep, 'apps/web')).pm).toBe('yarn-berry');
+    // a nearer file that doesn't set nodeLinker leaves the parent's in force
+    const merged = await repo({ '.yarnrc.yml': 'nodeLinker: node-modules\n', 'web/.yarnrc.yml': 'enableTelemetry: false\n', 'web/yarn.lock': '', 'web/package.json': YARN_FIELD });
+    expect((await detectPackageManager(merged, 'web')).pm).toBe('yarn-berry');
+    const nearerWins = await repo({ '.yarnrc.yml': 'nodeLinker: pnp\n', 'web/.yarnrc.yml': 'nodeLinker: node-modules\n', 'web/yarn.lock': '', 'web/package.json': YARN_FIELD });
+    expect((await detectPackageManager(nearerWins, 'web')).pm).toBe('yarn-berry');
+    await refused(
+      await repo({ '.yarnrc.yml': 'nodeLinker: node-modules\n', 'web/.yarnrc.yml': 'nodeLinker: pnp\n', 'web/yarn.lock': '', 'web/package.json': YARN_FIELD }),
+      PNP_MSG,
+      'web',
+    );
+    // a nearer file that can't be read as YAML can't be shown to leave the linker alone
+    await refused(
+      await repo({ '.yarnrc.yml': 'nodeLinker: node-modules\n', 'web/.yarnrc.yml': 'nodeLinker: [\n', 'web/yarn.lock': '', 'web/package.json': YARN_FIELD }),
+      PNP_MSG,
+      'web',
+    );
+  });
+
+  it('without a packageManager field, keeps the .yarnrc.yml rule and then asks for the field', async () => {
+    await refused(await repo({ 'yarn.lock': '', '.yarnrc.yml': 'enableTelemetry: false\n', 'package.json': '{}' }), PNP_MSG);
+    await refused(await repo({ 'yarn.lock': '', '.yarnrc.yml': 'nodeLinker: node-modules\n', 'package.json': '{}' }), YARN_FIELD_MSG);
+    await refused(await repo({ 'yarn.lock': '', 'package.json': '{}' }), YARN_FIELD_MSG);
   });
 
   it('refuses a repo with no lockfile', async () => {
@@ -138,7 +183,11 @@ describe('detectPackageManager', () => {
 
   it("refuses an unsafe packageDir before it looks at anything", async () => {
     const root = await repo({ 'package-lock.json': '{}' });
-    for (const bad of ['my app', 'web/../x', '..', '../x', '/abs', 'a//b', './web', 'a/./b', '', 'web/', 'we$b', 'a\\b', '-x y']) {
+    for (const bad of [
+      'my app', 'web/../x', '..', '../x', '/abs', 'a//b', './web', 'a/./b', '', 'web/', 'we$b', 'a\\b', '-x y',
+      // a leading '-' reads as a flag; a trailing '.' is dropped on Windows; a device name opens the device there
+      '-x', '--prefix', 'web.', '...', 'web./x', 'nul', 'CON', 'a/aux', 'NUL.txt', 'com1', 'lpt9.json',
+    ]) {
       await refused(
         root,
         `packageDir ${bad} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`,
@@ -171,6 +220,18 @@ describe('detectPackageManager', () => {
     await symlink('real', path.join(root, 'lnk'));
     await mkdir(path.join(root, 'real', 'sub'));
     await refused(root, 'packageDir lnk/sub is a symlink to real/sub; set packageDir to real/sub', 'lnk/sub');
+    // a folder whose name starts with '..' is inside the repository
+    await mkdir(path.join(root, '..web'));
+    await symlink('..web', path.join(root, 'dots'));
+    await refused(root, 'packageDir dots is a symlink to ..web; set packageDir to ..web', 'dots');
+  });
+
+  it('names <packageDir>/package.json in the packageManager message', async () => {
+    await refused(
+      await repo({ 'web/pnpm-lock.yaml': '', 'web/package.json': '{}' }),
+      'add "packageManager": "pnpm@<exact version>" to web/package.json so CI installs that exact version through Corepack',
+      'web',
+    );
   });
 
   it.skipIf(process.platform === 'win32')('refuses a packageDir that links outside the repository', async () => {
@@ -226,7 +287,7 @@ describe('devDependencyStep', () => {
     expect(step.path).toBe('package.json');
     expect(step.before).toBe(before);
     expect(step.after).toBe('{\n    "name": "site",\n    "devDependencies": {\n        "izzy-ds": "0.1.0"\n    }\n}\n');
-    expect(step.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0' });
+    expect(step.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [['devDependencies']] });
     expect(step.description).toMatch(/izzy-ds/);
   });
 
@@ -265,16 +326,17 @@ describe('devDependencyStep', () => {
 
   it('replaces only the value when izzy-ds is already a devDependency, and is a no-op at the same version', () => {
     const old = '{\n  "devDependencies": {\n    "izzy-ds":   "0.0.9",\n    "x": 1.0\n  }\n}\n';
-    expect(after(old)).toBe('{\n  "devDependencies": {\n    "izzy-ds":   "0.1.0",\n    "x": 1.0\n  }\n}\n');
+    expect(asStep(devDependencyStep(old, '0.1.0', '.', '0.0.9')).after).toBe('{\n  "devDependencies": {\n    "izzy-ds":   "0.1.0",\n    "x": 1.0\n  }\n}\n');
     const same = '{"devDependencies":{"izzy-ds":"0.1.0"}}';
     const step = asStep(devDependencyStep(same, '0.1.0'));
     expect(step.after).toBe(step.before);
   });
 
-  it('fills an empty devDependencies and an empty document', () => {
-    expect(after('{\n  "devDependencies": {}\n}\n')).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
-    expect(after('{}\n')).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
-    expect(after('{}')).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}');
+  it('fills an empty devDependencies and an empty document right after the brace, so the reverse gives back `{}`', () => {
+    expect(after('{\n  "devDependencies": {}\n}\n')).toBe('{\n  "devDependencies": {"izzy-ds": "0.1.0"}\n}\n');
+    expect(after('{}\n')).toBe('{"devDependencies": {"izzy-ds": "0.1.0"}}\n');
+    expect(after('{}')).toBe('{"devDependencies": {"izzy-ds": "0.1.0"}}');
+    expect(after('{\n}\n')).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
   });
 
   it('keeps every byte outside the edited member: number spellings, integer-like key order, whitespace', () => {
@@ -311,11 +373,105 @@ describe('devDependencyStep', () => {
     }
   });
 
-  it('its reverse also applies when the step made devDependencies', () => {
+  it('records devDependencies as created when it makes it, and its reverse takes it out again, byte for byte', () => {
     const step = asStep(devDependencyStep('{\n  "name": "site"\n}\n', '0.1.0'));
-    const undone = applyReversal(step.after, step.reverse!);
-    expect(undone).not.toBeNull();
-    expect(JSON.parse(undone!)).toEqual({ name: 'site', devDependencies: {} });
+    expect(step.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [['devDependencies']] });
+    for (const before of [
+      '{\n  "name": "site"\n}\n',
+      '{\r\n\t"name": "site",\r\n\t"b": 1.0\r\n}\r\n',
+      '{"name":"site"}',
+      '{"name":"site"}\n',
+      '{ "name": "site" }',
+      '{}',
+      '{}\n',
+      '{\n}\n',
+      '{ }',
+    ]) {
+      const s = asStep(devDependencyStep(before, '0.1.0'));
+      expect(JSON.parse(s.after)).toEqual({ ...(JSON.parse(before) as object), devDependencies: { 'izzy-ds': '0.1.0' } });
+      expect(applyReversal(s.after, s.reverse!)).toBe(before);
+    }
+  });
+
+  it("an existing devDependencies is the team's: its reverse keeps it, byte for byte, even when it empties", () => {
+    for (const before of [
+      '{\n  "devDependencies": {}\n}\n',
+      '{\n  "devDependencies": {\n  }\n}\n',
+      '{ "devDependencies": { } }',
+      '{\n  "devDependencies": {\n    "eslint": "9.0.0"\n  }\n}\n',
+    ]) {
+      const s = asStep(devDependencyStep(before, '0.1.0'));
+      expect(s.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [] });
+      expect(JSON.parse(s.after)).toEqual({ devDependencies: { ...(JSON.parse(before) as { devDependencies: object }).devDependencies, 'izzy-ds': '0.1.0' } });
+      expect(applyReversal(s.after, s.reverse!)).toBe(before);
+    }
+  });
+
+  it('writes a member into an empty object with its own inside kept after it', () => {
+    expect(after('{\n  "devDependencies": {\n  }\n}\n')).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
+    expect(after('{ "devDependencies": { } }')).toBe('{ "devDependencies": { "izzy-ds": "0.1.0" } }');
+  });
+
+  it('keeps a one-line file with a trailing newline one line', () => {
+    expect(after('{"name":"site"}\n')).toBe('{"name":"site","devDependencies":{"izzy-ds":"0.1.0"}}\n');
+    expect(after('{"name":"site","devDependencies":{}}\n')).toBe('{"name":"site","devDependencies":{"izzy-ds":"0.1.0"}}\n');
+  });
+
+  it('gives a Conflict, overwriting nothing, when izzy-ds is already there as anything but a plain exact version', () => {
+    for (const value of ['"file:../izzy-ds"', '"link:../izzy-ds"', '"workspace:*"', '"^0.1.0"', '"~0.1.0"', '">=0.1.0"', '"0.1"', '"latest"', '"v0.1.0"', '"=0.1.0"', '"npm:izzy-ds@0.1.0"', '1', 'null', '{}']) {
+      const r = devDependencyStep(`{"devDependencies":{"izzy-ds":${value}}}`, '0.1.0', 'web');
+      expect('kind' in r).toBe(false);
+      expect(r).toEqual({ path: 'web/package.json', reason: expect.stringContaining('izzy-ds') });
+    }
+  });
+
+  it('gives a Conflict for another exact version, unless it is the one the kit itself pinned', () => {
+    const before = '{\n  "devDependencies": {\n    "izzy-ds": "0.0.9"\n  }\n}\n';
+    const r = devDependencyStep(before, '0.1.0');
+    expect('kind' in r).toBe(false);
+    expect(r).toEqual({ path: 'package.json', reason: expect.stringContaining('0.0.9') });
+    expect('kind' in devDependencyStep(before, '0.1.0', '.', '0.0.8')).toBe(false);
+    // update re-pins the kit's own earlier pin; its reverse takes the key out, as the init it supersedes would have
+    const s = asStep(devDependencyStep(before, '0.1.0', '.', '0.0.9'));
+    expect(s.after).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
+    expect(s.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [] });
+    // a prerelease or build is still an exact version
+    expect(asStep(devDependencyStep('{"devDependencies":{"izzy-ds":"0.1.0-rc.1"}}', '0.1.0', '.', '0.1.0-rc.1')).after).toBe('{"devDependencies":{"izzy-ds":"0.1.0"}}');
+  });
+
+  it('init then remove gives package.json back byte for byte', () => {
+    for (const before of [
+      '{\n  "name": "site",\n  "devDependencies": {\n    "eslint": "9.0.0",\n    "vitest": "5.0.0"\n  }\n}\n',
+      '{\n    "name": "site",\n    "scripts": { "a": "b" }\n}\n',
+      '{"name":"site","devDependencies":{"z":"1"}}\n',
+    ]) {
+      const s = asStep(devDependencyStep(before, '0.1.0'));
+      expect(applyReversal(s.after, s.reverse!)).toBe(before);
+    }
+  });
+});
+
+describe('json-unset with created containers (applyReversal)', () => {
+  it('takes out a created container it empties, and keeps one the team had', () => {
+    const text = '{\n  "a": 1,\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n';
+    const unset = { kind: 'json-unset' as const, pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0' };
+    expect(applyReversal(text, { ...unset, created: [['devDependencies']] })).toBe('{\n  "a": 1\n}\n');
+    expect(applyReversal(text, { ...unset, created: [] })).toBe('{\n  "a": 1,\n  "devDependencies": {\n  }\n}\n');
+    // an older journal, with no created list: as before, the key goes and the container stays, emptied
+    expect(applyReversal(text, unset)).toBe('{\n  "a": 1,\n  "devDependencies": {}\n}\n');
+  });
+
+  it('keeps a created container the team has since added to', () => {
+    const text = '{\n  "devDependencies": {\n    "izzy-ds": "0.1.0",\n    "eslint": "9.0.0"\n  }\n}\n';
+    expect(applyReversal(text, { kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [['devDependencies']] })).toBe(
+      '{\n  "devDependencies": {\n    "eslint": "9.0.0"\n  }\n}\n',
+    );
+  });
+
+  it('is accepted in a plan file and a journal edit', () => {
+    const r = { kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [['devDependencies']] };
+    expect(reversalSchema.parse(r)).toEqual(r);
+    expect(() => reversalSchema.parse({ ...r, created: [[]] })).toThrow();
   });
 });
 
@@ -453,5 +609,37 @@ describe('installedImpeccableVersion', () => {
     expect(await installedImpeccableVersion(await repo({ 'README.md': 'x' }))).toBeNull();
     expect(await installedImpeccableVersion(await repo({ '.claude/skills/impeccable/SKILL.md': '---\nname: impeccable\n---\nversion: 9.9.9\n' }))).toBeNull();
     expect(await installedImpeccableVersion(await repo({ '.claude/skills/impeccable/SKILL.md': 'version: 9.9.9\n' }))).toBeNull();
+  });
+
+  it('returns only a version-shaped value, never text a later report would print as it is', async () => {
+    const at = (v: string) => repo({ '.claude/skills/impeccable/SKILL.md': `---\nversion: ${v}\n---\n` });
+    for (const bad of ['"\\u001b[2J4.7.0"', '4.7', 'latest', '"4.7.0 "', `"${'1'.repeat(10_000)}.0.0"`, '"4.7.0\\n"', 'v4.7.0']) {
+      expect(await installedImpeccableVersion(await at(bad))).toBeNull();
+    }
+    expect(await installedImpeccableVersion(await at('4.11.1'))).toBe('4.11.1');
+    expect(await installedImpeccableVersion(await at('4.12.0-beta.1'))).toBe('4.12.0-beta.1');
+    expect(await installedImpeccableVersion(await at('4.12.0+build.7'))).toBe('4.12.0+build.7');
+  });
+
+  it('reads only the head of SKILL.md, so a huge file is no problem', async () => {
+    const root = await repo({ '.claude/skills/impeccable/SKILL.md': '---\nversion: 4.7.0\n---\n' });
+    // sparse: 600 MB on paper, more than a JavaScript string can hold, so reading it whole throws
+    await truncate(path.join(root, '.claude/skills/impeccable/SKILL.md'), 600 * 1024 * 1024);
+    expect(await installedImpeccableVersion(root)).toBe('4.7.0');
+  });
+});
+
+describe('readTextHeadSafe', () => {
+  it('reads at most the given number of bytes, dropping a character cut at the end', async () => {
+    const root = await repo({ 'a.txt': 'abcédef' }); // é is two bytes in UTF-8
+    expect(await readTextHeadSafe(root, 'a.txt', 4)).toBe('abc');
+    expect(await readTextHeadSafe(root, 'a.txt', 5)).toBe('abcé');
+    expect(await readTextHeadSafe(root, 'a.txt', 1000)).toBe('abcédef');
+  });
+
+  it('refuses what readTextSafe refuses: a path leaving the root, a directory', async () => {
+    const root = await repo({ 'd/x': '' });
+    await expect(readTextHeadSafe(root, '../x', 10)).rejects.toThrow();
+    await expect(readTextHeadSafe(root, 'd', 10)).rejects.toThrow(/directory/);
   });
 });

@@ -3,7 +3,7 @@
 // this table lists them so the plan, `doctor` and `remove` can name them, and so they are never taken for izzy-ds's.
 import { parse as parseYaml } from 'yaml';
 import type { Compat } from '../core/compat.js';
-import { readTextSafe } from '../core/safe-fs.js';
+import { readTextHeadSafe } from '../core/safe-fs.js';
 import type { AgentId, ApplyStep, HookListing } from './plan/types.js';
 
 export interface ImpeccableRelease {
@@ -70,9 +70,13 @@ export function impeccableInstall(compat: Compat, agents: AgentId[]): { step: Ex
 // Where each agent's install puts the skill: claude-code, codex (`.agents`) and cursor, in that order.
 const SKILL_FILES = ['.claude/skills/impeccable/SKILL.md', '.agents/skills/impeccable/SKILL.md', '.cursor/skills/impeccable/SKILL.md'] as const;
 const MAX_FRONTMATTER = 16 * 1024;
+// A semver version, with its optional prerelease and build: the only shape returned, so a planted value (escape
+// sequences, a long string) never reaches doctor's or update's output.
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const MAX_VERSION = 64;
 
 function frontmatterVersion(text: string): string | null {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.slice(0, MAX_FRONTMATTER));
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (m === null) return null;
   let doc: unknown;
   try {
@@ -83,18 +87,23 @@ function frontmatterVersion(text: string): string | null {
   const own = (o: unknown, k: string): unknown => (o !== null && typeof o === 'object' && Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined);
   // the Claude Code and Cursor installs write `version:`; the Codex one writes it under `metadata:`
   const v = own(doc, 'version') ?? own(own(doc, 'metadata'), 'version');
-  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+  return typeof v === 'string' && v.length <= MAX_VERSION && VERSION.test(v) ? v : null;
 }
 
 /**
  * The `version` in the frontmatter of the first existing of the claude-code, codex and cursor skill files, or null
- * when none exists, that file has no version, or it can't be read (a link is never followed).
+ * when none exists, that file has no semver-shaped version in its first 16 KB, or it can't be read (a link leaving the
+ * repository is skipped).
+ *
+ * This is the version of the installed skill bundle, not of the impeccable CLI that installed it, and it is not
+ * comparable to compat.tools.impeccable: `npx impeccable@4.7.0 install` downloads the current skill release, so on
+ * 2026-11-26 it wrote skills whose SKILL.md says 4.11.1 (Task 4 fix round 1, the report's open question for the owner).
  */
 export async function installedImpeccableVersion(root: string): Promise<string | null> {
   for (const rel of SKILL_FILES) {
     let text: string;
     try {
-      text = await readTextSafe(root, rel);
+      text = await readTextHeadSafe(root, rel, MAX_FRONTMATTER);
     } catch {
       continue; // absent, or not a plain file inside the repo
     }
