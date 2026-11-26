@@ -4,9 +4,10 @@
 //     which can't list itself (Plan 0's homeLayout for consumers: registry, specs, foundations, PRODUCT.md, DESIGN.md,
 //     the sidecar and the tokens under .izzy-ds/home/);
 //   - a generated create of the same bytes at the repo root for PRODUCT.md, DESIGN.md and .impeccable/design.json, when
-//     the artifact lists them: impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file,
-//     and its skill reads PRODUCT.md and DESIGN.md from the root (a team's own file in the way is left as it is: that
-//     create is left out of the plan with a note naming it, so the rest applies);
+//     the artifact lists them, and with packageDir below the root DESIGN.md and the sidecar again at <packageDir>/
+//     (consumerCopies): impeccable's detector finds DESIGN.md and the sidecar by walking up from each scanned file to the
+//     nearest package.json, and its skill reads PRODUCT.md and DESIGN.md from the root (a team's own file in the way is
+//     left as it is: that create is left out of the plan with a note naming it, so the rest applies);
 //   - a delete for every file under HOME_DIR the artifact doesn't list (never the mounted artifact, nor the very file a
 //     listed spelling reaches on this disk), and for each root
 //     copy it no longer lists, but only while that copy equals the HOME_DIR one on disk, so a team's file is never deleted;
@@ -26,6 +27,7 @@ import { cliCommand } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
 import { ARTIFACT_PATH } from './artifact.js';
+import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { assertPackageDir } from '../detect.js';
 import { isMissing } from '../errno.js';
@@ -40,8 +42,8 @@ export type SyncingCommand = 'sync' | 'init' | 'adopt';
  * The note for a root copy a project file is in the way of (one that exists, differs, and isn't the previous sync's copy,
  * byte-equal to the HOME_DIR one): syncSteps leaves that create out, so the rest of the plan applies and the file stays.
  */
-export const inTheWayNote = (p: string, command: SyncingCommand = 'sync'): string =>
-  `${p}: a project file is in the way of the home's copy, so ${command} leaves it as it is; the home's copy is in ${HOME_DIR}/${p} (move your content into the home to receive it here)`;
+export const inTheWayNote = (p: string, command: SyncingCommand = 'sync', from = p): string =>
+  `${p}: a project file is in the way of the home's copy, so ${command} leaves it as it is; the home's copy is in ${HOME_DIR}/${from} (move your content into the home to receive it here)`;
 
 // Whatever the file system refuses while sync reads the consumer's tree (EACCES, ELOOP, a name it can't decode, ...): a
 // PlanError naming the path and the error code, so sync exits 2 with it, never a stack trace. Its own refusals pass through.
@@ -67,12 +69,6 @@ async function bytesOf(root: string, rel: string): Promise<Uint8Array> {
   } catch (err) {
     throw readFailure(rel, err);
   }
-}
-
-// The root copies (homeLayout({ role: 'both' })'s product, design and sidecar): PRODUCT.md, DESIGN.md, .impeccable/design.json.
-function rootCopies(): string[] {
-  const both = homeLayout({ role: 'both' });
-  return [both.product, both.design, both.sidecar];
 }
 
 // Every plain file under HOME_DIR, sorted. `.izzy-ds`, HOME_DIR and every folder below must be plain folders, and every
@@ -156,18 +152,18 @@ export async function syncSteps(
   // folder) keeps its place: its create is left out with a note, so the mirror and the pin still apply (ruling, fix round 1).
   const copies: ApplyStep[] = [];
   const notes: string[] = [];
-  for (const p of rootCopies().filter(listedHere)) {
-    const want = contents(p);
-    const mine = await entryAt(root, p);
+  for (const { at, from } of consumerCopies(config).filter((c) => listedHere(c.from))) {
+    const want = contents(from);
+    const mine = await entryAt(root, at);
     if (mine !== 'missing') {
-      const mounted = mine === 'other' ? null : await plainFile(root, `${HOME_DIR}/${p}`);
+      const mounted = mine === 'other' ? null : await plainFile(root, `${HOME_DIR}/${from}`);
       const replaceable = mine !== 'other' && (sha256(mine) === sha256(want) || (mounted !== null && sha256(mine) === sha256(mounted)));
       if (!replaceable) {
-        notes.push(inTheWayNote(p, command));
+        notes.push(inTheWayNote(at, command, from));
         continue;
       }
     }
-    copies.push({ kind: 'create', path: p, contents: want, owner: 'generated' });
+    copies.push({ kind: 'create', path: at, contents: want, owner: 'generated' });
   }
 
   // A file under HOME_DIR the artifact doesn't list goes, unless it is the very file a listed spelling reaches on this disk
@@ -183,12 +179,12 @@ export async function syncSteps(
     drops.push({ kind: 'delete', path: p, digest: sha256(await bytesOf(root, p)), description: `${p}: the home's artifact no longer lists it` });
   }
   const copyDrops: ApplyStep[] = [];
-  for (const p of rootCopies()) {
-    if (listedHere(p)) continue;
-    const mine = await plainFile(root, p);
-    const mounted = mine === null ? null : await plainFile(root, `${HOME_DIR}/${p}`);
+  for (const { at, from } of consumerCopies(config)) {
+    if (listedHere(from)) continue;
+    const mine = await plainFile(root, at);
+    const mounted = mine === null ? null : await plainFile(root, `${HOME_DIR}/${from}`);
     if (mine === null || mounted === null || sha256(mine) !== sha256(mounted)) continue; // the team's own file: kept
-    copyDrops.push({ kind: 'delete', path: p, digest: sha256(mine), description: `${p}: the home's artifact no longer lists it, and it is the previous sync's copy` });
+    copyDrops.push({ kind: 'delete', path: at, digest: sha256(mine), description: `${at}: the home's artifact no longer lists it, and it is the previous sync's copy` });
   }
 
   const specsDir = homeLayout({ role: 'home' }).specs;

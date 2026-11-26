@@ -189,6 +189,50 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'pass' })]);
   });
 
+  // PR #21 review, area 4 (ruling 3, progress.md's monorepo ruling): with packageDir below the root, the consumer gets
+  // DESIGN.md and the sidecar again beside packageDir (mirrorHomes' layout), where impeccable looks from the web app;
+  // sync writes and replaces them, the home check verifies them, and a team file there is left with a note
+  it('copies DESIGN.md and the sidecar beside a packageDir below the root, replaces and verifies them, and leaves a team file there', async () => {
+    const inWeb = (c: Consumer) => {
+      const config = JSON.parse(fs.readFileSync(path.join(c.root, CONFIG_PATH), 'utf8')) as Record<string, unknown>;
+      write(c.root, CONFIG_PATH, JSON.stringify({ ...config, packageDir: 'web' }, null, 2) + '\n'); // test input: the web app in web/
+      return c;
+    };
+    const AT_WEB = ['web/DESIGN.md', 'web/.impeccable/design.json'];
+    const c = inWeb(consumer());
+    const v1 = rel('0.1.0');
+    const first = await sync(c);
+    expect(first.io.stderr).toEqual([]);
+    expect(first.code).toBe(0);
+    const creates = pathsOf((await readPlan(c.root)).steps, 'create');
+    expect(creates).toEqual(expect.arrayContaining([...ROOT_COPIES, ...AT_WEB]));
+    expect(creates).not.toContain('web/PRODUCT.md');
+    expect((await apply(c)).code).toBe(0);
+    expect(bytes(c.root, 'web/DESIGN.md')).toEqual(v1.files['DESIGN.md']);
+    expect(bytes(c.root, 'web/.impeccable/design.json')).toEqual(v1.files['.impeccable/design.json']);
+    const config = await loadConfig(c.root);
+    expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ outcome: 'pass' })]);
+    // a copy edited by hand fails the home check, naming it
+    write(c.root, 'web/DESIGN.md', '# edited by hand (test input)\n');
+    const [edited] = await homeArtifactCheck.run(checkCtx(c.root, config));
+    expect(edited).toEqual(expect.objectContaining({ outcome: 'error', detail: expect.stringContaining('web/DESIGN.md') }));
+    fs.writeFileSync(path.join(c.root, 'web/DESIGN.md'), v1.files['DESIGN.md']!);
+    // the next release replaces the previous sync's copies there exactly as at the root
+    expect((await sync(c, { ref: TAG('0.2.0') })).code).toBe(0);
+    const moved = pathsOf((await readPlan(c.root)).steps, 'create');
+    expect(moved.includes('web/DESIGN.md')).toBe(moved.includes('DESIGN.md'));
+    expect(moved.includes('web/.impeccable/design.json')).toBe(moved.includes('.impeccable/design.json'));
+
+    // a team's own DESIGN.md in web/ keeps its place: no create, a note naming it and the home's copy
+    const d = inWeb(consumer('0.1.0', { 'web/DESIGN.md': '# our web design (test input)\n' }));
+    expect((await sync(d)).code).toBe(0);
+    const plan = await readPlan(d.root);
+    expect(pathsOf(plan.steps, 'create')).not.toContain('web/DESIGN.md');
+    expect(pathsOf(plan.steps, 'create')).toContain('DESIGN.md');
+    expect(plan.notes).toContain(inTheWayNote('web/DESIGN.md', 'sync', 'DESIGN.md'));
+    expect(inTheWayNote('web/DESIGN.md', 'sync', 'DESIGN.md')).toContain(`the home's copy is in ${HOME_DIR}/DESIGN.md`);
+  });
+
   it('marks a CODEOWNERS block holding a team line needs-confirmation: no TTY and no --yes exits 2 and leaves it, --yes applies it', async () => {
     const at = '.github/CODEOWNERS';
     const team = '# team rules (test input)\n* @octo-org/everyone\n';

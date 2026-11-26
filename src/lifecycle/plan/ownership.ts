@@ -18,6 +18,7 @@ import { directoryInTheWay, fold, isDirectoryRead, inClassGlob, inKitSkillDir, i
 import { mergePlatformPatch } from './platform-patch.js';
 import { PlanError, type ApplyStep, type LifecycleCommand, type Reversal } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
+import { consumerCopies } from '../consumer-copies.js';
 
 export type PathClass = Owner | 'state' | 'build-only';
 export interface Ownership {
@@ -49,8 +50,10 @@ export const HOOK_HOSTS: readonly string[] = ['.claude/settings.json', '.codex/h
 export const SCHEMA_BEARING: readonly string[] = ['.izzy-ds/config.json', 'specs/**/*.md'];
 
 const ROOT = homeLayout({ role: 'both' });
-// A consumer's generated root copies of the home's files (spec §9.4): only `sync` writes them.
+// A consumer's generated root copies of the home's files (spec §9.4): only `sync` writes them. With packageDir below
+// the root, DESIGN.md and the sidecar beside it too (consumerCopies, PR #21 review).
 export const CONSUMER_ROOT_COPIES: readonly string[] = [ROOT.product, ROOT.design, ROOT.sidecar];
+const consumerCopyPaths = (packageDir: string): string[] => consumerCopies({ packageDir }).map((c) => c.at);
 // In a home or both repo only `izzy-ds build` writes these (Plan 1): they mix generated parts with project prose
 // and impeccable's sidecar sections.
 const BUILD_ONLY: readonly string[] = [ROOT.design, ROOT.sidecar];
@@ -296,7 +299,7 @@ const NO_CONTEXT: OwnershipContext = { links: [], manifest: { version: 1, kit: '
 // configuration outside the kit's skill folders, or a protectedKind file outside KIT_CREATE_GLOBS (round 7).
 function makeOwnership(config: Config | null, manifest: KitManifest, registryPaths: readonly string[], links: AgentLinks): Ownership {
   const role = config?.role ?? 'both';
-  const roleFiles = new Set((role === 'consumer' ? CONSUMER_ROOT_COPIES : BUILD_ONLY).map(fold));
+  const roleFiles = new Set((role === 'consumer' ? consumerCopyPaths(config?.packageDir ?? '.') : BUILD_ONLY).map(fold));
   const roleClass: PathClass = role === 'consumer' ? 'generated' : 'build-only';
   const generatedFiles = new Set(registryPaths.map(fold));
   const generatedGlobs = [...GENERATED, ...Object.values(config?.platforms ?? {}).flatMap((pc) => pc?.generated ?? [])];
@@ -1243,7 +1246,7 @@ function checkStep(
     if (refusal) refuse(command, step, refusal[0], refusal[1]);
   }
   // sync's generated files: the mirror under .izzy-ds/home/ and a consumer's root copies
-  const mirrored = step.path.startsWith(`${HOME_DIR}/`) || (own.role === 'consumer' && CONSUMER_ROOT_COPIES.includes(step.path));
+  const mirrored = step.path.startsWith(`${HOME_DIR}/`) || (own.role === 'consumer' && consumerCopyPaths(own.packageDir).includes(step.path));
 
   switch (step.kind) {
     case 'create': {
