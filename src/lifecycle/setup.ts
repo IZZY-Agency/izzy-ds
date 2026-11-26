@@ -35,7 +35,6 @@ import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wir
 import { SKILL_DIRS } from './wire/skill.js';
 import { packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
-import { withHint } from '../check/hints.js';
 import { isMissing } from './errno.js';
 
 export interface SetupOptions {
