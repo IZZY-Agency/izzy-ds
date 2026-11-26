@@ -190,14 +190,21 @@ export async function readTextSafe(root: string, rel: string): Promise<string> {
 export async function readTextCapped(root: string, rel: string, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
   return readContained(root, rel, async (fh) => {
     const buf = Buffer.alloc(maxBytes + 1);
-    let n = 0;
-    while (n < buf.length) {
-      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
-      if (bytesRead === 0) break;
-      n += bytesRead;
-    }
+    const n = await readUpTo(fh, buf);
     return n > maxBytes ? { text: '', tooLarge: true } : { text: buf.toString('utf8', 0, n), tooLarge: false };
   });
+}
+
+// The one read loop of the two bounded readers (readTextCapped refuses past its cap, readTextHeadSafe keeps the head):
+// fills `buf` from the start of the checked descriptor and returns how many bytes it holds, fewer at the file's end.
+async function readUpTo(fh: Pick<FileHandle, 'read'>, buf: Uint8Array): Promise<number> {
+  let n = 0;
+  while (n < buf.length) {
+    const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+    if (bytesRead === 0) break;
+    n += bytesRead;
+  }
+  return n;
 }
 
 /**
@@ -208,12 +215,7 @@ export async function readTextCapped(root: string, rel: string, maxBytes: number
 export async function readTextHeadSafe(root: string, rel: string, maxBytes: number): Promise<string> {
   return readContained(root, rel, async (fh) => {
     const buf = new Uint8Array(maxBytes);
-    let got = 0;
-    while (got < maxBytes) {
-      const { bytesRead } = await fh.read(buf, got, maxBytes - got, got);
-      if (bytesRead === 0) break;
-      got += bytesRead;
-    }
+    const got = await readUpTo(fh, buf);
     let end = got;
     if (got > 0 && got === maxBytes) {
       // back off a multi-byte character the limit cut: continuation bytes are 10xxxxxx
