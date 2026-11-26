@@ -200,6 +200,9 @@ const FAMILIES = {
   'astro: long class list': ['classes', 'A.astro', (k) => `<p class="transition-all duration-300 ${'p-px rounded '.repeat(k)}"></p>\n`],
   'astro: many holes': ['classes', 'A.astro', (k) => `---\nconst a = 'x';\n---\n<p class={\`transition-all ${'p-px ${a} '.repeat(k)}\`}></p>\n`],
   'astro: a long chain in the frontmatter': ['tpl', 'A.astro', (k) => `---\nx = ${'a='.repeat(k)}1;\n---\n<p class="a">x</p>\n`],
+  // Hardening round 2, row 12: the same chains in an expression of the markup
+  'astro: a long chain in a markup expression': ['tpl', 'A.astro', (k) => `<p class="a">{x = ${'a='.repeat(k)}1}</p>\n`],
+  'astro: a long chain in an attribute expression': ['tpl', 'A.astro', (k) => `<p class={x = ${'()=>'.repeat(k)}1}>x</p>\n`],
   // CSS, SCSS and Less, through the stylelint plugin's reading
   'css: deep nesting': ['css', 'a.css', (k) => `${'.a:hover { transition: all 1s; '.repeat(k)}${'}'.repeat(k)}\n`],
   'css: many declarations': ['css', 'a.css', (k) => `.a { ${'color: red; '.repeat(k)}transition: width 1s; }\n`],

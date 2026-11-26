@@ -212,4 +212,36 @@ describe('scriptShape: the longest chain of operators', async () => {
     }
     await expect(astroAst(front(5_500), project)).resolves.toBeDefined();
   });
+
+  it("reads an Astro file's markup expressions too (hardening round 2, row 12): one aborts the compiler as a script does", async () => {
+    const { astroShape, astroAst } = await import('../../../../src/adapters/web/source/templates/astro.js');
+    const { classifyProject } = await import('../../../../src/adapters/web/project.js');
+    const root = path.resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
+    const project = { ...classifyProject({}, {}), root, dir: root };
+    const shapes: [string, (n: number) => string][] = [
+      ['an expression child', (n) => `<p>{x = ${'a='.repeat(n)}1}</p>\n`],
+      ['an attribute expression', (n) => `<p class={x = ${'a='.repeat(n)}1}>x</p>\n`],
+      ['a conditional', (n) => `<p>{x = ${'a?b:'.repeat(n)}c}</p>\n`],
+      ['a template hole in an attribute', (n) => `<p class={\`a \${x = ${'a='.repeat(n)}1}\`}>x</p>\n`],
+      ['an expression inside an element inside an expression', (n) => `<p>{f(<b>{x = ${'()=>'.repeat(n)}1}</b>)}</p>\n`],
+      ['an expression with no closing brace', (n) => `<p>{x = ${'a='.repeat(n)}1`],
+    ];
+    for (const [name, make] of shapes) {
+      expect(astroShape(make(30_000)).chain, name).toBeGreaterThan(MAX_CHAIN);
+      await expect(astroAst(make(30_000), project), name).rejects.toThrow(/^chained operators and keywords nest more than 28,000 deep, which @astrojs\/compiler-rs can't parse without crashing/);
+    }
+    // just under the guard, and the markup's own operator characters are no chain
+    expect(astroShape(shapes[0]![1](5_500)).chain).toBeLessThanOrEqual(MAX_CHAIN);
+    await expect(astroAst(shapes[0]![1](5_500), project)).resolves.toBeDefined();
+    expect(astroShape(`<p>${'a = b ? c : d + e '.repeat(20_000)}</p>${'<i class="x-y">a=b</i>'.repeat(20_000)}`).chain).toBe(0);
+    expect(astroShape(`${'<p>{a = 1}</p>'.repeat(20_000)}`).chain).toBe(5); // each expression is read alone
+    // an element's text inside an expression is no code: its operators are no chain
+    expect(astroShape(`<p>{ok && <i>${'a = b ? c : d '.repeat(20_000)}</i>}</p>`).chain).toBe(2); // the `&&`
+    // nested expressions are read once, with the outermost: 1,900 levels around 400 KB are not 1,900 reads of it
+    const nested = `${'<b>{'.repeat(1_900)}${'x '.repeat(200_000)}${'}</b>'.repeat(1_900)}`;
+    const started = process.cpuUsage();
+    expect(astroShape(nested).chain).toBeLessThan(10);
+    const used = process.cpuUsage(started);
+    expect((used.user + used.system) / 1000).toBeLessThan(1000);
+  });
 });

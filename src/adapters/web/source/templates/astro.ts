@@ -58,7 +58,7 @@ const isNameChar = (c: string | undefined) => c !== undefined && /[\w:.\-$@]/.te
 // tag's attributes. `base`: how many elements were open when it began.
 type Frame =
   | { kind: 'markup'; base: number; owner?: string }
-  | { kind: 'code'; base: number; brackets: string[] }
+  | { kind: 'code'; base: number; brackets: string[]; from: number | null }
   | { kind: 'template' }
   | { kind: 'tag'; name: string; inCode: boolean };
 
@@ -84,8 +84,10 @@ export function astroNesting(text: string): number {
 
 /**
  * astroNesting, and the longest chain of operators in the frontmatter and the scripts (hardening row 6, MAX_CHAIN): the
- * compiler aborts on a long one as oxc-parser does (probed on @astrojs/compiler-rs: 80,000 `a=` or `()=>`, never 20,000). A chain in a
- * markup expression is not read.
+ * compiler aborts on a long one as oxc-parser does (probed on @astrojs/compiler-rs: 80,000 `a=` or `()=>`, never 20,000), and in
+ * each markup expression and attribute expression (round 2, row 12: the same abort, exit 139): the compiler parses each
+ * outermost `{…}` alone, so each is read alone, once, from its `{` to its own `}` (or the text's end), by scriptShape with
+ * `jsx`: the elements and expressions inside it are read there, and not again.
  */
 export function astroShape(text: string): { nesting: number; chain: number } {
   let i = 0;
@@ -106,6 +108,10 @@ export function astroShape(text: string): { nesting: number; chain: number } {
   }
   const elements: string[] = [];
   let brackets = 0; // the brackets open in every expression
+  let openExpressions = 0; // the expressions open, in every frame
+  const measured = (frame: Frame, end: number) => {
+    if (frame.kind === 'code' && frame.from !== null) chain = Math.max(chain, scriptShape(text.slice(frame.from, end), true).chain);
+  };
   const frames: Frame[] = [{ kind: 'markup', base: 0 }];
   const nameAt = (at: number) => {
     let end = at;
@@ -123,8 +129,9 @@ export function astroShape(text: string): { nesting: number; chain: number } {
     i = at + 1 + name.length;
   };
   // an expression, an attribute expression or a template literal's `${…}`: code, itself one level
-  const openCode = () => {
-    frames.push({ kind: 'code', base: elements.length, brackets: [] });
+  const openCode = (from: number) => {
+    // only the outermost expression is measured: `from` is null in one inside another, which scriptShape reads as part of it
+    frames.push({ kind: 'code', base: elements.length, brackets: [], from: openExpressions++ === 0 ? from : null });
     brackets++;
     deepest = Math.max(deepest, elements.length + brackets);
   };
@@ -153,7 +160,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
     const c = text[i]!;
     if (frame.kind === 'markup') {
       if (c === '{') {
-        openCode();
+        openCode(i + 1);
         i++;
       } else if (text.startsWith('<!--', i)) {
         const end = text.indexOf('-->', i + 4);
@@ -188,7 +195,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
         frames.push({ kind: 'template' });
         i++;
       } else if (c === '{') {
-        openCode();
+        openCode(i + 1);
         i++;
       } else {
         i++;
@@ -199,7 +206,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
         frames.pop();
         i++;
       } else if (c === '$' && text[i + 1] === '{') {
-        openCode();
+        openCode(i + 2);
         i += 2;
       } else {
         i++;
@@ -233,6 +240,8 @@ export function astroShape(text: string): { nesting: number; chain: number } {
         elements.length = frame.base; // an expression's own elements close inside it
         frames.pop();
         brackets--;
+        openExpressions--;
+        measured(frame, i - 1);
       }
     } else if (c === '<' && (isNameStart(text[i + 1]) || text[i + 1] === '>')) {
       begin(i, true);
@@ -240,6 +249,7 @@ export function astroShape(text: string): { nesting: number; chain: number } {
       i++;
     }
   }
+  for (const frame of frames) measured(frame, text.length); // an expression the text ends in
   return { nesting: deepest, chain };
 }
 
