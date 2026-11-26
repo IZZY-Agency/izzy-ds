@@ -14,6 +14,24 @@ function triggers(on: unknown): string[] {
   return isObj(on) ? Object.keys(on) : [];
 }
 
+// GitHub expression contexts are case-insensitive; `secrets` as a context, not as a property (`steps.x.secrets`) or a
+// longer name (`my_secrets`).
+const SECRETS_CONTEXT = /(?<![\w.-])secrets(?![\w-])/i;
+const EXPRESSION = /\$\{\{([\s\S]*?)\}\}/g;
+
+// Every string in the parsed workflow, keys included, so a YAML escape (`"s\x65crets"`) can't hide a word from the scan.
+function strings(v: unknown, out: string[] = []): string[] {
+  if (typeof v === 'string') out.push(v);
+  else if (Array.isArray(v)) for (const e of v) strings(e, out);
+  else if (isObj(v)) {
+    for (const [k, e] of Object.entries(v)) {
+      out.push(k);
+      strings(e, out);
+    }
+  }
+  return out;
+}
+
 const imageOf = (v: unknown): string | null => (typeof v === 'string' ? v : isObj(v) && typeof v.image === 'string' ? v.image : null);
 
 export function workflowHygieneProblems(yamlText: string): string[] {
@@ -34,8 +52,16 @@ export function workflowHygieneProblems(yamlText: string): string[] {
 
   const jobs = isObj(doc.jobs) ? Object.entries(doc.jobs).filter((e): e is [string, Obj] => isObj(e[1])) : [];
   const secretish: string[] = [];
-  if (yamlText.includes('secrets.')) secretish.push('the text contains `secrets.`');
-  if (yamlText.includes('id-token')) secretish.push('the text contains `id-token`');
+  const texts = [yamlText, ...strings(doc)];
+  if (texts.some((t) => t.includes('secrets.'))) secretish.push('the text contains `secrets.`');
+  if (texts.some((t) => t.includes('id-token'))) secretish.push('the text contains `id-token`');
+  // `if:` is an expression without `${{ }}`, on a job and on a step
+  const expressions = texts.flatMap((t) => [...t.matchAll(EXPRESSION)].map((m) => m[1]!));
+  for (const [, job] of jobs) {
+    if (typeof job.if === 'string') expressions.push(job.if);
+    for (const step of Array.isArray(job.steps) ? job.steps : []) if (isObj(step) && typeof step.if === 'string') expressions.push(step.if);
+  }
+  if (expressions.some((e) => SECRETS_CONTEXT.test(e))) secretish.push('an expression reads the `secrets` context');
   for (const [name, job] of jobs) for (const key of ['permissions', 'environment', 'secrets']) if (key in job) secretish.push(`job ${name} sets \`${key}\``);
   if (secretish.length > 0) problems.push(`no job may set permissions, environment or secrets, and no secret or id-token may be used (${secretish.join('; ')})`);
 
@@ -50,7 +76,7 @@ export function workflowHygieneProblems(yamlText: string): string[] {
     for (const step of Array.isArray(job.steps) ? job.steps : []) {
       if (!isObj(step)) continue;
       uses.push(step.uses);
-      if (typeof step.uses === 'string' && step.uses.startsWith('actions/checkout@')) {
+      if (typeof step.uses === 'string' && step.uses.toLowerCase().startsWith('actions/checkout@')) {
         const w = isObj(step.with) ? step.with['persist-credentials'] : undefined;
         if (w !== false && w !== 'false') unchecked.push(`${name}: ${step.uses}`);
       }
