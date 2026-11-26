@@ -1,0 +1,474 @@
+// The adoption proposal (Task 11): a project's raw values clustered into candidate tokens, which the developer names,
+// tiers and approves on the approval page before izzy-ds writes a DTCG token source from them (dtcg.ts).
+// Nothing here invents a value: every cluster holds values the project wrote, and a name is only ever proposed.
+import { differenceEuclidean } from 'culori';
+import { z } from 'zod';
+import { isValidTokenName, type DtcgType } from '../../core/names.js';
+import { isRepoPath } from '../../core/safe-fs.js';
+import type { ImportedValue } from '../../core/seams.js';
+import { requiredStandardTokens, standardMatch, STANDARD_TOKENS } from '../../core/standard-tokens.js';
+import type { Platform } from '../../core/types.js';
+import { RESERVED_SEGMENTS } from '../../tokens/dtcg.js';
+import { APPEARANCES, type Appearance } from '../../tokens/resolver.js';
+import { findPoisonedKey } from '../json.js';
+import { PlanError } from '../plan/types.js';
+import type { ScanResult } from './scan.js';
+import { dimensionPx, dtcgValue, fontFamilies, oklabOf, parseColor, srgbHex } from './values.js';
+
+export const PROPOSAL_PATH = '.izzy-ds/adoption/proposal.json';
+export const PAGE_PATH = '.izzy-ds/adoption/proposal.html';
+export type ProposalSection = 'palette' | 'type' | 'spacing' | 'radius' | 'unclassified';
+export const PROPOSAL_SECTIONS = ['palette', 'type', 'spacing', 'radius', 'unclassified'] as const satisfies readonly ProposalSection[];
+
+export interface ProposalMember {
+  type: DtcgType;
+  value: string;
+  file: string;
+  line?: number;
+  name?: string;
+  platform: Platform | 'design-md';
+}
+export interface ProposalCluster {
+  id: string; // '<kind>:<representative>', stable across runs
+  kind: 'color' | 'dimension' | 'fontFamily' | 'fontWeight' | 'typography' | 'other';
+  section: ProposalSection;
+  representative: string;
+  members: ProposalMember[];
+  proposedName: string | null; // colours: a palette slot 'palette.*'; others: any token name
+  standardName: string | null; // the standard name the members' own names clearly point to; null when none or ambiguous
+  tier: 'primitive' | 'semantic'; // colours are always 'primitive'; others default to 'semantic'
+  approved: boolean;
+  skip: boolean;
+}
+export interface Proposal {
+  version: 1;
+  name: string | null; // the resolver name
+  brand: string | null; // the brand context
+  clusters: ProposalCluster[];
+  unparsed: ProposalMember[];
+  appearances: Partial<Record<Appearance, Record<string, string>>>; // semantic colour token → palette slot
+}
+
+// Every key of each type, with a compile-time check that none is missing (Task 18's test reads them).
+type MissingKeys<T, K extends readonly PropertyKey[]> = Exclude<keyof T, K[number]>;
+type NoneMissing<M extends never> = M;
+export const PROPOSAL_KEYS = ['version', 'name', 'brand', 'clusters', 'unparsed', 'appearances'] as const satisfies readonly (keyof Proposal)[];
+export const CLUSTER_KEYS = [
+  'id',
+  'kind',
+  'section',
+  'representative',
+  'members',
+  'proposedName',
+  'standardName',
+  'tier',
+  'approved',
+  'skip',
+] as const satisfies readonly (keyof ProposalCluster)[];
+export const MEMBER_KEYS = ['type', 'value', 'file', 'line', 'name', 'platform'] as const satisfies readonly (keyof ProposalMember)[];
+export type ProposalKeysComplete = NoneMissing<MissingKeys<Proposal, typeof PROPOSAL_KEYS>>;
+export type ClusterKeysComplete = NoneMissing<MissingKeys<ProposalCluster, typeof CLUSTER_KEYS>>;
+export type MemberKeysComplete = NoneMissing<MissingKeys<ProposalMember, typeof MEMBER_KEYS>>;
+
+type Kind = ProposalCluster['kind'];
+const KINDS = ['color', 'dimension', 'fontFamily', 'fontWeight', 'typography', 'other'] as const satisfies readonly Kind[];
+export type KindsComplete = NoneMissing<Exclude<Kind, (typeof KINDS)[number]>>;
+const DTCG_TYPES = [
+  'color',
+  'dimension',
+  'fontFamily',
+  'fontWeight',
+  'duration',
+  'cubicBezier',
+  'number',
+  'strokeStyle',
+  'border',
+  'transition',
+  'shadow',
+  'gradient',
+  'typography',
+] as const satisfies readonly DtcgType[];
+export type DtcgTypesComplete = NoneMissing<Exclude<DtcgType, (typeof DTCG_TYPES)[number]>>;
+
+const DEFAULT_COLOR_RADIUS = 0.02; // a starting value for the proposal, not a perceptual claim
+const byCodePoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Every scanned value as a member, fields copied as they are: the platform sections in order, then DESIGN.md. */
+export function scanMembers(scan: ScanResult): ProposalMember[] {
+  const member = (v: ImportedValue, platform: ProposalMember['platform']): ProposalMember => {
+    const m: ProposalMember = { type: v.type, value: v.value, file: v.file, platform };
+    if (v.line !== undefined) m.line = v.line;
+    if (v.name !== undefined) m.name = v.name;
+    return m;
+  };
+  return [
+    ...scan.sections.flatMap((s) => s.values.map((v) => member(v, s.platform))),
+    ...scan.design.values.map((v) => member(v, 'design-md')),
+  ];
+}
+
+export function kindOf(type: DtcgType): Kind {
+  return (KINDS as readonly string[]).includes(type) ? (type as Kind) : 'other';
+}
+
+const SECTION_RULES: readonly [RegExp, ProposalSection][] = [
+  [/font|text|type|heading|body|title|caption|label/i, 'type'],
+  [/radius|round|corner/i, 'radius'],
+  [/space|spacing|gap|gutter|margin|padding|inset|stack|inline/i, 'spacing'],
+];
+
+// Colours are always the palette. Otherwise the first member name that a rule matches decides; a font kind with no
+// such name is still type.
+function sectionOf(kind: Kind, members: readonly ProposalMember[]): ProposalSection {
+  if (kind === 'color') return 'palette';
+  for (const m of members) {
+    if (m.name === undefined) continue;
+    const rule = SECTION_RULES.find(([re]) => re.test(m.name!));
+    if (rule) return rule[1];
+  }
+  return kind === 'fontFamily' || kind === 'fontWeight' || kind === 'typography' ? 'type' : 'unclassified';
+}
+
+// A name longer than this gets no suggested or standard name: names come from the repository, which controls their length.
+const MAX_NAME_LENGTH = 256;
+
+/**
+ * A name's lowercase segments, split at `-`, `_`, `/`, `.` and camelCase boundaries. Both patterns match in one pass
+ * over the name: `[A-Z]+` before a capital would back off one letter at a time on a long run of capitals.
+ */
+export function segmentsOf(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1-')
+    .toLowerCase()
+    .split(/[-_/.]+/)
+    .filter((s) => s !== '');
+}
+
+const kebab = (s: string) => segmentsOf(s).join('-');
+
+function usableName(name: string): string | null {
+  const parts = name.split('.');
+  if (!isValidTokenName(name) || parts.length < 2 || parts.some((p) => RESERVED_SEGMENTS.includes(p))) return null;
+  return name;
+}
+
+/**
+ * A name proposed from the member's own name, or null when the result is invalid, has fewer than two segments or
+ * uses a reserved segment. Colours become `palette.<rest>` (`--color-accent` → `palette.accent`); other kinds keep
+ * a `/` or `.` path (`space/inline/md` → `space.inline.md`), turn `--a-b-c` into `a.b-c`, and put a camelCase name
+ * in kebab-case under the kind's group (`spacingLarge` → `dimension.spacing-large`).
+ */
+export function suggestName(member: ProposalMember, kind: Kind): string | null {
+  const raw = member.name;
+  if (raw === undefined || raw.length > MAX_NAME_LENGTH) return null;
+  if (kind === 'color') {
+    const segs = segmentsOf(raw);
+    const at = segs.findIndex((s) => s === 'color' || s === 'colour' || s === 'colors' || s === 'colours');
+    const rest = at === -1 ? segs : segs.slice(at + 1);
+    return rest.length === 0 ? null : usableName(`palette.${rest.join('-')}`);
+  }
+  const bare = raw.replace(/^-+/, '');
+  if (/[/.]/.test(bare)) return usableName(bare.split(/[/.]/).map(kebab).join('.'));
+  if (raw.startsWith('-') || /[-_]/.test(bare)) {
+    const [first, ...rest] = bare.split(/[-_]+/).filter((s) => s !== '').map(kebab);
+    return rest.length === 0 ? null : usableName(`${first}.${rest.join('-')}`);
+  }
+  const group = kind === 'other' ? kebab(member.type) : kebab(kind);
+  return usableName(`${group}.${kebab(bare)}`);
+}
+
+const FITS: Partial<Record<Kind, DtcgType>> = { color: 'color', typography: 'typography', dimension: 'dimension' };
+
+// The standard name one member's segments give, or null: candidates in order, each counted only when it fits.
+function memberStandardName(segs: readonly string[], type: DtcgType): string | null {
+  const tries = (s: readonly string[]): [string, boolean][] => {
+    const out: [string, boolean][] = [[s.join('.'), false]];
+    if (s.length >= 2) out.push([[...s.slice(0, -2), s.slice(-2).join('-')].join('.'), true]);
+    return out;
+  };
+  const candidates = [...tries(segs), ...(segs.length > 1 ? tries(segs.slice(1)) : [])];
+  for (const [candidate, hyphenated] of candidates) {
+    const m = standardMatch(candidate);
+    if (!m) continue;
+    if (m.kind === 'token') {
+      if (m.token.type === type) return m.token.name;
+    } else if (m.group.type === type && (!hyphenated || m.group.separator === '-')) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** The single standard name the members' own names point to, or null when none does or they point to several. */
+export function standardNameFor(members: ProposalMember[], kind: Kind): string | null {
+  const type = FITS[kind];
+  if (type === undefined) return null;
+  const found = new Set<string>();
+  for (const m of members) {
+    if (m.name === undefined || m.name.length > MAX_NAME_LENGTH) continue;
+    const name = memberStandardName(segmentsOf(m.name), type);
+    if (name !== null) found.add(name);
+  }
+  return found.size === 1 ? [...found][0]! : null;
+}
+
+// What a member clusters on (null: unparsed), and the representative a group of such members shows.
+interface Keyed {
+  member: ProposalMember;
+  key: string;
+}
+
+function mostFrequent(values: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1] || byCodePoint(a[0], b[0]))[0]![0];
+}
+
+/** The raw value that stands for a cluster: its most frequent member value (trimmed), the lowest in code point on a tie. */
+export function representativeValue(cluster: Pick<ProposalCluster, 'members'>): string {
+  return mostFrequent(cluster.members.map((m) => m.value.trim()));
+}
+
+// Colours: distinct values by count, highest first; each joins the first cluster whose representative is within
+// `radius` (culori differenceEuclidean in OKLab, alpha weighted like the other channels so that a translucent colour
+// never merges into its opaque one), or starts one. A grid of cells `radius` wide over L, a, b and alpha means each
+// value compares only with the representatives in its 81 neighbouring cells, so the pass stays near-linear on tens of
+// thousands of values.
+function clusterColors(members: readonly ProposalMember[], radius: number, unparsed: ProposalMember[]): ProposalMember[][] {
+  const distinct = new Map<string, { count: number; members: ProposalMember[]; lab: ReturnType<typeof oklabOf> }>();
+  for (const m of members) {
+    const raw = m.value.trim();
+    const known = distinct.get(raw);
+    if (known) {
+      known.count++;
+      known.members.push(m);
+      continue;
+    }
+    const c = parseColor(raw);
+    if (!c || dtcgValue('color', raw) === null) {
+      unparsed.push(m);
+      continue;
+    }
+    distinct.set(raw, { count: 1, members: [m], lab: oklabOf(c) });
+  }
+  const order = [...distinct].sort((a, b) => b[1].count - a[1].count || byCodePoint(a[0], b[0]));
+  const distance = differenceEuclidean('oklab', [1, 1, 1, 1]);
+  const grid = new Map<string, number[]>();
+  const clusters: { lab: ReturnType<typeof oklabOf>; values: string[] }[] = [];
+  const coord = (n: number) => Math.floor(n / radius);
+  for (const [raw, { lab }] of order) {
+    const [x, y, z, w] = [coord(lab.l), coord(lab.a), coord(lab.b), coord(lab.alpha)];
+    let best = -1;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dw = -1; dw <= 1; dw++) {
+            for (const i of grid.get(`${x + dx},${y + dy},${z + dz},${w + dw}`) ?? []) {
+              if ((best === -1 || i < best) && distance(lab, clusters[i]!.lab) <= radius) best = i;
+            }
+          }
+    if (best !== -1) {
+      clusters[best]!.values.push(raw);
+      continue;
+    }
+    const key = `${x},${y},${z},${w}`;
+    const list = grid.get(key);
+    if (list) list.push(clusters.length);
+    else grid.set(key, [clusters.length]);
+    clusters.push({ lab, values: [raw] });
+  }
+  // Members keep their input order inside each cluster.
+  const clusterOf = new Map<string, number>();
+  clusters.forEach((c, i) => c.values.forEach((v) => clusterOf.set(v, i)));
+  const out: ProposalMember[][] = clusters.map(() => []);
+  for (const m of members) {
+    const i = clusterOf.get(m.value.trim());
+    if (i !== undefined) out[i]!.push(m);
+  }
+  return out;
+}
+
+function keyOf(m: ProposalMember): string | null {
+  const raw = m.value.trim();
+  switch (m.type) {
+    case 'dimension': {
+      const px = dimensionPx(raw);
+      return px === null ? null : `${px}px`; // dimensionPx is finite or null
+    }
+    case 'fontFamily': {
+      const list = fontFamilies(raw);
+      return list === null || dtcgValue('fontFamily', raw) === null ? null : list.map((f) => f.toLowerCase()).join(', ');
+    }
+    default:
+      return dtcgValue(m.type, raw) === null ? null : raw;
+  }
+}
+
+function makeCluster(kind: Kind, representative: string, members: ProposalMember[]): ProposalCluster {
+  const standardName = standardNameFor(members, kind);
+  const suggested = members.map((m) => suggestName(m, kind)).find((n) => n !== null) ?? null;
+  return {
+    id: `${kind}:${representative}`,
+    kind,
+    section: sectionOf(kind, members),
+    representative,
+    members,
+    proposedName: kind === 'color' ? suggested : (standardName ?? suggested),
+    standardName,
+    tier: kind === 'color' ? 'primitive' : 'semantic',
+    approved: false,
+    skip: false,
+  };
+}
+
+/** Clusters raw values into a proposal: nothing named by the developer yet, nothing approved, no appearance mapped. */
+export function clusterValues(values: ProposalMember[], opts: { colorRadius?: number } = {}): Proposal {
+  const radius = opts.colorRadius ?? DEFAULT_COLOR_RADIUS;
+  if (!Number.isFinite(radius) || radius <= 0) throw new PlanError('invalid', `colorRadius must be a finite number above 0, not ${String(radius)}`);
+  const unparsed: ProposalMember[] = [];
+  const clusters: ProposalCluster[] = [];
+
+  // An id names one cluster: two clusters whose representatives format to the same hex (one 8-bit step near black spans
+  // more than the radius) are one cluster, so their members merge, kept in input order.
+  const position = new Map(values.map((m, i) => [m, i]));
+  const byId = new Map<string, ProposalMember[]>();
+  for (const members of clusterColors(values.filter((m) => m.type === 'color'), radius, unparsed)) {
+    const raw = representativeValue({ members });
+    const rep = srgbHex(parseColor(raw)!) ?? raw;
+    byId.set(rep, [...(byId.get(rep) ?? []), ...members]);
+  }
+  for (const [rep, members] of byId) clusters.push(makeCluster('color', rep, members.sort((a, b) => position.get(a)! - position.get(b)!)));
+
+  // Every other type clusters on an exact key, and never with another type.
+  const groups = new Map<string, Keyed[]>();
+  for (const m of values) {
+    if (m.type === 'color') continue;
+    const key = keyOf(m);
+    if (key === null) {
+      unparsed.push(m);
+      continue;
+    }
+    const at = `${m.type}\u0000${key}`;
+    const list = groups.get(at);
+    if (list) list.push({ member: m, key });
+    else groups.set(at, [{ member: m, key }]);
+  }
+  for (const list of groups.values()) {
+    const members = list.map((k) => k.member);
+    clusters.push(makeCluster(kindOf(members[0]!.type), list[0]!.key, members));
+  }
+
+  const rank = (s: ProposalSection) => PROPOSAL_SECTIONS.indexOf(s);
+  clusters.sort((a, b) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodePoint(a.id, b.id));
+  unparsed.sort((a, b) => position.get(a)! - position.get(b)!);
+  return { version: 1, name: null, brand: null, clusters, unparsed, appearances: {} };
+}
+
+/** A fresh proposal with the developer's names, tiers, approvals, brand, name and appearances kept from the existing one. */
+export function mergeProposal(fresh: Proposal, existing: Proposal | null): Proposal {
+  if (existing === null) return fresh;
+  const old = new Map(existing.clusters.map((c) => [c.id, c]));
+  return {
+    ...fresh,
+    name: existing.name ?? fresh.name,
+    brand: existing.brand ?? fresh.brand,
+    appearances: existing.appearances,
+    clusters: fresh.clusters.map((c) => {
+      const was = old.get(c.id);
+      return was ? { ...c, proposedName: was.proposedName, tier: was.tier, approved: was.approved, skip: was.skip } : c;
+    }),
+  };
+}
+
+/** The names of the required standard tokens (for these platforms) that the proposal doesn't map yet, sorted. */
+export function unmappedRequired(p: Proposal, platforms: readonly Platform[]): string[] {
+  const colors = new Set(Object.values(p.appearances).flatMap((m) => Object.keys(m ?? {})));
+  const named = new Set(p.clusters.filter((c) => !c.skip && c.proposedName !== null).map((c) => c.proposedName!));
+  return requiredStandardTokens([...platforms])
+    .filter((t) => (t.type === 'color' ? !colors.has(t.name) : !named.has(t.name)))
+    .map((t) => t.name)
+    .sort(byCodePoint);
+}
+
+/** A standard token's purpose, for the page. */
+export function standardPurpose(name: string): string | null {
+  return STANDARD_TOKENS.find((t) => t.name === name)?.purpose ?? null;
+}
+
+const member = z.strictObject({
+  type: z.enum(DTCG_TYPES),
+  value: z.string(),
+  file: z.string().refine(isRepoPath, { error: 'must be a repo-relative POSIX path' }),
+  line: z.int().positive().optional(),
+  name: z.string().optional(),
+  platform: z.enum(['web', 'ios', 'android', 'design-md']),
+});
+const cluster = z.strictObject({
+  id: z.string().min(1),
+  kind: z.enum(KINDS),
+  section: z.enum(PROPOSAL_SECTIONS),
+  representative: z.string(),
+  members: z.array(member).min(1),
+  proposedName: z.string().nullable(),
+  standardName: z.string().nullable(),
+  tier: z.enum(['primitive', 'semantic']),
+  approved: z.boolean(),
+  skip: z.boolean(),
+});
+const proposalSchema = z.strictObject({
+  version: z.literal(1),
+  name: z.string().nullable(),
+  brand: z.string().nullable(),
+  clusters: z.array(cluster),
+  unparsed: z.array(member),
+  appearances: z.partialRecord(z.enum(APPEARANCES), z.record(z.string(), z.string())),
+});
+
+// A proposal is five levels deep (proposal, clusters, cluster, members, member); anything far deeper is not one.
+const MAX_JSON_DEPTH = 32;
+
+// The deepest nesting of `{` and `[` outside strings, in one pass: findPoisonedKey and zod recurse, so a text nested
+// 100 000 levels deep must be refused before either reads it.
+function jsonDepth(text: string): number {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') max = Math.max(max, ++depth);
+    else if (ch === '}' || ch === ']') depth--;
+  }
+  return max;
+}
+
+/** Reads a proposal file's text. Anything but an exact proposal is a PlanError('invalid'). */
+export function parseProposal(json: string): Proposal {
+  if (jsonDepth(json) > MAX_JSON_DEPTH) throw new PlanError('invalid', `${PROPOSAL_PATH} is nested more than ${String(MAX_JSON_DEPTH)} levels deep`);
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch (err) {
+    throw new PlanError('invalid', `${PROPOSAL_PATH} is not valid JSON: ${(err as Error).message}`);
+  }
+  const poisoned = findPoisonedKey(value);
+  if (poisoned !== null) throw new PlanError('invalid', `${PROPOSAL_PATH}: the key ${poisoned} is not allowed`);
+  const parsed = proposalSchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    const at = issue.path.map(String).join('.') || '(root)';
+    throw new PlanError('invalid', `${PROPOSAL_PATH}: ${at}: ${issue.message}`);
+  }
+  const ids = new Set<string>();
+  for (const c of parsed.data.clusters) {
+    if (ids.has(c.id)) throw new PlanError('invalid', `${PROPOSAL_PATH}: the cluster id ${JSON.stringify(c.id)} appears twice`);
+    ids.add(c.id);
+    if (c.members.some((m) => kindOf(m.type) !== c.kind || m.type !== c.members[0]!.type))
+      throw new PlanError('invalid', `${PROPOSAL_PATH}: cluster ${JSON.stringify(c.id)} mixes types or holds a type that is not ${c.kind}`);
+  }
+  return parsed.data as Proposal;
+}

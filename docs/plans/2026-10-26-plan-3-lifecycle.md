@@ -1725,7 +1725,7 @@ export function scanMembers(scan: ScanResult): ProposalMember[];
   // every ImportedValue as a member, fields copied as they are: each scan.sections[i].values entry with platform sections[i].platform,
   // in section order, then each scan.design.values entry with platform 'design-md'
 export interface ProposalCluster {
-  id: string;                          // '<kind>:<representative>', stable across runs
+  id: string;                          // '<kind>:<representative>', stable across runs and unique in a proposal; a colour's is `color:#rrggbb`, or `color:#rrggbbaa` when translucent
   kind: 'color' | 'dimension' | 'fontFamily' | 'fontWeight' | 'typography' | 'other';
   section: ProposalSection; representative: string; members: ProposalMember[];
   proposedName: string | null;         // colours: a palette slot 'palette.*'; others: any token name
@@ -1754,29 +1754,31 @@ export function renderApprovalPage(p: Proposal, platforms: readonly Platform[]):
 // dtcg.ts
 export const TOKENS_LAYOUT: { foundation: 'tokens/foundation/imported.tokens.json'; brand: (b: string) => string; appearance: (a: Appearance) => string };
 export function assertApproved(p: Proposal): void;   // throws PlanError('invalid') listing every problem
-export function writeTokenSource(p: Proposal): { files: GeneratedFile[]; notes: string[] };   // notes go into plan.notes (Task 12)
+export function writeTokenSource(p: Proposal, opts?: { prefix?: string }): { files: GeneratedFile[]; notes: string[] };   // notes go into plan.notes (Task 12); `prefix` is the config prefix
 export function expectedTestFile(cases: { brand: string; appearance: string; tokens: Record<string, unknown> }[]): GeneratedFile;   // EXPECTED_DIR/core.json
 export function contrastFile(semanticColors: string[]): GeneratedFile | null;   // CONTRAST_PATH, or null when no pair can be derived
 ```
 
 - **Kind.** A cluster's `kind` comes from its members' `type`: `color`, `dimension`, `fontFamily`, `fontWeight` and `typography` map to themselves, and every other `DtcgType` to `other`. A cluster never mixes types.
 - **Clustering.** Colours are parsed with culori `parse` (API checked in Context7 `/evercoder/culori`).
-  - **Colours:** take distinct values by count, highest first. Each joins the first cluster whose representative is within `differenceEuclidean('oklab')` ≤ `colorRadius`, or starts a new cluster.
+  - **Colours:** take distinct values by count, highest first. Each joins the first cluster whose representative is within `differenceEuclidean('oklab', [1, 1, 1, 1])` ≤ `colorRadius`, or starts a new cluster. Alpha counts in the distance like the other channels (the default weights ignore it), so a translucent colour never merges into its opaque one. `colorRadius` must be finite and greater than 0, or `clusterValues` throws `PlanError('invalid')`.
     - The default radius, 0.02, is a starting value for the proposal, not a perceptual claim. The approval page is where the decision is made.
-    - The representative is the most frequent member, as `formatHex` when it fits sRGB.
+    - The representative is the most frequent member, as `formatHex` when it fits sRGB (`#rrggbbaa`, `formatHex8`, when its alpha is below 1), so a colour cluster's id is `color:#rrggbb` or `color:#rrggbbaa`. Clusters whose formatted representatives are equal are one cluster (one 8-bit step near black spans more than the radius), so an id is unique.
   - **Dimensions** are normalised to px into exact-value clusters. `rem` is multiplied by 16, the browser's initial root size. `pt`, `dp` and `sp` convert 1:1, because DTCG `dimension` allows only `px` or `rem` (Format 2025.10 §8.2) and Plan 1's transforms map px to pt, dp and sp. Any other unit goes to `unparsed`.
-  - **Font families** cluster on their lowercase name without quotes. Weights and typography values cluster on exact values.
+  - **Font families** cluster on their lowercase name without quotes; a quoted family is read whole (a comma inside quotes does not split it), and an unbalanced quote goes to `unparsed`. Weights and typography values cluster on exact values.
   - Anything that culori or the unit parser rejects goes to `unparsed`.
 - **Section**, from the member's `name`:
   - `/font|text|type|heading|body|title|caption|label/i` → `type`
   - `/radius|round|corner/i` → `radius`
   - `/space|spacing|gap|gutter|margin|padding|inset|stack|inline/i` → `spacing`
-  - colours → `palette`
+  - a colour cluster is always `palette`, whatever its members' names say, and the name rules above apply to every other kind
+  - a `fontFamily`, `fontWeight` or `typography` cluster whose names match no rule → `type`
   - everything else → `unclassified`
 - **`suggestName`:**
   - A colour gets `palette.<rest>`, so `--color-accent` becomes `palette.accent`.
   - Other kinds: `--a-b-c` becomes `a.b-c`, a `/` path such as `space/inline/md` becomes `space.inline.md`, and camelCase becomes kebab-case under the kind's group.
-  - The result is `null` when it is invalid, has fewer than two segments, or contains a `RESERVED_SEGMENTS` entry.
+  - A colour name drops everything up to and including a `color`, `colour`, `colors` or `colours` segment (DESIGN.md names its colours `colors.<x>`).
+  - The result is `null` when it is invalid, has fewer than two segments, or contains a `RESERVED_SEGMENTS` entry. A member name over 256 characters gets no suggested and no standard name.
 - **Standard names** (Plan 0's `STANDARD_TOKENS` and `STANDARD_GROUPS`, the kit's vocabulary, matched only through Plan 0's `standardMatch`):
   - `standardNameFor` splits each member's `name` into lowercase segments at `-`, `_`, `/`, `.` and camelCase boundaries, so `--izzy-color-text-default` gives `izzy,color,text,default`, `Color.textDefault` gives `color,text,default` and `DsColor.textDefault` gives `ds,color,text,default`.
   - The member's candidates, tried in this order until one gives a match that counts: its segments joined with `.`; the same with the last two segments joined with `-` instead (a hyphenated size variant: `typography,body,lg` gives `typography.body-lg`); then both again without the first segment, once, for a one-segment project prefix such as `izzy` or `ds`. So `--izzy-typography-body` gives `typography.body` and `--izzy-typography-body-lg` gives `typography.body-lg`. Nothing shorter is tried, so there is no suffix matching.
@@ -1793,7 +1795,7 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null;   
   - Each cluster with a `standardName` shows it beside the proposed name.
   - A `Required standard names not mapped yet` section lists `unmappedRequired(p, platforms)`, one name per line with its `purpose` from `STANDARD_TOKENS`, or the line `All required standard names are mapped.` `platforms` are the scanned platforms (Task 13).
 - **`assertApproved`** lists every problem in one error:
-  - `brand` is not a valid context name (`^[a-z][a-z0-9-]*$`), or `name` is empty
+  - `brand` is not a valid context name (`^[a-z][a-z0-9-]*$`) or is a Windows device name (`con`, `nul`, `com1`, …: `tokens/brands/<brand>.tokens.json` must pass `isKitAuthoredPath`), or `name` is empty
   - a cluster is neither approved nor skipped
   - a name is invalid, has fewer than two segments, uses a reserved segment, or is a duplicate
   - a colour name doesn't start with `palette.`, or a non-colour name starts with `palette.` or `color.`
@@ -1809,7 +1811,8 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null;   
   - `ALIASES_PATH` (spec §5.4) gets `{ "version": 1, "web": { "<--css-name>": "<token>" } }`.
     - A web member's `--name` maps to its own token when that token is semantic.
     - For a palette slot, it maps to the first semantic colour, sorted by code point, that targets the slot in the default appearance.
-    - Names that can only reach a primitive are not aliased, because Plan 1 rejects aliases to primitives. Each one adds the note `<--css-name> maps only to the primitive <slot>; no alias written`.
+    - Names that can only reach a primitive are not aliased, because Plan 1 rejects aliases to primitives. A name carried by several clusters is aliased when any of them reaches a semantic token (two passes: first the targets, then the notes), and each name that reaches none adds the note `<--css-name> maps only to the primitive <slot>; no alias written`.
+    - With `opts.prefix`, every alias whose name equals a token's generated web name (`platformNames(name, type, prefix).web`) is left out, because the generated CSS already defines it and Plan 1's `buildRegistry` refuses the clash. The note is `<--css-name> is already defined by the generated CSS (prefix <prefix>); no alias written`.
   - The output ends with `expectedTestFile` and `contrastFile`, both built from the appearances. When `contrastFile` returns `null`, the note `declare tokens/contrast.json pairs by hand` is added.
 - **`expectedTestFile`** has one case per brand × mapped appearance. It pins the semantic colours whose second segment is `text`, `surface`, `action` or `focus` (all semantic colours when none match), as `#rrggbb`, or `#rrggbbaa` when alpha < 1 (Plan 1 Task 11).
 - **`contrastFile`** pairs, all with `use: "body"`:
@@ -1935,7 +1938,7 @@ export async function plannedContents(root: string, steps: readonly ApplyStep[])
      - `outputs` is `[]` for a consumer. For home and both it is the built platforms plus `--outputs` (Plan 0 requires `outputs` ⊇ `platforms`).
   2. For home and both, the token source:
      - If `RESOLVER_PATH` exists, add `expectedTestFile` and `contrastFile` only where they're absent. They're built from `loadTokenSource(root).set`, pinning each matching semantic colour's resolved DTCG value in every permutation. When `contrastFile` returns `null` there, the plan notes `declare tokens/contrast.json pairs by hand`.
-     - Otherwise, `writeTokenSource` on an approved `PROPOSAL_PATH`. Its `files` become project `create`s, and its `notes` go into `plan.notes`.
+     - Otherwise, `writeTokenSource` on an approved `PROPOSAL_PATH`. Its `files` become project `create`s, and its `notes` go into `plan.notes`. `planSetup` calls `writeTokenSource(proposal, { prefix: config.prefix })`, so an alias named like a generated web name is left out.
      - With neither, it throws with guidance.
 
      For a consumer, this step is instead the `create`s of `syncSteps(root, fetched, config, owners)`: the mirror under `.izzy-ds/home/**` and the root copies. A first mirror has nothing to delete. They come before the adapters so that step 4 sees them in `plannedFiles`. The CODEOWNERS block of the same `syncSteps` result is step 9.
