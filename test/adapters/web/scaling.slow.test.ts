@@ -62,7 +62,7 @@ const FAMILIES = [
   'jsx: statements of operators without semicolons', 'jsx: operators ending lines of one statement', 'astro: a long chain in the frontmatter', 'astro: a long chain in a markup expression', 'astro: a long chain in an attribute expression',
   'vue: a v-for value of whitespace', 'vue: many v-for values', 'vue: many v-for values with long runs under the limit',
   'vue: many v-for attributes without a closing quote',
-  "less: parse through the kit's syntax",
+  "less: parse through the kit's syntax", "less: quoted comments through the kit's syntax",
   'stylelint: a warning in every declaration', 'stylelint: warnings deep in a nesting',
 ];
 // The families past a tool's own limit, and the error unit each ends in: a refusal, never a crash or a hang.

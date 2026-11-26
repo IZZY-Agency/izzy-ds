@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { linearLessSyntax, loadSyntaxOf, MAX_LESS_CHARS, MAX_LESS_RETOKENIZATION, quotedCommentLines, withLessLimit, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
+import { lessRetokenizedChars, linearLessSyntax, loadSyntaxOf, MAX_LESS_CHARS, MAX_LESS_RETOKENIZATION, verifiedLess, withLessLimit, type KitSyntax } from '../../../src/adapters/web/source/stylelint-config.js';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -38,10 +38,22 @@ const SHAPES: Record<string, (k: number) => string> = {
   urls: (k) => 'a { background: url(//example.invalid/x.png); b: "//"; }\n'.repeat(k),
   crlf: (k) => '// a\r\n.a { c: d; }\r\n'.repeat(k),
   unicode: (k) => '// é😀\n.a::before { content: "é😀"; }\n'.repeat(k),
+  // round 3, finding 3: the quoted comments the parser retokenizes after, every way a quote can close later
+  quoteClosesLater: (k) => "// it's\n.a { c: d; }\n.b { e: f; }\n// here's the close\n".repeat(k),
+  quoteClosesInAString: (k) => "// don't\n.a::before { content: 'x'; }\n".repeat(k),
+  quoteNeverCloses: (k) => `${'.a { c: d; }\n'.repeat(k)}// don't\n.b { e: f; }\n`,
+  quotesOfBothKinds: (k) => '// "a\n.a { c: d; } // "b\n// \'c\n.b { e: f; } // \'d\n'.repeat(k),
+  quotedCommentsInBlocks: (k) => `${'.a {\n  // don\'t\n  c: d; // it\'s\n  .b { // won\'t\n    e: f;\n  }\n'.repeat(k)}${'}'.repeat(k)}\n`,
+  quotedCommentsCrlfMixed: (k) => "// don't\r\n.a { c: d; }\n// it's\r\n".repeat(k),
+  slashStarComments: (k) => "//* it's */\n.a { c: d; }\n//* that's */ .b { e: f; }\n".repeat(k),
+  // an inline source map in the rest: a chunk's Input then has a map, so it is made by Input's own constructor
+  quotedCommentsWithAMap: (k) => `${"// don't\n.a { c: d; } // it's\n".repeat(k)}/*# sourceMappingURL=data:application/json;base64,${Buffer.from('{"version":3,"sources":["a.less"],"names":[],"mappings":"AAAA"}').toString('base64')} */\n`,
+  quotedCommentsAfterABom: (k) => `\uFEFF${"// don't\n.a { c: d; } // it's\n".repeat(k)}`,
+  quotedCommentAtTheEnd: (k) => `${'.a { c: d; }\n'.repeat(k)}// it's'`,
 };
 
 describe('the linear walk gives postcss-less\'s own tree', async () => {
-  linear = linearLessSyntax(real, require('postcss-less/lib/LessParser'), require('postcss/lib/input'));
+  linear = linearLessSyntax(real, require('postcss-less/lib/LessParser'), require('postcss/lib/input'), require('postcss/lib/tokenize'));
   it.each(Object.keys(SHAPES))('%s', (name) => {
     for (const k of [1, 2, 7, 60]) same(SHAPES[name]!(k));
   });
@@ -74,24 +86,103 @@ describe('without the parser and input files, postcss-less\'s own parse stays be
   }, 30_000);
 });
 
-describe('quoted comments: postcss-less\'s parser retokenizes and copies the rest of the text at each', () => {
-  const unit = SHAPES.quotedComments!(1); // 2 of its 3 lines have an unclosed quote after a `//`
-  it('counts the lines with a quote after a `//` in one pass', () => {
-    expect(quotedCommentLines(unit.repeat(10))).toBe(20); // `// "x"` closes on its line: no string token runs past it
-    expect(quotedCommentLines('a { b: url("http://x"); }\n// plain\n.a { c: d; } // it\'s\nb: "a // b" // "c"\n.a { c: \'x\n// "a\\"b"\n// \\" it\'s\n')).toBe(2); // none: a `//` inside a string, a quote that closes, an unclosed quote with no `//` before it, an escaped quote inside a string; two: `// it's` and `// \" it's` (an escaped quote, then an unclosed one)
-    expect(quotedCommentLines(`// ${'// '.repeat(100_000)}"x`)).toBe(1); // a long line of `//` is read once
-  });
-  it('refuses a source whose lines times characters pass the limit, with the lines, the characters and the reason', async () => {
+describe('quoted comments: the parser reads the rest of the text after each as a slice, never a copy (round 3, finding 3)', () => {
+  // the review's input: a 600 KB theme with 850 lines like this, which the old limit refused
+  const theme = (lines: number, chars: number) => {
+    const note = '.x { color: red; } // don\'t override\n';
+    const plain = '.y { margin: 1px; }\n';
+    const every = Math.max(1, Math.floor((chars / plain.length - lines) / lines));
+    return Array.from({ length: lines }, () => note + plain.repeat(every)).join('');
+  };
+  it('reads the review\'s 600 KB theme of 850 quoted comments: the same tree as postcss-less\'s own parse', async () => {
     const syntax = await loadSyntaxOf(repoRoot, 'less');
-    const text = unit.repeat(Math.ceil(150_000 / unit.length));
-    expect(quotedCommentLines(text) * text.length).toBeGreaterThan(MAX_LESS_RETOKENIZATION);
-    expect(() => syntax.parse(text, { from: '/repo/a.less' })).toThrow(/^\/repo\/a\.less has [\d,]+ lines with an unclosed quote after a \/\/, in [\d,]+ characters: postcss-less retokenizes and copies the rest of the text at each/);
-  });
-  it('reads one under it, and a long source with none', async () => {
+    const text = theme(850, 600_000);
+    expect(text.length).toBeGreaterThan(590_000);
+    expect(lessRetokenizedChars(text).lines).toBe(849); // the last comment's quote never closes
+    const root = syntax.parse(text, { from: '/repo/a.less' });
+    expect(json(root)).toBe(json(real.parse(text, { from: '/repo/a.less', map: false })));
+  }, 120_000);
+  it('reads 14,000 quoted comments in 400 KB in linear time, which postcss-less\'s own parse runs out of memory on', async () => {
     const syntax = await loadSyntaxOf(repoRoot, 'less');
-    const text = unit.repeat(Math.floor(40_000 / unit.length));
-    expect(quotedCommentLines(text) * text.length).toBeLessThan(MAX_LESS_RETOKENIZATION);
-    expect(syntax.parse(text, { from: '/repo/a.less' }).nodes.length).toBeGreaterThan(100);
-    expect(syntax.parse(SHAPES.blocks!(9000), { from: '/repo/a.less' }).nodes.length).toBe(9000);
+    const unit = "// don't\n.a { c: d; } // it's\n";
+    const cpu = (text: string) => {
+      syntax.parse(text, { from: '/repo/a.less' }); // the warm-up
+      const started = process.cpuUsage();
+      const root = syntax.parse(text, { from: '/repo/a.less' });
+      const used = process.cpuUsage(started);
+      return { ms: (used.user + used.system) / 1000, nodes: root.nodes.length };
+    };
+    const small = cpu(unit.repeat(3_500));
+    const large = cpu(unit.repeat(14_000));
+    expect(large.nodes).toBe(14_000 * 3);
+    expect(large.ms).toBeLessThan(Math.max(100, small.ms * 8)); // 4 times the text: linear, never 16 times
+  }, 120_000);
+});
+
+describe('a postcss-less the linear parse is not verified on keeps its own parse, behind the limits (round 3, finding 7)', () => {
+  const LessParser = require('postcss-less/lib/LessParser');
+  const { isInlineComment } = require('postcss-less/lib/nodes/inline-comment');
+  it('stands in only for 6.x, with the parser functions it was verified on', () => {
+    expect(verifiedLess('6.0.0', LessParser, isInlineComment)).toBe(true);
+    expect(verifiedLess('6.1.4', LessParser, isInlineComment)).toBe(true);
+    expect(verifiedLess('5.0.0', LessParser, isInlineComment)).toBe(false);
+    expect(verifiedLess('7.0.0', LessParser, isInlineComment)).toBe(false);
+    expect(verifiedLess('', LessParser, isInlineComment)).toBe(false);
+    expect(verifiedLess('6.0.0', LessParser, function isInlineComment() { return false; })).toBe(false);
+    expect(verifiedLess('6.0.0', LessParser, undefined)).toBe(false);
+    class Changed extends LessParser { other(token: unknown) { super.other(token); } }
+    expect(verifiedLess('6.0.0', Changed as unknown as typeof LessParser, isInlineComment)).toBe(false);
+  });
+  it('loads the linear parse for the repository\'s postcss-less 6.0.0, and its own parse, behind the limits, for one that says 5.0.0', async () => {
+    const { cp, mkdir, readFile, rm, writeFile } = await import('node:fs/promises');
+    const { tempDir } = await import('../../helpers/temp.js');
+    // the repository's own postcss-less and postcss, copied into a project: one as it is, one that says it is 5.0.0
+    const project = async (version: string | null) => {
+      const dir = tempDir('izzy-less-gate-');
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'less-gate', private: true }));
+      await mkdir(path.join(dir, '.izzy-ds'));
+      await writeFile(path.join(dir, '.izzy-ds/config.json'), '{}'); // the repo, whose node_modules izzy-ds reads
+      for (const name of ['postcss-less', 'postcss', 'nanoid', 'picocolors', 'source-map-js']) {
+        await cp(path.join(repoRoot, 'node_modules', name), path.join(dir, 'node_modules', name), { recursive: true });
+      }
+      if (version !== null) {
+        const manifest = path.join(dir, 'node_modules/postcss-less/package.json');
+        await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, 'utf8')), version }));
+      }
+      return dir;
+    };
+    const text = "// don't\n.a { c: d; } // it's\n".repeat(Math.ceil((MAX_LESS_CHARS + 1) / 30)); // past the fallback's size limit
+    const verified = await project(null);
+    const other = await project('5.0.0');
+    try {
+      expect((await loadSyntaxOf(verified, 'less')).parse(text, { from: '/repo/a.less' }).nodes.length).toBeGreaterThan(1000);
+      await expect((async () => (await loadSyntaxOf(other, 'less')).parse(text, { from: '/repo/a.less' }))()).rejects.toThrow(/over izzy-ds's limit of 524,288 for this postcss-less/);
+    } finally {
+      await rm(verified, { recursive: true, force: true });
+      await rm(other, { recursive: true, force: true });
+    }
+  }, 60_000);
+  it('counts the characters its own parse copies for quoted comments: the rest of the text after each one, in one pass', () => {
+    expect(lessRetokenizedChars("// it's\n.a { c: d; } // it's\n")).toEqual({ lines: 1, chars: 22 }); // from the line break on // the second never closes
+    expect(lessRetokenizedChars("// it's\nabc\n// it's\n")).toEqual({ lines: 1, chars: 13 });
+    // none: a quote that closes on its line, a `//` in a string, in a block comment, or in an unquoted url(), a quote with no `//`
+    expect(lessRetokenizedChars('// "x"\nb: "a // b\'c"\n/* see http://x.invalid/it\'s */\na { b: url(//x.invalid/it\'s.png); }\n.a { c: \'x\n\'; }\n// it\'s\n').lines).toBe(0);
+    // a quoted url() is a string: a `//` in it is no comment either, and the comment after it is one
+    expect(lessRetokenizedChars('a { b: url("//x.invalid/a.png"); } // it\'s\n.a { c: d; } // it\'s\n').lines).toBe(1);
+    expect(lessRetokenizedChars(`// ${'// '.repeat(100_000)}"x`).lines).toBe(0); // a long line of `//` is read once
+  });
+  it('refuses a source whose copies would pass MAX_LESS_RETOKENIZATION, with the comments, the characters and the reason', () => {
+    const limited = withLessLimit(real);
+    const text = "// don't\n.a { c: d; } // it's\n".repeat(Math.ceil(300_000 / 30));
+    const { chars } = lessRetokenizedChars(text);
+    expect(chars).toBeGreaterThan(MAX_LESS_RETOKENIZATION);
+    expect(() => limited.parse(text, { from: '/repo/a.less' })).toThrow(/^\/repo\/a\.less has [\d,]+ comments with a quote that closes on a later line, for which this postcss-less's own parse copies [\d,]+ characters of the rest of the text/);
+  });
+  it('reads one under it, and a long source with none', () => {
+    const limited = withLessLimit(real);
+    const text = "// don't\n.a { c: d; } // it's\n".repeat(Math.floor(40_000 / 30));
+    expect(lessRetokenizedChars(text).chars).toBeLessThan(MAX_LESS_RETOKENIZATION);
+    expect(limited.parse(text, { from: '/repo/a.less' }).nodes.length).toBeGreaterThan(100);
+    expect(limited.parse(SHAPES.blocks!(9000), { from: '/repo/a.less' }).nodes.length).toBe(9000);
   }, 30_000);
 });

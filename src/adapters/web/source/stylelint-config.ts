@@ -1,6 +1,7 @@
 // The kit's stylelint config (Plan 4 Task 4, spec §7.2): raw values, hex colours, units, flow-relative layout, and the
 // izzy-ds registry and motion rules. Shared by the runner and the editor config; it names the plugins by path, hands
 // stylelint the syntax objects the kit loaded, and never loads stylelint itself.
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import postcss, { Input, type Document, type Root, type Syntax } from 'postcss';
 import type stylelint from 'stylelint';
@@ -165,94 +166,165 @@ export const MAX_LESS_CHARS = 512 * 1024;
 /** A Less source too large for postcss-less's quadratic source lookup: an error unit, never a hang. */
 export class LessSizeError extends Error {
   constructor(from: string | undefined, bytes: number) {
-    super(`${from === undefined ? 'a Less source' : `${from}`} is ${bytes.toLocaleString('en-US')} characters, over izzy-ds's limit of ${MAX_LESS_CHARS.toLocaleString('en-US')} for this postcss-less: its parse looks each node's source up in the whole text, which takes quadratic time (about 15 s at the limit), and its parser and input files that izzy-ds would walk linearly instead are not there; izzy-ds can't check this file`);
+    super(`${from === undefined ? 'a Less source' : `${from}`} is ${bytes.toLocaleString('en-US')} characters, over izzy-ds's limit of ${MAX_LESS_CHARS.toLocaleString('en-US')} for this postcss-less: its parse looks each node's source up in the whole text, which takes quadratic time (about 15 s at the limit), and izzy-ds reads linearly only a postcss-less 6.x whose parser it has verified, and this one is not; izzy-ds can't check this file`);
     this.name = 'LessSizeError';
   }
 }
 
-// postcss-less's PARSER has a quadratic of its own too (round 2, row 11): a `//` comment with an unclosed quote in it before the end of
-// its line ("don't") makes the tokenizer read to the line's end as a string, and postcss-less retokenizes the whole rest of
-// the text with a new Input, copying it: time and memory O(comments x text). Measured (red/r2-row11-quoted.txt): 150 KB with
-// 5,769 such lines 0.65 s and 550 MB, 250 KB (14,000 lines) over 1 GB, 400 KB out of memory (process abort). Read as a count
-// of lines with an unclosed quote after a `//`, times the text's length, refused past MAX_LESS_RETOKENIZATION (300 MB, 0.4 s).
+// postcss-less's PARSER has a quadratic of its own too (round 2, row 11; round 3, finding 3): a `//` comment with a quote in it
+// that closes on a later line ("don't") makes the tokenizer read one string token across the line break, and postcss-less
+// (nodes/inline-comment.js) retokenizes the rest of the text with a new Input made of the token's rest and the untokenized
+// rest, a concatenation that the tokenizer flattens: a copy of the rest of the text at each such comment, kept by every node
+// after it. Measured on postcss-less's own parse (red/r2-row11-quoted.txt): 150 KB with 5,769 such lines 0.65 s and 550 MB,
+// 400 KB out of memory. linearLessSyntax removes the cause: its parser runs the same comment code, with the rest taken as one
+// slice of the text (the same characters, no copy) and a chunk's positions read from the text's own line index, so the tree
+// is the same to the byte and the parse linear. Where it can't be used (a postcss-less it hasn't verified), postcss-less's own
+// parse stays behind a limit of the characters it would copy (MAX_LESS_RETOKENIZATION).
 
-/** The most (lines with an unclosed quote after a `//`) x (characters) a Less source may have: 5e8. */
-export const MAX_LESS_RETOKENIZATION = 5e8;
+/** The most characters postcss-less's own parse may copy for quoted comments (lessRetokenizedChars): 1e9, about 1 GB. */
+export const MAX_LESS_RETOKENIZATION = 1e9;
 
 /**
- * The lines of `text` where a `//` is followed by a quote that does not close on the same line: the string token the tokenizer
- * reads from it runs past the line's end, and postcss-less retokenizes the rest of the text there (nodes/inline-comment.js).
- * A quote that closes on its line (`// "x"`, `url("http://x")`) makes no such token. One pass over the text: each line is
- * walked once, a string skipped to its closing quote (a backslash escapes), so a long line of quotes costs its length.
+ * How many characters postcss-less's own parse copies for the quoted comments of `text`: for each line where a `//` comment
+ * holds a quote that closes on a later line, the length of the text after that line's break, as its retokenization copies
+ * it (`lines`: how many). A quote that closes on its own line (`// "x"`, `url("http://x")`) makes no such token; a `//` in a
+ * block comment or in an unquoted `url(…)` is no comment to postcss-less, and the quote of a `//` comment reaches its
+ * close past any line. One pass over the text: a string or comment is skipped to its close, a quote's close found once.
  */
-export function quotedCommentLines(text: string): number {
-  let count = 0;
-  for (let at = 0; at < text.length; ) {
-    let end = text.indexOf('\n', at);
-    if (end === -1) end = text.length;
-    let comment = false;
-    for (let i = at; i < end; i++) {
-      const c = text.charCodeAt(i);
-      if (c === 0x2f && text.charCodeAt(i + 1) === 0x2f) {
-        comment = true;
-        i++;
-      } else if (c === 0x22 || c === 0x27) {
-        let close = i + 1;
-        while (close < end && text.charCodeAt(close) !== c) close += text.charCodeAt(close) === 0x5c ? 2 : 1;
-        if (close >= end) {
-          if (comment) count++; // unclosed on its line, after a `//`
-          break;
-        }
-        i = close;
+export function lessRetokenizedChars(text: string): { lines: number; chars: number } {
+  let lines = 0;
+  let chars = 0;
+  let i = 0;
+  let lineComment = false; // in a `//` comment, to its line's end
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 0x0a) {
+      lineComment = false;
+      i++;
+    } else if (!lineComment && c === 0x2f && text.charCodeAt(i + 1) === 0x2a) {
+      const close = text.indexOf('*/', i + 2);
+      i = close === -1 ? text.length : close + 2;
+    } else if (!lineComment && c === 0x2f && text.charCodeAt(i + 1) === 0x2f) {
+      lineComment = true;
+      i += 2;
+    } else if (!lineComment && (c === 0x75 || c === 0x55) && /^url\(/i.test(text.slice(i, i + 4)) && !/[\w-]/.test(text[i - 1] ?? '')) {
+      // an unquoted url(…) is one token to its `)`: a `//` or quote in it is no comment, no string
+      let at = i + 4;
+      while (at < text.length && /\s/.test(text[at]!)) at++;
+      if (text[at] === '"' || text[at] === "'") i = at;
+      else {
+        const close = text.indexOf(')', at);
+        i = close === -1 ? text.length : close + 1;
       }
-    }
-    at = end + 1;
+    } else if (c === 0x22 || c === 0x27) {
+      let close = i + 1;
+      while (close < text.length && text.charCodeAt(close) !== c) close += text.charCodeAt(close) === 0x5c ? 2 : 1;
+      const lineEnd = text.indexOf('\n', i);
+      if (lineComment && close < text.length && lineEnd !== -1 && lineEnd < close) {
+        lines++;
+        chars += text.length - lineEnd; // the rest, from the line break on, copied once more
+        i = lineEnd; // the retokenization starts at the line break
+      } else if (lineComment && close >= text.length) {
+        i = lineEnd === -1 ? text.length : lineEnd; // unclosed: a one-character token, the comment goes on to its line's end
+      } else i = Math.min(close + 1, text.length);
+    } else i++;
   }
-  return count;
+  return { lines, chars };
 }
 
-/** A Less source whose quoted comments postcss-less would retokenize past MAX_LESS_RETOKENIZATION: an error unit, never an abort. */
+/** A Less source whose quoted comments postcss-less's own parse would copy past MAX_LESS_RETOKENIZATION: an error unit, never an abort. */
 export class LessRetokenizationError extends Error {
   constructor(from: string | undefined, lines: number, chars: number) {
-    super(`${from === undefined ? 'a Less source' : from} has ${lines.toLocaleString('en-US')} lines with an unclosed quote after a //, in ${chars.toLocaleString('en-US')} characters: postcss-less retokenizes and copies the rest of the text at each, which takes time and memory in proportion to their product (past ${MAX_LESS_RETOKENIZATION.toLocaleString('en-US')}, over 300 MB and half a second); izzy-ds can't check this file`);
+    super(`${from === undefined ? 'a Less source' : from} has ${lines.toLocaleString('en-US')} comments with a quote that closes on a later line, for which this postcss-less's own parse copies ${chars.toLocaleString('en-US')} characters of the rest of the text, kept in memory (past ${MAX_LESS_RETOKENIZATION.toLocaleString('en-US')}, about a gigabyte); izzy-ds can't check this file`);
     this.name = 'LessRetokenizationError';
   }
 }
 
 /**
- * `syntax`, refusing a Less source with too many quoted comments for its length (LessRetokenizationError) and, when
- * `maxChars` is given, one over that many characters (LessSizeError: postcss-less's own parse, quadratic).
+ * postcss-less's own `parse` of `syntax`, refusing a Less source whose quoted comments it would copy past
+ * MAX_LESS_RETOKENIZATION (LessRetokenizationError) or one over `maxChars` characters (LessSizeError: its quadratic walk).
  */
-export function withLessLimit(syntax: KitSyntax, maxChars: number | null = MAX_LESS_CHARS): KitSyntax {
+export function withLessLimit(syntax: KitSyntax, maxChars = MAX_LESS_CHARS): KitSyntax {
   return {
     ...syntax,
     parse: (css, opts) => {
       const text = String(css);
       const from = typeof opts?.from === 'string' ? opts.from : undefined;
-      if (maxChars !== null && text.length > maxChars) throw new LessSizeError(from, text.length);
-      // the count is cheap (one pass), and only a source long enough to matter is read
-      if (text.length > MAX_LESS_RETOKENIZATION / Math.max(1, text.length)) {
-        const lines = quotedCommentLines(text);
-        if (lines * text.length > MAX_LESS_RETOKENIZATION) throw new LessRetokenizationError(from, lines, text.length);
-      }
+      if (text.length > maxChars) throw new LessSizeError(from, text.length);
+      const { lines, chars } = lessRetokenizedChars(text);
+      if (chars > MAX_LESS_RETOKENIZATION) throw new LessRetokenizationError(from, lines, chars);
       return syntax.parse(css, opts);
     },
   };
 }
 
-interface LessParserLike { new (input: unknown): { parse(): void; root: Root } }
+type Token = [string, string, number?, number?];
+interface TokenizerLike { nextToken(opts?: { ignoreUnclosed?: boolean }): Token | undefined; back(token: Token): void; position(): number }
 interface InputLike { new (css: string, opts?: unknown): { css: string; fromOffset(offset: number): { line: number; col: number } | null } }
+type InputOf = InstanceType<InputLike>;
+interface ParserLike { input: InputOf; tokenizer: TokenizerLike; root: Root; parse(): void; other(token: Token): void; inlineComment(token: Token): void; getPosition(offset: number): Pos }
+interface LessParserLike { new (input: unknown): ParserLike; prototype: ParserLike }
 type Pos = { offset: number; line: number; column: number };
 
-/** postcss-less's `parse` with its position walk made linear: the same tree. `syntax` keeps its stringify. */
-export function linearLessSyntax(syntax: KitSyntax, LessParser: LessParserLike, Input: InputLike): KitSyntax {
+// The source of the postcss-less 6.0.0 and postcss 8 functions linearLessSyntax stands in for, as verified the same tree
+// (less-linear.test.ts): a different source is a parser it hasn't verified, which keeps its own parse (round 3, finding 7).
+const VERIFIED_OTHER = 'other(token) {\n    if (!isInlineComment.bind(this)(token)) {\n      super.other(token);\n    }\n  }';
+const VERIFIED_GET_POSITION = 'getPosition(offset) {\n    let pos = this.input.fromOffset(offset)\n    return {\n      column: pos.col,\n      line: pos.line,\n      offset\n    }\n  }';
+const VERIFIED_INLINE_COMMENT = '9c7c3e9662f1c13b'; // sha256 of nodes/inline-comment.js's isInlineComment, 6.0.0, first 16 hex digits
+
+/** Whether linearLessSyntax may stand in for this postcss-less's parse: 6.x, with the parser functions it was verified on. */
+export function verifiedLess(version: string, LessParser: LessParserLike, isInlineComment: unknown): boolean {
+  if (!/^6\./.test(version) || typeof isInlineComment !== 'function') return false;
+  const grand = Object.getPrototypeOf(LessParser.prototype) as ParserLike;
+  return LessParser.prototype.other.toString() === VERIFIED_OTHER
+    && grand.getPosition.toString() === VERIFIED_GET_POSITION
+    && createHash('sha256').update(isInlineComment.toString()).digest('hex').slice(0, 16) === VERIFIED_INLINE_COMMENT;
+}
+
+/**
+ * postcss-less's `parse`, linear: the same tree to the byte (less-linear.test.ts). Its parser is the project's LessParser
+ * with two methods of its own:
+ * - `other` runs postcss-less 6.0.0's isInlineComment as written, except that the rest of the text after a quoted comment's
+ *   line break is one slice of the text (the same characters as the concatenation it makes, which the tokenizer would
+ *   flatten into a copy), and its Input is made without the source-map search the text already had;
+ * - `getPosition` in such a chunk reads the position from the text's own line index, as the chunk's would give it, so no
+ *   chunk builds a line index of its own.
+ * Then the walk moves each chunk node's positions into the text by arithmetic (postcss-less's searches the text for each).
+ */
+export function linearLessSyntax(syntax: KitSyntax, LessParser: LessParserLike, Input: InputLike, tokenize: (input: InputOf) => TokenizerLike): KitSyntax {
+  const grand = Object.getPrototypeOf(LessParser.prototype) as ParserLike;
+  // an Input made as `new Input(css)` makes it, when that is all it holds: its text, no BOM (a chunk starts at a line break), the
+  // same document, a random id; a text with a source map comment keeps the constructor, whose map search then matters
+  const plain = Object.keys(new Input('\n')).join() === 'css,hasBOM,document,id';
+  const chunkInput = (css: string, mapped: boolean): InputOf => {
+    if (!plain || mapped) return new Input(css);
+    const input = Object.create(Input.prototype) as InputOf & Record<string, unknown>;
+    input.css = css;
+    input.hasBOM = false;
+    input.document = css;
+    input.id = `<input css ${randomId()}>`;
+    return input;
+  };
   return {
     ...syntax,
     parse: (css, opts) => {
       const input = new Input(String(css), opts);
-      const parser = new LessParser(input);
-      parser.parse();
       const text = input.css;
+      const mapped = text.includes('sourceMappingURL'); // once: a chunk holds one only if the text does
+      const parser = new LessParser(input);
+      parser.other = function other(this: ParserLike, token: Token) {
+        if (!inlineComment(this, token, text, (chunk) => chunkInput(chunk, mapped), tokenize)) grand.other.call(this, token);
+      };
+      parser.getPosition = function getPosition(this: ParserLike, offset: number) {
+        if (this.input === input) return grand.getPosition.call(this, offset);
+        // the chunk is the text's terminal substring at `base`: its line is the text's lines since `base`, its column the
+        // text's, or counted from `base` on the chunk's first line
+        const base = text.length - this.input.css.length;
+        const at = input.fromOffset(base + offset)!;
+        const start = input.fromOffset(base)!;
+        return { column: at.line === start.line ? at.col - start.col + 1 : at.col, line: at.line - start.line + 1, offset };
+      };
+      parser.parse();
       parser.root.walk((node) => {
         const source = node.source as { input: { css: string }; start: Pos; end?: Pos };
         if (source.input.css === text) return; // read by the original tokenizer: its positions are right
@@ -274,6 +346,65 @@ export function linearLessSyntax(syntax: KitSyntax, LessParser: LessParserLike, 
   };
 }
 
+const ID_ALPHABET = 'useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict';
+const randomId = () => Array.from({ length: 6 }, () => ID_ALPHABET[(Math.random() * 64) | 0]).join('');
+
+// postcss-less 6.0.0's isInlineComment (lib/nodes/inline-comment.js), step for step, with `this` the parser: the rest of
+// the text after a quoted comment's line break is `text`'s slice when the token and the untokenized rest are contiguous in
+// the chunk (always, for a token just read), else their concatenation as postcss-less makes it.
+function inlineComment(parser: ParserLike, start: Token, text: string, chunkInput: (css: string) => InputOf, tokenize: (input: InputOf) => TokenizerLike): boolean {
+  let token: Token | undefined = start;
+  if (token[0] === 'word' && token[1].slice(0, 2) === '//') {
+    const first = token;
+    const bits: string[] = [];
+    let endOffset: number | undefined;
+    let remainingInput: string | undefined;
+    while (token) {
+      if (/\r?\n/.test(token[1])) {
+        if (/['"].*\r?\n/.test(token[1])) {
+          const nl = token[1].indexOf('\n');
+          bits.push(token[1].substring(0, nl));
+          const chunk = parser.input.css.valueOf();
+          const position = parser.tokenizer.position();
+          const untokenized = chunk.length - position;
+          const at = token[2];
+          // the token just read is the chunk's slice [at, position): checked at both ends, never by a search
+          const n = Math.min(64, token[1].length);
+          if (typeof at === 'number' && at + token[1].length === position && chunk.startsWith(token[1].slice(0, n), at) && chunk.slice(position - n, position) === token[1].slice(token[1].length - n)) {
+            remainingInput = text.slice(text.length - chunk.length + at + nl);
+          } else {
+            remainingInput = token[1].substring(nl) + chunk.substring(position);
+          }
+          endOffset = (token[3] as number) + untokenized - remainingInput.length;
+        } else {
+          parser.tokenizer.back(token);
+        }
+        break;
+      }
+      bits.push(token[1]);
+      endOffset = token[2];
+      token = parser.tokenizer.nextToken({ ignoreUnclosed: true });
+    }
+    const newToken: Token = ['comment', bits.join(''), first[2], endOffset];
+    parser.inlineComment(newToken);
+    if (remainingInput) {
+      parser.input = chunkInput(remainingInput);
+      parser.tokenizer = tokenize(parser.input);
+    }
+    return true;
+  } else if (token[1] === '/') {
+    const next = parser.tokenizer.nextToken({ ignoreUnclosed: true })!;
+    if (next[0] === 'comment' && /^\/\*/.test(next[1])) {
+      next[0] = 'word';
+      next[1] = next[1].slice(1);
+      token[1] = '//';
+      parser.tokenizer.back(next);
+      return inlineComment(parser, token, text, chunkInput, tokenize);
+    }
+  }
+  return false;
+}
+
 async function linearLess(dir: string, syntax: KitSyntax): Promise<KitSyntax | null> {
   try {
     const less = await toolPackage(dir, 'postcss-less');
@@ -283,8 +414,11 @@ async function linearLess(dir: string, syntax: KitSyntax): Promise<KitSyntax | n
       return (mod.default ?? mod) as T;
     };
     const LessParser = await load<LessParserLike>(dir, 'postcss-less/lib/LessParser');
+    const comments = await load<{ isInlineComment?: unknown }>(dir, 'postcss-less/lib/nodes/inline-comment');
     const Input = await load<InputLike>(less.dir, 'postcss/lib/input');
-    return typeof LessParser === 'function' && typeof Input === 'function' ? withLessLimit(linearLessSyntax(syntax, LessParser, Input), null) : null;
+    const tokenize = await load<(input: InputOf) => TokenizerLike>(less.dir, 'postcss/lib/tokenize');
+    if (typeof LessParser !== 'function' || typeof Input !== 'function' || typeof tokenize !== 'function') return null;
+    return verifiedLess(less.version ?? '', LessParser, comments.isInlineComment) ? linearLessSyntax(syntax, LessParser, Input, tokenize) : null;
   } catch (err) {
     if (err instanceof ToolMissingError) return null;
     throw err;
