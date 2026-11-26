@@ -128,7 +128,7 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
     rmSync(at(backupPath(plan.digest, '.izzy-ds/transaction.json')));
-    const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+    const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
     const journalTemp = tempNameFor(plan.digest, 'file', JOURNAL_PATH);
     const r = await stopAt(scope, { n: 1, after: false }, () => adoptPending(f.root, f.env), (op, a) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}${journalTemp}`));
     expect(r.stopped).toBe(true);
@@ -164,7 +164,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
   it("the record holds another transaction and the journal names none (a begin stopped before its journal save): the --rollback that finishes it names the one still pending", SPAWNS, async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX, createA]));
-    const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+    const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
     const journalTemp = tempNameFor(plan.digest, 'file', JOURNAL_PATH);
     expect((await stopAt(scope, { n: 1, after: false }, () => beginTransaction(f.root, plan, f.env), (op, a) => op === 'open' && (a[0] ?? '').endsWith(`${path.sep}${journalTemp}`))).stopped).toBe(true);
     locksOfStoppedRun(userStateDir(f.env));
@@ -198,7 +198,7 @@ describe.skipIf(!posix)("row 2 (E1/V3a): this user's record of another transacti
 });
 
 describe.skipIf(!posix)("row 4 (RS-B): transaction.json records every result the record does, written first", () => {
-  const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+  const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
   // editX, a run step that rewrites docs/x.md (the apply's own change), then create docs/y.md, stopped before docs/y.md
   async function stoppedAfterRun(stopOf: (plan: Plan) => (op: string, a: readonly string[]) => boolean, after = false): Promise<Plan> {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
@@ -379,7 +379,7 @@ describe.skipIf(!posix)('row 6 (RC2): a second --adopt whose gate passed before 
   it('says the other run finished it, and writes nothing: no staging folder made again, no kept.txt', async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     const fsp = (await import('node:fs')).promises as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     const { syncBuiltinESMExports } = await import('node:module');
     const real = fsp.mkdir!;
@@ -483,7 +483,7 @@ describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's c
 describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses when the recorded folder's lock can't be checked, or is live", () => {
   it("the record file unreadable, a live lock in that folder: --adopt from another folder refuses, naming the run", async () => {
     await stoppedTwoSteps();
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.ppid, startedAt: '2026-11-13T09:00:00.000Z', host: hostname() }) + '\n');
     chmodSync(pendingRecordPath(f.env), 0o000);
@@ -499,7 +499,7 @@ describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses
     chmodSync(dir, 0o000);
     reopen.push(() => chmodSync(dir, 0o700));
     const said = message(await outcome(adoptPending(f.root, otherEnv())));
-    const real = path.join(realpathSync(path.dirname(dir)), 'izzy-ds');
+    const real = path.join(realpathSync.native(path.dirname(dir)), 'izzy-ds');
     expect(said).toBe(
       `izzy-ds can't tell whether a run of uid ${process.getuid!()} holds this repo's apply lock in ${real}, which uid ${process.getuid!()} can't read, so it took ` +
         `nothing over and nothing was changed: make it readable again (chmod u+rwx ${real}), then run izzy-ds apply --rollback`,
@@ -554,7 +554,7 @@ describe.skipIf(!posix)('row 10: the surviving mutants of the round-16 re-review
     const j = await loadJournal(f.root);
     const [dev, ino] = j.pending!.stateId!.split(':');
     await saveJournal(f.root, { ...j, pending: { ...j.pending!, stateId: `${dev}:${ino}` } });
-    const dir = path.join(realpathSync(path.dirname(userStateDir(f.env))), 'izzy-ds');
+    const dir = path.join(realpathSync.native(path.dirname(userStateDir(f.env))), 'izzy-ds');
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`);
   });
 

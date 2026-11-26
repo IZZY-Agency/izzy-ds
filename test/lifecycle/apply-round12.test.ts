@@ -36,7 +36,7 @@ const read = (rel: string) => readFileSync(at(rel), 'utf8');
 const outcome = <T>(p: Promise<T>) => p.then((r) => r, (e: Error) => e);
 const message = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 const pending = async () => (await loadJournal(f.root)).pending;
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 // the per-user record renamed into place (not the copy staged inside its lock folder)
 const recordSaved = (op: string, a: readonly string[]) => op === 'rename' && (a[1] ?? '').endsWith(`${path.sep}izzy-ds${path.sep}pending.json`);
 const records = () => (existsSync(pendingRecordPath(f.env)) ? (JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, unknown> }).transactions : {});
@@ -110,7 +110,7 @@ describe.skipIf(process.platform === 'win32')('row 2: after a stop, --rollback n
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     await saveManifest(f.root, MANIFEST);
     const plan = await planned(f, draft('init', [editX, { kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'skill\n', owner: 'kit' }]));
-    const manifest = path.join(realpathSync(f.root), MANIFEST_PATH);
+    const manifest = path.join(realpathSync.native(f.root), MANIFEST_PATH);
     const saved = (op: string, a: readonly string[]) => op === 'rename' && (a[1] === manifest || a[1] === at(MANIFEST_PATH));
     expect((await stopAt(scope(), { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), saved)).stopped).toBe(true);
     const applied = read(MANIFEST_PATH);
@@ -287,7 +287,7 @@ describe.skipIf(process.platform === 'win32')('rows 1(b), 4 and 7: what a transa
       const r = message(await outcome(applyPlan(f.root, { confirmedDigest: '', consented: false, env })));
       // round 15, row 2: each folder is made on the path the check resolved (on macOS the temp folder is under /var, a link)
       expect(r).toBe(
-        `izzy-ds can't create its per-user folder ${userStateDir(env)} (EACCES: permission denied, mkdir '${path.join(realpathSync(locked), 'config')}'); ` +
+        `izzy-ds can't create its per-user folder ${userStateDir(env)} (EACCES: permission denied, mkdir '${path.join(realpathSync.native(locked), 'config')}'); ` +
           `set HOME or XDG_CONFIG_HOME to a folder uid ${process.getuid!()} can write`,
       );
     } finally {

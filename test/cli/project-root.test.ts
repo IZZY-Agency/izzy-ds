@@ -15,7 +15,7 @@ const VERSION = kitVersion(); // the kit's own version, named by the missing-con
 const GUIDE = `set the project up with npx izzy-ds@${VERSION} init`;
 let tmp: string;
 beforeEach(() => {
-  tmp = realpathSync(tempDir('izzy-ds-root-'));
+  tmp = realpathSync.native(tempDir('izzy-ds-root-'));
 });
 afterEach(() => {
   vi.unstubAllEnvs();

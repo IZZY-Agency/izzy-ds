@@ -190,7 +190,8 @@ describe('scope from git', () => {
     expect(vi.mocked(runCheck).mock.calls[0]![0].scope).toEqual({ all: false, files: ['src/a.css'], components: [] });
   });
 
-  it("--changed skips a path that isn't repo-relative POSIX with one err line, and runs with the rest", async () => {
+  // Windows has no such name: a backslash there is a path separator, so the file can't be made
+  it.skipIf(process.platform === 'win32')("--changed skips a path that isn't repo-relative POSIX with one err line, and runs with the rest", async () => {
     const root = await repo();
     initRepo(root);
     await writeRepoFile(root, 'src/a.css', 'a { padding: 0 }\n');

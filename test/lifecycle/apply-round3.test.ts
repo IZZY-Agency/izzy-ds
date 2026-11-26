@@ -162,7 +162,11 @@ describe('row 3: committed node_modules is found however it is spelled or reache
     const fx: Fixture = { root: app, home: f.home, env: f.env };
     const plan = await planned(fx, draft('init', [run], { packageManager: 'npm' }));
     const r = fakeRunner();
-    await expect(applyPlan(app, applyOpts(fx, plan, { runner: r.runner }))).rejects.toMatchObject({ code: 'run', message: expect.stringContaining('node_modules/.bin/husky is committed under node_modules') });
+    await expect(applyPlan(app, applyOpts(fx, plan, { runner: r.runner }))).rejects.toMatchObject({
+      code: 'run',
+      // the root isn't the top, so the path is absolute, spelled the platform's way
+      message: expect.stringContaining(`${path.join(realpathSync.native(f.root), 'node_modules', '.bin', 'husky')} is committed under node_modules`),
+    });
     expect(r.calls).toEqual([]);
   });
 });
@@ -188,11 +192,11 @@ describe('row 4: a rollback killed after a failed apply is finished, never re-ap
     try {
       // the run step fails; the rollback restores docs/a.md and is killed before it restores docs/b.md
       const { stopped } = await stopAt(
-        [f.root, realpathSync(f.root), f.home, realpathSync(f.home)],
+        [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)],
         { n: 2, after: false },
         () => applyPlan(f.root, applyOpts(f, plan, { runner: fakeRunner(() => 1).runner })),
         // the step's write of docs/b.md, then the rollback's restore of it (staging copies don't count)
-        (op, args) => op === 'rename' && (args[1] ?? '').endsWith('/docs/b.md') && !(args[1] ?? '').includes('/.izzy-ds/'),
+        (op, args) => op === 'rename' && (args[1] ?? '').endsWith(`${path.sep}docs${path.sep}b.md`) && !(args[1] ?? '').includes(`${path.sep}.izzy-ds${path.sep}`),
       );
       expect(stopped).toBe(true);
       expect(readFileSync(path.join(f.root, 'docs/a.md'), 'utf8')).toBe(original.a); // restored before the kill
@@ -244,7 +248,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
   };
 
   it('A, B and C never hold the lock at once when A moves a lock B has just taken over', async () => {
-    const realRoot = realpathSync(f.root);
+    const realRoot = realpathSync.native(f.root);
     const lock = applyLockPath(realRoot, f.env);
     await mkdir(lock, { recursive: true });
     await writeRepoFile(lock, 'owner.json', ownerJson(deadPid())); // a dead holder's lock
@@ -301,7 +305,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
 
   it('never takes over a takeover lock a stopped run left; it names the way out', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     await mkdir(lock, { recursive: true });
     await writeRepoFile(lock, 'owner.json', ownerJson(deadPid()));
     await mkdir(`${lock}.takeover`);
@@ -317,7 +321,7 @@ describe('row 7: takeovers of a dead lock are serialised', () => {
 
 describe.skipIf(process.platform === 'win32')('row 8: a link planted at the release name changes nothing', () => {
   it('releases the lock even with a link at <lock>.tmp-<pid>-released', async () => {
-    const realRoot = realpathSync(f.root);
+    const realRoot = realpathSync.native(f.root);
     const lock = applyLockPath(realRoot, f.env);
     const outside = path.join(f.home, 'outside');
     await mkdir(outside);

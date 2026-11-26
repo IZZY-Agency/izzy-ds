@@ -381,7 +381,8 @@ describe('codeownersGenerator', () => {
     expect(err).toMatchObject({ generator: 'codeowners', path: '.github/CODEOWNERS' });
     expect(await CODEOWNERS(root)).toBe(broken);
   });
-  it('turns a CODEOWNERS it cannot read into a BuildError on its path', async () => {
+  // POSIX modes: Windows has no chmod 000, so the file stays readable there
+  it.skipIf(process.platform === 'win32')('turns a CODEOWNERS it cannot read into a BuildError on its path', async () => {
     const root = await homeRepo(`${OWNER}\n`);
     await chmod(path.join(root, '.github/CODEOWNERS'), 0o000);
     const err = await codeownersGenerator.generate(root, homeConfig()).catch((e: unknown) => e);

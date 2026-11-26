@@ -40,7 +40,7 @@ const me = process.getuid?.() ?? -1;
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
-const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
+const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const ADOPT = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
 const head = (subject: string, id: string, owner: number, dir: string, why: string) =>
@@ -210,7 +210,7 @@ describe.skipIf(!posix)("row 3 (M-2, N3): this run's own record first, and a way
     const P = f.env.XDG_CONFIG_HOME!;
     chmodSync(P, 0o777);
     const said = message(await outcome(rollbackPending(f.root, f.env)));
-    expect(said.startsWith(head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} may not use (${realpathSync(P)} can be written by any uid and isn't sticky, so another uid could swap what it holds)`))).toBe(true);
+    expect(said.startsWith(head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} may not use (${realpathSync.native(P)} can be written by any uid and isn't sticky, so another uid could swap what it holds)`))).toBe(true);
     expect(said).toContain(ADOPT);
     expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))}`);
     // its own folder is that one: --adopt names what to set, then from a folder of its own it finishes
@@ -309,7 +309,7 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
     it(`~/.config at mode 000: named, with the chmod; following ${way} as printed, it finishes`, async () => {
       const plan = await stoppedTwoSteps();
       const P = f.env.XDG_CONFIG_HOME!;
-      const realP = realpathSync(P);
+      const realP = realpathSync.native(P);
       chmodSync(P, 0o000);
       try {
         const said = message(await outcome(rollbackPending(f.root, f.env)));
@@ -364,7 +364,7 @@ describe.skipIf(!posix)('row 7 (N-4): a folder any uid can write, and not sticky
     const pub = path.join(f.home, 'pub');
     mkdirSync(path.join(pub, 'cfg'), { recursive: true });
     chmodSync(pub, 0o777);
-    const refusal = (p: string) => `${realpathSync(p)} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`;
+    const refusal = (p: string) => `${realpathSync.native(p)} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`;
     expect(message(await outcome(ensureUserStateDir({ XDG_CONFIG_HOME: path.join(pub, 'cfg') })))).toBe(refusal(pub));
     expect(message(await outcome(ensureUserStateDir({ XDG_CONFIG_HOME: pub })))).toBe(refusal(pub));
     expect(existsSync(path.join(pub, 'cfg', 'izzy-ds'))).toBe(false);
@@ -373,7 +373,7 @@ describe.skipIf(!posix)('row 7 (N-4): a folder any uid can write, and not sticky
 
   it('as written only (a link below it leads elsewhere), and as resolved only (a link on the way leads into it)', async () => {
     const refusal = (p: string) => `${p} can be written by any uid and isn't sticky, so another uid could swap what it holds; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`;
-    const home = realpathSync(f.home);
+    const home = realpathSync.native(f.home);
     // written: home/pub (0777) / l -> home/safe; P = home/pub/l/cfg resolves to home/safe/cfg, with no open folder on it
     mkdirSync(path.join(home, 'pub'));
     mkdirSync(path.join(home, 'safe', 'cfg'), { recursive: true });
@@ -412,7 +412,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
   it("a live run holding the lock in the recorded folder: refused, from another folder too; once it is gone, --adopt finishes", async () => {
     const plan = await stoppedTwoSteps();
     rmSync(pendingRecordPath(f.env));
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.ppid, startedAt: '2026-11-05T09:00:00.000Z', host: hostname() }) + '\n'); // a live process
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(`${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), NO_LONGER)}${ELSEWHERE}; ${ADOPT}`);
@@ -510,7 +510,7 @@ describe.skipIf(!posix)('row 8: the surviving mutants', () => {
       fsp.mkdir = real;
       syncBuiltinESMExports();
     }
-    expect(made.filter((p) => p.startsWith(realpathSync(path.join(f.home, 'y'))))).toEqual([]);
+    expect(made.filter((p) => p.startsWith(realpathSync.native(path.join(f.home, 'y'))))).toEqual([]);
   });
 
   it("W16: a passwd entry is taken only when its own uid field is the one asked for", () => {

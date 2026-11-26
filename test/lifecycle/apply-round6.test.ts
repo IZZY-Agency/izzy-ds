@@ -136,6 +136,6 @@ describe.skipIf(process.platform === 'win32')('row 3: the debris sweep never rem
     expect(existsSync(at('newdir'))).toBe(false);
     expect(existsSync(at('teamdir'))).toBe(true);
     expect((await loadJournal(f.root)).pending).toBeNull();
-    expect(realpathSync(f.root)).toBeTruthy();
+    expect(realpathSync.native(f.root)).toBeTruthy();
   });
 });

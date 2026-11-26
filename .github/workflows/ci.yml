@@ -12,6 +12,8 @@ jobs:
   node:
     runs-on: ${{ matrix.os }}
     strategy:
+      # one leg failing never cancels the other, so both results are seen
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest

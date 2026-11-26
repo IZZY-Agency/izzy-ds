@@ -42,7 +42,7 @@ const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
 // the per-user folder a transaction records: its parent's real path, then its own name
-const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
+const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const homeRefusal = (folder: string, owner: number, uid: number) => `${folder} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`;
 const mode = (p: string) => (existsSync(p) ? (lstatSync(p).mode & 0o777).toString(8).padStart(4, '0') : 'absent');
@@ -99,17 +99,17 @@ describe.skipIf(!posix)('row 1 (I-1): mayUse checks the per-user folder as writt
     chmodSync(pub, 0o1777);
     symlinkSync(pub, path.join(f.home, 'cfglink'));
     const linked = { XDG_CONFIG_HOME: path.join(f.home, 'cfglink') };
-    expect(message(await outcome(ensureUserStateDir(linked, process.platform, other)))).toBe(homeRefusal(realpathSync(pub), me, other));
+    expect(message(await outcome(ensureUserStateDir(linked, process.platform, other)))).toBe(homeRefusal(realpathSync.native(pub), me, other));
     expect(existsSync(path.join(pub, 'izzy-ds'))).toBe(false);
     // the folder that would hold izzy-ds missing, inside that sticky folder: the nearest folder that exists isn't root's
     const inside = { XDG_CONFIG_HOME: path.join(pub, 'cfg') };
-    expect(message(await outcome(ensureUserStateDir(inside, process.platform, other)))).toBe(homeRefusal(realpathSync(pub), me, other));
+    expect(message(await outcome(ensureUserStateDir(inside, process.platform, other)))).toBe(homeRefusal(realpathSync.native(pub), me, other));
     expect(existsSync(path.join(pub, 'cfg'))).toBe(false);
   });
 
   it("the folder that holds izzy-ds may not itself be the sticky exception: XDG_CONFIG_HOME=/tmp is refused (it is root's)", async () => {
     // read only: the decision alone
-    expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: '/tmp' }, process.platform, me)))).toBe(homeRefusal(realpathSync('/tmp'), 0, me));
+    expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: '/tmp' }, process.platform, me)))).toBe(homeRefusal(realpathSync.native('/tmp'), 0, me));
   });
 
   it('/tmp/c1234 for its own uid still works: a missing folder under the root-owned sticky /tmp is made, the run\'s own, and used again', async () => {
@@ -121,7 +121,7 @@ describe.skipIf(!posix)('row 1 (I-1): mayUse checks the per-user folder as writt
 
   it('V7: the read-only check applies it too: a missing per-user folder under a HOME another uid owns is refused, not read as "no record"', async () => {
     const env = { XDG_CONFIG_HOME: path.join(f.home, 'cfg-missing') };
-    expect(message(await outcome(userStateDirIfAny(env, process.platform, other)))).toBe(homeRefusal(realpathSync(f.home), me, other));
+    expect(message(await outcome(userStateDirIfAny(env, process.platform, other)))).toBe(homeRefusal(realpathSync.native(f.home), me, other));
     expect(existsSync(path.join(f.home, 'cfg-missing'))).toBe(false);
   });
 });
@@ -139,7 +139,7 @@ describe.skipIf(!posix)('row 2 (M-2): the folders are made along the path that w
         'mkdir',
         (args) => {
           const p = String(args[0]);
-          if (!swapped.done && (p.startsWith(base) || p.startsWith(path.join(realpathSync('/tmp'), path.basename(base))))) {
+          if (!swapped.done && (p.startsWith(base) || p.startsWith(path.join(realpathSync.native('/tmp'), path.basename(base))))) {
             swapped.done = true;
             mkdirSync(base);
           }
@@ -147,7 +147,7 @@ describe.skipIf(!posix)('row 2 (M-2): the folders are made along the path that w
         () => outcome(ensureUserStateDir(env, process.platform, other)),
       );
       expect(swapped.done).toBe(true);
-      expect(message(said)).toBe(homeRefusal(realpathSync(base), me, other));
+      expect(message(said)).toBe(homeRefusal(realpathSync.native(base), me, other));
       expect(existsSync(path.join(base, 'x'))).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -181,7 +181,7 @@ describe.skipIf(!posix)('row 2 (M-2): the folders are made along the path that w
 
   it('a folder that vanishes while it is checked gives a clean refusal, never a raw ENOENT', async () => {
     const base = tempDir('izzy-r15-vanish-', '/tmp');
-    const real = realpathSync(base);
+    const real = realpathSync.native(base);
     const env = { XDG_CONFIG_HOME: path.join(base, 'x', 'y') };
     const gone = { done: false };
     const said = await hooked(
@@ -263,7 +263,7 @@ describe.skipIf(!posix)('row 4 (N-2): --adopt puts the manifest back too, and re
     ];
     const plan = await planned(f, draft('update', steps));
     const manifestBefore = read(MANIFEST_PATH);
-    const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+    const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
     const manifestSaved = (op: string, a: readonly string[]) => op === 'rename' && (a[1] ?? '').endsWith('.izzy-ds/manifest.json') && !(a[1] ?? '').includes('staging');
     expect((await stopAt(scope, { n: 1, after: true }, () => applyPlan(f.root, applyOpts(f, plan)), manifestSaved)).stopped).toBe(true);
     expect([(await loadJournal(f.root)).pending !== null, read(MANIFEST_PATH) !== manifestBefore]).toEqual([true, true]);
@@ -360,7 +360,7 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
   it("the journal's uid edited (its user name left): the way out names that uid's own account here, not the recorded name", async () => {
     const plan = await stoppedTwoSteps();
     const journal = JSON.parse(read(JOURNAL_PATH)!) as { pending: Record<string, unknown> };
-    const closed = path.join(realpathSync(f.home), 'theirs');
+    const closed = path.join(realpathSync.native(f.home), 'theirs');
     const dir = path.join(closed, 'cfg', 'izzy-ds');
     mkdirSync(dir, { recursive: true });
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending: { ...journal.pending, uid: 4242, user: userInfo().username, stateDir: dir } }, null, 2));

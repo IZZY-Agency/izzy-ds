@@ -62,7 +62,7 @@ describe('cli exit codes', () => {
   // test/fixtures/tokens/basic test input, made a git work tree.
   describe('the project root', () => {
     it('is found from a folder below it (app/src), and --root overrides the walk', async () => {
-      const root = realpathSync(await copyFixture('basic'));
+      const root = realpathSync.native(await copyFixture('basic'));
       try {
         execFileSync('git', ['init', '-q'], { cwd: root });
         const sub = path.join(root, 'app', 'src');
@@ -72,7 +72,7 @@ describe('cli exit codes', () => {
         expect(fromSub.stdout).toMatch(/^izzy-ds build: wrote \d+ files\n$/);
         expect(existsSync(path.join(root, 'dist/registry.json'))).toBe(true);
         expect(existsSync(path.join(sub, 'dist'))).toBe(false);
-        const elsewhere = realpathSync(tmpdir());
+        const elsewhere = realpathSync.native(tmpdir());
         const overridden = runIn(elsewhere, '--root', root, 'build');
         expect([overridden.status, overridden.stderr]).toEqual([0, '']);
         const after = runIn(elsewhere, 'build', '--root', root);
@@ -87,7 +87,7 @@ describe('cli exit codes', () => {
 
     // PR #15: with no config on the walk, build and check printed the file-level error's field, `(file): `, before it
     it('names the folders it searched, with no field before the message, when there is no config', () => {
-      const repo = realpathSync(tempDir('izzy-ds-no-config-'));
+      const repo = realpathSync.native(tempDir('izzy-ds-no-config-'));
       execFileSync('git', ['init', '-q'], { cwd: repo });
       const sub = path.join(repo, 'app', 'src');
       mkdirSync(sub, { recursive: true });

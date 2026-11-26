@@ -42,7 +42,7 @@ const read = (rel: string) => readFileSync(at(rel), 'utf8');
 const outcome = <T>(p: Promise<T>) => p.then((r) => r, (e: Error) => e);
 const message = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 const pending = async () => (await loadJournal(f.root)).pending;
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const records = () => (existsSync(pendingRecordPath(f.env)) ? (JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, unknown> }).transactions : {});
 
 // The way out a refused resume names (row 1): only `run izzy-ds apply --rollback`.
@@ -81,7 +81,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
   const linkAway = (rel: string) => {
     renameSync(at(rel), aside(rel));
     symlinkSync(aside(rel), at(rel));
-    return realpathSync(aside(rel));
+    return realpathSync.native(aside(rel));
   };
   const putBack = (rel: string) => {
     rmSync(at(rel));
@@ -134,7 +134,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
       fault: (plan) => void linkAway(backupPath(plan.digest, 'docs/x.md')),
       ways: (plan) => {
         const copy = backupPath(plan.digest, 'docs/x.md');
-        return [{ message: `${copy} is a link to ${realpathSync(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
+        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
       },
     },
     {
@@ -152,7 +152,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
       fault: (plan) => void linkAway(backupPath(plan.digest, MANIFEST_PATH)),
       ways: (plan) => {
         const copy = backupPath(plan.digest, MANIFEST_PATH);
-        return [{ message: `${copy} is a link to ${realpathSync(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
+        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
       },
     },
     {
@@ -451,7 +451,7 @@ describe.skipIf(process.platform === 'win32')('row 5: the branches with no test 
 
   it("O6: a path unreadable at first (a FIFO) that the team then turns into its edit is decided once read: kept, never reverted", async () => {
     const plan = await base();
-    const leaf = path.join(realpathSync(f.root), 'docs', 'x.md');
+    const leaf = path.join(realpathSync.native(f.root), 'docs', 'x.md');
     rmSync(leaf);
     expect(spawnSync('mkfifo', [leaf]).status).toBe(0); // test input: a FIFO the first read refuses
     // the team's edit lands between the rollback's first read and its checks of the path (its lstat of the path itself)

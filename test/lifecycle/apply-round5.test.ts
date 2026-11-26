@@ -109,7 +109,7 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
       return plan;
     }
     const fifo = (abs: string) => execFileSync('mkfifo', [abs]);
-    const real = () => realpathSync(f.root);
+    const real = () => realpathSync.native(f.root);
     const refusal = (rel: string, what: string) => `${rel} is ${what}; restore it, then run izzy-ds apply --rollback`;
     interface Case {
       name: string;
@@ -194,7 +194,7 @@ describe.skipIf(process.platform === 'win32')('row 4: each guard has a test that
 // a folder at a planned name that izzy-ds has no record of making is never its own (round 6, row 3): nothing is written
 // into it, nothing in it is deleted, and a rollback lists it as left.
 describe.skipIf(process.platform === 'win32')('a folder is recorded before it stands at its name', () => {
-  const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+  const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
   const NOT_RECORDED = "newdir: it wasn't there when the apply began, and izzy-ds has no record of making it";
   const tempsIn = (dir: string) => readdirSync(dir).filter((n) => /^\.izzy-tmp-[0-9a-f]{16}$/.test(n));
   // Runs `plan`'s apply and stops it, as a kill would, at the first call `match` picks.
@@ -205,7 +205,7 @@ describe.skipIf(process.platform === 'win32')('a folder is recorded before it st
   }
   // the temp folder newdir is made under, in the root
   const madeTemp = (op: string, args: readonly string[]) =>
-    op === 'mkdir' && path.dirname(args[0] ?? '') === realpathSync(f.root) && /^\.izzy-tmp-[0-9a-f]{16}$/.test(path.basename(args[0] ?? ''));
+    op === 'mkdir' && path.dirname(args[0] ?? '') === realpathSync.native(f.root) && /^\.izzy-tmp-[0-9a-f]{16}$/.test(path.basename(args[0] ?? ''));
   const placedNewdir = (op: string, args: readonly string[]) => op === 'rename' && (args[1] ?? '').endsWith(`${path.sep}newdir`);
   const openInNewdir = (op: string, args: readonly string[]) => op === 'open' && (args[0] ?? '').includes(`${path.sep}newdir${path.sep}.izzy-tmp-`);
   let undo: () => void;

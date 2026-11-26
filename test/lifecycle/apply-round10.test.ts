@@ -131,7 +131,7 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
     }
     if (action === 'case-renamed') return finished(plan, both((name) => `it now resolves to .claude/skills/IZZY-DS/${name}, not to the folder it was in when the apply began`), true);
     if (action === 'linked') {
-      const target = realpathSync(at('.claude/skills/real'));
+      const target = realpathSync.native(at('.claude/skills/real'));
       return finished(plan, both((name) => `it now resolves to .claude/skills/real/${name}, not to the folder it was in when the apply began (through the symlink ${D}, which leads to ${target})`), true);
     }
     // remade: Linux may give the new folder the old inode (the documented limit, row 2): then it is taken for the old one
@@ -174,7 +174,7 @@ describe.skipIf(process.platform === 'win32')('row 1: after a stop, --rollback f
           return;
         }
         const rest = 'the rollback is not finished: it restored nothing but couldn\'t restore';
-        const target = action === 'linked' ? realpathSync(at('.claude/skills/real')) : '';
+        const target = action === 'linked' ? realpathSync.native(at('.claude/skills/real')) : '';
         const expected = gone
           ? `step 2 failed: its folder ${D} is gone; izzy-ds writes nothing into it; ${rest} ${D}/old.md: its folder ${D} is gone; run izzy-ds apply --rollback`
           : action === 'case-renamed'
@@ -451,7 +451,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
   const linkAway = (rel: string) => {
     renameSync(at(rel), aside(rel));
     symlinkSync(aside(rel), at(rel));
-    return realpathSync(aside(rel));
+    return realpathSync.native(aside(rel));
   };
   const putBack = (rel: string) => () => {
     rmSync(at(rel));
@@ -465,7 +465,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
   const NO_LONGER = ', which no longer holds it';
   const lostText = (plan: Plan, why: string) =>
     `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${process.getuid!()} began, with its record in ` +
-    `${path.join(realpathSync(path.dirname(userStateDir(f.env))), 'izzy-ds')}${why}; izzy-ds finishes a transaction only as the uid that began it, from that ` +
+    `${path.join(realpathSync.native(path.dirname(userStateDir(f.env))), 'izzy-ds')}${why}; izzy-ds finishes a transaction only as the uid that began it, from that ` +
     'record, so nothing was changed: if izzy-ds ran in a container or on another machine, finish it there; if that run, container or machine is gone for good, ' +
     'run izzy-ds apply --rollback --adopt';
   const lost = (plan: Plan, why: string): Way => ({ message: lostText(plan, why), fix: async () => expect(await adoptPending(f.root, f.env)).toEqual(['docs/x.md']) });
@@ -631,7 +631,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     const owner = lstatSync(userStateDir(f.env)).uid;
     const me = owner + 1; // test input: the user running izzy-ds, who owns neither
     expect(message(await outcome(ensureUserStateDir(f.env, process.platform, me)))).toBe(
-      `${realpathSync(f.env.XDG_CONFIG_HOME ?? '')} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`,
+      `${realpathSync.native(f.env.XDG_CONFIG_HOME ?? '')} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me} owns`,
     );
     expect(await ensureUserStateDir(f.env, process.platform, owner)).toBe(userStateDir(f.env)); // the owner's own run
     expect(await rollbackPending(f.root, f.env)).toEqual(['docs/x.md']);
@@ -695,21 +695,21 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
 
   it("the repo's apply lock is a link: delete it", async () => {
     await base();
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     symlinkSync(f.home, lock);
     await follow([{ message: `${lock} is a symbolic link; delete it and re-run`, fix: () => rmSync(lock) }], ['docs/x.md']);
   });
 
   it("the repo's apply lock has no owner record: delete it", async () => {
     await base();
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     await follow([{ message: `${lock} has no owner record; if no izzy-ds apply is running, delete it and re-run`, fix: () => fs.rmdirSync(lock) }], ['docs/x.md']);
   });
 
   it("a stopped run's takeover lock: delete it", async () => {
     await base();
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), ownerJson(deadPid()));
     mkdirSync(`${lock}.takeover`);
@@ -720,7 +720,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
 
   it("the repo's apply lock is held by a live process: delete it once no apply runs", async () => {
     await base();
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     mkdirSync(lock);
     writeFileSync(path.join(lock, 'owner.json'), ownerJson(process.ppid)); // a live process that isn't izzy-ds
     const message = `another izzy-ds apply is running in this repo (pid ${process.ppid}, started 2026-10-30T09:00:00.000Z); wait for it to finish, or, if no izzy-ds apply is running, delete ${lock} and re-run`;
@@ -810,7 +810,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
       symlinkSync('docs-team', at('docs'));
       return 1;
     }).runner;
-    const why = `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync(f.root)}/docs-team)`;
+    const why = `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(f.root)}/docs-team)`;
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
       `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: ${why}; run izzy-ds apply --rollback`,
     );
@@ -836,7 +836,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     }).runner;
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
       `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: it now resolves to docs-team/x.md, ` +
-        `not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync(at('docs-team'))}); run izzy-ds apply --rollback`,
+        `not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))}); run izzy-ds apply --rollback`,
     );
     rmSync(at(PLAN_PATH));
     const copy = backupPath(plan.digest, 'docs/x.md');
@@ -844,7 +844,7 @@ describe.skipIf(process.platform === 'win32')('row 1: each refusal left after a 
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       finished(
         plan,
-        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync(at('docs-team'))})`, copy)],
+        [kept('docs/x.md', `it now resolves to docs-team/x.md, not to the folder it was in when the apply began (through the symlink docs, which leads to ${realpathSync.native(at('docs-team'))})`, copy)],
         true,
       ),
     );

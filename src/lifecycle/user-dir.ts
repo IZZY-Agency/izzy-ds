@@ -16,7 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
-import { isMissing } from './errno.js';
+import { codeOf, isMissing } from './errno.js';
 
 /**
  * `$XDG_CONFIG_HOME/izzy-ds` when that is set to an absolute path (on every OS); otherwise `%APPDATA%\izzy-ds` on
@@ -414,7 +414,29 @@ export async function writeUserStateFile(
   // into place, so a run killed mid-write leaves its temp file in the lock folder, which the next taker removes
   // (Task 3, round 2, M-1/M-5), never in the state folder.
   await writeRecordIn(stage, name, text, platform);
-  await rename(path.join(stage, name), path.join(dir, name));
+  await renameRetrying(path.join(stage, name), path.join(dir, name), platform);
+}
+
+// How long a rename Windows refuses for a moment is retried.
+const RENAME_RETRY_MS = 10_000;
+
+/**
+ * rename, retried on Windows while it is refused for a moment (EPERM, EACCES, EBUSY): Windows won't rename an entry
+ * another process has open, or a folder holding a file another process has open (another run reading a lock's owner
+ * record, a virus scanner), where POSIX renames it at once. Retried with a growing pause, up to RENAME_RETRY_MS; any
+ * other error, any error on another platform, or one past that, is thrown.
+ */
+export async function renameRetrying(from: string, to: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const deadline = Date.now() + RENAME_RETRY_MS;
+  for (let pause = 5; ; pause = Math.min(pause * 2, 100)) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (e) {
+      if (platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(codeOf(e)) || Date.now() >= deadline) throw e;
+      await sleep(pause);
+    }
+  }
 }
 
 // writeFileSafe into `dir` (the state folder, or a lock folder inside it), then 0600 once lstat finds a regular file.
@@ -640,7 +662,7 @@ async function releaseLock(lock: string): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // not there any more
   let away = releasedName(lock);
   while ((await lstat(away).catch(() => null)) !== null) away = releasedName(lock); // never onto an entry that exists
-  await rename(lock, away);
+  await renameRetrying(lock, away);
   await removeLockFolder(away).catch(() => undefined); // a leftover is swept once this pid is gone
 }
 
@@ -650,7 +672,7 @@ async function moveLockAway(lock: string): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // gone (a symlink was refused before)
   const away = lockTemp(lock);
   try {
-    await rename(lock, away);
+    await renameRetrying(lock, away);
   } catch {
     return; // already gone
   }

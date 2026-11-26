@@ -27,7 +27,7 @@ const create = (p: string, c: string): ApplyStep => ({ kind: 'create', path: p, 
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
 const install: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
 const at = (rel: string) => path.join(f.root, rel);
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const openInNewdir = (op: string, a: readonly string[]) => op === 'open' && (a[0] ?? '').includes(`${path.sep}newdir${path.sep}.izzy-tmp-`);
 async function stopped(plan: Plan, match: (op: string, a: readonly string[]) => boolean, n = 1, runner = fakeRunner().runner): Promise<void> {
   const r = await stopAt(scope(), { n, after: false }, () => applyPlan(f.root, applyOpts(f, plan, { runner })), match);

@@ -38,7 +38,7 @@ const me = process.getuid?.() ?? -1;
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
 const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
-const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
+const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 const homeRefusal = (folder: string, owner: number, uid: number) => `${folder} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`;
 // round 16 changes this note: never an invitation to delete a folder that holds copies; --adopt is its way out
@@ -65,7 +65,7 @@ describe.skipIf(!posix)('row 1 (I-1): rule 1(c) checks the folder that will hold
     ];
     mkdirSync(path.join(f.home, 'config'), { recursive: true });
     for (const [env, folder] of cases) {
-      expect(message(await outcome(ensureUserStateDir(env, process.platform, other)))).toBe(homeRefusal(realpathSync(folder), me, other));
+      expect(message(await outcome(ensureUserStateDir(env, process.platform, other)))).toBe(homeRefusal(realpathSync.native(folder), me, other));
     }
     for (const made of ['newcfg', 'config/sub', 'nohome']) expect(existsSync(path.join(f.home, made))).toBe(false);
   });
@@ -74,7 +74,7 @@ describe.skipIf(!posix)('row 1 (I-1): rule 1(c) checks the folder that will hold
     mkdirSync(path.join(f.home, 'real'));
     symlinkSync(path.join(f.home, 'real'), path.join(f.home, 'linked'));
     const env = { XDG_CONFIG_HOME: path.join(f.home, 'linked') };
-    expect(message(await outcome(ensureUserStateDir(env, process.platform, other)))).toBe(homeRefusal(realpathSync(path.join(f.home, 'real')), me, other));
+    expect(message(await outcome(ensureUserStateDir(env, process.platform, other)))).toBe(homeRefusal(realpathSync.native(path.join(f.home, 'real')), me, other));
     expect(existsSync(path.join(f.home, 'real', 'izzy-ds'))).toBe(false);
     // and a link that leads nowhere, on the way to a missing folder, is named by its own path when another uid owns it
     symlinkSync(path.join(f.home, 'nowhere'), path.join(f.home, 'dangling'));
@@ -90,7 +90,7 @@ describe.skipIf(!posix)('row 1 (I-1): rule 1(c) checks the folder that will hold
     mkdirSync(path.join(f.home, 'shared'));
     chmodSync(path.join(f.home, 'shared'), 0o1777);
     expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: path.join(f.home, 'shared', 'cfg') }, process.platform, other)))).toBe(
-      homeRefusal(realpathSync(path.join(f.home, 'shared')), me, other),
+      homeRefusal(realpathSync.native(path.join(f.home, 'shared')), me, other),
     );
     // a root-owned folder that isn't sticky (/usr), the nearest: not one this run can own anything in
     expect(message(await outcome(assertStateHomeYours({ XDG_CONFIG_HOME: '/usr/izzy-ds-r14-missing/cfg' }, process.platform, other)))).toBe(homeRefusal('/usr', 0, other));
@@ -162,7 +162,7 @@ describe.skipIf(!posix)("row 4: a begin writes its record before any staging fol
   it('stopped right after owner.json, the first staging write: --rollback restores nothing, removes the folder and names nothing', async () => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));
-    const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+    const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
     const ownerWritten = (op: string, a: readonly string[]) => op === 'rename' && (a[1] ?? '').endsWith(`${path.sep}.izzy-ds${path.sep}owner.json`);
     expect((await stopAt(scope, { n: 1, after: true }, () => beginTransaction(f.root, plan, f.env), ownerWritten)).stopped).toBe(true);
     expect(existsSync(at(stagingDir(plan.digest)))).toBe(true);
@@ -243,7 +243,7 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   const foreign = async (owner: { uid: number; user?: string; gid?: number }) => {
     await writeRepoFile(f.root, 'docs/x.md', 'x\n');
     const plan = await planned(f, draft('init', [editX]));
-    const closed = path.join(realpathSync(f.home), 'theirs');
+    const closed = path.join(realpathSync.native(f.home), 'theirs');
     const dir = path.join(closed, 'cfg', 'izzy-ds');
     mkdirSync(dir, { recursive: true });
     chmodSync(closed, 0o000);

@@ -78,13 +78,13 @@ async function scenario(mine: Own): Promise<Scenario> {
   const plan = await planned(f, draft('init', STEPS, { packageManager: 'npm' }));
   return { f, plan, original: await readTree(f.root) };
 }
-const scopeOf = (f: Fixture) => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scopeOf = (f: Fixture) => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const noPlanFiles = (tree: Record<string, string>) =>
   Object.fromEntries(Object.entries(tree).filter(([p]) => p !== '.izzy-ds/plan.json' && p !== '.izzy-ds/plan.diff'));
 const recordOfRepo = (s: Scenario): unknown => {
   const file = pendingRecordPath(s.f.env);
   if (!existsSync(file)) return undefined;
-  return (JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, unknown> }).transactions[realpathSync(s.f.root)];
+  return (JSON.parse(readFileSync(file, 'utf8')) as { transactions: Record<string, unknown> }).transactions[realpathSync.native(s.f.root)];
 };
 
 // What a recovered repo and the per-user folder may still hold: no debris of any kind. `kept`: the staging folder a
@@ -179,7 +179,7 @@ const sameState = (s: Scenario, tree: Record<string, string>) =>
     Object.entries(tree).map(([p, v]) => [
       p,
       p.endsWith('/.izzy-ds/owner.json')
-        ? v.split(realpathSync(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+(:\d+)?"/, '"stateId": "<id>"')
+        ? v.split(realpathSync.native(path.dirname(userStateDir(s.f.env)))).join('<state>').replace(/"stateId": "\d+:\d+(:\d+)?"/, '"stateId": "<id>"')
         : p.endsWith('/.izzy-ds/transaction.json') // round 16: staging's copy of the steps, with the time its run began
           ? v.replace(/"startedAt": "[^"]*"/, '"startedAt": "<time>"')
           : v,

@@ -44,7 +44,7 @@ const at = (rel: string) => path.join(f.root, rel);
 const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8') : null);
 const env = (name: string) => ({ XDG_CONFIG_HOME: path.join(f.home, name) });
 const otherEnv = () => env('other');
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 
 async function stopped(steps: ApplyStep[] = [editX, createA], n = 2, e: NodeJS.ProcessEnv = f.env): Promise<Plan> {
   await writeRepoFile(f.root, 'docs/x.md', 'x\n');
@@ -138,13 +138,13 @@ const shapes: Shape[] = [
     build: async () => {
       await stopped();
       writeFileSync(path.join(f.home, 'lock-target'), '');
-      symlinkSync(path.join(f.home, 'lock-target'), applyLockPath(realpathSync(f.root), f.env));
+      symlinkSync(path.join(f.home, 'lock-target'), applyLockPath(realpathSync.native(f.root), f.env));
       return { done: rolledBack };
     },
   },
   {
     name: "r10 row 1: the repo's apply lock has no owner record (delete it and re-run)",
-    build: async () => (await stopped(), mkdirSync(applyLockPath(realpathSync(f.root), f.env)), { done: rolledBack }),
+    build: async () => (await stopped(), mkdirSync(applyLockPath(realpathSync.native(f.root), f.env)), { done: rolledBack }),
   },
   {
     name: "r11 row 3: a rollback stopped in its clean-up (its kept list recorded)",

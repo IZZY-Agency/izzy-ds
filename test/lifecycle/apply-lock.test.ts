@@ -31,7 +31,7 @@ const steps = [
 ];
 // a lock as another izzy-ds process leaves it
 async function plantLock(pid: number, startedAt: string): Promise<void> {
-  const lock = applyLockPath(realpathSync(f.root), f.env);
+  const lock = applyLockPath(realpathSync.native(f.root), f.env);
   await mkdir(lock, { recursive: true });
   await writeRepoFile(lock, 'owner.json', JSON.stringify({ pid, startedAt, host: hostname() }) + '\n');
 }
@@ -63,7 +63,7 @@ describe('I-4: one apply per repo at a time', () => {
     const journal = await loadJournal(f.root);
     expect(journal.entries).toHaveLength(1);
     expect(journal.pending).toBeNull();
-    expect(existsSync(applyLockPath(realpathSync(f.root), f.env))).toBe(false); // released
+    expect(existsSync(applyLockPath(realpathSync.native(f.root), f.env))).toBe(false); // released
   });
 
   it('takes over a lock whose process is gone', async () => {
@@ -85,7 +85,7 @@ describe('I-4: one apply per repo at a time', () => {
   });
 
   it('finalizePlan refuses while an apply holds the lock', async () => {
-    await withApplyLock(realpathSync(f.root), f.env, async () => {
+    await withApplyLock(realpathSync.native(f.root), f.env, async () => {
       await expect(finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).rejects.toMatchObject({ code: 'locked' });
     });
     expect((await finalizePlan(f.root, draft('init', steps, { packageManager: 'npm' }), undefined, f.env)).steps).toHaveLength(2);
@@ -117,17 +117,17 @@ async function freezeAt(match: (from: string, to: string) => boolean, take: () =
 }
 
 describe('follow-up: the apply lock is created with its owner in one rename', () => {
-  const lockOf = () => applyLockPath(realpathSync(f.root), f.env);
+  const lockOf = () => applyLockPath(realpathSync.native(f.root), f.env);
 
   it('a run killed while it writes the owner record leaves no lock: the next apply proceeds', async () => {
     const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
-    await freezeAt((_from, to) => path.basename(to) === 'owner.json', () => withApplyLock(realpathSync(f.root), f.env, async () => undefined));
+    await freezeAt((_from, to) => path.basename(to) === 'owner.json', () => withApplyLock(realpathSync.native(f.root), f.env, async () => undefined));
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
   });
 
   it('a run killed between the owner write and the rename leaves no lock: the next apply proceeds', async () => {
     const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
-    await freezeAt((_from, to) => to === lockOf(), () => withApplyLock(realpathSync(f.root), f.env, async () => undefined));
+    await freezeAt((_from, to) => to === lockOf(), () => withApplyLock(realpathSync.native(f.root), f.env, async () => undefined));
     expect(existsSync(lockOf())).toBe(false);
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
   });
@@ -148,7 +148,7 @@ describe('follow-up: the apply lock is created with its owner in one rename', ()
     await leftover('old', null, 11); // no owner and older than 10 minutes: stale
     await leftover('young', null, 1); // no owner yet: a run may be writing it
     await leftover('live', process.ppid, 60); // a live process: never stale, whatever its age
-    await withApplyLock(realpathSync(f.root), f.env, async () => {
+    await withApplyLock(realpathSync.native(f.root), f.env, async () => {
       expect(statSync(path.join(lock, 'owner.json')).mode & 0o777).toBe(0o600);
     });
     const left = readdirSync(state).filter((n) => n.startsWith(`${path.basename(lock)}.tmp-`)).sort();
@@ -158,7 +158,7 @@ describe('follow-up: the apply lock is created with its owner in one rename', ()
 });
 
 describe('round 3: the lock is released by rename, so its name is never ownerless', () => {
-  const lockOf = () => applyLockPath(realpathSync(f.root), f.env);
+  const lockOf = () => applyLockPath(realpathSync.native(f.root), f.env);
 
   it('refuses a planted lock folder with no owner record, and never takes it over', async () => {
     const plan = await planned(f, draft('init', steps, { packageManager: 'npm' }));
@@ -176,7 +176,7 @@ describe('round 3: the lock is released by rename, so its name is never ownerles
     const lock = lockOf();
     const undo = selfReadsAsDead(); // the killed run's pid is gone
     try {
-      const { stopped } = await stopAt([f.home, realpathSync(f.home)], { n: 1, after: true }, () => withApplyLock(realpathSync(f.root), f.env, async () => undefined), (op, args) => op === 'rename' && args[0] === lock);
+      const { stopped } = await stopAt([f.home, realpathSync.native(f.home)], { n: 1, after: true }, () => withApplyLock(realpathSync.native(f.root), f.env, async () => undefined), (op, args) => op === 'rename' && args[0] === lock);
       expect(stopped).toBe(true);
       expect(existsSync(lock)).toBe(false);
       // released by rename, owner record still inside; the name carries a random part (round 3, row 8)
@@ -234,7 +234,7 @@ describe('round 3: the lock is released by rename, so its name is never ownerles
       const runs = [13, 13, 12, 12].map(
         (cycles) =>
           new Promise<number>((resolve) => {
-            const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', child, realpathSync(f.root), path.join(f.home, 'config'), String(cycles), log], { stdio: ['ignore', 'ignore', 'inherit'] });
+            const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', child, realpathSync.native(f.root), path.join(f.home, 'config'), String(cycles), log], { stdio: ['ignore', 'ignore', 'inherit'] });
             p.on('close', (code) => resolve(code ?? 1));
           }),
       );

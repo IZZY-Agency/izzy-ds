@@ -31,7 +31,7 @@ const TEAM = "the team's file\n";
 const create = (p: string, c: string): ApplyStep => ({ kind: 'create', path: p, contents: c, owner: 'project' });
 const editX: ApplyStep = { kind: 'integrate', path: 'docs/x.md', before: 'x\n', after: 'x2\n', description: 'edit' };
 const at = (rel: string) => path.join(f.root, rel);
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const placedNewdir = (op: string, a: readonly string[]) => op === 'rename' && (a[1] ?? '').endsWith(`${path.sep}newdir`);
 const openInNewdir = (op: string, a: readonly string[]) => op === 'open' && (a[0] ?? '').includes(`${path.sep}newdir${path.sep}.izzy-tmp-`);
 async function stopped(plan: Plan, match: (op: string, a: readonly string[]) => boolean, after: boolean, runner = fakeRunner().runner): Promise<void> {
@@ -181,7 +181,7 @@ describe.skipIf(process.platform === 'win32')("row 2: a rollback after a stop ke
       return 0;
     }).runner;
     // stopped right after the apply's own manifest save, before its journal entry
-    const live = [at('.izzy-ds/manifest.json'), path.join(realpathSync(f.root), '.izzy-ds', 'manifest.json')]; // not its staging copy
+    const live = [at('.izzy-ds/manifest.json'), path.join(realpathSync.native(f.root), '.izzy-ds', 'manifest.json')]; // not its staging copy
     await stopped(plan, (op, a) => op === 'rename' && live.includes(a[1] ?? ''), true, runner);
     expect((await rollbackPending(f.root, f.env)).sort()).toEqual(['.izzy-ds/manifest.json', 'docs/x.md']);
     expect(readFileSync(at('.izzy-ds/manifest.json'), 'utf8')).toBe(before);

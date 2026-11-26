@@ -1,5 +1,6 @@
 // izzy-ds's own fixed paths, the state class and staging paths. A leaf module: the journal and manifest loaders refuse
 // state paths with it, and ownership.ts (which imports both loaders) classifies with it.
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { UnsafePathError, isRepoPath, sha256 } from '../../core/safe-fs.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError } from './types.js';
@@ -63,6 +64,15 @@ export function directoryInTheWay(p: string): PlanError {
 /** The PlanError for a file where izzy-ds needs a folder (`.izzy-ds`, when it reads its journal or manifest). */
 export function fileInTheWay(dir: string): PlanError {
   return new PlanError('invalid', `${dir} is a file, not a directory; fix or delete ${dir}, then plan again`);
+}
+
+/**
+ * For a read of a file in `.izzy-ds` that found nothing (ENOENT): fileInTheWay('.izzy-ds') when `.izzy-ds` under `root`
+ * is there but isn't a folder. POSIX says ENOTDIR for a file on the way; Windows says ENOENT, so only this tells.
+ */
+export async function assertStateDirNotFile(root: string): Promise<void> {
+  const st = await stat(path.join(root, '.izzy-ds')).catch(() => null);
+  if (st !== null && !st.isDirectory()) throw fileInTheWay('.izzy-ds');
 }
 
 // Agent configuration (round 5, F5). Anything in these folders, at any depth, can switch an agent's hooks or

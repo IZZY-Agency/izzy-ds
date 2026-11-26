@@ -50,7 +50,7 @@ function setup(owned = true): Setup {
   writeFileSync(path.join(root, 'docs/x.md'), 'x\n');
   mkdirSync(path.join(home, '.config'), { recursive: true });
   if (owned) chown(top, `${uid}:${gid}`);
-  const g: Fixture = { root: realpathSync(root), home, env: { XDG_CONFIG_HOME: path.join(home, '.config') } };
+  const g: Fixture = { root: realpathSync.native(root), home, env: { XDG_CONFIG_HOME: path.join(home, '.config') } };
   return { g, dir: path.join(home, '.config', 'izzy-ds') };
 }
 function chown(p: string, owner: string): void {
@@ -232,7 +232,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
     const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
     await beginTransaction(s.g.root, plan, rootEnv);
     await applyStepAt(s.g.root, plan, 0, applyOpts({ ...s.g, env: rootEnv }, plan));
-    const dir = path.join(realpathSync(rootHome), '.config', 'izzy-ds');
+    const dir = path.join(realpathSync.native(rootHome), '.config', 'izzy-ds');
     const refusal = notYours(IN_JOURNAL, plan.digest, 0, dir, viaXdg('sudo ', dir), uid);
     expect(run(s, 'rollback', { sudo: 'to-developer', xdg: null })).toEqual({ error: refusal });
     expect(run(s, 'rollback')).toEqual({ error: refusal });
@@ -265,7 +265,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
       // in the container: the bind-mounted checkout reads as root's, and root's records are in the container's own HOME
       const ctr = tempDir('izzy-ds-ctr-');
       const ctrEnv = { XDG_CONFIG_HOME: path.join(ctr, '.config') };
-      const dir = path.join(realpathSync(ctr), '.config', 'izzy-ds');
+      const dir = path.join(realpathSync.native(ctr), '.config', 'izzy-ds');
       chown(s.g.root, '0:0');
       await beginTransaction(s.g.root, plan, ctrEnv);
       for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
@@ -302,7 +302,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
     const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
     const ctr = tempDir('izzy-ds-ctr-');
     const ctrEnv = { XDG_CONFIG_HOME: path.join(ctr, '.config') };
-    const dir = path.join(realpathSync(ctr), '.config', 'izzy-ds');
+    const dir = path.join(realpathSync.native(ctr), '.config', 'izzy-ds');
     chown(s.g.root, '0:0');
     await beginTransaction(s.g.root, plan, ctrEnv);
     for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
@@ -376,7 +376,7 @@ describe.runIf(realSudo)("rounds 12 and 13, row 1(b): a transaction root began i
       mkdirSync(s.dir, { mode: 0o700 });
       writeFileSync(path.join(s.dir, 'marker'), "the developer's own record\n");
       chown(path.join(s.g.home, '.config'), `${uid}:${gid}`);
-      const dir = path.join(realpathSync(otherXdg), 'izzy-ds');
+      const dir = path.join(realpathSync.native(otherXdg), 'izzy-ds');
       const id = (await pendingOf(s))!.id;
       const refusal = notYours(IN_JOURNAL, id, 1001, dir, viaXdg('sudo -u other ', dir), uid); // round 14, row 3: by name
       expect(run(s, 'rollback')).toEqual({ error: refusal });
@@ -1028,7 +1028,7 @@ describe.runIf(realSudo)('round 15, rows 3, 6 and 8: ownerOf, the name this mach
     const plan = JSON.parse(read(s, '.izzy-ds/plan.json')) as Plan;
     const ctr = tempDir('izzy-ds-ctr-');
     const ctrEnv = { XDG_CONFIG_HOME: path.join(ctr, '.config') };
-    const dir = path.join(realpathSync(ctr), '.config', 'izzy-ds');
+    const dir = path.join(realpathSync.native(ctr), '.config', 'izzy-ds');
     chown(s.g.root, '0:0'); // the bind-mounted checkout, as the container sees it
     await beginTransaction(s.g.root, plan, ctrEnv);
     for (const i of [0, 1]) await applyStepAt(s.g.root, plan, i, applyOpts({ ...s.g, env: ctrEnv }, plan));
@@ -1058,7 +1058,7 @@ describe.runIf(realSudo)('round 16: --adopt, followed as printed, and a way out 
     expect(run(s, 'plan', { steps: [editX, createA] }).ok).toMatch(/^sha256:/);
     expect(run(s, 'killed', { killed: 2 }).ok).toBe('stopped after 2 step(s)');
     const id = (await pendingOf(s))!.id;
-    return { s, id, dir: path.join(realpathSync(path.dirname(s.dir)), 'izzy-ds'), P: realpathSync(path.dirname(s.dir)), home: realpathSync(s.g.home) };
+    return { s, id, dir: path.join(realpathSync.native(path.dirname(s.dir)), 'izzy-ds'), P: realpathSync.native(path.dirname(s.dir)), home: realpathSync.native(s.g.home) };
   };
   const chownOne = (p: string, owner: string) => expect(spawnSync('chown', [owner, p]).status).toBe(0);
   // a folder of the developer's outside the HOME the test broke: what "a folder uid <n> owns" is followed with
@@ -1271,7 +1271,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     rmSync(path.join(otherXdg, 'izzy-ds', 'pending.json'));
     const t = await followAs(s, 'izzy-ds apply --rollback', s.g.home);
     await finishedWithin(t, 6, s);
-    expect(t.messages.join('\n')).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync(otherXdg)} izzy-ds apply --rollback --adopt`);
+    expect(t.messages.join('\n')).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} izzy-ds apply --rollback --adopt`);
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new/a.md'))]).toEqual(['x\n', false]);
     expect(await pendingOf(s)).toBeNull();
   });
@@ -1347,7 +1347,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     await finishedWithin(t, 4, s);
     const said = t.messages.join('\n');
     expect(said).not.toContain('chown');
-    expect(said).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync(otherXdg)} izzy-ds apply --rollback --adopt`);
+    expect(said).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} izzy-ds apply --rollback --adopt`);
     expect(existsSync(path.join(s.dir, 'pending.json')) ? readFileSync(path.join(s.dir, 'pending.json'), 'utf8') : '').not.toContain('listed');
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new/a.md'))]).toEqual(['x\n', false]);
   });

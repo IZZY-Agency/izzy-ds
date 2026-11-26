@@ -36,7 +36,7 @@ const read = (rel: string) => (existsSync(at(rel)) ? readFileSync(at(rel), 'utf8
 const outcome = (p: Promise<unknown>) => p.then((r) => r, (e: Error) => e);
 const message = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 const pending = async () => (await loadJournal(f.root)).pending;
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const sorted = (r: unknown) => [...(r as string[])].sort();
 const me = process.getuid?.() ?? -1;
 const posix = process.platform !== 'win32' && process.getuid !== undefined;
@@ -47,7 +47,7 @@ const recordSaved = (op: string, a: readonly string[]) => op === 'rename' && (a[
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
 const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 // The per-user folder as a transaction records it: its parent's real path, then `izzy-ds`.
-const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync(path.dirname(userStateDir(env))), 'izzy-ds');
+const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
 // Row 1(b)'s refusal: `subject`, the recorded folder, and its way out (null: the folder isn't here)
 // round 14, row 9: a folder that isn't here gets the way out by hand too; round 15, row 4: as numbered steps, with exact paths
@@ -262,7 +262,7 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
     try {
       // round 15, row 2: made on the path the check resolved (on macOS the temp folder is under /var, a link to /private/var)
       expect(message(await outcome(ensureUserStateDir(env)))).toBe(
-        `izzy-ds can't create its per-user folder ${path.join(locked, 'izzy-ds')} (EACCES: permission denied, mkdir '${path.join(realpathSync(locked), 'izzy-ds')}'); ` +
+        `izzy-ds can't create its per-user folder ${path.join(locked, 'izzy-ds')} (EACCES: permission denied, mkdir '${path.join(realpathSync.native(locked), 'izzy-ds')}'); ` +
           `set HOME or XDG_CONFIG_HOME to a folder uid ${me} can write`,
       );
     } finally {
@@ -319,7 +319,7 @@ describe.skipIf(!posix)('row 6 (N-2): the surviving mutants', () => {
         rmSync(at('.izzy-ds'), { recursive: true });
         symlinkSync('docs/state', at('.izzy-ds'));
       } else symlinkSync('../docs/state/journal.json', at(JOURNAL_PATH));
-      const what = linked === '.izzy-ds' ? `.izzy-ds is a link to ${realpathSync(elsewhere)}; restore the folder` : `${JOURNAL_PATH} is a link to ${realpathSync(path.join(elsewhere, 'journal.json'))}; restore it`;
+      const what = linked === '.izzy-ds' ? `.izzy-ds is a link to ${realpathSync.native(elsewhere)}; restore the folder` : `${JOURNAL_PATH} is a link to ${realpathSync.native(path.join(elsewhere, 'journal.json'))}; restore it`;
       for (const attempt of [() => applyPlan(f.root, applyOpts(f, plan)), () => rollbackPending(f.root, f.env)]) {
         expect(message(await outcome(attempt()))).toBe(`${what}, then run izzy-ds apply --rollback`);
       }
@@ -333,18 +333,18 @@ describe.skipIf(!posix)('row 1(c): no run writes a per-user folder inside a HOME
     const env = { HOME: f.home };
     // round 14, row 1: the folder named is the one that resolves
     expect(message(await outcome(ensureUserStateDir(env, process.platform, me + 1)))).toBe(
-      `${realpathSync(f.home)} belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync.native(f.home)} belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     expect(existsSync(path.join(f.home, '.config'))).toBe(false);
     const xdg = { XDG_CONFIG_HOME: path.join(f.home, 'config') };
     mkdirSync(xdg.XDG_CONFIG_HOME);
     expect(message(await outcome(ensureUserStateDir(xdg, process.platform, me + 1)))).toBe(
-      `${realpathSync(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync.native(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     // a per-user folder already there, owned by the HOME's owner, is no exception: only one the run itself owns is
     await ensureUserStateDir(xdg);
     expect(message(await outcome(ensureUserStateDir(xdg, process.platform, me + 1)))).toBe(
-      `${realpathSync(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
+      `${realpathSync.native(f.home)}/config belongs to uid ${me}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${me + 1} owns`,
     );
     expect(await ensureUserStateDir(env)).toBe(path.join(f.home, '.config', 'izzy-ds'));
     const made = { XDG_CONFIG_HOME: path.join(f.home, 'new', 'config') };

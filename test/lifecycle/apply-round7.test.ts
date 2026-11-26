@@ -28,7 +28,7 @@ const TEMP = /^\.izzy-tmp-[0-9a-f]{16}$/;
 const create = (p: string, contents: string): ApplyStep => ({ kind: 'create', path: p, contents, owner: 'project' });
 const failingRun: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
 const at = (rel: string) => path.join(f.root, rel);
-const scope = () => [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
 const placedNewdir = (op: string, args: readonly string[]) => op === 'rename' && (args[1] ?? '').endsWith(`${path.sep}newdir`);
 const openInNewdir = (op: string, args: readonly string[]) => op === 'open' && (args[0] ?? '').includes(`${path.sep}newdir${path.sep}.izzy-tmp-`);
 async function killedAt(plan: Plan, match: (op: string, args: readonly string[]) => boolean): Promise<void> {

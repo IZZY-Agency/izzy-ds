@@ -103,7 +103,7 @@ describe.skipIf(!posix)('finding 1: --adopt with a .izzy-ds this user owns but c
       chmodSync(at('.izzy-ds'), 0o555);
       reopen.push(() => chmodSync(at('.izzy-ds'), 0o755));
       const said = await outcome(adoptPending(f.root, f.env));
-      expect(message(said)).toContain(`(chmod u+rwx ${realpathSync(at('.izzy-ds'))})`);
+      expect(message(said)).toContain(`(chmod u+rwx ${realpathSync.native(at('.izzy-ds'))})`);
       expect(existsSync(pendingRecordPath(f.env))).toBe(false); // nothing written: no record, listed or not
       const t = await follow();
       await finished(t, 4);
@@ -175,7 +175,7 @@ describe.skipIf(!posix)("PR #21 review: a staging folder no record of this user'
     mkdirSync(at(`.izzy-ds/staging/${hex}/.izzy-ds`), { recursive: true });
     writeFileSync(at(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`), '{}\n');
     writeFileSync(at('.izzy-ds/plan.diff'), 'a diff (test input)\n');
-    const state = path.join(realpathSync(f.root), '.izzy-ds');
+    const state = path.join(realpathSync.native(f.root), '.izzy-ds');
     const staging = path.join(state, 'staging');
     const planted = path.join(staging, hex);
     const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
@@ -195,7 +195,7 @@ describe.skipIf(!posix)("PR #21 review: a staging folder no record of this user'
     const me = process.getuid!() + 1; // test input: the user running izzy-ds
     const err = await assertOwnState(f.root, f.env, me).catch((e: unknown) => e);
     expect((err as Error).message).toContain(`sudo chown -R ${me} `);
-    expect((err as Error).message).toContain(`${path.join(realpathSync(f.root), '.izzy-ds')}`);
+    expect((err as Error).message).toContain(`${path.join(realpathSync.native(f.root), '.izzy-ds')}`);
     expect((err as Error).message).not.toContain('no record of yours claims');
     expect((err as Error).message).not.toMatch(/sudo chown \d+ /);
   });

@@ -456,7 +456,7 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
 
   it("refuses to plan while this user's apply holds the repository's lock in the per-user folder the command was given", async () => {
     const c = consumer();
-    const r = await withApplyLock(fs.realpathSync(c.root), c.env, () => sync(c));
+    const r = await withApplyLock(fs.realpathSync.native(c.root), c.env, () => sync(c));
     expect(r.code).toBe(2);
     expect(r.io.stderr.join('\n')).toMatch(/apply/);
     expect(exists(c.root, '.izzy-ds/plan.json')).toBe(false);

@@ -120,7 +120,7 @@ describe('M-1: no debris after a rollback, a resume or an apply already done', (
     const undo = selfReadsAsDead(); // the killed run's pid is gone
     try {
       // killed right before its clean-up removes the staging folder: the plan, its copies and its record are left
-      const scope = [f.root, realpathSync(f.root), f.home, realpathSync(f.home)];
+      const scope = [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
       const staging = (op: string, args: readonly string[]) => op === 'rm' && (args[0] ?? '').endsWith(stagingDir(plan.digest).split('/').pop()!);
       expect((await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), staging)).stopped).toBe(true);
       expect(existsSync(path.join(f.root, stagingDir(plan.digest)))).toBe(true);
@@ -165,7 +165,7 @@ describe.skipIf(process.platform === 'win32')('M-2: the lock code never follows 
     await mkdir(outside);
     await writeRepoFile(outside, 'owner.json', JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n');
     await writeRepoFile(outside, 'team.txt', 'keep\n');
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     await mkdir(path.dirname(lock), { recursive: true });
     await symlink(outside, lock);
     await expect(applyPlan(f.root, applyOpts(f, plan))).rejects.toMatchObject({ name: 'PlanError', code: 'user-dir', message: `${lock} is a symbolic link; delete it and re-run` });
@@ -178,7 +178,7 @@ describe.skipIf(process.platform === 'win32')('M-2: the lock code never follows 
     const outside = path.join(f.home, 'outside');
     await mkdir(outside);
     await writeRepoFile(outside, 'owner.json', JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid, startedAt: '2026-10-30T09:00:00.000Z', host: hostname() }) + '\n');
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     await mkdir(path.dirname(lock), { recursive: true });
     await symlink(outside, `${lock}.tmp-0123456789abcdef`);
     expect((await applyPlan(f.root, applyOpts(f, plan))).status).toBe('applied');
@@ -190,7 +190,7 @@ describe.skipIf(process.platform === 'win32')('M-2: the lock code never follows 
 describe('M-3: a lock that looks held names the way out', () => {
   it('says to delete the lock when no apply is running', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
-    const lock = applyLockPath(realpathSync(f.root), f.env);
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
     await mkdir(lock, { recursive: true });
     // test input: a reused pid, alive but not izzy-ds
     await writeRepoFile(lock, 'owner.json', JSON.stringify({ pid: process.ppid, startedAt: '2026-10-29T09:00:00.000Z', host: hostname() }) + '\n');
@@ -205,7 +205,7 @@ describe('M-5: one lock primitive for the apply lock and both record locks', () 
     const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/a.md', contents: 'a\n', owner: 'project' }]));
     const undo = selfReadsAsDead(); // the killed run's pid is gone
     try {
-      const scope = [f.home, realpathSync(f.home)];
+      const scope = [f.home, realpathSync.native(f.home)];
       const { stopped } = await stopAt(scope, { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), (op, args) => op === 'rename' && path.basename(args[1] ?? '') === path.basename(pendingRecordPath(f.env)));
       expect(stopped).toBe(true);
       const started = Date.now();

@@ -114,9 +114,9 @@ describe.skipIf(process.platform === 'win32')('row 2: what a gitlink or a superp
     git(top, 'submodule', 'add', '-q', appSrc, 'app');
     const fx: Fixture = { root: path.join(top, 'app'), home: f.home, env: f.env };
     const { message, way } = await refusedThenUntracked(fx, install);
-    expect(message).toContain(`${realpathSync(top)}/node_modules/.bin/husky is committed under node_modules`);
+    expect(message).toContain(`${realpathSync.native(top)}/node_modules/.bin/husky is committed under node_modules`);
     // run in the submodule (the izzy-ds root), the command would untrack nothing: the refusal names the superproject
-    expect(way).toEqual({ cwd: realpathSync(top), command: "git rm -r --cached ':(top)node_modules/.bin'", folder: `${realpathSync(top)}/node_modules/.bin` });
+    expect(way).toEqual({ cwd: realpathSync.native(top), command: "git rm -r --cached ':(top)node_modules/.bin'", folder: `${realpathSync.native(top)}/node_modules/.bin` });
   });
 
   it("refuses a gitlink whose folder holds no repository (a submodule not checked out), naming it and the way out", async () => {
@@ -150,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('row 4: the way out the refusal na
     await mkdir(app);
     const fx: Fixture = { root: app, home: f.home, env: f.env };
     const { message, way } = await refusedThenUntracked(fx, install);
-    const top = realpathSync(f.root);
+    const top = realpathSync.native(f.root);
     expect(message).toBe(
       `${top}/node_modules/.bin/husky is committed under node_modules, and every run step executes code reached through node_modules (npm and npx put its .bin on PATH, Node's require walks up to it); ` +
         `izzy-ds won't run npm install; run the step yourself, or untrack it with git rm -r --cached ':(top)node_modules/.bin' (in ${top}), then delete ${top}/node_modules/.bin and reinstall your dependencies`,
@@ -209,7 +209,7 @@ describe.skipIf(process.platform === 'win32')('round 5, row 1: an enclosing work
     git(app, 'commit', '-q', '-m', 'test input: a repository no gitlink names');
     const fx: Fixture = { root: app, home: f.home, env: f.env };
     const { message, way } = await refusedThenUntracked(fx, install);
-    expect(message).toBe(enclosingRefusal(realpathSync(f.root)));
+    expect(message).toBe(enclosingRefusal(realpathSync.native(f.root)));
     expect(way.cwd).toBe(app); // the absolute git -C runs from anywhere
     expect(existsSync(path.join(f.root, 'husky-ran'))).toBe(false);
   });
@@ -228,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('round 5, row 1: an enclosing work
     const wt = path.join(f.root, '.worktrees/feat');
     const fx: Fixture = { root: wt, home: f.home, env: f.env };
     const { message } = await refusedThenUntracked(fx, install);
-    expect(message).toBe(enclosingRefusal(realpathSync(f.root)));
+    expect(message).toBe(enclosingRefusal(realpathSync.native(f.root)));
   });
 });
 

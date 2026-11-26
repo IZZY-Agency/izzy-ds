@@ -218,7 +218,7 @@ describe('applyPlan', () => {
           { packageManager: 'npm' },
         ),
       );
-      modes.push(statSync(planRecordPath(realpathSync(root), env)).mode & 0o777);
+      modes.push(statSync(planRecordPath(realpathSync.native(root), env)).mode & 0o777);
       // the pending record exists while the steps run
       const run = fakeRunner(() => (modes.push(statSync(pendingRecordPath(env)).mode & 0o777), 0));
       expect((await applyPlan(root, opts(plan, { runner: run.runner }))).status).toBe('applied');

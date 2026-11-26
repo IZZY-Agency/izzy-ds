@@ -51,7 +51,9 @@ describe('round 8: per-user plan record and apply-time consent (R7-4)', () => {
     });
     await recordPlan(root, plan, env);
     // one record file per repo (round 9, M-4)
-    expect(planRecordPath(await realpath(root), env)).toMatch(new RegExp(`${path.join(home, 'config', 'izzy-ds')}/plans-[0-9a-f]{64}\\.json$`));
+    const recordPath = planRecordPath(await realpath(root), env);
+    expect(path.dirname(recordPath)).toBe(path.join(home, 'config', 'izzy-ds'));
+    expect(path.basename(recordPath)).toMatch(/^plans-[0-9a-f]{64}\.json$/);
     await expect(assertPlanMadeHere(root, await readPlan(root), env)).resolves.toBeUndefined();
     // the record is per repo: another repo's plan with the same digest isn't vouched for
     const other = await makeRepo({});

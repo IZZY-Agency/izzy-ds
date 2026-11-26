@@ -9,7 +9,7 @@ interface Step {
 }
 interface Job {
   'runs-on'?: string;
-  strategy?: { matrix?: { include?: unknown } };
+  strategy?: { 'fail-fast'?: boolean; matrix?: { include?: unknown } };
   steps?: Step[];
 }
 
@@ -23,6 +23,10 @@ describe('.github/workflows/ci.yml', () => {
       { os: 'ubuntu-latest', test: 'npm test' },
       { os: 'windows-latest', test: 'npx vitest run test/core test/lifecycle test/cli' },
     ]);
+  });
+
+  it("never cancels one leg when the other fails (fail-fast: false), so each leg's result is seen", () => {
+    expect(node.strategy?.['fail-fast']).toBe(false);
   });
 
   it("runs the matrix leg's tests, and typechecks and builds on both", () => {
