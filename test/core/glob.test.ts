@@ -17,9 +17,11 @@ beforeEach(() => {
   root = path.join(tmp, 'root');
   fs.mkdirSync(root);
 });
+// The 20k-file test's tree takes this hook past vitest's 10 s default under a loaded full suite (fix1c: the test's CPU was
+// 156.5 ms, its hook timed out); removing files is not code under test, so the hook gets the test's own hang guard.
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
-});
+}, 300_000);
 
 // Creates each repo-relative file under `base` (default `root`) with a one-line body.
 const files = (rels: string[], base = root) => {
