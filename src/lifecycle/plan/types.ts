@@ -42,7 +42,7 @@ export interface Plan {
   conflicts: Conflict[];
   hooks: HookListing[];
   notes: string[];
-  next: string[];
+  next: string[]; // what to do after the plan is applied (the CLI prints the apply itself); never the apply of this plan
   base: Record<string, string | null>; // path -> sha256 at plan time; null = absent
   digest: string; // sha256 of prettyJson(plan without digest)
 }

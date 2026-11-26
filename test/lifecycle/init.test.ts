@@ -1237,3 +1237,53 @@ describe('a hook host past the cap', { timeout: SLOW }, () => {
     expect(stepPaths(plan)).not.toContain('.claude/settings.json');
   });
 });
+
+// PR #21 fix round 2d: the seams between planSetup / planWire and finalizePlan's options (fix 2b). A plan either
+// planner returns holds exactly the steps its digest covers, so writePlan then readPlan gives it back, and it lists
+// only hooks whose installing step it keeps: an izzy-ds hook needs the step on its host file, an impeccable hook the
+// impeccable install.
+async function expectConsistent(r: Repo, plan: Plan): Promise<void> {
+  await writePlan(r.root, plan);
+  expect(await readPlan(r.root)).toEqual(plan);
+  const paths = new Set(plan.steps.flatMap((s) => (s.kind === 'run' || s.kind === 'set-platform-config' ? [] : [s.path])));
+  const impeccableRun = plan.steps.some((s) => s.kind === 'run' && s.command[0] === 'npx' && (s.command[1] ?? '').startsWith('impeccable@'));
+  for (const h of plan.hooks) {
+    if (h.owner === 'impeccable') expect(impeccableRun, `impeccable hook ${h.file} without its install`).toBe(true);
+    else expect(paths.has(h.file), `izzy-ds hook ${h.file} without its step`).toBe(true);
+  }
+}
+
+describe('fix 2d: a plan from planSetup or planWire round-trips and lists only hooks it installs', { timeout: SLOW }, () => {
+  it('setup: a first plan, a re-run where every file step dropped, and a hook host that is a conflict', async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    const first = await setup(r, { agents: undefined });
+    await expectConsistent(r, first);
+    expect(first.hooks.map((h) => h.file)).toContain('.claude/settings.json');
+    await applyWithFakeRunner(r, first);
+    const again = await setup(r, { agents: undefined });
+    expect(again.steps).toEqual([]);
+    expect(again.hooks).toEqual([]); // the hook config is in place: this plan installs no hook
+    await expectConsistent(r, again);
+
+    const big = JSON.stringify({ note: 'é'.repeat(600 * 1024) }) + '\n'; // test input: a hook host past the cap
+    const r2 = await fixtureRepo({ '.claude/settings.json': big });
+    const conflicted = await setup(r2, { agents: ['claude-code'] });
+    expect(conflicted.conflicts.map((c) => c.path)).toContain('.claude/settings.json');
+    await expectConsistent(r2, conflicted);
+  });
+
+  it('wire: the impeccable install skipped lists no impeccable hook; nothing left round-trips', async () => {
+    const r = repo();
+    const first = await wire(r, { agents: ['claude-code'] });
+    expect(first.hooks.some((h) => h.owner === 'impeccable')).toBe(true);
+    await expectConsistent(r, first);
+    await applyWithFakeRunner(r, first);
+    write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL);
+    const noImpeccable = await wire(r, { agents: ['claude-code'] });
+    expect(noImpeccable.hooks.filter((h) => h.owner === 'impeccable')).toEqual([]);
+    await expectConsistent(r, noImpeccable);
+    write(r.root, ...installedKit());
+    await expectConsistent(r, await wire(r, { agents: ['claude-code'] }));
+  });
+});

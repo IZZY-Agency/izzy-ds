@@ -127,7 +127,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     (s === impeccable.step && impeccableDone) || (s === install && installed && !decided.steps.some((k) => k.kind !== 'run') && decided.conflicts.length === 0);
   return finalizePlan(
     root,
-    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks, skip },
+    { command, phase: 'wire', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks.map((h) => ({ ...h, installedBy: impeccable.step })), next, kitBlocks, skip },
     deps.pkgRoot,
     deps.env,
   );

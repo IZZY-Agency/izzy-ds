@@ -32,7 +32,7 @@ import { BlockError, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
 import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
-import { PlanError, type AgentId, type ApplyStep, type Conflict, type HookListing, type Plan } from './plan/types.js';
+import { PlanError, type AgentId, type ApplyStep, type Conflict, type DraftHook, type Plan } from './plan/types.js';
 import { HOOK_HOST_MAX, TOO_LARGE, hookConfigStep, izzyHookListing } from './wire/hooks.js';
 import { defaultAgents, packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
@@ -371,7 +371,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   const steps: ApplyStep[] = configStep === null ? [] : [configStep];
   const notes: string[] = [];
   const conflicts: Conflict[] = [];
-  const hooks: HookListing[] = [];
+  const hooks: DraftHook[] = [];
   const kitBlocks: Record<string, string> = {};
 
   // 2. the token source, or a consumer's mirror and root copies (before the adapters, so they see them planned)
@@ -446,7 +446,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     const made = hookConfigStep(agent, await hookHostText(root, host), packageDir);
     if ('kind' in made) steps.push(made);
     else conflicts.push(made);
-    hooks.push(izzyHookListing(agent, packageDir));
+    hooks.push({ ...izzyHookListing(agent, packageDir), installedBy: host }); // listed only while the plan keeps that step
   }
 
   // 8. a home's product facts; 9. a consumer's CODEOWNERS block; 10. a home's first build
@@ -468,13 +468,12 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     'Build Button through the full loop on every platform (new-component playbook).',
   ];
-  const plan = await finalizePlan(
+  return finalizePlan(
     root,
-    { command: opts.mode, phase: 'setup', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks },
+    // a re-run where every file step dropped: nothing changed, so there is nothing to build either. finalizePlan leaves
+    // the run steps out before it digests the plan, so plan.json holds the steps its digest covers.
+    { command: opts.mode, phase: 'setup', createdAt: opts.createdAt, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks, runsNeedFileSteps: true },
     pkgRoot,
     deps.env,
   );
-  // a re-run where every file step dropped: nothing changed, so there is nothing to build either
-  if (plan.conflicts.length === 0 && !plan.steps.some((s) => s.kind !== 'run')) return { ...plan, steps: [] };
-  return plan;
 }
