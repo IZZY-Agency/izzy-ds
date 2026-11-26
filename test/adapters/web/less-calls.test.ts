@@ -10,8 +10,9 @@ import { varsOf } from '../../../src/adapters/web/usage.js';
 import { applySitesOf } from '../../../src/adapters/web/source/tailwind-compile.js';
 import { importTargets } from '../../../src/adapters/web/source/preprocessor-compile.js';
 import {
-  applyDeclarations, callOf, functionDefinitionOf, parameterDefaultsOf, registeredName, type PreprocessorNode,
+  applyDeclarations, callOf, functionDefinitionOf, localVariablesOf, parameterDefaultsOf, registeredName, type PreprocessorNode,
 } from '../../../src/adapters/web/source/preprocessor.js';
+import { runOn } from './run-on.js';
 
 const require = createRequire(import.meta.url);
 const less = require('postcss-less') as { parse(css: string): postcss.Root };
@@ -85,4 +86,40 @@ describe('a Less call or variable named like an SCSS directive', () => {
     expect(atRules(less.parse('.a { .pad(13px); }')).map((n) => callOf(n)?.callee)).toEqual(['.pad']);
     expect(registeredName(atRules(postcss.parse('@property --x { syntax: "*"; inherits: false }'))[0] as PreprocessorNode)).toBe('--x');
   });
+});
+
+// Round 2, row 13: two reads of row 2 (localVariablesOf, atRuleSite) looked unreachable, because a flagged node holds no
+// call a rule reads. A flagged node is an ancestor of the nodes in its block, though, and a site the warnings are located
+// at: postcss-less gives `@each: $a in b { … }` the flag `variable` with the params of the SCSS directive.
+describe('a flagged Less node that holds a block, or is reported on, is read as what it is', () => {
+  it.each([
+    ['@each: $a in b { .x { margin: 1px } }', '@each'],
+    ['@for: $a from 1 through 3 { .x { margin: 1px } }', '@for'],
+    ['@include: $a using ($b) { .x { margin: 1px } }', '@include'],
+    ['@mixin: ($c: 1) { .x { margin: 1px } }', '@mixin'],
+    ['@function: ($d) { .x { margin: 1px } }', '@function'],
+  ])('%s binds no SCSS variable around its block', (css) => {
+    const root = less.parse(css);
+    let inner: postcss.Node | undefined;
+    root.walkDecls((d) => void (inner = d));
+    expect((inner!.parent!.parent as unknown as { variable?: boolean }).variable).toBe(true);
+    expect([...localVariablesOf(inner as unknown as PreprocessorNode)]).toEqual([]);
+  });
+  it('the SCSS directives bind theirs, as before', () => {
+    const bound = (css: string) => {
+      let inner: postcss.Node | undefined;
+      scss.parse(css).walkDecls((d) => void (inner = d));
+      return [...localVariablesOf(inner as unknown as PreprocessorNode)].sort();
+    };
+    expect(bound('@each $a in b { .x { margin: 1px } }')).toEqual(['$a']);
+    expect(bound('@for $a from 1 through 3 { .x { margin: 1px } }')).toEqual(['$a']);
+    expect(bound('@include m using ($b) { .x { margin: 1px } }')).toEqual(['$b']);
+    expect(bound('@mixin m($c: 1) { .x { margin: 1px } }')).toEqual(['$c']);
+  });
+  it('a warning on a Less variable named apply or property keeps the variable as its snippet, not an @apply or @property head', async () => {
+    const text = ['@gap: 13px;', '@apply: 13px;', '@property: 14px;', '.a { margin: @gap; padding: @apply; gap: @property; }', ''].join('\n');
+    const run = await runOn({ 'a.less': text }, { variables: 'run' });
+    const snippets = run.findings.filter((f) => f.rule === 'web/no-raw-preprocessor-variable').map((f) => [f.line, f.snippet]);
+    expect(snippets).toEqual([[1, '@gap: 13px'], [2, '@apply: 13px'], [3, '@property: 14px']]);
+  }, 60_000);
 });
