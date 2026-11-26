@@ -1,14 +1,15 @@
 // The kit-managed CODEOWNERS block (spec §7.6). The project lists its design-system owners in OWNERS_PATH; the kit
 // keeps one managed block (marker CODEOWNERS_MARKER) in the CODEOWNERS file GitHub reads, giving those owners the
 // design-system paths. `build` regenerates it in a home (codeownersGenerator); `sync`, and a consumer's init or
-// adopt --home, plan it (codeownersSteps). An existing block is replaced only while it holds nothing but the kit's own
-// lines (isKitCodeownersBlock, round 8, R7-3): a team line someone wrapped in the kit's markers is never dropped silently.
-import { lstat } from 'node:fs/promises';
+// adopt --home, plan it (codeownersSteps). An existing block is replaced only while it is the kit's own
+// (isKitCodeownersBlock, round 8, R7-3; fix round 1: the block carries its own digest): a team line someone wrapped in the
+// kit's markers is never dropped silently.
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { BuildError } from '../build/build-error.js';
 import type { Config } from '../core/config.js';
 import { homeLayout } from '../core/layout.js';
-import { readTextSafe } from '../core/safe-fs.js';
+import { readBytesSafe, readTextSafe, sha256 } from '../core/safe-fs.js';
 import type { Generator, Spec } from '../core/seams.js';
 import type { Platform } from '../core/types.js';
 import { compare, loadSpecs } from '../spec/load.js';
@@ -32,6 +33,17 @@ const CONSUMER_PATTERNS = ['/.izzy-ds/home/', '/PRODUCT.md', '/DESIGN.md', '/.im
 const TEAM = /^@[A-Za-z0-9-]+(\/[A-Za-z0-9._-]+)?$/;
 const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const isOwner = (s: string) => TEAM.test(s) || EMAIL.test(s);
+/** At most this many owners, and this many characters in OWNERS_PATH: every block line repeats every owner. */
+export const MAX_OWNERS = 50;
+export const MAX_OWNERS_CHARS = 64 * 1024;
+// The block's first line: `# izzy-ds sha256:<hex of the lines that follow>` (fix round 1). A block whose body matches
+// its own digest is the kit's whatever the owners, specs or config are now; a hand-added line breaks the digest.
+const DIGEST_PREFIX = '# izzy-ds sha256:';
+const DIGEST_LINE = /^# izzy-ds sha256:([0-9a-f]{64})$/;
+// Characters a CODEOWNERS pattern can't hold literally: glob characters, '!' and '[ ]' (GitHub: negation and ranges
+// "doesn't work"), '#' (an inline comment; escaping it with a backslash "doesn't work") and the backslash. A path holding one
+// is never rendered (fix round 1).
+const UNRENDERABLE = /[*?[\]!#\\]/;
 
 /** OWNERS_PATH holds something that isn't one owner per line. `line` is 1-based. */
 export class OwnersError extends Error {
@@ -45,22 +57,40 @@ export class OwnersError extends Error {
 
 /** The owners OWNERS_PATH lists, in order, once each: a GitHub `@user` or `@org/team`, or an email address. */
 export function parseOwners(text: string): string[] {
-  const out: string[] = [];
+  const seen = new Set<string>();
+  let chars = 0;
   text.split('\n').forEach((raw, i) => {
+    chars += raw.length + 1;
+    if (chars > MAX_OWNERS_CHARS + 1) throw new OwnersError(i + 1, `the owners file is longer than ${MAX_OWNERS_CHARS} characters`);
     const hash = raw.indexOf('#');
     const owner = (hash === -1 ? raw : raw.slice(0, hash)).trim();
     if (owner === '') return;
     if (!isOwner(owner))
       throw new OwnersError(i + 1, `${JSON.stringify(owner)} is not one owner (a GitHub @user or @org/team, or an email address; one per line)`);
-    if (!out.includes(owner)) out.push(owner);
+    if (seen.has(owner)) return;
+    if (seen.size === MAX_OWNERS) throw new OwnersError(i + 1, `more than ${MAX_OWNERS} owners`);
+    seen.add(owner);
   });
-  return out;
+  return [...seen];
 }
 
-// A CODEOWNERS pattern for a repo path: anchored at the root, a space escaped as '\ ' and a leading '#' as '\#'.
+// A CODEOWNERS pattern for a repo path: anchored at the root (so it can never read as a comment), a space escaped as '\ '.
 function pattern(p: string): string {
   if (/[\n\r]/.test(p)) throw new Error(`${JSON.stringify(p)}: a CODEOWNERS path can't hold a line break`);
-  return `/${p.replace(/^#/, '\\#').replace(/ /g, '\\ ')}`;
+  if (UNRENDERABLE.test(p)) throw new Error(`${JSON.stringify(p)}: a CODEOWNERS pattern can't hold * ? [ ] ! # or \\`);
+  return `/${p.replace(/ /g, '\\ ')}`;
+}
+
+/** An implementation path the block leaves out because CODEOWNERS can't match it literally. */
+export interface SkippedImplementation {
+  spec: string; // the spec's name
+  platform: Platform;
+  path: string;
+}
+
+/** The note (and block comment, without '# ') for a skipped implementation path. */
+export function skippedNote(s: SkippedImplementation): string {
+  return `izzy-ds left ${s.spec} implementations.${s.platform} ${JSON.stringify(s.path)} out of CODEOWNERS: a pattern can't hold * ? [ ] ! # or \\`;
 }
 
 function patterns(implementations: readonly string[], consumer: boolean): string[] {
@@ -75,10 +105,25 @@ function ownersPart(owners: readonly string[]): string {
   return owners.join(' ');
 }
 
-/** The block text: `<pattern> <owners>` per line, the fixed patterns then the sorted implementations. Throws on owners []. */
-export function renderCodeownersBlock(input: { owners: string[]; implementations: string[]; consumer: boolean }): string {
+const digestOf = (body: string) => sha256(body).slice('sha256:'.length);
+
+/**
+ * The block text: the digest line, then `<pattern> <owners>` per line (the fixed patterns, then the sorted
+ * implementations), then a comment line per skipped implementation. Throws on owners [], and on an implementation
+ * path holding * ? [ ] ! # or a backslash (callers skip those and pass them as `skipped`).
+ */
+export function renderCodeownersBlock(input: {
+  owners: string[];
+  implementations: string[];
+  consumer: boolean;
+  skipped?: SkippedImplementation[];
+}): string {
   const who = ownersPart(input.owners);
-  return patterns(input.implementations, input.consumer).map((p) => `${p} ${who}\n`).join('');
+  const body = [
+    ...patterns(input.implementations, input.consumer).map((p) => `${p} ${who}`),
+    ...(input.skipped ?? []).map((s) => `# ${skippedNote(s)}`),
+  ].join('\n');
+  return `${DIGEST_PREFIX}${digestOf(body)}\n${body}\n`;
 }
 
 const isMissing = (err: unknown) => {
@@ -86,17 +131,40 @@ const isMissing = (err: unknown) => {
   return code === 'ENOENT' || code === 'ENOTDIR';
 };
 
-/** The first CODEOWNERS_CANDIDATES entry that exists under `root`, else '.github/CODEOWNERS'. */
+/**
+ * The first CODEOWNERS_CANDIDATES entry under `root` that is a file (or a symlink, which the read then refuses) with
+ * exactly that name, else '.github/CODEOWNERS'. A directory is passed over, as GitHub does, and a case-insensitive
+ * file system's `.github/codeowners` is not `.github/CODEOWNERS`.
+ */
 export async function codeownersPath(root: string): Promise<string> {
   for (const c of CODEOWNERS_CANDIDATES) {
+    const slash = c.lastIndexOf('/');
+    const dir = slash === -1 ? root : path.join(root, c.slice(0, slash));
+    const name = c.slice(slash + 1);
     try {
-      await lstat(path.join(root, c));
-      return c;
+      const hit = (await readdir(dir, { withFileTypes: true })).find((e) => e.name === name);
+      if (hit && (hit.isFile() || hit.isSymbolicLink())) return c;
     } catch (err) {
       if (!isMissing(err)) throw err;
     }
   }
   return CODEOWNERS_CANDIDATES[0];
+}
+
+// The bytes at `rel` decoded as UTF-8 (a BOM kept), 'invalid' when they aren't UTF-8, or null when there is no file.
+async function readUtf8Optional(root: string, rel: string): Promise<string | 'invalid' | null> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBytesSafe(root, rel);
+  } catch (err) {
+    if (isMissing(err)) return null;
+    throw err;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return 'invalid';
+  }
 }
 
 // The text at `rel`, or null when there is none.
@@ -109,10 +177,24 @@ async function readOptional(root: string, rel: string): Promise<string | null> {
   }
 }
 
-// The implementation paths of the platforms the config lists.
-function implementationsOf(config: Config, specs: readonly Spec[]): string[] {
+// The implementation paths of the platforms the config lists, and those CODEOWNERS can't hold (skipped).
+function implementationsOf(config: Config, specs: readonly Spec[]): { implementations: string[]; skipped: SkippedImplementation[] } {
   const platforms = Object.keys(config.platforms) as Platform[];
-  return specs.flatMap((s) => platforms.flatMap((p) => (s.implementations[p] === undefined ? [] : [s.implementations[p]!])));
+  const implementations: string[] = [];
+  const skipped: SkippedImplementation[] = [];
+  for (const s of specs)
+    for (const p of platforms) {
+      const at = s.implementations[p];
+      if (at === undefined) continue;
+      if (UNRENDERABLE.test(at)) skipped.push({ spec: s.name, platform: p, path: at });
+      else implementations.push(at);
+    }
+  skipped.sort((a, b) => compare(a.spec, b.spec) || compare(a.platform, b.platform) || compare(a.path, b.path));
+  return { implementations, skipped };
+}
+
+function renderFor(config: Config, specs: readonly Spec[], owners: string[]): string {
+  return renderCodeownersBlock({ owners, ...implementationsOf(config, specs), consumer: config.role === 'consumer' });
 }
 
 function parsed(specFiles: readonly { path: string; text: string }[]): Spec[] {
@@ -126,14 +208,21 @@ function parsed(specFiles: readonly { path: string; text: string }[]): Spec[] {
   });
 }
 
-// isKitCodeownersBlock over specs already parsed. A blank line holds no ownership; every other line must be one the kit
-// writes for this role, implementations and owners.
+// isKitCodeownersBlock over specs already parsed. A block that starts with the digest line is the kit's exactly when the
+// lines after it match that digest. A block without one (written before fix round 1): a blank line holds no ownership,
+// and every other line must be one the kit writes for this role, implementations and owners.
 function isKitBlock(content: string, config: Config, specs: readonly Spec[], owners: readonly string[]): boolean {
+  const nl = content.indexOf('\n');
+  const first = nl === -1 ? content : content.slice(0, nl);
+  if (first.startsWith(DIGEST_PREFIX)) {
+    const m = DIGEST_LINE.exec(first);
+    return m !== null && digestOf(nl === -1 ? '' : content.slice(nl + 1)) === m[1];
+  }
   if (owners.length === 0) return content.split('\n').every((l) => l.trim() === '');
   let allowed: Set<string>;
   try {
     const who = ownersPart(owners);
-    allowed = new Set(patterns(implementationsOf(config, specs), config.role === 'consumer').map((p) => `${p} ${who}`));
+    allowed = new Set(patterns(implementationsOf(config, specs).implementations, config.role === 'consumer').map((p) => `${p} ${who}`));
   } catch {
     return false; // a path or owner the kit can't render: no line of it is the kit's
   }
@@ -141,7 +230,8 @@ function isKitBlock(content: string, config: Config, specs: readonly Spec[], own
 }
 
 /**
- * True when every line of `content` (a found block's text) is `<pattern> <owners>`, with <pattern> one of the kit's
+ * True when `content` (a found block's text) starts with the digest line and the lines after it match that digest
+ * (fix round 1), or, for a block without one, when every line of it is `<pattern> <owners>`, with <pattern> one of the kit's
  * patterns for the config's role or a spec implementation path (escaped as renderCodeownersBlock escapes it), and
  * <owners> exactly `owners` joined by ' '. The rule codeownersSteps and the build generator use (round 8, R7-3).
  */
@@ -164,11 +254,13 @@ export async function codeownersSteps(
 ): Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }> {
   if (owners.length === 0) return { steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {} };
   const specs = parsed(specFiles);
-  const block = renderCodeownersBlock({ owners, implementations: implementationsOf(config, specs), consumer: config.role === 'consumer' });
+  const block = renderFor(config, specs, owners);
   const at = await codeownersPath(root);
-  const text = await readOptional(root, at);
+  // A file that isn't UTF-8 is never judged from a lossy decode: finalizePlan refuses the step ('is not valid UTF-8
+  // text; not changed').
+  const text = await readUtf8Optional(root, at);
   let expected = block;
-  if (text !== null) {
+  if (text !== null && text !== 'invalid') {
     try {
       const found = findBlock(text, at, CODEOWNERS_MARKER);
       if (found && isKitBlock(found.content, config, specs, owners)) expected = found.content;
@@ -178,7 +270,7 @@ export async function codeownersSteps(
   }
   return {
     steps: [{ kind: 'managed-block', path: at, marker: CODEOWNERS_MARKER, block }],
-    notes: [],
+    notes: implementationsOf(config, specs).skipped.map(skippedNote),
     kitBlocks: { [blockKey(at, CODEOWNERS_MARKER)]: expected },
   };
 }
@@ -204,9 +296,11 @@ export const codeownersGenerator: Generator = {
     if (owners.length === 0) return [];
     const { specs } = await loadSpecs(root, homeLayout(config).specs);
     const at = await codeownersPath(root);
-    const text = (await readOptional(root, at)) ?? '';
     try {
-      const block = renderCodeownersBlock({ owners, implementations: implementationsOf(config, specs), consumer: false });
+      const read = await readUtf8Optional(root, at);
+      if (read === 'invalid') throw new BuildError(`${at}: is not valid UTF-8 text; not changed`, { generator: GENERATOR, path: at });
+      const text = read ?? '';
+      const block = renderCodeownersBlock({ owners, ...implementationsOf(config, specs), consumer: false });
       const found = findBlock(text, at, CODEOWNERS_MARKER);
       if (found && !isKitBlock(found.content, config, specs, owners))
         throw new BuildError(`${at}: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again`, {

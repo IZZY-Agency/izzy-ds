@@ -1386,8 +1386,12 @@ export const CODEOWNERS_MARKER = 'izzy-ds';   // = Task 2's PROTECTED_KIT_BLOCKS
 export const CODEOWNERS_CANDIDATES = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'] as const;
 export class OwnersError extends Error { readonly line: number; constructor(line: number, message: string) }
 export function parseOwners(text: string): string[];   // each matches ^@[A-Za-z0-9-]+(\/[A-Za-z0-9._-]+)?$ or is an email
-export function renderCodeownersBlock(input: { owners: string[]; implementations: string[]; consumer: boolean }): string;   // throws on owners []
-export async function codeownersPath(root: string): Promise<string>;   // the first existing candidate, else '.github/CODEOWNERS'
+export const MAX_OWNERS = 50; export const MAX_OWNERS_CHARS = 65536;   // fix round 1: parseOwners throws OwnersError on the line that goes over
+export interface SkippedImplementation { spec: string; platform: Platform; path: string }   // fix round 1
+export function skippedNote(s: SkippedImplementation): string;   // fix round 1: the note naming the spec, platform and path
+export function renderCodeownersBlock(input: { owners: string[]; implementations: string[]; consumer: boolean; skipped?: SkippedImplementation[] }): string;
+  // throws on owners [] and on an implementation path holding * ? [ ] ! # or a backslash
+export async function codeownersPath(root: string): Promise<string>;   // the first candidate that is a file (or symlink) with exactly that name, else '.github/CODEOWNERS'
 export const NO_OWNERS_NOTE = 'set owners in .izzy-ds/codeowners to enable CODEOWNERS';
 export async function codeownersSteps(root: string, config: Config, specFiles: { path: string; text: string }[], owners: string[]):
   Promise<{ steps: ApplyStep[]; notes: string[]; kitBlocks: Record<string, string> }>;
@@ -1395,20 +1399,25 @@ export async function codeownersSteps(root: string, config: Config, specFiles: {
   // (isKitCodeownersBlock), otherwise the regenerated block, so finalizePlan marks a block holding anything else
   // needs-confirmation. The caller merges it into the draft's kitBlocks
 export function isKitCodeownersBlock(content: string, config: Config, specFiles: { path: string; text: string }[], owners: string[]): boolean;
-  // round 8, R7-3: every line is '<pattern> <owners>' where <pattern> is one of the kit's patterns below (or a spec
-  // implementation path, escaped as renderCodeownersBlock escapes it) and <owners> is exactly the configured owners joined
-  // by ' '. The same rule codeownersSteps and the build generator use
+  // fix round 1: a block whose first line is '# izzy-ds sha256:<hex>' is the kit's exactly when the lines after it match
+  // that digest, whatever the owners, specs or config are now. A block without that line (round 8, R7-3): every line is
+  // '<pattern> <owners>' where <pattern> is one of the kit's patterns below (or a spec implementation path, escaped as
+  // renderCodeownersBlock escapes it) and <owners> is exactly the configured owners joined by ' '. The same rule
+  // codeownersSteps and the build generator use
   // used by sync (Task 9) and a consumer's init / adopt --home (Task 12). The caller passes the owners: parseOwners of OWNERS_PATH
   // (or of the planned --owners). With owners [] it returns { steps: [], notes: [NO_OWNERS_NOTE] } and writes no block
 export const codeownersGenerator: Generator;   // name 'codeowners'
 ```
 
 - GitHub's "About code owners" (verified) searches `.github/`, then the root, then `docs/`, and uses the first file it finds. Within a file, the last matching pattern wins, so a new block is appended at the end.
-- Each block line is `<pattern> <owners joined by ' '>`, and there is always at least one owner: an ownerless line would clear ownership for its path, so `renderCodeownersBlock` throws on `owners: []` and nothing ever renders one. The patterns, in order:
+- The block's first line is `# izzy-ds sha256:<hex sha256 of the lines that follow, LF-joined>` (fix round 1). The rule above exists so a team's hand-added lines are never silently deleted, and a block izzy-ds wrote must stay replaceable after the owners change, a spec implementation is renamed or a platform is dropped; the digest gives both. A hand-added line breaks the digest: `build` refuses with the message below and `sync` asks.
+- Each other block line is `<pattern> <owners joined by ' '>`, and there is always at least one owner: an ownerless line would clear ownership for its path, so `renderCodeownersBlock` throws on `owners: []` and nothing ever renders one. The patterns, in order:
   - `/tokens/`, `/specs/`, `/.izzy-ds/reviews/`, `/.izzy-ds/baseline.json`, `/.izzy-ds/config.json`
   - in a consumer, also `/.izzy-ds/home/`, `/PRODUCT.md`, `/DESIGN.md` and `/.impeccable/design.json`, the root copies
   - `/<path>` for every `implementations[p]` of a platform in `config.platforms`, sorted and de-duplicated
-- A space in a path is escaped as `\ ` and a leading `#` as `\#`. A path with a newline throws.
+- A space in a path is escaped as `\ `. A path with a newline throws.
+- Fix round 1: an implementation path holding any of `* ? [ ] ! #` or a backslash is never rendered: CODEOWNERS would read it as a glob (the block comes last, so `src/*` would take over every team line above it), `#` starts an inline comment, and GitHub's "About code owners" says escaping a pattern starting with `#` using `\` "doesn't work", so there is no `\#` escape. The path is skipped: `codeownersSteps` returns `skippedNote(...)` in its notes, and, because a `Generator` has no note channel, the block itself carries `# <skippedNote>` as a comment line after the patterns.
+- Fix round 1: a CODEOWNERS that isn't valid UTF-8 is never rewritten: the generator throws `BuildError('<path>: is not valid UTF-8 text; not changed', { generator: 'codeowners', path })`; `codeownersSteps` doesn't judge the block from a lossy decode, and `finalizePlan`'s managed-block check refuses the step with the conflict `is not valid UTF-8 text; not changed`. A byte order mark is kept.
 - The generator implements spec §7.6, where `build` regenerates the block:
   - It returns `[]` when `OWNERS_PATH` is absent or lists no owner. It also returns `[]` for role `consumer`, a defensive guard that `build` never reaches: the generator's `roles` is the default `['home']`, and the consumer's block comes from `sync`.
   - Otherwise it reads specs with `loadSpecs(root, homeLayout(config).specs)` and returns the whole CODEOWNERS file, with only the block replaced. An existing block that isn't the kit's (`isKitCodeownersBlock`: a line with another pattern, other owners or anything else, such as a team line a commit wrapped in the kit's markers) isn't replaced: the generator throws `BuildError(message, { generator: 'codeowners', path })` (Plan 1's `src/build/build-error.ts`; a `Generator` only returns files), with the message `<path>: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again` (rounds 8 and 9). `runBuild` throws before writing anything.
@@ -1428,6 +1437,7 @@ export const codeownersGenerator: Generator;   // name 'codeowners'
   - with the kit's markers around a team line (`/secrets/ @octo-org/security`, a test input): `runBuild` rejects with that `BuildError` (`generator: 'codeowners'`, `path`) and CODEOWNERS stays byte-identical
 - `isKitCodeownersBlock` is true for `renderCodeownersBlock`'s own output and false with one foreign pattern, one other owner, or an extra line; `codeownersSteps` over a block holding a team line returns `kitBlocks` with the regenerated block, so `finalizePlan` marks the step `needs-confirmation`.
 - With only a root `CODEOWNERS`, `codeownersPath` picks it.
+- Fix round 1: after the owners change, a spec implementation is renamed, or a platform is dropped, `build` succeeds and regenerates the signed block; a line hand-added under the digest is refused and CODEOWNERS stays byte-identical. `src/*` and `src/a#b.tsx` are left out with the note (and comment line); every one of `* ? [ ] ! #` and `\` throws in `renderCodeownersBlock`. A Latin-1 CODEOWNERS is refused byte-identical by `build` and by `finalizePlan` over `codeownersSteps`. A directory or a lower-case `.github/codeowners` is passed over. More than `MAX_OWNERS` owners or `MAX_OWNERS_CHARS` characters throws `OwnersError` on the line. Broken markers, a CRLF file and a root-only `CODEOWNERS` are covered for the generator and `codeownersSteps`.
 
 - [ ] **Step 2: Run them to verify they fail**
 

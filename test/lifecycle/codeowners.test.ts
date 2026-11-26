@@ -1,14 +1,17 @@
 // Every owner, config, CODEOWNERS file and spec text below is a test input; the Button spec is Plan 2's labelled
 // fixture (test/fixtures/specs/components/button.md, design §6.2's example).
-import { readFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BuildError, runBuild } from '../../src/build/run-build.js';
 import { generators } from '../../src/build/generators.js';
 import { CONFIG_PATH } from '../../src/core/config.js';
+import { sha256 } from '../../src/core/safe-fs.js';
 import {
   CODEOWNERS_CANDIDATES,
   CODEOWNERS_MARKER,
+  MAX_OWNERS,
+  MAX_OWNERS_CHARS,
   NO_OWNERS_NOTE,
   OWNERS_PATH,
   OwnersError,
@@ -18,6 +21,7 @@ import {
   isKitCodeownersBlock,
   parseOwners,
   renderCodeownersBlock,
+  skippedNote,
 } from '../../src/lifecycle/codeowners.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
@@ -38,6 +42,9 @@ const REJECTED = '---\nspec: izzy-ds/component@1\nname: broken\n---\n'; // test 
 const HOME_LINES = ['/tokens/', '/specs/', '/.izzy-ds/reviews/', '/.izzy-ds/baseline.json', '/.izzy-ds/config.json'];
 const CONSUMER_EXTRA = ['/.izzy-ds/home/', '/PRODUCT.md', '/DESIGN.md', '/.impeccable/design.json'];
 const lines = (patterns: string[], owners = [OWNER]) => patterns.map((p) => `${p} ${owners.join(' ')}`).join('\n') + '\n';
+// The block as renderCodeownersBlock writes it: `# izzy-ds sha256:<hex of the body>`, then the body.
+const signed = (body: string) => `# izzy-ds sha256:${sha256(body.replace(/\n$/, '')).slice(7)}\n${body}`;
+const block = (patterns: string[], owners = [OWNER]) => signed(lines(patterns, owners));
 
 const roots: string[] = [];
 async function repo(files: Record<string, string>): Promise<string> {
@@ -83,22 +90,39 @@ describe('parseOwners', () => {
     expect(at('@octo/team/extra')).toBe(1);
     expect(at('@octo_org')).toBe(1);
   });
+  it(`caps the owners at ${MAX_OWNERS} and the file at ${MAX_OWNERS_CHARS} characters, naming the line that goes over`, () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `@team-${i}`); // test inputs
+    expect(parseOwners([...many(MAX_OWNERS), '@team-0'].join('\n'))).toEqual(many(MAX_OWNERS));
+    expect(() => parseOwners(many(MAX_OWNERS + 1).join('\n'))).toThrow(expect.objectContaining({ name: 'OwnersError', line: MAX_OWNERS + 1 }));
+    const long = `${OWNER}\n${'#'.repeat(MAX_OWNERS_CHARS)}\n`; // a comment line that takes the file over the cap
+    expect(() => parseOwners(long)).toThrow(expect.objectContaining({ name: 'OwnersError', line: 2 }));
+    expect(parseOwners(`${OWNER}\n${'#'.repeat(MAX_OWNERS_CHARS - OWNER.length - 2)}\n`)).toEqual([OWNER]);
+  });
 });
 
 describe('renderCodeownersBlock', () => {
   it('renders the home patterns, then the sorted implementations', () => {
     expect(renderCodeownersBlock({ owners: [OWNER, 'design@example.com'], implementations: ['src/b.tsx', 'src/a.tsx', 'src/a.tsx'], consumer: false })).toBe(
-      lines([...HOME_LINES, '/src/a.tsx', '/src/b.tsx'], [OWNER, 'design@example.com']),
+      block([...HOME_LINES, '/src/a.tsx', '/src/b.tsx'], [OWNER, 'design@example.com']),
     );
   });
   it('adds the root copies in a consumer', () => {
-    expect(renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true })).toBe(lines([...HOME_LINES, ...CONSUMER_EXTRA]));
+    expect(renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true })).toBe(block([...HOME_LINES, ...CONSUMER_EXTRA]));
   });
-  it('escapes a space and a leading #, and refuses a newline', () => {
-    const out = renderCodeownersBlock({ owners: [OWNER], implementations: ['Sources/My View.swift', '#x/a.kt'], consumer: false });
+  it('escapes a space, and refuses a newline', () => {
+    const out = renderCodeownersBlock({ owners: [OWNER], implementations: ['Sources/My View.swift'], consumer: false });
     expect(out).toContain(`/Sources/My\\ View.swift ${OWNER}\n`);
-    expect(out).toContain(`/\\#x/a.kt ${OWNER}\n`);
     expect(() => renderCodeownersBlock({ owners: [OWNER], implementations: ['a\nb.tsx'], consumer: false })).toThrow();
+  });
+  it('never renders a path holding * ? [ ] ! # or a backslash (GitHub: escaping # with \\ does not work)', () => {
+    for (const bad of ['src/*', '*', 'src/a?.tsx', 'src/[ab].tsx', '!src/a.tsx', 'src/a#b.tsx', '#x/a.kt', 'src\\a.tsx'])
+      expect(() => renderCodeownersBlock({ owners: [OWNER], implementations: [bad], consumer: false }), bad).toThrow();
+  });
+  it('adds a comment line per skipped path, under the digest', () => {
+    const skipped = [{ spec: 'Button', platform: 'web' as const, path: 'src/*' }];
+    const out = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: false, skipped });
+    expect(out).toBe(signed(`${lines(HOME_LINES)}# ${skippedNote(skipped[0]!)}\n`));
+    expect(skippedNote(skipped[0]!)).toBe(`izzy-ds left Button implementations.web "src/*" out of CODEOWNERS: a pattern can't hold * ? [ ] ! # or \\`);
   });
   it('throws on no owners, or an owner parseOwners would refuse', () => {
     expect(() => renderCodeownersBlock({ owners: [], implementations: [], consumer: false })).toThrow();
@@ -113,6 +137,10 @@ describe('codeownersPath', () => {
     expect(await codeownersPath(await repo({ 'docs/CODEOWNERS': TEAM, CODEOWNERS: TEAM }))).toBe('CODEOWNERS');
     expect(await codeownersPath(await repo({ 'docs/CODEOWNERS': TEAM, '.github/CODEOWNERS': TEAM }))).toBe('.github/CODEOWNERS');
   });
+  it('passes over a directory and a name in another case, as GitHub does', async () => {
+    expect(await codeownersPath(await repo({ '.github/CODEOWNERS/notes.md': 'x\n', CODEOWNERS: TEAM }))).toBe('CODEOWNERS');
+    expect(await codeownersPath(await repo({ '.github/codeowners': TEAM, CODEOWNERS: TEAM }))).toBe('CODEOWNERS');
+  });
 });
 
 describe('codeownersSteps', () => {
@@ -123,10 +151,10 @@ describe('codeownersSteps', () => {
       { path: '.izzy-ds/home/specs/components/broken.md', text: REJECTED },
     ];
     const out = await codeownersSteps(root, consumerConfig(), specFiles, [OWNER]);
-    const block = lines([...HOME_LINES, ...CONSUMER_EXTRA, '/src/components/Button.tsx']);
-    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block }]);
+    const want = block([...HOME_LINES, ...CONSUMER_EXTRA, '/src/components/Button.tsx']);
+    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want }]);
     expect(out.notes).toEqual([]);
-    expect(out.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: block });
+    expect(out.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: want });
   });
   it('writes no block with no owners, and notes how to enable it', async () => {
     const root = await repo({});
@@ -148,6 +176,46 @@ describe('codeownersSteps', () => {
     const plan = await finalizePlan(root, { command: 'sync', phase: 'test', createdAt: '2026-11-26', steps: out.steps, kitBlocks: out.kitBlocks });
     expect(plan.steps).toEqual([{ ...out.steps[0], confirm: 'needs-confirmation', expect: fresh }]);
   });
+  it('keeps a signed block as the kit\'s after the owners change, and asks for a hand-added line under the digest', async () => {
+    const config = consumerConfig();
+    const signedOld = renderCodeownersBlock({ owners: ['@octo-org/old-team'], implementations: ['src/gone.tsx'], consumer: true }); // test input
+    const kitRoot = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', signedOld) });
+    expect((await codeownersSteps(kitRoot, config, [], [OWNER])).kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: signedOld.replace(/\n$/, '') });
+    const [digestLine, ...rest] = signedOld.split('\n');
+    const tampered = [digestLine, '/secrets/ @octo-org/security', ...rest].join('\n');
+    const root = await repo({ '.github/CODEOWNERS': upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', tampered) });
+    const fresh = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
+    expect((await codeownersSteps(root, config, [], [OWNER])).kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: fresh });
+  });
+  it('skips an implementation path CODEOWNERS cannot hold, with a note naming the spec and path', async () => {
+    const text = (await readFile(BUTTON, 'utf8')).replace('web: src/components/Button.tsx', 'web: src/*'); // test input
+    const config = testConfig({ role: 'consumer', outputs: [], home: HOME_PIN, platforms: { ...WEB, android: { level: 'strict', source: ['designsystem/**/*.kt'] } } });
+    const out = await codeownersSteps(await repo({}), config, [{ path: '.izzy-ds/home/specs/components/button.md', text }], [OWNER]);
+    const skipped = { spec: 'Button', platform: 'web' as const, path: 'src/*' };
+    expect(out.notes).toEqual([skippedNote(skipped)]);
+    const want = signed(`${lines([...HOME_LINES, ...CONSUMER_EXTRA, '/designsystem/src/main/kotlin/designsystem/Button.kt'])}# ${skippedNote(skipped)}\n`);
+    expect(out.steps).toEqual([{ kind: 'managed-block', path: '.github/CODEOWNERS', marker: 'izzy-ds', block: want }]);
+  });
+  it('targets a root CODEOWNERS when that is the only one', async () => {
+    const out = await codeownersSteps(await repo({ CODEOWNERS: TEAM }), consumerConfig(), [], [OWNER]);
+    expect(out.steps).toMatchObject([{ kind: 'managed-block', path: 'CODEOWNERS' }]);
+    expect(Object.keys(out.kitBlocks)).toEqual([blockKey('CODEOWNERS', 'izzy-ds')]);
+  });
+  it('never judges a CODEOWNERS that is not UTF-8, and finalizePlan refuses it unchanged', async () => {
+    const config = consumerConfig();
+    const older = lines(['/tokens/', '/specs/']); // the kit's own lines, from an older block
+    const root = await repo({ [CONFIG_PATH]: JSON.stringify(config, null, 2) + '\n' });
+    const bytes = Buffer.concat([Buffer.from(upsertBlock(TEAM, '.github/CODEOWNERS', 'izzy-ds', older)), Buffer.from('# M\xfcller\n', 'latin1')]); // Latin-1 test input
+    await mkdir(path.join(root, '.github'));
+    await writeFile(path.join(root, '.github/CODEOWNERS'), bytes);
+    const out = await codeownersSteps(root, config, [], [OWNER]);
+    const fresh = renderCodeownersBlock({ owners: [OWNER], implementations: [], consumer: true });
+    expect(out.kitBlocks).toEqual({ [blockKey('.github/CODEOWNERS', 'izzy-ds')]: fresh });
+    const plan = await finalizePlan(root, { command: 'sync', phase: 'test', createdAt: '2026-11-26', steps: out.steps, kitBlocks: out.kitBlocks });
+    expect(plan.steps).toEqual([]);
+    expect(plan.conflicts).toEqual([{ path: '.github/CODEOWNERS', reason: 'is not valid UTF-8 text; not changed' }]);
+    expect(await readFile(path.join(root, '.github/CODEOWNERS'))).toEqual(bytes);
+  });
 });
 
 describe('isKitCodeownersBlock', () => {
@@ -162,29 +230,37 @@ describe('isKitCodeownersBlock', () => {
   it('is false with a foreign pattern, other owners, an extra line or a consumer-only pattern in a home', async () => {
     const s = await specFiles();
     expect(isKitCodeownersBlock(`${asFound(own())}\n/secrets/ ${OWNER}`, config, s, [OWNER])).toBe(false);
-    expect(isKitCodeownersBlock(asFound(own([OWNER, '@octo-org/security'])), config, s, [OWNER])).toBe(false);
+    expect(isKitCodeownersBlock(lines(HOME_LINES, [OWNER, '@octo-org/security']), config, s, [OWNER])).toBe(false);
     expect(isKitCodeownersBlock(`${asFound(own())}\n# a team note`, config, s, [OWNER])).toBe(false);
     expect(isKitCodeownersBlock(`/tokens/ ${OWNER}\n/secrets/ @octo-org/security`, config, s, [OWNER])).toBe(false);
     expect(isKitCodeownersBlock(`/PRODUCT.md ${OWNER}`, config, s, [OWNER])).toBe(false);
     expect(isKitCodeownersBlock(`/tokens/`, config, s, [OWNER])).toBe(false);
   });
+  it('is true for any block that matches its own digest, and false when the body or the digest line is touched', async () => {
+    const s = await specFiles();
+    const other = renderCodeownersBlock({ owners: ['@octo-org/old-team'], implementations: ['src/renamed.tsx'], consumer: true }); // test input
+    expect(isKitCodeownersBlock(asFound(other), config, s, [OWNER])).toBe(true);
+    expect(isKitCodeownersBlock(`${asFound(other)}\n/secrets/ ${OWNER}`, config, s, [OWNER])).toBe(false);
+    expect(isKitCodeownersBlock(asFound(other).replace('old-team', 'new-team'), config, s, [OWNER])).toBe(false);
+    expect(isKitCodeownersBlock(asFound(other).replace(/^(# izzy-ds sha256:)[0-9a-f]/, '$1-'), config, s, [OWNER])).toBe(false);
+    expect(isKitCodeownersBlock(`# izzy-ds sha256:\n/tokens/ ${OWNER}`, config, s, [OWNER])).toBe(false);
+  });
 });
 
 describe('codeownersGenerator', () => {
-  async function homeRepo(owners: string | null, codeowners = TEAM): Promise<string> {
-    const config = homeConfig();
+  async function homeRepo(owners: string | null, codeowners: string | null = TEAM, config = homeConfig()): Promise<string> {
     return repo({
       [CONFIG_PATH]: JSON.stringify(config, null, 2) + '\n',
       'specs/components/button.md': await readFile(BUTTON, 'utf8'),
-      '.github/CODEOWNERS': codeowners,
+      ...(codeowners === null ? {} : { '.github/CODEOWNERS': codeowners }),
       ...(owners === null ? {} : { [OWNERS_PATH]: owners }),
     });
   }
   it('keeps the team lines, appends a block listing the implementation, and is stable', async () => {
     const root = await homeRepo(`${OWNER}\n`);
     const out = await codeownersGenerator.generate(root, homeConfig());
-    const block = lines([...HOME_LINES, '/src/components/Button.tsx']);
-    expect(out).toEqual([{ path: '.github/CODEOWNERS', contents: `${TEAM}\n# izzy-ds:begin izzy-ds\n${block}# izzy-ds:end izzy-ds\n` }]);
+    const want = block([...HOME_LINES, '/src/components/Button.tsx']);
+    expect(out).toEqual([{ path: '.github/CODEOWNERS', contents: `${TEAM}\n# izzy-ds:begin izzy-ds\n${want}# izzy-ds:end izzy-ds\n` }]);
     expect(String(out[0]!.contents).startsWith(TEAM)).toBe(true);
     await runBuild(root, homeConfig(), [codeownersGenerator]);
     expect(await readFile(path.join(root, '.github/CODEOWNERS'), 'utf8')).toBe(out[0]!.contents);
@@ -212,5 +288,108 @@ describe('codeownersGenerator', () => {
       message: ".github/CODEOWNERS: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again",
     });
     expect(await readFile(path.join(root, '.github/CODEOWNERS'), 'utf8')).toBe(planted);
+  });
+
+  // The block carries its own digest (fix round 1): a block izzy-ds wrote stays replaceable after routine changes.
+  const CODEOWNERS = (root: string) => readFile(path.join(root, '.github/CODEOWNERS'), 'utf8');
+  const blockOf = (text: string) => text.slice(text.indexOf('# izzy-ds:begin izzy-ds\n') + 24, text.indexOf('# izzy-ds:end izzy-ds'));
+  it('regenerates its own block after the owners change', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    await writeFile(path.join(root, OWNERS_PATH), `${OWNER}\n@octo-org/security\n`); // test input
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    expect(blockOf(await CODEOWNERS(root))).toBe(block([...HOME_LINES, '/src/components/Button.tsx'], [OWNER, '@octo-org/security']));
+    expect((await CODEOWNERS(root)).startsWith(TEAM)).toBe(true);
+  });
+  it('regenerates its own block after a spec implementation is renamed', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    const spec = path.join(root, 'specs/components/button.md');
+    await writeFile(spec, (await readFile(spec, 'utf8')).replace('web: src/components/Button.tsx', 'web: src/ui/Button.tsx')); // test input
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    expect(blockOf(await CODEOWNERS(root))).toBe(block([...HOME_LINES, '/src/ui/Button.tsx']));
+  });
+  it('regenerates its own block after a platform is dropped', async () => {
+    const both = testConfig({ role: 'home', outputs: ['web', 'ios'], platforms: { ...WEB, ios: { level: 'strict', source: ['Sources/**/*.swift'] } } });
+    const root = await homeRepo(`${OWNER}\n`, TEAM, both);
+    await runBuild(root, both, [codeownersGenerator]);
+    expect(blockOf(await CODEOWNERS(root))).toBe(block([...HOME_LINES, '/Sources/DesignSystem/Button.swift', '/src/components/Button.tsx']));
+    await writeFile(path.join(root, CONFIG_PATH), JSON.stringify(homeConfig(), null, 2) + '\n'); // ios dropped
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    expect(blockOf(await CODEOWNERS(root))).toBe(block([...HOME_LINES, '/src/components/Button.tsx']));
+  });
+  it('refuses a line hand-added under the digest and leaves CODEOWNERS byte-identical', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    const built = await CODEOWNERS(root);
+    const edited = built.replace(/(# izzy-ds sha256:[0-9a-f]{64}\n)/, '$1/secrets/ @octo-org/security\n'); // test input
+    expect(edited).not.toBe(built);
+    await writeFile(path.join(root, '.github/CODEOWNERS'), edited);
+    const err = await runBuild(root, homeConfig(), [codeownersGenerator]).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      name: 'BuildError',
+      generator: 'codeowners',
+      path: '.github/CODEOWNERS',
+      message: ".github/CODEOWNERS: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again",
+    });
+    expect(await CODEOWNERS(root)).toBe(edited);
+  });
+
+  it('leaves a spec implementation CODEOWNERS cannot hold out of the block, with a comment line naming it', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    const spec = path.join(root, 'specs/components/button.md');
+    await writeFile(spec, (await readFile(spec, 'utf8')).replace('web: src/components/Button.tsx', 'web: src/a#b.tsx')); // test input
+    const out = await codeownersGenerator.generate(root, homeConfig());
+    const note = skippedNote({ spec: 'Button', platform: 'web', path: 'src/a#b.tsx' });
+    expect(blockOf(String(out[0]!.contents))).toBe(signed(`${lines(HOME_LINES)}# ${note}\n`));
+  });
+
+  it('refuses a CODEOWNERS that is not UTF-8 and leaves it byte-identical', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    const bytes = Buffer.concat([Buffer.from(TEAM), Buffer.from('# M\xfcller\n', 'latin1')]); // Latin-1 test input
+    await writeFile(path.join(root, '.github/CODEOWNERS'), bytes);
+    const err = await runBuild(root, homeConfig(), [codeownersGenerator]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BuildError);
+    expect(err).toMatchObject({ generator: 'codeowners', path: '.github/CODEOWNERS', message: '.github/CODEOWNERS: is not valid UTF-8 text; not changed' });
+    expect(await readFile(path.join(root, '.github/CODEOWNERS'))).toEqual(bytes);
+  });
+  it('keeps a byte order mark', async () => {
+    const root = await homeRepo(`${OWNER}\n`, `\uFEFF${TEAM}`);
+    const out = await codeownersGenerator.generate(root, homeConfig());
+    expect(String(out[0]!.contents).startsWith(`\uFEFF${TEAM}`)).toBe(true);
+  });
+  it('refuses broken kit markers and leaves CODEOWNERS byte-identical', async () => {
+    const broken = `${TEAM}# izzy-ds:begin izzy-ds\n/tokens/ ${OWNER}\n`; // test input: no end marker
+    const root = await homeRepo(`${OWNER}\n`, broken);
+    const err = await runBuild(root, homeConfig(), [codeownersGenerator]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BuildError);
+    expect(err).toMatchObject({ generator: 'codeowners', path: '.github/CODEOWNERS' });
+    expect(await CODEOWNERS(root)).toBe(broken);
+  });
+  it('turns a CODEOWNERS it cannot read into a BuildError on its path', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    await chmod(path.join(root, '.github/CODEOWNERS'), 0o000);
+    const err = await codeownersGenerator.generate(root, homeConfig()).catch((e: unknown) => e);
+    await chmod(path.join(root, '.github/CODEOWNERS'), 0o644);
+    expect(err).toBeInstanceOf(BuildError);
+    expect(err).toMatchObject({ generator: 'codeowners', path: '.github/CODEOWNERS' });
+  });
+  it('keeps a CRLF CODEOWNERS stable across builds', async () => {
+    const crlf = TEAM.replace(/\n/g, '\r\n');
+    const root = await homeRepo(`${OWNER}\n`, crlf);
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    const first = await CODEOWNERS(root);
+    expect(first.startsWith(crlf)).toBe(true);
+    expect(first.replace(/\r\n/g, '')).not.toContain('\n'); // the block's lines use the file's CRLF too
+    expect(await codeownersGenerator.generate(root, homeConfig())).toEqual([{ path: '.github/CODEOWNERS', contents: first }]);
+    await runBuild(root, homeConfig(), [codeownersGenerator]);
+    expect(await CODEOWNERS(root)).toBe(first);
+  });
+  it('writes to a root CODEOWNERS when that is the only one', async () => {
+    const root = await homeRepo(`${OWNER}\n`, null);
+    await writeFile(path.join(root, 'CODEOWNERS'), TEAM);
+    const out = await codeownersGenerator.generate(root, homeConfig());
+    expect(out.map((f) => f.path)).toEqual(['CODEOWNERS']);
+    expect(String(out[0]!.contents).startsWith(TEAM)).toBe(true);
   });
 });
