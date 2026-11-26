@@ -8,6 +8,10 @@
 //   - a child tracked with a grace period (the rendered stage's Playwright runner, its server and its browser probe)
 //     gets SIGTERM, so it can close what it leads (Playwright's SIGTERM handler closes its browsers, which lead their own
 //     groups), and SIGKILL once its group is empty of live members or the grace period ends, whichever comes first.
+// A child tracked while a stop signal waits joins that wait (SIGTERM, or SIGKILL at once with no grace), and every group
+// still tracked when the wait ends gets SIGKILL before the signal is re-raised, so none outlives izzy-ds.
+// izzy-ds re-raises the signal only once it has reaped each child it killed (up to 1 s), so none is left a zombie where
+// PID 1 reaps nothing.
 // An exit of izzy-ds itself can't wait: it kills every tracked group at once.
 import type { ChildProcess } from 'node:child_process';
 
@@ -72,16 +76,60 @@ function stopGuarding() {
   for (const signal of STOP_SIGNALS) process.off(signal, onStopSignal);
 }
 
-const finish = (signal: NodeJS.Signals) => {
-  stopping = false;
+// The wait a stop signal started: the children it asked to stop and when it gives up on them. A child tracked during
+// the wait (izzy-ds's own code keeps running through it, so the rendered stage may start its ask child once the runner
+// has exited) joins it at once.
+let wait: { polite: ChildProcess[]; until: number } | null = null;
+
+// Set while `finish` waits for its killed children to be reaped.
+let reaping = false;
+const REAP_MS = 1000;
+
+const raise = (signal: NodeJS.Signals) => {
+  reaping = false;
   stopGuarding();
   process.kill(process.pid, signal); // with izzy-ds's listener gone: the default action, or another listener's
 };
 
+// Every group still tracked, the late ones included, gets SIGKILL before the exit listener goes; then, when the signal's
+// default action will end izzy-ds (no other listener), it is re-raised once each tracked child has been reaped (its `exit` event: Node has waited on it) or REAP_MS has passed.
+// Re-raised at once, a child just killed is reaped by no one in a container whose PID 1 doesn't reap (the Playwright CI
+// image under GitHub Actions runs `tail -f /dev/null` as PID 1): it stays a zombie for good (round 3, CI).
+const finish = (signal: NodeJS.Signals) => {
+  stopping = false;
+  wait = null;
+  killLive();
+  // Another listener for the signal means the process lives on (and Node reaps the children as usual): that listener
+  // gets the signal at once, as before, never after it may have gone.
+  if (live.size === 0 || process.listeners(signal).some((l) => l !== onStopSignal)) return raise(signal);
+  reaping = true;
+  const until = Date.now() + REAP_MS;
+  const poll = () => {
+    if (!reaping) return; // a further signal raised it already
+    if (live.size > 0 && Date.now() < until) {
+      setTimeout(poll, 10);
+      return;
+    }
+    raise(signal);
+  };
+  setTimeout(poll, 10);
+};
+
+/** A child tracked while a stop signal waits: SIGKILL at once with no grace, else SIGTERM and into the wait. */
+function joinWait(child: ChildProcess, graceMs: number) {
+  if (graceMs === 0 || wait === null) {
+    signalGroup(child, 'SIGKILL');
+    return;
+  }
+  signalGroup(child, 'SIGTERM');
+  wait.polite.push(child);
+  wait.until = Math.max(wait.until, Date.now() + graceMs);
+}
+
 function onStopSignal(signal: NodeJS.Signals) {
+  if (reaping) return raise(signal); // a further signal while the killed children are reaped: no more waiting at all
   if (stopping) {
     // a second signal while the children are being asked to stop: no more waiting
-    killLive();
     finish(signal);
     return;
   }
@@ -90,14 +138,14 @@ function onStopSignal(signal: NodeJS.Signals) {
   if (polite.length === 0) return finish(signal);
   stopping = true;
   for (const [child] of polite) signalGroup(child, 'SIGTERM');
-  const until = Date.now() + Math.max(...polite.map(([, grace]) => grace));
+  const current = { polite: polite.map(([child]) => child), until: Date.now() + Math.max(...polite.map(([, grace]) => grace)) };
+  wait = current;
   const poll = () => {
-    if (!stopping) return; // a second signal ended it
-    if (polite.some(([child]) => groupAlive(child)) && Date.now() < until) {
+    if (wait !== current) return; // a second signal ended it
+    if (current.polite.some(groupAlive) && Date.now() < current.until) {
       setTimeout(poll, POLL_MS);
       return;
     }
-    for (const [child] of polite) if (groupAlive(child)) signalGroup(child, 'SIGKILL');
     finish(signal);
   };
   setTimeout(poll, POLL_MS);
@@ -111,6 +159,8 @@ function onStopSignal(signal: NodeJS.Signals) {
  */
 export function track(child: ChildProcess, graceMs = 0): void {
   live.set(child, graceMs);
+  if (stopping) joinWait(child, graceMs);
+  else if (reaping) signalGroup(child, 'SIGKILL'); // tracked while the stop's last step waits for its reaping
   if (!guarding) {
     guarding = true;
     process.on('exit', killLive);

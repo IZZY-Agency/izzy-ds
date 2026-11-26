@@ -2,7 +2,7 @@
 // fixture in this process, with the sources loaded as they are (`.js` imports resolved to the `.ts` files beside them, as
 // scaling-child.mjs does), so the test can stop it with a signal mid-run. The serve command gets an extra argument, a
 // marker the fixture's serve.mjs ignores, so the test can tell this run's server from any other.
-// Usage: node rendered-child.mjs <fixture root> <marker>
+// Usage: node rendered-child.mjs <fixture root> <marker> [routes as JSON]
 import { existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -30,6 +30,8 @@ const { runRendered } = await src('adapters/web/rendered/run-rendered.ts');
 const config = await loadConfig(root);
 const options = webOptionsSchema.parse(config.platforms.web?.options ?? {});
 options.rendered = { ...options.rendered, serve: [...options.rendered.serve, marker] };
+// an optional third argument: the routes to render instead of the config's, as JSON (the stop test's busy route)
+if (process.argv[4] !== undefined) options.rendered.routes = JSON.parse(process.argv[4]);
 const results = await runRendered({
   root, config, options, registry: await loadRegistry(root), specs: (await loadSpecs(root)).specs, tier: 'pr', scope: { all: true },
 });

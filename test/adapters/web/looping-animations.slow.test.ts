@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { packageRoot } from '../../../src/core/package-root.js';
 import type { Finding, RenderConfig } from '../../../src/core/types.js';
 import { renderedUnitId } from '../../../src/check/units.js';
-import { loopingAnimations } from '../../../src/adapters/web/rendered/looping-animations.js';
+import { HOVER_MS, loopingAnimations } from '../../../src/adapters/web/rendered/looping-animations.js';
 import type { RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 
 const config: RenderConfig = { brand: 'fx', appearance: 'dark', direction: 'ltr', textSize: 'default', locale: 'en' };
@@ -215,8 +215,10 @@ describe('loopingAnimations', () => {
         const findings = await loopingAnimations(page, unit, details);
         const took = Date.now() - t0;
         expect(byRule(findings, 'web/hover-scale')).toEqual([]);
+        // the cause: nothing was hovered and failed (that would be a "couldn't be hovered" detail)
         expect(details).toEqual([]);
-        expect(took).toBeLessThan(1000);
+        // and the time only as a backstop, clear of what a failed hover costs (HOVER_MS) plus a loaded machine's slack
+        expect(took).toBeLessThan(HOVER_MS + 2000);
       } finally {
         await closePage(page);
       }
@@ -267,6 +269,24 @@ describe('loopingAnimations', () => {
       const details: string[] = [];
       const findings = await loopingAnimations(page, unit, details);
       expect(byRule(findings, 'web/hover-scale'), JSON.stringify(details)).toEqual([]);
+    } finally {
+      await closePage(page);
+    }
+  }, 60_000);
+
+  it('a hover scale on a below-the-fold button an observer scales up while out of view is still found (round 3, finding 3)', async () => {
+    // Without bringing the target into view first, its unhovered reading is the out-of-view 1.2, and the hover's 1.05
+    // (taken once hover has scrolled it in, where the observer has set it back to 1) looks like no growth at all.
+    const page = await pageWith(
+      `<style>.low { margin-top: 2400px; scale: 1 } .low.away { scale: 1.2 } .low:hover { scale: 1.05 }</style>`,
+      `${BANNER}<a href="#top">Top link</a><div><button type="button" class="low away">Low button</button></div>
+<script>new IntersectionObserver((es) => { for (const e of es) e.target.classList.toggle('away', !e.isIntersecting); }).observe(document.querySelector('.low'));</script>`,
+    );
+    try {
+      const details: string[] = [];
+      const findings = await loopingAnimations(page, unit, details);
+      const low = 'body > div:nth-of-type(2) > button:nth-of-type(1)';
+      expect(byRule(findings, 'web/hover-scale'), JSON.stringify(details)).toEqual([hoverScale(low, '1.05', low)]);
     } finally {
       await closePage(page);
     }

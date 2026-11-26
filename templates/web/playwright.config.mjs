@@ -15,4 +15,8 @@ export default {
   reporter: [['json', { outputFile: '../cache/web/report.json' }]],
   updateSnapshots: process.env.IZZY_DS_UPDATE === 'all' ? 'all' : 'none',
   use: { browserName: 'chromium' },
+  // Playwright captures git commit info and the repo's diff into its report metadata when it runs in CI (its default
+  // there, through a `git` child of the runner). izzy-ds reads none of it, and that child is one more process a stop
+  // signal must end: off.
+  captureGitInfo: { commit: false, diff: false },
 };

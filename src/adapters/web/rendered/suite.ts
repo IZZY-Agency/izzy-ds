@@ -46,6 +46,14 @@ async function visual(page: Page, unit: RenderUnit, testInfo: SuiteTestInfo, upd
   }
 }
 
+/**
+ * When the hover step stops: half of the test's timeout after the test's start, `started` (`Date.now()`). A timeout of 0
+ * is Playwright's "no timeout" (`--timeout 0`, `--debug`/PWDEBUG, `test.setTimeout(0)`), so the step then has no deadline.
+ */
+export function hoverDeadline(started: number, timeout: number): number {
+  return timeout > 0 ? started + timeout / 2 : Infinity;
+}
+
 /** What the suite reads of Playwright's TestInfo: the test's timeout and where a screenshot lives. */
 export type SuiteTestInfo = Pick<TestInfo, 'timeout' | 'snapshotPath'>;
 
@@ -81,7 +89,7 @@ async function render(browser: Browser, unit: RenderUnit, plan: RenderPlan, test
       const notes: string[] = [];
       // the hover step has half the test's timeout, counted from the test's start: what the other checks used is gone
       // from it, and the unit keeps the results above when the step stops at its budget
-      outcome.motion = await loopingAnimations(page, unit, notes, started + testInfo.timeout / 2);
+      outcome.motion = await loopingAnimations(page, unit, notes, hoverDeadline(started, testInfo.timeout));
       if (notes.length > 0) outcome.motionNotes = notes;
     }
     return outcome;

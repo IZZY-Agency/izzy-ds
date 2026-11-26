@@ -44,10 +44,14 @@ const show = (results: CheckUnitResult[]) => JSON.stringify(results.map((r) => [
 const routeId = (template: string, c: RenderConfig) => `web:rendered:route:${template}@${renderedUnitId('web', 'x', 'y', c).split('@')[1]}`;
 
 // What runs here: the processes whose command line holds `needle`, and the Chromium processes left without a parent.
+// A zombie (state Z) runs nothing: it has ended and holds no port, it is only not yet reaped. Where PID 1 reaps nothing
+// (the Playwright CI image under GitHub Actions runs `tail -f /dev/null` as PID 1), the helpers Chromium and Playwright's
+// workers leave stay zombies for good, and only their parent could reap them, never izzy-ds (round 3, CI). So zombies are
+// left out; izzy-ds's own children, which it does reap, are checked by pid where it matters.
 const commands = (): { pid: number; ppid: number; command: string }[] =>
-  execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').flatMap((line) => {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }] : [];
+  execFileSync('ps', ['-axo', 'pid=,ppid=,stat=,command='], { encoding: 'utf8' }).split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    return m && !m[3]!.startsWith('Z') ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[4]! }] : [];
   });
 const pgidOf = (pid: number): number | null => {
   try {
@@ -308,6 +312,73 @@ describe('runRendered, other scopes and tiers', () => {
       expect(await answers(BASE)).toBe(false);
     } finally {
       // whatever a failure left: this run's processes only
+      child.kill('SIGKILL');
+      for (const c of ofRun()) {
+        try {
+          process.kill(c.pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  }, 300_000);
+
+  // Round 3, finding 2. A runner waiting in page.goto on a page whose main thread is busy writes nothing and needs no
+  // request answered, so neither a broken pipe nor the server's exit ends it: only izzy-ds's SIGTERM to its group does.
+  // So the runner must be gone the moment izzy-ds has exited, before any pipe could tell it.
+  it('a stop signal while the runner waits on a busy page ends the runner before izzy-ds exits', async () => {
+    const tmp = tempDir('izzy-ds-rendered-stop-');
+    const marker = `izzy-ds-test-input-${process.pid}-${Date.now()}`;
+    const planFile = path.join(root, '.izzy-ds/cache/web/plan.json');
+    rmSync(planFile, { force: true });
+    const configPath = path.join(root, '.izzy-ds/web/playwright.config.mjs');
+    // test input: the fixture's busy route (README), which no config route lists
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'rendered-child.mjs'), root, marker, JSON.stringify(['/{locale}/busy/'])], {
+      env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.once('exit', (code, signal) => r({ code, signal })));
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let runnerGroup: number | null = null;
+    const ofRun = () => commands().map((c) => ({ ...c, pgid: pgidOf(c.pid) })).filter((c) => c.pid !== process.pid && c.pid !== child.pid &&
+      (c.command.includes(marker) || c.command.includes(tmp) || (runnerGroup !== null && c.pgid === runnerGroup)));
+    try {
+      // until plan.json exists, the runner runs and a browser of this run is up; then a moment for page.goto to begin
+      let runner: { pid: number; command: string } | undefined;
+      for (let i = 0; i < 240; i++) {
+        runner = existsSync(planFile) ? commands().find((c) => c.command.includes(configPath) && c.pid !== process.pid) : undefined;
+        if (runner !== undefined && commands().some((c) => c.command.includes(tmp) && /headless-shell|Chrome/.test(c.command))) break;
+        await sleep(250);
+      }
+      expect(runner, stderr).toBeDefined();
+      runnerGroup = pgidOf(runner!.pid);
+      await sleep(2000);
+      expect(alive(runner!.pid), 'the runner still waits on the busy page').toBe(true);
+      child.kill('SIGINT');
+      const end = await Promise.race([exited, sleep(30_000).then(() => null)]);
+      expect(end, 'izzy-ds stopped within 30 s').not.toBeNull();
+      // at once, no waiting for pipes: the runner, and any process naming this run's kit config, is gone
+      expect(alive(runner!.pid), 'the runner outlived izzy-ds').toBe(false);
+      expect(running(configPath)).toEqual([]);
+      expect(end!.signal).toBe('SIGINT');
+      // the browsers it led close on its SIGTERM: a moment for the kernel to reap their helpers
+      let left = ofRun();
+      for (let i = 0; i < 10 && left.length > 0; i++) {
+        await sleep(300);
+        left = ofRun();
+      }
+      expect(left.map((c) => c.command)).toEqual([]);
+      expect(await answers(BASE)).toBe(false);
+    } finally {
       child.kill('SIGKILL');
       for (const c of ofRun()) {
         try {

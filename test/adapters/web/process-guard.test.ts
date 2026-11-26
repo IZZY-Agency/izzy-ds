@@ -58,4 +58,90 @@ describe('process-guard', () => {
       }
     }
   }, 60_000);
+  it('a child tracked while the stop signal waits is stopped too, before the signal is re-raised (round 3, finding 1)', async () => {
+    const dir = tempDir('izzy-ds-guard-');
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir, 'late'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.once('exit', (code, signal) => r({ code, signal })));
+    const pids: Record<string, number> = {};
+    const lines: Array<(o: Record<string, number>) => void> = [];
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => {
+      out += d;
+      let nl;
+      while ((nl = out.indexOf('\n')) >= 0) {
+        const got = JSON.parse(out.slice(0, nl)) as Record<string, number>;
+        out = out.slice(nl + 1);
+        Object.assign(pids, got);
+        lines.shift()?.(got);
+      }
+    });
+    const next = () => new Promise<Record<string, number>>((r) => lines.push(r));
+    try {
+      await Promise.race([next(), exited.then(() => Promise.reject(new Error(`the guard's child exited before it was ready: ${stderr}`)))]);
+      await sleep(300); // the grandchild's handler is installed
+      child.kill('SIGINT'); // the stubborn child (grace 1500) holds the guard in its wait
+      await sleep(200);
+      const late = next();
+      child.stdin.write('late\n');
+      await late;
+      const late0 = next();
+      child.stdin.write('late0\n');
+      await late0;
+      expect(alive(pids.stubborn!)).toBe(true); // still inside the wait when both late children were tracked
+      const end = await Promise.race([exited, sleep(15_000).then(() => null)]);
+      expect(end, stderr).not.toBeNull();
+      expect(end!.signal).toBe('SIGINT');
+      for (let i = 0; i < 20 && Object.values(pids).some(alive); i++) await sleep(100);
+      expect({ stubborn: alive(pids.stubborn!), late: alive(pids.late!), late0: alive(pids.late0!) }).toEqual({ stubborn: false, late: false, late0: false });
+    } finally {
+      child.kill('SIGKILL');
+      for (const pid of Object.values(pids)) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  }, 60_000);
+  it('reaps each child it killed before it re-raises the signal, so none is left a zombie where PID 1 reaps nothing (round 3, CI)', async () => {
+    const dir = tempDir('izzy-ds-guard-');
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, 'process-guard-child.mjs'), dir, 'reap'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    const lines: string[] = [];
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => {
+      out += d;
+      let nl;
+      while ((nl = out.indexOf('\n')) >= 0) {
+        lines.push(out.slice(0, nl));
+        out = out.slice(nl + 1);
+      }
+    });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.once('exit', (code, signal) => r({ code, signal })));
+    let pids: { stubborn: number; quick: number } | undefined;
+    try {
+      for (let i = 0; i < 100 && lines.length === 0; i++) await sleep(50);
+      expect(lines, stderr).toHaveLength(1);
+      pids = JSON.parse(lines[0]!) as { stubborn: number; quick: number };
+      await sleep(300); // the grandchildren's handlers are installed
+      child.kill('SIGINT');
+      const end = await Promise.race([exited, sleep(15_000).then(() => null)]);
+      expect(end, stderr).toEqual({ code: null, signal: 'SIGINT' });
+      // at the re-raise, both were gone, not zombies of the child (state Z) that no one would reap once it died
+      expect(JSON.parse(lines[1]!)).toEqual({ stubborn: '', quick: '' });
+    } finally {
+      child.kill('SIGKILL');
+      for (const pid of Object.values(pids ?? {})) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  }, 60_000);
 });

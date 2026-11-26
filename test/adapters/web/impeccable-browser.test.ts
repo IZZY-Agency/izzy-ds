@@ -124,4 +124,9 @@ describe('the kit Playwright config', () => {
     const config = (await import(pathToFileURL(path.join(repoRoot, 'templates/web/playwright.config.mjs')).href)) as { default: { timeout?: number } };
     expect(config.default.timeout).toBe(30_000);
   });
+
+  it("turns off Playwright's git capture, which its default turns on in CI: the runner then spawns no git (round 3, CI)", async () => {
+    const config = (await import(pathToFileURL(path.join(repoRoot, 'templates/web/playwright.config.mjs')).href)) as { default: { captureGitInfo?: unknown } };
+    expect(config.default.captureGitInfo).toEqual({ commit: false, diff: false });
+  });
 });

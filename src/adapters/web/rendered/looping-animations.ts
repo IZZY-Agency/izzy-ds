@@ -28,7 +28,7 @@ export function loopingAnimationConfig(configs: RenderConfig[], themes: ThemesMa
 // An element in one of these, or one itself, reports what it loops for: a live region or a progress indicator.
 const EXEMPT = '[role=status],[role=progressbar],[role=alert],[role=log],[role=timer],[role=marquee],[aria-busy=true],[aria-live=polite],[aria-live=assertive],progress,meter';
 const INTERACTIVE = 'a[href], button, summary, label, select, textarea, input:not([type=hidden]), [role=button], [role=link], [tabindex]:not([tabindex="-1"])';
-const HOVER_MS = 1000; // every hover, each park included (the library's default action timeout is 30 s; the runner's none)
+export const HOVER_MS = 1000; // every hover, each park included (the library's default action timeout is 30 s; the runner's none)
 const LISTED = 10; // elements listed as changing scale on their own
 const GREW = 0.001; // a magnitude larger by more than this on the same axis is a scale-up
 

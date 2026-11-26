@@ -4,8 +4,16 @@
 //   polite   (grace 3000) a SIGTERM handler that writes `<dir>/polite.term`, then exits
 //   stubborn (grace 600)  ignores SIGTERM, so it is killed once its grace is over
 //   quick    (grace 0)    a SIGTERM handler that writes `<dir>/quick.term`: it must be SIGKILLed at once, never asked
-// Usage: node process-guard-child.mjs <dir>
-import { spawn } from 'node:child_process';
+// With `late` as the second argument (round 3, finding 1) it tracks one child instead,
+//   stubborn (grace 1500) ignores SIGTERM,
+// prints `{ stubborn }`, and on each line read from stdin while it is being stopped tracks one more detached child that
+// ignores SIGTERM (grace 600 for `late`, 0 for `late0`) and prints `{ late }` or `{ late0 }`: a child tracked after the stop
+// signal's snapshot, as the rendered stage's ask child is when the runner exits during the grace period.
+// With `reap` (round 3, CI) it tracks a stubborn child (grace 300) and a quick one (grace 0), both ended by SIGKILL, and
+// wraps process.kill: when the guard re-raises the signal on itself, it prints `{ stubborn, quick }`, each one's ps state at
+// that moment ('' once reaped, Z for a zombie, which only this process could reap), and the signal then ends it.
+// Usage: node process-guard-child.mjs <dir> [late|reap]
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -31,6 +39,39 @@ const start = (code, grace) => {
   track(child, grace);
   return child.pid;
 };
-const pids = { polite: start(polite('polite.term'), 3000), stubborn: start(stubborn, 600), quick: start(polite('quick.term'), 0) };
-process.stdout.write(`${JSON.stringify(pids)}\n`);
-setInterval(() => {}, 1000);
+const stateOf = (pid) => {
+  try {
+    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+  } catch {
+    return ''; // no such process
+  }
+};
+if (process.argv[3] === 'reap') {
+  const pids = { stubborn: start(stubborn, 300), quick: start(stubborn, 0) };
+  // The guard re-raises with process.kill(process.pid, signal): wrapped here, so the moment of the re-raise is seen
+  // without a listener of its own (which would make the guard re-raise at once, the process living on).
+  const kill = process.kill.bind(process);
+  process.kill = (pid, signal) => {
+    if (pid === process.pid) process.stdout.write(`${JSON.stringify({ stubborn: stateOf(pids.stubborn), quick: stateOf(pids.quick) })}\n`);
+    return kill(pid, signal);
+  };
+  process.stdout.write(`${JSON.stringify(pids)}\n`);
+  setInterval(() => {}, 1000);
+} else if (process.argv[3] === 'late') {
+  process.stdout.write(`${JSON.stringify({ stubborn: start(stubborn, 1500) })}\n`);
+  let buf = '';
+  process.stdin.setEncoding('utf8').on('data', (d) => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const name = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      process.stdout.write(`${JSON.stringify({ [name]: start(stubborn, name === 'late0' ? 0 : 600) })}\n`);
+    }
+  });
+  setInterval(() => {}, 1000);
+} else {
+  const pids = { polite: start(polite('polite.term'), 3000), stubborn: start(stubborn, 600), quick: start(polite('quick.term'), 0) };
+  process.stdout.write(`${JSON.stringify(pids)}\n`);
+  setInterval(() => {}, 1000);
+}

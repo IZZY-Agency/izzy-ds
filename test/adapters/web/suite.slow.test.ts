@@ -10,6 +10,7 @@ import { renderedUnitId } from '../../../src/check/units.js';
 import type { RenderPlan, RenderUnit } from '../../../src/adapters/web/rendered/plan-file.js';
 import { serveStatic } from '../../../src/adapters/web/rendered/static-server.js';
 import type { Running } from '../../../src/adapters/web/rendered/server.js';
+import { HOVER_MS } from '../../../src/adapters/web/rendered/looping-animations.js';
 import { renderUnit } from '../../../src/adapters/web/rendered/suite.js';
 import { tempDir } from '../../helpers/temp.js';
 
@@ -27,6 +28,10 @@ beforeAll(async () => {
   // test input: 300 links, each one an interactive element the hover step visits
   const links = Array.from({ length: 300 }, (_, i) => `<a href="#l${i}">Link ${i}</a>`).join('\n');
   writeFileSync(path.join(site, 'links/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Links</title></head><body>${BANNER}<main>${links}</main></body></html>`);
+  // test input: three links, few enough that the hover step judges every one well inside any budget
+  mkdirSync(path.join(site, 'few'));
+  const few = Array.from({ length: 3 }, (_, i) => `<a href="#f${i}">Link ${i}</a>`).join('\n');
+  writeFileSync(path.join(site, 'few/index.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Few links</title></head><body>${BANNER}<main>${few}</main></body></html>`);
   server = await serveStatic(site);
 }, 60_000);
 afterAll(async () => {
@@ -45,16 +50,29 @@ const infoWith = (timeout: number) => ({ timeout, snapshotPath: () => path.join(
 describe('renderUnit', () => {
   it("stops the hover step at half the test's timeout, says how many elements it judged, and keeps axe", async () => {
     const u = unitAt(`${server.url}/links/`, ['axe', 'motion']);
+    const timeout = 20_000; // the deadline is 10 s in: room for the navigation and axe on a loaded machine
     const started = Date.now();
-    const outcome = await renderUnit(browser, u, planOf(u), infoWith(6000), false, started);
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(timeout), false, started);
     const took = Date.now() - started;
     expect(outcome.error).toBeUndefined();
     expect(Array.isArray(outcome.axe)).toBe(true); // the unit's other result is kept
     expect(outcome.motion).toEqual([]);
     const note = (outcome.motionNotes ?? []).find((n) => n.includes('time budget'));
     expect(note, JSON.stringify(outcome.motionNotes)).toMatch(/^hover scale: stopped at its time budget after judging \d+ of 300 elements$/);
-    expect(Number(/judging (\d+) of/.exec(note!)![1])).toBeLessThan(300);
-    expect(took).toBeLessThan(6000); // the deadline is 3 s in; one more hover cycle and the context's close at most
+    const judged = Number(/judging (\d+) of/.exec(note!)![1]);
+    expect(judged).toBeGreaterThan(0); // the step ran and stopped partway, not before it began
+    expect(judged).toBeLessThan(300);
+    // past the deadline: at most the element in hand (its scroll, hover and park, HOVER_MS each), then the context's
+    // close; the slack covers the readings and a loaded machine
+    expect(took).toBeLessThan(timeout / 2 + 3 * HOVER_MS + 4000);
+  }, 60_000);
+
+  it('a test with no timeout (0, as `--timeout 0` or `--debug` gives) gives the hover step no deadline (round 3, finding 4)', async () => {
+    const u = unitAt(`${server.url}/few/`, ['motion']);
+    const outcome = await renderUnit(browser, u, planOf(u), infoWith(0), false, Date.now());
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.motion).toEqual([]);
+    expect((outcome.motionNotes ?? []).filter((n) => n.includes('time budget')), JSON.stringify(outcome.motionNotes)).toEqual([]);
   }, 60_000);
 
   it('a page answering HTTP 404 is the unit\'s error, never a pass', async () => {
