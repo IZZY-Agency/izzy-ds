@@ -182,6 +182,24 @@ export async function readTextSafe(root: string, rel: string): Promise<string> {
   return readContained(root, rel, (fh) => fh.readFile({ encoding: 'utf8' }));
 }
 
+/**
+ * The file's text, read through the same contained read as readTextSafe but never past `maxBytes`: at most `maxBytes + 1`
+ * bytes are read from the checked descriptor, so a file that grew or was swapped for a huge one since a size check costs
+ * at most that much memory. A file longer than the cap gives `{ text: '', tooLarge: true }`.
+ */
+export async function readTextCapped(root: string, rel: string, maxBytes: number): Promise<{ text: string; tooLarge: boolean }> {
+  return readContained(root, rel, async (fh) => {
+    const buf = Buffer.alloc(maxBytes + 1);
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return n > maxBytes ? { text: '', tooLarge: true } : { text: buf.toString('utf8', 0, n), tooLarge: false };
+  });
+}
+
 /** The file's raw bytes, never decoded: what a digest hashes. */
 export async function readBytesSafe(root: string, rel: string): Promise<Uint8Array> {
   return readContained(root, rel, (fh) => fh.readFile());

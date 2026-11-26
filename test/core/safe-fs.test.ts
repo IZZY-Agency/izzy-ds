@@ -3,12 +3,13 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UnsafePathError,
   isRepoPath,
   mkdirSafe,
   readBytesSafe,
+  readTextCapped,
   readTextSafe,
   removeFileSafe,
   resolveInside,
@@ -654,6 +655,40 @@ describe('readTextSafe', () => {
     const err = await readTextSafe(root, 'missing/f.txt').then(() => undefined, (e: unknown) => e);
     expect(err).not.toBeInstanceOf(UnsafePathError);
     expect((err as NodeJS.ErrnoException).code).toBe('ENOENT');
+  });
+});
+
+describe('readTextCapped', () => {
+  it('returns the text of a file within the cap, and marks one past it', async () => {
+    fs.writeFileSync(path.join(root, 'f.txt'), 'héllo\n'); // 7 bytes; test input
+    expect(await readTextCapped(root, 'f.txt', 7)).toEqual({ text: 'héllo\n', tooLarge: false });
+    expect(await readTextCapped(root, 'f.txt', 6)).toEqual({ text: '', tooLarge: true });
+  });
+
+  it('reads at most one byte past the cap from the checked descriptor, whatever the file size', async () => {
+    const big = path.join(root, 'big.txt');
+    fs.writeFileSync(big, 'x');
+    fs.truncateSync(big, 4 * 1024 * 1024); // a sparse 4 MiB test input
+    const probe = await fs.promises.open(big);
+    const proto = Object.getPrototypeOf(probe) as { read: (...a: unknown[]) => Promise<{ bytesRead: number }>; readFile: (...a: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const read = vi.spyOn(proto, 'read');
+    const readFile = vi.spyOn(proto, 'readFile');
+    try {
+      expect(await readTextCapped(root, 'big.txt', 1024)).toEqual({ text: '', tooLarge: true });
+      const bytes = (await Promise.all(read.mock.results.map((r) => r.value as Promise<{ bytesRead: number }>))).reduce((n, r) => n + r.bytesRead, 0);
+      expect(bytes).toBeLessThanOrEqual(1025);
+      expect(readFile).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      readFile.mockRestore();
+    }
+  });
+
+  it.skipIf(noSymlinks)('refuses a symlink pointing outside root, as readTextSafe does', async () => {
+    fs.writeFileSync(path.join(tmp, 'secret.txt'), 'outside');
+    fs.symlinkSync(path.join(tmp, 'secret.txt'), path.join(root, 's.txt'));
+    await expectUnsafe(readTextCapped(root, 's.txt', 100), 's.txt');
   });
 });
 

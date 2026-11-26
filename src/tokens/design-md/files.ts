@@ -59,26 +59,49 @@ export function renderFrontmatter(fm: DesignMdFrontmatter): string {
  */
 export function spliceFrontmatter(existing: string | null, frontmatter: string): string {
   if (existing === null) return frontmatter;
-  const bom = existing.startsWith('﻿') ? '﻿' : '';
-  const text = existing.slice(bom.length);
-  const open = /^---(?:\r\n|\n)/.exec(text);
-  if (open === null) return `${bom}${frontmatter}${text}`;
+  const found = locateFrontmatter(existing);
+  if (found.kind === 'none') return `${existing.startsWith('\uFEFF') ? '\uFEFF' : ''}${frontmatter}${existing.startsWith('\uFEFF') ? existing.slice(1) : existing}`;
+  if (found.kind === 'unreadable') {
+    if (found.why === 'delimiter')
+      throw new DesignMdError(`DESIGN.md has the line ${JSON.stringify(found.line)} inside its leading \`---\` block; it looks like a delimiter but isn't exactly \`---\`. Fix it by hand`);
+    throw new DesignMdError('DESIGN.md opens a frontmatter block with `---` but never closes it; close it, or remove the opening line');
+  }
+  assertFrontmatter(found.yaml);
+  return `${found.bom}${frontmatter}${found.after}`;
+}
+
+/** What `locateFrontmatter` finds at the top of a DESIGN.md. */
+export type FrontmatterLocation =
+  | { kind: 'none' }
+  | { kind: 'unreadable'; why: 'delimiter'; line: string }
+  | { kind: 'unreadable'; why: 'unclosed' }
+  | { kind: 'block'; yaml: string; firstLine: number; bom: string; after: string };
+
+/**
+ * The one locator of a DESIGN.md's leading `---` block: it opens (after an optional BOM) with a first line of exactly
+ * `---` (LF or CRLF) and closes at the next line of exactly `---`. `none` when the text doesn't open that way;
+ * `unreadable` when the block is never closed (`unclosed`) or a line before the closing one looks like a delimiter
+ * but isn't exactly `---` (`delimiter`: `...`, or `---` with trailing blanks), which the splice refuses too; else the
+ * YAML span, the 1-based file line it starts on, the BOM and every byte after the closing line.
+ */
+export function locateFrontmatter(text: string): FrontmatterLocation {
+  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const body = text.slice(bom.length);
+  const open = /^---(?:\r\n|\n)/.exec(body);
+  if (open === null) return { kind: 'none' };
   const start = open[0].length;
-  let pos = start;
-  while (pos <= text.length) {
-    const nl = text.indexOf('\n', pos);
-    const end = nl === -1 ? text.length : nl;
-    const line = text.slice(pos, end).replace(/\r$/, '');
+  for (let pos = start; pos <= body.length; ) {
+    const nl = body.indexOf('\n', pos);
+    const end = nl === -1 ? body.length : nl;
+    const line = body.slice(pos, end).replace(/\r$/, '');
     if (/^(---|\.\.\.)[ \t]*$/.test(line)) {
-      if (line !== '---')
-        throw new DesignMdError(`DESIGN.md has the line ${JSON.stringify(line)} inside its leading \`---\` block; it looks like a delimiter but isn't exactly \`---\`. Fix it by hand`);
-      assertFrontmatter(text.slice(start, pos));
-      return `${bom}${frontmatter}${text.slice(nl === -1 ? text.length : nl + 1)}`;
+      if (line !== '---') return { kind: 'unreadable', why: 'delimiter', line };
+      return { kind: 'block', yaml: body.slice(start, pos), firstLine: 2, bom, after: body.slice(nl === -1 ? body.length : nl + 1) };
     }
     if (nl === -1) break;
     pos = nl + 1;
   }
-  throw new DesignMdError('DESIGN.md opens a frontmatter block with `---` but never closes it; close it, or remove the opening line');
+  return { kind: 'unreadable', why: 'unclosed' };
 }
 
 /** Every top-level key renderFrontmatter can write: the kit owns all of a DESIGN.md frontmatter (spec §9.3). */
@@ -90,27 +113,17 @@ export const FRONTMATTER_KEYS = ['version', 'name', 'description', 'colors', 'ty
  * YAML mapping (unterminated, closed by `...`, not YAML, not a mapping).
  */
 export function frontmatterKeys(text: string): string[] | null {
-  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const open = /^---(?:\r\n|\n)/.exec(body);
-  if (open === null) return [];
-  for (let pos = open[0].length; pos <= body.length; ) {
-    const nl = body.indexOf('\n', pos);
-    const end = nl === -1 ? body.length : nl;
-    const line = body.slice(pos, end).replace(/\r$/, '');
-    if (line === '---') {
-      let value: unknown;
-      try {
-        value = parse(body.slice(open[0].length, pos));
-      } catch {
-        return null;
-      }
-      if (value === null || value === undefined) return [];
-      return typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : null;
-    }
-    if (/^\.\.\.[ \t]*$/.test(line) || nl === -1) return null;
-    pos = nl + 1;
+  const found = locateFrontmatter(text);
+  if (found.kind === 'none') return [];
+  if (found.kind === 'unreadable') return null;
+  let value: unknown;
+  try {
+    value = parse(found.yaml);
+  } catch {
+    return null;
   }
-  return null;
+  if (value === null || value === undefined) return [];
+  return typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : null;
 }
 
 /**
@@ -120,27 +133,17 @@ export function frontmatterKeys(text: string): string[] | null {
  * called DESIGN.md has no such block.
  */
 export function isDesignMdDocument(text: string): boolean {
-  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
-  const open = /^---(?:\r\n|\n)/.exec(body);
-  if (open === null) return false;
-  for (let pos = open[0].length; pos <= body.length; ) {
-    const nl = body.indexOf('\n', pos);
-    const end = nl === -1 ? body.length : nl;
-    if (body.slice(pos, end).replace(/\r$/, '') === '---') {
-      let value: unknown;
-      try {
-        value = parse(body.slice(open[0].length, pos));
-      } catch {
-        return false;
-      }
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-      const { version, name } = value as Record<string, unknown>;
-      return typeof version === 'string' && typeof name === 'string';
-    }
-    if (nl === -1) return false;
-    pos = nl + 1;
+  const found = locateFrontmatter(text);
+  if (found.kind !== 'block') return false;
+  let value: unknown;
+  try {
+    value = parse(found.yaml);
+  } catch {
+    return false;
   }
-  return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { version, name } = value as Record<string, unknown>;
+  return typeof version === 'string' && typeof name === 'string';
 }
 
 /** Throws unless `span` is empty or YAML mapping with a DESIGN.md key: the kit never replaces prose. */
