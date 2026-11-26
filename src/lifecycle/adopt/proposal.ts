@@ -129,11 +129,17 @@ function sectionOf(kind: Kind, members: readonly ProposalMember[]): ProposalSect
   return kind === 'fontFamily' || kind === 'fontWeight' || kind === 'typography' ? 'type' : 'unclassified';
 }
 
-/** A name's lowercase segments, split at `-`, `_`, `/`, `.` and camelCase boundaries. */
-function segmentsOf(name: string): string[] {
+// A name longer than this gets no suggested or standard name: names come from the repository, which controls their length.
+const MAX_NAME_LENGTH = 256;
+
+/**
+ * A name's lowercase segments, split at `-`, `_`, `/`, `.` and camelCase boundaries. Both patterns match in one pass
+ * over the name: `[A-Z]+` before a capital would back off one letter at a time on a long run of capitals.
+ */
+export function segmentsOf(name: string): string[] {
   return name
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1-')
     .toLowerCase()
     .split(/[-_/.]+/)
     .filter((s) => s !== '');
@@ -155,10 +161,10 @@ function usableName(name: string): string | null {
  */
 export function suggestName(member: ProposalMember, kind: Kind): string | null {
   const raw = member.name;
-  if (raw === undefined) return null;
+  if (raw === undefined || raw.length > MAX_NAME_LENGTH) return null;
   if (kind === 'color') {
     const segs = segmentsOf(raw);
-    const at = segs.findIndex((s) => s === 'color' || s === 'colour');
+    const at = segs.findIndex((s) => s === 'color' || s === 'colour' || s === 'colors' || s === 'colours');
     const rest = at === -1 ? segs : segs.slice(at + 1);
     return rest.length === 0 ? null : usableName(`palette.${rest.join('-')}`);
   }
@@ -200,7 +206,7 @@ export function standardNameFor(members: ProposalMember[], kind: Kind): string |
   if (type === undefined) return null;
   const found = new Set<string>();
   for (const m of members) {
-    if (m.name === undefined) continue;
+    if (m.name === undefined || m.name.length > MAX_NAME_LENGTH) continue;
     const name = memberStandardName(segmentsOf(m.name), type);
     if (name !== null) found.add(name);
   }
@@ -226,8 +232,9 @@ export function representativeValue(cluster: Pick<ProposalCluster, 'members'>): 
 
 // Colours: distinct values by count, highest first; each joins the first cluster whose representative is within
 // `radius` (culori differenceEuclidean in OKLab, alpha weighted like the other channels so that a translucent colour
-// never merges into its opaque one), or starts one. A grid of cells `radius` wide means each value compares only with
-// the representatives in its 27 neighbouring cells, so the pass stays near-linear on tens of thousands of values.
+// never merges into its opaque one), or starts one. A grid of cells `radius` wide over L, a, b and alpha means each
+// value compares only with the representatives in its 81 neighbouring cells, so the pass stays near-linear on tens of
+// thousands of values.
 function clusterColors(members: readonly ProposalMember[], radius: number, unparsed: ProposalMember[]): ProposalMember[][] {
   const distinct = new Map<string, { count: number; members: ProposalMember[]; lab: ReturnType<typeof oklabOf> }>();
   for (const m of members) {
@@ -247,25 +254,25 @@ function clusterColors(members: readonly ProposalMember[], radius: number, unpar
   }
   const order = [...distinct].sort((a, b) => b[1].count - a[1].count || byCodePoint(a[0], b[0]));
   const distance = differenceEuclidean('oklab', [1, 1, 1, 1]);
-  const cell = radius > 0 ? radius : 1e-9;
   const grid = new Map<string, number[]>();
   const clusters: { lab: ReturnType<typeof oklabOf>; values: string[] }[] = [];
-  const coord = (n: number) => Math.floor(n / cell);
+  const coord = (n: number) => Math.floor(n / radius);
   for (const [raw, { lab }] of order) {
-    const [x, y, z] = [coord(lab.l), coord(lab.a), coord(lab.b)];
+    const [x, y, z, w] = [coord(lab.l), coord(lab.a), coord(lab.b), coord(lab.alpha)];
     let best = -1;
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
-        for (let dz = -1; dz <= 1; dz++) {
-          for (const i of grid.get(`${x + dx},${y + dy},${z + dz}`) ?? []) {
-            if ((best === -1 || i < best) && distance(lab, clusters[i]!.lab) <= radius) best = i;
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dw = -1; dw <= 1; dw++) {
+            for (const i of grid.get(`${x + dx},${y + dy},${z + dz},${w + dw}`) ?? []) {
+              if ((best === -1 || i < best) && distance(lab, clusters[i]!.lab) <= radius) best = i;
+            }
           }
-        }
     if (best !== -1) {
       clusters[best]!.values.push(raw);
       continue;
     }
-    const key = `${x},${y},${z}`;
+    const key = `${x},${y},${z},${w}`;
     const list = grid.get(key);
     if (list) list.push(clusters.length);
     else grid.set(key, [clusters.length]);
@@ -287,7 +294,7 @@ function keyOf(m: ProposalMember): string | null {
   switch (m.type) {
     case 'dimension': {
       const px = dimensionPx(raw);
-      return px === null ? null : `${px}px`;
+      return px === null ? null : `${px}px`; // dimensionPx is finite or null
     }
     case 'fontFamily': {
       const list = fontFamilies(raw);
@@ -318,13 +325,20 @@ function makeCluster(kind: Kind, representative: string, members: ProposalMember
 /** Clusters raw values into a proposal: nothing named by the developer yet, nothing approved, no appearance mapped. */
 export function clusterValues(values: ProposalMember[], opts: { colorRadius?: number } = {}): Proposal {
   const radius = opts.colorRadius ?? DEFAULT_COLOR_RADIUS;
+  if (!Number.isFinite(radius) || radius <= 0) throw new PlanError('invalid', `colorRadius must be a finite number above 0, not ${String(radius)}`);
   const unparsed: ProposalMember[] = [];
   const clusters: ProposalCluster[] = [];
 
+  // An id names one cluster: two clusters whose representatives format to the same hex (one 8-bit step near black spans
+  // more than the radius) are one cluster, so their members merge, kept in input order.
+  const position = new Map(values.map((m, i) => [m, i]));
+  const byId = new Map<string, ProposalMember[]>();
   for (const members of clusterColors(values.filter((m) => m.type === 'color'), radius, unparsed)) {
     const raw = representativeValue({ members });
-    clusters.push(makeCluster('color', srgbHex(parseColor(raw)!) ?? raw, members));
+    const rep = srgbHex(parseColor(raw)!) ?? raw;
+    byId.set(rep, [...(byId.get(rep) ?? []), ...members]);
   }
+  for (const [rep, members] of byId) clusters.push(makeCluster('color', rep, members.sort((a, b) => position.get(a)! - position.get(b)!)));
 
   // Every other type clusters on an exact key, and never with another type.
   const groups = new Map<string, Keyed[]>();
@@ -347,8 +361,7 @@ export function clusterValues(values: ProposalMember[], opts: { colorRadius?: nu
 
   const rank = (s: ProposalSection) => PROPOSAL_SECTIONS.indexOf(s);
   clusters.sort((a, b) => rank(a.section) - rank(b.section) || b.members.length - a.members.length || byCodePoint(a.id, b.id));
-  const order = new Map(values.map((m, i) => [m, i]));
-  unparsed.sort((a, b) => order.get(a)! - order.get(b)!);
+  unparsed.sort((a, b) => position.get(a)! - position.get(b)!);
   return { version: 1, name: null, brand: null, clusters, unparsed, appearances: {} };
 }
 
@@ -412,8 +425,30 @@ const proposalSchema = z.strictObject({
   appearances: z.partialRecord(z.enum(APPEARANCES), z.record(z.string(), z.string())),
 });
 
+// A proposal is five levels deep (proposal, clusters, cluster, members, member); anything far deeper is not one.
+const MAX_JSON_DEPTH = 32;
+
+// The deepest nesting of `{` and `[` outside strings, in one pass: findPoisonedKey and zod recurse, so a text nested
+// 100 000 levels deep must be refused before either reads it.
+function jsonDepth(text: string): number {
+  let depth = 0;
+  let max = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') max = Math.max(max, ++depth);
+    else if (ch === '}' || ch === ']') depth--;
+  }
+  return max;
+}
+
 /** Reads a proposal file's text. Anything but an exact proposal is a PlanError('invalid'). */
 export function parseProposal(json: string): Proposal {
+  if (jsonDepth(json) > MAX_JSON_DEPTH) throw new PlanError('invalid', `${PROPOSAL_PATH} is nested more than ${String(MAX_JSON_DEPTH)} levels deep`);
   let value: unknown;
   try {
     value = JSON.parse(json);

@@ -79,15 +79,45 @@ export function dimensionPx(raw: string): number | null {
   if (!m) return null;
   const n = Number(m[1]) * (m[2] === 'rem' ? ROOT_PX : 1);
   const px = Math.round(n * 1e6) / 1e6;
+  if (!Number.isFinite(px)) return null; // a number too large for a double, or too large after the 1e6 rounding
   return Object.is(px, -0) ? 0 : px;
 }
 
-/** A font family list, unquoted and trimmed, or null. */
+/**
+ * A font family list, unquoted and trimmed, or null. A family in quotes is read whole, commas included, and a backslash
+ * in it escapes the next character; an unbalanced quote, or text next to a closing quote, makes the list unreadable.
+ */
 export function fontFamilies(raw: string): string[] | null {
-  const list = raw
-    .split(',')
-    .map((f) => f.trim().replace(/^(["'])(.*)\1$/, '$2').trim())
-    .filter((f) => f !== '');
+  const list: string[] = [];
+  let i = 0;
+  while (i < raw.length) {
+    while (i < raw.length && /\s/.test(raw[i]!)) i++;
+    if (i >= raw.length) break;
+    const quote = raw[i]!;
+    let family = '';
+    if (quote === '"' || quote === "'") {
+      i++;
+      for (;;) {
+        if (i >= raw.length) return null; // unbalanced
+        const ch = raw[i++]!;
+        if (ch === '\\') {
+          if (i >= raw.length) return null;
+          family += raw[i++]!;
+        } else if (ch === quote) break;
+        else family += ch;
+      }
+      while (i < raw.length && /\s/.test(raw[i]!)) i++;
+      if (i < raw.length && raw[i] !== ',') return null; // text after the closing quote
+    } else {
+      const start = i;
+      while (i < raw.length && raw[i] !== ',') i++;
+      family = raw.slice(start, i).trim();
+      if (/["']/.test(family)) return null; // a quote inside a bare family
+    }
+    if (raw[i] === ',') i++;
+    family = family.trim();
+    if (family !== '') list.push(family);
+  }
   return list.length > 0 ? list : null;
 }
 

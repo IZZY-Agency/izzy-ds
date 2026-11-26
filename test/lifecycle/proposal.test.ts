@@ -13,6 +13,7 @@ import {
   mergeProposal,
   parseProposal,
   scanMembers,
+  segmentsOf,
   standardNameFor,
   suggestName,
   unmappedRequired,
@@ -22,6 +23,7 @@ import {
 } from '../../src/lifecycle/adopt/proposal.js';
 import { renderApprovalPage } from '../../src/lifecycle/adopt/page.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
+import { dimensionPx, fontFamilies } from '../../src/lifecycle/adopt/values.js';
 import { leastOf, logCost } from '../helpers/cpu.js';
 
 const web = (type: ImportedValue['type'], value: string, name?: string, line?: number): ProposalMember => ({
@@ -84,9 +86,37 @@ describe('clusterValues', () => {
     expect(colors.find((c) => c.representative === '#f5c542')!.members).toHaveLength(1);
   });
 
-  it('a colorRadius of 0 keeps every distinct colour apart', () => {
-    const p = clusterValues([web('color', '#0a0b10'), web('color', '#0b0b11')], { colorRadius: 0 });
+  it('a tiny colorRadius keeps every distinct colour apart', () => {
+    const p = clusterValues([web('color', '#0a0b10'), web('color', '#0b0b11')], { colorRadius: 1e-6 });
     expect(only(p, 'color')).toHaveLength(2);
+  });
+
+  it('refuses a colorRadius that is not finite and above 0', () => {
+    for (const colorRadius of [0, -0.02, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      let err: unknown;
+      try {
+        clusterValues([web('color', '#0a0b10')], { colorRadius });
+      } catch (e) {
+        err = e;
+      }
+      expect(err, String(colorRadius)).toBeInstanceOf(PlanError);
+      expect((err as PlanError).code).toBe('invalid');
+      expect((err as PlanError).message).toContain('colorRadius');
+    }
+  });
+
+  it('gives clusters whose representatives format to the same hex one id, and the proposal parses back', () => {
+    // Near black one 8-bit step covers more than the radius: #000000, oklch(0.04 0 0) (L 0.04) and rgb(0.3 0.3 0.3) all format to #000000.
+    const p = clusterValues([web('color', '#000000', '--a'), web('color', 'oklch(0.04 0 0)', '--b'), web('color', 'rgb(0.3 0.3 0.3)', '--c')]);
+    expect(only(p, 'color').map((c) => c.id)).toEqual(['color:#000000']);
+    expect(only(p, 'color')[0]!.members.map((m) => m.name)).toEqual(['--a', '--b', '--c']);
+    expect(parseProposal(JSON.stringify(p))).toEqual(p);
+    // Many sub-radius steps near black: every id still appears once.
+    const many = clusterValues(Array.from({ length: 60 }, (_, i) => web('color', `oklch(${(i * 0.0025).toFixed(4)} 0 0)`)), { colorRadius: 0.001 });
+    const ids = only(many, 'color').map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBeLessThan(60);
+    expect(parseProposal(JSON.stringify(many))).toEqual(many);
   });
 
   it('keeps colours that differ only in alpha apart', () => {
@@ -99,6 +129,28 @@ describe('clusterValues', () => {
     expect(only(p, 'dimension').map((c) => c.id).sort()).toEqual(['dimension:12px', 'dimension:16px']);
     expect(p.clusters.find((c) => c.id === 'dimension:16px')!.members.map((m) => m.value)).toEqual(['1rem', '16px']);
     expect(p.unparsed.map((m) => m.value)).toEqual(['50%']);
+  });
+
+  it('reads a quoted font family whole, and sends an unbalanced quote to unparsed', () => {
+    expect(fontFamilies('"Foo, Bar", serif')).toEqual(['Foo, Bar', 'serif']);
+    expect(fontFamilies("'Foo, Bar' , Baz")).toEqual(['Foo, Bar', 'Baz']);
+    expect(fontFamilies('"Foo \\"Quoted\\" Bar"')).toEqual(['Foo "Quoted" Bar']);
+    expect(fontFamilies('"Foo, serif')).toBeNull();
+    expect(fontFamilies('Foo", serif')).toBeNull();
+    expect(fontFamilies('"Foo"bar')).toBeNull();
+    const p = clusterValues([web('fontFamily', '"Foo, Bar", serif', '--font-a'), web('fontFamily', '"foo, bar",SERIF', '--font-b'), web('fontFamily', '"Foo, serif', '--font-c')]);
+    expect(p.clusters.map((c) => [c.id, c.members.length])).toEqual([['fontFamily:foo, bar, serif', 2]]);
+    expect(p.unparsed.map((m) => m.value)).toEqual(['"Foo, serif']);
+  });
+
+  it('sends a dimension that is not a finite number of px to unparsed', () => {
+    const huge = `${'9'.repeat(310)}px`;
+    const past = `1${'0'.repeat(305)}px`; // finite as a number, but not after the 1e6 rounding
+    expect(dimensionPx(huge)).toBeNull();
+    expect(dimensionPx(past)).toBeNull();
+    const p = clusterValues([web('dimension', huge), web('dimension', past), web('dimension', '2px')]);
+    expect(p.clusters.map((c) => c.id)).toEqual(['dimension:2px']);
+    expect(p.unparsed.map((m) => m.value)).toEqual([huge, past]);
   });
 
   it('sends what culori cannot parse to unparsed', () => {
@@ -156,6 +208,38 @@ describe('clusterValues', () => {
     // 8x the input: a linear pass costs about 8x, a quadratic one about 64x.
     expect(b.cpu).toBeLessThan(a.cpu * 24 + 20);
   }, 120_000);
+
+  it('stays near-linear on translucent colours that differ only in alpha, at a tiny radius (CPU time)', async () => {
+    const make = (n: number) => Array.from({ length: n }, (_, i) => web('color', `rgb(0 0 0 / ${((i + 1) / 50000).toFixed(6)})`));
+    const small = make(5000);
+    const large = make(40000);
+    const a = await leastOf(() => clusterValues(small, { colorRadius: 1e-6 }), 2, 1);
+    const b = await leastOf(() => clusterValues(large, { colorRadius: 1e-6 }), 2, 1);
+    logCost('clusterValues translucent 5k vs 40k', { small: a.cpu, large: b.cpu });
+    expect(b.cpu).toBeLessThan(a.cpu * 24 + 20);
+  }, 120_000);
+
+  it('names that come from the repository cost linear time and get no suggestion past 256 characters', async () => {
+    const capitals = 'A'.repeat(100_000);
+    const split = await leastOf(() => segmentsOf(capitals), 2, 1);
+    logCost('segmentsOf 100k capitals', { cpu: split.cpu });
+    expect(split.value).toEqual([capitals.toLowerCase()]);
+    expect(split.cpu).toBeLessThan(500);
+    const p = await leastOf(() => clusterValues([web('color', '#0a0b10', `colors.${capitals}`), web('dimension', '4px', capitals)]), 1, 0);
+    logCost('clusterValues 100k-capital names', { cpu: p.cpu });
+    expect(p.cpu).toBeLessThan(500);
+    expect(p.value.clusters.map((c) => [c.proposedName, c.standardName])).toEqual([
+      [null, null],
+      [null, null],
+    ]);
+    // A name past the cap that would match a standard name is not matched: the cap also bounds standardNameFor.
+    expect(standardNameFor([web('dimension', '4px', `${'-'.repeat(300)}radius-control`)], 'dimension')).toBeNull();
+    expect(standardNameFor([web('dimension', '4px', '--radius-control')], 'dimension')).toBe('radius.control');
+    const atCap = `--x-${'a'.repeat(252)}`; // 256 characters
+    expect(atCap).toHaveLength(256);
+    expect(suggestName(web('dimension', '4px', atCap), 'dimension')).toBe(`x.${'a'.repeat(252)}`);
+    expect(suggestName(web('dimension', '4px', `${atCap}a`), 'dimension')).toBeNull();
+  }, 120_000);
 });
 
 describe('suggestName', () => {
@@ -168,6 +252,12 @@ describe('suggestName', () => {
     expect(suggestName(web('color', '#000000', '--color'), 'color')).toBeNull();
     expect(suggestName(web('dimension', '8px', '--constructor-x'), 'dimension')).toBeNull();
     expect(suggestName(web('dimension', '8px'), 'dimension')).toBeNull();
+  });
+
+  it('drops the colors or colours group of a DESIGN.md name', () => {
+    expect(suggestName({ ...web('color', '#f5c542', 'colors.accent'), platform: 'design-md' }, 'color')).toBe('palette.accent');
+    expect(suggestName(web('color', '#f5c542', 'colours.accent-strong'), 'color')).toBe('palette.accent-strong');
+    expect(suggestName(web('color', '#f5c542', 'colors'), 'color')).toBeNull();
   });
 });
 
@@ -253,6 +343,24 @@ describe('parseProposal', () => {
     expectInvalid(JSON.stringify(p).replace('"appearances":{}', '"appearances":{"__proto__":{}}'));
   });
 
+  it('refuses a deeply nested proposal.json as invalid, quickly', async () => {
+    const depth = 100_000;
+    const deep = `{"version":1,"x":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+    JSON.parse(deep); // valid JSON that V8 reads
+    let err: unknown;
+    const run = await leastOf(() => {
+      try {
+        parseProposal(deep);
+      } catch (e) {
+        err = e;
+      }
+    }, 1, 0);
+    expect(err).toBeInstanceOf(PlanError);
+    expect((err as PlanError).code).toBe('invalid');
+    expect((err as PlanError).message).toContain('.izzy-ds/adoption/proposal.json');
+    expect(run.cpu).toBeLessThan(500);
+  }, 60_000);
+
   it('declares every key of each type', () => {
     expect([...PROPOSAL_KEYS].sort()).toEqual(Object.keys(p).sort());
     expect([...CLUSTER_KEYS].sort()).toEqual(Object.keys(p.clusters[0]!).sort());
@@ -317,10 +425,12 @@ describe('renderApprovalPage', () => {
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/http/i);
     expect(pageProblems(html)).toEqual([]);
-    expect(html).toContain('color.text.default');
-    expect(html).toContain('radius.control');
-    const required = html.split('Required standard names not mapped yet')[1]!;
-    for (const name of unmappedRequired(p, ['web'])) expect(required).toContain(name);
+    const [clusterRows, required] = html.split('Required standard names not mapped yet') as [string, string];
+    const rowOf = (id: string) => clusterRows.split('<li class="cluster">').find((r) => r.includes(`<code>${id}</code>`))!;
+    expect(rowOf('color:#0a0b10')).toContain('<span class="standard">standard: color.text.default</span>');
+    expect(rowOf('dimension:6px')).toContain('<span class="standard">standard: radius.control</span>');
+    expect(rowOf('color:#f5c542')).not.toContain('class="standard"'); // no standard name, so no span
+    expect([...required.matchAll(/<li><code>([^<]*)<\/code>/g)].map((m) => m[1])).toEqual(unmappedRequired(p, ['web']));
     expect(required).toContain('Running text'); // typography.body's purpose
     expect(html).not.toContain('All required standard names are mapped.');
     for (const bg of html.matchAll(/style="background:([^"]*)"/g)) expect(bg[1]).toMatch(/^#[0-9a-f]{6}$/);
@@ -345,7 +455,7 @@ describe('renderApprovalPage', () => {
   });
 
   it('escapes hostile names, values and files, and never lets them reach markup, a URL or CSS', () => {
-    const hostile = '</style><script>alert(1)</script>"\'<x url(https://e.test/a) \u0000\u0007\u001b\u007f‮\ud800';
+    const hostile = '</style><script>alert(1)</script>"\'<x url(https://e.test/a) \u0000\u0007\u001b\u007f‮\ud800\u061c\u200b\u200d\u2060\u2064\ufeff\u00ad\u180e';
     const p = clusterValues([
       { type: 'color', value: '#0a0b10', name: hostile, file: `src/${hostile}.css`, line: 1, platform: 'web' },
       { type: 'fontFamily', value: `"Inter", ${hostile}`, name: '--font-body', file: 'a.css', platform: 'web' },
@@ -361,7 +471,8 @@ describe('renderApprovalPage', () => {
     expect(html).not.toMatch(/<script/i);
     expect(html).toContain('&lt;/style&gt;&lt;script&gt;');
     expect(pageProblems(html)).toEqual([]);
-    expect(html).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‮]/);
+    expect(html).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‮\u061c\u200b-\u200f\u2060-\u206f\ufeff\u00ad\u180b-\u180f]/);
+    for (const cp of ['061C', '200B', '200D', '2060', '2064', 'FEFF', '00AD', '180E']) expect(html).toContain(`[U+${cp}]`);
     expect(html).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
     // Exactly one <style> element: ours.
     expect(html.match(/<style/g)).toHaveLength(1);

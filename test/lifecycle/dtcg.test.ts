@@ -4,14 +4,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONFIG_PATH } from '../../src/core/config.js';
 import type { GeneratedFile } from '../../src/core/seams.js';
+import { NameCollisionError } from '../../src/core/names.js';
 import { contrastFile, assertApproved, expectedTestFile, TOKENS_LAYOUT, writeTokenSource } from '../../src/lifecycle/adopt/dtcg.js';
 import { clusterValues, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
 import { PlanError } from '../../src/lifecycle/plan/types.js';
-import { ALIASES_PATH } from '../../src/tokens/aliases.js';
+import { ALIASES_PATH, type ProjectAliases } from '../../src/tokens/aliases.js';
 import { toHex, type DtcgColor } from '../../src/tokens/color.js';
 import { CONTRAST_PATH, loadContrastPairs } from '../../src/tokens/contrast.js';
 import { compareExpected, loadExpectedCases } from '../../src/tokens/expected-output.js';
 import { loadTokenSource } from '../../src/tokens/resolve.js';
+import { buildRegistry } from '../../src/tokens/registry-build.js';
 import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
 
@@ -170,6 +172,45 @@ describe('writeTokenSource', () => {
     expect(notes).toContain('--hairline maps only to the primitive size.hairline; no alias written');
   });
 
+  it('leaves out an alias that equals a token\'s generated web name when given the config prefix', async () => {
+    // A project already using the kit's prefix (test inputs): its own --izzy-* names are the generated ones.
+    const p = approved(
+      [web('color', '#101219', '--izzy-color-text-default'), web('color', '#ffffff', '--color-card'), web('dimension', '6px', '--izzy-radius-control'), web('dimension', '16px', '--space-inset-md')],
+      { light: { 'color.text.default': 'palette.text-default', 'color.surface.default': 'palette.card' } },
+    );
+    const build = async (files: GeneratedFile[]) => {
+      const source = await loadTokenSource(await repoOf(files));
+      const aliases = JSON.parse(files.find((f) => f.path === ALIASES_PATH)!.contents as string) as ProjectAliases;
+      return buildRegistry(source.set, 'izzy', aliases, { web: [], ios: [], android: [] });
+    };
+
+    // Without the prefix the writer can't know, and Plan 1 refuses the result.
+    const bare = writeTokenSource(p);
+    expect(file(bare.files, ALIASES_PATH)).toMatchObject({ web: { '--izzy-color-text-default': 'color.text.default', '--izzy-radius-control': 'radius.control' } });
+    await expect(build(bare.files)).rejects.toBeInstanceOf(NameCollisionError);
+
+    const { files, notes } = writeTokenSource(p, { prefix: 'izzy' });
+    expect(file(files, ALIASES_PATH)).toEqual({ version: 1, web: { '--color-card': 'color.surface.default', '--space-inset-md': 'space.inset.md' } });
+    expect(notes).toContain('--izzy-color-text-default is already defined by the generated CSS (prefix izzy); no alias written');
+    expect(notes).toContain('--izzy-radius-control is already defined by the generated CSS (prefix izzy); no alias written');
+    expect((await build(files)).tokens.find((t) => t.name === 'radius.control')!.aliases).toEqual([]);
+  });
+
+  it('aliases a CSS name that two colour clusters carry when either reaches a semantic token', () => {
+    // --color-bg: #ffffff in :root and #000000 under [data-theme=dark]: two clusters, the dark one sorts first.
+    const p = approved([web('color', '#000000', '--color-bg'), web('color', '#ffffff', '--color-bg'), web('color', '#f5c542', '--color-gold')], {
+      light: { 'color.surface.page': 'palette.bg-light' },
+      dark: { 'color.surface.page': 'palette.bg-dark' },
+    });
+    p.clusters.find((c) => c.id === 'color:#000000')!.proposedName = 'palette.bg-dark';
+    p.clusters.find((c) => c.id === 'color:#ffffff')!.proposedName = 'palette.bg-light';
+    const { files, notes } = writeTokenSource(p);
+    expect(file(files, ALIASES_PATH)).toEqual({ version: 1, web: { '--color-bg': 'color.surface.page' } });
+    expect(notes.filter((n) => n.includes('--color-bg'))).toEqual([]);
+    expect(notes).toContain('--color-gold maps only to the primitive palette.gold; no alias written'); // a name that reaches none is still noted, once
+    expect(notes.filter((n) => n.includes('--color-gold'))).toHaveLength(1);
+  });
+
   it('adds a note and no contrast file when no pair can be derived', () => {
     const p = approved([web('color', '#f5c542', '--color-amber')], { light: { 'color.action.primary': 'palette.amber' } });
     const { files, notes } = writeTokenSource(p);
@@ -224,8 +265,24 @@ describe('assertApproved', () => {
     expect(message).toMatch(/duplicate|used by/);
     expect(message).toContain('palette.constructor');
     expect(message).toContain('color.x');
-    expect(message).toContain('appearance dark');
-    expect(message).toContain('color.surface.default');
+    expect(message).toContain('appearance dark lacks "color.surface.default"');
+  });
+
+  it('refuses a mapping that lacks a key another appearance has, when every target is an approved slot', () => {
+    const p = lightAndDark();
+    p.appearances.dark = { 'color.text.default': 'palette.paper' };
+    expect(problems(p)).toContain('appearance dark lacks "color.surface.default", which another appearance maps');
+  });
+
+  it('refuses a brand that is a Windows device name', () => {
+    for (const brand of ['con', 'nul', 'aux', 'com1', 'lpt2']) {
+      const p = lightAndDark();
+      p.brand = brand;
+      expect(problems(p), brand).toContain(`brand "${brand}" is a reserved Windows device name`);
+    }
+    const ok = lightAndDark();
+    ok.brand = 'console';
+    expect(problems(ok)).toBe('');
   });
 
   it('refuses a proposal with no appearance mapped, a bad brand and an empty name', () => {
@@ -235,8 +292,8 @@ describe('assertApproved', () => {
     p.name = ' ';
     const message = problems(p);
     expect(message).toContain('no appearance maps any colour');
-    expect(message).toContain('brand');
-    expect(message).toContain('name');
+    expect(message).toContain('brand "Izzy Brand" is not a valid context name');
+    expect(message).toContain('name is empty: set the resolver name');
     p.appearances = { light: {} };
     expect(problems(p)).toContain('appearance light maps no colours; design it with the developer (izzy-ds never invents values)');
   });

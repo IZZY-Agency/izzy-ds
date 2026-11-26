@@ -3,7 +3,7 @@
 // anything:
 // - every text goes through xmlText, every attribute value through xmlAttr, after `visible` has turned each character
 //   neither can hold (controls, lone surrogates, U+FFFE/U+FFFF) or that could make the text read differently from what
-//   it is (bidi controls, line and paragraph separators) into a printed code point such as [U+0007];
+//   it is (bidi controls, default-ignorable characters, line and paragraph separators) into a printed code point such as [U+0007];
 // - a colour appears only as culori formatHex output, `#rrggbb`, in `style="background:#rrggbb"`;
 // - a size appears only as a number, in `style="width:<n>px"`;
 // - a font sample is `font-family:` followed by cssString of each family, and no `@font-face` exists, so a family
@@ -31,6 +31,8 @@ const SECTION_TITLES: Record<ProposalSection, string> = {
   unclassified: 'Unclassified',
 };
 
+const IGNORABLE = /^\p{Default_Ignorable_Code_Point}$/u;
+
 function hidden(cp: number): boolean {
   return (
     cp < 0x20 ||
@@ -39,10 +41,10 @@ function hidden(cp: number): boolean {
     cp === 0xffff ||
     cp === 0x2028 ||
     cp === 0x2029 ||
-    cp === 0x200e ||
-    cp === 0x200f ||
+    cp === 0x061c || // ARABIC LETTER MARK, a bidi control
     (cp >= 0x202a && cp <= 0x202e) ||
     (cp >= 0x2066 && cp <= 0x2069) ||
+    IGNORABLE.test(String.fromCodePoint(cp)) || // zero-width and other characters a reader can't see (U+200B-200F, U+2060-206F, U+FEFF, U+00AD, ...)
     (cp >= 0xd800 && cp <= 0xdfff) // a lone surrogate: a paired one is read as its code point
   );
 }

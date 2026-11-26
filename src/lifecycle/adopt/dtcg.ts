@@ -3,7 +3,7 @@
 // (primitives), one file per mapped appearance of semantic colours aliasing those slots, the project aliases
 // (spec §5.4), the pinned expected output and the contrast pairs. It writes only values the project wrote.
 import type { GeneratedFile } from '../../core/seams.js';
-import { isValidTokenName } from '../../core/names.js';
+import { isValidTokenName, platformNames, type DtcgType } from '../../core/names.js';
 import { ALIASES_PATH } from '../../tokens/aliases.js';
 import { toHex, type DtcgColor } from '../../tokens/color.js';
 import { CONTRAST_PATH, type ContrastPair } from '../../tokens/contrast.js';
@@ -11,6 +11,7 @@ import { RESERVED_SEGMENTS, TOKEN_EXTENSION } from '../../tokens/dtcg.js';
 import { EXPECTED_DIR } from '../../tokens/expected-output.js';
 import { APPEARANCES, RESOLVER_PATH, type Appearance } from '../../tokens/resolver.js';
 import { prettyJson } from '../json.js';
+import { isKitAuthoredPath } from '../plan/paths.js';
 import { PlanError } from '../plan/types.js';
 import { representativeValue, type Proposal, type ProposalCluster } from './proposal.js';
 import { dtcgValue } from './values.js';
@@ -51,6 +52,8 @@ export function assertApproved(p: Proposal): void {
   if (p.name === null || p.name.trim() === '') problems.push('name is empty: set the resolver name');
   if (p.brand === null || !BRAND_NAME.test(p.brand))
     problems.push(`brand ${p.brand === null ? 'is not set' : `${q(p.brand)} is not a valid context name`}: use ^[a-z][a-z0-9-]*$`);
+  else if (!isKitAuthoredPath(TOKENS_LAYOUT.brand(p.brand)))
+    problems.push(`brand ${q(p.brand)} is a reserved Windows device name: it would name the file ${TOKENS_LAYOUT.brand(p.brand)}; use another brand`);
 
   const undecided = p.clusters.filter((c) => !c.approved && !c.skip).map((c) => c.id);
   if (undecided.length > 0) problems.push(`clusters neither approved nor skipped: ${undecided.map(q).join(', ')}`);
@@ -147,8 +150,12 @@ export function contrastFile(semanticColors: string[]): GeneratedFile | null {
   return pairs.length === 0 ? null : { path: CONTRAST_PATH, contents: prettyJson({ version: 1, pairs }) };
 }
 
-/** The token source files for an approved proposal, and the notes for plan.notes (Task 12). */
-export function writeTokenSource(p: Proposal): { files: GeneratedFile[]; notes: string[] } {
+/**
+ * The token source files for an approved proposal, and the notes for plan.notes (Task 12). `opts.prefix` is the config
+ * prefix: an alias named like a token's generated web name (`--<prefix>-radius-control`) is left out, because the
+ * generated CSS already defines it and Plan 1 refuses the clash. Without a prefix no alias is left out.
+ */
+export function writeTokenSource(p: Proposal, opts: { prefix?: string } = {}): { files: GeneratedFile[]; notes: string[] } {
   assertApproved(p);
   const brand = p.brand!;
   const clusters = active(p);
@@ -193,19 +200,47 @@ export function writeTokenSource(p: Proposal): { files: GeneratedFile[]; notes: 
   };
 
   // Aliases (spec §5.4): a web member's custom property name keeps working through a semantic token. Plan 1 refuses an
-  // alias to a primitive, so a name that can only reach one is left out and noted. The first cluster to claim a name wins.
-  const semanticFor = (slot: string) => semanticNames.find((t) => p.appearances[defaultA]![t] === slot) ?? null;
-  const web: Record<string, string> = {};
-  const noted = new Set<string>();
-  for (const c of clusters) {
-    const target = c.kind === 'color' ? semanticFor(c.proposedName!) : c.tier === 'semantic' ? c.proposedName! : null;
-    for (const m of c.members) {
-      if (m.platform !== 'web' || m.name === undefined || !ALIAS_NAME.test(m.name) || Object.hasOwn(web, m.name) || noted.has(m.name)) continue;
-      if (target !== null) web[m.name] = target;
-      else {
-        noted.add(m.name);
-        notes.push(`${m.name} maps only to the primitive ${c.proposedName!}; no alias written`);
+  // alias to a primitive, so a name that reaches no semantic token through any cluster is left out and noted. Two passes:
+  // a name carried by several clusters (`--color-bg` in :root and in a dark theme) is aliased when any of them reaches a
+  // semantic token, first cluster wins; only then are the names that reached none noted.
+  const generatedWeb = new Set<string>();
+  if (opts.prefix !== undefined) {
+    const named: [string, string][] = [
+      ...clusters.map((c): [string, string] => [c.proposedName!, c.members[0]!.type]),
+      ...semanticNames.map((n): [string, string] => [n, 'color']),
+    ];
+    for (const [name, type] of named) {
+      try {
+        generatedWeb.add(platformNames(name, type as DtcgType, opts.prefix).web);
+      } catch {
+        // a name Plan 1 can't generate a platform name for fails when the source loads, not here
       }
+    }
+  }
+  const semanticFor = (slot: string) => semanticNames.find((t) => p.appearances[defaultA]![t] === slot) ?? null;
+  const targetOf = (c: ProposalCluster) => (c.kind === 'color' ? semanticFor(c.proposedName!) : c.tier === 'semantic' ? c.proposedName! : null);
+  const webMembers = (c: ProposalCluster) => c.members.filter((m) => m.platform === 'web' && m.name !== undefined && ALIAS_NAME.test(m.name));
+  const web: Record<string, string> = {};
+  const skipped = new Set<string>();
+  for (const c of clusters) {
+    for (const m of webMembers(c)) {
+      const name = m.name!;
+      if (generatedWeb.has(name)) {
+        if (!skipped.has(name)) notes.push(`${name} is already defined by the generated CSS (prefix ${opts.prefix!}); no alias written`);
+        skipped.add(name);
+        continue;
+      }
+      const target = targetOf(c);
+      if (target !== null && !Object.hasOwn(web, name)) web[name] = target;
+    }
+  }
+  for (const c of clusters) {
+    if (targetOf(c) !== null) continue;
+    for (const m of webMembers(c)) {
+      const name = m.name!;
+      if (Object.hasOwn(web, name) || skipped.has(name)) continue;
+      skipped.add(name);
+      notes.push(`${name} maps only to the primitive ${c.proposedName!}; no alias written`);
     }
   }
 
