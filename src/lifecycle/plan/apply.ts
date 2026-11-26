@@ -41,7 +41,7 @@ import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
 import { isRepoPath, mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { findPoisonedKey, prettyJson } from '../json.js';
-import { kitVersion } from '../package.js';
+import { cliCommand, kitVersion, localCli } from '../package.js';
 import {
   assertRootMayStart,
   checkUserStateFile,
@@ -239,7 +239,7 @@ async function updateRecords(root: string, env: NodeJS.ProcessEnv, change: (all:
 // `lost`, with both ways out, finish it where it began or --adopt (round 16: never steps by hand). A journal that records
 // no starter (from before round 13, or not izzy-ds's) says it wasn't started here.
 function recordLost(pending: PendingTransaction): PlanError {
-  const ways = `${ELSEWHERE}; ${ADOPT_WAY}`;
+  const ways = `${ELSEWHERE}; ${adoptWayPlain()}`;
   if (pending.uid === undefined) {
     return new PlanError(
       'pending',
@@ -255,7 +255,7 @@ function recordLost(pending: PendingTransaction): PlanError {
 // and ends the pending transaction (keepUntied), as for a transaction with no steps izzy-ds can trust; never steps by hand.
 async function recordOf(root: string, pending: PendingTransaction, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
   const record = await recordMatching(root, pending, env);
-  if (record === 'mismatch') throw new PlanError('tampered', `${JOURNAL_PATH}: ${BACKUPS_DIFFER}; run izzy-ds apply --rollback`);
+  if (record === 'mismatch') throw new PlanError('tampered', `${JOURNAL_PATH}: ${BACKUPS_DIFFER}; run ${cli()} apply --rollback`);
   return record;
 }
 const BACKUPS_DIFFER = "the pending transaction's backups aren't the ones izzy-ds recorded when it began";
@@ -706,6 +706,25 @@ async function trustedOwner(root: string, id: string): Promise<Owner | { unreada
 //   refuses with the same chmod).
 // Round 16 removed round 15's steps by hand: followed in a shell they overwrote team edits and went through the team's links.
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
+// Global constraint "Printed commands" (PR #21 fix round 2d): every command this module prints names a pinned izzy-ds,
+// cliCommand's form for this repo (its packageDir read from the config, else '.'). Each exported entry works it out once
+// (withCli) and every message reads it through cli(); nested entries reuse it. The local install's form is printed as an
+// absolute path: a way out may be run under sudo or from a folder below the root, where `./node_modules/.bin` would not
+// resolve. Outside an entry (no store) it is the npx form, which always runs this version.
+const printedCli = new AsyncLocalStorage<string>();
+const cli = () => printedCli.getStore() ?? `npx izzy-ds@${kitVersion()}`;
+async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => Promise<T>): Promise<T> {
+  if (printedCli.getStore() !== undefined) return fn();
+  let packageDir = '.';
+  try {
+    packageDir = parseConfig(await readTextSafe(root, CONFIG_PATH)).packageDir ?? '.';
+  } catch {
+    // no config yet (init's first plan creates it), or one that can't be read: the root's install, else the npx form
+  }
+  const found = await cliCommand(root, packageDir, pkgRoot);
+  const printed = found === localCli(packageDir) ? shellWord(path.join(path.resolve(root), ...packageDir.split('/'), 'node_modules', '.bin', 'izzy-ds')) : found;
+  return printedCli.run(printed, fn);
+}
 type Subject = { journal: true } | { staging: string };
 const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);
 const headOf = (subject: Subject, id: string, owner: Owner, why: string) =>
@@ -716,7 +735,7 @@ const headOf = (subject: Subject, id: string, owner: Owner, why: string) =>
 const selfPrefix = async (me: Me, env: NodeJS.ProcessEnv) => (await asOwner({ uid: me.uid, stateDir: undefined }, me, env)) ?? '';
 // --adopt with no prefix: whoever follows it takes the transaction over as their own uid, which its checks then decide (under
 // sudo, root's rule (a) would refuse it in a repo the developer owns, so `sudo` is never put in front of it)
-const ADOPT_WAY = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
+const adoptWayPlain = () => `if that run, container or machine is gone for good, run ${cli()} apply --rollback --adopt`;
 // Round 17, row 3: a way out names the uid that can finish it. A transaction root began in a checkout root's rule (a) lets it
 // work in (the top folder and `.izzy-ds` root's) is taken over by root, so the --adopt way out printed to another uid, or to
 // root under sudo, runs it as root, with root's recorded folder (as the run-as-owner way out does, whether sudo keeps HOME
@@ -728,13 +747,13 @@ async function adoptWay(root: string, owner: Owner | undefined, me: Me, env: Nod
   const prefix = await adoptPrefix(root, owner, me, env);
   if (prefix === '') {
     const self = me.uid === 0 ? '' : await selfPrefix(me, env);
-    if (self === '') return ADOPT_WAY;
+    if (self === '') return adoptWayPlain();
     const xdg = me.stateDir !== null && (await refusedFor(me.stateDir, me.uid)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(me.stateDir))} ` : '';
-    return `if that run, container or machine is gone for good, run ${self}${xdg}izzy-ds apply --rollback --adopt`;
+    return `if that run, container or machine is gone for good, run ${self}${xdg}${cli()} apply --rollback --adopt`;
   }
   const dir = owner?.stateDir;
   const xdg = dir !== undefined && (await refusedFor(dir, 0)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} ` : '';
-  return `if that run, container or machine is gone for good, run ${prefix}${xdg}izzy-ds apply --rollback --adopt`;
+  return `if that run, container or machine is gone for good, run ${prefix}${xdg}${cli()} apply --rollback --adopt`;
 }
 async function adoptPrefix(root: string, owner: Owner | undefined, me: Me, env: NodeJS.ProcessEnv): Promise<string> {
   if (owner?.uid !== 0 || process.platform === 'win32') return '';
@@ -784,7 +803,7 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
     return new PlanError(
       'pending',
       `${headOf(subject, id, owner, `, which uid ${me.uid} can't read (${decision.folder} can't be entered)`)}make it readable again (chmod u+rwx ` +
-        `${shellWord(decision.folder)}), then run ${self}izzy-ds apply --rollback`,
+        `${shellWord(decision.folder)}), then run ${self}${cli()} apply --rollback`,
     );
   }
   const head = headOf(subject, id, owner, decision.why);
@@ -794,8 +813,8 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
   const xdg = dir === undefined ? '' : `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} `;
   const run =
     as === null
-      ? `run izzy-ds apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
-      : `run ${as}${xdg}izzy-ds apply --rollback`;
+      ? `run ${cli()} apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+      : `run ${as}${xdg}${cli()} apply --rollback`;
   // round 17, row 3: a recorded folder this run can't read may no longer hold the record: --adopt too, as the uid that can.
   // Round 18 (finding 4): that uid is its owner, the one that can read the folder (row 9: --adopt by anyone else refuses on
   // the lock it can't check), so it is the owner's --adopt, from that folder, unless root may take it over (rule (a)).
@@ -806,8 +825,8 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
       rootWay !== ''
         ? await adoptWay(root, owner, me, env)
         : as === null
-          ? `${gone}izzy-ds apply --rollback --adopt as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
-          : `${gone}${as}${xdg}izzy-ds apply --rollback --adopt`;
+          ? `${gone}${cli()} apply --rollback --adopt as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+          : `${gone}${as}${xdg}${cli()} apply --rollback --adopt`;
     return new PlanError('pending', `${head}${run}; ${ELSEWHERE}; ${adopt}`);
   }
   return new PlanError('pending', `${head}${run}; ${ELSEWHERE}`);
@@ -816,7 +835,7 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
 async function notReadable(what: string, owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
   const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
   const as = await asOwner(owner, me, env);
-  const run = as === null ? `run izzy-ds apply --rollback as uid ${owner.uid}` : `run ${as}izzy-ds apply --rollback`;
+  const run = as === null ? `run ${cli()} apply --rollback as uid ${owner.uid}` : `run ${as}${cli()} apply --rollback`;
   return new PlanError(
     'pending',
     `${what} belongs to ${who}, and uid ${me.uid} can't read it: it may hold an apply in progress that ${who} began; izzy-ds finishes a transaction only as ` +
@@ -953,7 +972,7 @@ async function assertMayWrite(root: string, env: NodeJS.ProcessEnv, uid: number)
  * before consent and before anything is made, the per-user folder included. Reads only.
  */
 export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await assertMayRun(root, env);
+  await withCli(root, undefined, () => assertMayRun(root, env));
 }
 
 /**
@@ -963,10 +982,13 @@ export async function assertApplyMayStart(root: string, env: NodeJS.ProcessEnv =
  * no stale plan is followed by a fresh one over its copies.
  */
 export async function assertMayPlan(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await withCli(root, undefined, () => mayPlan(root, env));
+}
+async function mayPlan(root: string, env: NodeJS.ProcessEnv): Promise<void> {
   const found = await pendingHere(root, env);
   if (found !== null) {
     if ('other' in found) throw found.other;
-    if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run izzy-ds apply --rollback`);
+    if (found.held === 'journal') throw new PlanError('pending', `an interrupted apply (${found.mine}) is pending; run ${cli()} apply --rollback`);
     throw found.marked ? rollbackUnfinished(found.mine) : stoppedApply(found.mine);
   }
   // round 14, row 10: the checks every run makes before it writes (root's rule (a), row 1(c), round 11's ownership
@@ -1004,6 +1026,9 @@ async function ownPathLikeFolder(root: string, rel: string): Promise<void> {
 // (the sweep and --adopt name it as round 17, row 5 says); the rest keeps its chown, naming the folders that hold such a
 // folder alone (no -R). `uid`: the run's (a test passes another, standing in for a user who isn't the files' owner).
 export async function assertOwnState(root: string, env: NodeJS.ProcessEnv, uid = process.getuid?.()): Promise<void> {
+  await withCli(root, undefined, () => ownState(root, env, uid));
+}
+async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | undefined): Promise<void> {
   if (uid === undefined || process.platform === 'win32') return;
   const realRoot = await realpath(root);
   const found: Owned[] = [];
@@ -1148,7 +1173,7 @@ async function assertStateFolderReal(root: string): Promise<void> {
   const st = await lstat(abs).catch(() => null);
   if (st === null || st.isDirectory()) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a folder';
-  throw new PlanError('ownership', `.izzy-ds is ${what}; restore the folder, then run izzy-ds apply --rollback`);
+  throw new PlanError('ownership', `.izzy-ds is ${what}; restore the folder, then run ${cli()} apply --rollback`);
 }
 
 // Round 4, row 1: every state file izzy-ds reads under `.izzy-ds` (the journal, the manifest, plan.json, plan.diff, the
@@ -1159,7 +1184,7 @@ async function assertRegularStateFile(root: string, rel: string): Promise<void> 
   const st = await lstat(abs).catch(() => null);
   if (st === null || st.isFile()) return;
   const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a regular file';
-  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run izzy-ds apply --rollback`);
+  throw new PlanError('ownership', `${rel} is ${what}; restore it, then run ${cli()} apply --rollback`);
 }
 async function assertStateFilesReal(root: string): Promise<void> {
   await assertStateFolderReal(root);
@@ -1366,7 +1391,7 @@ const NO_COPY = 'izzy-ds made no copy of it before the apply';
 const noCopy = (copy: string | null, p: string) =>
   copy === null ? `izzy-ds has no copy of ${p} from before the apply` : `${copy} doesn't hold the copy izzy-ds made of ${p} before applying`;
 const cannotResume = (copy: string | null, p: string) =>
-  new PlanError('tampered', `${noCopy(copy, p)}; izzy-ds resumes an apply only while it can still undo it, so it changed nothing; run izzy-ds apply --rollback`);
+  new PlanError('tampered', `${noCopy(copy, p)}; izzy-ds resumes an apply only while it can still undo it, so it changed nothing; run ${cli()} apply --rollback`);
 async function resumeCopies(root: string, record: PendingRecord): Promise<Map<string, Bytes | null>> {
   await assertStagingReal(root, record.id);
   const copies = new Map<string, Bytes | null>();
@@ -1759,7 +1784,7 @@ async function finishCleanUp(root: string, record: PendingRecord, journal: Journ
       await writeJournal(root, { ...journal, pending: null }, record.id);
     }
   } catch (e) {
-    throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run izzy-ds apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
+    throw new ApplyError(`rolling back finished, but the journal couldn't be saved (${messageOf(e)}); run ${cli()} apply --rollback`, { stepIndex: null, restored: outcome.restored, ran: [] });
   }
   await sweepState(root, null, [record.id], env);
   await updateRecords(root, env, (all, realRoot) => {
@@ -1839,7 +1864,7 @@ async function unclaimedNote(root: string, id: string): Promise<string> {
 // Round 16: never an invitation to delete a staging folder that holds copies; --adopt is its way out.
 const unclaimed = (id: string) =>
   `${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) ` +
-  'has it pending, run izzy-ds apply --rollback --adopt';
+  `has it pending, run ${cli()} apply --rollback --adopt`;
 
 // `.izzy-ds`'s own debris (round 2, M-1). Round 14, rows 4 and 5: a run removes only what its own records claim, whatever an
 // owner.json says:
@@ -1902,7 +1927,7 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
 // The in-process rollback's report of what it couldn't put back. Its way out is `izzy-ds apply --rollback`, which after a
 // stop always finishes, keeping and listing what it can't safely undo (round 10, row 1).
 const leftMessage = (outcome: Restored): string =>
-  `${outcome.restored.length === 0 ? 'it restored nothing' : `it restored ${outcome.restored.join(', ')}`} but couldn't restore ${outcome.left.join('; ')}; run izzy-ds apply --rollback`;
+  `${outcome.restored.length === 0 ? 'it restored nothing' : `it restored ${outcome.restored.join(', ')}`} but couldn't restore ${outcome.left.join('; ')}; run ${cli()} apply --rollback`;
 
 // ---- steps ----------------------------------------------------------------------------------------------------------
 
@@ -1998,10 +2023,10 @@ async function assertResumable(root: string, plan: Plan, expected: readonly (Exp
     try {
       now = digestOf(await readOrNull(root, p));
     } catch (e) {
-      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run izzy-ds apply --rollback, then plan again`);
+      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
     }
     if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
-    throw new PlanError('stale', `${p} changed while the apply was interrupted; run izzy-ds apply --rollback, then plan again`);
+    throw new PlanError('stale', `${p} changed while the apply was interrupted; run ${cli()} apply --rollback, then plan again`);
   }
 }
 
@@ -2089,14 +2114,14 @@ async function context(root: string, plan: Plan, journal: Journal, opts?: Partia
  * by the repo's real path) and then in the journal's `pending`. Exported for the crash tests; applyPlan calls it.
  */
 export async function beginTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env));
+  await withCli(root, undefined, async () => withApplyLock(await realpath(root), env, () => startTransaction(root, plan, env)));
 }
 
 // beginTransaction under a lock the caller holds: the staging folder is removed only once the lock is taken, so a
 // concurrent apply's copies are never deleted (review I-4).
 async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv): Promise<void> {
   const journal = await loadJournal(root);
-  if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run izzy-ds apply to finish it or izzy-ds apply --rollback`);
+  if (journal.pending) throw new PlanError('pending', `an apply is already pending (${journal.pending.id}); run ${cli()} apply to finish it or ${cli()} apply --rollback`);
   // a fresh transaction never starts over a rollback stopped in its clean-up (round 11, row 3)
   const leftover = await recordNow(root, env);
   if (leftover !== null && isMarked(leftover)) throw rollbackUnfinished(leftover.id);
@@ -2191,7 +2216,7 @@ async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: 
   } catch {
     // the undo failed too: the rollback finishes it
   }
-  return new ApplyError(`${failed}; run izzy-ds apply --rollback`, none);
+  return new ApplyError(`${failed}; run ${cli()} apply --rollback`, none);
 }
 
 // startTransaction's writes, in order: the per-user record, owner.json, the steps copy, the copies, then the journal's
@@ -2237,6 +2262,9 @@ async function begin(
  * between beginTransaction and applyPlan to stand in for a run killed before its journal save.
  */
 export async function applyStepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void> {
+  await withCli(root, opts?.pkgRoot, () => stepAt(root, plan, index, opts));
+}
+async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptions): Promise<void> {
   const step = plan.steps[index];
   if (step === undefined) throw new RangeError(`the plan has no step ${index}`);
   const env = opts?.env ?? process.env;
@@ -2257,8 +2285,8 @@ export async function applyStepAt(root: string, plan: Plan, index: number, opts?
  * Rolls back the journal's pending transaction from its staged copies, when this machine started it (otherwise
  * PlanError('pending'), and nothing changes), and clears it. The restored paths; [] when nothing is pending.
  */
-export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void } = {}): Promise<string[]> {
-  return notes.run({ seen: new Set(), note: opts.note }, () => rollbackRun(root, env));
+export async function rollbackPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, () => rollbackRun(root, env)));
 }
 async function rollbackRun(root: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
@@ -2292,8 +2320,8 @@ async function rollbackRun(root: string, env: NodeJS.ProcessEnv): Promise<string
  * transaction another run finished meanwhile is said so, with nothing written. Already this run's: the rollback, as it is.
  * Nothing pending: as --rollback. The restored paths.
  */
-export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void } = {}): Promise<string[]> {
-  return notes.run({ seen: new Set(), note: opts.note }, async () => {
+export async function adoptPending(root: string, env: NodeJS.ProcessEnv = process.env, opts: { note?: (s: string) => void; pkgRoot?: string } = {}): Promise<string[]> {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
     const found = await pendingHere(root, env);
     const me = await whoAmI(env);
     let target: { ids: string[]; journal: boolean; owner?: Owner | undefined };
@@ -2352,7 +2380,7 @@ export async function adoptPending(root: string, env: NodeJS.ProcessEnv = proces
       if (still.length === 0) return finishedMeanwhile(target.ids);
       throw await listUntied(root, still, target.ids.length === 1 && owner !== undefined ? STAGING_ONLY : UNCLAIMED_ONLY);
     });
-  });
+  }));
 }
 
 // Round 18 (finding 1): `.izzy-ds`, where --adopt writes the journal (its temp file, renamed into place), writable by this
@@ -2372,8 +2400,8 @@ async function assertStateWritable(root: string, id: string, owner: Owner | unde
     const parent = dir !== undefined && (await refusedFor(dir, owner.uid)) === null ? shellWord(path.dirname(dir)) : null;
     const run =
       as === null
-        ? `run izzy-ds apply --rollback --adopt as uid ${owner.uid}${parent === null ? '' : `, with XDG_CONFIG_HOME=${parent}`}`
-        : `run ${as}${parent === null ? '' : `env XDG_CONFIG_HOME=${parent} `}izzy-ds apply --rollback --adopt`;
+        ? `run ${cli()} apply --rollback --adopt as uid ${owner.uid}${parent === null ? '' : `, with XDG_CONFIG_HOME=${parent}`}`
+        : `run ${as}${parent === null ? '' : `env XDG_CONFIG_HOME=${parent} `}${cli()} apply --rollback --adopt`;
     throw new PlanError(
       'pending',
       `the apply ${id} that ${who} began is pending here, and .izzy-ds belongs to ${who}, so uid ${uid} can't end it or take it over, and nothing was ` +
@@ -2433,13 +2461,13 @@ async function lockUnchecked(owner: Owner & { stateDir: string }, me: Me | null,
     `izzy-ds can't tell whether a run of ${who} holds this repo's apply lock in ${owner.stateDir}, which uid ${me?.uid ?? '?'} can't read, ` +
     'so it took nothing over and nothing was changed: ';
   if (me !== null && owner.uid === me.uid) {
-    return new PlanError('pending', `${head}make it readable again (chmod u+rwx ${shellWord(await blockedOn(owner.stateDir))}), then run ${await selfPrefix(me, env)}izzy-ds apply --rollback`);
+    return new PlanError('pending', `${head}make it readable again (chmod u+rwx ${shellWord(await blockedOn(owner.stateDir))}), then run ${await selfPrefix(me, env)}${cli()} apply --rollback`);
   }
   const as = me === null ? null : await asOwner(owner, me, env);
   const xdg = shellWord(path.dirname(owner.stateDir));
   return new PlanError(
     'pending',
-    `${head}${as === null ? `run izzy-ds apply --rollback --adopt as uid ${owner.uid}, with XDG_CONFIG_HOME=${xdg}` : `run ${as}env XDG_CONFIG_HOME=${xdg} izzy-ds apply --rollback --adopt`}`,
+    `${head}${as === null ? `run ${cli()} apply --rollback --adopt as uid ${owner.uid}, with XDG_CONFIG_HOME=${xdg}` : `run ${as}env XDG_CONFIG_HOME=${xdg} ${cli()} apply --rollback --adopt`}`,
   );
 }
 // Whether this run may mark a staging folder kept: a real folder (no link on its way), and its `<hex>` folder and that
@@ -2579,9 +2607,9 @@ async function journalOrWayOut(root: string): Promise<Journal> {
     if (!(e instanceof PlanError) || e.code !== 'invalid') throw e;
     const text = await readTextSafe(root, JOURNAL_PATH).catch(() => '');
     if (CONFLICT.test(text)) {
-      throw new PlanError('invalid', `${JOURNAL_PATH} holds git merge-conflict markers, so izzy-ds can't read it and changed nothing: resolve the conflict in it, then run izzy-ds apply --rollback`);
+      throw new PlanError('invalid', `${JOURNAL_PATH} holds git merge-conflict markers, so izzy-ds can't read it and changed nothing: resolve the conflict in it, then run ${cli()} apply --rollback`);
     }
-    throw new PlanError('invalid', `${e.message}; restore it, then run izzy-ds apply --rollback`);
+    throw new PlanError('invalid', `${e.message}; restore it, then run ${cli()} apply --rollback`);
   });
 }
 
@@ -2616,11 +2644,11 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
 
 // An apply while a rollback's clean-up is unfinished (its record marked, the journal's `pending` cleared): --rollback
 // finishes it (round 11, row 3).
-const rollbackUnfinished = (id: string) => new PlanError('pending', `the rollback of the apply ${id} stopped before it finished; run izzy-ds apply --rollback`);
+const rollbackUnfinished = (id: string) => new PlanError('pending', `the rollback of the apply ${id} stopped before it finished; run ${cli()} apply --rollback`);
 // Round 13, row 3: an apply or a planning run while this user's per-user record holds a transaction the journal no longer
 // lists as pending (its `pending` lost, or a begin stopped before it saved it): --rollback finishes it from the record, so no
 // stale plan, nor a fresh one, starts over its copies.
-const stoppedApply = (id: string) => new PlanError('pending', `the apply ${id} stopped before it finished; run izzy-ds apply --rollback`);
+const stoppedApply = (id: string) => new PlanError('pending', `the apply ${id} stopped before it finished; run ${cli()} apply --rollback`);
 
 // A rollback after a stop always finishes (round 10, row 1); what it kept is reported (round 8, row 2).
 async function finishedAfterStop(root: string, record: PendingRecord, outcome: Restored): Promise<string[]> {
@@ -2692,11 +2720,11 @@ async function holdsWhatItLeft(root: string, entry: JournalEntry): Promise<boole
  */
 export async function applyPlan(root: string, opts: ApplyOptions): Promise<ApplyResult> {
   const env = opts.env ?? process.env;
-  return notes.run({ seen: new Set(), note: opts.note }, async () => {
+  return withCli(root, opts.pkgRoot, () => notes.run({ seen: new Set(), note: opts.note }, async () => {
     await assertMayRun(root, env); // rounds 11 and 12: before the lock, which is a write too
     // one apply or rollback per repo at a time (review I-4): taken before anything is read, held to the end
     return withApplyLock(await realpath(root), env, () => applyLocked(root, opts, env));
-  });
+  }));
 }
 
 async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.ProcessEnv): Promise<ApplyResult> {
@@ -2718,7 +2746,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     const pending = (await loadJournal(root)).pending;
     if (pending === null) return nothing();
     await recordOf(root, pending, env); // a transaction this machine never started is reported as such
-    throw new PlanError('missing', 'plan.json is gone while an apply is pending; run izzy-ds apply --rollback');
+    throw new PlanError('missing', `plan.json is gone while an apply is pending; run ${cli()} apply --rollback`);
   }
 
   // 1. authorship, the confirmed digest, the kit version, the journal, consent
@@ -2748,7 +2776,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await recordOf(root, journal.pending, env);
     if (record.listed !== undefined) throw rollbackUnfinished(record.id); // round 17, row 1: --rollback ends it
     if (journal.pending.id !== plan.digest) {
-      throw new PlanError('pending', `an apply of another plan is pending (${journal.pending.id}); run izzy-ds apply --rollback, then plan again`);
+      throw new PlanError('pending', `an apply of another plan is pending (${journal.pending.id}); run ${cli()} apply --rollback, then plan again`);
     }
     // round 3, row 4: a rollback under way is finished, never resumed as an apply (a record marked rolled back, round 11,
     // row 3, always has its journal marked rolling back first, or no `pending` at all)
@@ -2861,7 +2889,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       }
       // round 12, row 2: no refusal inside a rollback names `izzy-ds apply --rollback` any more (round 11, row 6's guard
       // against naming it twice went with the copy refusals), so it is named once, here
-      throw new ApplyError(`${failed} failed: ${messageOf(err)}; rolling back failed too: ${messageOf(again)}; run izzy-ds apply --rollback`, { stepIndex: index, restored: [], ran });
+      throw new ApplyError(`${failed} failed: ${messageOf(err)}; rolling back failed too: ${messageOf(again)}; run ${cli()} apply --rollback`, { stepIndex: index, restored: [], ran });
     }
     if (outcome.left.length > 0) throw new ApplyError(`${failed} failed: ${messageOf(err)}; the rollback is not finished: ${leftMessage(outcome)}`, { stepIndex: index, restored: outcome.restored, ran });
     const what = outcome.restored.length === 0 ? 'nothing needed restoring' : `restored ${outcome.restored.join(', ')}`;

@@ -74,12 +74,13 @@ export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: A
   const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
   try {
     if (opts.adopt && !opts.rollback) {
-      io.err(line('izzy-ds apply: --adopt goes with --rollback (izzy-ds apply --rollback --adopt)'));
+      io.err(line('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)'));
       return 2;
     }
     const root = await applyRoot(io);
+    const pkg = deps.pkgRoot === undefined ? {} : { pkgRoot: deps.pkgRoot }; // the printed commands' version (tests)
     if (opts.rollback) {
-      const restored = opts.adopt ? await adoptPending(root, io.env, { note }) : await rollbackPending(root, io.env, { note });
+      const restored = opts.adopt ? await adoptPending(root, io.env, { note, ...pkg }) : await rollbackPending(root, io.env, { note, ...pkg });
       io.out(line(`izzy-ds apply --rollback: restored ${plural(restored.length, 'file')}`));
       for (const p of restored) io.out(line(`  ${p}`));
       return 0;

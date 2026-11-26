@@ -13,6 +13,7 @@ import { tempDir } from '../helpers/temp.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun, transcript, type Followed } from './helpers/follow.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 17 (task-3-round17.md), the round-16 re-review's findings (r16-review/findings.md in the ledger): rows 1 to 10,
 // and the invariant behind rows 1 and 2, every way out izzy-ds prints is one that can finish, for the user who reads it. The
@@ -137,8 +138,8 @@ describe.skipIf(!posix)("row 1 (L, shape a): --adopt with no copy of the steps i
     const record = JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, { listed?: string }> };
     const listed = Object.values(record.transactions)[0]!.listed!;
     expect(listed).toContain('but no record of its steps');
-    expect(message(await outcome(assertMayPlan(f.root, f.env)))).toBe(`an interrupted apply (${plan.digest}) is pending; run izzy-ds apply --rollback`);
-    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`the rollback of the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`);
+    expect(message(await outcome(assertMayPlan(f.root, f.env)))).toBe(`an interrupted apply (${plan.digest}) is pending; run ${CLI} apply --rollback`);
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(`the rollback of the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`);
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(listed);
     await nothingPending();
     expect([read('docs/x.md'), read(backupPath(plan.digest, 'docs/x.md'))]).toEqual(['x2\n', 'x\n']);
@@ -461,7 +462,7 @@ describe.skipIf(!posix)("row 8 (E2/V3b): the journal's backups edited: row 1's c
     const j = await loadJournal(f.root);
     await saveJournal(f.root, { ...j, pending: { ...j.pending!, backups: { ...j.pending!.backups, 'docs/x.md': null } } });
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toBe(
-      `${JOURNAL_PATH}: the pending transaction's backups aren't the ones izzy-ds recorded when it began; run izzy-ds apply --rollback`,
+      `${JOURNAL_PATH}: the pending transaction's backups aren't the ones izzy-ds recorded when it began; run ${CLI} apply --rollback`,
     );
   });
 
@@ -502,7 +503,7 @@ describe.skipIf(!posix || process.getuid?.() === 0)("row 9 (V4): --adopt refuses
     const real = path.join(realpathSync.native(path.dirname(dir)), 'izzy-ds');
     expect(said).toBe(
       `izzy-ds can't tell whether a run of uid ${process.getuid!()} holds this repo's apply lock in ${real}, which uid ${process.getuid!()} can't read, so it took ` +
-        `nothing over and nothing was changed: make it readable again (chmod u+rwx ${real}), then run izzy-ds apply --rollback`,
+        `nothing over and nothing was changed: make it readable again (chmod u+rwx ${real}), then run ${CLI} apply --rollback`,
     );
     expect(read('docs/x.md')).toBe('x2\n');
     const t = await follow('izzy-ds apply --rollback --adopt', otherEnv());
@@ -555,7 +556,7 @@ describe.skipIf(!posix)('row 10: the surviving mutants of the round-16 re-review
     const [dev, ino] = j.pending!.stateId!.split(':');
     await saveJournal(f.root, { ...j, pending: { ...j.pending!, stateId: `${dev}:${ino}` } });
     const dir = path.join(realpathSync.native(path.dirname(userStateDir(f.env))), 'izzy-ds');
-    expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`);
+    expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`);
   });
 
   it("V16: a round-12 journal (uid, no stateDir) whose transaction this run's record holds is this run's", async () => {

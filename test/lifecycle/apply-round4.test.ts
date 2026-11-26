@@ -11,6 +11,7 @@ import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 4 (task-3-round4.md). Every repo, link, plan and file below is a test input.
 let f: Fixture;
@@ -22,7 +23,7 @@ afterEach(async () => {
 });
 const failingRun: ApplyStep = { kind: 'run', command: ['npm', 'install'], description: 'install' };
 const editGuide: ApplyStep = { kind: 'integrate', path: 'docs/guide.md', before: 'docs guide\n', after: 'edited\n', description: 'edit' };
-const LINKED = /^\.izzy-ds\/[^ ]+ is a link to .+; restore it, then run izzy-ds apply --rollback$/;
+const LINKED = /^\.izzy-ds\/[^ ]+ is a link to .+; restore it, then run npx izzy-ds@\S+ apply --rollback$/;
 
 // A transaction killed after its first step: docs/guide.md edited, the journal's pending on disk.
 async function crashed() {
@@ -150,7 +151,7 @@ describe('row 5: a failed final journal save never records the plan as applied o
     // round 5, row 4: the whole message, so the branch that keeps it (and not "rolling back failed too") is held
     expect((err as Error).message).toBe(
       "recording the applied plan failed: ENOSPC: no space left on device, rename; rolling back finished, but the journal couldn't be saved " +
-        '(ENOSPC: no space left on device, rename); run izzy-ds apply --rollback',
+        `(ENOSPC: no space left on device, rename); run ${CLI} apply --rollback`,
     );
     expect(readFileSync(path.join(f.root, 'docs/a.md'), 'utf8')).toBe('a\n');
     const journal = await loadJournal(f.root);

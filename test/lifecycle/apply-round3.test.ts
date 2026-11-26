@@ -113,7 +113,7 @@ describe.skipIf(process.platform === 'win32')('row 2: --rollback never drops its
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     expect(err).toMatchObject({ code: 'ownership' });
-    expect((err as Error).message).toMatch(/^\.izzy-ds is a link to .+; restore the folder, then run izzy-ds apply --rollback$/);
+    expect((err as Error).message).toMatch(/^\.izzy-ds is a link to .+; restore the folder, then run npx izzy-ds@\S+ apply --rollback$/);
     expect(await readTree(f.root)).toEqual(before);
     expect(readFileSync(pendingRecordPath(f.env), 'utf8')).toBe(record);
     await rm(path.join(f.root, '.izzy-ds'));

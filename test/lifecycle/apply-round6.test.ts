@@ -8,6 +8,7 @@ import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 6 (task-3-round6.md), the round-5 re-reviewer's repros. Every repo, folder, link, plan and file below is a
 // test input.
@@ -127,7 +128,7 @@ describe.skipIf(process.platform === 'win32')('row 3: the debris sweep never rem
     expect((err as Error).message).toBe(
       // round 9, row 2: the team's empty folder holds no new.md, so there is nothing to undo there; the folder is listed
       "step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore " +
-        "newdir: it isn't the folder the apply created; izzy-ds left it as it is; run izzy-ds apply --rollback",
+        `newdir: it isn't the folder the apply created; izzy-ds left it as it is; run ${CLI} apply --rollback`,
     );
     expect(existsSync(at('newdir'))).toBe(true); // the team's empty folder
     expect(readdirSync(at('newdir'))).toEqual([]);

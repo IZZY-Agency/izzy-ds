@@ -12,6 +12,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 11 (task-3-round11.md), the round-10 re-reviewer's repros (r10-review/repros.md in the ledger). Every repo,
 // folder, plan, record and file below is a test input. Row 1: a resume needs every staged copy, and the rollback a refused
@@ -46,14 +47,14 @@ const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.n
 const records = () => (existsSync(pendingRecordPath(f.env)) ? (JSON.parse(readFileSync(pendingRecordPath(f.env), 'utf8')) as { transactions: Record<string, unknown> }).transactions : {});
 
 // The way out a refused resume names (row 1): only `run izzy-ds apply --rollback`.
-const resumeRefusal = (what: string) => `${what}; izzy-ds resumes an apply only while it can still undo it, so it changed nothing; run izzy-ds apply --rollback`;
+const resumeRefusal = (what: string) => `${what}; izzy-ds resumes an apply only while it can still undo it, so it changed nothing; run ${CLI} apply --rollback`;
 const badCopy = (copy: string, p: string) => `${copy} doesn't hold the copy izzy-ds made of ${p} before applying`;
 // One kept entry, as the rollback lists it (round 10).
 const kept = (p: string, why: string, copy: string | null = null) => `${p}: ${why}; izzy-ds left it as it is${copy === null ? '' : `. The version from before the apply is ${copy}`}`;
 const finished = (plan: Plan, items: string[], copies: boolean) =>
   `the rollback finished, but izzy-ds kept what it couldn't safely undo: ${items.join('. ')}${copies ? `. Delete ${stagingDir(plan.digest)} once you no longer need it.` : '.'}`;
 // The refusal of an apply while a stopped rollback's clean-up is unfinished (row 3).
-const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`;
+const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
 
 describe.skipIf(process.platform === 'win32')('row 1: a resume needs every staged copy; the rollback it names finishes', () => {
   // A transaction begun (its copies staged, the record and the journal written) and killed before any step wrote.
@@ -134,7 +135,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
       fault: (plan) => void linkAway(backupPath(plan.digest, 'docs/x.md')),
       ways: (plan) => {
         const copy = backupPath(plan.digest, 'docs/x.md');
-        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
+        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run ${CLI} apply --rollback`, fix: () => putBack(copy) }];
       },
     },
     {
@@ -152,7 +153,7 @@ describe.skipIf(process.platform === 'win32')('row 1: a resume needs every stage
       fault: (plan) => void linkAway(backupPath(plan.digest, MANIFEST_PATH)),
       ways: (plan) => {
         const copy = backupPath(plan.digest, MANIFEST_PATH);
-        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run izzy-ds apply --rollback`, fix: () => putBack(copy) }];
+        return [{ message: `${copy} is a link to ${realpathSync.native(aside(copy))}; restore it, then run ${CLI} apply --rollback`, fix: () => putBack(copy) }];
       },
     },
     {
@@ -234,9 +235,9 @@ describe.skipIf(process.platform === 'win32')('row 6: the way out is printed onc
     const r = message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))));
     expect(r).toBe(
       'step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn\'t restore docs/x.md: its copy from before ' +
-        'the apply is gone; run izzy-ds apply --rollback',
+        `the apply is gone; run ${CLI} apply --rollback`,
     );
-    expect(r.split('run izzy-ds apply --rollback').length - 1).toBe(1);
+    expect(r.split(`run ${CLI} apply --rollback`).length - 1).toBe(1);
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(finished(plan, [kept('docs/x.md', 'its copy from before the apply is gone')], false));
     expect(await pending()).toBeNull();
   });

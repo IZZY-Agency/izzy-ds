@@ -11,6 +11,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { assertStateHomeYours, ensureUserStateDir, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 14 (task-3-round14.md), the round-13 re-reviewer's findings (r13-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in round 13, "another run" here is the same uid with
@@ -43,7 +44,7 @@ const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish i
 const homeRefusal = (folder: string, owner: number, uid: number) => `${folder} belongs to uid ${owner}; run izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid ${uid} owns`;
 // round 16 changes this note: never an invitation to delete a folder that holds copies; --adopt is its way out
 const unclaimed = (id: string) =>
-  `${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt`;
+  `${stagingDir(id)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${CLI} apply --rollback --adopt`;
 
 // docs/x.md edited and docs/new/a.md made by a run (with `env`'s per-user folder) stopped after both steps
 async function stoppedTwoSteps(env: NodeJS.ProcessEnv = f.env): Promise<Plan> {
@@ -106,7 +107,7 @@ describe.skipIf(!posix)("row 2 (M-1): the CLI's apply runs the transaction gate 
     const io = fakeIO(f.root, otherEnv());
     expect(await applyCommand({ yes: true }, io)).toBe(2);
     const dir = stateOf(f.env);
-    const way = `run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`;
+    const way = `run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback; ${ELSEWHERE}`;
     expect(io.stderr.join('')).toBe(
       `izzy-ds apply: ${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${me} began, with its record in ${dir}; izzy-ds finishes a ` +
         `transaction only as the uid that began it, from that record, so nothing was changed: ${way}\n`,
@@ -208,7 +209,7 @@ describe.skipIf(!posix)('row 6 (N-2): R1 and R21', () => {
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(
       `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid ${me} began, with its record in ${dir}, which isn't here; izzy-ds finishes a ` +
         `transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; if that run, container or machine is gone for ` +
-        'good, run izzy-ds apply --rollback --adopt',
+        `good, run ${CLI} apply --rollback --adopt`,
     );
     expect((await adoptPending(f.root, f.env)).sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect([read('docs/x.md'), read('docs/new/a.md'), (await loadJournal(f.root)).pending]).toEqual(['x\n', null, null]);
@@ -262,15 +263,15 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   // Round 17, row 3 changes these two: a recorded folder this run can't look into is never answered as reachable, since its
   // record may be gone: the refusal says so, and names both ways out, the run as its owner and --adopt
   const UNREAD = `, which uid ${process.getuid?.()} can't read`;
-  const ADOPT_TOO = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
+  const ADOPT_TOO = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
   // Round 15, row 6 changes this: the name is the one this machine has for the recorded uid, never the recorded one (uid 1 is
   // `daemon` on macOS, Debian and Ubuntu), so a journal naming "o'brien" for it still gets `sudo -u daemon`
   it('a named user: sudo -u <the name this machine has for the uid>, never the recorded name', async () => {
     const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
       // round 18 (finding 4): the --adopt that can finish it is its owner's, from that folder (no other uid can check its lock)
-      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}; ` +
-        `if that run, container or machine is gone for good, run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback --adopt`,
+      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback --adopt`,
     );
   });
   it("round 16, row 3: a recorded folder that uid may not use (this test's own, uid 1's journal): finish it there, or --adopt", async () => {
@@ -283,21 +284,21 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
       `${JOURNAL_PATH} records an apply in progress (${plan.digest}) that uid 1 began, with its record in ${dir}, which uid 1 may not use (${P} belongs ` +
         `to uid ${process.getuid!()}); izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${ELSEWHERE}; ` +
-        'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt',
+        `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`,
     );
   });
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
     const { plan, dir } = await foreign({ uid: 98765, gid: 98765 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 98765, dir, UNREAD)}run izzy-ds apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +
-        `if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}`,
+      `${head(plan.digest, 98765, dir, UNREAD)}run ${CLI} apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}`,
     );
   });
   it('N-4: its own uid, another folder, under sudo from another uid (SUDO_UID): sudo -u <its name> stays', async () => {
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     expect(message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me + 1) })))).toBe(
-      `${head(plan.digest, me, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
+      `${head(plan.digest, me, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback; ${ELSEWHERE}`,
     );
   });
 });
@@ -310,7 +311,7 @@ describe.skipIf(!posix)('row 9 (N-5): the per-user folder lost here: --adopt, fo
     writeFileSync(at('docs/team.md'), "the team's own file\n");
     rmSync(path.join(f.home, 'tmp-cfg'), { recursive: true }); // a cleaned tmp
     const said = message(await outcome(rollbackPending(f.root, f.env)));
-    expect(said).toContain(`${ELSEWHERE}; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt`);
+    expect(said).toContain(`${ELSEWHERE}; if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`);
     expect((await adoptPending(f.root, f.env)).sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
     expect(existsSync(at(stagingDir(plan.digest)))).toBe(false);
     expect([read('docs/x.md'), read('docs/new/a.md'), read('docs/team.md')]).toEqual(['x\n', null, "the team's own file\n"]);

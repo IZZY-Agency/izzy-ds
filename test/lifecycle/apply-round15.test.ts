@@ -12,6 +12,7 @@ import { assertStateHomeYours, ensureUserStateDir, pendingRecordPath, shellWord,
 import { writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 15 (task-3-round15.md), the round-14 re-reviewer's findings (r14-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in rounds 13 and 14, "another run" here is the same uid with
@@ -52,7 +53,7 @@ const mode = (p: string) => (existsSync(p) ? (lstatSync(p).mode & 0o777).toStrin
 const head = (id: string, owner: number, dir: string, why: string) =>
   `${JOURNAL_PATH} records an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the ` +
   'uid that began it, from that record, so nothing was changed: ';
-const LOST_WAYS = `${ELSEWHERE}; if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt`;
+const LOST_WAYS = `${ELSEWHERE}; if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
 const MISSING = ", which isn't here";
 const ANOTHER = ", which isn't the folder that held it when the apply began";
 const NO_LONGER = ', which no longer holds it';
@@ -227,7 +228,7 @@ describe.skipIf(!posix)('row 3 (M-1, N-3): ownerOf decides whose transaction it 
     const expected = `${head(plan.digest, me, dir, ANOTHER)}${LOST_WAYS}`;
     const said = message(await outcome(rollbackPending(f.root, A)));
     expect(said).toBe(expected);
-    expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`);
+    expect(said).not.toContain(`run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`);
     expect(message(await outcome(rollbackPending(f.root, { XDG_CONFIG_HOME: path.join(f.home, 'b') })))).toBe(expected);
     // its folder put back where it was: the owner finishes
     rmSync(path.join(f.home, 'a'));
@@ -366,10 +367,10 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending: { ...journal.pending, uid: 4242, user: userInfo().username, stateDir: dir } }, null, 2));
     chmodSync(closed, 0o000);
     onExit = () => chmodSync(closed, 0o700);
-    const setpriv = `sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback`;
-    const way = process.platform === 'linux' ? `run ${setpriv}` : `run izzy-ds apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    const setpriv = `sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`;
+    const way = process.platform === 'linux' ? `run ${setpriv}` : `run ${CLI} apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     // round 18 (finding 4): the --adopt that can finish it is the owner's, from that folder
-    const adopt = process.platform === 'linux' ? `run ${setpriv} --adopt` : `run izzy-ds apply --rollback --adopt as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    const adopt = process.platform === 'linux' ? `run ${setpriv} --adopt` : `run ${CLI} apply --rollback --adopt as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     const said = message(await outcome(rollbackPending(f.root, otherEnv())));
     // round 17, row 3: a folder this run can't read is never answered as reachable; --adopt is named too
     expect(said).toBe(`${head(plan.digest, 4242, dir, `, which uid ${me} can't read`)}${way}; ${ELSEWHERE}; if that run, container or machine is gone for good, ${adopt}`);
@@ -383,7 +384,7 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending }, null, 2));
     // its own uid, from another per-user folder, under a sudo from another uid
     const said = message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me + 1) })));
-    expect(said).toContain(`: run sudo -u ${shellWord(userInfo().username)} env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} izzy-ds apply --rollback; ${ELSEWHERE}`);
+    expect(said).toContain(`: run sudo -u ${shellWord(userInfo().username)} env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${CLI} apply --rollback; ${ELSEWHERE}`);
   });
 });
 
@@ -391,7 +392,7 @@ describe.skipIf(!posix)('row 8: tests for the surviving mutants', () => {
   it("V20: SUDO_UID equal to the run's own uid isn't a sudo from another uid: no `sudo -u` named", async () => {
     await stoppedTwoSteps();
     const said = message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me) })));
-    expect(said).toContain(`: run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} izzy-ds apply --rollback; ${ELSEWHERE}`);
+    expect(said).toContain(`: run env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${CLI} apply --rollback; ${ELSEWHERE}`);
     expect(said).not.toContain('sudo -u');
   });
 });

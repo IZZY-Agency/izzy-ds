@@ -13,6 +13,7 @@ import type { Plan } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, transcript } from './helpers/follow.js';
+import { CLI } from './helpers/printed.js';
 
 type Fsp = Record<'rename' | 'rm', (...a: unknown[]) => Promise<unknown>>;
 const enospc = () => Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
@@ -96,8 +97,8 @@ describe('finding 5: an I/O failure while the apply begins', { timeout: 60_000 }
     const err = await failing(firstCopy(p), true, () => applyPlan(f.root, applyOpts(f, p))).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     const message = (err as Error).message;
-    expect(message).toBe('starting the apply failed: ENOSPC: no space left on device, rename; nothing in the repo was changed; run izzy-ds apply --rollback');
-    await expect(assertMayPlan(f.root, f.env)).rejects.toThrow('run izzy-ds apply --rollback');
+    expect(message).toBe(`starting the apply failed: ENOSPC: no space left on device, rename; nothing in the repo was changed; run ${CLI} apply --rollback`);
+    await expect(assertMayPlan(f.root, f.env)).rejects.toThrow(`run ${CLI} apply --rollback`);
 
     const t = await follow(message);
     expect(t.end, transcript(t)).toBe('finished');

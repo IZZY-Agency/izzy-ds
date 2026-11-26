@@ -14,6 +14,7 @@ import { applyLockPath, pendingRecordPath } from '../../src/lifecycle/user-dir.j
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTree } from './helpers/tree.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 2 (task-3-round2.md). Every repo, link, package, plan and lock below is a test input.
 let f: Fixture;
@@ -143,7 +144,7 @@ describe('M-1: no debris after a rollback, a resume or an apply already done', (
     await writeRepoFile(f.root, `${other}/docs/a.md`, 'old copy\n');
     for (const t of temps) await writeRepoFile(f.root, t, '{}\n');
     // round 16 changes this note: never an invitation to delete a folder that holds copies; --adopt is its way out
-    const named = `${other} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt`;
+    const named = `${other} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${CLI} apply --rollback --adopt`;
     const said: string[] = [];
     expect(await rollbackPending(f.root, f.env, { note: (s) => said.push(s) })).toEqual([]);
     expect(said).toEqual([named]);

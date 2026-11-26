@@ -9,6 +9,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { checkUserStateFile, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 12 (task-3-round12.md), the round-11 re-reviewer's findings (r11-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. Row 2: after a stop, --rollback never refuses over a copy; it
@@ -48,7 +49,7 @@ const left = (p: string, why: string) => `${p}: ${why}; izzy-ds left it as it is
 const GONE = 'its copy from before the apply is gone';
 const CHANGED = 'its copy from before the apply changed';
 const teamEdit = (p: string, note: string) => `${p}: changed since the apply stopped; izzy-ds kept your version. ${note[0]!.toUpperCase()}${note.slice(1)}`;
-const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`;
+const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
 
 // A run stopped after its first `n` steps wrote, before the journal recorded them done.
 async function stoppedAfter(plan: Plan, n: number): Promise<void> {
@@ -65,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('row 2: after a stop, --rollback n
     writeFileSync(at('docs/x.md'), TEAM_EDIT);
     rmSync(at('.izzy-ds/staging'), { recursive: true }); // git clean -fdX
     // the resume still refuses (round 11, row 1), naming only --rollback
-    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toMatch(/so it changed nothing; run izzy-ds apply --rollback$/);
+    expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan))))).toMatch(/so it changed nothing; run npx izzy-ds@\S+ apply --rollback$/);
     const lines: Record<string, string> = { 'docs/y.md': left('docs/y.md', GONE), 'docs/x.md': teamEdit('docs/x.md', GONE) };
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(keptAll(Object.keys(plan.base).sort().map((p) => lines[p]!)));
     expect(read('docs/x.md')).toBe(TEAM_EDIT);
@@ -148,7 +149,7 @@ describe.skipIf(process.platform === 'win32')('row 2: after a stop, --rollback n
       return 1;
     }).runner;
     expect(message(await outcome(applyPlan(f.root, applyOpts(f, plan, { runner }))))).toBe(
-      `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: ${GONE}; run izzy-ds apply --rollback`,
+      `step 2 failed: npm install exited with code 1; the rollback is not finished: it restored nothing but couldn't restore docs/x.md: ${GONE}; run ${CLI} apply --rollback`,
     );
     expect(message(await outcome(rollbackPending(f.root, f.env)))).toBe(keptAll([left('docs/x.md', GONE)]));
     expect(read('docs/x.md')).toBe('x2\n');

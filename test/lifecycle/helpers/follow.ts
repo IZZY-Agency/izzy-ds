@@ -77,7 +77,14 @@ export const izzyBin = (): string => {
   return dir;
 };
 
-function sh(repo: string, cmd: string, o: FollowOptions): Promise<Hop> {
+// PR #21 fix round 2d: izzy-ds prints a pinned izzy-ds (cliCommand): `npx izzy-ds@<version>`, or the local install's
+// absolute `<root>/<packageDir>/node_modules/.bin/izzy-ds`, shell-quoted when it must be. The walk runs each command as
+// printed, with that one word mapped to `izzy-ds` (the sources' CLI on PATH, or the container's): this is the only place
+// it maps anything, so a hop's `cmd` is the printed text.
+const CLI = String.raw`(?:npx izzy-ds@[0-9A-Za-z.+-]+|'[^']*/node_modules/\.bin/izzy-ds'|/\S*/node_modules/\.bin/izzy-ds)`;
+const toTestCli = (cmd: string) => cmd.replace(new RegExp(`${CLI}(?= apply)`, 'g'), 'izzy-ds');
+function sh(repo: string, printed: string, o: FollowOptions): Promise<Hop> {
+  const cmd = toTestCli(printed);
   const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
   return new Promise((resolve) => {
     const p = spawn('sh', ['-c', cmd], { cwd: repo, env, ...(o.as ? { uid: o.as.uid, gid: o.as.gid } : {}) });
@@ -89,8 +96,8 @@ function sh(repo: string, cmd: string, o: FollowOptions): Promise<Hop> {
   });
 }
 
-const RUN = /\brun ((?:sudo [^;]*?|env [^;]*?)?izzy-ds apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)/g;
-const AS_UID = /\brun izzy-ds apply --rollback(?: --adopt)? as uid \d+/;
+const RUN = new RegExp(String.raw`\brun ((?:sudo [^;]*?|env [^;]*?)?${CLI} apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)`, 'g');
+const AS_UID = new RegExp(String.raw`\brun ${CLI} apply --rollback(?: --adopt)? as uid \d+`);
 const CHOWN = /\((sudo chown [^)]*)\)/; // PR #21 review: `sudo chown <uid> <folder> && sudo chown -R …` too
 const CHMOD = /\((chmod u\+rwx [^)]*)\)/;
 const XDG = /\brun izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid (\d+) owns/;
@@ -143,7 +150,7 @@ function afterFix(out: string, at: number, last: string): string {
   return last;
 }
 const withXdg = (cmd: string, dir: string) =>
-  /env XDG_CONFIG_HOME=\S+ /.test(cmd) ? cmd.replace(/env XDG_CONFIG_HOME=\S+ /, `env XDG_CONFIG_HOME=${shq(dir)} `) : cmd.replace(/izzy-ds apply/, `env XDG_CONFIG_HOME=${shq(dir)} izzy-ds apply`);
+  /env XDG_CONFIG_HOME=\S+ /.test(cmd) ? cmd.replace(/env XDG_CONFIG_HOME=\S+ /, `env XDG_CONFIG_HOME=${shq(dir)} `) : cmd.replace(new RegExp(`(${CLI}|izzy-ds) apply`), (w) => `env XDG_CONFIG_HOME=${shq(dir)} ${w}`);
 const sudoAs = (cmd: string, o: FollowOptions) => (o.sudoHome === 'kept' ? cmd.replace(/^sudo /, 'sudo --preserve-env=HOME ') : cmd);
 
 /** Follows the ways out from `first`, run in `repo`. */

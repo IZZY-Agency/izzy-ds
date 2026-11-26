@@ -249,7 +249,7 @@ describe('applyPlan', () => {
     await rm(path.join(root, PLAN_PATH));
     const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
     expect(err).toMatchObject({ name: 'PlanError', code: 'missing' });
-    expect((err as Error).message).toContain('izzy-ds apply --rollback');
+    expect((err as Error).message).toMatch(/run npx izzy-ds@\S+ apply --rollback/);
   });
 
   it("lists a managed block's host in created only when it was absent at plan time", async () => {
@@ -384,7 +384,7 @@ describe('applyPlan', () => {
     const err = await applyPlan(root, opts(plan)).catch((e: unknown) => e);
     expect(err).toMatchObject({ name: 'PlanError', code: 'stale' });
     expect((err as Error).message).toContain('docs/b.md');
-    expect((err as Error).message).toContain('izzy-ds apply --rollback');
+    expect((err as Error).message).toMatch(/run npx izzy-ds@\S+ apply --rollback/);
     expect(await readTree(root)).toEqual(before);
   });
 

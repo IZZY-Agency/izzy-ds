@@ -12,6 +12,7 @@ import { writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { pendingRecordPath } from '../../src/lifecycle/user-dir.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 8 (task-3-round8.md), the round-7 re-reviewer's repros (r7-review/repros.md in the ledger). Every repo,
 // folder, plan and file below is a test input. The overlayfs (OV) and no-birth-time (NB) cases run only in the Linux
@@ -99,7 +100,7 @@ describe.skipIf(process.platform === 'win32')("row 2: a rollback after a stop ke
     await beginTransaction(f.root, plan, f.env);
     writeFileSync(at('docs/x.md'), 'x\nthe team adds a paragraph\n');
     const refused = await applyPlan(f.root, applyOpts(f, plan)).catch((e: unknown) => e);
-    expect((refused as Error).message).toBe('docs/x.md changed while the apply was interrupted; run izzy-ds apply --rollback, then plan again');
+    expect((refused as Error).message).toBe(`docs/x.md changed while the apply was interrupted; run ${CLI} apply --rollback, then plan again`);
     const err = await rollbackPending(f.root, f.env).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApplyError);
     const copy = backupPath(plan.digest, 'docs/x.md');

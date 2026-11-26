@@ -13,6 +13,7 @@ import * as userDir from '../../src/lifecycle/user-dir.js';
 import { applyLockPath, ensureUserStateDir, pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
+import { CLI } from './helpers/printed.js';
 
 // Task 3, round 16 (task-3-round16.md), the round-15 re-reviewer's findings (r15-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. "Another run" is the same uid with another per-user folder
@@ -42,7 +43,7 @@ const as = (env: NodeJS.ProcessEnv): Fixture => ({ ...f, env });
 const otherEnv = () => ({ XDG_CONFIG_HOME: path.join(f.home, 'other') });
 const stateOf = (env: NodeJS.ProcessEnv) => path.join(realpathSync.native(path.dirname(userStateDir(env))), 'izzy-ds');
 const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish it there';
-const ADOPT = 'if that run, container or machine is gone for good, run izzy-ds apply --rollback --adopt';
+const ADOPT = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
 const head = (subject: string, id: string, owner: number, dir: string, why: string) =>
   `${subject} an apply in progress (${id}) that uid ${owner} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid that began ` +
   'it, from that record, so nothing was changed: ';
@@ -315,7 +316,7 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
         const said = message(await outcome(rollbackPending(f.root, f.env)));
         expect(said).toBe(
           `${head(IN_JOURNAL, plan.digest, me, stateOf(f.env), `, which uid ${me} can't read (${realP} can't be entered)`)}make it readable again (chmod u+rwx ${realP}), ` +
-            'then run izzy-ds apply --rollback',
+            `then run ${CLI} apply --rollback`,
         );
         if (way !== 'the chmod, then --rollback') {
           // round 17, row 9 changes this: --adopt can't check the recorded folder's lock, so it refuses, from any folder,
@@ -323,7 +324,7 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
           const refused = message(await outcome(adoptPending(f.root, otherEnv())));
           expect(refused).toBe(
             `izzy-ds can't tell whether a run of uid ${me} holds this repo's apply lock in ${stateOf(f.env)}, which uid ${me} can't read, so it took nothing over ` +
-              `and nothing was changed: make it readable again (chmod u+rwx ${realP}), then run izzy-ds apply --rollback`,
+              `and nothing was changed: make it readable again (chmod u+rwx ${realP}), then run ${CLI} apply --rollback`,
           );
           expect(message(await outcome(adoptPending(f.root, f.env)))).toBe(refused);
           execFileSync('sh', ['-c', /\((chmod u\+rwx \S+)\)/.exec(refused)![1]!]);
@@ -347,9 +348,9 @@ describe.skipIf(!posix || me === 0)('row 6 (N-3): a recorded folder this uid can
     try {
       const said = message(await outcome(rollbackPending(f.root, otherEnv())));
       expect(said).toContain(`, which uid ${me} can't read (${stateOf(f.env)} can't be entered)`);
-      expect(said).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run izzy-ds apply --rollback`);
+      expect(said).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${CLI} apply --rollback`);
       const refused = message(await outcome(adoptPending(f.root, otherEnv())));
-      expect(refused).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run izzy-ds apply --rollback`);
+      expect(refused).toContain(`make it readable again (chmod u+rwx ${stateOf(f.env)}), then run ${CLI} apply --rollback`);
       execFileSync('sh', ['-c', /\((chmod u\+rwx \S+)\)/.exec(refused)![1]!]);
       expect(sorted(await rollbackPending(f.root, f.env))).toEqual(['docs/new/a.md', 'docs/x.md']);
     } finally {
@@ -404,7 +405,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     expect(message(await outcome(adoptPending(f.root, otherEnv())))).toBe(
-      `${head(IN_JOURNAL, plan.digest, me, dir, '')}run env XDG_CONFIG_HOME=${path.dirname(dir)} izzy-ds apply --rollback; ${ELSEWHERE}`,
+      `${head(IN_JOURNAL, plan.digest, me, dir, '')}run env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback; ${ELSEWHERE}`,
     );
     expect([existsSync(path.join(f.home, 'other')), read('docs/x.md')]).toEqual([false, 'x2\n']);
   });
@@ -461,7 +462,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     const notes: string[] = [];
     expect(await rollbackPending(f.root, f.env, { note: (n) => notes.push(n) })).toEqual([]);
     expect(notes).toEqual([
-      `${stagingDir(plan.digest)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run izzy-ds apply --rollback --adopt`,
+      `${stagingDir(plan.digest)} holds copies from an apply that no record of this user's claims; if no izzy-ds run (here, in a container or on another machine) has it pending, run ${CLI} apply --rollback --adopt`,
     ]);
     const second = `.izzy-ds/staging/${'e'.repeat(64)}`;
     mkdirSync(at(`${second}/docs`), { recursive: true });
@@ -478,7 +479,7 @@ describe.skipIf(!posix)("--adopt's checks, before any write, and what it takes o
     rmSync(pendingRecordPath(f.env));
     const alone = fakeIO(f.root, f.env);
     expect(await applyCommand({ adopt: true }, alone)).toBe(2);
-    expect(alone.stderr.join('')).toBe('izzy-ds apply: --adopt goes with --rollback (izzy-ds apply --rollback --adopt)\n');
+    expect(alone.stderr.join('')).toBe('izzy-ds apply: --adopt goes only with --rollback (apply --rollback --adopt)\n');
     const io = fakeIO(f.root, f.env);
     expect(await applyCommand({ rollback: true, adopt: true }, io)).toBe(0);
     expect(io.stdout.join('')).toBe('izzy-ds apply --rollback: restored 2 files\n  docs/new/a.md\n  docs/x.md\n');

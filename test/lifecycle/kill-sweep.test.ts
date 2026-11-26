@@ -10,6 +10,7 @@ import { pendingRecordPath, userStateDir } from '../../src/lifecycle/user-dir.js
 import { writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, releaseStops, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 import { readTreeAndFolders as readTree } from './helpers/tree.js';
+import { CLI } from './helpers/printed.js';
 
 // The kill sweep (Task 3, review rounds 1 and 2). An apply is killed at every disk-changing call it makes, before the
 // call and right after it, and then recovered with `izzy-ds apply --rollback` or by applying again. A rollback is killed
@@ -119,8 +120,8 @@ async function applied(mine: Own): Promise<Record<string, string>> {
   }
 }
 
-const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`;
-const stoppedApply = (plan: Plan) => `the apply ${plan.digest} stopped before it finished; run izzy-ds apply --rollback`;
+const unfinished = (plan: Plan) => `the rollback of the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
+const stoppedApply = (plan: Plan) => `the apply ${plan.digest} stopped before it finished; run ${CLI} apply --rollback`;
 const messageOf = (r: unknown) => (r instanceof Error ? r.message : `finished ${JSON.stringify(r)}`);
 
 // One sweep: a counting run, then every point (2 × calls − rejecting calls at STRIDE 1), each in a fresh scenario.
@@ -324,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
         const failures: string[] = [];
         const first = await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e);
         if (first instanceof Error) {
-          if (!first.message.endsWith('run izzy-ds apply --rollback --adopt')) failures.push(`${point}: --rollback said ${first.message}`);
+          if (!first.message.endsWith(`run ${CLI} apply --rollback --adopt`)) failures.push(`${point}: --rollback said ${first.message}`);
           else await adoptPending(s.f.root, s.f.env);
         }
         if (JSON.stringify(await readTree(s.f.root)) !== JSON.stringify(s.original)) failures.push(`${point}: the tree isn't as before`);
@@ -399,7 +400,7 @@ describe.skipIf(process.platform === 'win32')('the kill sweep', () => {
           const said: string[] = [];
           const first = await rollbackPending(s.f.root, s.f.env).catch((e: unknown) => e);
           said.push(messageOf(first));
-          if (first instanceof Error && first.message.endsWith('run izzy-ds apply --rollback --adopt')) said.push(messageOf(await adoptPending(s.f.root, s.f.env).catch((e: unknown) => e)));
+          if (first instanceof Error && first.message.endsWith(`run ${CLI} apply --rollback --adopt`)) said.push(messageOf(await adoptPending(s.f.root, s.f.env).catch((e: unknown) => e)));
           const tree = await readTree(s.f.root);
           const docs = (t: Record<string, string>) => Object.fromEntries(Object.entries(t).filter(([p]) => p.startsWith('docs/')));
           if (applied) {

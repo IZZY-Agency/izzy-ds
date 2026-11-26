@@ -434,7 +434,7 @@ describe('finalizePlan', () => {
     const err = await finalizePlan(root, draft('init', [])).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
     expect((err as PlanError).code).toBe('pending');
-    expect((err as PlanError).message).toContain('izzy-ds apply --rollback');
+    expect((err as PlanError).message).toMatch(/run npx izzy-ds@\S+ apply --rollback/);
   });
 
   // fix 2b, ruling 5: a journal read through a link at .izzy-ds (which assertMayPlan never reads through) is still
