@@ -146,7 +146,8 @@ const platformConfig = z.strictObject({
   options: z.unknown().optional(),
 });
 
-function isHomeUrl(u: string): boolean {
+/** HomePin.url's rule: an https:// URL with a host and no credentials, or a local POSIX path (Plan 3's sync reuses it). */
+export function isHomeUrl(u: string): boolean {
   if (u === '' || u.startsWith('-')) return false;
   // Raw control characters (a newline splits a log line or an argument) and '\' (Windows and UNC paths).
   if (/[\u0000-\u001f\u007f\\]/.test(u)) return false;
@@ -173,7 +174,7 @@ function isHomeUrl(u: string): boolean {
 
 // A branch or tag name that `git check-ref-format --allow-onelevel` accepts, from a narrower character set. The
 // regex already refuses a leading '-', '.' or '/', space, control characters and each of ~ ^ : ? * [ \ and '{'.
-function isGitRef(r: string): boolean {
+export function isGitRef(r: string): boolean {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/@-]*$/.test(r)) return false;
   if (r.includes('..') || r.includes('@{') || r === '@' || r.endsWith('/') || r.endsWith('.')) return false;
   // no empty component ('//'), and no component that starts with '.' or ends with '.lock'

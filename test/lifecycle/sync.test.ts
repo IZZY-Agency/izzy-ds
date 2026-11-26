@@ -1,0 +1,669 @@
+// Plan 3 Task 9: `izzy-ds sync` fetches the pinned home's exact commit into a scratch bare repository, verifies every
+// file its artifact lists, then plans the mirror, the root copies, the deletes, the CODEOWNERS block and the new pin.
+// Every home here is a real git repository made in a temp folder from labelled test inputs (the basic token fixture,
+// the fixture specs and the PRODUCT.md written below), placed inside the consumer so the pin's URL is a relative path:
+// nothing reaches the network. Owners, team files, planted blocks and hostile trees are test inputs too.
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generators } from '../../src/build/generators.js';
+import { runBuild } from '../../src/build/run-build.js';
+import { remoteGit } from '../../src/check/git.js';
+import { applyCommand } from '../../src/cli/commands/apply.js';
+import { syncCommand } from '../../src/cli/commands/sync.js';
+import { CONFIG_PATH, loadConfig, type Config, type HomePin } from '../../src/core/config.js';
+import { HOME_DIR, homeLayout } from '../../src/core/layout.js';
+import { loadRegistry } from '../../src/core/registry.js';
+import { sha256 } from '../../src/core/safe-fs.js';
+import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
+import { ARTIFACT_PATH, homeArtifactCheck, parseArtifact, type HomeArtifact } from '../../src/lifecycle/home/artifact.js';
+import { fetchHomeArtifact, listHomeTags, parseHomeSpec, PROTOCOL_FLAGS, type GitRunner } from '../../src/lifecycle/home/git.js';
+import { homePinStep, planSync, syncSteps } from '../../src/lifecycle/home/sync.js';
+import { prettyJson } from '../../src/lifecycle/json.js';
+import { cliCommand, kitVersion } from '../../src/lifecycle/package.js';
+import { blockDigest, findBlock, upsertBlock } from '../../src/lifecycle/plan/blocks.js';
+import { blockKey, MANIFEST_PATH } from '../../src/lifecycle/plan/manifest.js';
+import { readPlan } from '../../src/lifecycle/plan/plan-file.js';
+import type { ApplyStep } from '../../src/lifecycle/plan/types.js';
+import { loadSpecs } from '../../src/spec/load.js';
+import { tempDir } from '../helpers/temp.js';
+import { copyFixture } from '../helpers/tokens-fixture.js';
+import { git, isolateGit } from '../support/git.js';
+import { fakeIO } from '../support/repo.js';
+import { readTree } from './helpers/tree.js';
+
+const HOME_URL = 'vendor/home'; // test input: where each consumer holds its copy of the fixture home
+const OWNER = '@octo-org/design-system'; // test input
+const DATE = '2026-11-26'; // test input
+const TAG = (v: string) => `izzy-ds-home@${v}`;
+const ROOT_COPIES = ['PRODUCT.md', 'DESIGN.md', '.impeccable/design.json'];
+const IN_THE_WAY = "a project file is in the way of the home's copy; move its content into the home";
+const noTTY = { isTTY: false, confirm: async () => '' };
+
+interface Release {
+  tag: string;
+  commit: string;
+  digest: string;
+  artifact: HomeArtifact;
+  files: Record<string, Buffer>; // the home's bytes of each listed file
+}
+interface Consumer {
+  root: string;
+  env: NodeJS.ProcessEnv;
+}
+
+const write = (root: string, rel: string, data: string | Buffer) => {
+  fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+  fs.writeFileSync(path.join(root, rel), data);
+};
+const bytes = (root: string, rel: string) => fs.readFileSync(path.join(root, rel));
+const text = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8');
+const exists = (root: string, rel: string) => fs.existsSync(path.join(root, rel));
+
+// The fixture home, built once with the real generators and released three times (test inputs):
+// 0.1.0 (lightweight tag), 0.2.0 (annotated, a new PRODUCT.md), 0.3.0 (PRODUCT.md and the form-row spec removed).
+let homeSrc: string;
+const releases = new Map<string, Release>();
+
+async function release(at: string, v: string, annotated: boolean): Promise<void> {
+  await runBuild(at, await loadConfig(at), generators);
+  git(at, 'add', '-A');
+  git(at, 'commit', '-q', '-m', `release ${v} (test input)`);
+  if (annotated) git(at, 'tag', '-a', '-m', `release ${v} (test input)`, TAG(v));
+  else git(at, 'tag', TAG(v));
+  const raw = bytes(at, ARTIFACT_PATH);
+  const artifact = parseArtifact(raw.toString('utf8'));
+  const files = Object.fromEntries(Object.keys(artifact.files).map((p) => [p, bytes(at, p)]));
+  releases.set(v, { tag: TAG(v), commit: git(at, 'rev-parse', 'HEAD').trim(), digest: sha256(raw), artifact, files });
+}
+const rel = (v: string): Release => releases.get(v)!;
+
+beforeAll(async () => {
+  isolateGit();
+  try {
+    homeSrc = await copyFixture('basic');
+    fs.cpSync(path.resolve('test/fixtures/specs'), path.join(homeSrc, 'specs'), { recursive: true });
+    write(homeSrc, 'PRODUCT.md', '# Product (test input)\n\nA fixture product for the sync tests.\n');
+    git(homeSrc, 'init', '-q', '-b', 'main');
+    await release(homeSrc, '0.1.0', false);
+    write(homeSrc, 'PRODUCT.md', '# Product (test input)\n\nThe second release of the fixture product.\n');
+    await release(homeSrc, '0.2.0', true);
+    fs.rmSync(path.join(homeSrc, 'PRODUCT.md'));
+    fs.rmSync(path.join(homeSrc, 'specs/patterns'), { recursive: true });
+    await release(homeSrc, '0.3.0', false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 120_000);
+
+beforeEach(() => {
+  isolateGit();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+function consumerConfig(home: HomePin): string {
+  return (
+    JSON.stringify(
+      {
+        version: 1,
+        role: 'consumer',
+        prefix: 'fx',
+        sourceLocale: 'en',
+        locales: ['en'],
+        a11yLevel: 'AA',
+        core: { level: 'strict' },
+        platforms: { web: { level: 'strict', gaps: [], source: [], generated: [], options: {} } },
+        home,
+      },
+      null,
+      2,
+    ) + '\n'
+  );
+}
+const pinOf = (v: string): HomePin => ({ url: HOME_URL, ref: rel(v).tag, commit: rel(v).commit, digest: rel(v).digest });
+
+// A consumer pinned to release `v` of the fixture home, with its own copy of the home's repository at HOME_URL.
+function consumer(v = '0.1.0', files: Record<string, string> = {}): Consumer {
+  const root = tempDir('izzy-ds-consumer-');
+  fs.cpSync(homeSrc, path.join(root, HOME_URL), { recursive: true });
+  write(root, CONFIG_PATH, consumerConfig(pinOf(v)));
+  for (const [p, t] of Object.entries(files)) write(root, p, t);
+  return { root, env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') } };
+}
+
+async function sync(c: Consumer, opts: { ref?: string } = {}) {
+  const io = fakeIO(c.root, c.env);
+  const code = await syncCommand(opts, io);
+  return { code, io };
+}
+async function apply(c: Consumer, yes = false) {
+  const io = fakeIO(c.root, c.env);
+  const code = await applyCommand(yes ? { yes: true } : {}, io, { confirm: noTTY });
+  return { code, io };
+}
+async function synced(c: Consumer, opts: { ref?: string } = {}): Promise<void> {
+  const planned = await sync(c, opts);
+  expect(planned.io.stderr).toEqual([]);
+  expect(planned.code).toBe(0);
+  const applied = await apply(c);
+  expect(applied.io.stderr).toEqual([]);
+  expect(applied.code).toBe(0);
+}
+const checkCtx = (root: string, config: Config) =>
+  ({ root, config, registry: null, specs: [], tier: 'pr', scope: { all: true } }) as unknown as Parameters<typeof homeArtifactCheck.run>[0];
+const pathsOf = (steps: ApplyStep[], kind: ApplyStep['kind']) => steps.filter((s) => s.kind === kind).map((s) => ('path' in s ? s.path : ''));
+
+describe('izzy-ds sync', { timeout: 60_000 }, () => {
+  it('plans a create for every listed file and the artifact; after apply the mirror loads, the root copies match and the home check passes', async () => {
+    const c = consumer();
+    const v1 = rel('0.1.0');
+    const planned = await sync(c);
+    expect(planned.io.stderr).toEqual([]);
+    expect(planned.code).toBe(0);
+    const plan = await readPlan(c.root);
+    const listed = Object.keys(v1.artifact.files);
+    // the fixture home publishes the registry, the specs and all three root copies
+    expect(listed).toEqual(expect.arrayContaining(['dist/registry.json', 'specs/components/button.md', ...ROOT_COPIES]));
+    const creates = pathsOf(plan.steps, 'create');
+    expect(creates).toEqual(expect.arrayContaining([...listed.map((p) => `${HOME_DIR}/${p}`), `${HOME_DIR}/${ARTIFACT_PATH}`, ...ROOT_COPIES]));
+    expect(creates).toHaveLength(listed.length + 1 + ROOT_COPIES.length);
+    expect(plan.conflicts).toEqual([]);
+
+    const applied = await apply(c);
+    expect(applied.io.stderr).toEqual([]);
+    expect(applied.code).toBe(0);
+    const config = await loadConfig(c.root);
+    const layout = homeLayout(config);
+    const registry = await loadRegistry(path.join(c.root, layout.registryRoot));
+    expect(registry.tokens.length).toBeGreaterThan(0);
+    const specs = await loadSpecs(c.root, layout.specs);
+    expect(specs.specs.map((s) => s.name)).toContain('Button');
+    for (const p of listed) expect(bytes(c.root, `${HOME_DIR}/${p}`)).toEqual(v1.files[p]);
+    for (const p of ROOT_COPIES) expect(bytes(c.root, p)).toEqual(v1.files[p]);
+    expect(sha256(bytes(c.root, `${HOME_DIR}/${ARTIFACT_PATH}`))).toBe(v1.digest);
+    expect(await homeArtifactCheck.run(checkCtx(c.root, config))).toEqual([expect.objectContaining({ unit: 'core:freshness:home-artifact', outcome: 'pass' })]);
+  });
+
+  it('marks a CODEOWNERS block holding a team line needs-confirmation: no TTY and no --yes exits 2 and leaves it, --yes applies it', async () => {
+    const at = '.github/CODEOWNERS';
+    const team = '# team rules (test input)\n* @octo-org/everyone\n';
+    const planted = upsertBlock(team, at, 'izzy-ds', '/secrets/ @octo-org/security\n'); // test input: a team line inside the kit's markers
+    const content = findBlock(planted, at, 'izzy-ds')!.content;
+    // test input: a manifest whose block digest is the planted block's, so only the kit-block rule can catch it
+    const manifest = prettyJson({ version: 1, kit: kitVersion(), files: {}, blocks: { [blockKey(at, 'izzy-ds')]: blockDigest(content) } });
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n`, [at]: planted, [MANIFEST_PATH]: manifest });
+    expect((await sync(c)).code).toBe(0);
+    const plan = await readPlan(c.root);
+    expect(plan.steps.filter((s) => s.kind === 'managed-block')).toEqual([expect.objectContaining({ path: at, marker: 'izzy-ds', confirm: 'needs-confirmation' })]);
+
+    const refused = await apply(c);
+    expect(refused.code).toBe(2);
+    expect(refused.io.stderr.join('')).toContain(`izzy-ds sync would replace edited text in ${at}; review the diff and re-run with --yes`);
+    expect(text(c.root, at)).toBe(planted);
+    expect(exists(c.root, HOME_DIR)).toBe(false);
+
+    // in a terminal apply asks for the command's name; any other answer applies nothing
+    let asked = '';
+    const declined = fakeIO(c.root, c.env);
+    expect(await applyCommand({}, declined, { confirm: { isTTY: true, confirm: async (q) => ((asked = q), 'no') } })).toBe(1);
+    expect(asked).toBe('Type sync to apply this plan: ');
+    expect(text(c.root, at)).toBe(planted);
+    expect(exists(c.root, HOME_DIR)).toBe(false);
+
+    const yes = await apply(c, true);
+    expect(yes.io.stderr).toEqual([]);
+    expect(yes.code).toBe(0);
+    const after = text(c.root, at);
+    const block = findBlock(after, at, 'izzy-ds')!.content;
+    expect(block).not.toContain('/secrets/');
+    expect(block).toContain(`/.izzy-ds/home/ ${OWNER}`);
+    expect(after.startsWith(team)).toBe(true);
+  });
+
+  it('writes the izzy-ds CODEOWNERS block for the owners in .izzy-ds/codeowners, with the consumer patterns and the Button implementation', async () => {
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
+    await synced(c);
+    const block = findBlock(text(c.root, '.github/CODEOWNERS'), '.github/CODEOWNERS', 'izzy-ds')!.content.split('\n');
+    for (const p of ['/.izzy-ds/home/', '/PRODUCT.md', '/DESIGN.md', '/.impeccable/design.json', '/src/components/Button.tsx']) expect(block).toContain(`${p} ${OWNER}`);
+  });
+
+  it("replaces the kit's own block without asking when the owners change", async () => {
+    const other = '@octo-org/web-platform'; // test input
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
+    await synced(c);
+    write(c.root, OWNERS_PATH, `${other}\n`);
+    expect((await sync(c)).code).toBe(0);
+    const step = (await readPlan(c.root)).steps.find((s) => s.kind === 'managed-block');
+    expect(step).toBeDefined();
+    expect(step).not.toHaveProperty('confirm');
+    const applied = await apply(c); // no terminal and no --yes: nothing needs asking
+    expect(applied.io.stderr).toEqual([]);
+    expect(applied.code).toBe(0);
+    const block = findBlock(text(c.root, '.github/CODEOWNERS'), '.github/CODEOWNERS', 'izzy-ds')!.content;
+    expect(block).toContain(`/.izzy-ds/home/ ${other}`);
+    expect(block).not.toContain(OWNER);
+  });
+
+  it('without .izzy-ds/codeowners writes no CODEOWNERS file and notes how to enable it', async () => {
+    const c = consumer();
+    expect((await sync(c)).code).toBe(0);
+    expect((await readPlan(c.root)).notes).toContain(NO_OWNERS_NOTE);
+    expect((await apply(c)).code).toBe(0);
+    for (const p of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) expect(exists(c.root, p)).toBe(false);
+  });
+
+  it("gives a team's own root DESIGN.md the in-the-way conflict, keeps every other step in the plan, and leaves the file", async () => {
+    const own = '# Our design notes (test input)\n';
+    const c = consumer('0.1.0', { 'DESIGN.md': own });
+    const clean = consumer();
+    const planned = await sync(c);
+    expect(planned.code).toBe(1); // a plan with a conflict is a blocking finding
+    expect(planned.io.stdout.join('\n')).toContain(`DESIGN.md: ${IN_THE_WAY}`);
+    const plan = await readPlan(c.root);
+    expect(plan.conflicts).toEqual([{ path: 'DESIGN.md', reason: IN_THE_WAY }]);
+    expect((await sync(clean)).code).toBe(0);
+    const cleanPlan = await readPlan(clean.root);
+    expect(plan.steps).toEqual(cleanPlan.steps.filter((s) => !(s.kind === 'create' && s.path === 'DESIGN.md')));
+
+    const refused = await apply(c);
+    expect(refused.code).toBe(2);
+    expect(refused.io.stderr.join('')).toContain('conflict');
+    expect(text(c.root, 'DESIGN.md')).toBe(own);
+    expect(exists(c.root, HOME_DIR)).toBe(false);
+  });
+
+  it('sync --ref re-pins: only home.ref, home.commit and home.digest change in config.json, and the mirror follows', async () => {
+    const c = consumer();
+    await synced(c);
+    const before = JSON.parse(text(c.root, CONFIG_PATH)) as Record<string, unknown> & { home: HomePin };
+    const planned = await sync(c, { ref: TAG('0.2.0') });
+    expect(planned.code).toBe(0);
+    const out = planned.io.stdout.join('\n');
+    expect(out).toContain(rel('0.2.0').commit);
+    expect(out).toContain(rel('0.2.0').digest);
+    const plan = await readPlan(c.root);
+    expect(pathsOf(plan.steps, 'integrate')).toEqual([CONFIG_PATH]);
+    expect((await apply(c)).code).toBe(0);
+
+    const after = JSON.parse(text(c.root, CONFIG_PATH)) as Record<string, unknown> & { home: HomePin };
+    expect(after.home).toEqual(pinOf('0.2.0'));
+    expect(after.home.url).toBe(before.home.url);
+    for (const k of ['ref', 'commit', 'digest'] as const) expect(after.home[k]).not.toBe(before.home[k]);
+    expect({ ...after, home: null }).toEqual({ ...before, home: null });
+    expect(bytes(c.root, 'PRODUCT.md')).toEqual(rel('0.2.0').files['PRODUCT.md']);
+    expect(await homeArtifactCheck.run(checkCtx(c.root, await loadConfig(c.root)))).toEqual([expect.objectContaining({ outcome: 'pass' })]);
+  });
+
+  it('deletes a file the new artifact drops and a root copy it no longer lists, never the mounted artifact', async () => {
+    const c = consumer();
+    await synced(c);
+    const dropped = Object.keys(rel('0.1.0').artifact.files).filter((p) => !(p in rel('0.3.0').artifact.files));
+    expect(dropped).toEqual(expect.arrayContaining(['PRODUCT.md', 'specs/patterns/form-row.md']));
+    expect((await sync(c, { ref: TAG('0.3.0') })).code).toBe(0);
+    const plan = await readPlan(c.root);
+    const deletes = pathsOf(plan.steps, 'delete');
+    expect([...deletes].sort()).toEqual([...dropped.map((p) => `${HOME_DIR}/${p}`), ...dropped.filter((p) => ROOT_COPIES.includes(p))].sort());
+    expect(deletes).not.toContain(`${HOME_DIR}/${ARTIFACT_PATH}`);
+    expect((await apply(c)).code).toBe(0);
+    for (const p of dropped) expect(exists(c.root, `${HOME_DIR}/${p}`)).toBe(false);
+    expect(exists(c.root, 'PRODUCT.md')).toBe(false);
+    expect(await homeArtifactCheck.run(checkCtx(c.root, await loadConfig(c.root)))).toEqual([expect.objectContaining({ outcome: 'pass' })]);
+  });
+
+  it("keeps a root copy the team changed when the new artifact drops it (only the previous sync's copy is deleted)", async () => {
+    const c = consumer();
+    await synced(c);
+    write(c.root, 'PRODUCT.md', '# Our product notes (test input)\n');
+    expect((await sync(c, { ref: TAG('0.3.0') })).code).toBe(0);
+    const plan = await readPlan(c.root);
+    expect(pathsOf(plan.steps, 'delete')).toContain(`${HOME_DIR}/PRODUCT.md`);
+    expect(pathsOf(plan.steps, 'delete')).not.toContain('PRODUCT.md');
+  });
+
+  it('plans no step at all for a second sync of the same, already applied home', async () => {
+    const c = consumer('0.1.0', { [OWNERS_PATH]: `${OWNER}\n` });
+    await synced(c);
+    const again = await planSync(c.root, { date: DATE });
+    expect(again.steps).toEqual([]);
+    expect(again.conflicts).toEqual([]);
+  });
+
+  it("prints the plan and the next step through cliCommand, never an unversioned npx izzy-ds", async () => {
+    const c = consumer();
+    const planned = await sync(c);
+    expect(planned.code).toBe(0);
+    const out = planned.io.stdout.join('\n');
+    expect(out).toContain(`${await cliCommand(c.root, '.')} apply`);
+    expect(out).not.toMatch(/npx izzy-ds(?!@\d)/);
+    expect((await readPlan(c.root)).next).toEqual([`${await cliCommand(c.root, '.')} apply`]);
+  });
+
+  it('is for consumer repositories only', async () => {
+    for (const role of ['home', 'both']) {
+      const root = tempDir('izzy-ds-home-role-');
+      write(root, CONFIG_PATH, JSON.stringify({ version: 1, role, prefix: 'fx', sourceLocale: 'en', locales: ['en'], a11yLevel: 'AA', core: { level: 'strict' } }));
+      await expect(planSync(root, { date: DATE })).rejects.toMatchObject({ name: 'PlanError', code: 'invalid', message: 'sync is for consumer repositories' });
+    }
+  });
+
+  it('refuses a .izzy-ds/codeowners it cannot read as owners, naming the line', async () => {
+    const c = consumer('0.1.0', { [OWNERS_PATH]: 'not an owner\n' }); // test input
+    const before = await readTree(c.root);
+    const r = await sync(c);
+    expect(r.code).toBe(2);
+    expect(r.io.stderr.join('')).toContain(`${OWNERS_PATH}:1:`);
+    expect(await readTree(c.root)).toEqual(before);
+  });
+});
+
+describe('homePinStep', () => {
+  it('replaces only the home pin in the config text, and is a no-op for the same pin', () => {
+    const v1: HomePin = { url: HOME_URL, ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
+    const v2: HomePin = { url: HOME_URL, ref: 'izzy-ds-home@0.2.0', commit: 'c'.repeat(40), digest: `sha256:${'d'.repeat(64)}` };
+    const configText = consumerConfig(v1);
+    const step = homePinStep(configText, v2);
+    expect(step).toMatchObject({ kind: 'integrate', path: CONFIG_PATH, before: configText });
+    if (step.kind !== 'integrate') throw new Error('not an integrate');
+    expect(JSON.parse(step.after)).toEqual({ ...JSON.parse(configText), home: v2 });
+    // the text around the home value is kept byte for byte
+    expect(step.after.slice(0, step.after.indexOf('"home"'))).toBe(configText.slice(0, configText.indexOf('"home"')));
+    const same = homePinStep(configText, v1);
+    expect(same.kind === 'integrate' && same.after).toBe(configText);
+    // a config written on one line keeps its text when the pin is the same, and stays one valid JSON when it isn't
+    const compact = JSON.stringify(JSON.parse(configText));
+    const kept = homePinStep(compact, v1);
+    expect(kept.kind === 'integrate' && kept.after).toBe(compact);
+    const moved = homePinStep(compact, v2);
+    expect(moved.kind === 'integrate' && JSON.parse(moved.after)).toEqual({ ...JSON.parse(compact), home: v2 });
+  });
+
+  it("refuses a pin Plan 0's config can't hold, such as a SHA-256 commit", () => {
+    const v1: HomePin = { url: HOME_URL, ref: 'izzy-ds-home@0.1.0', commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
+    expect(() => homePinStep(consumerConfig(v1), { ...v1, commit: 'c'.repeat(64) })).toThrow(
+      expect.objectContaining({ name: 'PlanError', code: 'invalid', message: expect.stringContaining("can't be pinned in .izzy-ds/config.json") }),
+    );
+  });
+});
+
+describe('syncSteps', () => {
+  it('deletes a mounted file the artifact no longer lists, but never one the home renamed only in letter case', async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    const pin: HomePin = { url: HOME_URL, ref: TAG('0.1.0'), commit: 'a'.repeat(40), digest: `sha256:${'b'.repeat(64)}` }; // test inputs
+    write(root, CONFIG_PATH, consumerConfig(pin));
+    write(root, `${HOME_DIR}/specs/Button.md`, SPEC); // the previous sync's name
+    write(root, `${HOME_DIR}/specs/old.md`, '# old (test input)\n');
+    const listed = { 'specs/button.md': sha256(SPEC) };
+    const artifact = artifactText(listed);
+    const fetched = {
+      commit: 'c'.repeat(40),
+      digest: sha256(artifact),
+      artifact: parseArtifact(artifact),
+      files: new Map<string, Uint8Array>([
+        ['specs/button.md', SPEC],
+        [ARTIFACT_PATH, Buffer.from(artifact)],
+      ]),
+    };
+    const { steps } = await syncSteps(root, fetched, await loadConfig(root), []);
+    expect(pathsOf(steps, 'delete')).toEqual([`${HOME_DIR}/specs/old.md`]);
+    expect(pathsOf(steps, 'create')).toEqual([`${HOME_DIR}/specs/button.md`, `${HOME_DIR}/${ARTIFACT_PATH}`]);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a symlink planted in the mounted home, naming it', async () => {
+    const c = consumer();
+    await synced(c);
+    fs.symlinkSync('../PRODUCT.md', path.join(c.root, HOME_DIR, 'specs/link.md'));
+    await refuses(c, `${HOME_DIR}/specs/link.md`, 'symlink');
+  }, 60_000);
+});
+
+describe('parseHomeSpec', () => {
+  it('splits <url>#<ref> at the last #', () => {
+    expect(parseHomeSpec('https://example.invalid/home.git#izzy-ds-home@0.1.0')).toEqual({ url: 'https://example.invalid/home.git', ref: 'izzy-ds-home@0.1.0' });
+    expect(parseHomeSpec('vendor/home#izzy-ds-home@0.1.0')).toEqual({ url: 'vendor/home', ref: 'izzy-ds-home@0.1.0' });
+  });
+
+  it.each([
+    ['-u/x#v1', 'an option-like URL'],
+    ['https://h/x#-c', 'an option-like ref'],
+    ['http://h/x#v1', 'plain http'],
+    ['file:///x#v1', 'a file URL'],
+    ['../home#v1', 'a path out of the repository'],
+    ['vendor/../../home#v1', 'a .. segment'],
+    ['https://h/x#a..b', 'a .. in the ref'],
+    ['https://h/x#a//b', 'a // in the ref'],
+    ['https://h/x#v1.lock', 'a ref ending .lock'],
+    ['https://h/x#v1+build', "a + the config's ref rule refuses"],
+    ['https://h/x', 'no ref'],
+    ['https://h/x#', 'an empty ref'],
+  ])('refuses %s (%s)', (spec) => {
+    expect(() => parseHomeSpec(spec)).toThrow(expect.objectContaining({ name: 'PlanError', code: 'invalid' }));
+  });
+});
+
+describe('listHomeTags', () => {
+  it("lists the izzy-ds-home@* tags without refs/tags/, drops peeled lines and sorts them", async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    const calls: { args: string[]; cwd: string }[] = [];
+    // test inputs: what ls-remote prints for a home with a lightweight and an annotated tag
+    const listing = [`${'a'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0`, `${'b'.repeat(40)}\trefs/tags/izzy-ds-home@0.1.0`, `${'c'.repeat(40)}\trefs/tags/izzy-ds-home@0.2.0^{}`, ''].join('\n');
+    const fake: GitRunner = async (args, opts) => {
+      calls.push({ args, cwd: opts.cwd });
+      return { code: 0, stdout: new TextEncoder().encode(listing), stderr: '' };
+    };
+    expect(await listHomeTags(root, 'https://example.invalid/home.git', fake)).toEqual(['izzy-ds-home@0.1.0', 'izzy-ds-home@0.2.0']);
+    expect(calls).toEqual([{ args: [...PROTOCOL_FLAGS, 'ls-remote', '--tags', '--', 'https://example.invalid/home.git', 'refs/tags/izzy-ds-home@*'], cwd: root }]);
+  });
+
+  it('lists the real tags of a local home', async () => {
+    const c = consumer();
+    expect(await listHomeTags(c.root, HOME_URL)).toEqual([TAG('0.1.0'), TAG('0.2.0'), TAG('0.3.0')]);
+  });
+});
+
+describe('fetchHomeArtifact', { timeout: 60_000 }, () => {
+  it('runs every git call with the protocol flags, puts -- before each URL, never checks out, and removes its scratch repository', async () => {
+    const c = consumer();
+    const calls: string[][] = [];
+    const recording: GitRunner = (args, opts) => {
+      calls.push([...args]);
+      return remoteGit(args, opts);
+    };
+    const v1 = rel('0.1.0');
+    const fetched = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: v1.tag }, { expectCommit: v1.commit, git: recording });
+    expect(fetched.commit).toBe(v1.commit);
+    expect(fetched.digest).toBe(v1.digest);
+    expect(fetched.artifact).toEqual(v1.artifact);
+    for (const [p, b] of Object.entries(v1.files)) expect(Buffer.from(fetched.files.get(p)!)).toEqual(b);
+    expect(sha256(fetched.files.get(ARTIFACT_PATH)!)).toBe(v1.digest);
+    expect(await listHomeTags(c.root, HOME_URL, recording)).toContain(v1.tag);
+
+    expect(calls.length).toBeGreaterThan(4);
+    for (const args of calls) {
+      expect(args.slice(0, PROTOCOL_FLAGS.length)).toEqual([...PROTOCOL_FLAGS]);
+      expect(args).not.toContain('checkout');
+    }
+    const remote = calls.filter((a) => a.includes('fetch') || a.includes('ls-remote'));
+    expect(remote).toHaveLength(2);
+    for (const args of remote) expect(args[args.indexOf('--') + 1]).toMatch(/vendor[/\\]home$/);
+    const init = calls.find((a) => a.includes('init'))!;
+    expect(fs.existsSync(init.at(-1)!)).toBe(false);
+  });
+
+  it('removes its scratch repository when verification fails too', async () => {
+    const c = hostileConsumer([{ path: 'specs/button.md', mode: '100644', bytes: SPEC }], { 'specs/button.md': sha256('not the spec (test input)') });
+    const calls: string[][] = [];
+    const recording: GitRunner = (args, opts) => {
+      calls.push([...args]);
+      return remoteGit(args, opts);
+    };
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') }, { git: recording })).rejects.toThrow('specs/button.md');
+    const init = calls.find((a) => a.includes('init'))!;
+    expect(fs.existsSync(init.at(-1)!)).toBe(false);
+  });
+
+  it('fetches into its own scratch repository whatever GIT_DIR the environment names', async () => {
+    const c = consumer();
+    const decoy = tempDir('izzy-ds-decoy-');
+    git(decoy, 'init', '-q', '-b', 'main');
+    vi.stubEnv('GIT_DIR', path.join(decoy, '.git'));
+    const v1 = rel('0.1.0');
+    const fetched = await fetchHomeArtifact(c.root, { url: HOME_URL, ref: v1.tag });
+    expect(fetched.commit).toBe(v1.commit);
+    expect(fs.existsSync(path.join(decoy, '.git/refs/izzy'))).toBe(false);
+    expect(fs.readdirSync(path.join(decoy, '.git/objects/pack'))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('runs no hook, whatever hooks or template the global configuration names', async () => {
+    const c = consumer();
+    const hooks = tempDir('izzy-ds-hooks-'); // test input: a template folder and a hooks folder that record any run
+    const marker = path.join(hooks, 'ran');
+    for (const name of ['reference-transaction', 'post-checkout', 'post-merge', 'pre-auto-gc']) {
+      write(hooks, `hooks/${name}`, `#!/bin/sh\necho ${name} >> '${marker}'\n`);
+      fs.chmodSync(path.join(hooks, 'hooks', name), 0o755);
+    }
+    vi.stubEnv('GIT_CONFIG_COUNT', '4');
+    vi.stubEnv('GIT_CONFIG_KEY_2', 'core.hooksPath');
+    vi.stubEnv('GIT_CONFIG_VALUE_2', path.join(hooks, 'hooks'));
+    vi.stubEnv('GIT_CONFIG_KEY_3', 'init.templateDir');
+    vi.stubEnv('GIT_CONFIG_VALUE_3', hooks);
+    const v1 = rel('0.1.0');
+    expect((await fetchHomeArtifact(c.root, { url: HOME_URL, ref: v1.tag })).commit).toBe(v1.commit);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('refuses an http or file URL before running git', async () => {
+    const root = tempDir('izzy-ds-consumer-');
+    const calls: string[][] = [];
+    const recording: GitRunner = async (args) => {
+      calls.push(args);
+      return { code: 0, stdout: new Uint8Array(), stderr: '' };
+    };
+    for (const url of ['http://h/x', 'file:///x', '-u/x'])
+      await expect(fetchHomeArtifact(root, { url, ref: 'v1' }, { git: recording })).rejects.toMatchObject({ name: 'PlanError', code: 'invalid' });
+    await expect(fetchHomeArtifact(root, { url: 'https://h/x', ref: '-c' }, { git: recording })).rejects.toMatchObject({ name: 'PlanError', code: 'invalid' });
+    expect(calls).toEqual([]);
+  });
+});
+
+// ---- hostile homes (Review Focus 4): trees made with hash-object and update-index, so links and modes exist anywhere ----
+
+const SPEC = fs.readFileSync(path.resolve('test/fixtures/specs/components/button.md')); // test input
+interface Entry {
+  path: string;
+  mode: string;
+  bytes?: string | Buffer;
+  oid?: string;
+}
+const artifactText = (files: Record<string, string>) =>
+  // test input: an artifact shaped as Task 8 writes it, listing `files`
+  prettyJson({ version: 1, kit: '0.0.0-test', tools: {}, generators: [], sourceCommit: null, inputsDigest: sha256(prettyJson(files)), files });
+
+// A consumer pinned to a home whose tag points at a tree of exactly `entries` plus dist/artifact.json listing `listed`.
+function hostileConsumer(entries: Entry[], listed: Record<string, string>, artifactMode = '100644'): Consumer {
+  const root = tempDir('izzy-ds-consumer-');
+  const at = path.join(root, HOME_URL);
+  fs.mkdirSync(at, { recursive: true });
+  git(at, 'init', '-q', '-b', 'main');
+  const blobs = tempDir('izzy-ds-blobs-');
+  const artifact = artifactText(listed);
+  for (const [i, e] of [{ path: ARTIFACT_PATH, mode: artifactMode, bytes: artifact } as Entry, ...entries].entries()) {
+    let oid = e.oid;
+    if (oid === undefined) {
+      const file = path.join(blobs, String(i));
+      fs.writeFileSync(file, e.bytes!);
+      oid = git(at, 'hash-object', '-w', '--no-filters', file).trim();
+    }
+    git(at, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `${e.mode},${oid},${e.path}`);
+  }
+  const tree = git(at, 'write-tree').trim();
+  const commit = git(at, 'commit-tree', tree, '-m', 'hostile home (test input)').trim();
+  git(at, 'tag', TAG('0.1.0'), commit);
+  write(root, CONFIG_PATH, consumerConfig({ url: HOME_URL, ref: TAG('0.1.0'), commit, digest: sha256(artifact) }));
+  return { root, env: { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') } };
+}
+
+// sync refuses with exit 2, every needle in its message, and the consumer tree as it was
+async function refuses(c: Consumer, ...needles: string[]): Promise<void> {
+  const before = await readTree(c.root);
+  const r = await sync(c);
+  expect(r.io.stdout).toEqual([]);
+  expect(r.code).toBe(2);
+  const err = r.io.stderr.join('\n');
+  for (const n of needles) expect(err).toContain(n);
+  expect(await readTree(c.root)).toEqual(before);
+}
+
+describe('hostile homes', { timeout: 60_000 }, () => {
+  it('refuses a listed symlink', async () => {
+    const link = 'button-real.md'; // test input: the link's target
+    await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '120000', bytes: link }], { 'specs/button.md': sha256(link) }), 'specs/button.md', 'symlink');
+  });
+
+  it('refuses a listed file committed executable (100755)', async () => {
+    await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '100755', bytes: SPEC }], { 'specs/button.md': sha256(SPEC) }), 'specs/button.md', 'executable');
+  });
+
+  it('refuses a listed path that is a submodule entry (160000)', async () => {
+    const gitlink = 'deadbeef'.repeat(5); // test input: a commit the home never holds
+    await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '160000', oid: gitlink }], { 'specs/button.md': sha256(SPEC) }), 'specs/button.md', 'submodule');
+  });
+
+  it('refuses an artifact listing dist/x.sh or ../x.json', async () => {
+    await refuses(hostileConsumer([{ path: 'dist/x.sh', mode: '100644', bytes: 'echo x\n' }], { 'dist/x.sh': sha256('echo x\n') }), 'dist/x.sh');
+    await refuses(hostileConsumer([], { '../x.json': sha256('{}\n') }), '../x.json');
+  });
+
+  it('refuses a listed file whose digest is wrong', async () => {
+    await refuses(hostileConsumer([{ path: 'specs/button.md', mode: '100644', bytes: SPEC }], { 'specs/button.md': sha256('not the spec (test input)') }), 'specs/button.md', 'digest');
+  });
+
+  it('refuses two listed paths a case-insensitive disk would take for one', async () => {
+    const lower = Buffer.from('# a (test input)\n');
+    const upper = Buffer.from('# A (test input)\n');
+    const entries = [
+      { path: 'specs/a.md', mode: '100644', bytes: lower },
+      { path: 'specs/A.md', mode: '100644', bytes: upper },
+    ];
+    await refuses(hostileConsumer(entries, { 'specs/a.md': sha256(lower), 'specs/A.md': sha256(upper) }), 'specs/a.md', 'specs/A.md');
+  });
+
+  it('refuses a listed file the tree lacks', async () => {
+    await refuses(hostileConsumer([], { 'specs/missing.md': sha256(SPEC) }), 'specs/missing.md');
+  });
+
+  it('refuses a dist/artifact.json that is a symlink or executable', async () => {
+    await refuses(hostileConsumer([], {}, '120000'), ARTIFACT_PATH, 'symlink');
+    await refuses(hostileConsumer([], {}, '100755'), ARTIFACT_PATH, 'executable');
+  });
+
+  it('refuses a listed file over 16 MiB', async () => {
+    const big = Buffer.alloc(16 * 1024 * 1024 + 1, 0x20); // test input
+    await refuses(hostileConsumer([{ path: 'dist/big.json', mode: '100644', bytes: big }], { 'dist/big.json': sha256(big) }), 'dist/big.json', '16 MiB');
+  });
+
+  it('refuses a listed file that is not UTF-8 text', async () => {
+    const latin1 = Buffer.from([0x23, 0x20, 0xe9, 0x0a]); // test input: '# é' in Latin-1
+    const c = hostileConsumer([{ path: 'specs/latin.md', mode: '100644', bytes: latin1 }], { 'specs/latin.md': sha256(latin1) });
+    await refuses(c, 'specs/latin.md', 'UTF-8');
+    // the fetch itself refuses it, before any plan is made
+    await expect(fetchHomeArtifact(c.root, { url: HOME_URL, ref: TAG('0.1.0') })).rejects.toThrow("specs/latin.md isn't UTF-8 text");
+  });
+
+  it('refuses a pinned tag that was force-moved to another commit', async () => {
+    const c = consumer();
+    const home = path.join(c.root, HOME_URL);
+    git(home, 'commit', '-q', '--allow-empty', '-m', 'moved (test input)');
+    git(home, 'tag', '-f', TAG('0.1.0'));
+    const now = git(home, 'rev-parse', 'HEAD').trim();
+    await refuses(c, `tag ${TAG('0.1.0')} moved: pinned ${rel('0.1.0').commit}, now ${now}`);
+  });
+
+  it("refuses an artifact whose digest isn't the pinned one at the pinned commit", async () => {
+    const c = consumer();
+    const config = JSON.parse(text(c.root, CONFIG_PATH)) as { home: HomePin };
+    write(c.root, CONFIG_PATH, consumerConfig({ ...config.home, digest: rel('0.2.0').digest }));
+    await refuses(c, rel('0.1.0').digest, rel('0.2.0').digest);
+  });
+});

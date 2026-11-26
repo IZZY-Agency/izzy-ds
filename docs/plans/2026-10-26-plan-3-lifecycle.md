@@ -1641,6 +1641,14 @@ git add src/lifecycle/home src/cli test/lifecycle/sync.test.ts test/repo/hygiene
 git commit -m "feat(lifecycle): sync a verified, data-only home artifact by commit and digest"
 ```
 
+**As built (Task 9).**
+- The default `GitRunner` is `remoteGit` in `src/check/git.ts`: the same git, `HARDENED` flags and environment as every other call, except `GIT_ALLOW_PROTOCOL=file:https` (the empty value every other call gets overrides `protocol.<name>.allow` and would refuse both) and the repository-selecting `GIT_*` variables removed, so `-C <scratch>` is the repository git writes to whatever `GIT_DIR` the environment names. It returns stdout as bytes and the exit status, and stops a call past 10 minutes or 64 MiB of output.
+- The scratch repository is made with `--template=` and every call carries `-c core.hooksPath=<scratch>/no-hooks`, a folder that doesn't exist, so neither a template's hooks nor a global `core.hooksPath` runs while the fetch updates its ref. `ls-tree` adds `-l` (each blob's size, so one over 16 MiB is refused before it is read) and lists the fetched commit itself.
+- Every fetched file must also be UTF-8 text (a plan's `create` holds text), the files together at most 256 MiB, and no two listed paths (nor one and `dist/artifact.json`) may differ only in letter case or Unicode form.
+- A ref must also pass Plan 0's `config.home.ref` rule (`isGitRef`, now exported with `isHomeUrl`), since it is pinned there: `+` and a component starting with `.` are refused. `planSync` parses the re-pinned config before planning it, so a commit `config.home.commit` can't hold (a SHA-256 home) is refused too.
+- `syncSteps` also returns `kitBlocks` (for the draft); its delete of a leftover under `HOME_DIR` compares paths folded, so a file the home renamed only in letter case is never deleted after the create of its new name. A symlink or other non-plain entry under `HOME_DIR` (or a symlinked `.izzy-ds` or `HOME_DIR`) is a `PlanError` naming it.
+- `applyPlan` refuses any plan with conflicts, so a team's own root `DESIGN.md` keeps every other step in the plan, and nothing is applied until the conflict is resolved. `syncCommand` exits 1 for such a plan, 0 for one it can apply, 2 for an error.
+
 ### Task 10: The read-only `adopt` scan and adoption report
 
 **Files:**
