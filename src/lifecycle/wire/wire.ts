@@ -67,7 +67,7 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   if (configured !== null && opts.packageDir !== undefined && opts.packageDir !== configured) {
     throw new PlanError(
       'invalid',
-      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; change it there through ${await cliCommand(root, configured, deps.pkgRoot)} update, or drop --package-dir`,
+      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; drop --package-dir (init plans from the config it finds)`,
     );
   }
   const packageDir = configured ?? opts.packageDir ?? '.';

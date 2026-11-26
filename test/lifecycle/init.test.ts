@@ -757,11 +757,12 @@ describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
 });
 
 describe('planWire against an existing config', { timeout: SLOW }, () => {
-  it('refuses a --package-dir that contradicts the config, naming both values and update', async () => {
+  it('refuses a --package-dir that contradicts the config, naming both values and the way out', async () => {
     const r = repo({ [CONFIG_PATH]: JSON.stringify(testConfig({}), null, 2) + '\n', 'web/package.json': PKG, 'web/package-lock.json': LOCK });
     const err = await wire(r, { packageDir: 'web' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
-    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*update/);
+    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*drop --package-dir/);
+    expect((err as PlanError).message).not.toContain('update'); // not built in this version (PR #21 review)
     expect((await wire(r, { packageDir: '.' })).packageDir).toBe('.');
   });
 });
@@ -889,7 +890,9 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
-      expect((err as Error).message).toContain(' update');
+      // PR #21 review: update isn't built in this version, so the way out is to drop the flag
+      expect((err as Error).message).toContain(`so drop ${flag}, then run init --scaffold again`);
+      expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
   });
@@ -1057,6 +1060,14 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     expect((pinned as Error).message).toContain(`publishes artifact ${homeDigest}, not the pinned ${other}`);
     expect((pinned as Error).message).toMatch(/ sync --ref <tag>/);
     expect(read(r.root, '.izzy-ds/home/dist/artifact.json')).toBe(mirror);
+
+    // PR #21 review: a --home that contradicts the pin names sync --ref (the pin moves only through it), never update
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...config, home: { ...config.home, ref: 'izzy-ds-home@0.2.0' } }, null, 2) + '\n'); // test input: a later sync --ref
+    const home2 = await setup(r, consumerOpts()).catch((e: unknown) => e);
+    expect(home2).toBeInstanceOf(PlanError);
+    expect((home2 as Error).message).toContain(`--home "${HOME_URL}#${HOME_TAG}" contradicts "${HOME_URL}#izzy-ds-home@0.2.0"`);
+    expect((home2 as Error).message).toMatch(/to move the pin, run .+ sync --ref <tag>; or drop --home, then run init --scaffold again/);
+    expect((home2 as Error).message).not.toContain(' update');
   });
 
   it('reads .izzy-ds/codeowners for a consumer when --owners is not given, as sync does', async () => {

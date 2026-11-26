@@ -267,9 +267,11 @@ function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
   check('--home', opts.home, home);
   if (differs.length === 0) return;
   const [flag, given, current] = differs[0]!;
+  // the pin moves only through sync --ref; the other values have no command that changes them in this version
+  const wayOut = flag === '--home' ? `to move the pin, run ${cli} sync --ref <tag>; or drop --home` : `drop ${flag}`;
   throw new PlanError(
     'invalid',
-    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so change the config with ${cli} update, then run init --scaffold again`,
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so ${wayOut}, then run init --scaffold again`,
   );
 }
 
