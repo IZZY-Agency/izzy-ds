@@ -166,6 +166,12 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
         { adapters, ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
       );
     }
+    if (plan.steps.length === 0 && plan.conflicts.length === 0) {
+      io.out(line(`izzy-ds init: ${plan.phase === 'wire' ? 'this repository is already wired' : 'the setup is already in place'}; nothing to apply.`));
+      for (const n of plan.notes) io.out(line(`note: ${n}`));
+      for (const n of plan.next) io.out(line(`next: ${n}`));
+      return 0;
+    }
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);

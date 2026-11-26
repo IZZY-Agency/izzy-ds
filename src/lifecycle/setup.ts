@@ -31,7 +31,8 @@ import { blockKey } from './plan/manifest.js';
 import { PlatformPatchError, mergePlatformPatch } from './plan/platform-patch.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type HookListing, type Plan } from './plan/types.js';
 import { hookConfigStep, izzyHookListing } from './wire/hooks.js';
-import { defaultAgents, packageInfo } from './wire/wire.js';
+import { SKILL_DIRS } from './wire/skill.js';
+import { packageInfo } from './wire/wire.js';
 import { PRODUCT_FACTS_MARKER, PRODUCT_PATH, productFactsBlock, productFactsStep } from './wire/product-facts.js';
 
 export interface SetupOptions {
@@ -219,6 +220,57 @@ async function buildDescription(root: string, config: Config, ownersPlanned: boo
   return `Build; it writes ${paths.join(', ')}`;
 }
 
+// The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
+// doesn't parse is left to finalizePlan, which reports the create over it as a conflict.
+async function configOnDisk(root: string): Promise<Config | null> {
+  const text = await diskText(root, CONFIG_PATH);
+  if (text === null) return null;
+  try {
+    return parseConfig(text);
+  } catch (e) {
+    if (e instanceof ConfigError) return null;
+    throw e;
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+
+// A re-run's explicit options must agree with the config on disk: init never edits a config it didn't just create, so
+// a different value is the config's to change, through `update`.
+function assertAgrees(onDisk: Config, opts: SetupOptions, cli: string): void {
+  const differs: [flag: string, given: string, current: string][] = [];
+  const check = (flag: string, given: string | undefined, current: string, same = given === current) => {
+    if (given !== undefined && !same) differs.push([flag, given, current]);
+  };
+  check('--role', opts.role, onDisk.role);
+  check('--locales', opts.locales.join(','), onDisk.locales.join(','));
+  check('--source-locale', opts.sourceLocale, onDisk.sourceLocale);
+  check('--a11y', opts.a11y, onDisk.a11yLevel);
+  check('--package-dir', opts.packageDir, onDisk.packageDir);
+  check('--prefix', opts.prefix, onDisk.prefix);
+  const configured = Object.keys(onDisk.platforms);
+  check('--platforms', opts.platforms?.join(','), configured.join(','), opts.platforms === undefined || sameSet(opts.platforms, configured));
+  check('--outputs', opts.outputs?.join(','), onDisk.outputs.join(','), (opts.outputs ?? []).every((o) => onDisk.outputs.includes(o)));
+  const home = onDisk.home === undefined ? '' : `${onDisk.home.url}#${onDisk.home.ref}`;
+  check('--home', opts.home, home);
+  if (differs.length === 0) return;
+  const [flag, given, current] = differs[0]!;
+  throw new PlanError(
+    'invalid',
+    `${flag} ${JSON.stringify(given)} contradicts ${JSON.stringify(current)} in ${CONFIG_PATH}; init plans from the config it finds, so change the config with ${cli} update, then run init --scaffold again`,
+  );
+}
+
+// The agents whose izzy-ds skill folder the wire installed (SKILL_DIRS), never AGENTS.md (which the wire itself
+// writes, and detectAgents reads as Codex); claude-code and codex when none is there.
+async function wiredAgents(root: string): Promise<AgentId[]> {
+  const found: AgentId[] = [];
+  for (const agent of Object.keys(SKILL_DIRS) as AgentId[]) {
+    if (await lstat(path.join(root, ...SKILL_DIRS[agent].split('/'))).then((s) => s.isDirectory(), () => false)) found.push(agent);
+  }
+  return found.length > 0 ? found : ['claude-code', 'codex'];
+}
+
 /** The setup plan (see the header). */
 export async function planSetup(root: string, opts: SetupOptions, deps: SetupDeps): Promise<Plan> {
   const pkgRoot = deps.pkgRoot ?? packageRoot();
@@ -226,7 +278,10 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   if (!consumer && !(await exists(root, PRODUCT_PATH))) {
     throw new PlanError('invalid', `${PRODUCT_PATH} is missing; run /impeccable init first`);
   }
-  const packageDir = opts.packageDir ?? '.';
+  // a re-run plans from the config on disk: no config create, and its options must agree with that config
+  const onDisk = await configOnDisk(root);
+  if (onDisk !== null) assertAgrees(onDisk, opts, await cliCommand(root, onDisk.packageDir, pkgRoot));
+  const packageDir = onDisk?.packageDir ?? opts.packageDir ?? '.';
   const { pm } = await packageInfo(root, packageDir);
   let owners: string[] | undefined;
   if (opts.owners !== undefined) {
@@ -237,16 +292,17 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
       throw e;
     }
   }
-  if (consumer && opts.home === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
+  const homeOption = opts.home ?? (onDisk?.home === undefined ? undefined : `${onDisk.home.url}#${onDisk.home.ref}`);
+  if (consumer && homeOption === undefined) throw new PlanError('invalid', 'a consumer needs --home <url>#<ref>');
   if (!consumer && opts.home !== undefined) throw new PlanError('invalid', `--home is for a consumer; a ${opts.role} repository has no home`);
-  const homeSpec = consumer ? parseHomeSpec(opts.home!) : null;
+  const homeSpec = consumer ? parseHomeSpec(homeOption!) : null;
   const fetched = homeSpec === null ? null : await fetchHomeArtifact(root, homeSpec, deps.git ? { git: deps.git } : {});
   const cli = await cliCommand(root, packageDir, pkgRoot);
 
   // 1. the config, parsed at every step: a consumer's pin is in it from the start
   const level = opts.mode === 'init' ? 'strict' : 'observe';
   // the chosen platforms: --platforms, else the ones an adapter detects (none: a config with no platform yet)
-  const chosen = [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
+  const chosen = onDisk !== null ? (Object.keys(onDisk.platforms) as Platform[]) : [...new Set(opts.platforms ?? (await detectPlatforms(root, deps.adapters)))];
   const platforms: Partial<Record<Platform, PlatformConfig>> = {};
   for (const p of chosen) platforms[p] = await proposePlatformConfig(root, p, level, packageDir);
   const home: HomePin | undefined = fetched === null ? undefined : { url: homeSpec!.url, ref: homeSpec!.ref, commit: fetched.commit, digest: fetched.digest };
@@ -266,9 +322,9 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     ...(home ? { home } : {}),
     levelChanges: [],
   };
-  let config = parsedConfig(configText(draftConfig));
+  let config = onDisk ?? parsedConfig(configText(draftConfig));
   const configStep = { kind: 'create' as const, path: CONFIG_PATH, contents: configText(draftConfig), owner: 'project' as const };
-  const steps: ApplyStep[] = [configStep];
+  const steps: ApplyStep[] = onDisk === null ? [configStep] : [];
   const notes: string[] = [];
   const conflicts: Conflict[] = [];
   const hooks: HookListing[] = [];
@@ -316,6 +372,10 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
         const checked = target?.optionsSchema.safeParse(s.patch.options);
         if (checked === undefined || !checked.success) throw new PlanError('invalid', `${s.platform}: the installer's options aren't valid for the ${s.platform} adapter`);
       }
+      if (onDisk !== null) {
+        steps.push(s); // a re-run: the patch is a step on the config on disk, which finalizePlan drops when it changes nothing
+        continue;
+      }
       try {
         configStep.contents = mergePlatformPatch(configStep.contents, s.platform, s.patch);
       } catch (e) {
@@ -333,7 +393,7 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
   }
 
   // 7. the izzy-ds hook configs (Cursor has no izzy-ds hook, spec §8)
-  const agents = opts.agents ?? (await defaultAgents(root));
+  const agents = opts.agents ?? (await wiredAgents(root));
   for (const agent of HOOK_AGENTS) {
     if (!agents.includes(agent)) continue;
     const host = agent === 'claude-code' ? '.claude/settings.json' : '.codex/hooks.json';
@@ -362,10 +422,13 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     'Build Button through the full loop on every platform (new-component playbook).',
   ];
-  return finalizePlan(
+  const plan = await finalizePlan(
     root,
     { command: opts.mode, phase: 'setup', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks, notes, next, kitBlocks },
     pkgRoot,
     deps.env,
   );
+  // a re-run where every file step dropped: nothing changed, so there is nothing to build either
+  if (plan.conflicts.length === 0 && !plan.steps.some((s) => s.kind !== 'run')) return { ...plan, steps: [] };
+  return plan;
 }

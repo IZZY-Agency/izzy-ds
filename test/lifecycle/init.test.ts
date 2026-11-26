@@ -27,6 +27,8 @@ import { kitVersion } from '../../src/lifecycle/package.js';
 import { applyPlan } from '../../src/lifecycle/plan/apply.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { recordPlan } from '../../src/lifecycle/plan/consent.js';
+import { loadJournal } from '../../src/lifecycle/plan/journal.js';
+import { blockKey, loadManifest } from '../../src/lifecycle/plan/manifest.js';
 import { readPlan, writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { PlanError, type ApplyStep, type Plan } from '../../src/lifecycle/plan/types.js';
 import { plannedContents, planSetup, type SetupOptions } from '../../src/lifecycle/setup.js';
@@ -63,13 +65,26 @@ const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel)
 const exists = (root: string, rel: string) => fs.existsSync(path.join(root, rel));
 const userEnv = (): NodeJS.ProcessEnv => ({ XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') });
 
-// Every printed line of a test is checked for an unversioned npx izzy-ds (Global Constraints, "Printed commands"). A
-// plan diff's body lines quote file content, such as the AGENTS.md block, which is fixed documentation allowed to write
-// `npx izzy-ds <cmd>` as shorthand: those lines (' ', '+', '-', '@@' and the diff's own headers) are not izzy-ds's words.
+// Every printed line of a test is checked for an unversioned npx izzy-ds (Global Constraints, "Printed commands"). Only
+// the bodies of a plan diff's file patches are exempt: they quote file content, such as the AGENTS.md block, which is
+// fixed documentation allowed to write `npx izzy-ds <cmd>` as shorthand. A patch body runs from its `--- ` header to the
+// first line that isn't a patch line (' ', '+', '-', '@@', '\\'); the `## After apply` and `## Notes` items, the hook
+// lines, the descriptions and every `seen()` line are izzy-ds's own words and are always checked.
 const printed: string[] = [];
-const quoted = (l: string) => /^([ +-]|@@|# izzy-ds .*plan sha256:)/.test(l);
+function unpinnedLines(texts: readonly string[]): string[] {
+  const bad: string[] = [];
+  for (const text of texts) {
+    let inPatch = false;
+    for (const l of text.split('\n')) {
+      if (l.startsWith('--- ')) inPatch = true;
+      else if (!(inPatch && /^([ +\-\\]|@@)/.test(l))) inPatch = false;
+      if (!inPatch && UNPINNED.test(l)) bad.push(l);
+    }
+  }
+  return bad;
+}
 afterEach(() => {
-  for (const l of printed.splice(0).flatMap((s) => s.split('\n'))) if (!quoted(l)) expect(l).not.toMatch(UNPINNED);
+  expect(unpinnedLines(printed.splice(0))).toEqual([]);
   vi.unstubAllEnvs();
 });
 const seen = (plan: Plan) => {
@@ -104,6 +119,15 @@ const create = (plan: Plan, p: string) => {
 };
 const createdConfig = (plan: Plan): Config => parseConfig(create(plan, CONFIG_PATH).contents);
 
+describe('the unversioned-npx guard', () => {
+  it('exempts only file-patch bodies', () => {
+    const diff = ['## Changes', '', '--- a/AGENTS.md', '+++ b/AGENTS.md', '@@ -0,0 +1 @@', '+run npx izzy-ds check (quoted doc)', ' npx izzy-ds build (context)', '', '## After apply', '- run npx izzy-ds apply'].join('\n');
+    expect(unpinnedLines([diff])).toEqual(['- run npx izzy-ds apply']);
+    expect(unpinnedLines(['--izzy-radius-control is already defined; run npx izzy-ds sync'])).toHaveLength(1);
+    expect(unpinnedLines([`## Notes\n- npx izzy-ds@${VERSION} apply`])).toEqual([]);
+  });
+});
+
 describe('planWire', { timeout: SLOW }, () => {
   it('plans impeccable, the skill, the AGENTS.md block, .gitignore, the dev dependency and the install, in that order', async () => {
     const r = repo();
@@ -128,7 +152,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.next).toEqual([
       'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
       'Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ./node_modules/.bin/izzy-ds init --page for the developer to approve.',
-      "Then run ./node_modules/.bin/izzy-ds init --scaffold … (see the izzy-ds skill's init playbook).",
+      "Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code,codex … (see the izzy-ds skill's init playbook).",
     ]);
   });
 
@@ -163,7 +187,7 @@ describe('planWire', { timeout: SLOW }, () => {
     expect(plan.steps.find((s) => s.kind === 'integrate')).toEqual(expect.objectContaining({ path: 'web/package.json' }));
     expect(plan.steps.at(-1)).toEqual(expect.objectContaining({ kind: 'run', command: ['npm', '--prefix', 'web', 'install'] }));
     expect(plan.packageDir).toBe('web');
-    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web … (see the izzy-ds skill's init playbook).");
+    expect(plan.next[2]).toBe("Then run web/node_modules/.bin/izzy-ds init --scaffold --package-dir web --agents claude-code,codex … (see the izzy-ds skill's init playbook).");
   });
 
   it('returns 2 without a lockfile, naming the way out, and writes nothing', async () => {
@@ -614,17 +638,49 @@ describe('init applied with the real apply engine', () => {
   it('writes every file the wire and setup plans list', async () => {
     const r = await fixtureRepo();
     const check = async (plan: Plan) => {
+      // each host's text before the apply, so a managed block is compared with the exact upsert, not its first line
+      const before = new Map<string, string>();
+      const absent = new Set<string>();
+      for (const s of plan.steps) {
+        if (s.kind !== 'managed-block' || before.has(s.path)) continue;
+        if (!exists(r.root, s.path)) absent.add(s.path);
+        before.set(s.path, absent.has(s.path) ? '' : read(r.root, s.path));
+      }
       await recordPlan(r.root, plan, r.env);
       await writePlan(r.root, plan);
       const runner = fakeRunner();
       const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: runner.runner });
       expect(result.status).toBe('applied');
       expect(runner.calls).toEqual(plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : [])));
+      const expected = new Map(before);
       for (const s of plan.steps) {
         if (s.kind === 'create') expect(read(r.root, s.path)).toBe(s.contents);
-        else if (s.kind === 'integrate') expect(read(r.root, s.path)).toBe(s.after);
-        else if (s.kind === 'managed-block') expect(read(r.root, s.path)).toContain(s.block.split('\n')[0]!);
+        else if (s.kind === 'integrate') {
+          expect(read(r.root, s.path)).toBe(s.after);
+          expect(s.reverse).toBeDefined(); // remove reverts it
+        } else if (s.kind === 'managed-block') expected.set(s.path, upsertBlock(expected.get(s.path)!, s.path, s.marker, s.block));
       }
+      for (const [p, text] of expected) expect(read(r.root, p)).toBe(text);
+      // the journal entry lists every kept step: integrates in `edits` (with their reverse), runs in `runs`, and every path
+      // a step brought into being (a create, a new block host, an integrate from '') in `created`; the manifest records
+      // every block written
+      const entry = (await loadJournal(r.root)).entries.find((e) => e.id === plan.digest);
+      expect(entry).toBeDefined();
+      const created = entry!.created.map((c) => c.path);
+      const edited = entry!.edits.map((e) => e.path);
+      const blocks = (await loadManifest(r.root)).blocks;
+      for (const s of plan.steps) {
+        if (s.kind === 'create') expect(created).toContain(s.path);
+        else if (s.kind === 'integrate') {
+          expect(edited).toContain(s.path);
+          if (s.before === '') expect(created).toContain(s.path);
+        } else if (s.kind === 'managed-block') {
+          expect(Object.keys(blocks)).toContain(blockKey(s.path, s.marker));
+          if (absent.has(s.path)) expect(created).toContain(s.path);
+        }
+      }
+      for (const e of entry!.edits) if (plan.steps.some((s) => s.kind === 'integrate' && s.path === e.path)) expect(e.reverse).toBeDefined();
+      expect(entry!.runs).toEqual(plan.steps.flatMap((s) => (s.kind === 'run' ? [s.command] : [])));
     };
     await check(await wire(r, { agents: ['claude-code', 'codex'] }));
     const setupPlan = await setup(r, { agents: ['claude-code', 'codex'] });
@@ -760,5 +816,92 @@ describe('what the run steps write', { timeout: SLOW }, () => {
     const written = (await generateAll(r.root, createdConfig(plan))).map((f) => f.path);
     expect(written.length).toBeGreaterThan(3);
     for (const p of [...written, '.github/CODEOWNERS']) expect((build as { description: string }).description).toContain(p);
+  });
+});
+
+// Applies a plan with the real apply engine and a fake runner (no command runs).
+async function applyWithFakeRunner(r: Repo, plan: Plan): Promise<void> {
+  await recordPlan(r.root, plan, r.env);
+  await writePlan(r.root, plan);
+  const result = await applyPlan(r.root, { confirmedDigest: plan.digest, consented: true, env: r.env, today: () => DATE, runner: fakeRunner().runner });
+  expect(result.status).toBe('applied');
+}
+const fileSteps = (plan: Plan) => stepPaths(plan).filter((p) => !p.startsWith('run:'));
+// test inputs: what the two installs would have left, for the re-run rules (impeccable's skill, izzy-ds at this version)
+const IMPECCABLE_SKILL = '---\nname: impeccable\nversion: 4.11.1\n---\n# impeccable (test input)\n';
+const installedKit = (dir = '.') => [`${dir === '.' ? '' : `${dir}/`}node_modules/izzy-ds/package.json`, JSON.stringify({ name: 'izzy-ds', version: VERSION })] as const;
+
+describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => {
+  it('names --agents in the scaffold line, and setup defaults to the agents whose izzy-ds skill the wire installed', async () => {
+    const r = await fixtureRepo();
+    const wired = await wire(r, { agents: ['claude-code'] });
+    expect(wired.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents claude-code … (see the izzy-ds skill's init playbook).");
+    await applyWithFakeRunner(r, wired);
+    expect(exists(r.root, 'AGENTS.md')).toBe(true); // the wire wrote AGENTS.md, which detectAgents would read as Codex
+    const plan = await setup(r, { agents: undefined });
+    expect(stepPaths(plan)).toContain('.claude/settings.json');
+    expect(stepPaths(plan)).not.toContain('.codex/hooks.json');
+    expect(plan.hooks.map((h) => h.agent)).toEqual(['claude-code']);
+  });
+});
+
+describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () => {
+  it('plans nothing after an apply and says so, plans only a newly chosen agent, and refuses a contradicting option', async () => {
+    const r = await fixtureRepo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    await applyWithFakeRunner(r, await setup(r, { agents: undefined }));
+    const config = read(r.root, CONFIG_PATH);
+
+    const again = await setup(r, { agents: undefined });
+    expect(again.steps).toEqual([]);
+    expect(again.conflicts).toEqual([]);
+    const out = io(r.root, r.env);
+    const flags = { scaffold: true, role: 'both', locales: 'en,fr,ar', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(0);
+    expect(out.stdout.join('')).toContain('izzy-ds init: the setup is already in place; nothing to apply');
+    expect(out.stdout.join('')).not.toContain('Plan written');
+
+    const codex = await setup(r, { agents: ['claude-code', 'codex'] });
+    expect(fileSteps(codex)).toEqual(['.codex/hooks.json']);
+    expect(codex.conflicts).toEqual([]);
+
+    for (const [over, flag, given, onDisk] of [
+      [{ locales: ['en'] }, '--locales', '"en"', '"en,fr,ar"'],
+      [{ a11y: 'AAA' }, '--a11y', '"AAA"', '"AA"'],
+      [{ packageDir: 'web' }, '--package-dir', '"web"', '"."'],
+    ] as const) {
+      const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
+      expect((err as Error).message).toContain(' update');
+    }
+    expect(read(r.root, CONFIG_PATH)).toBe(config);
+  });
+});
+
+describe('a wire re-run on a wired repository', { timeout: SLOW }, () => {
+  it('leaves out the installs that are done, and prints that the repository is already wired when nothing is left', async () => {
+    const r = repo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    const runs = (plan: Plan) => stepPaths(plan).filter((p) => p.startsWith('run:'));
+
+    const neither = await wire(r, { agents: ['claude-code'] });
+    expect(fileSteps(neither)).toEqual([]);
+    expect(runs(neither)).toHaveLength(2); // impeccable and izzy-ds are not installed yet (the fake runner ran neither)
+
+    write(r.root, '.claude/skills/impeccable/SKILL.md', IMPECCABLE_SKILL);
+    expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual(['run:npm install']);
+    // a newly chosen agent whose impeccable skill isn't there still gets the impeccable install
+    expect(runs(await wire(r, { agents: ['claude-code', 'codex'] }))[0]).toMatch(/^run:npx impeccable@/);
+
+    write(r.root, ...installedKit());
+    expect(await wire(r, { agents: ['claude-code'] })).toEqual(expect.objectContaining({ steps: [], conflicts: [] }));
+    const out = io(r.root, r.env);
+    expect(await initCommand({ agents: 'claude-code' }, out, { adapters: [] })).toBe(0);
+    expect(out.stdout.join('')).toContain('izzy-ds init: this repository is already wired; nothing to apply');
+    expect(out.stdout.join('')).not.toContain('Plan written');
+
+    fs.rmSync(path.join(r.root, '.claude/skills/impeccable'), { recursive: true });
+    expect(runs(await wire(r, { agents: ['claude-code'] }))).toEqual([expect.stringMatching(/^run:npx impeccable@/)]);
   });
 });

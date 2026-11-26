@@ -1,6 +1,8 @@
 // `izzy-ds init` (and Task 13's `adopt --wire`): the wire plan, spec §9.1 step 2 (Plan 3 Task 12). It installs
 // impeccable, copies the izzy-ds skill, writes the AGENTS.md block (and CLAUDE.md's import), the .gitignore block, pins
 // izzy-ds as a dev dependency and runs the package manager's install. Nothing is written here.
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import type { Adapter } from '../../core/adapter.js';
 import { CONFIG_PATH, parseConfig } from '../../core/config.js';
 import { loadCompat } from '../../core/compat.js';
@@ -8,7 +10,7 @@ import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
 import { PackageManagerError, detectAgents, detectPackageManager } from '../detect.js';
-import { impeccableInstall } from '../impeccable.js';
+import { IMPECCABLE_SKILL_FILES, impeccableInstall, installedImpeccableVersion } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { blockKey } from '../plan/manifest.js';
@@ -85,10 +87,12 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const dep = pkgJson === null ? { path: manifest, reason: `${manifest} is missing; izzy-ds installs as a pinned dev dependency, so create it first` } : devDependencyStep(pkgJson, version, packageDir);
   if ('kind' in dep) steps.push(dep);
   else conflicts.push(dep);
-  steps.push({ ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` });
+  const install: ApplyStep = { ...installStep(pm, packageDir), description: `Install the pinned dev dependencies; it rewrites ${lockfile}` };
+  steps.push(install);
 
   const cli = localCli(packageDir);
-  const scaffold = packageDir === '.' ? `${cli} init --scaffold` : `${cli} init --scaffold --package-dir ${packageDir}`;
+  // the wire's agent choice carries into setup: the scaffold line names it (setup's own default reads the skill folders)
+  const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}`;
   const next = [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,
@@ -100,10 +104,21 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
     [blockKey('CLAUDE.md', CLAUDE_IMPORT_MARKER)]: '@AGENTS.md',
     [blockKey('.gitignore', STATE_IGNORE_MARKER)]: gitignoreBlock(),
   };
-  return finalizePlan(
+  const plan = await finalizePlan(
     root,
     { command, phase: 'wire', createdAt: opts.date, packageManager: pm, packageDir, steps, conflicts, hooks: impeccable.hooks, next, kitBlocks },
     deps.pkgRoot,
     deps.env,
   );
+  // A re-run on a wired repository: the impeccable install is left out once every chosen agent has its skill, and the
+  // package manager's install once every file step dropped and izzy-ds is installed at this version.
+  const impeccableDone = (await installedImpeccableVersion(root)) !== null && (await everyFile(root, agents.map((a) => IMPECCABLE_SKILL_FILES[a])));
+  const installDone =
+    !plan.steps.some((s) => s.kind !== 'run') && plan.conflicts.length === 0 && (await cliCommand(root, packageDir, deps.pkgRoot)) === localCli(packageDir);
+  return { ...plan, steps: plan.steps.filter((s) => !(s === impeccable.step && impeccableDone) && !(s === install && installDone)) };
+}
+
+async function everyFile(root: string, rels: readonly string[]): Promise<boolean> {
+  for (const rel of rels) if (!(await lstat(path.join(root, ...rel.split('/'))).then((s) => s.isFile(), () => false))) return false;
+  return true;
 }

@@ -68,7 +68,12 @@ export function impeccableInstall(compat: Compat, agents: AgentId[]): { step: Ex
 }
 
 // Where each agent's install puts the skill: claude-code, codex (`.agents`) and cursor, in that order.
-const SKILL_FILES = ['.claude/skills/impeccable/SKILL.md', '.agents/skills/impeccable/SKILL.md', '.cursor/skills/impeccable/SKILL.md'] as const;
+export const IMPECCABLE_SKILL_FILES: Record<AgentId, string> = {
+  'claude-code': '.claude/skills/impeccable/SKILL.md',
+  codex: '.agents/skills/impeccable/SKILL.md',
+  cursor: '.cursor/skills/impeccable/SKILL.md',
+};
+const SKILL_FILES = Object.values(IMPECCABLE_SKILL_FILES);
 const MAX_FRONTMATTER = 16 * 1024;
 // A semver version, with its optional prerelease and build: the only shape returned, so a planted value (escape
 // sequences, a long string) never reaches doctor's or update's output.
