@@ -9,22 +9,23 @@ import { loadCompat } from '../../core/compat.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { PackageManager } from '../../core/seams.js';
 import type { Platform } from '../../core/types.js';
-import { PackageManagerError, assertPackageDir, detectAgents, detectPackageManager } from '../detect.js';
+import { PackageManagerError, assertPackageDir, boundedText, detectAgents, detectPackageManager } from '../detect.js';
 import { IMPECCABLE_SKILL_FILES, impeccableInstall, installedImpeccableVersion } from '../impeccable.js';
 import { cliCommand, kitVersion, localCli } from '../package.js';
 import { finalizePlan } from '../plan/finalize.js';
+import { assertRepoTop } from '../repo-top.js';
 import { blockKey } from '../plan/manifest.js';
 import { PlanError, type AgentId, type ApplyStep, type Conflict, type Plan } from '../plan/types.js';
 import { AGENTS_MARKER, CLAUDE_IMPORT_MARKER, agentsBlock, agentsSteps } from './agents.js';
 import { devDependencyStep, installStep } from './deps.js';
 import { STATE_IGNORE_MARKER, gitignoreBlock, gitignoreStep } from './gitignore.js';
-import { skillSteps } from './skill.js';
+import { SKILL_DIRS, skillSteps } from './skill.js';
 import { isMissing } from '../errno.js';
 
 export interface WireOptions {
   createdAt: string; // the planning run's time, a full UTC ISO 8601 string (the CLI's planningTime): plan.createdAt
   agents?: AgentId[];
-  platforms?: Platform[]; // accepted for the CLI's --platforms; the wire steps don't depend on platforms
+  platforms?: Platform[]; // the CLI's --platforms: no wire step depends on it; the printed scaffold line carries it into setup
   packageDir?: string; // config's when one exists, else this, else '.'
 }
 export interface WireDeps {
@@ -34,8 +35,17 @@ export interface WireDeps {
 }
 
 
-/** The detected agents, or claude-code and codex when none is found. */
+/**
+ * The agents a plan uses when none is named, one rule for the wire and setup (PR #21 review): those whose izzy-ds skill
+ * folder (SKILL_DIRS) the wire installed; in a repository with no wire yet, the detected ones; else claude-code and
+ * codex. The skill folders come first because the wire itself writes AGENTS.md, which detectAgents reads as Codex.
+ */
 export async function defaultAgents(root: string): Promise<AgentId[]> {
+  const wired: AgentId[] = [];
+  for (const agent of Object.keys(SKILL_DIRS) as AgentId[]) {
+    if (await lstat(path.join(root, ...SKILL_DIRS[agent].split('/'))).then((s) => s.isDirectory(), () => false)) wired.push(agent);
+  }
+  if (wired.length > 0) return wired;
   const found = await detectAgents(root);
   return found.length > 0 ? found : ['claude-code', 'codex'];
 }
@@ -62,12 +72,13 @@ async function configPackageDir(root: string): Promise<string | null> {
 
 /** The wire plan (see the header). `command` is 'init' or Task 13's 'adopt'. */
 export async function planWire(root: string, command: 'init' | 'adopt', opts: WireOptions, deps: WireDeps): Promise<Plan> {
+  await assertRepoTop(root); // 0.1: the root at the git top, a package below it named by packageDir (ruling 1)
   const configured = await configPackageDir(root);
   if (configured !== null) assertPackageDir(configured, CONFIG_PATH); // detect's gate, before its first use
   if (configured !== null && opts.packageDir !== undefined && opts.packageDir !== configured) {
     throw new PlanError(
       'invalid',
-      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; change it there through ${await cliCommand(root, configured, deps.pkgRoot)} update, or drop --package-dir`,
+      `--package-dir ${JSON.stringify(opts.packageDir)} contradicts packageDir ${JSON.stringify(configured)} in ${CONFIG_PATH}; drop --package-dir (init plans from the config it finds)`,
     );
   }
   const packageDir = configured ?? opts.packageDir ?? '.';
@@ -81,8 +92,9 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   const manifest = packageDir === '.' ? 'package.json' : `${packageDir}/package.json`;
   let pkgJson: string | null = null;
   try {
-    pkgJson = await readTextSafe(root, manifest);
+    pkgJson = await boundedText(root, manifest); // detect's cap holds for the whole init (PR #21 review)
   } catch (e) {
+    if (e instanceof PackageManagerError) throw new PlanError('invalid', e.message);
     if (!isMissing(e)) throw e;
   }
   const dep = pkgJson === null ? { path: manifest, reason: `${manifest} is missing; izzy-ds installs as a pinned dev dependency, so create it first` } : devDependencyStep(pkgJson, version, packageDir);
@@ -92,8 +104,9 @@ export async function planWire(root: string, command: 'init' | 'adopt', opts: Wi
   steps.push(install);
 
   const cli = localCli(packageDir);
-  // the wire's agent choice carries into setup: the scaffold line names it (setup's own default reads the skill folders)
-  const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}`;
+  // the wire's agent and platform choices carry into setup: the scaffold line names them (setup's own default is defaultAgents)
+  const platforms = opts.platforms === undefined ? '' : ` --platforms ${[...new Set(opts.platforms)].join(',')}`;
+  const scaffold = `${cli} init --scaffold${packageDir === '.' ? '' : ` --package-dir ${packageDir}`} --agents ${[...new Set(agents)].join(',')}${platforms}`;
   const next = [
     'Run /impeccable init to write PRODUCT.md (platforms, locales, accessibility level). Skip this in a consumer repository: PRODUCT.md comes from its home.',
     `Set up the brand: keep an existing tokens/ source, or write .izzy-ds/adoption/proposal.json and run ${cli} init --page for the developer to approve.`,

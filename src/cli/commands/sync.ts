@@ -56,6 +56,11 @@ export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: Syn
     const root = io.findRoot ? await io.findRoot() : io.root;
     // the same environment for the planning gates (finalizePlan) as for the record: one per-user folder
     const plan = await planSync(root, { ...(opts.ref === undefined ? {} : { ref: opts.ref }), createdAt: planningTime(io) }, { ...deps, env: io.env });
+    // nothing to apply: no plan is written, so a pending one (init's, say) stays as it is (PR #21 review), as init does
+    if (plan.steps.length === 0 && plan.conflicts.length === 0) {
+      for (const l of summary(plan)) io.out(line(l));
+      return 0;
+    }
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);

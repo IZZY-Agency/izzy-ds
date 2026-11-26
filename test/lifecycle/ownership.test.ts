@@ -349,6 +349,18 @@ describe('assertAllowed', () => {
     expectRefused('update', { kind: 'create', path: 'DESIGN.md', contents: 'x', owner: 'generated' }, consumer, J, 'generated-create');
   });
 
+  // PR #21 review (ruling 3): with packageDir below the root, a consumer's DESIGN.md and sidecar beside it are sync's
+  // generated copies too, and nowhere else
+  it("create on a consumer's copies beside packageDir: sync may, only there and only in a consumer", async () => {
+    const web = await loadOwnership(root, consumerText({ packageDir: 'web' }));
+    const gen = (p: string): ApplyStep => ({ kind: 'create', path: p, contents: 'x', owner: 'generated' });
+    for (const p of ['web/DESIGN.md', 'web/.impeccable/design.json', 'DESIGN.md', '.impeccable/design.json']) ok('sync', gen(p), web);
+    for (const p of ['web/PRODUCT.md', 'app/DESIGN.md', 'web/src/DESIGN.md', 'web/.impeccable/other.json']) expectRefused('sync', gen(p), web, J, 'generated-create');
+    expectRefused('sync', gen('web/DESIGN.md'), consumer, J, 'generated-create'); // packageDir '.'
+    expectRefused('sync', gen('web/DESIGN.md'), await loadOwnership(root, bothText({ packageDir: 'web' })), J, 'generated-create');
+    expect(web.classify('web/DESIGN.md', 'web/DESIGN.md')).toBe('generated');
+  });
+
   it('create on a kit path: init, adopt and update', () => {
     const step: ApplyStep = { kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'x', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' };
     ok('init', step);

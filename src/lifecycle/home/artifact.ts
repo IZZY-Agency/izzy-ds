@@ -19,6 +19,7 @@ import { headCommit } from '../../check/git.js';
 import { mirrorHomes } from '../../tokens/design-md/mirror.js';
 import { loadTokenSource } from '../../tokens/resolve.js';
 import { findPoisonedKey, prettyJson, readJsonSource } from '../json.js';
+import { consumerCopies } from '../consumer-copies.js';
 import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 
@@ -312,11 +313,10 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
   }
   // HOME_DIR is a plain folder here: the mounted artifact, read above, sits in it with no link on the way.
   for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel)) problems.add(rel);
-  // PRODUCT.md, DESIGN.md and the sidecar are copied to the repo root too, where impeccable looks for them.
-  const rootLayout = homeLayout({ role: 'both' });
-  for (const rel of [rootLayout.product, rootLayout.design, rootLayout.sidecar]) {
-    const want = artifact.files[rel];
-    if (want !== undefined) await matches(root, rel, want, problems);
+  // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
+  for (const { at, from } of consumerCopies(config)) {
+    const want = artifact.files[from];
+    if (want !== undefined) await matches(root, at, want, problems);
   }
 
   if (problems.size === 0) return [verdict('pass')];

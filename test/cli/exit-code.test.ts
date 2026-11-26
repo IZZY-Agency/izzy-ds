@@ -51,6 +51,21 @@ describe('cli exit codes', () => {
     expect(run('--help').stdout).toMatch(/^\s+init\b.*$/m);
   });
 
+  // PR #21 review (ruling 2): the commands a plan's hooks, next lines and messages name are registered before they are
+  // built. `hook` runs on every agent edit, so it exits 0 and prints nothing; the others exit 2 saying so.
+  it('exits 0 silently from the not-built hook, and 2 naming the version from every other not-built command', () => {
+    for (const args of [['hook', '--agent', 'claude-code', '--source', 'project'], ['hook', '--agent', 'codex'], ['hook']]) {
+      const hook = run(...args);
+      expect({ args, status: hook.status, stdout: hook.stdout, stderr: hook.stderr }).toEqual({ args, status: 0, stdout: '', stderr: '' });
+    }
+    for (const name of ['trust', 'update', 'adopt', 'migrate', 'remove', 'doctor', 'attest']) {
+      for (const args of [[name], [name, '--propose', 'x']]) {
+        const r = run(...args);
+        expect({ args, status: r.status, stderr: r.stderr }).toEqual({ args, status: 2, stderr: `izzy-ds ${name}: this command isn't built yet in izzy-ds ${VERSION}\n` });
+      }
+    }
+  });
+
   it('exits 0 for --version and --help', () => {
     const v = run('--version');
     expect(v.status).toBe(0);

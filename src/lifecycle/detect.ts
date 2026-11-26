@@ -97,20 +97,30 @@ async function linkedTo(root: string, dir: string): Promise<{ real: string; insi
   return { real: rel.split(path.sep).join('/'), inside: true };
 }
 
-// What detection reads (package.json, .yarnrc.yml) is read never past this (PR #21 review): a file past it reads as one
-// that can't be parsed, never whole.
-const DETECT_MAX = 1024 * 1024;
-async function boundedText(root: string, rel: string): Promise<string> {
+// What detection reads (package.json, .yarnrc.yml) is read never past this (PR #21 review); a file past it is refused
+// naming its size, never taken for one that is missing or says something else. planWire reads package.json through it.
+export const DETECT_MAX = 1024 * 1024;
+/** `rel`'s text, read never past DETECT_MAX; PackageManagerError naming the size past it. Absence and other read errors pass through. */
+export async function boundedText(root: string, rel: string): Promise<string> {
   const read = await readTextCapped(root, rel, DETECT_MAX);
-  if (read.tooLarge) throw new Error(`${rel} is larger than ${DETECT_MAX} bytes`);
+  if (read.tooLarge) throw new PackageManagerError(`${rel} is larger than 1 MiB, the most izzy-ds reads of it; make it smaller`);
   return read.text;
 }
 
-// The `nodeLinker` a `.yarnrc.yml` sets: its value, undefined when the file doesn't set it, or null when the file can't
-// be read as YAML (then the linker can't be shown to be one that makes node_modules/izzy-ds).
+// The `nodeLinker` a `.yarnrc.yml` sets: its value, undefined when the file doesn't set it, or null when the file isn't
+// YAML (then the linker can't be shown to be one that makes node_modules/izzy-ds). A file that can't be read (too
+// large, a link out of the repository) is refused naming it (PR #21 review), never taken for Plug'n'Play.
 async function nodeLinkerIn(root: string, rel: string): Promise<unknown> {
+  let text: string;
   try {
-    const doc: unknown = parseYaml(await boundedText(root, rel));
+    text = await boundedText(root, rel);
+  } catch (e) {
+    if (e instanceof PackageManagerError) throw e;
+    const why = (e as NodeJS.ErrnoException | null)?.code ?? (e instanceof Error ? e.message : String(e));
+    throw new PackageManagerError(`${rel} can't be read (${escapeControls(why)}); make it a plain file inside the repository`);
+  }
+  try {
+    const doc: unknown = parseYaml(text);
     return doc !== null && typeof doc === 'object' && Object.hasOwn(doc, 'nodeLinker') ? (doc as Record<string, unknown>).nodeLinker : undefined;
   } catch {
     return null;
@@ -176,7 +186,8 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
     const pkg: unknown = JSON.parse(await boundedText(root, rel('package.json')));
     const value = pkg !== null && typeof pkg === 'object' && Object.hasOwn(pkg, 'packageManager') ? (pkg as Record<string, unknown>).packageManager : undefined;
     if (typeof value === 'string') field = value;
-  } catch {
+  } catch (e) {
+    if (e instanceof PackageManagerError) throw e; // past the cap: named, never read as a missing field
     // no package.json, or one that isn't JSON: no field; only pnpm and Yarn need one
   }
 

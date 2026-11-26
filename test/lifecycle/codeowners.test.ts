@@ -1,6 +1,6 @@
 // Every owner, config, CODEOWNERS file and spec text below is a test input; the Button spec is Plan 2's labelled
 // fixture (test/fixtures/specs/components/button.md, design §6.2's example).
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, truncate, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BuildError, runBuild } from '../../src/build/run-build.js';
@@ -20,12 +20,14 @@ import {
   codeownersSteps,
   isKitCodeownersBlock,
   parseOwners,
+  readOwners,
   renderCodeownersBlock,
   skippedNote,
 } from '../../src/lifecycle/codeowners.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { finalizePlan } from '../../src/lifecycle/plan/finalize.js';
 import { blockKey } from '../../src/lifecycle/plan/manifest.js';
+import { PlanError } from '../../src/lifecycle/plan/types.js';
 import { PROTECTED_KIT_BLOCKS } from '../../src/lifecycle/plan/ownership.js';
 import { testConfig } from '../support/fixtures.js';
 import { makeRepo, removeRepo } from '../support/repo.js';
@@ -271,6 +273,21 @@ describe('codeownersGenerator', () => {
       ...(owners === null ? {} : { [OWNERS_PATH]: owners }),
     });
   }
+  // PR #21 review, area 3: the owners file is read never past what its character cap allows, by sync, a consumer's init
+  // and build alike (test input: a sparse 600 MB file, past what a string can hold)
+  it('refuses an owners file past its cap naming the cap, never reading it whole', async () => {
+    const root = await homeRepo(`${OWNER}\n`);
+    await truncate(path.join(root, OWNERS_PATH), 600 * 1024 * 1024);
+    const msg = `${OWNERS_PATH}: the owners file is longer than ${MAX_OWNERS_CHARS} characters`;
+    for (const command of ['init', 'sync'] as const) {
+      const err = await readOwners(root, command).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as Error).message).toBe(msg);
+    }
+    const built = await codeownersGenerator.generate(root, homeConfig()).then(() => null, (e: unknown) => e);
+    expect(built).toBeInstanceOf(BuildError);
+    expect((built as Error).message).toContain(msg);
+  });
   it('keeps the team lines, appends a block listing the implementation, and is stable', async () => {
     const root = await homeRepo(`${OWNER}\n`);
     const out = await codeownersGenerator.generate(root, homeConfig());

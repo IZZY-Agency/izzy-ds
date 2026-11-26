@@ -22,6 +22,7 @@ import { NO_OWNERS_NOTE, OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
 import { proposePlatformConfig } from '../../src/lifecycle/defaults.js';
 import { FOUNDATIONS } from '../../src/lifecycle/foundations.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
+import { inTheWayNote } from '../../src/lifecycle/home/sync.js';
 import { impeccableInstall } from '../../src/lifecycle/impeccable.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import { ApplyError, applyPlan, beginTransaction, rollbackPending } from '../../src/lifecycle/plan/apply.js';
@@ -41,6 +42,8 @@ import { RESOLVER_PATH } from '../../src/tokens/resolver.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
+import { remoteGit } from '../../src/check/git.js';
+import type { GitRunner } from '../../src/lifecycle/home/git.js';
 import { fakeIO } from '../support/repo.js';
 import { testConfig } from '../support/fixtures.js';
 import { lifecycleStub } from './helpers/adapter-stub.js';
@@ -252,7 +255,7 @@ describe('init confirmation of protected blocks', { timeout: SLOW }, () => {
     const r = repo({ 'AGENTS.md': TEAM });
     const out = io(r.root, r.env);
     expect(await initCommand({ agents: 'codex' }, out, { adapters: [] })).toBe(0);
-    expect(out.stdout.join('')).toContain('these steps replace edited text');
+    expect(out.stdout.join('')).toContain("izzy-ds init: apply asks before these steps:\n  AGENTS.md: it replaces text izzy-ds didn't write\n");
     // only the marked steps are rendered: the plan's notes, hooks, conflicts and next lines are not in that diff
     expect(out.stdout.join('')).not.toContain('## After apply');
     expect(out.stdout.join('')).not.toContain('## Hooks this plan installs');
@@ -644,6 +647,78 @@ describe('planSetup for a consumer', { timeout: SLOW }, () => {
   });
 });
 
+// PR #21 review, area 4: the seam between syncSteps (Task 9) and planSetup (Task 12): the CODEOWNERS block's confirm
+// mark and its kit text both reach the plan
+describe("a consumer setup's CODEOWNERS block", { timeout: SLOW }, () => {
+  it("keeps the block's confirm mark on a first init, and init says apply asks first and why", async () => {
+    const r = consumerRepo();
+    const plan = await setup(r, consumerOpts({ owners: [OWNER] })); // the web stub configures web: Button's web path
+    const block = plan.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
+    expect(block).toEqual(expect.objectContaining({ confirm: 'needs-confirmation' }));
+    expect(plan.notes).toContainEqual(expect.stringContaining('the izzy-ds block changes who approves implementation paths'));
+    const out = io(r.root, r.env);
+    const flags = { scaffold: true, role: 'consumer', home: `${HOME_URL}#${HOME_TAG}`, prefix: 'acme', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(0);
+    const text = out.stdout.join('');
+    expect(text).toContain('izzy-ds init: apply asks before these steps:\n  .github/CODEOWNERS: the izzy-ds block changes who approves implementation paths, so apply asks first: adds ');
+    expect(text).not.toContain("replaces text izzy-ds didn't write");
+  });
+
+  it('takes the kit block on disk as the kit\'s on a re-run after an owners change: no confirm mark, and the kit text it compared', async () => {
+    const r = consumerRepo();
+    await applyWithFakeRunner(r, await setup(r, consumerOpts({ owners: [OWNER] }), [])); // no platform: only the fixed patterns
+    const onDisk = read(r.root, '.github/CODEOWNERS');
+    const again = await setup(r, consumerOpts({ owners: ['@octo-org/other-team'] }), []); // test input: the owners changed
+    const block = again.steps.find((s) => s.kind === 'managed-block' && s.path.endsWith('CODEOWNERS'));
+    expect(block).toBeDefined();
+    expect(block).not.toHaveProperty('confirm');
+    expect(block).toHaveProperty('expect');
+    expect(onDisk).toContain((block as { expect: string }).expect);
+  });
+});
+
+// PR #21 review, area 4: a note syncSteps writes names the command that ran
+describe("a consumer setup's notes", { timeout: SLOW }, () => {
+  it('name init, not sync, for a team file in the way of a root copy', async () => {
+    const r = consumerRepo();
+    write(r.root, 'DESIGN.md', '# our design (test input)\n');
+    const plan = await setup(r, consumerOpts());
+    expect(plan.notes).toContain(inTheWayNote('DESIGN.md', 'init'));
+    expect(inTheWayNote('DESIGN.md', 'init')).toContain('so init leaves it as it is');
+    expect(plan.notes.join('\n')).not.toContain('sync leaves it');
+  });
+});
+
+// PR #21 review, area 4: a scratch folder the home's fetch couldn't remove is named in the plan's notes, as sync does
+describe('a consumer setup whose fetch leaves its scratch folder', { timeout: SLOW }, () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('names the folder in a note, beside the steps it plans anyway', async () => {
+    const r = consumerRepo();
+    let scratch = '';
+    // test input: a folder the scratch repository can't empty (no write permission), made right after `init`
+    const locking: GitRunner = async (args, opts) => {
+      const out = await remoteGit(args, opts);
+      if (args.includes('init')) {
+        scratch = args.at(-1)!;
+        fs.mkdirSync(path.join(scratch, 'locked'));
+        fs.writeFileSync(path.join(scratch, 'locked', 'f'), 'x');
+        fs.chmodSync(path.join(scratch, 'locked'), 0o555);
+      }
+      return out;
+    };
+    try {
+      const plan = await planSetup(r.root, base(consumerOpts()), { adapters: [webStub()], git: locking, env: r.env }).then(seen);
+      expect(scratch).not.toBe('');
+      expect(plan.notes).toContainEqual(expect.stringContaining(scratch));
+      expect(stepPaths(plan)).toContain('.izzy-ds/home/dist/registry.json');
+    } finally {
+      if (scratch !== '') {
+        fs.chmodSync(path.join(scratch, 'locked'), 0o755);
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    }
+  });
+});
+
 // ---- the whole flow, applied ----------------------------------------------------------------------------------------
 
 describe('init applied with the real apply engine', () => {
@@ -739,29 +814,57 @@ describe('init --page', { timeout: SLOW }, () => {
   });
 });
 
+// PR #21 review, area 3 (ruling 1): in 0.1 init needs the izzy-ds root at the top of its git repository, where GitHub
+// reads the CI workflow and CODEOWNERS; a monorepo names its package with --package-dir. build, check and sync still
+// work in a nested project.
 describe('init outside the top of its git work tree', { timeout: SLOW }, () => {
-  it('refuses a subfolder without --root, naming --root; the top and a folder outside git plan', async () => {
+  const belowTop = (here: string, top: string) =>
+    `${here} is below the top of its git repository (${top}); in izzy-ds 0.1 init needs the izzy-ds root at the repository's top, where GitHub reads the CI workflow and CODEOWNERS: run init there, and name a package below it with --package-dir <dir>`;
+
+  it('refuses a subfolder, with or without --root, naming --package-dir; the top and a folder outside git plan', async () => {
     const r = repo();
     git(r.root, 'init', '-q');
     const sub = path.join(r.root, 'app', 'src');
     fs.mkdirSync(sub, { recursive: true });
+    const [here, top] = [fs.realpathSync(sub), fs.realpathSync(r.root)];
+    // the current folder and a --root (io.root either way) alike
     const inSub = io(sub, r.env);
     expect(await initCommand({}, inSub, { adapters: [] })).toBe(2);
-    expect(inSub.stderr.join('')).toContain('--root');
+    expect(inSub.stderr.join('')).toBe(`izzy-ds init: ${belowTop(here, top)}\n`);
     expect(exists(sub, '.izzy-ds')).toBe(false);
-    expect(await initCommand({}, io(sub, r.env), { adapters: [], explicitRoot: true }).catch(() => 'threw')).toBe(2); // no lockfile in app/src: planned there, as --root said
     expect(await initCommand({}, io(r.root, r.env), { adapters: [] })).toBe(0);
     const outside = repo();
     expect(await initCommand({}, io(outside.root, outside.env), { adapters: [] })).toBe(0);
   });
+
+  it('refuses init --scaffold with --root at a subfolder of a git repository, and writes nothing', async () => {
+    const r = repo();
+    git(r.root, 'init', '-q');
+    const app = await fixtureRepo(); // test input: a whole project, placed below the repository's top
+    const sub = path.join(r.root, 'apps', 'ds');
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.cpSync(app.root, sub, { recursive: true });
+    const out = io(sub, r.env);
+    const flags = { scaffold: true, role: 'both', locales: 'en', sourceLocale: 'en', a11y: 'AA', owners: OWNER };
+    expect(await initCommand(flags, out, { adapters: [webStub()] })).toBe(2);
+    expect(out.stderr.join('')).toBe(`izzy-ds init: ${belowTop(fs.realpathSync(sub), fs.realpathSync(r.root))}\n`);
+    expect(exists(sub, '.izzy-ds/plan.json')).toBe(false);
+    // the planners refuse it themselves (adopt plans through them too)
+    for (const plan of [() => planSetup(sub, base(), { adapters: [webStub()], env: r.env }), () => planWire(sub, 'init', { createdAt: PLANNED }, { adapters: [], env: r.env })]) {
+      const err = await plan().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PlanError);
+      expect((err as Error).message).toContain('--package-dir <dir>');
+    }
+  });
 });
 
 describe('planWire against an existing config', { timeout: SLOW }, () => {
-  it('refuses a --package-dir that contradicts the config, naming both values and update', async () => {
+  it('refuses a --package-dir that contradicts the config, naming both values and the way out', async () => {
     const r = repo({ [CONFIG_PATH]: JSON.stringify(testConfig({}), null, 2) + '\n', 'web/package.json': PKG, 'web/package-lock.json': LOCK });
     const err = await wire(r, { packageDir: 'web' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PlanError);
-    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*update/);
+    expect((err as PlanError).message).toMatch(/--package-dir "web".*packageDir "\.".*drop --package-dir/);
+    expect((err as PlanError).message).not.toContain('update'); // not built in this version (PR #21 review)
     expect((await wire(r, { packageDir: '.' })).packageDir).toBe('.');
   });
 });
@@ -794,6 +897,22 @@ describe('tokens/tests/core.json beside another tests file', { timeout: SLOW }, 
     write(r.root, tests.path, tests.contents);
     const results = compareExpected(source.set, await loadExpectedCases(r.root));
     expect(results.filter((u) => u.outcome !== 'pass')).toEqual([]);
+  });
+});
+
+// PR #21 review, area 4: with the token source on disk, a build the plan already knows will fail is a conflict, never
+// hidden behind the description for a token source that is only planned
+describe('a home setup whose first build would fail', { timeout: SLOW }, () => {
+  it("is a conflict naming the build's refusal, and the description names the generators only for a planned source", async () => {
+    const planted = upsertBlock('# team owners (test input)\n* @octo-org/everyone\n', '.github/CODEOWNERS', 'izzy-ds', '/secrets/ @octo-org/security\n'); // test input
+    const r = await fixtureRepo({ [OWNERS_PATH]: `${OWNER}\n`, '.github/CODEOWNERS': planted });
+    const plan = await setup(r);
+    expect(plan.conflicts).toContainEqual({
+      path: '.github/CODEOWNERS',
+      reason: ".github/CODEOWNERS: the izzy-ds CODEOWNERS block holds lines izzy-ds didn't write; move them out of the block, then build again (the setup plan's build step would fail)",
+    });
+    const build = plan.steps.find((s) => s.kind === 'run');
+    expect(build === undefined || !build.description.includes('their paths are known once the planned token source is written')).toBe(true);
   });
 });
 
@@ -857,6 +976,27 @@ describe("the wire's agent choice carries into setup", { timeout: SLOW }, () => 
   });
 });
 
+// PR #21 review, area 3 (ruling 4): a plain init re-run takes its agents from what the wire installed, as setup does;
+// detection (which reads the wire's own AGENTS.md as Codex) is for a repository with no wire yet
+describe("a wire re-run's agents", { timeout: SLOW }, () => {
+  it('are the ones whose izzy-ds skill the wire installed: no codex step after a claude-code wire', async () => {
+    const r = repo();
+    await applyWithFakeRunner(r, await wire(r, { agents: ['claude-code'] }));
+    expect(exists(r.root, 'AGENTS.md')).toBe(true);
+    const again = await wire(r);
+    expect(stepPaths(again).filter((p) => p.startsWith('.agents/'))).toEqual([]);
+    expect(again.next[2]).toContain('--agents claude-code ');
+    const runs = again.steps.flatMap((s) => (s.kind === 'run' ? [s.command.join(' ')] : []));
+    expect(runs.filter((c) => c.includes('codex'))).toEqual([]);
+  });
+
+  it('carries --platforms into the printed scaffold line, as --agents', async () => {
+    const plan = await wire(repo(), { agents: ['codex'], platforms: ['web', 'ios'] });
+    expect(plan.next[2]).toBe("Then run ./node_modules/.bin/izzy-ds init --scaffold --agents codex --platforms web,ios … (see the izzy-ds skill's init playbook).");
+    expect((await wire(repo(), { agents: ['codex'] })).next[2]).not.toContain('--platforms');
+  });
+});
+
 describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () => {
   it('plans nothing after an apply and says so, plans only a newly chosen agent, and refuses a contradicting option', async () => {
     const r = await fixtureRepo();
@@ -889,7 +1029,9 @@ describe('a setup re-run plans from the config on disk', { timeout: SLOW }, () =
       const err = await setup(r, over as Partial<SetupOptions>).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PlanError);
       expect((err as Error).message).toContain(`${flag} ${given} contradicts ${onDisk} in ${CONFIG_PATH}`);
-      expect((err as Error).message).toContain(' update');
+      // PR #21 review: update isn't built in this version, so the way out is to drop the flag
+      expect((err as Error).message).toContain(`so drop ${flag}, then run init --scaffold again`);
+      expect((err as Error).message).not.toContain(' update');
     }
     expect(read(r.root, CONFIG_PATH)).toBe(config);
   });
@@ -1057,6 +1199,14 @@ describe('a setup re-run against the config on disk', { timeout: SLOW }, () => {
     expect((pinned as Error).message).toContain(`publishes artifact ${homeDigest}, not the pinned ${other}`);
     expect((pinned as Error).message).toMatch(/ sync --ref <tag>/);
     expect(read(r.root, '.izzy-ds/home/dist/artifact.json')).toBe(mirror);
+
+    // PR #21 review: a --home that contradicts the pin names sync --ref (the pin moves only through it), never update
+    write(r.root, CONFIG_PATH, JSON.stringify({ ...config, home: { ...config.home, ref: 'izzy-ds-home@0.2.0' } }, null, 2) + '\n'); // test input: a later sync --ref
+    const home2 = await setup(r, consumerOpts()).catch((e: unknown) => e);
+    expect(home2).toBeInstanceOf(PlanError);
+    expect((home2 as Error).message).toContain(`--home "${HOME_URL}#${HOME_TAG}" contradicts "${HOME_URL}#izzy-ds-home@0.2.0"`);
+    expect((home2 as Error).message).toMatch(/to move the pin, run .+ sync --ref <tag>; or drop --home, then run init --scaffold again/);
+    expect((home2 as Error).message).not.toContain(' update');
   });
 
   it('reads .izzy-ds/codeowners for a consumer when --owners is not given, as sync does', async () => {
