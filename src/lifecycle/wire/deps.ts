@@ -11,9 +11,10 @@ type ObjectSpan = Extract<JsonSpan, { kind: 'object' }>;
 type Member = ObjectSpan['members'][number];
 
 const NAME = 'izzy-ds';
-// A plain exact version (what `npm install --save-exact` writes): the only existing value the step may replace, and
-// only when it is the one the kit itself pinned. A range, a tag, `file:`, `link:`, `workspace:` or `npm:` is the team's.
-const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+// A plain registry semver: an exact version (what `npm install --save-exact` writes), or `^x.y.z` / `~x.y.z` (what
+// `npm i -D` writes). The only existing values the step replaces. A tag, `file:`, `link:`, `workspace:`, `npm:`, git
+// or URL spec, `>=`, `0.1` or `=0.1.0` is the team's own and stays a Conflict.
+const EXACT = /^[\^~]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /** `<packageDir>/package.json`, or `package.json` for the repo root. */
 const manifestPath = (packageDir: string) => (packageDir === '.' ? 'package.json' : `${packageDir}/package.json`);
@@ -94,12 +95,12 @@ function addMember(text: string, obj: ObjectSpan, key: string, valueText: (inden
  * `devDependencies` when the step made it, so `remove` gives the file back byte for byte. A Conflict, which the
  * planner puts in `plan.conflicts`, when the text isn't JSON as written (invalid, a duplicate key, nested too deep,
  * not an object), when `izzy-ds` is under `dependencies`, when `devDependencies` isn't an object, and when
- * `devDependencies` already has `izzy-ds` as anything but `version` or `kitPin`: the team's own entry (a range, a tag,
- * `file:`, `link:`, `workspace:`, another exact version) is never overwritten, since no reversal could put it back.
- * `kitPin` is the version the kit itself pinned earlier (`update` passes the manifest's `kit`): that value is the
- * kit's, so it is replaced, and the reverse takes the key out as the superseded edit's would have.
+ * `devDependencies` already has `izzy-ds` as anything but a plain registry semver (exact, `^x.y.z`, `~x.y.z`): a tag,
+ * `file:`, `link:`, `workspace:`, `npm:`, git or URL spec is never overwritten. A plain semver is replaced by the exact
+ * pin and the description names old and new; the reverse takes the key out as for a new entry (the old range isn't
+ * restored). `kitPin` (`update` passes the manifest's kit version) is accepted for Task 14's call and no longer decides.
  */
-export function devDependencyStep(pkgJson: string, version: string, packageDir = '.', kitPin?: string): ApplyStep | Conflict {
+export function devDependencyStep(pkgJson: string, version: string, packageDir = '.', _kitPin?: string): ApplyStep | Conflict {
   const file = manifestPath(packageDir);
   const conflict = (reason: string): Conflict => ({ path: file, reason });
   const read = readJsonSpans(pkgJson);
@@ -124,6 +125,7 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
   const pinned = JSON.stringify(version);
   const style = styleOf(pkgJson, root);
   let after: string;
+  let replaced: string | undefined;
   if (dev === undefined) {
     after = addMember(pkgJson, root, 'devDependencies', (indent) => objectText(style, indent, [[NAME, pinned]]), style, root.members.length);
   } else {
@@ -131,14 +133,11 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     const own = obj.members.find((m) => m.key === NAME);
     if (own !== undefined) {
       const current = own.value.kind === 'string' ? own.value.value : null;
-      if (current !== version && (current === null || !EXACT.test(current) || current !== kitPin)) {
+      if (current === null || !EXACT.test(current)) {
         const shown = escapeControls(pkgJson.slice(own.value.start, own.value.end));
-        return conflict(
-          current !== null && EXACT.test(current)
-            ? `devDependencies in ${file} already pins ${NAME} ${shown}, which izzy-ds didn't set; set it to "${version}" or remove it, then run the command again`
-            : `devDependencies in ${file} has ${NAME} as ${shown}, which izzy-ds won't overwrite; set it to "${version}" or remove it, then run the command again`,
-        );
+        return conflict(`devDependencies in ${file} has ${NAME} as ${shown}, which izzy-ds won't overwrite; set it to "${version}" or remove it, then run the command again`);
       }
+      replaced = current;
       after = pkgJson.slice(0, own.value.start) + pinned + pkgJson.slice(own.value.end);
     } else {
       // npm keeps the list sorted, so a sorted list gets the entry in its place and any other list gets it at the end
@@ -160,7 +159,7 @@ export function devDependencyStep(pkgJson: string, version: string, packageDir =
     path: file,
     before: pkgJson,
     after,
-    description: `Pin ${NAME} ${version} as a dev dependency in ${file}`,
+    description: replaced !== undefined && replaced !== version ? `Replace ${NAME} ${replaced} with the exact pin ${version} in the dev dependencies of ${file}` : `Pin ${NAME} ${version} as a dev dependency in ${file}`,
     reverse: { kind: 'json-unset', pointer: ['devDependencies', NAME], value: version, created: dev === undefined ? [['devDependencies']] : [] },
   };
 }

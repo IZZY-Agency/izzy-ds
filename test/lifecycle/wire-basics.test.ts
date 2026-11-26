@@ -418,25 +418,24 @@ describe('devDependencyStep', () => {
   });
 
   it('gives a Conflict, overwriting nothing, when izzy-ds is already there as anything but a plain exact version', () => {
-    for (const value of ['"file:../izzy-ds"', '"link:../izzy-ds"', '"workspace:*"', '"^0.1.0"', '"~0.1.0"', '">=0.1.0"', '"0.1"', '"latest"', '"v0.1.0"', '"=0.1.0"', '"npm:izzy-ds@0.1.0"', '1', 'null', '{}']) {
+    for (const value of ['"file:../izzy-ds"', '"link:../izzy-ds"', '"workspace:*"', '">=0.1.0"', '"0.1"', '"latest"', '"v0.1.0"', '"=0.1.0"', '"npm:izzy-ds@0.1.0"', '1', 'null', '{}']) {
       const r = devDependencyStep(`{"devDependencies":{"izzy-ds":${value}}}`, '0.1.0', 'web');
       expect('kind' in r).toBe(false);
       expect(r).toEqual({ path: 'web/package.json', reason: expect.stringContaining('izzy-ds') });
     }
   });
 
-  it('gives a Conflict for another exact version, unless it is the one the kit itself pinned', () => {
-    const before = '{\n  "devDependencies": {\n    "izzy-ds": "0.0.9"\n  }\n}\n';
-    const r = devDependencyStep(before, '0.1.0');
-    expect('kind' in r).toBe(false);
-    expect(r).toEqual({ path: 'package.json', reason: expect.stringContaining('0.0.9') });
-    expect('kind' in devDependencyStep(before, '0.1.0', '.', '0.0.8')).toBe(false);
-    // update re-pins the kit's own earlier pin; its reverse takes the key out, as the init it supersedes would have
-    const s = asStep(devDependencyStep(before, '0.1.0', '.', '0.0.9'));
-    expect(s.after).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
-    expect(s.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [] });
-    // a prerelease or build is still an exact version
-    expect(asStep(devDependencyStep('{"devDependencies":{"izzy-ds":"0.1.0-rc.1"}}', '0.1.0', '.', '0.1.0-rc.1')).after).toBe('{"devDependencies":{"izzy-ds":"0.1.0"}}');
+  it('replaces a plain registry semver (exact, ^ or ~) with the pin, naming old and new; its reverse is json-unset', () => {
+    for (const old of ['0.0.9', '^0.0.9', '~0.0.9', '^0.1.0', '0.1.0-rc.1', '^1.2.3-beta.2+build.5']) {
+      const before = `{\n  "devDependencies": {\n    "izzy-ds": "${old}"\n  }\n}\n`;
+      const s = asStep(devDependencyStep(before, '0.1.0'));
+      expect(s.after).toBe('{\n  "devDependencies": {\n    "izzy-ds": "0.1.0"\n  }\n}\n');
+      expect(s.description).toContain(old);
+      expect(s.description).toContain('0.1.0');
+      expect(s.reverse).toEqual({ kind: 'json-unset', pointer: ['devDependencies', 'izzy-ds'], value: '0.1.0', created: [] });
+    }
+    // kitPin makes no difference any more
+    expect(asStep(devDependencyStep('{"devDependencies":{"izzy-ds":"0.0.9"}}', '0.1.0', '.', '0.0.9')).after).toBe('{"devDependencies":{"izzy-ds":"0.1.0"}}');
   });
 
   it('init then remove gives package.json back byte for byte', () => {
