@@ -105,10 +105,11 @@ function run(s: Setup, step: 'plan' | 'apply' | 'rollback' | 'adopt' | 'killed' 
   return JSON.parse(r.stdout) as Out;
 }
 // The way out a refusal names, run exactly as printed, as root (this process is root, so `sudo` is dropped), through sh.
+// PR #21 review: `sudo chown <uid> <folder> && sudo chown -R …` too (an unclaimed staging folder kept out of the -R).
 function follow(message: string): void {
-  const m = /\(sudo (chown -R .*)\), then run the command again$/.exec(message);
+  const m = /\((sudo chown [^)]*)\), then run the command again$/.exec(message);
   expect(m, message).not.toBeNull();
-  const r = spawnSync('sh', ['-c', m![1]!], { encoding: 'utf8' });
+  const r = spawnSync('sh', ['-c', m![1]!.replace(/\bsudo /g, '')], { encoding: 'utf8' });
   expect(r.status, r.stderr).toBe(0);
 }
 const read = (s: Setup, rel: string) => readFileSync(path.join(s.g.root, rel), 'utf8');
@@ -483,7 +484,7 @@ describe.runIf(realSudo)("rounds 13 and 14, row 1(c): no run writes a per-user f
   });
 });
 
-describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with root-owned leftovers: one chown, then a finished rollback", { timeout: 120_000 }, () => {
+describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with root-owned leftovers: the chown it names, then a finished rollback", { timeout: 120_000 }, () => {
   // the developer's apply killed after two steps (docs/x.md edited, docs/new/sub/a.md made), then a root run left things root's
   function killedByDeveloper(): { s: Setup; state: string; made: string } {
     const s = setup();
@@ -508,14 +509,28 @@ describe.runIf(asRoot)("row 2 (round 11): the developer's own transaction with r
     expect(run(s, 'rollback')).toEqual({ ok: [] });
   });
 
-  it("the per-user folder is root's too (its record unreadable): the made folders come from the journal's paths", async () => {
+  // PR #21 review (finding 3): with the record unreadable, no record of the developer's claims the staging folder, so the first
+  // chown leaves its <hex> folder root's and names it on its own; once the record is the developer's again it claims that
+  // folder, and round 11's chown of .izzy-ds follows. Walked as printed (fix1c): 3 runs, 2 chowns, rolled back.
+  it("the per-user folder is root's too (its record unreadable): the made folders come from the journal's paths; the staging folder is chowned once the record claims it", async () => {
     const { s, state, made } = killedByDeveloper();
     chown(s.dir, '0:0');
     chown(state, '0:0');
     chown(made, '0:0');
+    const staging = path.join(state, 'staging');
+    const hex = path.join(s.g.root, stagingDir((await pendingOf(s))!.id));
     const r = run(s, 'rollback');
-    expect(r).toEqual({ error: chownMessage([s.dir, state, made], [s.dir, state, made]) });
+    const files = ['journal.json', 'plan.diff', 'plan.json'].map((f) => path.join(state, f));
+    expect(r).toEqual({
+      error:
+        `${staging} holds a folder another uid owns that no record of yours claims (${hex}: uid 0); izzy-ds never takes it over. ` +
+        `${[s.dir, state, ...files, staging, made].join(', ')} are owned by another user (uid 0), as a run under sudo leaves them; ` +
+        `izzy-ds changes only what you own: make them yours (sudo chown ${uid} ${state} ${staging} && sudo chown -R ${uid} ${[s.dir, ...files, made].join(' ')}), then run the command again`,
+    });
     follow(r.error!);
+    const r2 = run(s, 'rollback');
+    expect(r2).toEqual({ error: chownMessage([hex], [state]) });
+    follow(r2.error!);
     expect([...(run(s, 'rollback').ok as string[])].sort()).toEqual(['docs/new/sub/a.md', 'docs/x.md']);
     expect(run(s, 'rollback')).toEqual({ ok: [] });
   });
