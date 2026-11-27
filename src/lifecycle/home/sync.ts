@@ -25,7 +25,7 @@ import { codeownersSteps, readOwners } from '../codeowners.js';
 import { readJsonSpans, type JsonSpan } from '../json.js';
 import { finalizePlan } from '../plan/finalize.js';
 import { PlanError, type ApplyStep, type Plan } from '../plan/types.js';
-import { ARTIFACT_PATH } from './artifact.js';
+import { ARTIFACT_PATH, listedTwin } from './artifact.js';
 import { consumerCopies } from '../consumer-copies.js';
 import { fetchHomeArtifact, utf8OrNull, type FetchedArtifact, type GitRunner } from './git.js';
 import { assertPackageDir } from '../detect.js';
@@ -117,10 +117,6 @@ async function plainFile(root: string, rel: string): Promise<Uint8Array | null> 
 
 // Whether `a` and `b` (under root) are one file on this disk: both exist and share device and inode. A case-insensitive
 // or normalization-insensitive disk reaches a leftover by the listed spelling; a case-sensitive one doesn't.
-async function sameFile(root: string, a: string, b: string): Promise<boolean> {
-  const [x, y] = [await lstatOf(root, a), await lstatOf(root, b)];
-  return x !== null && y !== null && x.dev === y.dev && x.ino === y.ino;
-}
 
 /**
  * The mirror, the root copies, the deletes and the CODEOWNERS block for `fetched` (see the header), never the pin.
@@ -173,8 +169,7 @@ export async function syncSteps(
   const drops: ApplyStep[] = [];
   for (const p of await mirroredFiles(root)) {
     if (wanted.has(p)) continue;
-    const twin = byFold.get(fold(p));
-    if (twin !== undefined && (await sameFile(root, p, twin))) continue;
+    if (await listedTwin(root, p, byFold).catch((err: unknown) => Promise.reject(readFailure(p, err)))) continue;
     drops.push({ kind: 'delete', path: p, digest: sha256(await bytesOf(root, p)), description: `${p}: the home's artifact no longer lists it` });
   }
   const copyDrops: ApplyStep[] = [];

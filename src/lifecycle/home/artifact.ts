@@ -23,6 +23,7 @@ import { consumerCopies } from '../consumer-copies.js';
 import { kitVersion } from '../package.js';
 import { codeOf, isMissing } from '../errno.js';
 import { byCodePoint } from '../../core/order.js';
+import { fold } from '../../check/files.js';
 
 export const ARTIFACT_PATH = 'dist/artifact.json';
 export const ALLOWED_EXTENSIONS: readonly string[] = ['.json', '.md', '.css', '.swift', '.kt', '.xml'];
@@ -289,6 +290,22 @@ async function matches(root: string, rel: string, want: string, problems: Set<st
   }
 }
 
+/**
+ * True when `rel`, a file under HOME_DIR the artifact doesn't list, is the very file a listed spelling of the same folded
+ * name reaches on this disk (the same device and inode): a case- or normalization-insensitive disk holds a home's
+ * case-only rename as one file. `byFold`: fold(listed path) -> listed path. Sync's deletes and the home check both ask it.
+ */
+export async function listedTwin(root: string, rel: string, byFold: ReadonlyMap<string, string>): Promise<boolean> {
+  const twin = byFold.get(fold(rel));
+  if (twin === undefined || twin === rel) return false;
+  const at = (p: string) => lstat(path.join(root, ...p.split('/')), { bigint: true }).catch((err: unknown) => {
+    if (isMissing(err)) return null;
+    throw err;
+  });
+  const [x, y] = [await at(rel), await at(twin)];
+  return x !== null && y !== null && x.dev === y.dev && x.ino === y.ino;
+}
+
 async function verify(root: string, config: Config, pinned: string): Promise<CheckUnitResult[]> {
   const mounted = `${HOME_DIR}/${ARTIFACT_PATH}`;
   // The artifact's own digest is checked here and nowhere else: it can't list itself.
@@ -312,7 +329,10 @@ async function verify(root: string, config: Config, pinned: string): Promise<Che
     await matches(root, at, want, problems);
   }
   // HOME_DIR is a plain folder here: the mounted artifact, read above, sits in it with no link on the way.
-  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel)) problems.add(rel);
+  // A spelling the artifact doesn't list is a problem unless it is the very file a listed spelling reaches on this disk
+  // (A4-9): sync's rule (unlistedTwin), so a home's case-only rename synced on a case-insensitive disk passes.
+  const byFold = new Map([...mirrored].map((p) => [fold(p), p]));
+  for (const rel of await entriesUnder(root, HOME_DIR)) if (!mirrored.has(rel) && !(await listedTwin(root, rel, byFold))) problems.add(rel);
   // PRODUCT.md, DESIGN.md and the sidecar are copied outside HOME_DIR too, where impeccable looks for them (consumerCopies).
   for (const { at, from } of consumerCopies(config)) {
     const want = artifact.files[from];

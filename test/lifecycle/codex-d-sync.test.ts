@@ -12,6 +12,11 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { ARTIFACT_PATH } from '../../src/lifecycle/home/artifact.js';
 import type { GitRunner } from '../../src/lifecycle/home/git.js';
 import { planSync } from '../../src/lifecycle/home/sync.js';
+import { applyCommand } from '../../src/cli/commands/apply.js';
+import { syncCommand } from '../../src/cli/commands/sync.js';
+import { HOME_DIR } from '../../src/core/layout.js';
+import { homeArtifactCheck } from '../../src/lifecycle/home/artifact.js';
+import { fakeIO } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { copyFixture } from '../helpers/tokens-fixture.js';
 import { git, isolateGit } from '../support/git.js';
@@ -57,11 +62,16 @@ beforeAll(async () => {
   isolateGit();
   try {
     homeSrc = await copyFixture('basic');
+    fs.cpSync(path.resolve('test/fixtures/specs'), path.join(homeSrc, 'specs'), { recursive: true });
     write(homeSrc, 'PRODUCT.md', '# Product (test input)\n\nA fixture product for the sync tests.\n');
     git(homeSrc, 'init', '-q', '-b', 'main');
     await release('0.1.0');
     write(homeSrc, 'PRODUCT.md', '# Product (test input)\n\nThe second release of the fixture product.\n');
     await release('0.2.0');
+    // 0.3.0: a case-only rename, same bytes (two steps, so a case-insensitive disk renames too)
+    git(homeSrc, 'mv', 'specs/components/button.md', 'specs/components/button.tmp');
+    git(homeSrc, 'mv', 'specs/components/button.tmp', 'specs/components/Button.md');
+    await release('0.3.0');
   } finally {
     vi.unstubAllEnvs();
   }
@@ -119,5 +129,34 @@ describe('plain sync reads the config once (A4-7)', { timeout: 120_000 }, () => 
     const rollsBack = plan.steps.some((s) => s.kind === 'integrate' && s.path === CONFIG_PATH && s.after.includes(pins.get('0.1.0')!.commit));
     expect(rollsBack).toBe(false);
     expect(plan.conflicts.map((c) => c.path)).toContain(CONFIG_PATH);
+  });
+});
+
+// Codex review A4-9: a home's case-only rename (specs/components/button.md -> Button.md, same bytes) goes through sync,
+// apply and the home check on any disk: on a case-insensitive one the old spelling is the very file the listed one reaches.
+describe('a case-only rename through sync, apply and freshness (A4-9)', { timeout: 300_000 }, () => {
+  it('passes the home check after the rename is synced and applied', async () => {
+    const root = fs.realpathSync.native(tempDir('izzy-ds-consumer-'));
+    fs.cpSync(homeSrc, path.join(root, HOME_URL), { recursive: true });
+    write(root, CONFIG_PATH, configFor(pins.get('0.2.0')!));
+    const env = { XDG_CONFIG_HOME: path.join(tempDir('izzy-ds-user-'), 'config') };
+    const noTTY = { isTTY: false, confirm: async () => '' };
+    const step = async (ref?: string) => {
+      const planned = fakeIO(root, env);
+      expect([await syncCommand(ref === undefined ? {} : { ref }, planned), planned.stderr]).toEqual([0, []]);
+      const applied = fakeIO(root, env);
+      expect([await applyCommand({ yes: true }, applied, { confirm: noTTY }), applied.stderr]).toEqual([0, []]);
+    };
+    await step();
+    await step(pins.get('0.3.0')!.ref);
+    const config = await loadConfig(root);
+    expect(config.home?.digest).toBe(pins.get('0.3.0')!.digest);
+    const ctx = { root, config, registry: null, specs: [], tier: 'pr', scope: { all: true } } as unknown as Parameters<typeof homeArtifactCheck.run>[0];
+    const results = await homeArtifactCheck.run(ctx);
+    expect(results.map((r) => [r.outcome, r.detail ?? null, r.findings.map((f) => f.message)])).toEqual([['pass', null, []]]);
+    // one file: on a case-sensitive disk the old spelling, a second file, was deleted; a case-insensitive one keeps the name
+    const names = fs.readdirSync(path.join(root, HOME_DIR, 'specs', 'components'));
+    const caseInsensitive = fs.existsSync(path.join(root, HOME_DIR, 'specs', 'components', 'BUTTON.md'));
+    expect(names).toEqual([caseInsensitive ? 'button.md' : 'Button.md']);
   });
 });
