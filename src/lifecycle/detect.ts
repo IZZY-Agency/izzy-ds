@@ -62,25 +62,41 @@ const SEGMENT = /^[A-Za-z0-9._-]+$/;
 // What a pnpm or Yarn package.json must say for Corepack: the tool and an exact version, with its optional hash.
 const PACKAGE_MANAGER_FIELD = /^(pnpm|yarn)@\d+\.\d+\.\d+(\+sha\d+\.[0-9a-f]+)?$/;
 const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'] as const;
+const SHRINKWRAP = 'npm-shrinkwrap.json';
+const shrinkwrapRefusal = (rel: (name: string) => string) =>
+  `${rel(SHRINKWRAP)} isn't supported in izzy-ds 0.1 (npm reads and rewrites it instead of ${rel('package-lock.json')}); replace it with ${rel('package-lock.json')}`;
+const LOCKFILE_OF: Readonly<Record<PackageManager, string>> = { npm: 'package-lock.json', pnpm: 'pnpm-lock.yaml', 'yarn-classic': 'yarn.lock', 'yarn-berry': 'yarn.lock' };
 
 // `.` or `/`-joined segments of letters, digits, `.`, `_` and `-`, none of them `.` or `..`. The first character is never
 // `-` either: the package manager would read `--prefix -x` as a flag, and the allowlist passes the directory as one.
 // No segment ends in `.` or is a Windows device name (isKitAuthoredPath, the rule kit paths follow): Windows drops a
 // trailing dot (`web.` is `web`) and opens the device for `nul` or `con.txt`.
+// It also holds neither word the CI workflow renderer refuses (ci/workflow.ts: the hygiene gate refuses any workflow
+// whose text holds them), so a packageDir that passes here also renders in the workflow scaffold writes (PR #21 review).
+const CI_REFUSED_WORDS = ['secrets.', 'id-token'] as const;
 function safePackageDir(dir: string): boolean {
   if (dir === '.') return true;
   if (dir.startsWith('-')) return false;
   return dir.split('/').every((s) => SEGMENT.test(s) && s !== '.' && s !== '..') && isKitAuthoredPath(dir);
 }
-const unsafePackageDir = (dir: string) =>
-  `packageDir ${escapeControls(dir)} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`;
+// Why `dir` fails the gate, or null when it passes.
+function packageDirProblem(dir: string): string | null {
+  if (!safePackageDir(dir)) {
+    return `packageDir ${escapeControls(dir)} must be '.' or a relative path whose segments use only letters, digits, '.', '_' and '-'`;
+  }
+  const word = CI_REFUSED_WORDS.find((w) => dir.includes(w));
+  return word === undefined
+    ? null
+    : `packageDir ${dir} can't hold \`${word}\`: the CI hygiene rules refuse any workflow whose text holds it; move the package to another folder`;
+}
 
 /**
  * The packageDir gate alone (see the header), for a command that uses a packageDir before, or without, detecting its
  * package manager: PlanError('invalid') naming the rule, with `where` the value came from (such as the config file).
  */
 export function assertPackageDir(packageDir: string, where?: string): void {
-  if (!safePackageDir(packageDir)) throw new PlanError('invalid', `${unsafePackageDir(packageDir)}${where === undefined ? '' : ` (in ${where})`}`);
+  const problem = packageDirProblem(packageDir);
+  if (problem !== null) throw new PlanError('invalid', `${problem}${where === undefined ? '' : ` (in ${where})`}`);
 }
 
 // `packageDir` as the file system resolves it, when that is not the way it is spelled (a symlinked folder, a symlink on
@@ -161,7 +177,8 @@ function yarnMajor(field: string | null): number | null {
  * several lockfiles, Plug'n'Play and a pnpm or Yarn project without an exact `packageManager` field.
  */
 export async function detectPackageManager(root: string, packageDir = '.'): Promise<PackageManagerInfo> {
-  if (!safePackageDir(packageDir)) throw new PackageManagerError(unsafePackageDir(packageDir));
+  const problem = packageDirProblem(packageDir);
+  if (problem !== null) throw new PackageManagerError(problem);
   const linked = await linkedTo(root, packageDir);
   if (linked !== null) {
     throw new PackageManagerError(
@@ -174,8 +191,17 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
   }
   const rel = (name: string) => (packageDir === '.' ? name : `${packageDir}/${name}`);
   const dir = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')));
+  // A lockfile is taken as it is named: the install rewrites it in place, and through a symlink it would rewrite the
+  // file the link leads to (another project's, perhaps outside the repository), so a linked one is refused (PR #21 review).
   const present: (typeof LOCKFILES)[number][] = [];
-  for (const name of LOCKFILES) if (await isFile(path.join(dir, name))) present.push(name);
+  for (const name of [...LOCKFILES, SHRINKWRAP]) {
+    const st = await lstat(path.join(dir, name)).catch(() => null);
+    if (st?.isSymbolicLink()) throw new PackageManagerError(`${rel(name)} is a symlink; the install rewrites it through the link, so make it a plain file`);
+    if (name === SHRINKWRAP) {
+      // npm reads and writes npm-shrinkwrap.json in preference to package-lock.json (docs.npmjs.com, npm-shrinkwrap-json)
+      if (st !== null) throw new PackageManagerError(shrinkwrapRefusal(rel));
+    } else if (st?.isFile()) present.push(name);
+  }
 
   if (present.includes('bun.lock') || present.includes('bun.lockb')) throw new PackageManagerError("Bun isn't supported in izzy-ds 0.1");
   if (present.length === 0) {
@@ -215,4 +241,20 @@ export async function detectPackageManager(root: string, packageDir = '.'): Prom
     }
   }
   return { pm, lockfile: rel(lock), packageManagerField: field };
+}
+
+/**
+ * The check an install runs right before it starts (apply, and a resumed apply): the lockfile detection chose for `pm`
+ * is still a plain file at its named place in packageDir, and no npm-shrinkwrap.json has appeared beside it, so the
+ * install rewrites only the file the plan named. PlanError('stale') naming the file otherwise.
+ */
+export async function assertPlainLockfile(root: string, packageDir: string, pm: PackageManager): Promise<void> {
+  const rel = (name: string) => (packageDir === '.' ? name : `${packageDir}/${name}`);
+  const dir = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')));
+  const lock = LOCKFILE_OF[pm];
+  const st = await lstat(path.join(dir, lock)).catch(() => null);
+  if (st === null || !st.isFile()) throw new PlanError('stale', `${rel(lock)} isn't a plain file any more; plan the command again`);
+  if (pm === 'npm' && (await lstat(path.join(dir, SHRINKWRAP)).catch(() => null)) !== null) {
+    throw new PlanError('stale', `${rel(SHRINKWRAP)} is there now and npm would rewrite it instead of ${rel(lock)}; plan the command again`);
+  }
 }
