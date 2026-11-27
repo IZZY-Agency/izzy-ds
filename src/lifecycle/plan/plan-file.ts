@@ -1,9 +1,10 @@
 import { z } from 'zod';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
-import { cliCommand } from '../package.js';
+import { printedCli } from '../package.js';
 import { withApplyLock } from '../user-dir.js';
 import { escapeControls, planDiffHeader, renderPlanDiff } from './diff.js';
 import { JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
@@ -122,29 +123,61 @@ export function planShapeProblem(json: unknown, shape: typeof planSchema | typeo
 
 // Each under the temp name derived from the plan (round 8, row 6): a run stopped part way leaves one the next writePlan
 // of that plan replaces, and an apply of it sweeps by that name.
-// The diff is rendered before either file is written, so a diff that can't be rendered leaves neither. With `env` (the
-// per-user folder the planning run recorded the plan in) the two writes hold the repo's apply lock (Codex review A1-1,
-// A1-5): no apply runs while a plan is published, and two planning runs never interleave their renames; under it the plan
-// is refused when an apply began meanwhile (the journal's `pending`) or a file it planned from changed since (`base`).
-// A stop between the two renames still leaves a pair that doesn't match: plan.diff names its plan's digest in its first
-// line (planDiffHeader), and `izzy-ds apply` refuses a plan.json whose plan.diff names another (assertDiffOfPlan).
-export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv): Promise<void> {
-  const diff = await renderPlanDiff(root, plan);
+/**
+ * Where a planning run's printed commands are read: `cwd`, the folder of the shell that ran it (another folder than the
+ * root prints `--root <root>`: printedCli), and `pkgRoot`, the kit's own install (tests).
+ */
+export interface PrintedFrom {
+  cwd?: string;
+  pkgRoot?: string;
+}
+// `<printed> <command> again`: a planning command can't be told from its plan's flags (sync --ref, init --scaffold), so
+// the reader is told to give it the same ones (Codex re-check R4-4).
+const planAgain = async (root: string, plan: Plan, from: PrintedFrom) =>
+  `run ${await printedCli(root, plan.packageDir, from.pkgRoot, from.cwd)} ${plan.command} again, with the options it was run with`;
+
+// With `env` (the per-user folder the planning run recorded the plan in) the publication holds the repo's apply lock and
+// the checkout's claim (Codex review A1-1, A1-5): no apply runs while a plan is published, and two planning runs never
+// interleave their renames. Under them, in order: `.izzy-ds` must be a real folder, so the claim is in it and nothing is
+// written through a link (Codex re-check R1-3); nothing is pending (assertMayPlan: the journal, this user's records, a
+// staging folder an apply stopped in before it saved the journal; R1-5); every file the plan read is still what it read
+// (`base`); then the diff is rendered from that verified base (R1-1: never from a tree an apply was changing) and both
+// files are written, so a diff that can't be rendered leaves neither. A stop between the two renames still leaves a pair
+// that doesn't match, which `izzy-ds apply` refuses (assertDiffOfPlan).
+export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEnv, from: PrintedFrom = {}): Promise<void> {
   const publish = async () => {
+    await assertStateFolderReal(root, plan, from);
+    const diff = await renderPlanDiff(root, plan);
     await writeFileSafe(root, PLAN_PATH, prettyJson(plan), { temp: tempNameFor(plan.digest, 'file', PLAN_PATH) });
     await writeFileSafe(root, PLAN_DIFF_PATH, diff, { temp: tempNameFor(plan.digest, 'file', PLAN_DIFF_PATH) });
   };
   if (env === undefined) return publish();
   await withApplyLock(await realpath(root), env, async () => {
-    await assertStillPlannable(root, plan);
+    await assertStateFolderReal(root, plan, from); // first: a linked .izzy-ds holds no claim, and nothing is read through it
+    // loaded here, not at the top: apply.ts imports this module, and journal.ts's schema (built when it loads) needs this
+    // module's reversal schema, so a static import back into apply.ts would load journal.ts before it
+    const { assertMayPlan } = await import('./apply.js');
+    await assertMayPlan(root, env);
+    await assertStillPlannable(root, plan, from);
     await publish();
   });
 }
 
+// `.izzy-ds` must be a real folder before a plan is published into it (R1-3): through a link (even one to another folder
+// of the checkout) no checkout claim is held, and the writes would land in its target.
+const STATE_DIR = path.posix.dirname(PLAN_PATH);
+async function assertStateFolderReal(root: string, plan: Plan, from: PrintedFrom): Promise<void> {
+  const abs = path.join(await realpath(root), STATE_DIR);
+  const st = await lstat(abs).catch(() => null);
+  if (st === null || (st.isDirectory() && !st.isSymbolicLink())) return;
+  const what = st.isSymbolicLink() ? `a link to ${await realpath(abs).catch(() => 'nowhere (it dangles)')}` : 'not a folder';
+  throw new PlanError('ownership', `${STATE_DIR} is ${what}; izzy-ds writes ${PLAN_PATH} and ${PLAN_DIFF_PATH} only into a real ${STATE_DIR} folder: restore the folder, then ${await planAgain(root, plan, from)}`);
+}
+
 // Under the apply lock, right before a plan is published: nothing began an apply since finalizePlan checked, and every
 // file the plan read is still what it read.
-async function assertStillPlannable(root: string, plan: Plan): Promise<void> {
-  const cli = () => cliCommand(root, plan.packageDir);
+async function assertStillPlannable(root: string, plan: Plan, from: PrintedFrom): Promise<void> {
+  const cli = () => printedCli(root, plan.packageDir, from.pkgRoot, from.cwd);
   let journal: string | null = null;
   try {
     journal = await readTextSafe(root, JOURNAL_PATH);
@@ -168,18 +201,22 @@ async function assertStillPlannable(root: string, plan: Plan): Promise<void> {
       if (!isMissing(e) && !isDirectoryRead(e)) throw e;
       if (isDirectoryRead(e)) now = 'a folder';
     }
-    if (now !== digest) throw new PlanError('stale', `${escapeControls(p)} changed while it was planned; run ${await cli()} ${plan.command} again`);
+    if (now !== digest) throw new PlanError('stale', `${escapeControls(p)} changed while it was planned; ${await planAgain(root, plan, from)}`);
   }
 }
 
 /**
- * Throws PlanError('stale') unless `.izzy-ds/plan.diff` is the diff of `plan` (its first line planDiffHeader(plan)): a
- * stop between writePlan's two renames, or another planning run, can leave a plan.json beside a diff nobody rendered for
- * it, and an apply without a prompt (an unmarked plan, or --yes) must never apply a plan its reader didn't see (Codex
- * review A1-1, A2-3, A4-1).
+ * Throws PlanError('stale') unless `.izzy-ds/plan.diff` is, byte for byte, the diff of `plan` as renderPlanDiff renders it
+ * now: a stop between writePlan's two renames, or another planning run, can leave a plan.json beside a diff nobody
+ * rendered for it, and an apply without a prompt (an unmarked plan, or --yes) must never apply a plan its reader didn't see
+ * (Codex review A1-1, A2-3, A4-1). The header (planDiffHeader) names the plan's digest, and the whole text must match
+ * (Codex re-check R1-1): a diff cut short or edited below an intact header is refused too. writePlan renders it from the
+ * plan's verified base under the claim, and applyPlan refuses a base that changed, so a diff that still matches shows
+ * what the plan applies. `cwd`: the folder of the shell that reads the refusal (printedCli; R4-4).
  */
-export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: string): Promise<void> {
-  const again = async () => `run ${await cliCommand(root, plan.packageDir, pkgRoot)} ${plan.command} again and read the ${PLAN_DIFF_PATH} it writes`;
+export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: string, cwd?: string): Promise<void> {
+  const from: PrintedFrom = { ...(pkgRoot === undefined ? {} : { pkgRoot }), ...(cwd === undefined ? {} : { cwd }) };
+  const again = async () => `${await planAgain(root, plan, from)}, and read the ${PLAN_DIFF_PATH} it writes`;
   let text: string;
   try {
     text = await readTextSafe(root, PLAN_DIFF_PATH);
@@ -190,6 +227,9 @@ export async function assertDiffOfPlan(root: string, plan: Plan, pkgRoot?: strin
   const first = text.slice(0, text.indexOf('\n') === -1 ? text.length : text.indexOf('\n'));
   if (first !== planDiffHeader(plan)) {
     throw new PlanError('stale', `${PLAN_DIFF_PATH} is not the diff of ${PLAN_PATH} (plan ${plan.digest}): another planning run, or one stopped part way, replaced one of them; ${await again()}`);
+  }
+  if (text !== (await renderPlanDiff(root, plan))) {
+    throw new PlanError('stale', `${PLAN_DIFF_PATH} doesn't show what ${PLAN_PATH} (plan ${plan.digest}) changes: it was edited or cut short, or a file it shows changed since; ${await again()}`);
   }
 }
 

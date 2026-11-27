@@ -16,7 +16,7 @@ import { chmod, lchown, lstat, mkdir, readFile, readdir, realpath, rename, rmdir
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { mkdirSafe, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { mkdirSafe, readTextCapped, readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
 import { APPLY_CLAIM_PATH } from './plan/paths.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
@@ -612,11 +612,17 @@ async function tempOwner(entry: string): Promise<LockOwner | null> {
   return { pid: Number(m[1]), startedAt: '', host: m[2] === hostTag() ? hostname() : `a host tagged ${m[2]}` };
 }
 
+// The files holdLock itself puts in a checkout claim's folder: its owner record and writeFileSafe's temp file for it.
+const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f]{16}$/.test(name);
+
 // Removes a lock folder izzy-ds made: the regular files in it (its owner record, a record staged there, writeFileSafe's
-// temp files), then the folder (rmdir leaves it when anything else is in it). Never through a symlink.
-async function removeLockFolder(dir: string): Promise<void> {
+// temp files), then the folder (rmdir leaves it when anything else is in it). Never through a symlink. `shared`: a
+// checkout claim's folder, in the repository (Codex re-check R1-2, R2-4): only the files holdLock puts there (CLAIM_FILE)
+// are removed, and anything else in it keeps the folder.
+async function removeLockFolder(dir: string, shared = false): Promise<void> {
   if (!(await lstat(dir).catch(() => null))?.isDirectory()) return;
   for (const name of await readdir(dir)) {
+    if (shared && !CLAIM_FILE(name)) continue;
     if ((await lstat(path.join(dir, name)).catch(() => null))?.isFile()) await removeFileSafe(dir, name);
   }
   await rmdir(dir);
@@ -626,12 +632,26 @@ async function removeLockFolder(dir: string): Promise<void> {
 // `<lock>.tmp-*` folder whose recorded owner's process is gone (its owner.json, else the pid its name carries), or with
 // no owner at all and older than 10 minutes. A live owner's
 // folder stays, whatever its age. A symlink at such a name is unlinked itself, never followed (round 2, M-2).
-async function sweepLockLeftovers(stateDir: string, lock: string): Promise<void> {
-  const prefix = `${path.basename(lock)}.tmp-`;
+// `shared` (the checkout claim, in the repository; Codex re-check R1-2, R2-4): only an entry holdLock could have made is
+// a leftover: a folder of this uid's (any, as root) whose whole name is one lockTemp or releasedName gives, so it carries
+// the pid of the run that made it and is removed only once that process is gone; never by age, never a symlink, a file
+// or another name (a team's `.izzy-ds/apply.lock.tmp-notes` stays), and only the files holdLock puts in it.
+async function sweepLockLeftovers(stateDir: string, lock: string, shared?: { uid: number | undefined }): Promise<void> {
+  const base = path.basename(lock);
+  const prefix = `${base}.tmp-`;
   for (const name of await readdir(stateDir).catch(() => [] as string[])) {
     if (!name.startsWith(prefix)) continue;
     const entry = path.join(stateDir, name);
     const st = await lstat(entry).catch(() => null);
+    if (shared !== undefined) {
+      const rest = name.slice(base.length);
+      const made = /^\.tmp-[1-9][0-9]*-[0-9a-f]{8}-[0-9a-f]{16}$/.test(rest) || /^\.tmp-[1-9][0-9]*-[0-9a-f]{16}-released$/.test(rest);
+      if (!made || !st?.isDirectory()) continue;
+      if (shared.uid !== undefined && !runsAsRoot(shared.uid) && st.uid !== shared.uid) continue;
+      const owner = await tempOwner(entry);
+      if (owner !== null && ownerGone(owner)) await removeLockFolder(entry, true).catch(() => undefined);
+      continue;
+    }
     if (st?.isSymbolicLink()) {
       await unlink(entry).catch(() => undefined);
       continue;
@@ -668,12 +688,12 @@ const ownerlessError = (lock: string, what: string) =>
 // Releases a lock this run holds (round 3): renamed away to `<lock>.tmp-<pid>-<hex>-released` first, owner record
 // inside, so the lock's name never holds a folder without one; only then are the record and the folder deleted. The
 // released name is random and checked with lstat first, so nothing planted is ever renamed onto (round 3, row 8).
-async function releaseLock(lock: string): Promise<void> {
+async function releaseLock(lock: string, shared = false): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // not there any more
   let away = releasedName(lock);
   while ((await lstat(away).catch(() => null)) !== null) away = releasedName(lock); // never onto an entry that exists
   await renameRetrying(lock, away);
-  await removeLockFolder(away).catch(() => undefined); // a leftover is swept once this pid is gone
+  await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once this pid is gone
 }
 
 // Moves a dead holder's lock away (one rename, so no run ever sees it half removed), then removes it. Called only under
@@ -681,7 +701,7 @@ async function releaseLock(lock: string): Promise<void> {
 // A rename that fails while the lock is still the folder judged dead (renameRetrying's retries spent: a Windows sharing
 // violation that lasts) ends the run naming the lock (Codex review A1-12): only a lock that is gone, or another folder
 // now, counts as moved by someone else.
-async function moveLockAway(lock: string, judged: string, what: string): Promise<void> {
+async function moveLockAway(lock: string, judged: string, what: string, shared = false): Promise<void> {
   if (!(await lstat(lock).catch(() => null))?.isDirectory()) return; // gone (a symlink was refused before)
   const away = lockTemp(lock);
   try {
@@ -693,7 +713,7 @@ async function moveLockAway(lock: string, judged: string, what: string): Promise
     }
     return; // gone, or another folder there now: the next read decides
   }
-  await removeLockFolder(away).catch(() => undefined); // a leftover is swept once its recorded owner is gone
+  await removeLockFolder(away, shared).catch(() => undefined); // a leftover is swept once its recorded owner is gone
 }
 
 // Moves a lock whose owner is dead out of the way, one taker at a time (round 3, row 7): under `<lock>.takeover`, made the
@@ -708,7 +728,7 @@ async function takeOver(
   await holdLock(stateDir, `${lock}.takeover`, { ...opts, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
-      await moveLockAway(lock, judged.id, opts.what);
+      await moveLockAway(lock, judged.id, opts.what, opts.shared !== undefined);
     }
   });
 }
@@ -736,9 +756,9 @@ interface LockOptions {
  */
 async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn: (lockDir: string) => Promise<T>): Promise<T> {
   await refuseOddLock(lock);
-  await sweepLockLeftovers(stateDir, lock);
-  const temp = lockTemp(lock);
   const shared = opts.shared;
+  await sweepLockLeftovers(stateDir, lock, shared === undefined ? undefined : { uid: shared.uid });
+  const temp = lockTemp(lock);
   await mkdir(temp, { mode: shared === undefined ? 0o700 : 0o755 });
   const deadline = Date.now() + opts.waitMs;
   let takeoverDeadline: number | undefined;
@@ -788,13 +808,13 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
       }
     }
   } catch (e) {
-    await removeLockFolder(temp).catch(() => undefined);
+    await removeLockFolder(temp, shared !== undefined).catch(() => undefined);
     throw e;
   }
   try {
     return await fn(lock);
   } finally {
-    await releaseLock(lock);
+    await releaseLock(lock, shared !== undefined);
   }
 }
 
@@ -916,19 +936,51 @@ const within = (top: string, p: string) => {
   const rel = path.relative(top, p);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+// The git dir a `.git` file names (`gitdir: <path>`, relative to the folder holding it), as it resolves; null when `.git`
+// at `top` is a folder, or a file that doesn't read as one (a gitfile is one short line: 4 KiB is far past any).
+async function gitFileTarget(top: string): Promise<string | null> {
+  if (!(await lstat(path.join(top, '.git')).catch(() => null))?.isFile()) return null;
+  const read = await readTextCapped(top, '.git', 4096).catch(() => null);
+  const m = read === null || read.tooLarge ? null : /^gitdir: *(.+?)\s*$/m.exec(read.text);
+  if (m === null) return null;
+  const target = path.resolve(top, m[1]!);
+  return realpath(target).catch(() => target);
+}
+// Every checkout that holds `realRoot` (Codex re-check R1-4): the nearest work tree (gitTopOf), then, while that one's
+// `.git` is a file (a submodule, or a linked worktree) whose git dir lies inside the `.git` folder of a folder above it
+// (the superproject's `.git/modules/…`, a main checkout's `.git/worktrees/…`), that folder too, and so on up. A folder
+// above that merely holds an unrelated repository (a dotfiles repo at HOME) isn't one: nothing links the checkout to it.
+async function enclosingCheckouts(realRoot: string): Promise<string[]> {
+  const tops: string[] = [];
+  let at = await gitTopOf(realRoot);
+  while (at !== null && !tops.includes(at)) {
+    tops.push(at);
+    const target = await gitFileTarget(at);
+    if (target === null) break;
+    let outer: string | null = null;
+    for (let up = path.dirname(at); ; up = path.dirname(up)) {
+      if (within(path.join(up, '.git'), target) && (await lstat(path.join(up, '.git')).catch(() => null))?.isDirectory()) {
+        outer = up;
+        break;
+      }
+      if (path.dirname(up) === up) break;
+    }
+    at = outer;
+  }
+  return tops;
+}
 
 /**
  * Throws PlanError('user-dir') when the per-user folder (userStateDir(env)), as written or as it resolves, lies inside
- * the checkout at `realRoot`: the project folder or the git work tree it is in (Codex review A1-3). A CI job whose HOME or
+ * the checkout at `realRoot`: the project folder, the git work tree it is in (Codex review A1-3), or any checkout that
+ * work tree's `.git` file links it into (a submodule's superproject, a linked worktree's main checkout; R1-4). A CI job whose HOME or
  * XDG_CONFIG_HOME is a folder of the checkout would otherwise let the repository's own files stand in for the records
  * that vouch for a plan or a transaction. Asked before any such record is read or made: withApplyLock, and the plan
  * records' readers and writer (consent.ts).
  */
 export async function assertStateDirOutside(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = userStateDir(env);
-  const tops = [realRoot];
-  const top = await gitTopOf(realRoot);
-  if (top !== null) tops.push(top);
+  const tops = [realRoot, ...(await enclosingCheckouts(realRoot))];
   const seen = [path.resolve(dir), await resolvedAsFar(dir)];
   for (const t of tops) {
     if (seen.some((p) => within(t, p))) {

@@ -1002,7 +1002,30 @@ export function isIzzyOnlyHookHost(p: string, text: string): boolean {
 // or 'none'. `step.path` is the spelled path the journal names; `names` are every name the file has (spelled and
 // real), each of which must keep the edit a strict subtraction (a `.json` real path makes it JSON-like).
 function journalUndo(step: { path: string; before: string; after: string }, journal: Journal, names: readonly string[]): 'ok' | 'adds' | 'none' {
+  // Codex re-check R2-11: a json-unset applies only while the key holds its recorded value, so the current value is read
+  // once and only a reversal recorded with that value is tried; the rest can't apply and are never parsed against the text
+  let now: { doc: unknown } | null | undefined;
+  const holds = (r: Extract<Reversal, { kind: 'json-unset' }>): boolean => {
+    if (now === undefined) {
+      const parsed = parseJson(step.before);
+      now = parsed === null ? null : { doc: parsed.value };
+    }
+    if (now === null) return false;
+    let at: unknown = now.doc;
+    for (const seg of r.pointer) {
+      if (!isObject(at) || !Object.hasOwn(at, seg)) return false;
+      at = at[seg];
+    }
+    return prettyJson(at) === prettyJson(r.value);
+  };
   let adds = false;
+  // Codex review A2-13: a key the kit set again later (init's pin, then update's) is undone by one json-unset of the
+  // value it holds now, with the containers any of those edits created (`created` united): init made devDependencies,
+  // the later pin found it there and recorded none. Each group is appended to in place and its `created` united once,
+  // by key (R2-11: copying the group for every edit was quadratic in the number of pins).
+  // Each reversal recorded with the current value is tried as recorded too, once per distinct `created` (a subset of the
+  // pointer's prefixes, so a handful at most).
+  const unsets = new Map<string, { count: number; created: Map<string, string[]>; match: Extract<Reversal, { kind: 'json-unset' }> | null; tried: Set<string> }>();
   for (const entry of journal.entries) {
     for (const edit of entry.edits) {
       if (edit.path !== step.path) continue;
@@ -1010,26 +1033,28 @@ function journalUndo(step: { path: string; before: string; after: string }, jour
         if (names.every((n) => isStrictSubtraction(edit.before, edit.after, n))) return 'ok';
         adds = true;
       }
-      if (edit.reverse !== undefined && applyReversal(step.before, edit.reverse) === step.after) return 'ok';
-    }
-  }
-  // Codex review A2-13: a key the kit set again later (init's pin, then update's) is undone by one json-unset of the
-  // value it holds now, with the containers any of those edits created (`created` united): init made devDependencies,
-  // the later pin found it there and recorded none
-  const unsets = new Map<string, Extract<Reversal, { kind: 'json-unset' }>[]>();
-  for (const entry of journal.entries) {
-    for (const edit of entry.edits) {
-      if (edit.path !== step.path || edit.reverse?.kind !== 'json-unset') continue;
-      const key = JSON.stringify(edit.reverse.pointer);
-      unsets.set(key, [...(unsets.get(key) ?? []), edit.reverse]);
+      const r = edit.reverse;
+      if (r === undefined) continue;
+      if (r.kind !== 'json-unset') {
+        if (applyReversal(step.before, r) === step.after) return 'ok';
+        continue;
+      }
+      const key = JSON.stringify(r.pointer);
+      let group = unsets.get(key);
+      if (group === undefined) unsets.set(key, (group = { count: 0, created: new Map(), match: null, tried: new Set() }));
+      group.count++;
+      for (const c of r.created ?? []) group.created.set(JSON.stringify(c), c);
+      const as = JSON.stringify(r.created ?? null);
+      if (group.tried.has(as) || !holds(r)) continue;
+      group.tried.add(as);
+      group.match = r;
+      if (applyReversal(step.before, r) === step.after) return 'ok';
     }
   }
   for (const group of unsets.values()) {
-    if (group.length < 2) continue;
-    const created = group.flatMap((r) => r.created ?? []);
-    for (const r of group) {
-      if (applyReversal(step.before, { kind: 'json-unset', pointer: r.pointer, value: r.value, created }) === step.after) return 'ok';
-    }
+    if (group.count < 2 || group.match === null) continue;
+    const r = group.match;
+    if (applyReversal(step.before, { kind: 'json-unset', pointer: r.pointer, value: r.value, created: [...group.created.values()] }) === step.after) return 'ok';
   }
   return adds ? 'adds' : 'none';
 }

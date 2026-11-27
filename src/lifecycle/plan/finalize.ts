@@ -24,6 +24,8 @@ import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
 import { assertRunAllowed } from './run.js';
 import { PlanError, type ApplyStep, type Conflict, type Plan, type PlanDraft } from './types.js';
 import { consumerCopies } from '../consumer-copies.js';
+import { CODEOWNERS_CANDIDATES, CODEOWNERS_MAX_BYTES } from '../codeowners.js';
+import { fold } from '../../check/files.js';
 import { isMissing } from '../errno.js';
 
 interface DiskFile {
@@ -226,6 +228,17 @@ async function buildPlan(
   const knownFile = (p: string) => (Object.hasOwn(manifest.files, p) ? manifest.files[p] : undefined);
   const knownBlock = (k: string) => (Object.hasOwn(manifest.blocks, k) ? manifest.blocks[k] : undefined);
 
+  // Codex re-check R3-6: GitHub ignores a CODEOWNERS file of CODEOWNERS_MAX_BYTES or more. The planner checks the text it
+  // projects, but the host is read again here, and a team edit in between could grow it, so the exact text each step
+  // leaves at a CODEOWNERS host (any of GitHub's three, letter case ignored) is measured here, for every command.
+  // An edit that leaves the file no larger (remove emptying the block of a file the team grew past the limit) is never
+  // refused: it can't make GitHub ignore a file it didn't already ignore.
+  const codeownersTooLarge = (p: string, text: string | null, was: string | null): string | null => {
+    if (text === null || !CODEOWNERS_CANDIDATES.some((c) => fold(c) === fold(p))) return null;
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes < CODEOWNERS_MAX_BYTES || bytes <= Buffer.byteLength(was ?? '', 'utf8')) return null;
+    return `would be ${bytes} bytes, and GitHub ignores a CODEOWNERS file of ${CODEOWNERS_MAX_BYTES.toLocaleString('en-US')} bytes or more; make it smaller, then run the command again`;
+  };
   // the planner's skip (draft.skip), asked before a step enters the virtual tree (fix 2b)
   const skipped = (step: ApplyStep) => draft.skip !== undefined && draft.skip(step, { steps: [...kept], conflicts: [...(draft.conflicts ?? []), ...conflicts] });
   for (const step of draft.steps ?? []) {
@@ -241,6 +254,13 @@ async function buildPlan(
     const target = stepPath(step);
     if (target !== null && !virtual.has(target) && (await isSymlink(target))) {
       conflict(target, SYMLINK);
+      continue;
+    }
+    // a create's or an integrate's text is the step's own; a managed block's is measured once upserted, below
+    const leaves = step.kind === 'create' ? step.contents : step.kind === 'integrate' ? step.after : null;
+    const big = target === null ? null : codeownersTooLarge(target, leaves, step.kind === 'integrate' ? step.before : null);
+    if (big !== null) {
+      conflict(target!, big);
       continue;
     }
 
@@ -378,6 +398,11 @@ async function buildPlan(
           break;
         }
         if (next === text) break;
+        const tooBig = codeownersTooLarge(step.path, next, text);
+        if (tooBig !== null) {
+          conflict(step.path, tooBig);
+          break;
+        }
         if (skipped(step)) break;
         keep({ ...step, ...(needsConfirmation ? { confirm: 'needs-confirmation' as const } : {}), ...(expected !== undefined ? { expect: expected } : {}) });
         virtual.set(step.path, next);

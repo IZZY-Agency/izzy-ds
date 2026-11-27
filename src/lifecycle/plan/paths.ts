@@ -203,12 +203,15 @@ export function isLineKind(p: string): boolean {
  * Why a home file at `p` (repo-relative in the home) can't be mirrored into a consumer, or null (Codex review A1-10): its
  * mirror at `.izzy-ds/home/<p>`, and a root copy at `p`, are steps of a sync plan, so `p` must pass the plan's rule for
  * them (isProjectEditPath: no case-fold-unstable letters such as ß, no default-ignorable characters, no device names, no
- * trailing dot or space). The home's artifact producer and parser ask it, so a home never publishes a file no consumer
+ * trailing dot or space), and must not be a state path (isStatePath: a `.git` or `node_modules` segment in any case, or
+ * izzy-ds's own state such as `.izzy-ds/cache/`; Codex re-check R1-8), which the plan's ownership classifies as `state`
+ * and refuses as a step. The home's artifact producer and parser ask it, so a home never publishes a file no consumer
  * can sync.
  */
 export function mirrorPathProblem(p: string): string | null {
-  if (isProjectEditPath(`${HOME_DIR}/${p}`) && isProjectEditPath(p)) return null;
-  return `${JSON.stringify(p)} can't be mirrored into a consumer: a sync plan refuses that name (a letter whose case fold differs from its lowercase, such as ß, an invisible or control character, a Windows device name, or a trailing dot or space); rename it in the home`;
+  const destinations = [`${HOME_DIR}/${p}`, p];
+  if (destinations.every((d) => isProjectEditPath(d) && !isStatePath(d))) return null;
+  return `${JSON.stringify(p)} can't be mirrored into a consumer: a sync plan refuses that name (a letter whose case fold differs from its lowercase, such as ß, an invisible or control character, a Windows device name, a trailing dot or space, or a .git, node_modules or .izzy-ds state folder); rename it in the home`;
 }
 
 /**
