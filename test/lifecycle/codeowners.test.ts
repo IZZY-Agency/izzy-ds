@@ -161,7 +161,7 @@ describe('codeownersSteps', () => {
   });
   it('writes no block with no owners, and notes how to enable it', async () => {
     const root = await repo({});
-    expect(await codeownersSteps(root, consumerConfig(), [], [])).toEqual({ steps: [], notes: [NO_OWNERS_NOTE], kitBlocks: {} });
+    expect(await codeownersSteps(root, consumerConfig(), [], [])).toEqual({ steps: [], conflicts: [], notes: [NO_OWNERS_NOTE], kitBlocks: {} });
     expect(NO_OWNERS_NOTE).toBe('set owners in .izzy-ds/codeowners to enable CODEOWNERS');
   });
   it("keeps an existing kit block as the expected text, and a block holding a team line makes finalizePlan ask", async () => {
