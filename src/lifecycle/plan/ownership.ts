@@ -698,11 +698,14 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
   const hooks = isObject(doc) ? getOwn(doc, 'hooks') : undefined;
   if (!isObject(doc) || !isObject(hooks)) return { value: doc, changed: false };
   let changed = false;
-  let events = Object.create(null) as Record<string, unknown>;
+  // filled in place (Codex review A1-8: a copy per event was quadratic), each key defined, never assigned, so a parsed
+  // own "__proto__" stays a plain key of this null-prototype object
+  const events = Object.create(null) as Record<string, unknown>;
+  const keep = (event: string, value: unknown) => Object.defineProperty(events, event, { value, enumerable: true, writable: true, configurable: true });
   for (const event of Object.keys(hooks)) {
     const groups = hooks[event];
     if (!Array.isArray(groups)) {
-      events = withKey(events, event, groups);
+      keep(event, groups);
       continue;
     }
     const kept: unknown[] = [];
@@ -718,7 +721,7 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
       else if (rest.length > 0 || !Object.keys(g).every(isKitGroupKey)) kept.push(withKey(g, 'hooks', rest));
     }
     if (kept.length !== groups.length || kept.some((g, i) => g !== groups[i])) changed = true;
-    if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) events = withKey(events, event, kept);
+    if (kept.length > 0 || groups.length === 0 || !madeByKit(created, ['hooks', event])) keep(event, kept);
   }
   if (!changed) return { value: doc, changed: false };
   return { value: withKey(doc, 'hooks', Object.keys(events).length > 0 || !madeByKit(created, ['hooks']) ? events : undefined), changed: true };
