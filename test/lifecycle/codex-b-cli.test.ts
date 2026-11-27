@@ -11,7 +11,7 @@ import { applyCommand } from '../../src/cli/commands/apply.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun } from './helpers/follow.js';
-import { PINNED } from './helpers/printed.js';
+import { pinned } from './helpers/printed.js';
 import { installKit } from './helpers/install-kit.js';
 
 // Codex whole-branch review, group b: A2-1 (a way out that changes identity never names the checkout's executable) and
@@ -62,7 +62,7 @@ describe.skipIf(!posix)('A2-1: a way out run as another uid names a pinned izzy-
     const plan = await stopped(b);
     const dir = stateOf(b.env);
     const said = await message(rollbackPending(b.root, { XDG_CONFIG_HOME: path.join(b.home, 'other'), SUDO_UID: String(me + 1) }));
-    expect(said).toBe(`${head(plan.digest, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} ${PINNED} apply --rollback; ${ELSEWHERE}`);
+    expect(said).toBe(`${head(plan.digest, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} ${pinned(b.root)} apply --rollback; ${ELSEWHERE}`);
     expect(said).not.toContain('node_modules/.bin');
   });
 

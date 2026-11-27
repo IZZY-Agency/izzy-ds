@@ -11,7 +11,7 @@ import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { assertStateHomeYours, ensureUserStateDir, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { CLI, PINNED } from './helpers/printed.js';
+import { CLI, pinned } from './helpers/printed.js';
 
 // Task 3, round 14 (task-3-round14.md), the round-13 re-reviewer's findings (r13-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in round 13, "another run" here is the same uid with
@@ -270,8 +270,8 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
     const { plan, dir } = await foreign({ uid: 1, user: "o'brien", gid: 1 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
       // round 18 (finding 4): the --adopt that can finish it is its owner's, from that folder (no other uid can check its lock)
-      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${PINNED} apply --rollback; ${ELSEWHERE}; ` +
-        `if that run, container or machine is gone for good, run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${PINNED} apply --rollback --adopt`,
+      `${head(plan.digest, 1, dir, UNREAD)}run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${pinned(f.root)} apply --rollback; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run sudo -u daemon env XDG_CONFIG_HOME=${path.dirname(dir)} ${pinned(f.root)} apply --rollback --adopt`,
     );
   });
   it("round 16, row 3: a recorded folder that uid may not use (this test's own, uid 1's journal): finish it there, or --adopt", async () => {
@@ -290,15 +290,15 @@ describe.skipIf(!posix)('rows 3 and 8 (M-2, N-4): the way out names the owner as
   it.skipIf(process.platform === 'linux')('no passwd entry, and not Linux: as uid <n>, with XDG_CONFIG_HOME', async () => {
     const { plan, dir } = await foreign({ uid: 98765, gid: 98765 });
     expect(message(await outcome(rollbackPending(f.root, otherEnv())))).toBe(
-      `${head(plan.digest, 98765, dir, UNREAD)}run ${PINNED} apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +
-        `if that run, container or machine is gone for good, run ${PINNED} apply --rollback --adopt as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}`,
+      `${head(plan.digest, 98765, dir, UNREAD)}run ${pinned(f.root)} apply --rollback as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}; ${ELSEWHERE}; ` +
+        `if that run, container or machine is gone for good, run ${pinned(f.root)} apply --rollback --adopt as uid 98765, with XDG_CONFIG_HOME=${path.dirname(dir)}`,
     );
   });
   it('N-4: its own uid, another folder, under sudo from another uid (SUDO_UID): sudo -u <its name> stays', async () => {
     const plan = await stoppedTwoSteps();
     const dir = stateOf(f.env);
     expect(message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me + 1) })))).toBe(
-      `${head(plan.digest, me, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} ${PINNED} apply --rollback; ${ELSEWHERE}`,
+      `${head(plan.digest, me, dir)}run sudo -u ${userInfo().username} env XDG_CONFIG_HOME=${path.dirname(dir)} ${pinned(f.root)} apply --rollback; ${ELSEWHERE}`,
     );
   });
 });

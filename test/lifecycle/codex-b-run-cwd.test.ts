@@ -61,8 +61,12 @@ describe('an install of a nested package whose manager differs from the root pin
     expect(await applyInstall(['yarn', '--cwd', 'web', 'install'], 'web')).toEqual([{ argv: ['yarn', 'install'], opts: { cwd: path.join(root, 'web'), repo: root } }]);
   });
   it('the root package: unchanged, at the root', async () => {
+    // re-check R2-5: the root's own install is checked by detection's rules too, so its package.json names Yarn
+    await writeRepoFile(root, 'package.json', '{\n  "name": "root",\n  "private": true,\n  "packageManager": "yarn@4.0.0"\n}\n');
+    await writeRepoFile(root, '.yarnrc.yml', 'nodeLinker: node-modules\n');
     await writeRepoFile(root, 'yarn.lock', '# test input\n');
-    expect(await applyInstall(['yarn', 'install'], '.')).toEqual([{ argv: ['yarn', 'install'], opts: { cwd: root } }]);
+    // re-check R1-11: the lookup anchored at the work tree's top, here the root
+    expect(await applyInstall(['yarn', 'install'], '.')).toEqual([{ argv: ['yarn', 'install'], opts: { cwd: root, repo: root } }]);
   });
 });
 

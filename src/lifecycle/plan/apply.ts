@@ -39,7 +39,7 @@ import { z } from 'zod';
 import { adapters } from '../../adapters/index.js';
 import { loadCompat, type Compat } from '../../core/compat.js';
 import { CONFIG_PATH, ConfigError, parseConfig } from '../../core/config.js';
-import { isRepoPath, mkdirSafe, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
+import { isRepoPath, mkdirSafe, type FolderIdentity, readBytesSafe, readTextSafe, removeFileSafe, resolveInside, sha256, toRepoPath, writeFileSafe } from '../../core/safe-fs.js';
 import { canonicalJson } from '../../check/digest.js';
 import { jsonValueProblem, prettyJson } from '../json.js';
 import { EXACT_VERSION, cliCommand, kitVersion, localCli } from '../package.js';
@@ -69,10 +69,10 @@ import { loadJournal, saveJournal, type Journal, type JournalEdit, type JournalE
 import { MANIFEST_PATH, blockKey, loadManifest, manifestText, parseManifest, saveManifest, type ImpeccableRecord, type KitManifest } from './manifest.js';
 import { impeccableRecordAfter } from '../impeccable.js';
 import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } from './ownership.js';
-import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
+import { APPLY_CLAIM_PATH, DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertPlainLockfile } from '../detect.js';
+import { assertInstallTarget } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -112,7 +112,7 @@ type Bytes = Uint8Array;
 type FileStep = Exclude<ApplyStep, { kind: 'run' }>;
 type RunStep = Extract<ApplyStep, { kind: 'run' }>;
 // What a file step expects to find at its path (`before`) and leaves there (`after`); null = absent.
-interface Expected {
+export interface Expected {
   path: string;
   before: Bytes | null;
   after: Bytes | null;
@@ -124,6 +124,9 @@ interface Context {
   links: AgentLinks; // read again after each run step, which may have made a link (Task 3 review M-4)
   compat: Compat;
   runner: CommandRunner;
+  // the root's work tree top, as assertNoCommittedNodeModules found it: what the runner's executable lookup is anchored at
+  // (re-check R1-11); null outside a work tree, undefined before that check ran (the root then)
+  top?: string | null;
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -203,6 +206,14 @@ const transactionSchema = z.strictObject({
   // the record dropped) only while this matches it (completedIn); a journal restored or edited to list an interrupted
   // transaction as applied is a stopped apply, rolled back from its copies.
   completed: digestSchema.optional(),
+  // Codex re-check R2-8: written at begin by an izzy-ds that always records `completed` before the journal entry, so a
+  // record with it and without `completed` never finished, whatever the journal lists. A record without it (an older
+  // izzy-ds's) whose apply the journal lists may have finished or not (legacyCompletion): --rollback keeps its copies
+  // and names both ways on.
+  marksCompletion: z.literal(true).optional(),
+  // Codex re-check R4-7: the plan's read-only inputs (in `base`, no step's path: sync's config with the pin it fetched
+  // from), which a rollback never writes back (restore), so a team edit to one made while the plan applied stays theirs
+  reads: z.array(z.string()).optional(),
   // Codex IMP-1: what the impeccable install step left on disk, read right after it succeeded and recorded before its
   // checkpoint (the journal marking it done), so a resume that skips it records that, never what is on disk by then
   impeccable: z
@@ -215,11 +226,26 @@ const transactionSchema = z.strictObject({
 type PendingRecord = z.infer<typeof transactionSchema>;
 // The digest a record's `completed` holds for a journal entry, and whether `journal` lists `record`'s transaction as the
 // applied one it finished (Codex A2-5).
+// The plan's read-only inputs (Codex A4-8, re-check R4-7): its `base` paths no step changes, in base's order.
+const readsOf = (plan: Plan): string[] => {
+  const touched = new Set(plan.steps.flatMap((st) => (stepPath(st) === null ? [] : [stepPath(st)!])));
+  return Object.keys(plan.base).filter((p) => !touched.has(p));
+};
 const entryDigest = (e: JournalEntry): string => sha256(canonicalJson(e));
 const completedIn = (record: PendingRecord, journal: Journal): boolean => {
   const e = journal.entries.find((x) => x.id === record.id);
   return e !== undefined && record.completed === entryDigest(e);
 };
+const legacyCompletion = (record: PendingRecord, journal: Journal): boolean =>
+  record.marksCompletion !== true && record.completed === undefined && journal.entries.some((x) => x.id === record.id);
+const completionUnknown = (id: string) =>
+  new PlanError(
+    'pending',
+    `${JOURNAL_PATH} lists the apply ${id} as applied, but its per-user record, from an older izzy-ds, can't show that the apply finished, and ` +
+      `${stagingDir(id)} still holds the copies from before it, so izzy-ds changed nothing: if that apply finished, move ${stagingDir(id)} out of the repo, ` +
+      `then run ${cli()} apply --rollback, which clears its record; to undo it instead, delete the entry ${id} from ${JOURNAL_PATH}, then run ${cli()} apply --rollback, ` +
+      'which restores the copies',
+  );
 const recordsSchema = z.strictObject({ version: z.literal(1), transactions: z.record(z.string(), transactionSchema) });
 
 // Every repo's pending transaction on this machine, keyed by the repo's real path. The file must pass
@@ -754,7 +780,14 @@ const printedCli = new AsyncLocalStorage<{ plain: string; pinned: string }>();
 const shellFolder = new AsyncLocalStorage<string>();
 const cli = () => printedCli.getStore()?.plain ?? `npx izzy-ds@${kitVersion()}`;
 /** The command for a way out run as `prefix` (`''`: as the reader; any other, or null for `as uid <n>`: another uid). */
-const cliAs = (prefix: string | null) => (prefix === '' ? cli() : (printedCli.getStore()?.pinned ?? `npx --prefix=/ izzy-ds@${kitVersion()}`));
+// Outside withCli (no exported entry runs there) the root isn't known, so no form is printed that would run on `/`.
+const cliAs = (prefix: string | null) => {
+  if (prefix === '') return cli();
+  const pinned = printedCli.getStore()?.pinned;
+  if (pinned === undefined) throw new Error('a way out run as another uid is printed only inside withCli, which names the root');
+  return pinned;
+};
+const PINNED_START = 'env -C /';
 /**
  * Runs `fn` with `cwd` as the folder of the shell that reads what the lifecycle entries print (the CLI's current folder):
  * a printed way out then names the project root with `--root` when it is another folder. Outside it, nothing is added.
@@ -776,7 +809,11 @@ async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => P
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const here = shell === undefined ? realRoot : await realpath(shell).catch(() => path.resolve(shell));
   const flag = here === realRoot ? '' : ` --root ${shellWord(realRoot)}`;
-  return printedCli.run({ plain: `${exe}${flag}`, pinned: `npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)}${flag}` }, fn);
+  // Codex re-check R2-1: a way out run as another uid starts in `/` (`env -C /`, coreutils and BSD env alike), so npm puts
+  // no `node_modules/.bin` of the reader's folder or its parents on the child's PATH (npm exec adds every one from the
+  // folder it starts in up, whatever --prefix says, npm 10 and 11), and the izzy-ds launcher's `/usr/bin/env node` finds
+  // no checkout-planted `node`; it always names the root, absolute, since `/` is never the project
+  return printedCli.run({ plain: `${exe}${flag}`, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, fn);
 }
 type Subject = { journal: true } | { staging: string };
 const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);
@@ -1108,27 +1145,30 @@ async function ownState(root: string, env: NodeJS.ProcessEnv, uid: number | unde
   const state = path.join(realRoot, '.izzy-ds');
   const { planted, unlistable, recordRead } = await plantedStagings(realRoot, uid, dir !== null && perUser === null ? dir : null, env);
   // what no chown may take whole: an unclaimed staging folder, or a folder that can't be listed (Codex A2-7: the final
-  // target list too, the folders derived from the journal's paths included)
+  // target list too, the folders derived from the journal's paths included). Codex re-check R1-6: and the checkout claim
+  // (`.izzy-ds/apply.lock`, A1-2) with its siblings, whether or not one is there now: the chown is run later, maybe while
+  // another run holds it, so `.izzy-ds` is never a chown -R target; it is named alone, with each entry in it another uid
+  // owns but the claim's (foreignOutside skips those names)
   const excluded = unlistable !== null ? [unlistable.path] : planted.map((o) => o.path);
-  if (unlistable !== null) {
-    // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in
-    // a chown -R: it is named alone, and the next run, able to list it, tells its folders apart. Codex A2-8: this user's own
-    // that can't be listed is never chowned at all: its permission is repaired first (below)
-    found.push(...(await foreignOutside(state, uid, new Set([unlistable.path]))));
-    if (unlistable.mine !== true) found.push({ path: unlistable.path, uid: unlistable.uid, alone: true });
-  } else if (planted.length === 0) {
-    const inState = await foreignOwned(state, uid, true);
-    if (inState !== null) found.push({ path: state, uid: inState.uid, entry: inState.path });
-  } else {
-    found.push(...(await foreignOutside(state, uid, new Set(planted.map((o) => o.path)))));
-  }
-  const within = (outer: string, abs: string) => abs === outer || abs.startsWith(`${outer}${path.sep}`);
+  const skip = new PathIndex([...excluded, path.join(realRoot, ...APPLY_CLAIM_PATH.split('/'))]);
+  // PR #21 Opus review: another uid's .izzy-ds or staging this run can't list may hold a planted folder, so it is never in a
+  // chown -R: it is named alone, and the next run, able to list it, tells its folders apart. Codex A2-8: this user's own that
+  // can't be listed is never chowned at all: its permission is repaired first (below)
+  found.push(...(await foreignOutside(state, uid, skip)));
+  if (unlistable !== null && unlistable.mine !== true) found.push({ path: unlistable.path, uid: unlistable.uid, alone: true });
+  // Codex re-check R2-10: the targets so far indexed once (whole and alone), so each journal-derived folder is checked in
+  // the depth of its path, never against every target or exclusion
+  const whole = new PathIndex(found.filter((o) => o.alone !== true).map((o) => o.path));
+  const named = new Set(found.map((o) => o.path));
   for (const rel of await createdFolders(root, realRoot, env, dir !== null && perUser === null)) {
     const abs = path.join(realRoot, ...rel.split('/'));
     const st = await lstat(abs).catch(() => null);
-    if (!st?.isDirectory() || st.uid === uid || excluded.some((e) => within(e, abs))) continue;
-    if (found.some((o) => o.path === abs || (o.alone !== true && within(o.path, abs)))) continue;
-    found.push({ path: abs, uid: st.uid, ...(excluded.some((e) => within(abs, e)) ? { alone: true as const } : {}) });
+    if (!st?.isDirectory() || st.uid === uid || skip.covers(abs)) continue;
+    if (named.has(abs) || whole.covers(abs)) continue;
+    const target: Owned = { path: abs, uid: st.uid, ...(skip.holds(abs) ? { alone: true as const } : {}) };
+    found.push(target);
+    named.add(abs);
+    if (target.alone !== true) whole.add(abs);
   }
   if (found.length === 0) return;
   if (unlistable?.mine === true) {
@@ -1206,14 +1246,41 @@ async function plantedStagings(
   return { planted, unlistable: null, recordRead };
 }
 
+// Absolute paths, and every folder above each, for lookups in the depth of a path (Codex re-check R2-10): `holds(abs)`, a
+// member strictly under `abs`; `covers(abs)`, `abs` or a folder above it a member.
+class PathIndex {
+  private readonly members = new Set<string>();
+  private readonly above = new Set<string>();
+  constructor(paths: Iterable<string>) {
+    for (const p of paths) this.add(p);
+  }
+  add(p: string): void {
+    this.members.add(p);
+    for (let d = path.dirname(p); d !== p && !this.above.has(d); p = d, d = path.dirname(d)) this.above.add(d);
+  }
+  has(p: string): boolean {
+    return this.members.has(p);
+  }
+  holds(abs: string): boolean {
+    return this.above.has(abs);
+  }
+  covers(abs: string): boolean {
+    for (let d = abs, up = path.dirname(d); ; d = up, up = path.dirname(up)) {
+      if (this.members.has(d)) return true;
+      if (up === d) return false;
+    }
+  }
+}
+
 // What another uid owns at or under `abs`, apart from the folders in `skip` and what they hold: each outermost such entry,
 // named whole (chown -R) when no skipped folder is under it, otherwise alone (chown, so what the skipped folder holds stays
-// as it is), with what it holds looked at in turn; a folder this uid owns, with what it holds looked at too. In name order; lstat only, never through a link.
-async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string>): Promise<Owned[]> {
+// as it is), with what it holds looked at in turn; a folder this uid owns, with what it holds looked at too. In name order;
+// lstat only, never through a link. Each entry is checked against `skip` by set lookups (R2-10).
+async function foreignOutside(abs: string, uid: number, skip: PathIndex): Promise<Owned[]> {
   if (skip.has(abs)) return [];
   const st = await lstat(abs).catch(() => null);
   if (st === null) return [];
-  const holdsSkipped = [...skip].some((s) => s.startsWith(`${abs}${path.sep}`));
+  const holdsSkipped = skip.holds(abs);
   if (st.uid !== uid && !holdsSkipped) return [{ path: abs, uid: st.uid }];
   const found: Owned[] = st.uid !== uid ? [{ path: abs, uid: st.uid, alone: true }] : [];
   // Codex A2-10: a folder this uid owns is looked into too, skipped folders or not: another uid's entry in it is named
@@ -1353,6 +1420,7 @@ const stepsSchema = z.strictObject({
   journal: digestSchema.nullable(),
   results: z.record(z.string(), z.array(digestSchema.nullable())),
   modes: z.record(z.string(), z.number().int().min(0).max(0o777)),
+  reads: z.array(repoPathSchema).optional(),
 });
 const stepsJson = (r: PendingRecord) =>
   prettyJson({
@@ -1367,6 +1435,7 @@ const stepsJson = (r: PendingRecord) =>
     journal: r.journal ?? null,
     results: r.results ?? {},
     modes: r.modes ?? {},
+    ...(r.reads === undefined ? {} : { reads: r.reads }),
   });
 // Writes staging's copy of the steps for `r` (at begin, and round 17, row 4, whenever results are recorded): 0644 on its
 // temp file before the rename, under the temp name derived for it, never through a link (writeCopy).
@@ -1824,7 +1893,12 @@ async function restore(root: string, record: PendingRecord, copies: ReadonlyMap<
       else left.push(`${p}: ${why}`);
     }
   };
-  for (const [p, c] of copies) await put(p, c, Object.hasOwn(record.base, p) ? record.base[p] : undefined);
+  for (const [p, c] of copies) {
+    // a read-only input (R4-7) the apply left as it was planned from: never written back; one a run step changed (a
+    // state its results list besides the base) is restored as any other path
+    if (record.reads?.includes(p) && (resultsOf(record, p) ?? []).every((d) => d === record.base[p])) continue;
+    await put(p, c, Object.hasOwn(record.base, p) ? record.base[p] : undefined);
+  }
   if (manifest !== undefined) await put(MANIFEST_PATH, manifest, record.manifest);
   return { restored, left, kept };
 }
@@ -2145,18 +2219,34 @@ async function baseOnDisk(root: string, plan: Plan): Promise<Map<string, Bytes |
 // Codex review A2-12: a path a completed step wrote must still hold what the last completed step on it left, a later step's
 // result (a run stopped before its journal save), or a state the record lists for it after that write (a command's): a path that went
 // back to its plan-time bytes is never skipped over as done, so the journal never records a result the disk doesn't hold.
-async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[], done: readonly number[], record: PendingRecord): Promise<void> {
+// Codex re-check R1-12, R2-9, R3-12: one pass over the steps indexes each path's steps (in order, with their results'
+// digests, each hashed once) and its last completed one, so each path is checked against its own history alone: the work
+// is linear in the steps and paths, not their product (a 10,000-file sync stopped near its end). Exported for the cost test.
+export async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[], done: readonly number[], record: PendingRecord): Promise<void> {
   const results = await stepsResults(root, record);
+  const isDone = new Set(done);
+  const history = new Map<string, { index: number; after: string | null }[]>();
+  const lastDone = new Map<string, number>(); // the position in the path's history of its last completed step
+  for (let i = 0; i < expected.length; i++) {
+    const e = expected[i];
+    if (e === null || e === undefined) continue;
+    const p = e.path;
+    let steps = history.get(p);
+    if (steps === undefined) history.set(p, (steps = []));
+    steps.push({ index: i, after: digestOf(e.after) });
+    if (isDone.has(i)) lastDone.set(p, steps.length - 1);
+  }
   for (const [p, want] of Object.entries(plan.base)) {
-    const last = Math.max(-1, ...done.filter((i) => expected[i]?.path === p));
-    if (last >= 0) {
-      let now: string | null;
-      try {
-        now = digestOf(await readOrNull(root, p));
-      } catch (e) {
-        throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
-      }
-      const leaves = expected.slice(last).flatMap((e) => (e?.path === p ? [digestOf(e.after)] : []));
+    let now: string | null;
+    try {
+      now = digestOf(await readOrNull(root, p));
+    } catch (e) {
+      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
+    }
+    const steps = history.get(p) ?? [];
+    const last = lastDone.get(p);
+    if (last !== undefined) {
+      const leaves = steps.slice(last).map((st) => st.after);
       // the record lists every state the apply left the path in, in order, its plan-time one too: only those from the last
       // completed write on count (a command run after it)
       const listed = resultsOf(results, p) ?? [];
@@ -2164,13 +2254,7 @@ async function assertResumable(root: string, plan: Plan, expected: readonly (Exp
       if (leaves.includes(now) || (from >= 0 && listed.slice(from).includes(now))) continue;
       throw new PlanError('stale', `${p} no longer holds what the apply wrote to it before it was interrupted; run ${cli()} apply --rollback, then plan again`);
     }
-    let now: string | null;
-    try {
-      now = digestOf(await readOrNull(root, p));
-    } catch (e) {
-      throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
-    }
-    if (now === want || expected.some((e) => e?.path === p && digestOf(e.after) === now)) continue;
+    if (now === want || steps.some((st) => st.after === now)) continue;
     throw new PlanError('stale', `${p} changed while the apply was interrupted; run ${cli()} apply --rollback, then plan again`);
   }
 }
@@ -2222,44 +2306,65 @@ async function markCompleted(root: string, record: PendingRecord, env: NodeJS.Pr
   return next;
 }
 
+// What each journaled path (and the manifest) holds right before a run step's command starts: its digest, or undefined
+// when its folder leads where izzy-ds reads nothing. recordRunResults compares against it.
+async function resultStates(root: string, record: PendingRecord): Promise<Map<string, string | null | undefined>> {
+  const out = new Map<string, string | null | undefined>();
+  for (const p of Object.keys(record.results ?? {})) out.set(p, await readOrNull(root, p).then(digestOf, () => undefined));
+  return out;
+}
+
 // After a run step's command exits, whatever its exit code (rounds 8 and 9): the state it left each journaled file and the
 // manifest in is one the apply itself left them in, so a rollback after a later stop reverts it rather than taking it for
-// the team's edit. A run killed while the command runs records nothing, so what it changed is a conflict, kept.
-async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv): Promise<PendingRecord> {
+// the team's edit. A run killed while the command runs records nothing, so what it changed is a conflict, kept. Codex
+// re-check R2-3, R3-1: only a path whose state differs from the one it had right before the command started (`before`,
+// resultStates) is recorded, so an edit the team made before the command started (one izzy-ds never wrote) stays the
+// team's; a path unreadable then or now records nothing (a rollback keeps it, naming the copy). Known limit (round 9, row
+// 4): a change the team makes while the command runs can't be told from the command's, and counts as the apply's.
+async function recordRunResults(root: string, record: PendingRecord, env: NodeJS.ProcessEnv, before: ReadonlyMap<string, string | null | undefined>): Promise<PendingRecord> {
   const now: [string, string | null][] = [];
-  for (const p of Object.keys(record.results ?? {})) {
-    try {
-      now.push([p, digestOf(await readOrNull(root, p))]);
-    } catch {
-      // its folder now leads where izzy-ds reads nothing: a rollback leaves it, with the reason
-    }
+  for (const [p, was] of before) {
+    if (was === undefined) continue;
+    const is = await readOrNull(root, p).then(digestOf, () => undefined);
+    if (is !== undefined && is !== was) now.push([p, is]);
   }
   return recordResults(root, record, env, now);
 }
 
-async function runStep(ctx: Context, step: RunStep): Promise<void> {
+/**
+ * Everything a run step checks before its command starts (Codex re-check R2-3, R3-1: none of it can fail once the command
+ * is under way, so a refusal here ran nothing and records nothing as the command's): the allowlist, the plan's own walk,
+ * each path argument inside the repo, and for an install the package dir and its lockfile by detection's rules
+ * (assertInstallTarget: R2-5, R3-3, R3-5). Returns the launch, which starts the command in the folder that check
+ * validated and throws on a non-zero exit.
+ */
+async function prepareRun(ctx: Context, step: RunStep): Promise<() => Promise<void>> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
-  for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
-  // Codex review A3-1: the lockfile detection chose is still a plain file at its place right before the install starts (a
-  // resumed apply too, since runStep runs per step), so the install rewrites only the file the plan named
-  if (ctx.plan.packageManager !== null && step.command[0] === PM_COMMANDS[ctx.plan.packageManager].install[0]) {
-    await assertPlainLockfile(ctx.root, ctx.plan.packageDir, ctx.plan.packageManager);
-  }
-  // Codex review A3-3: Corepack picks the package manager from the folder the process starts in, before the manager reads
-  // its dir flag, so the plan's package manager with `<dirFlag> <packageDir>` right after its binary starts in that package
-  // dir (resolved inside the repo), without the two words; the plan, and the allowlist, keep the argv as shown. The
-  // executable lookup stays anchored at the repo root.
-  const pm = ctx.plan.packageManager === null ? null : PM_COMMANDS[ctx.plan.packageManager];
+  const manager = ctx.plan.packageManager;
+  const pm = manager === null ? null : PM_COMMANDS[manager];
   const [bin, flag, dir, ...rest] = step.command;
-  const inPackage = pm !== null && bin === pm.install[0] && flag === pm.dirFlag && dir === ctx.plan.packageDir && dir !== '.';
+  const install = manager !== null && bin === pm!.install[0];
+  // first, so a package dir that became a link is refused naming where it leads
+  const target = install ? await assertInstallTarget(ctx.root, ctx.plan.packageDir, manager) : null;
+  for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
+  // Codex review A3-3: Corepack picks pnpm or Yarn from the folder the process starts in, before the manager reads its dir
+  // flag, so their `<dirFlag> <packageDir>` right after the binary becomes the folder the install starts in (the one
+  // assertInstallTarget checked), without the two words; the plan, and the allowlist, keep the argv as shown. Re-check
+  // R3-2: npm keeps its `--prefix <packageDir>` and starts at the root. Corepack doesn't pick npm, and npm started in a
+  // workspace member without an explicit prefix works on the workspace root, rewriting its lockfile, which the plan never
+  // named; with the prefix it works on the package dir alone.
+  const inPackage = install && manager !== 'npm' && flag === pm!.dirFlag && dir === ctx.plan.packageDir && dir !== '.';
   const argv = inPackage ? [bin!, ...rest] : step.command;
-  const cwd = inPackage ? await resolveInside(ctx.root, dir!) : ctx.root;
-  const { code, stderr } = await ctx.runner(argv, inPackage ? { cwd, repo: ctx.root } : { cwd });
-  if (code !== 0) {
-    const tail = stderr.trim().slice(-2000);
-    throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
-  }
+  const cwd = inPackage ? target! : ctx.root;
+  const repo = ctx.top ?? ctx.root;
+  return async () => {
+    const { code, stderr } = await ctx.runner(argv, { cwd, repo });
+    if (code !== 0) {
+      const tail = stderr.trim().slice(-2000);
+      throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
+    }
+  };
 }
 
 // Writes (or, for null, removes) a file step's result. Right before it, the step's ownership is checked again with
@@ -2325,13 +2430,7 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
   // record of this user's claims it, no owner.json makes it this run's): it may hold the only copies of an apply whose
   // record is lost, so it is never written into, and a begin that fails never removes it (beginFailed removes only the
   // folder this run made, which this check makes the only one there can be under the apply lock)
-  if (await stagingExists(root, plan.digest)) {
-    throw new PlanError(
-      'pending',
-      `${stagingDir(plan.digest)} already exists, and no apply izzy-ds can finish claims it: it may hold the only copies from before an earlier apply of this plan, so izzy-ds changed nothing; ` +
-        `run ${cli()} apply --rollback --adopt to list it, or move it out of the repo once you no longer need it, then apply again`,
-    );
-  }
+  if (await stagingExists(root, plan.digest)) throw new PlanError('pending', stagingTaken(plan.digest));
   const journalBefore = digestOf(await readOrNull(root, JOURNAL_PATH));
   const real: [string, { dir: string; dev: string | null; ino: string | null; birth: string }][] = [];
   const segments = new Map<string, SegmentId>();
@@ -2381,30 +2480,68 @@ async function startTransaction(root: string, plan: Plan, env: NodeJS.ProcessEnv
     journal: journalBefore,
     results: Object.fromEntries([...results].map(([p, ds]) => [p, [...ds]])),
     modes: Object.fromEntries(modes),
+    marksCompletion: true,
+    reads: readsOf(plan),
   };
   // Round 14, row 4: the per-user record first, before any staging folder exists, so every one this run makes is claimed
   // by its record, which a sweep alone trusts (a stop before the copies are all made leaves a record whose files are as the
   // plan saw them: --rollback restores nothing and finishes). Then who begins it (round 13, row 1(a); round 14, row 3: with
   // its name and gid) in owner.json, before any copy, then the copies, then the journal's `pending`, the same owner in it.
+  const reserved: Reserved = {};
   try {
-    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt);
+    await begin(root, plan, env, journal, record, backups, initial, modes, manifest, startedAt, reserved);
   } catch (e) {
     if (e instanceof PlanError || e instanceof ApplyError) throw e;
-    throw await beginFailed(root, plan.digest, env, e);
+    throw await beginFailed(root, plan.digest, env, e, reserved.made);
   }
 }
 
+// Codex re-check R2-2: the staging folder this begin made, as mkdir made it (exclusively: a folder already at its name,
+// put there after the check above, is never taken for this run's), and the check each begin write and the failure
+// clean-up make that the folder there is still that one.
+interface Reserved {
+  made?: FolderIdentity;
+}
+async function stillReserved(root: string, id: string, made: FolderIdentity): Promise<boolean> {
+  const st = await lstat(path.join(await resolveInside(root, '.'), ...stagingDir(id).split('/')), { bigint: true }).catch(() => null);
+  return st !== null && st.isDirectory() && st.dev === made.dev && st.ino === made.ino && (made.birth === 0n || st.birthtimeNs === made.birth);
+}
+const notReserved = (id: string) =>
+  new Error(`${stagingDir(id)} is no longer the folder this apply made for its copies; izzy-ds wrote nothing more into it and leaves it as it is`);
+// Makes `.izzy-ds/staging/<hex>` for this begin, each missing level above it first (one there already is used: those
+// two are izzy-ds's own folders, checked real by assertStagingReal), the last one exclusively.
+async function reserveStaging(root: string, id: string, reserved: Reserved): Promise<void> {
+  await assertStagingReal(root, id);
+  const segments = stagingDir(id).split('/');
+  for (let i = 1; i < segments.length; i++) {
+    await mkdirSafe(root, segments.slice(0, i).join('/')).catch((e: unknown) => {
+      if (codeOf(e) !== 'EEXIST') throw e;
+    });
+  }
+  try {
+    reserved.made = await mkdirSafe(root, stagingDir(id));
+  } catch (e) {
+    if (codeOf(e) !== 'EEXIST') throw e;
+    throw new PlanError('pending', stagingTaken(id));
+  }
+  await ownPathLikeFolder(root, stagingDir(id));
+}
+const stagingTaken = (id: string) =>
+  `${stagingDir(id)} already exists, and no apply izzy-ds can finish claims it: it may hold the only copies from before an earlier apply of this plan, so izzy-ds changed nothing; ` +
+  `run ${cli()} apply --rollback --adopt to list it, or move it out of the repo once you no longer need it, then apply again`;
+
 // PR #21 review: a plain I/O failure while the transaction begins (ENOSPC or EDQUOT on a copy, EROFS, EACCES) changed nothing
 // in the repo: begin writes only the per-user record, staging and, last, the journal's `pending`. While that `pending` isn't
-// saved, the run undoes its own begin (its staging folder, then its record: startTransaction refuses a staging folder
-// already at the plan's name, Codex A2-6, so the one removed is the one this run made), so nothing is left pending and the plan can
-// be applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
-async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown): Promise<ApplyError> {
+// saved, the run undoes its own begin (its staging folder, then its record), so nothing is left pending and the plan can be
+// applied again once the cause is fixed. Otherwise, or when the undo fails too, it names the rollback, which finishes it.
+// Codex A2-6, re-check R2-2: the staging folder removed is only the one this run made (`made`, reserveStaging), still that
+// folder by its identity; none made yet, or another one there now (one moved in after the check), is left as it is.
+async function beginFailed(root: string, id: string, env: NodeJS.ProcessEnv, e: unknown, made: FolderIdentity | undefined): Promise<ApplyError> {
   const failed = `starting the apply failed: ${messageOf(e)}; nothing in the repo was changed`;
   const none = { stepIndex: null, restored: [], ran: [] };
   try {
     if ((await loadJournal(root)).pending?.id !== id) {
-      await removeStagingDir(root, id);
+      if (made !== undefined && (await stillReserved(root, id, made))) await removeStagingDir(root, id);
       await updateRecords(root, env, (all, realRoot) => {
         if (all.get(realRoot)?.id === id) all.delete(realRoot);
       });
@@ -2429,8 +2566,23 @@ async function begin(
   modes: Map<string, number>,
   manifest: Bytes | null,
   startedAt: string,
+  reserved: Reserved,
 ): Promise<void> {
   await updateRecords(root, env, (all, realRoot) => void all.set(realRoot, record));
+  try {
+    await reserveStaging(root, plan.digest, reserved);
+  } catch (e) {
+    // nothing of this run's is in staging: its record goes, so it claims no folder it never made
+    await updateRecords(root, env, (all, realRoot) => {
+      if (all.get(realRoot)?.id === plan.digest) all.delete(realRoot);
+    });
+    throw e;
+  }
+  const made = reserved.made!;
+  const copy = async (write: () => Promise<unknown>) => {
+    if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
+    await write();
+  };
   // round 15, row 3: with the per-user folder's identity now that its record is in it
   const me = await whoAmI(env);
   const name = me === null ? undefined : myName();
@@ -2445,12 +2597,13 @@ async function begin(
           ...(process.getgid ? { gid: process.getgid() } : {}),
         };
   if (owner !== null) {
-    await writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state');
+    await copy(() => writeCopy(root, plan.digest, '.izzy-ds/owner.json', bytes(ownerJson(plan.digest, owner)), 'state'));
   }
   // round 16: staging's copy of the steps, before any step, so --adopt (and this owner, its journal lost) can roll it back
-  await writeSteps(root, record);
-  for (const [p, copy] of backups) if (copy !== null) await writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p));
-  if (manifest !== null) await writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH));
+  await copy(() => writeSteps(root, record));
+  for (const [p, to] of backups) if (to !== null) await copy(() => writeCopy(root, plan.digest, p, initial.get(p)!, modes.get(p)));
+  if (manifest !== null) await copy(() => writeCopy(root, plan.digest, MANIFEST_PATH, manifest, modes.get(MANIFEST_PATH)));
+  if (!(await stillReserved(root, plan.digest, made))) throw notReserved(plan.digest);
   await writeJournal(root, { ...journal, pending: { id: plan.digest, startedAt, done: [], backups: record.backups, ...(owner ?? {}) } }, plan.digest);
 }
 
@@ -2471,8 +2624,8 @@ async function stepAt(root: string, plan: Plan, index: number, opts?: ApplyOptio
     const record = await recordOf(root, journal.pending, env);
     const ctx = await context(root, plan, journal, opts);
     if (step.kind === 'run') {
-      await assertNoCommittedNodeModules(root, step.command);
-      return runStep(ctx, step);
+      ctx.top = await assertNoCommittedNodeModules(root, step.command);
+      return (await prepareRun(ctx, step))();
     }
     await writeStep(ctx, step, stepResult(step, await readOrNull(root, stepPath(step)!), index), record, env);
   });
@@ -2825,6 +2978,7 @@ async function rollbackLocked(root: string, env: NodeJS.ProcessEnv): Promise<str
     // A record marked with its kept list is a rollback stopped in its clean-up (round 11, row 3): rollBack finishes that
     // clean-up and the list is reported again, whether or not its staging folder was swept yet.
     const record = await ownRecord(root, env);
+    if (record !== null && !isMarked(record) && legacyCompletion(record, journal) && (await stagingExists(root, record.id))) throw completionUnknown(record.id);
     if (record !== null && (isMarked(record) || (!completedIn(record, journal) && (await stagingExists(root, record.id))))) {
       const known = await stepsResults(root, record); // round 17, row 4
       return finishedAfterStop(root, known, await rollBack(root, known, journal, env, true));
@@ -3005,16 +3159,19 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   // one listing per apply (round 2, I-2; round 4, the shared check/git.ts one): nothing in any node_modules folder in the
   // repository is committed
   const firstRun = plan.steps.find((st) => st.kind === 'run');
-  if (firstRun?.kind === 'run') await assertNoCommittedNodeModules(root, firstRun.command);
+  if (firstRun?.kind === 'run') ctx.top = await assertNoCommittedNodeModules(root, firstRun.command);
   if (record === null) await assertPlanAllowed(root, plan.command, plan.steps, journal, ctx.links);
   await assertStagingReal(root, plan.digest);
 
   // 3. base: what the plan was made against, and what each step finds and leaves. A resume needs every staged copy, the
   // manifest's too, before it writes anything (round 11, row 1): otherwise a failure after it could no longer be undone
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
+  // Codex re-check R2-9: the checkpoint read once, for the resume check and for the steps the run skips alike
+  let checkpoint: number[] | null = null;
   if (record !== null) {
     await resumeManifest(root, record);
-    await assertResumable(root, plan, expected, await doneSteps(root, plan, journal.pending!), record);
+    checkpoint = await doneSteps(root, plan, journal.pending!);
+    await assertResumable(root, plan, expected, checkpoint, record);
   }
 
   // 4. the transaction
@@ -3025,7 +3182,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     record = await recordOf(root, journal.pending!, env);
   }
   if (resuming) await removeDebris(root, record, false); // the temp files a killed run left
-  const done = new Set(await doneSteps(root, plan, journal.pending!));
+  const done = new Set(checkpoint ?? (await doneSteps(root, plan, journal.pending!)));
   const previouslyDone = done.size;
   const ran: string[][] = [];
   let index: number | null = null;
@@ -3041,22 +3198,26 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
       index = i;
       if (done.has(i)) continue;
       if (step.kind === 'run') {
+        // Codex re-check R2-3, R3-1: every check first; a refusal there started nothing, so the in-process rollback keeps
+        // its write guard (`wrote`) and a file the team saved meanwhile stays theirs
+        const launch = await prepareRun({ ...ctx, journal }, step);
+        // what the command changed in the journaled files is recorded once it exits, whatever its exit code (round 9, row
+        // 3): the apply's own, so a rollback after a later stop reverts it (recordRunResults: against the states right
+        // before it started)
+        const before = await resultStates(root, record);
         ran.push(step.command);
-        // what the command left the journaled files in is recorded once it exits, whatever its exit code (round 9, row 3):
-        // the apply's own, so a rollback after a later stop reverts it. Known limit (round 9, row 4): a change the team
-        // makes while the command runs can't be told from the command's, and counts as the apply's
         unrecordedRun = true;
         try {
-          await runStep({ ...ctx, journal }, step); // re-run on resume: only idempotent installs are allowed
+          await launch(); // re-run on resume: only idempotent installs are allowed
         } catch (e) {
           const failed = record;
-          record = await recordRunResults(root, failed, env).then(
+          record = await recordRunResults(root, failed, env, before).then(
             (r) => ((unrecordedRun = false), r),
             () => failed,
           ); // the step's own failure is what is reported
           throw e;
         }
-        record = await recordRunResults(root, record, env);
+        record = await recordRunResults(root, record, env, before);
         unrecordedRun = false;
         // Codex IMP-1: an impeccable install's bundle, as the install left it, recorded before the step's checkpoint
         const previous = record.impeccable ?? (await loadManifest(root)).impeccable;
@@ -3078,6 +3239,12 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
     }
     // 7. the manifest, then the journal entry with pending cleared
     index = null;
+    // Codex re-check R4-7: the read-only inputs the plan was made from (A4-8) are still as planned when it is committed: an
+    // edit made while it applied (a pin changed while the repair wrote the old pin's mirror) fails it, and the rollback
+    // undoes the writes and leaves the edit (restore skips a read-only input)
+    for (const p of readsOf(plan)) {
+      if (digestOf(await readOrNull(root, p)) !== plan.base[p]) throw new Error(`${p} changed while izzy-ds was applying the plan, which was made from it; plan the command again`);
+    }
     // what an impeccable install step left on disk is read now, after every step ran, so the record exists only when the run succeeded
     const before = await loadManifest(root);
     // Codex IMP-1: what each install step left, as recorded when it succeeded; a record begun by a build before that
