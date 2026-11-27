@@ -12,7 +12,7 @@ import { assertStateHomeYours, ensureUserStateDir, pendingRecordPath, shellWord,
 import { writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
-import { CLI } from './helpers/printed.js';
+import { CLI, PINNED } from './helpers/printed.js';
 
 // Task 3, round 15 (task-3-round15.md), the round-14 re-reviewer's findings (r14-review/findings.md in the ledger). Every
 // repo, folder, plan, record and file below is a test input. As in rounds 13 and 14, "another run" here is the same uid with
@@ -367,10 +367,10 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending: { ...journal.pending, uid: 4242, user: userInfo().username, stateDir: dir } }, null, 2));
     chmodSync(closed, 0o000);
     onExit = () => chmodSync(closed, 0o700);
-    const setpriv = `sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`;
-    const way = process.platform === 'linux' ? `run ${setpriv}` : `run ${CLI} apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    const setpriv = `sudo setpriv --reuid=4242 --regid=${process.getgid!()} --clear-groups env XDG_CONFIG_HOME=${path.dirname(dir)} ${PINNED} apply --rollback`;
+    const way = process.platform === 'linux' ? `run ${setpriv}` : `run ${PINNED} apply --rollback as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     // round 18 (finding 4): the --adopt that can finish it is the owner's, from that folder
-    const adopt = process.platform === 'linux' ? `run ${setpriv} --adopt` : `run ${CLI} apply --rollback --adopt as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
+    const adopt = process.platform === 'linux' ? `run ${setpriv} --adopt` : `run ${PINNED} apply --rollback --adopt as uid 4242, with XDG_CONFIG_HOME=${path.dirname(dir)}`;
     const said = message(await outcome(rollbackPending(f.root, otherEnv())));
     // round 17, row 3: a folder this run can't read is never answered as reachable; --adopt is named too
     expect(said).toBe(`${head(plan.digest, 4242, dir, `, which uid ${me} can't read`)}${way}; ${ELSEWHERE}; if that run, container or machine is gone for good, ${adopt}`);
@@ -384,7 +384,7 @@ describe.skipIf(!posix)('row 6 (N-4): the way out names the user this machine ha
     writeFileSync(at(JOURNAL_PATH), JSON.stringify({ ...journal, pending }, null, 2));
     // its own uid, from another per-user folder, under a sudo from another uid
     const said = message(await outcome(rollbackPending(f.root, { ...otherEnv(), SUDO_UID: String(me + 1) })));
-    expect(said).toContain(`: run sudo -u ${shellWord(userInfo().username)} env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${CLI} apply --rollback; ${ELSEWHERE}`);
+    expect(said).toContain(`: run sudo -u ${shellWord(userInfo().username)} env XDG_CONFIG_HOME=${path.dirname(stateOf(f.env))} ${PINNED} apply --rollback; ${ELSEWHERE}`);
   });
 });
 

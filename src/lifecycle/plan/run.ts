@@ -19,7 +19,9 @@ import { escapeControls } from './diff.js';
 import { OwnershipError } from './ownership.js';
 import { PlanError, type LifecycleCommand } from './types.js';
 
-export type CommandRunner = (argv: string[], opts: { cwd: string }) => Promise<{ code: number; stderr: string }>;
+// `cwd`: the folder the child starts in; `repo` (Codex review A3-3): the repository root the executable lookup is anchored at
+// (PATH entries inside it skipped), when the child starts in a folder below it; absent, `cwd` is the repo.
+export type CommandRunner = (argv: string[], opts: { cwd: string; repo?: string }) => Promise<{ code: number; stderr: string }>;
 export interface PmCommands {
   install: string[]; // after a package.json edit
   frozen: string[]; // CI install from the lockfile
@@ -297,21 +299,21 @@ function spawnOnce(file: string, args: string[], cwd: string, env: NodeJS.Proces
 
 /**
  * The runner for allowed commands. `izzy-ds …` runs as `process.execPath <pkgRoot>/dist/cli/index.js …` (never through
- * PATH or npx); any other program is looked up on PATH, skipping relative entries and entries inside the repo (`cwd`),
+ * PATH or npx); any other program is looked up on PATH, skipping relative entries and entries inside the repo (`repo`, else `cwd`),
  * and the child gets that PATH too (childEnv). So no program is resolved from inside the repo; but an install step runs
  * the project's own install scripts and package-manager config, as `npm install` would. It spawns through cross-spawn
  * with no `shell` option, so a Windows `.cmd` shim is escaped for cmd.exe. Stored paths stay POSIX; `path.join` converts
  * them only here. `pkgRoot` defaults to packageRoot().
  */
 export function createRunner(pkgRoot?: string): CommandRunner {
-  return async (argv, { cwd }) => {
+  return async (argv, { cwd, repo = cwd }) => {
     const [bin, ...args] = argv;
     if (bin === undefined) return { code: 127, stderr: 'no command' };
     const key = pathKey(process.env);
-    const dirs = await outsidePath(process.env[key], cwd);
+    const dirs = await outsidePath(process.env[key], repo);
     const env = childEnv(process.env, dirs);
     if (bin === 'izzy-ds') return spawnOnce(process.execPath, [path.join(pkgRoot ?? packageRoot(), 'dist', 'cli', 'index.js'), ...args], cwd, env);
-    const file = await findProgram(bin, dirs, env, await realpath(cwd).catch(() => path.resolve(cwd)));
+    const file = await findProgram(bin, dirs, env, await realpath(repo).catch(() => path.resolve(repo)));
     if (file === null) return { code: 127, stderr: `${bin} was not found on PATH (outside the repo)` };
     return spawnOnce(file, args, cwd, env);
   };

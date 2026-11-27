@@ -13,7 +13,7 @@ import { sha256 } from '../../src/core/safe-fs.js';
 import { tempDir } from '../helpers/temp.js';
 import { applyOpts, draft, planned, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, transcript, type Followed } from './helpers/follow.js';
-import { CLI } from './helpers/printed.js';
+import { CLI, PINNED } from './helpers/printed.js';
 
 // Task 3, rounds 11 and 12 (task-3-round11.md, task-3-round12.md): izzy-ds run as root, with real root-owned files. These run
 // only as root (the Linux container of the round's gate), with IZZY_SUDO_TEST_USER=<uid>:<gid> naming the developer's account
@@ -129,14 +129,14 @@ const IN_JOURNAL = `${JOURNAL_PATH} records an apply in progress`;
 const inStaging = (id: string) => `${stagingDir(id)} holds an apply in progress`;
 const ADOPT = `if that run, container or machine is gone for good, run ${CLI} apply --rollback --adopt`;
 // round 17, row 3: root's transaction where rule (a) lets root work: --adopt as root, with root's recorded folder
-const ROOT_ADOPT = `if that run, container or machine is gone for good, run sudo env XDG_CONFIG_HOME=/root/.config ${CLI} apply --rollback --adopt`;
+const ROOT_ADOPT = `if that run, container or machine is gone for good, run sudo env XDG_CONFIG_HOME=/root/.config ${PINNED} apply --rollback --adopt`;
 // whether the developer can look at `p` (stat): another uid's per-user folder, under a HOME of mode 0700, usually can't be
 const canStat = (p: string) => spawnSync('stat', [p], { uid, gid }).status === 0;
 // Round 17, row 3: `reader`, a uid that can't read `dir` (another uid's per-user folder usually is one), is never told the
 // transaction can be reached: the refusal says so, and names --adopt after the run-as-owner way out (`adopt`: unprefixed, or
 // root's in a checkout rule (a) lets root work in)
 // Round 18 (finding 4): that --adopt is, by default, the owner's own way out with --adopt (only the owner can check its lock)
-const ownersAdopt = (way: string) => `if that run, container or machine is gone for good, ${way.replace(`${CLI} apply --rollback`, `${CLI} apply --rollback --adopt`)}`;
+const ownersAdopt = (way: string) => `if that run, container or machine is gone for good, ${way.replace(' apply --rollback', ' apply --rollback --adopt')}`;
 const notYours = (subject: string, id: string, owner: number, dir: string, way: string | null, reader?: number, adopt?: string) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${way === null ? ", which isn't here" : reader === undefined ? '' : `, which uid ${reader} can't read`}; ` +
   `izzy-ds finishes a transaction only as the uid that began it, from that record, so nothing was changed: ${way === null ? `${ELSEWHERE}; ${ADOPT}` : reader === undefined ? `${way}; ${ELSEWHERE}` : `${way}; ${ELSEWHERE}; ${adopt ?? ownersAdopt(way)}`}`;
@@ -144,13 +144,14 @@ const notYours = (subject: string, id: string, owner: number, dir: string, way: 
 const lostAt = (subject: string, id: string, owner: number, dir: string, why: string) =>
   `${subject} (${id}) that ${owner === 0 ? 'root' : `uid ${owner}`} began, with its record in ${dir}${why}; izzy-ds finishes a transaction only as the uid that ` +
   `began it, from that record, so nothing was changed: ${ELSEWHERE}; ${ADOPT}`;
-const viaXdg = (prefix: string, dir: string) => `run ${prefix}env XDG_CONFIG_HOME=${path.dirname(dir)} ${CLI} apply --rollback`;
+// Codex review A2-1: a prefixed way out (another uid) names the pinned form, never the checkout's
+const viaXdg = (prefix: string, dir: string) => `run ${prefix}env XDG_CONFIG_HOME=${path.dirname(dir)} ${prefix === '' ? CLI : PINNED} apply --rollback`;
 // round 14, row 3: the container's accounts by name (sudo -u <name>): the developer, and the two others
 const DEV = 'node';
 // The way out as printed, run through sh by `from` (the developer by default): its prefix (`sudo`, `sudo -u <name>` or
 // `sudo setpriv …`, given -n, and HOME kept or reset as the test says) and its `env XDG_CONFIG_HOME=…`, with
 // the printed pinned izzy-ds's `apply --rollback` (fix 2d: `npx izzy-ds@<v>` here, no local install) as this child's --rollback.
-const WAY = /: run (.*?)(?:env XDG_CONFIG_HOME=('(?:[^']|'\\'')*'|\S+) )?npx izzy-ds@\S+ apply --rollback; if izzy-ds ran in a container or on another machine, finish it there(?:; if that run, container or machine is gone for good, run .*)?$/;
+const WAY = /: run (.*?)(?:env XDG_CONFIG_HOME=('(?:[^']|'\\'')*'|\S+) )?npx (?:--prefix=\/ )?izzy-ds@\S+ apply --rollback; if izzy-ds ran in a container or on another machine, finish it there(?:; if that run, container or machine is gone for good, run .*)?$/;
 const shq = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
 function followWay(s: Setup, said: string, home: 'reset' | 'kept', from = { uid, gid, home: s.g.home }): Out {
   const m = WAY.exec(said);
@@ -802,7 +803,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
     chmodSync(path.join(s.g.root, JOURNAL_PATH), 0o600);
     const refusal =
       `${JOURNAL_PATH} belongs to root, and uid ${uid} can't read it: it may hold an apply in progress that root began; izzy-ds finishes a transaction only as ` +
-      `the uid that began it, so nothing was changed: run sudo ${CLI} apply --rollback; ${ELSEWHERE}`;
+      `the uid that began it, so nothing was changed: run sudo ${PINNED} apply --rollback; ${ELSEWHERE}`;
     expect(run(s, 'rollback')).toEqual({ error: refusal });
     expect(run(s, 'plan', { steps: [editX] })).toEqual({ error: refusal });
     expect([...(followWay(s, refusal, 'reset').ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
@@ -815,7 +816,7 @@ describe.runIf(realSudo)('round 14, rows 2, 4, 7, 8 and 10: the CLI, the sweep, 
     chmodSync(path.join(s.g.root, stagingDir(id)), 0o700);
     const refusal =
       `${stagingDir(id)} belongs to root, and uid ${uid} can't read it: it may hold an apply in progress that root began; izzy-ds finishes a transaction only ` +
-      `as the uid that began it, so nothing was changed: run sudo ${CLI} apply --rollback; ${ELSEWHERE}`;
+      `as the uid that began it, so nothing was changed: run sudo ${PINNED} apply --rollback; ${ELSEWHERE}`;
     expect(run(s, 'rollback')).toEqual({ error: refusal });
     expect([...(followWay(s, refusal, 'reset').ok as string[])].sort()).toEqual(['docs/new/a.md', 'docs/x.md']);
   });
@@ -1216,8 +1217,8 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     return s;
   }
   for (const [variant, first, hops] of [
-    ['V8, as printed', `sudo ${CLI} apply --rollback`, 2],
-    ["V8, root's per-user folder gone", `sudo ${CLI} apply --rollback`, 2],
+    ['V8, as printed', `sudo ${PINNED} apply --rollback`, 2],
+    ["V8, root's per-user folder gone", `sudo ${PINNED} apply --rollback`, 2],
     ["V8, from the developer's own --rollback", 'izzy-ds apply --rollback', 3],
     ['V8, the control: sudo … --adopt typed by hand', 'sudo izzy-ds apply --rollback --adopt', 2], // HOME kept: root sets a folder of its own first
   ] as const) {
@@ -1275,7 +1276,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
       out: '',
       err:
         `izzy-ds apply: ${JOURNAL_PATH} belongs to root, and uid ${uid} can't read it: it may hold an apply in progress that root began; izzy-ds finishes a ` +
-        `transaction only as the uid that began it, so nothing was changed: run sudo ${CLI} apply --rollback; ${ELSEWHERE}\n`,
+        `transaction only as the uid that began it, so nothing was changed: run sudo ${PINNED} apply --rollback; ${ELSEWHERE}\n`,
     });
   });
 
@@ -1290,7 +1291,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     rmSync(path.join(otherXdg, 'izzy-ds', 'pending.json'));
     const t = await followAs(s, 'izzy-ds apply --rollback', s.g.home);
     await finishedWithin(t, 6, s);
-    expect(t.messages.join('\n')).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} ${CLI} apply --rollback --adopt`);
+    expect(t.messages.join('\n')).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} ${PINNED} apply --rollback --adopt`);
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new/a.md'))]).toEqual(['x\n', false]);
     expect(await pendingOf(s)).toBeNull();
   });
@@ -1366,7 +1367,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     await finishedWithin(t, 4, s);
     const said = t.messages.join('\n');
     expect(said).not.toContain('chown');
-    expect(said).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} ${CLI} apply --rollback --adopt`);
+    expect(said).toContain(`run sudo -u other env XDG_CONFIG_HOME=${realpathSync.native(otherXdg)} ${PINNED} apply --rollback --adopt`);
     expect(existsSync(path.join(s.dir, 'pending.json')) ? readFileSync(path.join(s.dir, 'pending.json'), 'utf8') : '').not.toContain('listed');
     expect([read(s, 'docs/x.md'), existsSync(path.join(s.g.root, 'docs/new/a.md'))]).toEqual(['x\n', false]);
   });
@@ -1467,7 +1468,7 @@ describe.runIf(realSudo)('round 17: the ways out of the root and other-uid shape
     t.results['docs/x.md'] = [...(t.results['docs/x.md'] ?? []), sha256('x2\nnpm reformatted\n')];
     writeFileSync(steps, JSON.stringify(t, null, 2));
     writeFileSync(path.join(s.g.root, 'docs/x.md'), 'x2\nnpm reformatted\n');
-    const walk = await followAs(s, `sudo ${CLI} apply --rollback`, devHome());
+    const walk = await followAs(s, `sudo ${PINNED} apply --rollback`, devHome());
     await finishedWithin(walk, 2, s);
     expect(walk.messages.join('\n')).not.toContain('kept your version');
     await rolledBack(s);

@@ -70,7 +70,7 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } fr
 import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
-import { assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
+import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
 
@@ -724,8 +724,25 @@ const ELSEWHERE = 'if izzy-ds ran in a container or on another machine, finish i
 // (withCli) and every message reads it through cli(); nested entries reuse it. The local install's form is printed as an
 // absolute path: a way out may be run under sudo or from a folder below the root, where `./node_modules/.bin` would not
 // resolve. Outside an entry (no store) it is the npx form, which always runs this version.
-const printedCli = new AsyncLocalStorage<string>();
-const cli = () => printedCli.getStore() ?? `npx izzy-ds@${kitVersion()}`;
+// Codex review A2-1: a way out that changes identity (a `sudo …` prefix, or `… as uid <n>`) never names the checkout's
+// executable: whoever can write the checkout's node_modules could run code as that uid before any ownership check. Nor the
+// plain `npx izzy-ds@<v>`: npm exec runs the local project's install when its version matches (npm-exec docs; probe in
+// the ledger's b/red/A2-1-npx-probe.txt). `--prefix=/` makes npm look for the local project at `/`, so it runs the pinned
+// version from npm's cache or the registry, with the shell's folder kept as the command's.
+// Codex review A2-11: an entry run from a shell in another folder than the root (`--root ../B` from A) prints the root
+// it worked on, `--root <abs>`, so the printed command, followed from that shell, finishes the same transaction.
+const printedCli = new AsyncLocalStorage<{ plain: string; pinned: string }>();
+const shellFolder = new AsyncLocalStorage<string>();
+const cli = () => printedCli.getStore()?.plain ?? `npx izzy-ds@${kitVersion()}`;
+/** The command for a way out run as `prefix` (`''`: as the reader; any other, or null for `as uid <n>`: another uid). */
+const cliAs = (prefix: string | null) => (prefix === '' ? cli() : (printedCli.getStore()?.pinned ?? `npx --prefix=/ izzy-ds@${kitVersion()}`));
+/**
+ * Runs `fn` with `cwd` as the folder of the shell that reads what the lifecycle entries print (the CLI's current folder):
+ * a printed way out then names the project root with `--root` when it is another folder. Outside it, nothing is added.
+ */
+export function printingFrom<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
+  return shellFolder.run(cwd, fn);
+}
 async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => Promise<T>): Promise<T> {
   if (printedCli.getStore() !== undefined) return fn();
   let packageDir = '.';
@@ -735,8 +752,12 @@ async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => P
     // no config yet (init's first plan creates it), or one that can't be read: the root's install, else the npx form
   }
   const found = await cliCommand(root, packageDir, pkgRoot);
-  const printed = found === localCli(packageDir) ? shellWord(path.join(path.resolve(root), ...packageDir.split('/'), 'node_modules', '.bin', 'izzy-ds')) : found;
-  return printedCli.run(printed, fn);
+  const exe = found === localCli(packageDir) ? shellWord(path.join(path.resolve(root), ...packageDir.split('/'), 'node_modules', '.bin', 'izzy-ds')) : found;
+  const shell = shellFolder.getStore();
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const here = shell === undefined ? realRoot : await realpath(shell).catch(() => path.resolve(shell));
+  const flag = here === realRoot ? '' : ` --root ${shellWord(realRoot)}`;
+  return printedCli.run({ plain: `${exe}${flag}`, pinned: `npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)}${flag}` }, fn);
 }
 type Subject = { journal: true } | { staging: string };
 const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);
@@ -762,11 +783,11 @@ async function adoptWay(root: string, owner: Owner | undefined, me: Me, env: Nod
     const self = me.uid === 0 ? '' : await selfPrefix(me, env);
     if (self === '') return adoptWayPlain();
     const xdg = me.stateDir !== null && (await refusedFor(me.stateDir, me.uid)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(me.stateDir))} ` : '';
-    return `if that run, container or machine is gone for good, run ${self}${xdg}${cli()} apply --rollback --adopt`;
+    return `if that run, container or machine is gone for good, run ${self}${xdg}${cliAs(self)} apply --rollback --adopt`;
   }
   const dir = owner?.stateDir;
   const xdg = dir !== undefined && (await refusedFor(dir, 0)) === null ? `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} ` : '';
-  return `if that run, container or machine is gone for good, run ${prefix}${xdg}${cli()} apply --rollback --adopt`;
+  return `if that run, container or machine is gone for good, run ${prefix}${xdg}${cliAs(prefix)} apply --rollback --adopt`;
 }
 async function adoptPrefix(root: string, owner: Owner | undefined, me: Me, env: NodeJS.ProcessEnv): Promise<string> {
   if (owner?.uid !== 0 || process.platform === 'win32') return '';
@@ -816,7 +837,7 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
     return new PlanError(
       'pending',
       `${headOf(subject, id, owner, `, which uid ${me.uid} can't read (${decision.folder} can't be entered)`)}make it readable again (chmod u+rwx ` +
-        `${shellWord(decision.folder)}), then run ${self}${cli()} apply --rollback`,
+        `${shellWord(decision.folder)}), then run ${self}${cliAs(self)} apply --rollback`,
     );
   }
   const head = headOf(subject, id, owner, decision.why);
@@ -826,8 +847,8 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
   const xdg = dir === undefined ? '' : `env XDG_CONFIG_HOME=${shellWord(path.dirname(dir))} `;
   const run =
     as === null
-      ? `run ${cli()} apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
-      : `run ${as}${xdg}${cli()} apply --rollback`;
+      ? `run ${cliAs(null)} apply --rollback as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+      : `run ${as}${xdg}${cliAs(as)} apply --rollback`;
   // round 17, row 3: a recorded folder this run can't read may no longer hold the record: --adopt too, as the uid that can.
   // Round 18 (finding 4): that uid is its owner, the one that can read the folder (row 9: --adopt by anyone else refuses on
   // the lock it can't check), so it is the owner's --adopt, from that folder, unless root may take it over (rule (a)).
@@ -838,8 +859,8 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
       rootWay !== ''
         ? await adoptWay(root, owner, me, env)
         : as === null
-          ? `${gone}${cli()} apply --rollback --adopt as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
-          : `${gone}${as}${xdg}${cli()} apply --rollback --adopt`;
+          ? `${gone}${cliAs(null)} apply --rollback --adopt as uid ${owner.uid}${dir === undefined ? '' : `, with XDG_CONFIG_HOME=${shellWord(path.dirname(dir))}`}`
+          : `${gone}${as}${xdg}${cliAs(as)} apply --rollback --adopt`;
     return new PlanError('pending', `${head}${run}; ${ELSEWHERE}; ${adopt}`);
   }
   return new PlanError('pending', `${head}${run}; ${ELSEWHERE}`);
@@ -848,7 +869,7 @@ async function refusalOf(root: string, subject: Subject, id: string, owner: Owne
 async function notReadable(what: string, owner: Owner, me: Me, env: NodeJS.ProcessEnv): Promise<PlanError> {
   const who = owner.uid === 0 ? 'root' : `uid ${owner.uid}`;
   const as = await asOwner(owner, me, env);
-  const run = as === null ? `run ${cli()} apply --rollback as uid ${owner.uid}` : `run ${as}${cli()} apply --rollback`;
+  const run = as === null ? `run ${cliAs(null)} apply --rollback as uid ${owner.uid}` : `run ${as}${cliAs(as)} apply --rollback`;
   return new PlanError(
     'pending',
     `${what} belongs to ${who}, and uid ${me.uid} can't read it: it may hold an apply in progress that ${who} began; izzy-ds finishes a transaction only as ` +
@@ -1940,6 +1961,15 @@ async function cleanUpApplied(root: string, digest: string, env: NodeJS.ProcessE
   await updateRecords(root, env, (all, realRoot) => {
     if (all.get(realRoot)?.id === digest) all.delete(realRoot);
   });
+  // group a's cross item 2 (A1-5, A1-2): the plan files go only while plan.json still holds the applied plan; a plan another
+  // run published since (a different digest), or one that can't be read, is left with its diff
+  let published: unknown;
+  try {
+    published = (JSON.parse(await readTextSafe(root, PLAN_PATH)) as { digest?: unknown } | null)?.digest;
+  } catch {
+    return;
+  }
+  if (published !== digest) return;
   await removeFileSafe(root, PLAN_DIFF_PATH);
   await removeFileSafe(root, PLAN_PATH);
 }
@@ -2037,8 +2067,28 @@ async function baseOnDisk(root: string, plan: Plan): Promise<Map<string, Bytes |
 // (a path two steps touch may hold the first one's result).
 // A path that can't be read as a file now (a folder or a link out of the repo put there) is refused the same way (round 10,
 // row 1): `izzy-ds apply --rollback` keeps it as it is, and finishes.
-async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[]): Promise<void> {
+// Codex review A2-12: a path a completed step wrote must still hold what the last completed step on it left, a later step's
+// result (a run stopped before its journal save), or a state the record lists for it after that write (a command's): a path that went
+// back to its plan-time bytes is never skipped over as done, so the journal never records a result the disk doesn't hold.
+async function assertResumable(root: string, plan: Plan, expected: readonly (Expected | null)[], done: readonly number[], record: PendingRecord): Promise<void> {
+  const results = await stepsResults(root, record);
   for (const [p, want] of Object.entries(plan.base)) {
+    const last = Math.max(-1, ...done.filter((i) => expected[i]?.path === p));
+    if (last >= 0) {
+      let now: string | null;
+      try {
+        now = digestOf(await readOrNull(root, p));
+      } catch (e) {
+        throw new PlanError('stale', `${p} changed while the apply was interrupted (${messageOf(e)}); run ${cli()} apply --rollback, then plan again`);
+      }
+      const leaves = expected.slice(last).flatMap((e) => (e?.path === p ? [digestOf(e.after)] : []));
+      // the record lists every state the apply left the path in, in order, its plan-time one too: only those from the last
+      // completed write on count (a command run after it)
+      const listed = resultsOf(results, p) ?? [];
+      const from = listed.lastIndexOf(leaves[0]!);
+      if (leaves.includes(now) || (from >= 0 && listed.slice(from).includes(now))) continue;
+      throw new PlanError('stale', `${p} no longer holds what the apply wrote to it before it was interrupted; run ${cli()} apply --rollback, then plan again`);
+    }
     let now: string | null;
     try {
       now = digestOf(await readOrNull(root, p));
@@ -2099,7 +2149,16 @@ async function runStep(ctx: Context, step: RunStep): Promise<void> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
-  const { code, stderr } = await ctx.runner(step.command, { cwd: ctx.root });
+  // Codex review A3-3: Corepack picks the package manager from the folder the process starts in, before the manager reads
+  // its dir flag, so the plan's package manager with `<dirFlag> <packageDir>` right after its binary starts in that package
+  // dir (resolved inside the repo), without the two words; the plan, and the allowlist, keep the argv as shown. The
+  // executable lookup stays anchored at the repo root.
+  const pm = ctx.plan.packageManager === null ? null : PM_COMMANDS[ctx.plan.packageManager];
+  const [bin, flag, dir, ...rest] = step.command;
+  const inPackage = pm !== null && bin === pm.install[0] && flag === pm.dirFlag && dir === ctx.plan.packageDir && dir !== '.';
+  const argv = inPackage ? [bin!, ...rest] : step.command;
+  const cwd = inPackage ? await resolveInside(ctx.root, dir!) : ctx.root;
+  const { code, stderr } = await ctx.runner(argv, inPackage ? { cwd, repo: ctx.root } : { cwd });
   if (code !== 0) {
     const tail = stderr.trim().slice(-2000);
     throw new Error(`${step.command.join(' ')} exited with code ${code}${tail === '' ? '' : `: ${tail}`}`);
@@ -2441,8 +2500,8 @@ async function assertStateWritable(root: string, id: string, owner: Owner | unde
     const parent = dir !== undefined && (await refusedFor(dir, owner.uid)) === null ? shellWord(path.dirname(dir)) : null;
     const run =
       as === null
-        ? `run ${cli()} apply --rollback --adopt as uid ${owner.uid}${parent === null ? '' : `, with XDG_CONFIG_HOME=${parent}`}`
-        : `run ${as}${parent === null ? '' : `env XDG_CONFIG_HOME=${parent} `}${cli()} apply --rollback --adopt`;
+        ? `run ${cliAs(null)} apply --rollback --adopt as uid ${owner.uid}${parent === null ? '' : `, with XDG_CONFIG_HOME=${parent}`}`
+        : `run ${as}${parent === null ? '' : `env XDG_CONFIG_HOME=${parent} `}${cliAs(as)} apply --rollback --adopt`;
     throw new PlanError(
       'pending',
       `the apply ${id} that ${who} began is pending here, and .izzy-ds belongs to ${who}, so uid ${uid} can't end it or take it over, and nothing was ` +
@@ -2502,13 +2561,13 @@ async function lockUnchecked(owner: Owner & { stateDir: string }, me: Me | null,
     `izzy-ds can't tell whether a run of ${who} holds this repo's apply lock in ${owner.stateDir}, which uid ${me?.uid ?? '?'} can't read, ` +
     'so it took nothing over and nothing was changed: ';
   if (me !== null && owner.uid === me.uid) {
-    return new PlanError('pending', `${head}make it readable again (chmod u+rwx ${shellWord(await blockedOn(owner.stateDir))}), then run ${await selfPrefix(me, env)}${cli()} apply --rollback`);
+    return new PlanError('pending', `${head}make it readable again (chmod u+rwx ${shellWord(await blockedOn(owner.stateDir))}), then run ${await selfPrefix(me, env).then((self) => `${self}${cliAs(self)}`)} apply --rollback`);
   }
   const as = me === null ? null : await asOwner(owner, me, env);
   const xdg = shellWord(path.dirname(owner.stateDir));
   return new PlanError(
     'pending',
-    `${head}${as === null ? `run ${cli()} apply --rollback --adopt as uid ${owner.uid}, with XDG_CONFIG_HOME=${xdg}` : `run ${as}env XDG_CONFIG_HOME=${xdg} ${cli()} apply --rollback --adopt`}`,
+    `${head}${as === null ? `run ${cliAs(null)} apply --rollback --adopt as uid ${owner.uid}, with XDG_CONFIG_HOME=${xdg}` : `run ${as}env XDG_CONFIG_HOME=${xdg} ${cliAs(as)} apply --rollback --adopt`}`,
   );
 }
 // Whether this run may mark a staging folder kept: a real folder (no link on its way), and its `<hex>` folder and that
@@ -2858,7 +2917,7 @@ async function applyLocked(root: string, opts: ApplyOptions, env: NodeJS.Process
   const expected = expectations(plan, record === null ? await baseOnDisk(root, plan) : await resumeCopies(root, record));
   if (record !== null) {
     await resumeManifest(root, record);
-    await assertResumable(root, plan, expected);
+    await assertResumable(root, plan, expected, journal.pending!.done, record);
   }
 
   // 4. the transaction

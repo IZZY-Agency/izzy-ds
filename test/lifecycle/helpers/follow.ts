@@ -81,8 +81,11 @@ export const izzyBin = (): string => {
 // absolute `<root>/<packageDir>/node_modules/.bin/izzy-ds`, shell-quoted when it must be. The walk runs each command as
 // printed, with that one word mapped to `izzy-ds` (the sources' CLI on PATH, or the container's): this is the only place
 // it maps anything, so a hop's `cmd` is the printed text.
-const CLI = String.raw`(?:npx izzy-ds@[0-9A-Za-z.+-]+|'[^']*/node_modules/\.bin/izzy-ds'|/\S*/node_modules/\.bin/izzy-ds)`;
-const toTestCli = (cmd: string) => cmd.replace(new RegExp(`${CLI}(?= apply)`, 'g'), 'izzy-ds');
+// Codex review A2-1: a way out run as another uid prints `npx --prefix=/ izzy-ds@<version>`; A2-11: a way out printed to a
+// shell in another folder than the root adds `--root <abs>`, which the walk keeps (cli-child.mjs serves it).
+const EXE = String.raw`(?:npx (?:--prefix=/ )?izzy-ds@[0-9A-Za-z.+-]+|'[^']*/node_modules/\.bin/izzy-ds'|/\S*/node_modules/\.bin/izzy-ds)`;
+const CLI = String.raw`${EXE}(?: --root (?:'[^']*'|[^\s;,']+))?`;
+const toTestCli = (cmd: string) => cmd.replace(new RegExp(`${EXE}(?= (?:--root |apply))`, 'g'), 'izzy-ds');
 function sh(repo: string, printed: string, o: FollowOptions): Promise<Hop> {
   const cmd = toTestCli(printed);
   const env = { ...o.env, PATH: `${izzyBin()}:${process.env.PATH ?? '/usr/bin:/bin'}` };
