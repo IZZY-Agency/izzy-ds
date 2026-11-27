@@ -754,7 +754,14 @@ const printedCli = new AsyncLocalStorage<{ plain: string; pinned: string }>();
 const shellFolder = new AsyncLocalStorage<string>();
 const cli = () => printedCli.getStore()?.plain ?? `npx izzy-ds@${kitVersion()}`;
 /** The command for a way out run as `prefix` (`''`: as the reader; any other, or null for `as uid <n>`: another uid). */
-const cliAs = (prefix: string | null) => (prefix === '' ? cli() : (printedCli.getStore()?.pinned ?? `npx --prefix=/ izzy-ds@${kitVersion()}`));
+// Outside withCli (no exported entry runs there) the root isn't known, so no form is printed that would run on `/`.
+const cliAs = (prefix: string | null) => {
+  if (prefix === '') return cli();
+  const pinned = printedCli.getStore()?.pinned;
+  if (pinned === undefined) throw new Error('a way out run as another uid is printed only inside withCli, which names the root');
+  return pinned;
+};
+const PINNED_START = 'env -C /';
 /**
  * Runs `fn` with `cwd` as the folder of the shell that reads what the lifecycle entries print (the CLI's current folder):
  * a printed way out then names the project root with `--root` when it is another folder. Outside it, nothing is added.
@@ -776,7 +783,11 @@ async function withCli<T>(root: string, pkgRoot: string | undefined, fn: () => P
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   const here = shell === undefined ? realRoot : await realpath(shell).catch(() => path.resolve(shell));
   const flag = here === realRoot ? '' : ` --root ${shellWord(realRoot)}`;
-  return printedCli.run({ plain: `${exe}${flag}`, pinned: `npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)}${flag}` }, fn);
+  // Codex re-check R2-1: a way out run as another uid starts in `/` (`env -C /`, coreutils and BSD env alike), so npm puts
+  // no `node_modules/.bin` of the reader's folder or its parents on the child's PATH (npm exec adds every one from the
+  // folder it starts in up, whatever --prefix says, npm 10 and 11), and the izzy-ds launcher's `/usr/bin/env node` finds
+  // no checkout-planted `node`; it always names the root, absolute, since `/` is never the project
+  return printedCli.run({ plain: `${exe}${flag}`, pinned: `${PINNED_START} npx --prefix=/ izzy-ds@${kitVersion(pkgRoot)} --root ${shellWord(realRoot)}` }, fn);
 }
 type Subject = { journal: true } | { staging: string };
 const subjectText = (s: Subject) => (s && 'staging' in s ? `${stagingDir(s.staging)} holds` : `${JOURNAL_PATH} records`);

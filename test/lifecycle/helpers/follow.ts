@@ -100,7 +100,7 @@ function sh(repo: string, printed: string, o: FollowOptions): Promise<Hop> {
 }
 
 const RUN = new RegExp(String.raw`\brun ((?:sudo [^;]*?|env [^;]*?)?${CLI} apply --rollback(?: --adopt)?)(?=[;,.]|$|\n| as uid)`, 'g');
-const AS_UID = new RegExp(String.raw`\brun ${CLI} apply --rollback(?: --adopt)? as uid \d+`);
+const AS_UID = new RegExp(String.raw`\brun (?:env -C / )?${CLI} apply --rollback(?: --adopt)? as uid \d+`);
 const CHOWN = /\((sudo chown [^)]*)\)/; // PR #21 review: `sudo chown <uid> <folder> && sudo chown -R …` too
 const CHMOD = /\((chmod u\+rwx [^)]*)\)/;
 const XDG = /\brun izzy-ds with HOME or XDG_CONFIG_HOME set to a folder uid (\d+) owns/;
