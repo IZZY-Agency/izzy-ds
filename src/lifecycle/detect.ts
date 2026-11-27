@@ -60,7 +60,8 @@ export interface PackageManagerInfo {
 
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
 // What a pnpm or Yarn package.json must say for Corepack: the tool and an exact version, with its optional hash.
-const PACKAGE_MANAGER_FIELD = /^(pnpm|yarn)@\d+\.\d+\.\d+(\+sha\d+\.[0-9a-f]+)?$/;
+// `<pnpm|yarn>@<x.y.z>` with Corepack's optional `+sha<n>.<hex>`; the version core strict SemVer (package.ts, c/7)
+const PACKAGE_MANAGER_FIELD = /^(pnpm|yarn)@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(\+sha\d+\.[0-9a-f]+)?$/;
 const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'] as const;
 const SHRINKWRAP = 'npm-shrinkwrap.json';
 const shrinkwrapRefusal = (rel: (name: string) => string) =>

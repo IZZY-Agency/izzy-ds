@@ -6,8 +6,16 @@ import { packageRoot } from '../core/package-root.js';
 import { readTextSafe } from '../core/safe-fs.js';
 import { shellWord } from './shell.js';
 
-// An exact semver version: what `npx izzy-ds@<v>` pins, so a range or tag never reaches a printed command.
-export const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// An exact version, SemVer 2.0.0 exactly (semver.org, its own suggested regular expression): no leading zero in a core
+// number or in a numeric prerelease identifier, so `01.2.3` and `1.2.3-01` are refused. What `npx izzy-ds@<v>` pins, so a
+// range or tag never reaches a printed command; the one validator of every kit or tool version izzy-ds checks (Codex
+// review, cross item c/7: kitVersion, the devDependency pin, the impeccable record, the packageManager field).
+export const EXACT_VERSION =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// The longest version a record holds, so a planted value stays short.
+export const MAX_SEMVER = 64;
+/** True for a strict SemVer 2.0.0 version (EXACT_VERSION) of at most MAX_SEMVER characters. */
+export const isStrictSemver = (v: string): boolean => v.length <= MAX_SEMVER && EXACT_VERSION.test(v);
 
 /** The `version` in `<pkgRoot>/package.json`; `pkgRoot` defaults to Plan 0's `packageRoot()`. */
 export function kitVersion(pkgRoot: string = packageRoot()): string {

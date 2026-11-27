@@ -45,14 +45,10 @@ const isBlockKey = (k: string): boolean => {
   return at > 0 && isProjectEditPath(k.slice(0, at)) && !isStatePath(k.slice(0, at)) && MARKER_PATTERN.test(k.slice(at + 1));
 };
 
-// SemVer 2.0.0 exactly (semver.org, its own suggested regular expression): no leading zero in a core number or in a
-// numeric prerelease identifier, so `01.2.3` and `1.2.3-01` are refused. The one validator of an impeccable version,
-// shared by this schema and impeccable.ts's skill reader (PR #21 review), bounded so a planted value stays short.
-const SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-export const MAX_SEMVER = 64;
-/** True for a strict SemVer 2.0.0 version of at most MAX_SEMVER characters. */
-export const isStrictSemver = (v: string): boolean => v.length <= MAX_SEMVER && SEMVER.test(v);
+// The one strict SemVer 2.0.0 validator (package.ts), for the impeccable version this schema and impeccable.ts's skill
+// reader check (PR #21 review).
+import { MAX_SEMVER, isStrictSemver } from '../package.js';
+export { MAX_SEMVER, isStrictSemver };
 const version = z.string().refine(isStrictSemver, { message: `must be a SemVer 2.0.0 version of at most ${MAX_SEMVER} characters` });
 const impeccableRecord = z.strictObject({
   installer: version,
