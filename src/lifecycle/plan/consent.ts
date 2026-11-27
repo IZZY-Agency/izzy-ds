@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { readTextSafe } from '../../core/safe-fs.js';
 import { prettyJson } from '../json.js';
 import { cliCommand } from '../package.js';
-import { checkUserStateFile, ensureUserStateDir, mayUse, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
+import { assertStateDirOutside, checkUserStateFile, ensureUserStateDir, mayUse, planRecordPath, userStateDir, userStateDirIfAny, withUserStateLock, writeUserStateFile } from '../user-dir.js';
 import { BlockError, asFound, findBlock } from './blocks.js';
 import { CONFIRMING, confirmationFor, type Confirmation } from './finalize.js';
 import { isRegeneratedKitBlock } from './ownership.js';
@@ -56,8 +56,9 @@ async function recordedDigests(dir: string, realRoot: string, env: NodeJS.Proces
  * sweep removes (plansMadeHere). `env` is for tests (XDG_CONFIG_HOME).
  */
 export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const dir = await ensureUserStateDir(env);
   const realRoot = await realpath(root);
+  await assertStateDirOutside(realRoot, env); // never a record the checkout itself could hold (Codex review A1-3)
+  const dir = await ensureUserStateDir(env);
   const name = path.basename(planRecordPath(realRoot, env));
   await withUserStateLock(dir, name, async (lockDir) => {
     const kept = (await recordedDigests(dir, realRoot, env)).filter((d) => d !== plan.digest);
@@ -75,6 +76,7 @@ export async function recordPlan(root: string, plan: Plan, env: NodeJS.ProcessEn
 export async function plansMadeHere(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   try {
     const dir = userStateDir(env);
+    await assertStateDirOutside(await realpath(root), env); // Codex review A1-3: none inside the checkout
     await mayUse(env); // round 16, row 5: as every reader that vouches for a record, a folder mayUse refuses vouches for none
     const st = await lstat(dir);
     if (!st.isDirectory()) return [];
@@ -94,8 +96,9 @@ export async function plansMadeHere(root: string, env: NodeJS.ProcessEnv = proce
 export async function assertPlanMadeHere(root: string, plan: Plan, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // a record in a folder another user owns, or can swap, vouches for nothing; read only (Task 3, round 14, row 2): no
   // folder is made, and a missing one holds no record
-  const dir = await userStateDirIfAny(env);
   const realRoot = await realpath(root);
+  await assertStateDirOutside(realRoot, env); // Codex review A1-3: a folder in the checkout vouches for nothing
+  const dir = await userStateDirIfAny(env);
   if (dir === null || !(await recordedDigests(dir, realRoot, env)).includes(plan.digest)) {
     throw new PlanError('tampered', 'plan.json was not made by izzy-ds on this machine; re-run the command');
   }

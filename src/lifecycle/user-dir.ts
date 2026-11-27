@@ -14,6 +14,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
+import { workTreeTop } from '../check/git.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
 import { codeOf, isMissing } from './errno.js';
@@ -778,6 +779,44 @@ export async function assertNotApplying(realRoot: string, env: NodeJS.ProcessEnv
  * holds it, this refuses at once with PlanError('locked'), so two applies never interleave.
  */
 export async function withApplyLock<T>(realRoot: string, env: NodeJS.ProcessEnv, fn: () => Promise<T>): Promise<T> {
+  await assertStateDirOutside(realRoot, env);
   const stateDir = await ensureUserStateDir(env);
   return holdLock(stateDir, applyLockPath(realRoot, env), { waitMs: 0, what: 'apply', held: applyHeld }, () => fn());
+}
+
+// `dir` as it resolves: the real path of its nearest existing folder, with the parts below it that don't exist yet.
+async function resolvedAsFar(dir: string): Promise<string> {
+  const missing: string[] = [];
+  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+    try {
+      return path.join(await realpath(at), ...missing.reverse());
+    } catch (e) {
+      if (!isMissing(e) || path.dirname(at) === at) throw e;
+      missing.push(path.basename(at));
+    }
+  }
+}
+const within = (top: string, p: string) => {
+  const rel = path.relative(top, p);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+};
+
+/**
+ * Throws PlanError('user-dir') when the per-user folder (userStateDir(env)), as written or as it resolves, lies inside
+ * the checkout at `realRoot`: the project folder or the git work tree it is in (Codex review A1-3). A CI job whose HOME or
+ * XDG_CONFIG_HOME is a folder of the checkout would otherwise let the repository's own files stand in for the records
+ * that vouch for a plan or a transaction. Asked before any such record is read or made: withApplyLock, and the plan
+ * records' readers and writer (consent.ts).
+ */
+export async function assertStateDirOutside(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const dir = userStateDir(env);
+  const tops = [realRoot];
+  const top = await workTreeTop(realRoot);
+  if (top !== null) tops.push(top);
+  const seen = [path.resolve(dir), await resolvedAsFar(dir)];
+  for (const t of tops) {
+    if (seen.some((p) => within(t, p))) {
+      throw new PlanError('user-dir', `izzy-ds's per-user folder ${dir} is inside the checkout ${t}, where the repository's own files could stand in for its records; run izzy-ds with XDG_CONFIG_HOME set to a folder outside it`);
+    }
+  }
 }
