@@ -75,7 +75,7 @@ describe('installLockfile: the lockfile the install really rewrites', () => {
   it('npm at the root of a repo an outer workspace lists: a conflict (the install rewrites a lockfile outside the repository)', async () => {
     const outer = tree({ 'package.json': json({ name: 'outer', private: true, workspaces: ['repo'] }), 'package-lock.json': NPM_LOCK, 'repo/package.json': json({ name: 'repo' }), 'repo/package-lock.json': NPM_LOCK });
     expect(await installLockfile(path.join(outer, 'repo'), '.', 'npm')).toEqual({
-      conflict: `the npm workspace at ${outer} lists this package, so npm install here rewrites ${path.join(outer, 'package-lock.json')}, outside the repository; run izzy-ds from that workspace's root, or remove this package from its workspaces`,
+      conflict: `the npm workspace at ${outer} lists this package, so npm install here rewrites ${path.join(outer, 'package-lock.json')}, outside the repository; start the kit from that workspace's root, or remove this package from its workspaces`,
     });
   });
 

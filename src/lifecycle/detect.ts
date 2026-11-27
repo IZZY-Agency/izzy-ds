@@ -339,7 +339,7 @@ export async function installLockfile(root: string, packageDir: string, pm: Pack
   const rel = path.relative(real, lock);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     return {
-      conflict: `the ${tool} workspace at ${escapeControls(ws.dir)} lists this package, so ${tool} install here rewrites ${escapeControls(lock)}, outside the repository; run izzy-ds from that workspace's root, or remove this package from its workspaces`,
+      conflict: `the ${tool} workspace at ${escapeControls(ws.dir)} lists this package, so ${tool} install here rewrites ${escapeControls(lock)}, outside the repository; start the kit from that workspace's root, or remove this package from its workspaces`,
     };
   }
   const at = rel.split(path.sep).join('/');
