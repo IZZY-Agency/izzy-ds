@@ -47,6 +47,7 @@ import {
   assertRootMayStart,
   checkUserStateFile,
   ensureUserStateDir,
+  assertStateDirOutside,
   foreignOwned,
   isClaimEntry,
   mayUse,
@@ -617,6 +618,13 @@ async function ownerOf(root: string, owner: Owner, me: Me, id: string, ownHolds:
   const mine = typeof now !== 'string' && me.stateId !== null && owner.stateId !== undefined ? sameFolderId(me.stateId, owner.stateId) : me.stateDir === dir;
   if (now === 'denied') return cantRead(root, dir, mine, me, env);
   if (gone) return { kind: 'lost', why: ANOTHER };
+  // A1-3: a recorded folder inside the checkout vouches for nothing: this run's own is refused as withApplyLock refuses it,
+  // and another per-user folder's record there no longer counts as holding the transaction
+  const inside = await assertStateDirOutside(await realpath(root), { XDG_CONFIG_HOME: path.dirname(dir) }).then(() => null, (e: unknown) => e);
+  if (inside !== null) {
+    if (mine) throw inside;
+    return { kind: 'lost', why: INSIDE_CHECKOUT };
+  }
   const holds = await recordHolds(root, dir, id);
   if (holds === 'unreadable') return cantRead(root, dir, mine, me, env);
   // this run's own record file isn't one izzy-ds wrote (a link, writable by others, not JSON): its own way out comes first
@@ -640,6 +648,7 @@ async function cantRead(root: string, dir: string, mine: boolean, me: Me, env: N
 const MISSING = ", which isn't here";
 const ANOTHER = ", which isn't the folder that held it when the apply began";
 const NO_LONGER = ', which no longer holds it';
+const INSIDE_CHECKOUT = ", which is inside the checkout, where the repository's own files could stand in for its records";
 const mayNotUse = (uid: number, why: string) => `, which uid ${uid} may not use (${why})`;
 // Row 3: mayUse's refusal of `dir`'s parent as the per-user folder of `uid` (its first clause), or null when it may use it.
 async function refusedFor(dir: string, uid: number): Promise<string | null> {
@@ -926,7 +935,11 @@ async function recordHere(root: string, env: NodeJS.ProcessEnv): Promise<{ recor
     return { record: null };
   }
   try {
-    return { record: (await readRecords(dir, env)).get(await realpath(root)) ?? null };
+    // Codex review A1-3: a per-user folder inside the checkout vouches for nothing, so its record never makes a transaction
+    // this run's; the refusal is reported, as withApplyLock gives it
+    const realRoot = await realpath(root);
+    await assertStateDirOutside(realRoot, env);
+    return { record: (await readRecords(dir, env)).get(realRoot) ?? null };
   } catch (e) {
     return { record: null, ...(e instanceof PlanError ? { error: e } : {}) };
   }
@@ -1174,7 +1187,8 @@ async function plantedStagings(
   env: NodeJS.ProcessEnv,
 ): Promise<{ planted: Owned[]; unlistable: (Owned & { mine?: true }) | null; recordRead: boolean }> {
   const unlistable = (await unlistableFolder(path.join(realRoot, '.izzy-ds'), uid)) ?? (await unlistableFolder(path.join(realRoot, ...STAGING_ROOT.split('/')), uid));
-  const records = dir === null ? null : await readRecords(dir, env).catch(() => null);
+  // A1-3: a record in a per-user folder inside the checkout is not read (unreadable: nothing counts as claimed)
+  const records = dir === null ? null : await assertStateDirOutside(realRoot, env).then(() => readRecords(dir, env)).catch(() => null);
   const recordRead = records !== null;
   if (unlistable !== null || !(await realFolder(realRoot, STAGING_ROOT))) return { planted: [], unlistable, recordRead };
   const claimed = records?.get(realRoot)?.id ?? null;
@@ -1216,7 +1230,8 @@ async function foreignOutside(abs: string, uid: number, skip: ReadonlySet<string
 // names only those another user owns. Reads only; anything unreadable gives none.
 async function createdFolders(root: string, realRoot: string, env: NodeJS.ProcessEnv, recordReadable: boolean): Promise<string[]> {
   const outermostFirst = (rels: Iterable<string>) => [...new Set(rels)].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
-  if (recordReadable) {
+  // A1-3: a per-user folder inside the checkout is never read; the journal's paths stand in for its record
+  if (recordReadable && (await assertStateDirOutside(realRoot, env).then(() => true, () => false))) {
     try {
       return outermostFirst((await readRecords(userStateDir(env), env)).get(realRoot)?.folders ?? []);
     } catch {
