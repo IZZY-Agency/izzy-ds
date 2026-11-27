@@ -1,10 +1,11 @@
 // Codex re-check round 2, cross items wired by r2-x: what the apply engine prints from a shell in another folder, and the
 // review a prompt-less apply checks under the checkout claim.
-import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPlan, beginTransaction, printingFrom, rollbackPending } from '../../src/lifecycle/plan/apply.js';
-import { userStateDir } from '../../src/lifecycle/user-dir.js';
+import { applyLockPath, userStateDir } from '../../src/lifecycle/user-dir.js';
 import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { upsertBlock } from '../../src/lifecycle/plan/blocks.js';
 import { blockKey } from '../../src/lifecycle/plan/manifest.js';
@@ -132,5 +133,43 @@ describe('cross d/1c: ApplyOptions.review runs under the claim before a fresh tr
     const seen: string[] = [];
     const result = await applyPlan(f.root, { ...applyOpts(f, plan), review: async (p) => void seen.push(p.digest) });
     expect([result.status, seen]).toEqual(['applied', [plan.digest]]);
+  });
+});
+
+describe('S2-8: the CLI forwards the review, so a pending apply rolled back before the claim is never applied fresh unreviewed', () => {
+  it('pending and matching when the CLI looks, rolled back before its claim: the fresh apply refuses on the bad diff, writing nothing', async () => {
+    const plan = await planned(f, draft('init', [{ kind: 'create', path: 'docs/new/a.md', contents: 'a\n', owner: 'kit' }]));
+    // test input: a diff that isn't this plan's; the CLI skips its own check, as the plan's apply is underway
+    await writeRepoFile(f.root, PLAN_DIFF_PATH, `${readFileSync(path.join(f.root, PLAN_DIFF_PATH), 'utf8')}+ a line nobody rendered\n`);
+    await beginTransaction(f.root, plan, f.env);
+    locksOfStoppedRun(userStateDir(f.env));
+    expect((await loadJournal(f.root)).pending?.id).toBe(plan.digest);
+    // another run's rollback finishes right before this apply takes its per-user lock (the first mkdir of its temp folder, renamed into place)
+    const lock = applyLockPath(realpathSync.native(f.root), f.env);
+    const fsp = (await import('node:fs')).promises as unknown as { mkdir: (...a: unknown[]) => Promise<unknown> };
+    const real = fsp.mkdir;
+    let rolled: 'no' | 'running' | 'done' = 'no';
+    fsp.mkdir = async (...a: unknown[]) => {
+      if (rolled === 'no' && typeof a[0] === 'string' && path.basename(a[0]).startsWith(`${path.basename(lock)}.tmp-`)) {
+        rolled = 'running';
+        await rollbackPending(f.root, f.env);
+        rolled = 'done';
+      }
+      return real(...a);
+    };
+    syncBuiltinESMExports();
+    const io = fakeIO(f.root, f.env);
+    let code: number;
+    try {
+      code = await applyCommand({ yes: true }, { ...io, findRoot: async () => f.root }, { confirm: { isTTY: false, confirm: async () => '' } });
+    } finally {
+      fsp.mkdir = real;
+      syncBuiltinESMExports();
+    }
+    expect(rolled).toBe('done');
+    expect(code, io.stderr.join('')).toBe(2);
+    expect(io.stderr.join('')).toContain(PLAN_DIFF_PATH);
+    expect(existsSync(path.join(f.root, 'docs/new/a.md'))).toBe(false);
+    expect((await loadJournal(f.root)).pending).toBeNull();
   });
 });

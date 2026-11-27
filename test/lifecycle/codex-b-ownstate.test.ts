@@ -5,7 +5,9 @@
 // files' owner, and where a test needs one entry another uid really owns beside this user's own folders, it hard-links a
 // file root owns (/private/etc/hosts, /etc/hosts) into the repo: lstat sees uid 0, and nothing here writes through it.
 // Every repo, folder, journal and file below is a test input.
+import { spawnSync } from 'node:child_process';
 import { chmodSync, chownSync, linkSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,8 +57,10 @@ const linkRootsFile = (abs: string): boolean => {
   }
   return false;
 };
+// Codex re-check 3, S2-9: as root (the container leg) the in-process cases can't stand for an unprivileged user (root lists a
+// 0300 folder), so there they are the two-uid job's below: provisioned as root, asserted as the checkout's unprivileged owner.
 const MIXED = (() => {
-  if (!posix) return false;
+  if (!posix || process.getuid?.() === 0) return false;
   const probe = tempDir('izzy-ds-mixed-');
   try {
     return linkRootsFile(path.join(probe, 'entry'));
@@ -141,6 +145,76 @@ describe.skipIf(!MIXED)("A2-10: another uid's entry in a folder this user owns i
     expect(rootsFile('.izzy-ds/home/specs/button.md')).toBe(true);
     const state = path.join(realpathSync.native(f.root), '.izzy-ds');
     const m = await said(process.getuid!());
+    expect(m).toContain(path.join(state, 'home', 'specs', 'button.md'));
+    expect(chownOf(m)).toContain(path.join(state, 'home', 'specs', 'button.md'));
+    expect(chownOf(m)).not.toContain(hex);
+  });
+});
+
+// Codex re-check 3, S2-9: the permission-sensitive cases (A2-8, A2-10) in a two-uid job, the container leg's: this process is
+// root and provisions the checkout, owned by the developer (IZZY_SUDO_TEST_USER=<uid>:<gid>), with an entry root owns; the
+// assertions are on assertOwnState run as that developer, an unprivileged uid, in a child process (helpers/ownstate-child.mjs).
+const [devUid, devGid] = (process.env.IZZY_SUDO_TEST_USER ?? '').split(':').map(Number) as [number, number];
+const twoUid = posix && process.getuid?.() === 0 && Number.isInteger(devUid) && Number.isInteger(devGid) && devUid > 0;
+describe.runIf(process.env.IZZY_SUDO_TEST_USER !== undefined)('S2-9: the two-uid job', () => {
+  it('runs as root with a developer uid, so its cases below run rather than skip', () => {
+    expect(twoUid).toBe(true);
+  });
+});
+describe.runIf(twoUid)('S2-9: A2-8 and A2-10 as the unprivileged checkout owner, provisioned by root', { timeout: 120_000 }, () => {
+  const child = path.join(path.dirname(fileURLToPath(import.meta.url)), 'helpers/ownstate-child.mjs');
+  let top = '';
+  let repo = '';
+  let xdg = '';
+  beforeEach(() => {
+    top = realpathSync.native(tempDir('izzy-ds-twouid-'));
+    repo = path.join(top, 'repo');
+    xdg = path.join(top, 'home', '.config');
+    mkdirSync(path.join(repo, '.izzy-ds', 'staging', hex), { recursive: true });
+    mkdirSync(xdg, { recursive: true });
+    const r = spawnSync('chown', ['-R', `${devUid}:${devGid}`, top], { encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+  });
+  afterEach(() => rmSync(top, { recursive: true, force: true }));
+  const rootOwns = (rel: string) => {
+    mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    writeFileSync(path.join(repo, rel), 'root owns this (test input)\n'); // this process is root: uid 0 owns it
+    for (let d = path.dirname(path.join(repo, rel)); d.startsWith(repo); d = path.dirname(d)) chownSync(d, devUid, devGid);
+  };
+  const asDeveloper = (): string => {
+    const r = spawnSync(process.execPath, ['--experimental-transform-types', '--no-warnings', child, JSON.stringify({ root: repo, xdg })], {
+      uid: devUid,
+      gid: devGid,
+      env: { PATH: process.env.PATH, HOME: path.join(top, 'home') },
+      cwd: top,
+      encoding: 'utf8',
+    });
+    expect(r.status, `${r.stderr}${r.stdout}`).toBe(0);
+    const out = JSON.parse(r.stdout) as { ok?: true; error?: string };
+    return out.error ?? 'no refusal';
+  };
+  it("A2-8: the developer's own staging it can't list: the chmod and a retry, no chown", () => {
+    const staging = path.join(repo, '.izzy-ds', 'staging');
+    rootOwns('.izzy-ds/config.json');
+    chmodSync(staging, 0o300);
+    expect(asDeveloper()).toBe(
+      `${staging} is yours but izzy-ds can't list it, so it can't tell which folders in it hold another uid's copies, and no chown may take it yet; ` +
+        `make it listable (chmod u+rwx ${staging}), then run the command again`,
+    );
+  });
+  it('A2-8: a staging/<hex> folder of its own it cannot list: the same, no chown', () => {
+    const planted = path.join(repo, '.izzy-ds', 'staging', hex);
+    rootOwns('.izzy-ds/config.json');
+    chmodSync(planted, 0o300);
+    const m = asDeveloper();
+    expect(m.startsWith(`${planted} is yours but izzy-ds can't list it`), m).toBe(true);
+    expect(chownOf(m)).toBe('');
+  });
+  it("A2-10: a root-owned mirror file in the developer's .izzy-ds/home is named, the unclaimed staging folder is not", () => {
+    rootOwns(`.izzy-ds/staging/${hex}/.izzy-ds/transaction.json`);
+    rootOwns('.izzy-ds/home/specs/button.md');
+    const m = asDeveloper();
+    const state = path.join(repo, '.izzy-ds');
     expect(m).toContain(path.join(state, 'home', 'specs', 'button.md'));
     expect(chownOf(m)).toContain(path.join(state, 'home', 'specs', 'button.md'));
     expect(chownOf(m)).not.toContain(hex);

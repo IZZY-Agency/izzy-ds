@@ -9,7 +9,7 @@ import { HOME_DIR, homeLayout } from '../../core/layout.js';
 import { REGISTRY_PATH, RegistryError, loadRegistry } from '../../core/registry.js';
 import { UnsafePathError, isRepoPath, readBytesSafe, readTextSafe, resolveInside, sha256, toRepoPath } from '../../core/safe-fs.js';
 import type { Owner } from '../../core/seams.js';
-import { lenientJsonText, prettyJson, readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
+import { jsonValueProblem, lenientJsonText, prettyJson, readJsonSource, readJsonSpans, sameJsonNode, type JsonNode, type JsonSpan } from '../json.js';
 import { BlockError, upsertBlock } from './blocks.js';
 import { escapeControls } from './diff.js';
 import type { Journal } from './journal.js';
@@ -725,12 +725,17 @@ function stripIzzyHooks(doc: unknown, created?: Pointers): { value: unknown; cha
   return { value: withKey(doc, 'hooks', Object.keys(events).length > 0 || !madeByKit(created, ['hooks']) ? events : undefined), changed: true };
 }
 
+// Codex re-check 3, S2-7: the one JSON reader of the ownership check, bounded: a value nested deeper than MAX_JSON_DEPTH (or
+// with a forbidden key) reads as no JSON at all, so nothing here ever serializes or walks it recursively (prettyJson, the
+// reversals) and it gets the normal refusal. jsonValueProblem's walk is iterative.
 function parseJson(text: string): { value: unknown } | null {
+  let value: unknown;
   try {
-    return { value: JSON.parse(text) as unknown };
+    value = JSON.parse(text) as unknown;
   } catch {
     return null;
   }
+  return jsonValueProblem(value) === null ? { value } : null;
 }
 
 // A cut out of a JSON text: the `index`th member or element of `container`.

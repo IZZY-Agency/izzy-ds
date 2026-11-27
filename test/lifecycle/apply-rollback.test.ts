@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdir, rename, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { ApplyError, applyPlan, applyStepAt, beginTransaction, rollbackPending, 
 import { JOURNAL_PATH, loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { MANIFEST_PATH, saveManifest } from '../../src/lifecycle/plan/manifest.js';
 import { writeRepoFile } from '../support/repo.js';
-import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, type Fixture } from './helpers/apply-fixture.js';
+import { applyOpts, draft, dropFixture, fakeRunner, makeFixture, planned, selfReadsAsDead, stopAt, type Fixture } from './helpers/apply-fixture.js';
 
 // Security review I-3, M-1 and M-2: a rollback restores every path it can, the manifest too, and leaves no debris.
 // Every repo, link, plan and file below is a test input.
@@ -97,19 +97,23 @@ describe.skipIf(process.platform === 'win32')('I-3: a rollback goes on past a pa
 });
 
 describe('M-1: the manifest is staged with the files and restored by a rollback', () => {
+  let undo: () => void = () => undefined;
+  beforeEach(() => void (undo = selfReadsAsDead())); // the stopped run's lock reads as a killed run's
+  afterEach(() => undo());
+  // Codex re-check 3 (S2-2): the manifest the commit saves is the apply's own once every step is checkpointed, so each stop
+  // here is a real apply's, stopped right after its manifest save (before the journal entry), as after a kill
+  const afterManifestSave = (plan: { digest: string }, before: string | null) => (op: string, a: readonly string[]) =>
+    op === 'open' && (a[0] ?? '').includes(tempNameFor(plan.digest, 'file', JOURNAL_PATH)) && (existsSync(path.join(f.root, MANIFEST_PATH)) ? read(MANIFEST_PATH) : null) !== before;
+  const scope = () => [f.root, realpathSync.native(f.root), f.home, realpathSync.native(f.home)];
+
   it('restores the manifest after a kill right after saveManifest', async () => {
     await writeRepoFile(f.root, '.claude/skills/izzy-ds/old.md', 'old\n');
     await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/old.md': { digest: sha256('old\n'), source: null } }, blocks: {} });
     const original = read(MANIFEST_PATH);
     const plan = await planned(f, draft('update', [{ kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'skill\n', owner: 'kit', source: 'skills/izzy-ds/SKILL.md' }]));
-    await beginTransaction(f.root, plan, f.env);
-    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
-    await saveManifest(f.root, {
-      version: 1,
-      kit: '0.0.0',
-      files: { '.claude/skills/izzy-ds/old.md': { digest: sha256('old\n'), source: null }, '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('skill\n'), source: 'skills/izzy-ds/SKILL.md' } },
-      blocks: {},
-    }); // killed here, before the journal entry
+    const stop = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), afterManifestSave(plan, original));
+    expect(stop.stopped).toBe(true); // killed here, before the journal entry
+    expect(read(MANIFEST_PATH)).not.toBe(original);
     expect(await rollbackPending(f.root, f.env)).toContain('.claude/skills/izzy-ds/SKILL.md');
     expect(read(MANIFEST_PATH)).toBe(original);
     expect(existsSync(path.join(f.root, '.claude/skills/izzy-ds/SKILL.md'))).toBe(false);
@@ -117,9 +121,9 @@ describe('M-1: the manifest is staged with the files and restored by a rollback'
 
   it('removes a manifest the plan created when it rolls back', async () => {
     const plan = await planned(f, draft('init', [{ kind: 'create', path: '.claude/skills/izzy-ds/SKILL.md', contents: 'skill\n', owner: 'kit' }]));
-    await beginTransaction(f.root, plan, f.env);
-    await applyStepAt(f.root, plan, 0, applyOpts(f, plan));
-    await saveManifest(f.root, { version: 1, kit: '0.0.0', files: { '.claude/skills/izzy-ds/SKILL.md': { digest: sha256('skill\n'), source: null } }, blocks: {} });
+    const stop = await stopAt(scope(), { n: 1, after: false }, () => applyPlan(f.root, applyOpts(f, plan)), afterManifestSave(plan, null));
+    expect(stop.stopped).toBe(true);
+    expect(existsSync(path.join(f.root, MANIFEST_PATH))).toBe(true);
     await rollbackPending(f.root, f.env);
     expect(existsSync(path.join(f.root, MANIFEST_PATH))).toBe(false);
   });
