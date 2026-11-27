@@ -315,7 +315,10 @@ function keyOf(m: ProposalMember): string | null {
     }
     case 'fontFamily': {
       const list = fontFamilies(raw);
-      return list === null || dtcgValue('fontFamily', raw) === null ? null : list.map((f) => f.toLowerCase()).join(', ');
+      // boundary-preserving (A4-15): a family holding a comma, a quote or edge spaces is JSON-quoted, so `"Foo, Bar", serif`
+      // (two families) and `Foo, Bar, serif` (three) never share a key; any other family stays bare, as ids always were
+      if (list === null || dtcgValue('fontFamily', raw) === null) return null;
+      return list.map((f) => f.toLowerCase()).map((f) => (/[,"']/.test(f) || f.trim() !== f || f === '' ? JSON.stringify(f) : f)).join(', ');
     }
     default:
       return dtcgValue(m.type, raw) === null ? null : raw;

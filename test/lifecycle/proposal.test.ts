@@ -139,7 +139,7 @@ describe('clusterValues', () => {
     expect(fontFamilies('Foo", serif')).toBeNull();
     expect(fontFamilies('"Foo"bar')).toBeNull();
     const p = clusterValues([web('fontFamily', '"Foo, Bar", serif', '--font-a'), web('fontFamily', '"foo, bar",SERIF', '--font-b'), web('fontFamily', '"Foo, serif', '--font-c')]);
-    expect(p.clusters.map((c) => [c.id, c.members.length])).toEqual([['fontFamily:foo, bar, serif', 2]]);
+    expect(p.clusters.map((c) => [c.id, c.members.length])).toEqual([['fontFamily:"foo, bar", serif', 2]]); // A4-15: the family boundary kept
     expect(p.unparsed.map((m) => m.value)).toEqual(['"Foo, serif']);
   });
 
