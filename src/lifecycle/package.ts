@@ -46,3 +46,18 @@ export async function cliCommand(root: string, packageDir: string, pkgRoot?: str
   }
   return `npx izzy-ds@${version}`;
 }
+
+/**
+ * The izzy-ds prefix for a next step the developer runs from wherever they are (Codex review A1-9): cliCommand's form,
+ * with the project's own install as an absolute path (`./node_modules/.bin` resolves only at the root, not from the
+ * subfolder a command was run in), and, with `selectRoot` (the command was given --root, or run outside the project),
+ * `--root <the project root>` after it, so the step works on the project it was planned for. The npx form stays as it
+ * is: it runs this version anywhere. apply.ts's own absolute form (withCli) is this rule.
+ */
+export async function runnableCli(root: string, packageDir: string, pkgRoot?: string, opts: { selectRoot?: boolean } = {}): Promise<string> {
+  const found = await cliCommand(root, packageDir, pkgRoot);
+  const abs = path.resolve(root);
+  const bin = found === localCli(packageDir) ? shellWord(path.join(abs, ...(packageDir === '.' ? [] : packageDir.split('/')), 'node_modules', '.bin', 'izzy-ds')) : found;
+  return opts.selectRoot === true ? `${bin} --root ${shellWord(abs)}` : bin;
+}
+
