@@ -509,7 +509,8 @@ describe('json-unset with created containers (applyReversal)', () => {
 });
 
 describe('gitignoreStep', () => {
-  const BLOCK = '.izzy-ds/plan.json\n.izzy-ds/plan.diff\n.izzy-ds/staging/\n.izzy-ds/.izzy-tmp-*\n**/.izzy-ds/cache/';
+  // `.izzy-ds/apply.lock*`: the checkout claim and its siblings (Codex review A1-2), run state like staging
+  const BLOCK = '.izzy-ds/plan.json\n.izzy-ds/plan.diff\n.izzy-ds/staging/\n.izzy-ds/.izzy-tmp-*\n.izzy-ds/apply.lock*\n**/.izzy-ds/cache/';
 
   it('is a managed block on .gitignore whose text is exactly the state paths', () => {
     expect(gitignoreStep()).toEqual({ kind: 'managed-block', path: '.gitignore', marker: 'izzy-ds-state', block: BLOCK });
