@@ -3,13 +3,16 @@
 // .izzy-ds/plan.json and .izzy-ds/plan.diff, after recording the plan's digest in this user's per-user record
 // (recordPlan, Task 2 round 8), so `izzy-ds apply` applies only a plan this user made here. Exit codes: 0 planned,
 // 1 planned with conflicts (apply refuses it until they are resolved), 2 any error: a refused home, a bad pin or config.
+import { realpath } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
 import { planSync } from '../../lifecycle/home/sync.js';
-import { cliCommand } from '../../lifecycle/package.js';
+import path from 'node:path';
+import { asPrinted, cliCommand, printedCli, shellElsewhere } from '../../lifecycle/package.js';
+import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
 import { writePlan } from '../../lifecycle/plan/plan-file.js';
@@ -25,16 +28,20 @@ export interface SyncDeps {
 }
 
 
-// `cli`: the izzy-ds command this consumer runs (cliCommand); sync names the apply itself, as init does (Plan.next is what
-// to do after the plan is applied). A plan with nothing to apply names no command, so it needs none.
-function summary(plan: Plan, cli?: string): string[] {
+// `cli`: the izzy-ds command this consumer runs, as the shell reading it runs it (package.ts printedCli: from another folder
+// than the root, `<izzy-ds> --root <root>`, the form init and apply's ways out print too; A1-9, A4-4), with `plain`, the
+// prefix plan.next was written with; `root` set when the plan files are named by their absolute paths (the same case).
+// sync names the apply itself, as init does (Plan.next is what to do after the plan is applied). A plan with nothing to
+// apply names no command, so it needs none.
+function summary(plan: Plan, cli?: { printed: string; plain: string; root: string | null }): string[] {
+  const shown = (rel: string) => (cli?.root == null ? rel : path.join(cli.root, ...rel.split('/')));
   const out: string[] = [];
   if (plan.steps.length === 0 && plan.conflicts.length === 0) {
     out.push('izzy-ds sync: the mounted home already matches the pin; nothing to apply');
     for (const n of plan.notes) out.push(`  ${n}`);
     return out;
   }
-  out.push(`izzy-ds sync: planned ${plural(plan.steps.length, 'step')} in ${PLAN_PATH} (the diff is in ${PLAN_DIFF_PATH})`);
+  out.push(`izzy-ds sync: planned ${plural(plan.steps.length, 'step')} in ${shown(PLAN_PATH)} (the diff is in ${shown(PLAN_DIFF_PATH)})`);
   for (const s of plan.steps) {
     if (s.kind === 'run') out.push(`  run ${s.command.join(' ')}`);
     else if (s.kind === 'set-platform-config') out.push(`  set-platform-config ${s.platform}`);
@@ -46,12 +53,18 @@ function summary(plan: Plan, cli?: string): string[] {
     for (const c of plan.conflicts) out.push(`  ${c.path}: ${c.reason}`);
     return out;
   }
-  if (cli !== undefined) out.push(`next: ${cli} apply`);
-  for (const n of plan.next) out.push(`next: ${n}`);
+  if (cli !== undefined) out.push(`next: ${cli.printed} apply`);
+  const next = plan.next.map((n) => (cli === undefined ? n : asPrinted(n, cli.plain, cli.printed)));
+  if (cli?.root != null && next.some((n, i) => n === plan.next[i])) out.push(`izzy-ds sync: run the other next steps in ${cli.root}`);
+  for (const n of next) out.push(`next: ${n}`);
   return out;
 }
 
 export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps = {}): Promise<0 | 1 | 2> {
+  // io.root is the shell's folder (processIO): every way out the engine prints names the root it needs from there (A2-11)
+  return printingFrom(io.root, () => syncBody(opts, io, deps));
+}
+async function syncBody(opts: SyncCliOptions, io: CommandIO, deps: SyncDeps): Promise<0 | 1 | 2> {
   try {
     const root = io.findRoot ? await io.findRoot() : io.root;
     // the same environment for the planning gates (finalizePlan) as for the record: one per-user folder
@@ -64,8 +77,13 @@ export async function syncCommand(opts: SyncCliOptions, io: CommandIO, deps: Syn
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
-    await writePlan(root, plan);
-    for (const l of summary(plan, await cliCommand(root, plan.packageDir, deps.pkgRoot))) io.out(line(l));
+    await writePlan(root, plan, io.env); // under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
+    const cli = {
+      printed: await printedCli(root, plan.packageDir, deps.pkgRoot, io.root),
+      plain: await cliCommand(root, plan.packageDir, deps.pkgRoot),
+      root: (await shellElsewhere(root, io.root)) ? await realpath(root).catch(() => path.resolve(root)) : null,
+    };
+    for (const l of summary(plan, cli)) io.out(line(l));
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (e instanceof PlanError || e instanceof OwnershipError || e instanceof UnsafePathError || e instanceof ConfigError || e instanceof GitError) {

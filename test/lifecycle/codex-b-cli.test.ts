@@ -7,7 +7,8 @@ import { loadJournal } from '../../src/lifecycle/plan/journal.js';
 import { kitVersion } from '../../src/lifecycle/package.js';
 import type { ApplyStep, Plan } from '../../src/lifecycle/plan/types.js';
 import { userStateDir } from '../../src/lifecycle/user-dir.js';
-import { writeRepoFile } from '../support/repo.js';
+import { applyCommand } from '../../src/cli/commands/apply.js';
+import { fakeIO, writeRepoFile } from '../support/repo.js';
 import { applyOpts, draft, dropFixture, makeFixture, planned, selfReadsAsDead, type Fixture } from './helpers/apply-fixture.js';
 import { followWays, locksOfStoppedRun } from './helpers/follow.js';
 import { PINNED } from './helpers/printed.js';
@@ -98,6 +99,13 @@ describe.skipIf(!posix)('A2-11: a way out printed to a shell in another project 
     expect([read(b, 'docs/x.md'), read(b, 'docs/new/a.md'), (await loadJournal(b.root)).pending ?? null]).toEqual(['x\n', null, null]);
     expect([read(a, 'docs/x.md'), read(a, 'docs/new/a.md')]).toEqual(['x2\n', 'a\n']);
     expect((await loadJournal(a.root)).pending?.id).toMatch(/^sha256:/);
+  });
+
+  it('the CLI: `izzy-ds --root <B> apply --rollback` run from A prints the way out with --root <B> (cross item b/1)', async () => {
+    const planB = await stopped(b);
+    const io = { ...fakeIO(a.root, other(b)), findRoot: async () => b.root };
+    expect(await applyCommand({ rollback: true }, io)).toBe(2);
+    expect(io.stderr.join('')).toBe(`izzy-ds apply: ${way(b, planB, ` --root ${realpathSync.native(b.root)}`)}\n`);
   });
 
   it('from the root itself, or outside printingFrom: no --root', async () => {

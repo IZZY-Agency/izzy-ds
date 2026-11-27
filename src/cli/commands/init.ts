@@ -20,8 +20,8 @@ import { assertPlainAdoptionFolders, PAGE_PATH, PROPOSAL_PATH, parseProposal } f
 import { detectPlatforms } from '../../lifecycle/detect.js';
 import { ArtifactError } from '../../lifecycle/home/artifact.js';
 import type { GitRunner } from '../../lifecycle/home/git.js';
-import { cliCommand } from '../../lifecycle/package.js';
-import { shellWord } from '../../lifecycle/shell.js';
+import { asPrinted, cliCommand, printedCli, shellElsewhere } from '../../lifecycle/package.js';
+import { printingFrom } from '../../lifecycle/plan/apply.js';
 import { recordPlan } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -77,14 +77,15 @@ function required(flag: string, value: string | undefined): string {
 
 const isAbsent = (e: unknown) => isMissing(e) || isDirectoryRead(e);
 
-async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined, here: string): Promise<0> {
+async function page(root: string, io: CommandIO, adapters: readonly Adapter[], pkgRoot: string | undefined, cwd: string | undefined): Promise<0> {
+  const here = await shellElsewhere(root, cwd);
   let text: string;
   await assertPlainAdoptionFolders(root); // A4-2: never through a link to a team folder
   try {
     text = await readTextSafe(root, PROPOSAL_PATH);
   } catch (e) {
     if (!isAbsent(e)) throw e;
-    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${here}${await cliCommand(root, '.', pkgRoot)} init --page`);
+    throw new UsageError(`no ${PROPOSAL_PATH}; write it (adopt --propose or by hand), then run ${await printedCli(root, '.', pkgRoot, cwd)} init --page`);
   }
   const proposal = parseProposal(text);
   const html = renderApprovalPage(proposal, await detectPlatforms(root, adapters));
@@ -94,20 +95,25 @@ async function page(root: string, io: CommandIO, adapters: readonly Adapter[], p
   return 0;
 }
 
-/**
- * How a printed next step reaches the project it was planned for (PR #21 review, A4-4): '' when the command runs from the
- * project root, else `cd <root> && ` (shell-quoted), so an `apply` typed where `init --root <dir>` was run applies that
- * project's plan, never the pending plan of the folder it was typed in. Exported for sync's handoff.
- */
-export async function inProject(root: string, cwd: string | undefined): Promise<string> {
-  if (cwd === undefined) return '';
-  const [a, b] = await Promise.all([realpath(root).catch(() => path.resolve(root)), realpath(cwd).catch(() => path.resolve(cwd))]);
-  return a === b ? '' : `cd ${shellWord(a)} && `;
-}
+// How a printed next step reaches the project it was planned for (PR #21 review, A4-4, A1-9): from another folder than the
+// root (`init --root <dir>`), each command names the root (package.ts printedCli: `<izzy-ds> --root <root>`, the one form
+// sync and apply's ways out print too) and each project file is named by its absolute path, so a line pasted where it was
+// printed works on that project, never on the pending plan of the folder it was typed in.
 /** A project file's path as the reader at `cwd` can open it: repo-relative from the root, else absolute. */
-const shown = (root: string, here: string, rel: string) => (here === '' ? rel : path.join(root, ...rel.split('/')));
+const shown = (root: string, here: boolean, rel: string) => (here ? path.join(root, ...rel.split('/')) : rel);
+// A plan note, as one output line: impeccable's drift is a note starting `error: ` (wire.ts), printed as an error line (c/6)
+const noteLine = (n: string) => (n.startsWith('error: ') ? n : `note: ${n}`);
+// plan.next, as the reader at `cwd` runs it: an izzy-ds step names the root as `cli` does; a header says where the rest run
+async function nextLines(root: string, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined, who: string): Promise<string[]> {
+  const plain = await cliCommand(root, plan.packageDir, pkgRoot);
+  const printed = await printedCli(root, plan.packageDir, pkgRoot, cwd);
+  const lines = plan.next.map((n) => asPrinted(n, plain, printed));
+  const elsewhere = (await shellElsewhere(root, cwd)) && lines.some((n, i) => n === plan.next[i]);
+  return [...(elsewhere ? [`${who}: run the other next steps in ${root}`] : []), ...lines.map((n) => `next: ${n}`)];
+}
 
-async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, here: string): Promise<void> {
+async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string | undefined, cwd: string | undefined): Promise<void> {
+  const here = await shellElsewhere(root, cwd);
   const marked = plan.steps.filter((s) => s.kind !== 'delete' && 'confirm' in s && s.confirm === 'needs-confirmation');
   if (marked.length > 0) {
     // each step with its own reason (PR #21 review): a CODEOWNERS block that changes who approves implementation paths
@@ -120,23 +126,27 @@ async function report(root: string, io: CommandIO, plan: Plan, pkgRoot: string |
     }
     io.out(await renderPlanDiff(root, { ...plan, steps: marked, notes: [], hooks: [], conflicts: [], next: [] }));
   }
-  for (const n of plan.notes) io.out(line(`note: ${n}`));
+  for (const n of plan.notes) io.out(line(noteLine(n)));
   for (const c of plan.conflicts) io.out(line(`conflict: ${c.path}: ${c.reason}`));
-  const cli = await cliCommand(root, plan.packageDir, pkgRoot);
+  const cli = await printedCli(root, plan.packageDir, pkgRoot, cwd);
   io.out(
     line(
-      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${here}${cli} apply.`,
+      `Plan written to ${shown(root, here, PLAN_PATH)} (${plan.steps.length} steps, ${plan.conflicts.length} conflicts). Show ${shown(root, here, PLAN_DIFF_PATH)} to the developer; after approval run ${cli} apply.`,
     ),
   );
 }
 
 export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: InitDeps = {}): Promise<0 | 1 | 2> {
+  // every way out the lifecycle engine prints names this root as the shell at deps.cwd needs it (A2-11)
+  return printingFrom(deps.cwd ?? io.root, () => initBody(opts, io, deps));
+}
+async function initBody(opts: InitCliOptions, io: CommandIO, deps: InitDeps): Promise<0 | 1 | 2> {
   const adapters = deps.adapters ?? registeredAdapters;
   const root = io.root;
   try {
     await assertRepoTop(root); // with or without --root (ruling 1); the planners check it too, for adopt
     if (opts.page && opts.scaffold) throw new UsageError('--page and --scaffold are separate steps; run one at a time');
-    if (opts.page) return await page(root, io, adapters, deps.pkgRoot, await inProject(root, deps.cwd));
+    if (opts.page) return await page(root, io, adapters, deps.pkgRoot, deps.cwd);
     const packageDir = opts.packageDir;
     let plan: Plan;
     if (opts.scaffold) {
@@ -179,19 +189,17 @@ export async function initCommand(opts: InitCliOptions, io: CommandIO, deps: Ini
         { adapters, ...(deps.pkgRoot ? { pkgRoot: deps.pkgRoot } : {}), env: io.env },
       );
     }
-    const here = await inProject(root, deps.cwd);
     if (plan.steps.length === 0 && plan.conflicts.length === 0) {
       io.out(line(`izzy-ds init: ${plan.phase === 'wire' ? 'this repository is already wired' : 'the setup is already in place'}; nothing to apply.`));
-      for (const n of plan.notes) io.out(line(`note: ${n}`));
-      if (here !== '' && plan.next.length > 0) io.out(line(`izzy-ds init: run the next steps in ${root} (${here.slice(0, -4)})`));
-      for (const n of plan.next) io.out(line(`next: ${n}`));
+      for (const n of plan.notes) io.out(line(noteLine(n)));
+      for (const l of await nextLines(root, plan, deps.pkgRoot, deps.cwd, 'izzy-ds init')) io.out(line(l));
       return 0;
     }
     // the digest is recorded before plan.json is written: a stop part way through writing it leaves a temp name the
     // sweep derives from the recorded digest (Task 3, round 8b)
     await recordPlan(root, plan, io.env);
-    await writePlan(root, plan);
-    await report(root, io, plan, deps.pkgRoot, here);
+    await writePlan(root, plan, io.env); // under the apply lock, the journal and every base digest checked again (A1-1, A1-5)
+    await report(root, io, plan, deps.pkgRoot, deps.cwd);
     return plan.conflicts.length > 0 ? 1 : 0;
   } catch (e) {
     if (

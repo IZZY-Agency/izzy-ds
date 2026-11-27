@@ -1,7 +1,7 @@
 // The running izzy-ds package's version, and the pinned command prefix every printed next step uses (Global
 // Constraints, "Printed commands"): the project's own install when it is at the running version, else an exact npx.
 import { readFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { packageRoot } from '../core/package-root.js';
 import { readTextSafe } from '../core/safe-fs.js';
@@ -90,5 +90,34 @@ export async function runnableCli(root: string, packageDir: string, pkgRoot?: st
   const abs = path.resolve(root);
   const bin = found === localCli(packageDir) ? shellWord(path.join(abs, ...(packageDir === '.' ? [] : packageDir.split('/')), 'node_modules', '.bin', 'izzy-ds')) : found;
   return opts.selectRoot === true ? `${bin} --root ${shellWord(abs)}` : bin;
+}
+
+/**
+ * A next step a planner wrote with `plain` (cliCommand's prefix, as plan.next holds it, e.g. `Then run <plain> init …`)
+ * for a shell at the root, as the reader at another folder runs it: each `plain` that stands as a command word (at the
+ * start or after a space, followed by a space) becomes `printed`. Any other line is returned as it is.
+ */
+export function asPrinted(step: string, plain: string, printed: string): string {
+  if (plain === printed) return step;
+  return step.split(` ${plain} `).join(` ${printed} `).replace(new RegExp(`^${plain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `), `${printed} `);
+}
+
+/** True when `cwd`, the folder of the shell that reads a command's output, is not the project root (as real paths). */
+export async function shellElsewhere(root: string, cwd: string | undefined): Promise<boolean> {
+  if (cwd === undefined) return false;
+  const [a, b] = await Promise.all([realpath(root).catch(() => path.resolve(root)), realpath(cwd).catch(() => path.resolve(cwd))]);
+  return a !== b;
+}
+
+/**
+ * The izzy-ds prefix of a next step printed to a shell in `cwd` (Codex review A1-9, A2-11, A4-4): the one form for init,
+ * sync and apply's ways out. From the project root, cliCommand's form; from any other folder, runnableCli's with
+ * `--root <the real root>` (`<abs local install> --root <root>`, or `npx izzy-ds@<v> --root <root>`), so the line pasted
+ * where it was printed works on the project it was planned for. One shell word list, so it also fits after `sudo` or
+ * `env …` in a way out, which a `cd <root> &&` prefix wouldn't.
+ */
+export async function printedCli(root: string, packageDir: string, pkgRoot: string | undefined, cwd: string | undefined): Promise<string> {
+  if (!(await shellElsewhere(root, cwd))) return cliCommand(root, packageDir, pkgRoot);
+  return runnableCli(await realpath(root).catch(() => path.resolve(root)), packageDir, pkgRoot, { selectRoot: true });
 }
 

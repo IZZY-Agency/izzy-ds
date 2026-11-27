@@ -174,6 +174,19 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
     expect(plan.conflicts).toContainEqual({ path: '.github/CODEOWNERS', reason: expect.stringMatching(/GitHub ignores a CODEOWNERS file of 3,000,000 bytes or more/) });
   });
 
+  // Codex review A4-4 / A1-9 (cross items a/7, d/A4-4): run from another folder (`--root`), sync prints its plan files by
+  // their absolute paths and the apply as `<izzy-ds> --root <root> apply`, the form every printed command takes there
+  it('names the project root in its handoff when it runs from another folder', async () => {
+    const c = consumer();
+    const elsewhere = fs.realpathSync.native(tempDir('izzy-ds-elsewhere-'));
+    const io = { ...fakeIO(elsewhere, c.env), findRoot: async () => fs.realpathSync.native(c.root) };
+    expect(await syncCommand({}, io)).toBe(0);
+    const out = io.stdout.join('');
+    const root = fs.realpathSync.native(c.root);
+    expect(out).toContain(`in ${path.join(root, '.izzy-ds', 'plan.json')} (the diff is in ${path.join(root, '.izzy-ds', 'plan.diff')})`);
+    expect(out).toContain(`next: npx izzy-ds@${kitVersion()} --root ${root} apply\n`);
+  });
+
   it('plans a create for every listed file and the artifact; after apply the mirror loads, the root copies match and the home check passes', async () => {
     const c = consumer();
     const v1 = rel('0.1.0');

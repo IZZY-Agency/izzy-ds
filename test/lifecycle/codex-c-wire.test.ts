@@ -122,6 +122,18 @@ describe('IMP-2 / IMP-3: init reports drift as an error and an unrecorded instal
     );
   });
 
+  it('drift: init prints the error note as an error line, not as `note: error: …` (cross item c/6)', async () => {
+    const r = repo();
+    await apply(r, await wire(r));
+    write(r.root, SKILL_FILE, SKILL('4.12.0'));
+    await recordSkill(r, '4.11.1');
+    const out = fakeIO(r.root, r.env);
+    await initCommand({ agents: 'claude-code' }, out, { adapters: [] });
+    const printed = out.stdout.join('');
+    expect(printed).toMatch(/^error: impeccable changed since izzy-ds installed it: /m);
+    expect(printed).not.toContain('note: error:');
+  });
+
   it('unrecorded: a note; applying the plan records the bundle, so the next init leaves the installer out', async () => {
     const r = repo();
     write(r.root, SKILL_FILE, SKILL('4.11.1')); // installed by hand before izzy-ds

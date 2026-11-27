@@ -10,7 +10,7 @@ import type { Command } from 'commander';
 import { GitError } from '../../check/git.js';
 import { ConfigError } from '../../core/config.js';
 import { UnsafePathError } from '../../core/safe-fs.js';
-import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, rollbackPending } from '../../lifecycle/plan/apply.js';
+import { ApplyError, adoptPending, applyPlan, assertApplyMayStart, printingFrom, rollbackPending } from '../../lifecycle/plan/apply.js';
 import { applyConfirmation } from '../../lifecycle/plan/consent.js';
 import { renderPlanDiff } from '../../lifecycle/plan/diff.js';
 import { OwnershipError } from '../../lifecycle/plan/ownership.js';
@@ -78,6 +78,12 @@ async function underway(root: string, digest: string): Promise<boolean> {
 }
 
 export async function applyCommand(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps = {}): Promise<0 | 1 | 2> {
+  // Codex review A2-11: io.root is the shell's folder (processIO), so every way out the lifecycle entries print names the
+  // project root with --root when the shell is elsewhere (`izzy-ds --root ../B apply --rollback` from A); fakeIO's root is
+  // the project, so nothing is added there
+  return printingFrom(io.root, () => applyBody(opts, io, deps));
+}
+async function applyBody(opts: ApplyCliOptions, io: CommandIO, deps: ApplyDeps): Promise<0 | 1 | 2> {
   // what a run says besides its result (Task 3, round 14, row 4: a staging folder no record of this user's claims)
   const note = (s: string) => io.out(line(`izzy-ds apply: ${s}`));
   try {
