@@ -801,13 +801,30 @@ async function takeOver(
   lock: string,
   judged: Extract<LockState, { kind: 'owned' }>,
   opts: LockOptions,
-): Promise<void> {
+  adopt?: LockOwner,
+): Promise<boolean> {
+  let adopted = false;
   await holdLock(stateDir, `${lock}.takeover`, { ...opts, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
-      await moveLockAway(lock, judged.id, opts.what, opts.shared !== undefined);
+      if (adopt === undefined) {
+        await moveLockAway(lock, judged.id, opts.what, opts.shared !== undefined);
+        return;
+      }
+      // T1-4. Invariant: a claim carrying a reservation is never without it: it is taken over by rewriting its owner record
+      // in place (one atomic rename of a complete record, the same reservation in it), never moved away and made again, so
+      // no stop leaves the claim's name empty or unnamed while the record still holds the digest. The takeover lock is held.
+      await writeRecordIn(lock, OWNER_FILE, JSON.stringify(adopt) + '\n', process.platform, 0o644);
+      const holder = opts.shared?.holder;
+      if (holder != null) {
+        const file = path.join(lock, OWNER_FILE);
+        if ((await lstat(file)).isSymbolicLink()) throw new PlanError('user-dir', `${file} is a symbolic link; delete it and re-run`);
+        await lchown(file, holder.uid, holder.gid);
+      }
+      adopted = true;
     }
   });
+  return adopted;
 }
 
 interface LockOptions {
@@ -846,9 +863,11 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
   await mkdir(temp, { mode: shared === undefined ? 0o700 : 0o755 });
   const deadline = Date.now() + opts.waitMs;
   let takeoverDeadline: number | undefined;
+  let adoptedInPlace = false;
   try {
     if (shared !== undefined && process.platform !== 'win32') await chmod(temp, 0o755); // whatever the umask: every user of the checkout reads its holder
-    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n', process.platform, shared === undefined ? 0o600 : 0o644);
+    const ownStartedAt = new Date().toISOString();
+    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: ownStartedAt, host: hostname() }) + '\n', process.platform, shared === undefined ? 0o600 : 0o644);
     if (shared?.holder != null) {
       // root's claim gets the owner of the folder that holds it (as apply.ts's ownLikeFolder does), never through a link
       for (const p of [path.join(temp, OWNER_FILE), temp]) {
@@ -875,8 +894,10 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
           // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
           // S1-3: a dead claim carrying the digest its begin was reserving is the only sign of that transaction in the
           // checkout; it is taken over only by a run the caller lets finish it (`reserved`), never released unread
+          let reservation: { reserving: string; reservingIn: string } | undefined;
           if (shared !== undefined && state.owner.reserving !== undefined && state.owner.reservingIn !== undefined) {
             const { reserving, reservingIn } = state.owner;
+            reservation = { reserving, reservingIn };
             if (shared.reserved === undefined) throw new PlanError('pending', `${lock} was left by an apply stopped while it began transaction ${reserving}`);
             await shared.reserved(lock, { ...state.owner, reserving, reservingIn });
           }
@@ -884,7 +905,12 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
           if (Date.now() >= takeoverDeadline) {
             throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
           }
-          await takeOver(stateDir, lock, state, opts);
+          const mine: LockOwner | undefined = reservation === undefined ? undefined : { pid: process.pid, startedAt: ownStartedAt, host: hostname(), ...reservation };
+          if (await takeOver(stateDir, lock, state, opts, mine)) {
+            await removeLockFolder(temp, true).catch(() => undefined); // this run's own folder, no longer needed: the claim is taken in place
+            adoptedInPlace = true;
+            break;
+          }
           continue;
         }
         if (Date.now() >= deadline) throw opts.held(state.owner, lock);
