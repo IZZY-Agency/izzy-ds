@@ -4,11 +4,9 @@ import { packageRoot } from '../../core/package-root.js';
 import { readTextSafe } from '../../core/safe-fs.js';
 import type { AgentId, ApplyStep } from '../plan/types.js';
 
-export const SKILL_DIRS: Record<AgentId, string> = {
-  'claude-code': '.claude/skills/izzy-ds',
-  codex: '.agents/skills/izzy-ds',
-  cursor: '.cursor/skills/izzy-ds',
-};
+// The one mapping of agent skill folders (Codex review A1-15), defined in paths.ts.
+import { SKILL_DIRS } from '../plan/paths.js';
+export { SKILL_DIRS };
 const SOURCE_DIR = 'skills/izzy-ds';
 
 // Every regular file under the package's skill folder, as a path relative to it, in code point order. A symlink or other

@@ -9,7 +9,7 @@ import { SKILL_DIRS as INSTALLED } from '../../src/lifecycle/wire/skill.js';
 
 describe('the agent skill folders (A1-15)', () => {
   it('are one mapping that every rule derives from', () => {
-    expect(INSTALLED).toEqual(SKILL_DIRS);
+    expect(INSTALLED).toBe(SKILL_DIRS); // the very object paths.ts exports, not a copy that can drift
     expect([...KIT_SKILL_DIRS]).toEqual(Object.values(SKILL_DIRS));
     for (const dir of Object.values(SKILL_DIRS)) {
       expect(KIT_CREATE_GLOBS).toContain(`${dir}/**`);
