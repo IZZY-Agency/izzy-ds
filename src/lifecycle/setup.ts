@@ -28,6 +28,7 @@ import { assertRepoTop } from './repo-top.js';
 import { foundationSteps } from './foundations.js';
 import { fetchHomeArtifact, parseHomeSpec, type GitRunner } from './home/git.js';
 import { syncSteps } from './home/sync.js';
+import { assertPlanBudget } from './home/plan-budget.js';
 import { cliCommand } from './package.js';
 import { BlockError, upsertBlock } from './plan/blocks.js';
 import { finalizePlan } from './plan/finalize.js';
@@ -514,6 +515,8 @@ export async function planSetup(root: string, opts: SetupOptions, deps: SetupDep
     'Turn on "Require review from Code Owners" in branch protection, so CODEOWNERS can block a merge (otherwise it only requests reviewers).',
     'Build Button through the full loop on every platform (new-component playbook).',
   ];
+  // the whole plan and its diff fit in one string each (R4-10): a consumer's mirror, the files it replaces, every other step
+  await assertPlanBudget(root, steps);
   return finalizePlan(
     root,
     // a re-run where every file step dropped: nothing changed, so there is nothing to build either. finalizePlan leaves
