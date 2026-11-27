@@ -235,7 +235,7 @@ async function buildDescription(root: string, config: Config, plannedOwners: rea
     throw new PlanError('invalid', `the first build would fail: ${e instanceof Error ? e.message : String(e)}`);
   }
   for (const p of owned) if (!paths.includes(p)) paths.push(p);
-  return `Build; it writes ${paths.join(', ')}${deletes.length === 0 ? '' : `; it deletes ${deletes.join(', ')}`}`;
+  return ['Build', `it writes ${paths.join(', ')}`, ...(deletes.length === 0 ? [] : [`it deletes ${deletes.join(', ')}`])].join('; ');
 }
 
 // The config already on disk, when it exists and parses: a re-run plans from it (Task 12 fix round 1). A config that
