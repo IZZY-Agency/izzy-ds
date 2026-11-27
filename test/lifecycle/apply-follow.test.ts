@@ -84,7 +84,7 @@ const shapes: Shape[] = [
       const plan = await stopped();
       renameSync(at(stagingDir(plan.digest)), path.join(f.home, 'aside'));
       symlinkSync(path.join(f.home, 'aside'), at(stagingDir(plan.digest)));
-      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\n', null]) }; // its copy is gone: kept, listed
+      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\n', 'a\n']) }; // its copy is gone: kept, listed; re-check 4, T1-2: the created file too
     },
   },
   {
@@ -93,7 +93,7 @@ const shapes: Shape[] = [
       const plan = await stopped();
       rmSync(at(stagingDir(plan.digest)), { recursive: true });
       writeFileSync(at(stagingDir(plan.digest)), 'not a folder\n');
-      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\n', null]) };
+      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\n', 'a\n']) }; // re-check 4, T1-2: its checkpoint went with staging, so the created file is kept, listed
     },
   },
   {
@@ -165,7 +165,7 @@ const shapes: Shape[] = [
       const plan = await stopped();
       writeFileSync(at('docs/x.md'), 'x2\nTEAM\n');
       rmSync(at(stagingDir(plan.digest)), { recursive: true });
-      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\nTEAM\n', null]) };
+      return { done: () => expect([read('docs/x.md'), read('docs/new/a.md')]).toEqual(['x2\nTEAM\n', 'a\n']) }; // re-check 4, T1-2: kept, listed
     },
   },
   // rounds 13 to 16: another run, a lost record, an unreadable folder
