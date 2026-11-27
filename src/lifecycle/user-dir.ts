@@ -643,6 +643,19 @@ async function tempOwner(entry: string): Promise<LockOwner | null> {
 // The files holdLock itself puts in a checkout claim's folder: its owner record and writeFileSafe's temp file for it.
 const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f]{16}$/.test(name);
 
+// Whether `name` in `dir` holds what holdLock writes, cut short, for `pid`: a beginning of its owner record (every
+// owner record starts `{"pid":<pid>,"startedAt":"`), empty included, read capped.
+async function partialOwnerRecord(dir: string, name: string, pid: number): Promise<boolean> {
+  if (name === OWNER_FILE) return false;
+  const head = `{"pid":${pid},"startedAt":"`;
+  try {
+    const read = await readTextCapped(dir, name, 4096);
+    return !read.tooLarge && (head.startsWith(read.text) || read.text.startsWith(head));
+  } catch {
+    return false;
+  }
+}
+
 // Removes a lock folder izzy-ds made: the regular files in it (its owner record, a record staged there, writeFileSafe's
 // temp files), then the folder (rmdir leaves it when anything else is in it). Never through a symlink. `shared`: a
 // checkout claim's folder, in the repository (Codex re-check R1-2, R2-4): only the files holdLock puts there (CLAIM_FILE)
@@ -655,8 +668,8 @@ const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f
 //
 // Codex re-check 4 T2-3. Invariant: in a checkout claim's folder (`shared`, in the repository), a file is removed only
 // when the folder's owner.json is izzy-ds's own owner record, naming the very owner the caller judged (this run's own
-// on release, a dead one on a sweep): a name's pid alone is never evidence enough to delete a file there, so an
-// ownerless leftover is only rmdir-ed while empty. `seen`: the folder's identity as the caller judged it (the sweep's
+// on release, a dead one on a sweep), or, with none, the folder holds only a piece of the owner record for the pid its
+// name carries (a run stopped while writing it): a name's pid alone is never evidence enough to delete a file there. `seen`: the folder's identity as the caller judged it (the sweep's
 // lstat), carried through so the removal acts only on that folder.
 async function removeLockFolder(dir: string, shared = false, seen?: { dev: number; ino: number }, judged?: LockOwner): Promise<void> {
   const first = await lstat(dir).catch(() => null);
@@ -676,8 +689,14 @@ async function removeLockFolder(dir: string, shared = false, seen?: { dev: numbe
   const record = await ownerRecord(dir);
   if (record.kind === 'invalid') return;
   if (shared && names.length > 0) {
-    if (record.kind !== 'owner') return;
-    if (judged !== undefined && (record.owner.pid !== judged.pid || record.owner.host !== judged.host || (judged.startedAt !== '' && record.owner.startedAt !== judged.startedAt))) return;
+    if (record.kind === 'owner') {
+      if (judged !== undefined && (record.owner.pid !== judged.pid || record.owner.host !== judged.host || (judged.startedAt !== '' && record.owner.startedAt !== judged.startedAt))) return;
+    } else {
+      // no owner record: a run stopped while writing it leaves only writeFileSafe's temp file for it, holding a piece of
+      // that record for the pid the folder's name carries; any other content is not izzy-ds's
+      if (judged === undefined) return;
+      for (const name of names) if (!(await partialOwnerRecord(dir, name, judged.pid))) return;
+    }
   }
   for (const name of names) {
     if (!(await still())) return;

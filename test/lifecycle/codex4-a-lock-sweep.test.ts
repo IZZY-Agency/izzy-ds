@@ -39,6 +39,27 @@ describe('a checkout claim leftover with no owner record keeps its files (T2-3)'
     });
   }
 
+  it("a run stopped while writing its owner record: the temp file holds a piece of that record, so it goes", async () => {
+    mkdirSync(state(), { recursive: true });
+    const pid = goneProcess();
+    for (const [i, piece] of ['', `{"pid":${pid},"st`, ownerOf(pid).slice(0, 40)].entries()) {
+      const dir = path.join(state(), `apply.lock.tmp-${pid}-${tag}-${String(i).repeat(16)}`);
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, TEMP), piece);
+      await withApplyLock(realpathSync.native(f.root), f.env, async () => undefined);
+      expect(existsSync(dir)).toBe(false);
+    }
+  });
+
+  it("a piece of another pid's owner record is not this folder's: kept", async () => {
+    mkdirSync(state(), { recursive: true });
+    const dir = path.join(state(), `apply.lock.tmp-${goneProcess()}-${tag}-${'a'.repeat(16)}`);
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, TEMP), '{"pid":1,"startedAt":"2026');
+    await withApplyLock(realpathSync.native(f.root), f.env, async () => undefined);
+    expect(readFileSync(path.join(dir, TEMP), 'utf8')).toBe('{"pid":1,"startedAt":"2026');
+  });
+
   it('an empty ownerless leftover is still removed (nothing in it to lose)', async () => {
     mkdirSync(state(), { recursive: true });
     const dir = path.join(state(), `apply.lock.tmp-${goneProcess()}-${tag}-${'8'.repeat(16)}`);

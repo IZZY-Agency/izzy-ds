@@ -160,7 +160,7 @@ describe('izzy-ds build', () => {
     const build = buildProgram().commands.find((c) => c.name() === 'build');
     expect(build).toBeDefined();
     // --root is the program's, for every command (project-root.ts), and still works after `build`
-    expect(build!.options.map((o) => o.long)).toEqual(['--only-delete']);
+    expect(build!.options.map((o) => o.long)).toEqual(['--only-delete', '--only-write']);
     expect(buildProgram().options.map((o) => o.long)).toContain('--root');
   });
 
