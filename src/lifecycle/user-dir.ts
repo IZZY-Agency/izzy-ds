@@ -14,7 +14,6 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readTextSafe, removeFileSafe, writeFileSafe } from '../core/safe-fs.js';
-import { workTreeTop } from '../check/git.js';
 import { PlanError } from './plan/types.js';
 import { shellWord } from './shell.js';
 import { codeOf, isMissing } from './errno.js';
@@ -812,6 +811,14 @@ async function resolvedAsFar(dir: string): Promise<string> {
     }
   }
 }
+// The nearest folder at or above `realRoot` holding a `.git` entry (a folder, or a worktree's or submodule's file): the
+// work tree's top, found without running git, so a run whose git can't start still gets this check first.
+async function gitTopOf(realRoot: string): Promise<string | null> {
+  for (let at = realRoot; ; at = path.dirname(at)) {
+    if ((await lstat(path.join(at, '.git')).catch(() => null)) !== null) return at;
+    if (path.dirname(at) === at) return null;
+  }
+}
 const within = (top: string, p: string) => {
   const rel = path.relative(top, p);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -827,7 +834,7 @@ const within = (top: string, p: string) => {
 export async function assertStateDirOutside(realRoot: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = userStateDir(env);
   const tops = [realRoot];
-  const top = await workTreeTop(realRoot);
+  const top = await gitTopOf(realRoot);
   if (top !== null) tops.push(top);
   const seen = [path.resolve(dir), await resolvedAsFar(dir)];
   for (const t of tops) {
