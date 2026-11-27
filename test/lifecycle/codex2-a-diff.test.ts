@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parsePatch } from 'diff';
 import { escapeShown, MAX_DIFF_EDITS, renderPlanDiff } from '../../src/lifecycle/plan/diff.js';
-import type { Plan, PlanStep } from '../../src/lifecycle/plan/types.js';
+import type { Plan } from '../../src/lifecycle/plan/types.js';
 import { tempDir } from '../helpers/temp.js';
 
-const plan = (steps: PlanStep[]): Plan => ({
+const plan = (steps: Plan['steps']): Plan => ({
   version: 1,
   command: 'sync',
   phase: 'test',
@@ -47,7 +47,7 @@ describe('the whole-file fallback prints one-based hunk starts (R1-13, R4-16)', 
   const big = Array.from({ length: MAX_DIFF_EDITS + 500 }, (_, i) => `line ${i}`).join('\n') + '\n';
   const headers = (diff: string) => diff.split('\n').filter((l) => l.startsWith('@@'));
   it('a large create', async () => {
-    const diff = await renderPlanDiff(root(), plan([{ kind: 'create', path: 'big.md', contents: big }]));
+    const diff = await renderPlanDiff(root(), plan([{ kind: 'create', path: 'big.md', contents: big, owner: 'generated' }]));
     expect(headers(diff)).toEqual([`@@ -0,0 +1,${MAX_DIFF_EDITS + 500} @@`]);
     expect(parsePatch(diff.slice(diff.indexOf('--- ')))[0]!.hunks[0]!.newStart).toBe(1);
   });
