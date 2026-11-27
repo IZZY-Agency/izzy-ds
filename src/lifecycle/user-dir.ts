@@ -984,7 +984,12 @@ async function gitFileTarget(top: string): Promise<string | null> {
 // `.git` is a file (a submodule, or a linked worktree) whose git dir lies inside the `.git` folder of a folder above it
 // (the superproject's `.git/modules/…`, a main checkout's `.git/worktrees/…`), that folder too, and so on up. A folder
 // above that merely holds an unrelated repository (a dotfiles repo at HOME) isn't one: nothing links the checkout to it.
-async function enclosingCheckouts(realRoot: string): Promise<string[]> {
+//
+// Codex re-check 3 S1-2. Invariant: a folder above encloses the checkout when the checkout's git dir lies inside that
+// folder's own git administration dir, however that folder holds it: a `.git` folder, or a `.git` file naming it (a
+// superproject made with `git init --separate-git-dir`, whose submodules live in `<its git dir>/modules/…`; a main
+// checkout that is itself a linked worktree or submodule). Both are compared as real paths.
+export async function enclosingCheckouts(realRoot: string): Promise<string[]> {
   const tops: string[] = [];
   let at = await gitTopOf(realRoot);
   while (at !== null && !tops.includes(at)) {
@@ -993,7 +998,8 @@ async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     if (target === null) break;
     let outer: string | null = null;
     for (let up = path.dirname(at); ; up = path.dirname(up)) {
-      if (within(path.join(up, '.git'), target) && (await lstat(path.join(up, '.git')).catch(() => null))?.isDirectory()) {
+      const admin = await gitAdminDir(up);
+      if (admin !== null && within(admin, target)) {
         outer = up;
         break;
       }
@@ -1002,6 +1008,14 @@ async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     at = outer;
   }
   return tops;
+}
+// The git administration dir of the checkout at `top`, as a real path: its `.git` folder, or the dir its `.git` file
+// names; null when `top` holds neither.
+async function gitAdminDir(top: string): Promise<string | null> {
+  const st = await lstat(path.join(top, '.git')).catch(() => null);
+  if (st === null) return null;
+  if (st.isDirectory()) return realpath(path.join(top, '.git')).catch(() => path.join(top, '.git'));
+  return gitFileTarget(top);
 }
 
 /**
