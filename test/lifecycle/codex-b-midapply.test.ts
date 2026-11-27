@@ -14,6 +14,7 @@ import type { Plan, PlanDraft } from '../../src/lifecycle/plan/types.js';
 import { writePlan } from '../../src/lifecycle/plan/plan-file.js';
 import { makeRepo, removeRepo, writeRepoFile } from '../support/repo.js';
 import { tempDir } from '../helpers/temp.js';
+import { withLockfile } from './helpers/apply-fixture.js';
 
 const TODAY = '2026-11-27';
 let root = '';
@@ -30,6 +31,7 @@ afterEach(async () => {
 });
 
 async function planned(d: PlanDraft): Promise<Plan> {
+  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) await withLockfile(root, d.packageManager, d.packageDir ?? '.'); // A3-1
   const plan = await finalizePlan(root, d);
   await recordPlan(root, plan, base);
   await writePlan(root, plan);

@@ -72,6 +72,7 @@ import { assertPlanAllowed, kitPathTrusted, readAgentLinks, type AgentLinks } fr
 import { DIGEST_PATTERN, JOURNAL_PATH, STAGING_ROOT, backupPath, fold, isProjectEditPath, isStatePath, stagingDir, stepPath, tempNameFor } from './paths.js';
 import { readPlan } from './plan-file.js';
 import { PlatformPatchError, mergePlatformPatch } from './platform-patch.js';
+import { assertPlainLockfile } from '../detect.js';
 import { PM_COMMANDS, assertNoCommittedNodeModules, assertRunAllowed, createRunner, runPathArgs, type CommandRunner } from './run.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type ApplyStep, type Plan } from './types.js';
 import { codeOf, isMissing } from '../errno.js';
@@ -2240,6 +2241,11 @@ async function runStep(ctx: Context, step: RunStep): Promise<void> {
   assertRunAllowed(step.command, ctx.compat, ctx.plan.packageManager, ctx.plan.packageDir, ctx.plan.command);
   await assertPlanAllowed(ctx.root, ctx.plan.command, [step], ctx.journal, ctx.links);
   for (const p of runPathArgs(step.command)) await resolveInside(ctx.root, p); // a path argument stays inside the repo
+  // Codex review A3-1: the lockfile detection chose is still a plain file at its place right before the install starts (a
+  // resumed apply too, since runStep runs per step), so the install rewrites only the file the plan named
+  if (ctx.plan.packageManager !== null && step.command[0] === PM_COMMANDS[ctx.plan.packageManager].install[0]) {
+    await assertPlainLockfile(ctx.root, ctx.plan.packageDir, ctx.plan.packageManager);
+  }
   // Codex review A3-3: Corepack picks the package manager from the folder the process starts in, before the manager reads
   // its dir flag, so the plan's package manager with `<dirFlag> <packageDir>` right after its binary starts in that package
   // dir (resolved inside the repo), without the two words; the plan, and the allowlist, keep the argv as shown. The

@@ -1,12 +1,13 @@
 // Test-only helpers for the apply tests; every repo, plan, file and command built with them is a test input. Each
 // fixture keeps the per-user records (plan record, pending record, apply lock) under its own XDG_CONFIG_HOME.
-import { rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ApplyOptions } from '../../../src/lifecycle/plan/apply.js';
 import { recordPlan } from '../../../src/lifecycle/plan/consent.js';
 import { finalizePlan } from '../../../src/lifecycle/plan/finalize.js';
 import { writePlan } from '../../../src/lifecycle/plan/plan-file.js';
 import type { CommandRunner } from '../../../src/lifecycle/plan/run.js';
+import type { PackageManager } from '../../../src/core/seams.js';
 import type { ApplyStep, Plan, PlanDraft } from '../../../src/lifecycle/plan/types.js';
 import { makeRepo, removeRepo } from '../../support/repo.js';
 import { tempDir } from '../../helpers/temp.js';
@@ -41,8 +42,11 @@ export interface Fixture {
   home: string;
   env: NodeJS.ProcessEnv;
 }
+// A test-input npm lockfile in every fixture: the plans here run `npm install` as the plan's package manager, and the apply
+// checks the lockfile detection chose right before the install starts (Codex review A3-1). A test may override or drop it.
+export const FIXTURE_LOCKFILE = '{ "lockfileVersion": 3 }\n';
 export async function makeFixture(files: Record<string, string> = {}): Promise<Fixture> {
-  const root = await makeRepo(files);
+  const root = await makeRepo({ 'package-lock.json': FIXTURE_LOCKFILE, ...files });
   const home = tempDir('izzy-ds-user-');
   return { root, home, env: { XDG_CONFIG_HOME: path.join(home, 'config') } };
 }
@@ -52,7 +56,18 @@ export async function dropFixture(f: Fixture): Promise<void> {
 }
 
 // finalizePlan, recordPlan and writePlan: what a planning command does (the digest recorded first, round 8b).
+// A planning command plans an install only over a lockfile it detected (detect.ts), and the apply checks it again before the
+// install (A3-1): a draft naming a package manager gets that manager's test-input lockfile in its packageDir when it has none.
+const LOCKFILES: Record<PackageManager, string> = { npm: 'package-lock.json', pnpm: 'pnpm-lock.yaml', 'yarn-classic': 'yarn.lock', 'yarn-berry': 'yarn.lock' };
+export async function withLockfile(root: string, pm: PackageManager, packageDir = '.'): Promise<void> {
+  const file = path.join(root, ...(packageDir === '.' ? [] : packageDir.split('/')), LOCKFILES[pm]);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, pm === 'npm' ? FIXTURE_LOCKFILE : '# test input\n', { flag: 'wx' }).catch((e: unknown) => {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  });
+}
 export async function planned(f: Fixture, d: PlanDraft): Promise<Plan> {
+  if (d.packageManager != null && (d.steps ?? []).some((s) => s.kind === 'run')) await withLockfile(f.root, d.packageManager, d.packageDir ?? '.');
   const plan = await finalizePlan(f.root, d, undefined, f.env);
   await recordPlan(f.root, plan, f.env);
   await writePlan(f.root, plan);
