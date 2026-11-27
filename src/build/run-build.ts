@@ -14,7 +14,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../core/config.js';
 import { loadRegistry, REGISTRY_PATH, RegistryError, type Registry } from '../core/registry.js';
-import { isRepoPath, readBytesSafe, removeFileSafe, resolveInside, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
+import { isRepoPath, readBytesCapped, removeFileSafe, resolveInside, sha256, UnsafePathError, writeFileSafe } from '../core/safe-fs.js';
 import type { GeneratedFile, Generator } from '../core/seams.js';
 import { KIT_OUTPUT_MARKER } from '../tokens/aliases.js';
 import { assertMirrorsWritable } from '../tokens/design-md/mirror.js';
@@ -57,6 +57,20 @@ export const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase(
 
 // Role `both` runs every generator; `home` and `consumer` those whose roles (default ['home']) include the role.
 export const runsFor = (g: Generator, role: Config['role']) => role === 'both' || (g.roles ?? ['home']).includes(role);
+
+// Codex re-check 4 T4-10. Invariant: the build never writes the package's own files (packageDir's package.json, its
+// lockfiles, anything under its node_modules/): generateAll refuses a generator that returns one, so planning, which
+// asks about every file already in dist/ when the token source is only planned, leaves them out (a packageDir under
+// dist/, say dist/web, keeps its manifest and lockfile there).
+const PACKAGE_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']);
+// Compared folded, as a case-insensitive or normalising file system compares names.
+export function isPackageFile(config: Pick<Config, 'packageDir'>, rel: string): boolean {
+  const dir = config.packageDir === '.' ? '' : fold(`${config.packageDir}/`);
+  const name = fold(rel);
+  if (!name.startsWith(dir)) return false;
+  const below = name.slice(dir.length);
+  return PACKAGE_FILES.has(below) || below.startsWith('node_modules/');
+}
 
 /**
  * Every file the generators for `config.role` produce, in generator order. Throws BuildError, naming the generators,
@@ -102,6 +116,9 @@ export async function generateAll(root: string, config: Config, gens: readonly G
             (literal ? '' : ' (they do on a case-insensitive or Unicode-normalising filesystem)'),
           where,
         );
+      }
+      if (isPackageFile(config, rel)) {
+        throw new BuildError(`generator ${q(g.name)} returned ${q(rel)}, one of the package's own files (packageDir ${config.packageDir}), which the build never writes`, where);
       }
       try {
         await resolveInside(root, rel);
@@ -208,13 +225,9 @@ async function ownOutput(root: string, rel: string, output: string): Promise<boo
   }
   const below = path.relative(output, real);
   if (below === '' || below === '..' || below.startsWith(`..${path.sep}`) || path.isAbsolute(below)) return false;
-  let bytes: Uint8Array;
-  try {
-    bytes = await readBytesSafe(root, rel);
-  } catch {
-    return false;
-  }
-  return Buffer.from(bytes).subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER;
+  // read capped on the descriptor, as madeByKit reads (re-check 4 T3-14's sibling): a file over the cap is never removed
+  const bytes = await capped(root, rel, MAX_HOME_FILE_BYTES);
+  return bytes !== null && Buffer.from(bytes).subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER;
 }
 
 /** The orphans of a build: the ones it removes, and the listed ones it can't tell it wrote (reported, never removed). */
@@ -270,43 +283,84 @@ export async function assertPlainPath(root: string, rel: string, action: 'write'
 }
 
 /**
- * Codex re-check 3 S3-4/S4-2. Invariant: the build an approved setup plan runs (the `--only-delete=` form) replaces a file
- * in the output folder only when izzy-ds can tell it made it, since the plan holds no copy of it: the on-disk registry
- * lists it as generated, it is that registry (one that loads), it is a home artifact that parses, or the build would
- * leave its bytes as they are. A missing path, or anything outside `dist/`, is not asked (outside it every destination
- * is named in the plan's diff). Planning asks the same question (setup.ts), over every file in `dist/` when the token
- * source is only planned and the build's paths can't be known yet. A file is read only when its size allows a match
- * (the artifact's at most MAX_HOME_FILE_BYTES), never whole otherwise.
+ * What izzy-ds can tell it made in the output folder, gathered once per build or plan (Codex re-check 4 T1-11, T3-13,
+ * T4-8: one set, so asking about N files costs N lookups, never N copies of the registry's lists): the on-disk registry
+ * (null: none), the paths it lists as generated, and the digests the on-disk home artifact recorded for its files (empty:
+ * none, or one that doesn't parse). `madeByKit` requires one, so no caller can ask without it.
  */
-export async function madeByKit(root: string, rel: string, registry: Registry | null, contents?: string | Uint8Array): Promise<boolean> {
+export interface KitEvidence {
+  registry: Registry | null;
+  generated: ReadonlySet<string>;
+  recorded: ReadonlyMap<string, string>;
+}
+
+/** The KitEvidence for `root`, given its on-disk registry (loadOnDiskRegistry). Reads the artifact capped. */
+export async function kitEvidence(root: string, registry: Registry | null): Promise<KitEvidence> {
+  const generated = new Set<string>();
+  if (registry !== null) for (const list of [registry.generated.web, registry.generated.ios, registry.generated.android]) for (const rel of list) generated.add(rel);
+  const recorded = new Map<string, string>();
+  const art = await capped(root, ARTIFACT_PATH, MAX_HOME_FILE_BYTES);
+  if (art !== null) {
+    try {
+      for (const [rel, digest] of Object.entries(parseArtifact(Buffer.from(art).toString('utf8')).files)) recorded.set(rel, digest);
+    } catch {
+      // an artifact that doesn't parse records nothing
+    }
+  }
+  return { registry, generated, recorded };
+}
+
+// `rel`'s bytes read on its descriptor, at most `cap` of them (Codex re-check 4 T3-14: a file grown after its lstat costs
+// at most cap + 1 bytes), or null when it is larger, missing or can't be read
+async function capped(root: string, rel: string, cap: number): Promise<Uint8Array | null> {
+  try {
+    const read = await readBytesCapped(root, rel, cap);
+    return read.tooLarge ? null : read.bytes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Codex re-check 3 S3-4/S4-2 and re-check 4 T1-3, T3-14. Invariant: the build an approved setup plan runs (the
+ * `--only-delete=` form) replaces a file in the output folder only when that file's own bytes show izzy-ds made it,
+ * since the plan holds no copy of it: they are what the build writes now; or the file is the registry (one that loads)
+ * or a home artifact that parses; or the registry lists it as generated and its bytes carry the kit's marker or hash to
+ * the digest the on-disk artifact recorded for it. Registry membership alone is never proof: a handwritten file at a
+ * listed path is refused. A missing path, or anything outside `dist/`, is not asked (outside it every destination is
+ * named in the plan's diff). Planning asks the same question (setup.ts), over every file in `dist/` when the token
+ * source is only planned. Every read is capped on the descriptor (the larger of MAX_HOME_FILE_BYTES and the expected
+ * output); a file over the cap is no evidence.
+ */
+export async function madeByKit(root: string, rel: string, evidence: KitEvidence, contents?: string | Uint8Array): Promise<boolean> {
   if (!rel.startsWith(`${OUTPUT_DIR}/`)) return true;
   const st = await entry(root, rel);
   if (st === null || !st.isFile()) return true; // nothing to replace; a link or a folder is assertPlainPath's to refuse
-  if (rel === REGISTRY_PATH) return registry !== null;
-  if (registry !== null && [...registry.generated.web, ...registry.generated.ios, ...registry.generated.android].includes(rel)) return true;
+  if (rel === REGISTRY_PATH) return evidence.registry !== null;
   const want = contents === undefined ? null : typeof contents === 'string' ? Buffer.from(contents, 'utf8') : Buffer.from(contents);
-  const isArtifact = rel === ARTIFACT_PATH && st.size <= BigInt(MAX_HOME_FILE_BYTES);
-  if (!isArtifact && (want === null || st.size !== BigInt(want.byteLength))) return false;
-  let bytes: Uint8Array;
-  try {
-    bytes = await readBytesSafe(root, rel);
-  } catch {
-    return false;
+  const isArtifact = rel === ARTIFACT_PATH;
+  const listed = evidence.generated.has(rel);
+  if (!isArtifact && !listed && (want === null || st.size !== BigInt(want.byteLength))) return false; // nothing else could show it
+  const bytes = await capped(root, rel, Math.max(MAX_HOME_FILE_BYTES, want?.byteLength ?? 0));
+  if (bytes === null) return false;
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (want !== null && buf.equals(want)) return true;
+  if (isArtifact) {
+    try {
+      parseArtifact(buf.toString('utf8'));
+      return true;
+    } catch {
+      return false;
+    }
   }
-  if (want !== null && Buffer.from(bytes).equals(want)) return true;
-  if (!isArtifact) return false;
-  try {
-    parseArtifact(Buffer.from(bytes).toString('utf8'));
-    return true;
-  } catch {
-    return false;
-  }
+  if (!listed) return false;
+  return buf.subarray(0, KIT_OUTPUT_MARKER.length).toString('utf8') === KIT_OUTPUT_MARKER || evidence.recorded.get(rel) === sha256(buf);
 }
 
 /** The refusal of a file in `dist/` an approved plan's build would replace but can't tell it made (madeByKit). */
 export const notMadeByKit = (rel: string) =>
   new BuildError(
-    `${q(rel)} is already there, and izzy-ds can't tell it made it (${REGISTRY_PATH} doesn't list it), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
+    `${q(rel)} is already there, and izzy-ds can't tell it made it (its bytes aren't what the build writes, and it isn't a file ${REGISTRY_PATH} lists that carries the kit's marker or the digest ${ARTIFACT_PATH} recorded), so the setup plan's build won't replace it: the plan holds no copy of it; move it out of ${OUTPUT_DIR}/ (or delete it), then plan the setup again`,
     { path: rel },
   );
 
@@ -324,8 +378,9 @@ export async function runBuild(
   root: string,
   config: Config,
   gens: readonly Generator[] = generators,
-  // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit
-  opts: { allowDeletes?: readonly string[] } = {},
+  // Codex re-check R4-5: the deletions the approved plan named (`izzy-ds build --only-delete=`); absent: no limit.
+  // Codex re-check 4 T3-6, T4-2: the destinations outside dist/ the approved plan named (`--only-write=`); absent: no limit
+  opts: { allowDeletes?: readonly string[]; allowWrites?: readonly string[] } = {},
 ): Promise<{ written: string[]; removed: string[]; unowned: string[] }> {
   const generatedFiles = await generateAll(root, config, gens);
   const registry = config.role === 'consumer' ? null : await onDiskRegistry(root);
@@ -344,9 +399,23 @@ export async function runBuild(
     // S4-12: no partial command (init --scaffold needs the options it was planned with): the reader repeats their own
     throw new BuildError(`${JSON.stringify(unnamed)} would be deleted by this build, but the approved plan didn't name it; plan the setup again (the same command, with the same options), then apply`);
   }
+  // T3-6, T4-2. Invariant: the plan's build writes outside dist/ only a destination the approved plan named, so a
+  // destination the build picks now and the plan didn't (a higher-priority CODEOWNERS added since) is refused before the
+  // first write, never written
+  if (opts.allowWrites !== undefined) {
+    const named = new Set(opts.allowWrites);
+    const unnamedWrite = files.find((f) => !f.path.startsWith(`${OUTPUT_DIR}/`) && !named.has(f.path));
+    if (unnamedWrite !== undefined) {
+      throw new BuildError(
+        `${q(unnamedWrite.path)} would be written by this build, but the approved plan didn't name it (the build picks its destinations from the checkout as it is now); plan the setup again (the same command, with the same options), then apply`,
+        { path: unnamedWrite.path },
+      );
+    }
+  }
   // S3-4/S4-2: and replaces no file in dist/ it can't tell it made, the plan holding no copy of it
   if (opts.allowDeletes !== undefined) {
-    for (const f of files) if (!(await madeByKit(root, f.path, registry, f.contents))) throw notMadeByKit(f.path);
+    const evidence = await kitEvidence(root, registry);
+    for (const f of files) if (!(await madeByKit(root, f.path, evidence, f.contents))) throw notMadeByKit(f.path);
   }
 
   for (const f of files) {

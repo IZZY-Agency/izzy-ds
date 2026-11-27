@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { generators } from '../../src/build/generators.js';
-import { BuildError, runBuild } from '../../src/build/run-build.js';
+import { BuildError, generateAll, runBuild } from '../../src/build/run-build.js';
 import { loadConfig } from '../../src/core/config.js';
 import { clusterValues, PROPOSAL_PATH, type Proposal, type ProposalMember } from '../../src/lifecycle/adopt/proposal.js';
 import { OWNERS_PATH } from '../../src/lifecycle/codeowners.js';
@@ -112,11 +112,13 @@ describe('S3-4/S4-2: a proposal-backed first build replaces no file in dist/ it 
     const r = await home();
     const config = await loadConfig(r.root);
     await runBuild(r.root, config, generators);
-    // the stylesheet the kit wrote, edited by hand afterwards: still listed by the registry, so the kit's to replace
-    fs.appendFileSync(path.join(r.root, 'dist/css/tokens.css'), '/* edited (test input) */\n');
-    const result = await runBuild(r.root, config, generators, { allowDeletes: [] });
+    // the stylesheet the kit wrote, as it wrote it, with a source that now builds it differently (another prefix): its
+    // bytes hash to the digest the artifact recorded, so the kit's to replace (re-check 4 T1-3: a hand edit is refused,
+    // codex4-a-build.test.ts)
+    const before = read(r.root, 'dist/css/tokens.css');
+    const result = await runBuild(r.root, { ...config, prefix: 'renamed' }, generators, { allowDeletes: [] });
     expect(result.written).toContain('dist/css/tokens.css');
-    expect(read(r.root, 'dist/css/tokens.css')).not.toContain('edited (test input)');
+    expect(read(r.root, 'dist/css/tokens.css')).not.toBe(before);
   });
 });
 
@@ -149,5 +151,32 @@ describe('S4-12: the unapproved-deletion refusal prints no partial command', { t
       '"dist/css/aliases.css" would be deleted by this build, but the approved plan didn\'t name it; plan the setup again (the same command, with the same options), then apply',
     );
     expect(fs.existsSync(path.join(r.root, 'dist/css/aliases.css'))).toBe(true);
+  });
+});
+
+// Codex re-check 4 T4-10: the package's own files are never build destinations, so a packageDir under dist/ keeps its
+// manifest and lockfile out of the proposal-backed scan; a generator that returns one is refused.
+describe('T4-10: a packageDir under dist/ is not a build destination', { timeout: SLOW }, () => {
+  it('a proposal-backed setup with packageDir dist/web plans with no conflict on its package.json or lockfile', async () => {
+    const r = await proposalHome({ 'dist/web/package.json': PKG, 'dist/web/package-lock.json': LOCK });
+    fs.rmSync(path.join(r.root, '.izzy-ds/config.json')); // a first setup: the config it plans names the packageDir
+    const plan = await planSetup(r.root, opts({ packageDir: 'dist/web' }), { adapters: [web()], env: r.env });
+    expect(plan.conflicts.filter((c) => c.path.startsWith('dist/web/'))).toEqual([]);
+  });
+
+  it('a hand-made file beside them is still a conflict', async () => {
+    const r = await proposalHome({ 'dist/web/package.json': PKG, 'dist/web/package-lock.json': LOCK, 'dist/web/site.css': HAND_CSS });
+    fs.rmSync(path.join(r.root, '.izzy-ds/config.json')); // a first setup: the config it plans names the packageDir
+    const plan = await planSetup(r.root, opts({ packageDir: 'dist/web' }), { adapters: [web()], env: r.env });
+    expect(plan.conflicts.map((c) => c.path)).toContain('dist/web/site.css');
+  });
+
+  it("generateAll refuses a generator that returns the package's own files, in any case spelling", async () => {
+    const r = await home();
+    const config = { ...(await loadConfig(r.root)), packageDir: 'dist/web' };
+    for (const rel of ['dist/web/package.json', 'dist/web/Package-Lock.json', 'dist/web/node_modules/x/index.js']) {
+      const gen = { name: 'test-input', roles: ['home', 'consumer'] as const, generate: async () => [{ path: rel, contents: 'x' }] };
+      await expect(generateAll(r.root, config, [gen as never])).rejects.toThrow("one of the package's own files (packageDir dist/web), which the build never writes");
+    }
   });
 });

@@ -294,15 +294,23 @@ async function markerAt(dir: string, kind: 'pnpm' | 'package'): Promise<Marker |
   const record = data !== null && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
   let list: unknown = kind === 'pnpm' ? (record?.packages ?? []) : record !== null && Object.hasOwn(record, 'workspaces') ? record.workspaces : undefined;
   if (list === undefined) return null;
-  if (kind === 'package' && list !== null && typeof list === 'object' && !Array.isArray(list)) list = (list as Record<string, unknown>).packages ?? [];
+  // Codex re-check 4 T3-2: `workspaces` as an object declares a workspace only through its `packages` (Yarn 1's
+  // findWorkspaceRoot asks `workspaces.packages`, and walks on past an object without it, `{ nohoist: [] }` say; npm reads
+  // nothing else either); an explicit `packages: []` still declares one, listing nothing
+  if (kind === 'package' && list !== null && typeof list === 'object' && !Array.isArray(list)) {
+    if (!Object.hasOwn(list, 'packages')) return null;
+    list = (list as Record<string, unknown>).packages;
+  }
   if (!Array.isArray(list) || !list.every((p) => typeof p === 'string')) return { file, unreadable: 'has a package list izzy-ds can\'t read' };
   return { file, patterns: list as string[] };
 }
 
-// Codex re-check 3 S1-9, S2-6, S3-8, S4-9: the workspace matcher does bounded work whatever the pattern. Invariant: each
-// (pattern position, path position) pair is decided at most once, and a segment's `*` wildcards are matched without
-// backtracking, so a match costs at most (pattern segments + 1) x (path segments + 1) pair decisions, each at most
-// (segment length + 1) x (name length + 1) character steps. `steps` counts the character steps (tests read it).
+// Codex re-check 3 S1-9, S2-6, S3-8, S4-9 and re-check 4 T1-10, T2-7, T3-12, T4-9: the workspace matcher does bounded
+// work and holds bounded state whatever the pattern. Invariant: the matcher's state never outgrows the path: a pattern
+// whose segments other than `**` outnumber the path's is refused before any state exists (it can't match), so the
+// patterns it does decide have at most 2 x path + 1 segments; it decides them one pattern row at a time, holding two rows
+// of path + 1 cells, each (pattern position, path position) pair once. `steps` counts the character steps, `cells` the
+// state cells allocated (tests read both).
 
 // One path segment against one pattern segment whose only wildcard is `*` (never `/`): the classic two-pointer match,
 // which retries only from the last `*`, so it is O(pattern x name) at worst, never exponential.
@@ -331,26 +339,29 @@ function segmentMatch(pattern: string, name: string, work: { steps: number }): b
 }
 
 /** Whether the `/`-split `rel` matches the workspace pattern's segments (literal, `*` within a segment, `**` across). */
-export function segmentsMatch(pattern: readonly string[], rel: readonly string[], work: { steps: number } = { steps: 0 }): boolean {
+export function segmentsMatch(pattern: readonly string[], rel: readonly string[], work: { steps: number; cells?: number } = { steps: 0 }): boolean {
+  let required = 0;
+  for (const s of pattern) if (s !== '**' && ++required > rel.length) return false; // more fixed segments than the path has
   const pat = pattern.filter((s, i) => s !== '**' || pattern[i - 1] !== '**'); // adjacent globstars are one
   const width = rel.length + 1;
-  const seen = new Uint8Array((pat.length + 1) * width); // 0 undecided, 1 no, 2 yes
-  const at = (i: number, j: number): boolean => {
-    const k = i * width + j;
-    if (seen[k] !== 0) return seen[k] === 2;
-    let yes: boolean;
-    if (i === pat.length) yes = j === rel.length;
-    else if (pat[i] === '**') yes = at(i + 1, j) || (j < rel.length && at(i, j + 1));
-    else yes = j < rel.length && segmentMatch(pat[i]!, rel[j]!, work) && at(i + 1, j + 1);
-    seen[k] = yes ? 2 : 1;
-    return yes;
-  };
-  return at(0, 0);
+  let next = new Uint8Array(width); // row i + 1: whether pat[i + 1..] matches rel[j..]
+  let row = new Uint8Array(width);
+  work.cells = (work.cells ?? 0) + 2 * width;
+  next[rel.length] = 1;
+  for (let i = pat.length - 1; i >= 0; i--) {
+    const seg = pat[i]!;
+    for (let j = rel.length; j >= 0; j--) {
+      if (seg === '**') row[j] = next[j] === 1 || (j < rel.length && row[j + 1] === 1) ? 1 : 0;
+      else row[j] = j < rel.length && next[j + 1] === 1 && segmentMatch(seg, rel[j]!, work) ? 1 : 0;
+    }
+    [next, row] = [row, next];
+  }
+  return next[0] === 1;
 }
 
 type Listing = { dir: string; file: string } | { file: string; undecided: string } | null;
 // How each tool finds the workspace it installs into, from the folder it starts in:
-// - 'pnpm': the nearest pnpm-workspace.yaml above decides, listed or not;
+// - 'pnpm': the nearest pnpm-workspace.yaml, the start folder's own included (re-check 4 T3-1), decides, listed or not;
 // - 'yarn-classic': the nearest package.json with `workspaces`, the start folder's own included, decides (Codex re-check
 //   3 S3-2; Yarn 1's findWorkspaceRoot returns it when it lists the start folder, else none, and never looks further:
 //   ledger codex3/a/red/S3-2-yarn-probe.txt, Yarn 1.22.22 rewrote apps/web/yarn.lock with an outer root listing apps/web
@@ -361,8 +372,11 @@ const lookupOf = (pm: PackageManager): Lookup => (pm === 'pnpm' ? 'pnpm' : pm ==
 // The workspace above packageDir that the tool's lookup (above) picks and that lists it, or why izzy-ds can't tell.
 async function listingWorkspace(root: string, packageDir: string, kind: Lookup): Promise<Listing> {
   const start = path.join(await realpath(root), ...(packageDir === '.' ? [] : packageDir.split('/')));
-  if (kind === 'yarn-classic') {
-    const own = await markerAt(start, 'package');
+  // Codex re-check 4 T3-1, T3-2. Invariant: the lookup starts in the folder the install starts in, as the tool's does, so a
+  // declaration there (pnpm: its own pnpm-workspace.yaml; Yarn 1: its own package.json's `workspaces`) makes it its own
+  // workspace root and no folder above is asked
+  if (kind !== 'package') {
+    const own = await markerAt(start, kind === 'pnpm' ? 'pnpm' : 'package');
     if (own !== null) return 'unreadable' in own ? { file: own.file, undecided: own.unreadable } : null;
   }
   for (let dir = path.dirname(start); ; dir = path.dirname(dir)) {

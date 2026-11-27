@@ -276,9 +276,12 @@ export async function planSync(
   const max = deps.maxPlanChars ?? MAX_PLAN_TEXT_CHARS;
   let configText: string;
   try {
-    const read = await readBytesCapped(root, CONFIG_PATH, max);
+    // T4-11: the budget counts characters (UTF-16 units), and one takes at most 3 UTF-8 bytes: read capped at 3*max bytes,
+    // then enforce the character budget on the decoded text, so a multibyte config that fits is not refused on its bytes.
+    const read = await readBytesCapped(root, CONFIG_PATH, 3 * max);
     if (read.tooLarge) throw overBudget(max);
     configText = Buffer.from(read.bytes).toString('utf8'); // as readTextSafe decodes it
+    if (configText.length > max) throw overBudget(max);
   } catch (err) {
     if (err instanceof PlanError) throw err;
     if (isMissing(err)) await loadConfig(root); // throws its not-found message, naming the init that sets one up

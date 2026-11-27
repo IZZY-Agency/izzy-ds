@@ -29,11 +29,16 @@ export async function buildCommand(o: {
   generators?: readonly Generator[];
   // `--only-delete=<p>,<p>`: the deletions the approved plan named (Codex re-check R4-5); absent: no limit
   onlyDelete?: string;
+  // `--only-write=<p>,<p>`: the destinations outside dist/ the approved plan named (Codex re-check 4 T3-6, T4-2)
+  onlyWrite?: string;
 }): Promise<0 | 2> {
   try {
     const root = o.findRoot === undefined ? o.root : await o.findRoot();
     const config = await loadConfig(root);
-    const { written, removed, unowned } = await runBuild(root, config, o.generators, o.onlyDelete === undefined ? {} : { allowDeletes: onlyDeletePaths(o.onlyDelete) });
+    const { written, removed, unowned } = await runBuild(root, config, o.generators, {
+      ...(o.onlyDelete === undefined ? {} : { allowDeletes: onlyDeletePaths(o.onlyDelete) }),
+      ...(o.onlyWrite === undefined ? {} : { allowWrites: onlyDeletePaths(o.onlyWrite) }),
+    });
     o.out(`izzy-ds build: wrote ${written.length} files${removed.length > 0 ? `, removed ${removed.length}` : ''}\n`);
     for (const rel of unowned) o.out(`izzy-ds build: ${oneLine(unownedOrphan(rel))}\n`); // listed, never removed
     return 0;
@@ -49,9 +54,10 @@ export function register(program: Command): void {
     .description('write the generated files: platform token outputs, dist/registry.json, the DESIGN.md frontmatter and the impeccable sidecar')
     .exitOverride(exitCodeTwo)
     .option('--only-delete <paths>', "delete only these generated files, comma-separated (the form an approved setup plan's build step runs)")
-    .action(async (opts: { onlyDelete?: string }, command: Command) => {
+    .option('--only-write <paths>', "write outside dist/ only these files, comma-separated (the form an approved setup plan's build step runs)")
+    .action(async (opts: { onlyDelete?: string; onlyWrite?: string }, command: Command) => {
       const io = processIO((command.optsWithGlobals() as { root?: string }).root);
-      const only = opts.onlyDelete === undefined ? {} : { onlyDelete: opts.onlyDelete };
+      const only = { ...(opts.onlyDelete === undefined ? {} : { onlyDelete: opts.onlyDelete }), ...(opts.onlyWrite === undefined ? {} : { onlyWrite: opts.onlyWrite }) };
       process.exitCode = await buildCommand({ root: io.root, ...(io.findRoot === undefined ? {} : { findRoot: io.findRoot }), out: io.out, err: io.err, ...only });
     });
 }

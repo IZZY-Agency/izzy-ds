@@ -2,6 +2,7 @@
 // path (a repeat found through a set), never paths squared; counted, not timed. The paths are test inputs.
 import { describe, expect, it } from 'vitest';
 import { onlyDeleteArg, onlyDeleteProblem } from '../../src/lifecycle/plan/run.js';
+import { countArrayScans } from '../helpers/array-scans.js';
 
 const many = (n: number) => Array.from({ length: n }, (_, i) => `dist/web/f${i}.css`);
 const value = (paths: string[]) => onlyDeleteArg(paths).slice('--only-delete='.length);
@@ -23,5 +24,15 @@ describe('--only-delete validation is linear (S1-10)', () => {
   it('a path outside dist/ or not kit-authored is refused', () => {
     expect(onlyDeleteProblem('src/a.ts')).toContain('not "src/a.ts"');
     expect(onlyDeleteProblem('')).toBeNull();
+  });
+
+  // Codex re-check 4 T1-12: the outer loop's count can't see a membership check that scans the paths per path; the
+  // elements every array scan visits can
+  it('no path is looked up by scanning the others: array scans visit O(paths) elements in all', async () => {
+    for (const n of [1000, 4000]) {
+      const { result, visited } = await countArrayScans(() => onlyDeleteProblem(value(many(n))));
+      expect(result).toBeNull();
+      expect(visited).toBeLessThanOrEqual(64 * n);
+    }
   });
 });

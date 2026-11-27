@@ -153,11 +153,11 @@ describe.skipIf(!posix)('the local launcher (R3-9)', () => {
     expect(await launcherRuns(root, '.')).toBe(false);
     // pnpm's wrapper script names the bin: it runs; a wrapper for something else doesn't, nor one without the execute bit
     fs.rmSync(bin);
-    fs.writeFileSync(bin, '#!/bin/sh\nexec node "$basedir/../izzy-ds/dist/cli/index.js" "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(bin, '#!/bin/sh\nbasedir=$(dirname "$0")\nexec node "$basedir/../izzy-ds/dist/cli/index.js" "$@"\n', { mode: 0o755 });
     expect(await launcherRuns(root, '.')).toBe(true);
     fs.chmodSync(bin, 0o644);
     expect(await launcherRuns(root, '.')).toBe(false);
-    fs.writeFileSync(bin, '#!/bin/sh\nexec node "$basedir/../old/cli.js" "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(bin, '#!/bin/sh\nbasedir=$(dirname "$0")\nexec node "$basedir/../old/cli.js" "$@"\n', { mode: 0o755 });
     fs.chmodSync(bin, 0o755);
     expect(await launcherRuns(root, '.')).toBe(false);
   });

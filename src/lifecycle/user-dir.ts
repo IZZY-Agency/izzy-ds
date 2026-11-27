@@ -643,6 +643,19 @@ async function tempOwner(entry: string): Promise<LockOwner | null> {
 // The files holdLock itself puts in a checkout claim's folder: its owner record and writeFileSafe's temp file for it.
 const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f]{16}$/.test(name);
 
+// Whether `name` in `dir` holds what holdLock writes, cut short, for `pid`: a beginning of its owner record (every
+// owner record starts `{"pid":<pid>,"startedAt":"`), empty included, read capped.
+async function partialOwnerRecord(dir: string, name: string, pid: number): Promise<boolean> {
+  if (name === OWNER_FILE) return false;
+  const head = `{"pid":${pid},"startedAt":"`;
+  try {
+    const read = await readTextCapped(dir, name, 4096);
+    return !read.tooLarge && (head.startsWith(read.text) || read.text.startsWith(head));
+  } catch {
+    return false;
+  }
+}
+
 // Removes a lock folder izzy-ds made: the regular files in it (its owner record, a record staged there, writeFileSafe's
 // temp files), then the folder (rmdir leaves it when anything else is in it). Never through a symlink. `shared`: a
 // checkout claim's folder, in the repository (Codex re-check R1-2, R2-4): only the files holdLock puts there (CLAIM_FILE)
@@ -652,9 +665,20 @@ const CLAIM_FILE = (name: string) => name === OWNER_FILE || /^\.izzy-tmp-[0-9a-f
 // izzy-ds itself puts there (CLAIM_FILE; in a per-user lock also the record the lock guards, staged there) and its
 // owner.json, when there, is izzy-ds's owner record; and the folder is still the one first looked at (dev/ino) before each
 // removal. Anything else keeps the whole folder untouched, so a team's file under a lock-shaped name is never lost.
-async function removeLockFolder(dir: string, shared = false): Promise<void> {
+//
+// Codex re-check 4 T2-3. Invariant: in a checkout claim's folder (`shared`, in the repository), a file is removed only
+// when the folder's owner.json is izzy-ds's own owner record, naming the very owner the caller judged (this run's own
+// on release, a dead one on a sweep), or, with none, the folder holds only a piece of the owner record for the pid its
+// name carries (a run stopped while writing it): a name's pid alone is never evidence enough to delete a file there. `seen`: the folder's identity as the caller judged it (the sweep's
+// lstat), carried through so the removal acts only on that folder.
+async function removeLockFolder(dir: string, shared = false, seen?: { dev: number; ino: number }, judged?: LockOwner): Promise<void> {
   const first = await lstat(dir).catch(() => null);
   if (!first?.isDirectory()) return;
+  if (seen !== undefined && (first.dev !== seen.dev || first.ino !== seen.ino)) return;
+  const still = async () => {
+    const now = await lstat(dir).catch(() => null);
+    return now !== null && now.isDirectory() && now.dev === first.dev && now.ino === first.ino;
+  };
   const names = await readdir(dir);
   const base = path.basename(dir);
   const guarded = base.indexOf('.lock') > 0 ? base.slice(0, base.indexOf('.lock')) : null; // `<record>.lock…`
@@ -662,11 +686,18 @@ async function removeLockFolder(dir: string, shared = false): Promise<void> {
     if (!(CLAIM_FILE(name) || (!shared && name === guarded))) return;
     if (!(await lstat(path.join(dir, name)).catch(() => null))?.isFile()) return;
   }
-  if ((await ownerRecord(dir)).kind === 'invalid') return;
-  const still = async () => {
-    const now = await lstat(dir).catch(() => null);
-    return now !== null && now.isDirectory() && now.dev === first.dev && now.ino === first.ino;
-  };
+  const record = await ownerRecord(dir);
+  if (record.kind === 'invalid') return;
+  if (shared && names.length > 0) {
+    if (record.kind === 'owner') {
+      if (judged !== undefined && (record.owner.pid !== judged.pid || record.owner.host !== judged.host || (judged.startedAt !== '' && record.owner.startedAt !== judged.startedAt))) return;
+    } else {
+      // no owner record: a run stopped while writing it leaves only writeFileSafe's temp file for it, holding a piece of
+      // that record for the pid the folder's name carries; any other content is not izzy-ds's
+      if (judged === undefined) return;
+      for (const name of names) if (!(await partialOwnerRecord(dir, name, judged.pid))) return;
+    }
+  }
   for (const name of names) {
     if (!(await still())) return;
     await removeFileSafe(dir, name);
@@ -695,7 +726,7 @@ async function sweepLockLeftovers(stateDir: string, lock: string, shared?: { uid
       if (!made || !st?.isDirectory()) continue;
       if (shared.uid !== undefined && !runsAsRoot(shared.uid) && st.uid !== shared.uid) continue;
       const owner = await tempOwner(entry);
-      if (owner !== null && ownerGone(owner)) await removeLockFolder(entry, true).catch(() => undefined);
+      if (owner !== null && ownerGone(owner)) await removeLockFolder(entry, true, st, owner).catch(() => undefined);
       continue;
     }
     if (st?.isSymbolicLink()) {
@@ -704,7 +735,7 @@ async function sweepLockLeftovers(stateDir: string, lock: string, shared?: { uid
     }
     if (!st?.isDirectory()) continue;
     const owner = await tempOwner(entry);
-    if (owner !== null ? ownerGone(owner) : Date.now() - st.mtimeMs > OWNERLESS_STALE_MS) await removeLockFolder(entry).catch(() => undefined);
+    if (owner !== null ? ownerGone(owner) : Date.now() - st.mtimeMs > OWNERLESS_STALE_MS) await removeLockFolder(entry, false, st).catch(() => undefined);
   }
 }
 
@@ -770,13 +801,30 @@ async function takeOver(
   lock: string,
   judged: Extract<LockState, { kind: 'owned' }>,
   opts: LockOptions,
-): Promise<void> {
+  adopt?: LockOwner,
+): Promise<boolean> {
+  let adopted = false;
   await holdLock(stateDir, `${lock}.takeover`, { ...opts, held: (owner) => opts.held(owner, lock), neverTakeOver: true }, async () => {
     const now = await readLockState(lock);
     if (now.kind === 'owned' && now.id === judged.id && now.owner.pid === judged.owner.pid && now.owner.startedAt === judged.owner.startedAt && ownerGone(now.owner)) {
-      await moveLockAway(lock, judged.id, opts.what, opts.shared !== undefined);
+      if (adopt === undefined) {
+        await moveLockAway(lock, judged.id, opts.what, opts.shared !== undefined);
+        return;
+      }
+      // T1-4. Invariant: a claim carrying a reservation is never without it: it is taken over by rewriting its owner record
+      // in place (one atomic rename of a complete record, the same reservation in it), never moved away and made again, so
+      // no stop leaves the claim's name empty or unnamed while the record still holds the digest. The takeover lock is held.
+      await writeRecordIn(lock, OWNER_FILE, JSON.stringify(adopt) + '\n', process.platform, 0o644);
+      const holder = opts.shared?.holder;
+      if (holder != null) {
+        const file = path.join(lock, OWNER_FILE);
+        if ((await lstat(file)).isSymbolicLink()) throw new PlanError('user-dir', `${file} is a symbolic link; delete it and re-run`);
+        await lchown(file, holder.uid, holder.gid);
+      }
+      adopted = true;
     }
   });
+  return adopted;
 }
 
 interface LockOptions {
@@ -815,9 +863,11 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
   await mkdir(temp, { mode: shared === undefined ? 0o700 : 0o755 });
   const deadline = Date.now() + opts.waitMs;
   let takeoverDeadline: number | undefined;
+  let adoptedInPlace = false;
   try {
     if (shared !== undefined && process.platform !== 'win32') await chmod(temp, 0o755); // whatever the umask: every user of the checkout reads its holder
-    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname() }) + '\n', process.platform, shared === undefined ? 0o600 : 0o644);
+    const ownStartedAt = new Date().toISOString();
+    await writeRecordIn(temp, OWNER_FILE, JSON.stringify({ pid: process.pid, startedAt: ownStartedAt, host: hostname() }) + '\n', process.platform, shared === undefined ? 0o600 : 0o644);
     if (shared?.holder != null) {
       // root's claim gets the owner of the folder that holds it (as apply.ts's ownLikeFolder does), never through a link
       for (const p of [path.join(temp, OWNER_FILE), temp]) {
@@ -844,8 +894,10 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
           // every takeover of this run within one deadline (A1-12): a lock that stays put is named, never retried for ever
           // S1-3: a dead claim carrying the digest its begin was reserving is the only sign of that transaction in the
           // checkout; it is taken over only by a run the caller lets finish it (`reserved`), never released unread
+          let reservation: { reserving: string; reservingIn: string } | undefined;
           if (shared !== undefined && state.owner.reserving !== undefined && state.owner.reservingIn !== undefined) {
             const { reserving, reservingIn } = state.owner;
+            reservation = { reserving, reservingIn };
             if (shared.reserved === undefined) throw new PlanError('pending', `${lock} was left by an apply stopped while it began transaction ${reserving}`);
             await shared.reserved(lock, { ...state.owner, reserving, reservingIn });
           }
@@ -853,7 +905,12 @@ async function holdLock<T>(stateDir: string, lock: string, opts: LockOptions, fn
           if (Date.now() >= takeoverDeadline) {
             throw new PlanError('locked', `${lock} was left by a stopped run and is still there after ${TAKEOVER_MS / 1000} s of takeovers; if no izzy-ds ${opts.what} is running, delete it and re-run`);
           }
-          await takeOver(stateDir, lock, state, opts);
+          const mine: LockOwner | undefined = reservation === undefined ? undefined : { pid: process.pid, startedAt: ownStartedAt, host: hostname(), ...reservation };
+          if (await takeOver(stateDir, lock, state, opts, mine)) {
+            await removeLockFolder(temp, true).catch(() => undefined); // this run's own folder, no longer needed: the claim is taken in place
+            adoptedInPlace = true;
+            break;
+          }
           continue;
         }
         if (Date.now() >= deadline) throw opts.held(state.owner, lock);
@@ -1068,18 +1125,30 @@ export async function enclosingCheckouts(realRoot: string): Promise<string[]> {
     if (target === null) break;
     // a linked worktree names its main checkout's git dir in `<its git dir>/commondir`: a `.git` folder's checkout is the
     // main one, wherever it lies (beside the worktree as much as around it)
-    let outer: string | null = await mainCheckoutOf(target);
-    for (let up = path.dirname(at); outer === null; up = path.dirname(up)) {
+    // T1-8. Invariant: every folder above the checkout that is a work tree sharing its git common dir counts, the nearest
+    // first (a linked worktree nested in another linked worktree of the repo is enclosed by that one, which in turn
+    // reaches the main checkout); the main checkout is the fallback when none of them lies above.
+    const common = await commonDirOf(target);
+    let outer: string | null = null;
+    for (let up = path.dirname(at); ; up = path.dirname(up)) {
       const admin = await gitAdminDir(up);
-      if (admin !== null && within(admin, target)) {
+      if (admin !== null && (within(admin, target) || (common !== null && (await commonDirOf(admin)) === common))) {
         outer = up;
         break;
       }
       if (path.dirname(up) === up) break;
     }
+    outer ??= await mainCheckoutOf(target);
     at = outer;
   }
   return tops;
+}
+// The git common dir of `gitDir`, as a real path: the folder its `commondir` file names (a linked worktree's), else
+// `gitDir` itself (a main checkout's `.git` folder); null when it doesn't resolve.
+async function commonDirOf(gitDir: string): Promise<string | null> {
+  const read = await readTextCapped(gitDir, 'commondir', 4096).catch(() => null);
+  const named = read === null || read.tooLarge ? '' : read.text.trim();
+  return realpath(named === '' ? gitDir : path.resolve(gitDir, named)).catch(() => null);
 }
 // The main checkout of the linked worktree whose git dir is `gitDir`: the folder holding the `.git` folder its
 // `commondir` file names, when that folder holds it; null for any other git dir (a submodule's, or a main checkout made
