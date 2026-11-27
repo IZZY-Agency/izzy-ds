@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { realpath } from 'node:fs/promises';
 import { isRepoPath, readBytesSafe, readTextSafe, sha256, writeFileSafe } from '../../core/safe-fs.js';
-import { findPoisonedKey, prettyJson } from '../json.js';
+import { prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { cliCommand } from '../package.js';
 import { withApplyLock } from '../user-dir.js';
@@ -108,10 +108,48 @@ export const planBodySchema = z.strictObject(planFields);
 // A plan as plan.json holds it.
 export const planSchema = z.strictObject({ ...planFields, digest: z.string() });
 
-/** The first problem with a parsed plan (forbidden keys first, then the schema) as `<field>: <message>`, or null. */
+// The deepest nesting a plan, journal or manifest value may have (the depth the kit's JSON readers allow elsewhere).
+export const MAX_JSON_DEPTH = 256;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * The first problem with a parsed JSON value from the repository, as `<dotted path>: <message>`, or null: a forbidden
+ * key (`__proto__`, `constructor`, `prototype`, as findPoisonedKey finds them, in the same order), or nesting deeper than
+ * MAX_JSON_DEPTH. One iterative walk, each node visited once with a link to its parent (Codex review A1-11: the recursive
+ * walk copied the ancestor path at every level, quadratic, and overflowed the stack on a deep value before any check).
+ */
+export function jsonValueProblem(value: unknown): string | null {
+  interface Node { value: unknown; key: string | null; parent: Node | null; depth: number }
+  const pathOf = (n: Node, last?: string): string => {
+    const parts: string[] = last === undefined ? [] : [last];
+    for (let at: Node | null = n; at !== null && at.key !== null; at = at.parent) parts.push(at.key);
+    parts.reverse();
+    return parts.length > 12 ? `${parts.slice(0, 12).join('.')}.…` : parts.join('.') || '(root)';
+  };
+  const stack: Node[] = [{ value, key: null, parent: null, depth: 0 }];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.value === null || typeof n.value !== 'object') continue;
+    if (n.depth >= MAX_JSON_DEPTH) return `${pathOf(n)}: nested deeper than ${MAX_JSON_DEPTH} levels`;
+    const children: Node[] = [];
+    if (Array.isArray(n.value)) {
+      for (let i = 0; i < n.value.length; i++) children.push({ value: n.value[i], key: String(i), parent: n, depth: n.depth + 1 });
+    } else {
+      for (const k of Object.keys(n.value)) {
+        if (FORBIDDEN_KEYS.has(k)) return `${pathOf(n, k)}: forbidden key`;
+        children.push({ value: (n.value as Record<string, unknown>)[k], key: k, parent: n, depth: n.depth + 1 });
+      }
+    }
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!); // first child on top: source order
+  }
+  return null;
+}
+
+/** The first problem with a parsed plan (forbidden keys and depth first, then the schema) as `<field>: <message>`, or null. */
 export function planShapeProblem(json: unknown, shape: typeof planSchema | typeof planBodySchema = planSchema): string | null {
-  const poisoned = findPoisonedKey(json);
-  if (poisoned) return `${poisoned}: forbidden key`;
+  const problem = jsonValueProblem(json);
+  if (problem) return problem;
   const parsed = shape.safeParse(json);
   if (parsed.success) return null;
   const issue = parsed.error.issues[0]!;
