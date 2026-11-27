@@ -58,6 +58,20 @@ export const fold = (p: string) => p.normalize('NFC').toLowerCase().toUpperCase(
 // Role `both` runs every generator; `home` and `consumer` those whose roles (default ['home']) include the role.
 export const runsFor = (g: Generator, role: Config['role']) => role === 'both' || (g.roles ?? ['home']).includes(role);
 
+// Codex re-check 4 T4-10. Invariant: the build never writes the package's own files (packageDir's package.json, its
+// lockfiles, anything under its node_modules/): generateAll refuses a generator that returns one, so planning, which
+// asks about every file already in dist/ when the token source is only planned, leaves them out (a packageDir under
+// dist/, say dist/web, keeps its manifest and lockfile there).
+const PACKAGE_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']);
+// Compared folded, as a case-insensitive or normalising file system compares names.
+export function isPackageFile(config: Pick<Config, 'packageDir'>, rel: string): boolean {
+  const dir = config.packageDir === '.' ? '' : fold(`${config.packageDir}/`);
+  const name = fold(rel);
+  if (!name.startsWith(dir)) return false;
+  const below = name.slice(dir.length);
+  return PACKAGE_FILES.has(below) || below.startsWith('node_modules/');
+}
+
 /**
  * Every file the generators for `config.role` produce, in generator order. Throws BuildError, naming the generators,
  * for a path that isn't repo-relative POSIX or resolves outside `root`, for a path two generators (or one, twice)
@@ -102,6 +116,9 @@ export async function generateAll(root: string, config: Config, gens: readonly G
             (literal ? '' : ' (they do on a case-insensitive or Unicode-normalising filesystem)'),
           where,
         );
+      }
+      if (isPackageFile(config, rel)) {
+        throw new BuildError(`generator ${q(g.name)} returned ${q(rel)}, one of the package's own files (packageDir ${config.packageDir}), which the build never writes`, where);
       }
       try {
         await resolveInside(root, rel);
