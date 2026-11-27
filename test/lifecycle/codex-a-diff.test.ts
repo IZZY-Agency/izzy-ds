@@ -45,6 +45,10 @@ describe('the plan diff compares the texts, then escapes what it shows (A1-6)', 
     expect(lines).toHaveLength(2);
     expect(lines[0]!.slice(1)).not.toBe(lines[1]!.slice(1));
   });
+  it('shows a line ending changed from CRLF to LF', async () => {
+    const lines = changed(await renderPlanDiff(root(), plan('a\r\nb\n', 'a\nb\n')));
+    expect(lines).toEqual(['-a\\u000d', '+a']);
+  });
   it('still escapes every control it shows', async () => {
     const diff = await renderPlanDiff(root(), plan('x\n', 'x\u001b[2Jy\u202e\n'));
     expect(diff).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f\u202e]/);
