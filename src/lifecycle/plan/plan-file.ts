@@ -6,7 +6,6 @@ import { jsonValueProblem, prettyJson } from '../json.js';
 import { MARKER_PATTERN, blockTextProblem } from './blocks.js';
 import { printedCli } from '../package.js';
 import { withApplyLock } from '../user-dir.js';
-import { assertMayPlan } from './apply.js';
 import { escapeControls, planDiffHeader, renderPlanDiff } from './diff.js';
 import { JOURNAL_PATH, isDirectoryRead, isKitAuthoredPath, isProjectEditPath, tempNameFor } from './paths.js';
 import { PLAN_DIFF_PATH, PLAN_PATH, PlanError, type Plan } from './types.js';
@@ -155,6 +154,9 @@ export async function writePlan(root: string, plan: Plan, env?: NodeJS.ProcessEn
   if (env === undefined) return publish();
   await withApplyLock(await realpath(root), env, async () => {
     await assertStateFolderReal(root, plan, from); // first: a linked .izzy-ds holds no claim, and nothing is read through it
+    // loaded here, not at the top: apply.ts imports this module, and journal.ts's schema (built when it loads) needs this
+    // module's reversal schema, so a static import back into apply.ts would load journal.ts before it
+    const { assertMayPlan } = await import('./apply.js');
     await assertMayPlan(root, env);
     await assertStillPlannable(root, plan, from);
     await publish();
