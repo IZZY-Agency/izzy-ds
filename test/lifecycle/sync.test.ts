@@ -247,7 +247,9 @@ describe('izzy-ds sync', { timeout: 60_000 }, () => {
 
     const refused = await apply(c);
     expect(refused.code).toBe(2);
-    expect(refused.io.stderr.join('')).toContain(`izzy-ds sync would replace edited text in ${at}; review the diff and re-run with --yes`);
+    // both reasons (Codex review A2-15): the planner's note on who approves, and the team line it replaces
+    expect(refused.io.stderr.join('')).toContain(`${at}: it would replace edited text; review the diff and re-run with --yes`);
+    expect(refused.io.stderr.join('')).toContain(`${at}: the izzy-ds block changes who approves implementation paths`);
     expect(text(c.root, at)).toBe(planted);
     expect(exists(c.root, HOME_DIR)).toBe(false);
 

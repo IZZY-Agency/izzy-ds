@@ -119,9 +119,10 @@ export type Confirmation =
  * the steps marked `needs-confirmation` plus the marks it re-derives from the disk. Every `remove` plan does (Task 2's
  * accepted residual); an `init`, `adopt`, `sync` or `update` plan does when `needs` picks a step (a regenerated kit block
  * holding text the kit can't regenerate). `yes` (`--yes`) skips the prompt, on a terminal too; with neither a terminal
- * nor `yes` it refuses with exit 2. `cli` is the izzy-ds prefix the refusal names (cliCommand's, fix 2b).
+ * nor `yes` it refuses with exit 2. `cli` is the izzy-ds prefix the refusal names (cliCommand's, fix 2b); `edited` picks the
+ * steps that replace edited text on disk, so the refusal names that reason beside a planner's own (A2-15).
  */
-export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean; cli: string }): Confirmation {
+export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean, opts: { isTTY: boolean; yes: boolean; cli: string; edited?: (step: ApplyStep) => boolean }): Confirmation {
   const paths = (steps: readonly ApplyStep[]) => [...new Set(steps.flatMap((st) => (st.kind === 'run' ? [] : [stepPath(st)!])))];
   let ask: Extract<Confirmation, { kind: 'ask' }> | null = null;
   let refusal = '';
@@ -133,7 +134,18 @@ export function confirmationFor(plan: Plan, needs: (step: ApplyStep) => boolean,
     const marked = plan.steps.filter(needs);
     if (marked.length > 0) {
       ask = { kind: 'ask', paths: paths(marked), prompt: `Type ${command} to apply this plan: `, answer: command };
-      refusal = `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
+      // each path with its own reason (Codex review A2-15): the note its planner recorded for it (a CODEOWNERS block
+      // that changes who approves implementation paths), else the edited text it replaces
+      // that changes who approves implementation paths), and the edited text it replaces where it does (`edited`, the
+      // marks applyConfirmation re-derived from the disk) or where no note gives another reason
+      const reasons = ask.paths.flatMap((p) => {
+        const note = plan.notes.find((n) => n.startsWith(`${p}: `));
+        const edits = marked.some((st) => st.kind !== 'run' && stepPath(st) === p && opts.edited?.(st) === true);
+        return [...(note === undefined ? [] : [note]), ...(note === undefined || edits ? [`${p}: it would replace edited text`] : [])];
+      });
+      refusal = reasons.every((r) => r.endsWith(': it would replace edited text'))
+        ? `izzy-ds ${command} would replace edited text in ${ask.paths.join(', ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`
+        : `izzy-ds ${command} needs consent before it applies: ${reasons.join('; ')}; review the diff and re-run with --yes: ${opts.cli} apply --yes`;
     }
   }
   if (ask === null || opts.yes) return { kind: 'none' };

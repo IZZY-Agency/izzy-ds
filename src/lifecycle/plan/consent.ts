@@ -153,5 +153,5 @@ export async function applyConfirmation(
     }
   }
   const cli = await cliCommand(root, plan.packageDir, opts.pkgRoot); // the refusal names a pinned izzy-ds (fix 2b)
-  return confirmationFor(plan, (st) => rederived.has(st) || (st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation'), { isTTY: opts.isTTY, yes: opts.yes, cli });
+  return confirmationFor(plan, (st) => rederived.has(st) || (st.kind !== 'delete' && 'confirm' in st && st.confirm === 'needs-confirmation'), { isTTY: opts.isTTY, yes: opts.yes, cli, edited: (st) => rederived.has(st) });
 }
